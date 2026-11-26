@@ -36,7 +36,6 @@
     "bindGoal": "Bind Goal",
     "bind": "Bind",
     "connection": "Connection",
-    "connecting": "Connecting",
     "count": "Count",
     "cross": "Cross",
     "definition": "Definition",
@@ -595,11 +594,6 @@
       "copying": "copying the environment",
       "installing": "installing the environment",
       "starting_host": "starting the worker service"
-    },
-    "connection": {
-      "connecting": "Connecting",
-      "connected": "Connected",
-      "disconnected": "Unreachable"
     },
     "definition": { "earlier": "Earlier definition", "unlinked": "Unlinked", "unbound": "Unbound" },
     "evaluationPlacement": { "live": "During training", "ordinary": "From saved checkpoints" },

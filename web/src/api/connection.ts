@@ -5,14 +5,16 @@ import { reconnectDelay } from './backoff';
  * The window's connection to the Studio service. It is connected only while its requests are
  * answered and its event stream is open; it is unreachable while a request goes unanswered and
  * the service's health does not answer either. `since` is when the window last stopped being
- * connected: page load, or the loss.
+ * connected: page load, or the loss. Connecting is never shown; it holds gestures until the window
+ * settles.
  */
 export type StudioConnection =
   | { kind: 'connected' }
   | { kind: 'connecting'; since: number }
   | { kind: 'unreachable'; since: number };
 
-export const connectionGraceMs = 1000;
+/** How long the window goes unconnected before it says the service is unreachable. */
+const unreachableGraceMs = 1000;
 const probeTimeoutMs = 5000;
 
 let state: StudioConnection = { kind: 'connecting', since: Date.now() };
@@ -21,11 +23,36 @@ let probeFailed = false;
 let streamOpen = false;
 let attempt = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
+let unreachableShown = false;
+let unreachableTimer: ReturnType<typeof setTimeout> | undefined;
 const listeners = new Set<() => void>();
+
+function notify() {
+  for (const listener of listeners) listener();
+}
+
+/**
+ * A window that has not been connected for the grace period, at load or after a loss, shows the
+ * service as unreachable, whatever the cause; it stays shown until the window is connected again.
+ */
+function showUnreachable() {
+  if (state.kind === 'connected') {
+    clearTimeout(unreachableTimer);
+    unreachableTimer = undefined;
+    unreachableShown = false;
+  } else if (!unreachableShown && unreachableTimer === undefined) {
+    unreachableTimer = setTimeout(() => {
+      unreachableTimer = undefined;
+      unreachableShown = true;
+      notify();
+    }, Math.max(0, state.since + unreachableGraceMs - Date.now()));
+  }
+}
 
 function publish(next: StudioConnection) {
   state = next;
-  for (const listener of listeners) listener();
+  showUnreachable();
+  notify();
 }
 
 function settle() {
@@ -33,6 +60,8 @@ function settle() {
   if (kind === state.kind) return;
   publish(kind === 'connected' ? { kind } : { kind, since: state.kind === 'connected' ? Date.now() : state.since });
 }
+
+showUnreachable();
 
 function schedule(delay: number) {
   clearTimeout(timer);
@@ -93,4 +122,13 @@ export function subscribeConnection(listener: () => void) {
 
 export function useConnection() {
   return useSyncExternalStore(subscribeConnection, getConnection);
+}
+
+/** Whether the window shows that the service cannot be reached. */
+export function getUnreachableShown() {
+  return unreachableShown;
+}
+
+export function useUnreachableShown() {
+  return useSyncExternalStore(subscribeConnection, getUnreachableShown);
 }
