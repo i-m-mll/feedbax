@@ -7,5 +7,5 @@ post-merge:
     run: uv sync --locked --dev --all-extras
   - paths: ["desktop/package.json", "desktop/bun.lock"]
     run: cd desktop && bun install --frozen-lockfile
-  - paths: ["web/public/icon.svg"]
+  - paths: ["web/public/icon.svg", "desktop/package.py"]
     run: uv run --offline python desktop/package.py icons

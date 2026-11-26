@@ -175,3 +175,34 @@ def test_bundled_cold_cli_preserves_bundle_contents(desktop_package, tmp_path):
         after = inventory()
         additions = sorted(after[0].keys() - before[0].keys())
         assert after == before, f"{len(additions)} files added to bundled runtime, first ten: {additions[:10]}"
+
+
+def test_app_icon_keeps_a_margin_around_its_tile_and_its_logo(desktop_package, tmp_path):
+    from PIL import Image
+
+    source = tmp_path / "icon.svg"
+    source.write_bytes(desktop_package.desktop_icon_source())
+    subprocess.run(
+        [*desktop_package.TAURI, "icon", str(source), "--output", str(tmp_path / "icons")],
+        cwd=desktop_package.DESKTOP, check=True, capture_output=True, timeout=60,
+    )
+    icon = Image.open(tmp_path / "icons" / "icon.png").convert("RGBA")
+    size = icon.width
+    tile = round(size * 100 / 1024), round(size * 924 / 1024)
+    pixels = icon.load()
+
+    assert all(pixels[x, y][3] == 0 for x in range(size) for y in (0, tile[0] - 2, tile[1] + 1, size - 1))
+    assert all(pixels[x, y][3] == 0 for y in range(size) for x in (0, tile[0] - 2, tile[1] + 1, size - 1))
+    middle = size // 2
+    for x, y in ((middle, tile[0] + 2), (middle, tile[1] - 3), (tile[0] + 2, middle), (tile[1] - 3, middle)):
+        assert pixels[x, y] == (255, 255, 255, 255)
+
+    logo = [
+        (x, y) for x in range(size) for y in range(size)
+        if pixels[x, y][3] == 255 and min(pixels[x, y][:3]) < 128
+    ]
+    margin = 0.08 * (tile[1] - tile[0])
+    assert min(x for x, _ in logo) - tile[0] >= margin
+    assert min(y for _, y in logo) - tile[0] >= margin
+    assert tile[1] - max(x for x, _ in logo) >= margin
+    assert tile[1] - max(y for _, y in logo) >= margin
