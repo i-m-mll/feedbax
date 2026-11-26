@@ -9,3 +9,5 @@ post-merge:
     run: cd desktop && bun install --frozen-lockfile
   - paths: ["web/public/icon.svg"]
     run: uv run --offline python desktop/package.py icons
+  - paths: ["."]
+    run: uv run --offline python desktop/deploy.py detach

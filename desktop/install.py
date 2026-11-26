@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import shutil
@@ -14,7 +15,10 @@ from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
 
-from seal import APP_NAME, BACKGROUND_APP, LAUNCHER, allow_owner_write, json_bytes, sha256, verify
+from seal import (
+    APP_NAME, BACKGROUND_APP, FIXTURE_PREFIX, LAUNCHER, allow_owner_write, background_identifier,
+    MANIFEST, installation_path, json_bytes, sha256, verify,
+)
 
 JOURNAL_SCHEMA = "feedbax.desktop.install.v1"
 STAGE_PREFIX = ".feedbax-replace-"
@@ -149,13 +153,21 @@ def _activate(app: Path, receipt: dict, lock: int) -> dict:
     return health
 
 
-def _require_closed_gui(app: Path) -> None:
+def gui_processes(app: Path) -> list[int]:
+    """Return the process IDs of the Studio windows running from this app."""
     executable = str(app / "Contents" / LAUNCHER)
-    processes = subprocess.check_output(
-        ["/bin/ps", "-axww", "-o", "command="], text=True, timeout=5,
+    rows = subprocess.check_output(
+        ["/bin/ps", "-axww", "-o", "pid=,command="], text=True, timeout=5,
     )
-    gui_commands = {executable, f"{executable} --activity", f"{executable} --open-documents"}
-    if gui_commands.intersection(processes.splitlines()):
+    gui_commands = {executable, f"{executable} --activity"}
+    return [
+        int(pid) for pid, _, command in (row.strip().partition(" ") for row in rows.splitlines())
+        if command.strip() in gui_commands
+    ]
+
+
+def _require_closed_gui(app: Path) -> None:
+    if gui_processes(app):
         raise RuntimeError("Quit the installed Studio GUI before replacing or removing it")
 
 
@@ -227,12 +239,13 @@ def _replace(journal: Path, document: dict, destination: Path, lock: int, *, pre
     return {"status": "installed", "release": new, "service": health}
 
 
-def install(archive: Path, receipt_path: Path, destination: Path, disposition: str) -> dict:
+def install(archive: Path, receipt_path: Path, disposition: str) -> dict:
+    expected = json.loads(receipt_path.read_bytes())
+    destination = installation_path(expected["bundle_id"])
     destination.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=STAGE_PREFIX, dir=destination.parent))
     recorded = False
     try:
-        expected = json.loads(receipt_path.read_bytes())
         candidate = _stage_archive(archive, expected, stage)
         new = {name: value for name, value in expected.items() if name != "archive"}
         control = Path(_service(candidate, "paths")["control"])
@@ -301,9 +314,53 @@ def recover(control: Path, destination: Path, rollback: bool) -> dict:
         return {"status": "rolled_back", "service": health}
 
 
+def _installed_release(app: Path) -> dict:
+    """Identify an installed release by its manifest; removal must not depend on an intact seal."""
+    data = (app / "Contents" / MANIFEST).read_bytes()
+    manifest = json.loads(data)
+    return {
+        "bundle_id": manifest["bundle_id"], "source_commit": manifest["source_commit"],
+        "manifest_sha256": hashlib.sha256(data).hexdigest(),
+    }
+
+
 def uninstall(destination: Path, disposition: str) -> dict:
-    release = verify(destination)
+    """Remove an installed release; a fixture also loses its state, which nothing reuses."""
+    release = _installed_release(destination)
     control = Path(_service(destination, "paths")["control"])
+    outcome = _uninstall(destination, release, control, disposition)
+    if (
+        outcome["status"] == "uninstalled" and release["bundle_id"].startswith(FIXTURE_PREFIX)
+        and destination == installation_path(release["bundle_id"])
+    ):
+        _forget_fixture(destination.parent, release["bundle_id"])
+        outcome["data"] = "removed"
+    return outcome
+
+
+def _forget_fixture(root: Path, bundle_id: str) -> None:
+    library = Path.home() / "Library"
+    for identifier in (bundle_id, background_identifier(bundle_id)):
+        _forget_preferences(identifier)
+        (library / "Preferences" / f"{identifier}.plist").unlink(missing_ok=True)
+        for owned in (
+            library / "WebKit" / identifier, library / "Caches" / identifier,
+            library / "HTTPStorages" / identifier, library / "Saved Application State" / f"{identifier}.savedState",
+        ):
+            if owned.exists():
+                shutil.rmtree(owned)
+    _discard_stage(root)
+
+
+def _forget_preferences(identifier: str) -> None:
+    # cfprefsd caches a domain and would rewrite a plist deleted behind its back.
+    subprocess.run(
+        ["/usr/bin/defaults", "delete", identifier], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        timeout=10,
+    )
+
+
+def _uninstall(destination: Path, release: dict, control: Path, disposition: str) -> dict:
     with _installation(control) as lock:
         if (control / "installation.json").exists():
             raise RuntimeError("recover the interrupted installation before uninstalling")
@@ -328,13 +385,13 @@ def uninstall(destination: Path, disposition: str) -> dict:
 def _remove_installation(journal: Path, document: dict, destination: Path) -> dict:
     stage, candidate, _ = _transaction_paths(document, destination)
     if destination.exists():
-        if candidate.exists() or verify(destination) != document["old"]:
+        if candidate.exists() or _installed_release(destination) != document["old"]:
             raise RuntimeError("uninstall journal does not match the installed release")
         _launch_services(destination, register=False)
         destination.rename(candidate)
         _sync(destination.parent)
         _sync(stage)
-    elif candidate.exists() and verify(candidate) != document["old"]:
+    elif candidate.exists() and _installed_release(candidate) != document["old"]:
         raise RuntimeError("staged uninstall bytes changed")
     _finish(journal, document, destination)
     return {"status": "uninstalled", "data": "preserved"}
@@ -345,7 +402,8 @@ def main() -> None:
     sub = parser.add_subparsers(dest="action", required=True)
     for action in ("install", "recover", "uninstall"):
         command = sub.add_parser(action)
-        command.add_argument("destination", type=Path)
+        if action != "install":
+            command.add_argument("destination", type=Path)
         if action == "recover":
             command.add_argument("--control", type=Path, required=True)
             command.add_argument("--rollback", action="store_true")
@@ -355,12 +413,13 @@ def main() -> None:
             command.add_argument("--archive", type=Path, required=True)
             command.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
+    if args.action == "install":
+        print(json.dumps(install(args.archive, args.receipt, args.jobs)))
+        return
     if args.destination.is_symlink() or args.destination.suffix != ".app":
         parser.error("destination must be a real .app bundle path")
     destination = args.destination.resolve()
-    if args.action == "install":
-        result = install(args.archive, args.receipt, destination, args.jobs)
-    elif args.action == "recover":
+    if args.action == "recover":
         result = recover(args.control.resolve(strict=True), destination, args.rollback)
     else:
         result = uninstall(destination, args.jobs)

@@ -1230,6 +1230,12 @@ fn setup(app: &mut App) -> tauri::Result<()> {
     Ok(())
 }
 
+const USAGE: &str = "usage: feedbax-studio [--activity]
+       feedbax-studio install --archive <zip> --receipt <json> [--jobs defer|checkpoint|force]
+       feedbax-studio recover <app> --control <directory> [--rollback]
+       feedbax-studio uninstall <app> [--jobs defer|checkpoint|force]
+       feedbax-studio service <operation>";
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let activity_launch = args.first().is_some_and(|arg| arg == OPEN_ACTIVITY);
@@ -1249,6 +1255,10 @@ fn main() {
             service::fail(error);
         }
         return;
+    }
+    if !(args.is_empty() || activity_launch && args.len() == 1) {
+        eprintln!("{USAGE}");
+        std::process::exit(2);
     }
     let application = tauri::Builder::default()
         .manage(Mutex::new(Windows::default()))

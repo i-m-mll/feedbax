@@ -4,41 +4,53 @@ Feedbax Studio uses Tauri, macOS 14 or newer on Apple Silicon, and bundled CPyth
 
 The native build and Studio web styles use the signed shared window shell pinned in `vendor/window-shell`. Initialize that submodule before installing dependencies or building. For a local-only source, set the submodule URL for the checkout to the registered shell repository and initialize with Git's file transport allowed for that command. The native receipt records the pin.
 
-## Build a private candidate
+## The installed app
 
-From a clean commit on an Apple Silicon build Mac with Xcode command-line tools, Rust, Bun and uv, install the two locked Bun environments and run the native and bundle phases.
+`~/Applications/Feedbax Studio.app` is the one installed Studio. It is the build of `develop`, with identifier `org.feedbax.studio`, the Apple Development identity of team `5N6K6Y3R5N`, and state in `~/.feedbax`. Its path, identifier and signing identity never change between builds, so its Dock tile, Open Recent, restored windows, Login Items approval and privacy grants carry across replacements.
+
+After each merge, the `.worktree.yaml` post-merge hook runs `desktop/deploy.py detach`. Deploy compares the commit recorded in the installed app with `develop`. The app is current when none of `feedbax/`, `web/`, `desktop/`, `vendor/window-shell`, `pyproject.toml` or `uv.lock` differ between them. Otherwise it builds the repository root checkout, which must be clean and at `develop`, and installs the build with `--jobs defer`. If Studio's window is open or runs are active, deploy posts one notification and installs after the window closes and the runs finish; it never stops runs. A deploy requested while another is running hands its request to the running one, which then installs the newest `develop`. A failure opens or comments on the ledger issue "Studio deploy of develop failed". Run `uv run python desktop/deploy.py` to reconcile in the foreground. The log, release cache and inputs live in `~/.cache/feedbax-deploy`.
+
+Deploy derives every build input:
+
+- **Signing identity.** The one valid Apple Development certificate of the team named in `deploy.py`.
+- **Numerical wheels.** `package.py wheels` downloads the `jax`, `jaxlib`, `mujoco-core` and `mujoco-mjx` wheels at the URLs and hashes in `uv.lock`, once per lock.
+- **RunPod `uv`.** The official Linux x86-64 release of the version pinned in `feedbax/desktop/venue_release.py`, checked against the pinned SHA-256.
+
+`uv run python desktop/deploy.py inputs` prints them as `STUDIO_*` exports for a fixture build.
+
+Builds of other branches are never installed at that path. They are fixtures.
+
+## Fixtures
+
+A fixture is a build of any commit with its own identifier `org.feedbax.studio.fixture.<name>`, installed with its state in one folder, `~/.feedbax-fixtures/<name>/`. Its own identifier keeps its launch agent, Login Items approval, privacy grants, preferences and WebKit data apart from the installed app and from other fixtures. While a fixture is installed it also claims `.feedbax` documents, so check its document handling with Open With or `open -a`, and remove it before the session that installed it reports.
+
+From a clean commit, with the desktop and web Bun environments installed:
 
 ```sh
-(cd desktop && bun install --frozen-lockfile)
-(cd web && bun install --frozen-lockfile)
+eval "$(uv run python desktop/deploy.py inputs)"
 uv run --no-project --with packaging==26.3 python desktop/package.py native
 uv run --no-project --with packaging==26.3 python desktop/package.py bundle \
-  --output .desktop-build/candidate --build-number 1 \
-  --numerical-manifest "$STUDIO_NUMERICAL_MANIFEST" \
-  --runpod-uv "$STUDIO_RUNPOD_UV" \
+  --output .desktop-build/candidate --build-number 1 --fixture-name <name> \
+  --numerical-manifest "$STUDIO_NUMERICAL_MANIFEST" --runpod-uv "$STUDIO_RUNPOD_UV" \
   --signing-identity "$STUDIO_SIGNING_IDENTITY"
-```
-
-Use an exact Apple Development certificate name or fingerprint for a private candidate. Passing `-` requests ad-hoc signing explicitly. Both are private build classes. Public distribution requires Developer ID, notarization and quarantine first-launch qualification. Allow a separate bounded window for the first Cargo compile.
-
-The native phase uses Cargo's normal target reuse. Bundle assembly checks the recorded native inputs and launcher digest, then runs Tauri's bundle phase without recompilation. The release directory contains the signed ZIP and a receipt binding it to the source commit, native payload, wheel closure and signing identity. Use a new output path and increment the build number for a replacement release.
-
-For a private fixture, add `--fixture-name <unique-name> --fixture-root <absolute-path>` to the bundle phase. Both releases in a replacement exercise must use the same fixture name and state root. Keep the absolute root short enough for the macOS Unix socket address limit.
-
-Every bundle uses the locked `mjx` extra. Set `STUDIO_NUMERICAL_MANIFEST` to the qualified `feedbax.desktop.wheels.v1` manifest for `aarch64-apple-darwin`, with its wheel files staged alongside it. The manifest declares `runtime` and attests the exact filenames and SHA-256 values for `jax`, `jaxlib`, `mujoco-core` and `mujoco-mjx` under `wheels`. Bundle assembly requires these inputs to match the selected lock closure before it assembles the app. The sealed dependency inventory reports the MJX JAX provider on CPU.
-
-## Install and replace
-
-```sh
 ditto -x -k .desktop-build/candidate/Feedbax-Studio-macos-arm64.zip "$STUDIO_UNPACK_DIR"
-"$STUDIO_UNPACK_DIR/Feedbax Studio.app/Contents/MacOS/feedbax-studio" install "$STUDIO_APP_PATH" \
+mv "$STUDIO_UNPACK_DIR/Feedbax Studio.app" "$STUDIO_UNPACK_DIR/Feedbax Studio"
+"$STUDIO_UNPACK_DIR/Feedbax Studio/Contents/MacOS/feedbax-studio" install \
   --archive .desktop-build/candidate/Feedbax-Studio-macos-arm64.zip \
   --receipt .desktop-build/candidate/receipt.json --jobs defer
 ```
 
-The install command verifies the supplied archive and signed app, registers its background item and waits for the installed service's exact release identity. Open the installed app through Finder after installation. For a replacement, quit Studio first. With `--jobs defer`, active jobs prevent replacement. Select `--jobs checkpoint` to request a cooperative stop or `--jobs force` to terminate active work explicitly. Preserve the release archive and receipt together.
+The fixture name is lowercase words joined by hyphens, short enough that its control socket path fits the macOS limit; the bundle phase refuses a longer one. Renaming the unpacked app keeps Launch Services from recording it, since running any program inside a folder named `*.app` registers that folder. `uv run python desktop/fixture.py list` shows the installed fixtures and `uv run python desktop/fixture.py remove <name>` (or `--all`) removes one with its own uninstaller, including its folder and its files in `~/Library`. Deploy warns about fixtures installed for more than a day.
 
-Run the installer commands on the executable in the unpacked app. The executable uses its bundled interpreter and installer. Use `recover <app-path> --control <control-directory>` to continue or add `--rollback` to restore the previous bundle. The production control directory is `~/.feedbax/config/desktop-service`. A fixture uses `<fixture-root>/state/config/desktop-service`. If macOS requires background item approval, open Login Items in System Settings, enable the item and run recovery. The `uninstall <app-path>` operation stops and unregisters Studio and removes the app. The same job dispositions apply.
+Passing `-` as the signing identity requests ad-hoc signing for a fixture. Public distribution requires Developer ID, notarization and quarantine first-launch qualification.
+
+## Building and installing
+
+The native phase uses Cargo's normal target reuse; the first compile took 158 seconds with two jobs. Bundle assembly checks the recorded native inputs and launcher digest, then runs Tauri's bundle phase without recompilation, and took 75 seconds. Every bundle uses the locked `mjx` extra; the numerical manifest attests the exact filenames and SHA-256 values of the four MJX wheels, and bundle assembly requires them to match the lock closure. The release directory contains the signed ZIP and a receipt binding it to the source commit, native payload, wheel closure and signing identity.
+
+`install` derives its destination from the release: `~/Applications/Feedbax Studio.app` for `org.feedbax.studio` and `~/.feedbax-fixtures/<name>/Feedbax Studio.app` for a fixture. It verifies the archive and signed app, registers the background item and waits for the installed service's exact release identity. With `--jobs defer`, an open Studio window or active jobs prevent replacement. Select `--jobs checkpoint` to request a cooperative stop or `--jobs force` to terminate active work explicitly.
+
+Use `recover <app-path> --control <control-directory>` to continue an interrupted installation, or add `--rollback` to restore the previous bundle. The production control directory is `~/.feedbax/config/desktop-service`, and a fixture's is `~/.feedbax-fixtures/<name>/state/config/desktop-service`. If macOS requires background item approval, open Login Items in System Settings, enable the item and run recovery. `uninstall <app-path>` stops and unregisters Studio and removes the app, identifying the release from its manifest so that a damaged seal does not prevent removal. It preserves the installed app's data and removes a fixture's.
 
 ## Service and data
 
