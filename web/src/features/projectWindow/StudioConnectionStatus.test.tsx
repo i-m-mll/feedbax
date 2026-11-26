@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 let connection: typeof import('@/api/connection');
@@ -24,38 +24,39 @@ const elapse = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 const answers = () => health.mockImplementation(async () => new Response('{}'));
 const refuses = () => health.mockRejectedValue(new TypeError('Failed to fetch'));
 
-it('says nothing while connected or within a second of a loss, then shows the loss steadily until the window connects', async () => {
+it('shows nothing while connected or within a second of a loss, then one steady alert until the window connects', async () => {
   answers();
-  render(<StudioConnectionStatus />);
+  const { container } = render(<StudioConnectionStatus />);
   await elapse(500);
   act(() => connection.streamChanged(true));
   await elapse(5000);
-  expect(screen.queryByRole('alert')).toBeNull();
+  expect(container.childNodes).toHaveLength(0);
 
   act(() => connection.streamChanged(false));
   act(() => connection.serviceDidNotRespond());
   await elapse(500);
   act(() => connection.streamChanged(true));
   await elapse(5000);
-  expect(screen.queryByRole('alert')).toBeNull();
+  expect(container.childNodes).toHaveLength(0);
 
   // The service answers its health, but the event stream stays refused.
   act(() => connection.streamChanged(false));
   act(() => connection.serviceDidNotRespond());
   await elapse(500);
-  expect(screen.queryByRole('alert')).toBeNull();
+  expect(container.childNodes).toHaveLength(0);
   await elapse(600);
   const alert = screen.getByRole('alert');
+  expect([...container.childNodes]).toEqual([alert]);
+  expect(within(alert).getAllByRole('button')).toHaveLength(1);
   for (const retry of [refuses, answers, refuses, answers]) {
     retry();
     act(() => connection.retryConnection());
     act(() => connection.serviceDidNotRespond());
     await elapse(300);
-    expect(screen.getByRole('alert')).toBe(alert);
+    expect([...container.childNodes]).toEqual([alert]);
   }
-  expect(screen.queryByRole('status')).toBeNull();
 
   act(() => connection.serviceResponded());
   act(() => connection.streamChanged(true));
-  expect(screen.queryByRole('alert')).toBeNull();
+  expect(container.childNodes).toHaveLength(0);
 });
