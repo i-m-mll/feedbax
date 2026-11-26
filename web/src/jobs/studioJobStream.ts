@@ -84,8 +84,7 @@ class JobStreamHub {
             hub.topicsChanged();
             break;
           case 'retry':
-            if (hub.holding) hub.reconcile(true);
-            else hub.channel.postMessage({ type: 'retry' } satisfies Broadcast);
+            hub.retry();
             break;
           case 'seen':
             hub.publish({ type: 'seen', jobId: command.jobId });
@@ -97,6 +96,12 @@ class JobStreamHub {
       },
     };
     return port;
+  }
+
+  /** Reopens the stream now instead of at the next backoff step. */
+  retry() {
+    if (this.holding) this.reconcile(true);
+    else this.channel.postMessage({ type: 'retry' } satisfies Broadcast);
   }
 
   private subscribe(port: StudioJobPort, topic: Topic) {
@@ -360,6 +365,7 @@ let hub: JobStreamHub | undefined;
  */
 export const leaveJobStream = () => hub?.hide();
 export const rejoinJobStream = () => hub?.show();
+export const retryJobStream = () => hub?.retry();
 
 /** Opens a subscriber's port to the window's job stream. */
 export function openJobPort(): StudioJobPort {

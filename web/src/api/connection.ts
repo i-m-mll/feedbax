@@ -5,15 +5,15 @@ import { reconnectDelay } from './backoff';
  * The window's connection to the Studio service. It is connected only while its requests are
  * answered and its event stream is open; it is unreachable while a request goes unanswered and
  * the service's health does not answer either. `since` is when the window last stopped being
- * connected: page load, or the loss. Connecting is never shown; it only holds gestures until the
- * window settles.
+ * connected: page load, or the loss. Connecting is never shown; it holds gestures until the window
+ * settles.
  */
 export type StudioConnection =
   | { kind: 'connected' }
   | { kind: 'connecting'; since: number }
   | { kind: 'unreachable'; since: number };
 
-/** How long a loss lasts before the window says the service is unreachable. */
+/** How long the window goes unconnected before it says the service is unreachable. */
 const unreachableGraceMs = 1000;
 const probeTimeoutMs = 5000;
 
@@ -32,22 +32,26 @@ function notify() {
 }
 
 /**
- * A loss shows as unreachable once the health probe has failed during it and it has lasted the
- * grace period; it stays shown until the window is connected again, however the retries go.
+ * A window that has not been connected for the grace period, at load or after a loss, shows the
+ * service as unreachable, whatever the cause; it stays shown until the window is connected again.
  */
-function publish(next: StudioConnection) {
-  state = next;
-  if (next.kind === 'connected') {
+function showUnreachable() {
+  if (state.kind === 'connected') {
     clearTimeout(unreachableTimer);
     unreachableTimer = undefined;
     unreachableShown = false;
-  } else if (next.kind === 'unreachable' && !unreachableShown && unreachableTimer === undefined) {
+  } else if (!unreachableShown && unreachableTimer === undefined) {
     unreachableTimer = setTimeout(() => {
       unreachableTimer = undefined;
       unreachableShown = true;
       notify();
-    }, Math.max(0, next.since + unreachableGraceMs - Date.now()));
+    }, Math.max(0, state.since + unreachableGraceMs - Date.now()));
   }
+}
+
+function publish(next: StudioConnection) {
+  state = next;
+  showUnreachable();
   notify();
 }
 
@@ -56,6 +60,8 @@ function settle() {
   if (kind === state.kind) return;
   publish(kind === 'connected' ? { kind } : { kind, since: state.kind === 'connected' ? Date.now() : state.since });
 }
+
+showUnreachable();
 
 function schedule(delay: number) {
   clearTimeout(timer);

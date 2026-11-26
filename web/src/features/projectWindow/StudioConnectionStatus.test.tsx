@@ -24,38 +24,37 @@ const elapse = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 const answers = () => health.mockImplementation(async () => new Response('{}'));
 const refuses = () => health.mockRejectedValue(new TypeError('Failed to fetch'));
 
-it('never says it is connecting, and shows a lost service steadily until the window connects again', async () => {
+it('says nothing while connected or within a second of a loss, then shows the loss steadily until the window connects', async () => {
+  answers();
   render(<StudioConnectionStatus />);
+  await elapse(500);
+  act(() => connection.streamChanged(true));
   await elapse(5000);
-  expect(screen.queryByRole('status')).toBeNull();
   expect(screen.queryByRole('alert')).toBeNull();
 
-  act(() => connection.streamChanged(true));
-  answers();
   act(() => connection.streamChanged(false));
   act(() => connection.serviceDidNotRespond());
+  await elapse(500);
+  act(() => connection.streamChanged(true));
   await elapse(5000);
-  expect(screen.queryByRole('status')).toBeNull();
   expect(screen.queryByRole('alert')).toBeNull();
 
-  act(() => connection.streamChanged(true));
-  refuses();
+  // The service answers its health, but the event stream stays refused.
   act(() => connection.streamChanged(false));
   act(() => connection.serviceDidNotRespond());
   await elapse(500);
   expect(screen.queryByRole('alert')).toBeNull();
-  await elapse(1000);
+  await elapse(600);
   const alert = screen.getByRole('alert');
-  for (const retry of [answers, refuses, answers, refuses]) {
+  for (const retry of [refuses, answers, refuses, answers]) {
     retry();
     act(() => connection.retryConnection());
     act(() => connection.serviceDidNotRespond());
     await elapse(300);
     expect(screen.getByRole('alert')).toBe(alert);
-    expect(screen.queryByRole('status')).toBeNull();
   }
+  expect(screen.queryByRole('status')).toBeNull();
 
-  answers();
   act(() => connection.serviceResponded());
   act(() => connection.streamChanged(true));
   expect(screen.queryByRole('alert')).toBeNull();
