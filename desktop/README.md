@@ -27,7 +27,7 @@ A fixture is a build of any commit with its own identifier `org.feedbax.studio.f
 From a clean commit, with the desktop and web Bun environments installed:
 
 ```sh
-eval "$(uv run python desktop/deploy.py inputs)"
+inputs="$(uv run python desktop/deploy.py inputs)" && eval "$inputs"
 uv run --no-project --with packaging==26.3 python desktop/package.py native
 uv run --no-project --with packaging==26.3 python desktop/package.py bundle \
   --output .desktop-build/candidate --build-number 1 --fixture-name <name> \

@@ -2,7 +2,7 @@
 
 `deploy.py` reconciles once in the foreground. `deploy.py detach` starts the same reconciliation
 in its own session, logging to the deploy cache and filing failures in the ledger; the post-merge
-hook runs it. `deploy.py inputs` prints the build inputs for a fixture build.
+hook runs it. `deploy.py inputs` prints the build inputs for a fixture build of its own checkout.
 """
 
 from __future__ import annotations
@@ -348,7 +348,7 @@ def main() -> None:
     root, cache = repository(), state()
     cache.mkdir(parents=True, exist_ok=True)
     if args.action == "inputs":
-        inputs = Inputs.resolve(root, cache)
+        inputs = Inputs.resolve(Path(__file__).resolve().parents[1], cache)
         for name, value in (
             ("STUDIO_SIGNING_IDENTITY", inputs.signing_identity),
             ("STUDIO_NUMERICAL_MANIFEST", inputs.numerical_manifest),
