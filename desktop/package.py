@@ -83,12 +83,28 @@ def clean_revision() -> str:
     return git("rev-parse", "HEAD^{commit}")
 
 
+ICON_CANVAS = 1024
+ICON_BODY = 824
+ICON_BODY_RADIUS = 185.4
+ICON_ARTWORK = 700
+
+
 def desktop_icon_source() -> bytes:
+    """The app icon: the artwork centred on a white body on the macOS icon grid."""
+    svg = "{http://www.w3.org/2000/svg}"
+    icon = ElementTree.Element(
+        f"{svg}svg", width=str(ICON_CANVAS), height=str(ICON_CANVAS), viewBox=f"0 0 {ICON_CANVAS} {ICON_CANVAS}",
+    )
+    body = (ICON_CANVAS - ICON_BODY) / 2
+    ElementTree.SubElement(
+        icon, f"{svg}rect", x=str(body), y=str(body), width=str(ICON_BODY), height=str(ICON_BODY),
+        rx=str(ICON_BODY_RADIUS), fill="white",
+    )
     artwork = ElementTree.parse(ROOT / "web/public/icon.svg").getroot()
-    artwork.insert(0, ElementTree.Element(
-        "{http://www.w3.org/2000/svg}rect", width="100%", height="100%", fill="white",
-    ))
-    return ElementTree.tostring(artwork)
+    inset = (ICON_CANVAS - ICON_ARTWORK) / 2
+    artwork.attrib.update(x=str(inset), y=str(inset), width=str(ICON_ARTWORK), height=str(ICON_ARTWORK))
+    icon.append(artwork)
+    return ElementTree.tostring(icon)
 
 
 def checked_window_shell() -> str:
