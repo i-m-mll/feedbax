@@ -2,9 +2,9 @@ import { appTip } from "@window-shell/browser/tooltip";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { StudioCollectionProgress, StudioRunProgress, StudioRunStatus } from "@/components/activity/StudioRunStatus";
-import { studioBytes, studioName, studioRunReason, studioRunStatus } from "@/components/activity/studioVocabulary";
+import { studioBytes, studioDateTime, studioDuration, studioName, studioRunReason, studioRunStatus } from "@/components/activity/studioVocabulary";
 import { StatusMark, statusCounted, uncountedRun } from "@/components/ui/StatusMark";
-import type { PlanRunView, PlanStepView, PlanSweepView } from "@/features/pipeline/planView";
+import type { PlanEvaluationRecord, PlanRunView, PlanStepView, PlanSweepView } from "@/features/pipeline/planView";
 import {
   selectionButton,
   selectedRuns,
@@ -25,6 +25,19 @@ const gutter = "pl-1 pr-2 text-right";
 /** The controls inside a run's row; a press anywhere else on the row chooses the run. */
 const rowControls = "button, a, input, select, textarea, [role=button], [role=menuitem], [contenteditable=true]";
 
+/** What an Evaluate's run table shows of each run's retained result, after its status. */
+const recordColumns = ["trials", "replicates", "duration", "finished", "size"] as const;
+const count = new Intl.NumberFormat();
+
+function recordCell({ trials, replicates, span, sizeBytes }: PlanEvaluationRecord, column: typeof recordColumns[number]) {
+  switch (column) {
+    case "trials": return trials === undefined ? null : count.format(trials);
+    case "replicates": return replicates === undefined ? null : count.format(replicates);
+    case "duration": return span && studioDuration((span.endMs - span.startMs) / 1000);
+    case "finished": return span && studioDateTime(span.endMs);
+    case "size": return studioBytes(sizeBytes);
+  }
+}
 
 export interface RunSelectionProps {
   step: PlanStepView;
@@ -139,8 +152,8 @@ export function StudioRunTable({ step, state, onSelectionChange, rows, related, 
   }
   const relatedIds = related.get(step.id);
   const items = virtual.getVirtualItems();
-  const measure = step.kind === "evaluate" ? "size" : "progress";
-  const width = sweeps.length + (showVariant ? 1 : 0) + (named ? 1 : 0) + 3;
+  const evaluates = step.kind === "evaluate";
+  const width = sweeps.length + (showVariant ? 1 : 0) + (named ? 1 : 0) + (evaluates ? recordColumns.length + 2 : 3);
   const cellFocus = "outline-none focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-shell-accent";
   const first = items[0];
   const last = items[items.length - 1];
@@ -154,7 +167,8 @@ export function StudioRunTable({ step, state, onSelectionChange, rows, related, 
           ...named ? [{ least: "6rem", greatest: "16rem" }] : [],
           ...showVariant ? [{ least: "6rem" }] : [],
           ...sweeps.map(() => ({ least: "6rem" })),
-          { least: "8rem", greatest: "28rem" }, { least: "8rem" },
+          { least: "8rem", greatest: "28rem" },
+          ...evaluates ? recordColumns.map(() => ({ least: "5rem" })) : [{ least: "8rem" }],
         ]}
         held={named ? 2 : 1}
         box={{ ref: scroll, axis: "both", className: `${fillSlot ? "h-full" : "max-h-96"} [--fade-inset-top:var(--row-height)]` }}>
@@ -165,7 +179,8 @@ export function StudioRunTable({ step, state, onSelectionChange, rows, related, 
             {showVariant && <TableHeaderCell scope="col">{studioName("variant")}</TableHeaderCell>}
             {sweeps.map((sweep) => <AxisHead key={sweep.id} step={step.id} sweep={sweep} axisMenu={axisMenu} />)}
             <TableHeaderCell scope="col">{studioName("status")}</TableHeaderCell>
-            <TableHeaderCell scope="col">{studioName(measure)}</TableHeaderCell>
+            {(evaluates ? recordColumns : ["progress"] as const).map((column) =>
+              <TableHeaderCell key={column} scope="col">{studioName(column)}</TableHeaderCell>)}
           </tr>
         </thead>
         <tbody>
@@ -236,12 +251,17 @@ export function StudioRunTable({ step, state, onSelectionChange, rows, related, 
                       onClick={() => onSelectionChange(selectStep(state, run.blockedBy!.stepId))}>{run.blockedBy.label}</Button>}
                   </span>
                 </TableCell>
-                <TableCell tabIndex={-1} className={cellFocus}>
+                {evaluates ? recordColumns.map((column) => (
+                  <TableCell key={column} tabIndex={-1} className={`${cellFocus} tabular-nums`} data-run-record={column}>
+                    {column === "size" && run.status === "collecting"
+                      ? <StudioCollectionProgress progress={run.collectionProgress} />
+                      : run.record && recordCell(run.record, column)}
+                  </TableCell>
+                )) : <TableCell tabIndex={-1} className={cellFocus}>
                   {(run.status === "running" || run.status === "stopped") && run.progress &&
                     <StudioRunProgress progress={run.progress} etaSeconds={run.status === "running" ? run.etaSeconds : undefined} />}
                   {run.status === "collecting" && <StudioCollectionProgress progress={run.collectionProgress} />}
-                  {run.sizeBytes !== undefined && studioBytes(run.sizeBytes)}
-                </TableCell>
+                </TableCell>}
               </TableRow>} />
             );
           })}

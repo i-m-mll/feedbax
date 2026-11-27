@@ -424,6 +424,9 @@
     "maximum": "Maximum",
     "replay": "Replay",
     "replicate": "Replicate",
+    "replicates": "Replicates",
+    "duration": "Duration",
+    "finished": "Finished",
     "timing": "Timing",
     "addDelay": "Add Delay",
     "addHold": "Add Hold",
@@ -537,6 +540,7 @@
   },
   "unit": {
     "second": "s",
+    "hour": "h",
     "day": "d",
     "minute": "min",
     "meter": "m",

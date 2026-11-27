@@ -1,12 +1,21 @@
 import { useState, type ReactNode } from 'react';
 import { studioStep } from '@/components/activity/studioVocabulary';
-import { Menu, MenuContent, MenuItem, type MenuContentProps } from '@/components/ui/Menu';
+import { Menu, MenuContent, MenuItem, MenuSubmenu, type MenuContentProps } from '@/components/ui/Menu';
 import { gestureContext } from '@/features/projectWindow/heldGestures';
 import type { StepKind } from '@/generated/studioContracts';
 
 export const stepKinds = ['train', 'synthesize', 'evaluate', 'analyze', 'report'] as const satisfies readonly StepKind[];
+/** One of the things a kind asks for before a step of it is made, such as a Synthesize step's method. */
+export interface StepChoice {
+  readonly key: string;
+  readonly label: string;
+}
+
+/** How a step of one kind is made: at once, or from one of the choices it asks for. */
+export type StepCreation = (() => void) | { readonly choices: readonly StepChoice[]; create(choice: string): void };
+
 /** The kinds that can be created at one place, each with its action. */
-export type StepInsertion = Readonly<Partial<Record<StepKind, () => void>>>;
+export type StepInsertion = Readonly<Partial<Record<StepKind, StepCreation>>>;
 
 type Point = { x: number; y: number };
 let origin: Element | Point | null = null;
@@ -66,8 +75,17 @@ export function useStepInsertMenu(): { open(insertion: StepInsertion): void; men
         finalFocus={request.returnFocus instanceof HTMLElement ? { current: request.returnFocus } : true}>
         {stepKinds.map((kind) => {
           const { Icon, tint, name } = studioStep(kind);
-          return <MenuItem key={kind} data-step-insert={kind} glyph={<Icon aria-hidden="true" style={{ color: tint }} />}
-            disabled={!request.insertion[kind]} onClick={request.insertion[kind]}>{name}</MenuItem>;
+          const glyph = <Icon aria-hidden="true" style={{ color: tint }} />;
+          const creation = request.insertion[kind];
+          if (creation && typeof creation !== 'function') {
+            return <MenuSubmenu key={kind} data-step-insert={kind} glyph={glyph} label={name} disabled={!creation.choices.length}>
+              {creation.choices.map(({ key, label }) => (
+                <MenuItem key={key} data-step-choice={key} onClick={() => creation.create(key)}>{label}</MenuItem>
+              ))}
+            </MenuSubmenu>;
+          }
+          return <MenuItem key={kind} data-step-insert={kind} glyph={glyph}
+            disabled={!creation} onClick={creation}>{name}</MenuItem>;
         })}
       </MenuContent>}
     </Menu>

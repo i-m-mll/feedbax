@@ -42,6 +42,7 @@ import { useElementSize } from '@/hooks/useElementSize';
 import type { PlanStepView, PlanView, RunAddress } from '@/features/pipeline/planView';
 import {
   extendsSelection,
+  emptyPipelineSelection,
   selectionButton,
   indexPlanLineage,
   lineageRoots,
@@ -422,7 +423,9 @@ export const StepCard = memo(function StepCard({
         {related > 0 && <span aria-hidden="true" className="block border-t-[1.5px] border-dotted border-shell-foreground"
           style={{ width: `${100 * related / step.runs.length}%` }} />}
       </div> : <>
-      {step.method && <p className="-mt-1 truncate px-3 pb-1 text-xs text-shell-muted">{step.method}</p>}
+      {step.detail && <p data-map-detail className="-mt-1 truncate px-3 pb-1 text-xs">
+        <span className="text-shell-muted">{studioName(step.detail.name)}</span> {step.detail.value}
+      </p>}
       <div className="space-y-2 px-3 pb-2 empty:hidden">
         <PipelineRunMarks
           step={step}
@@ -480,7 +483,7 @@ function MapDiagram({
   layout,
   card,
   fullSteps,
-  clearFocus,
+  clearSelection,
   strongEdges,
   viewportRef,
   fitReady,
@@ -490,7 +493,8 @@ function MapDiagram({
   card: (step: PlanStepView, compact: boolean) => ReactNode;
   /** In compact density, the steps whose cards stay full: the primary step, and the step whose runs a rule is picking. */
   fullSteps: ReadonlySet<string>;
-  clearFocus: () => void;
+  /** Choosing empty space clears the selection. */
+  clearSelection: () => void;
   strongEdges: ReadonlySet<string>;
   viewportRef?: Ref<CanvasViewport>;
   fitReady?: boolean;
@@ -590,7 +594,7 @@ function MapDiagram({
     <div ref={ref} className="min-h-0 min-w-0 flex-1" data-map-canvas>
       <StudioCanvas contentBounds={bounds} viewportRef={viewportRef} navigateContent minZoom={0.02} refit="overflow"
         fitReady={fitReady !== false && geometry?.compact === compact && !!width && !!height}
-        elementsSelectable={false} nodesFocusable={false} edgesFocusable={false} onPaneClick={clearFocus}>
+        elementsSelectable={false} nodesFocusable={false} edgesFocusable={false} onPaneClick={clearSelection}>
         <ViewportPortal>
           <div ref={setGrid} {...wireEvents} className="pointer-events-none relative isolate"
             style={{ width: placement.width, height: placement.height }}>
@@ -867,6 +871,9 @@ export function StudioPipelineMap({
   const clearFocus = useCallback(() => {
     if (current.current.focus) onSelectionChange({ ...current.current, focus: null });
   }, [onSelectionChange]);
+  const clearSelection = useCallback(() => {
+    if (current.current.selection || current.current.focus) onSelectionChange(emptyPipelineSelection);
+  }, [onSelectionChange]);
   const layout = useMemo(() => layoutPipelineMap(plan), [plan]);
   const root = useRef<HTMLElement>(null);
   useRenameFocus(rename, root);
@@ -945,7 +952,7 @@ export function StudioPipelineMap({
               stepMenu={stepMenu}
             />
           )}
-          <ReactFlowProvider><MapDiagram layout={layout} clearFocus={clearFocus} fullSteps={fullSteps}
+          <ReactFlowProvider><MapDiagram layout={layout} clearSelection={clearSelection} fullSteps={fullSteps}
             strongEdges={strongEdges} viewportRef={viewportRef} fitReady={fitReady} wiring={wiring}
             card={(step, compact) => step.adding ? <AddingCard step={step} compact={compact} /> : (
               <StepCard
