@@ -3,12 +3,12 @@ import { StatusMark } from '@/components/ui/StatusMark';
 import type { StoreTransferProgress, StudioActivityJob } from '@/generated/studioContracts';
 import {
   studioBytes,
+  studioDuration,
   studioName,
   studioFormat,
   studioReason,
   studioRunPhase,
   studioRunStatus,
-  studioUnit,
   type StudioResultState,
 } from './studioVocabulary';
 
@@ -64,9 +64,7 @@ export function StudioRunProgress({
         <span>{integer.format(completed)} / {integer.format(total)}</span>
         {etaSeconds != null && Number.isFinite(etaSeconds) && (
           <span aria-label={studioName('remaining')}>
-            {etaSeconds < 60
-              ? `${integer.format(Math.ceil(etaSeconds))} ${studioUnit('second')}`
-              : `${integer.format(Math.ceil(etaSeconds / 60))} ${studioUnit('minute')}`}
+            {studioDuration(Math.ceil(etaSeconds))}
           </span>
         )}
       </div>

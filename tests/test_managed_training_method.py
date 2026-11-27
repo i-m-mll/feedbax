@@ -4,6 +4,7 @@ from copy import deepcopy
 import json
 import os
 from pathlib import Path
+import sys
 import shutil
 import signal
 
@@ -170,7 +171,7 @@ def test_external_adversarial_method_resumes_and_supplies_its_model(request, tmp
     project = "adversarial"
     plan = _write_project(folders, project, tmp_path / "source-results")
     source = ImmutableArtifactBlobProvider(plan.store_path)
-    venue = HostClient(tmp_path / "venue-host")
+    venue = HostClient(tmp_path / "venue-host", interpreter=Path(sys.executable))
     venue_jobs = JobService(venue, registries)
     try:
         venue.policy(compute=1)

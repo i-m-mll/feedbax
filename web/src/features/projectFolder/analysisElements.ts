@@ -1,6 +1,5 @@
 import type { Base, Document, JsonValue } from '@/generated/studioContracts';
 import { documentPayload, stepDocument } from './documentPayload';
-import { documentsOfRole } from './useProjectDocuments';
 
 type Documents = Readonly<Record<string, Document>> | null | undefined;
 type Composed = Readonly<Record<string, JsonValue>> | undefined;
@@ -12,12 +11,6 @@ function payloadElements(payload: JsonValue | undefined): Readonly<Record<string
     return members && typeof members === 'object' && !Array.isArray(members) ? members as Record<string, unknown> : {};
   };
   return { ...section('operations'), ...section('views') };
-}
-
-/** The keys of every operation and figure the project's Analysis documents hold, none of which a new key can be. */
-export function heldElementKeys(documents: Documents, composed: Composed) {
-  return new Set(documentsOfRole({ documents }, 'analysis')
-    .flatMap((name) => Object.keys(payloadElements(documentPayload(documents, composed, name)))));
 }
 
 /** The label of operation or figure `element` of the Analysis document step `step` of `project` reads. */

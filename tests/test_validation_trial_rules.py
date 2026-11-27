@@ -88,7 +88,8 @@ def test_validation_values_must_be_defined_constants(expression):
 
 def test_family_and_listed_trials_lower_and_run_identically_in_generated_order():
     family = _task({"reach": {
-        "label": "Reach {direction}, repeat {repeat}",
+        "label": "Reach trials",
+        "member_label": "Reach {direction}, repeat {repeat}",
         "over": {"direction": "0..1", "repeat": "0..1"},
         "variables": {"assigned": "polar(0.15 m, direction * 90°)"},
         "epoch_steps": {"prep": "1 + repeat * 2"},
@@ -130,7 +131,7 @@ def test_family_and_listed_trials_lower_and_run_identically_in_generated_order()
 
 
 def test_structural_error_uses_the_authored_member_and_its_failing_combination():
-    task = _task({"check": {"label": "Check {k}", "over": {"k": "1..2"}, "epoch_steps": {"prep": "4 % (k - 2)"}}})
+    task = _task({"check": {"label": "Check", "over": {"k": "1..2"}, "epoch_steps": {"prep": "4 % (k - 2)"}}})
     assert task.lower(first=True).validation_trials[0].epoch_steps == {"prep": 0}
     with pytest.raises(StoredTaskDraftError, match=r"zero.*k=2") as error:
         task.lower()
@@ -140,7 +141,7 @@ def test_structural_error_uses_the_authored_member_and_its_failing_combination()
 def test_authored_trial_rule_size_only_changes_with_the_count_digits():
     def authored(count):
         return _task({"cohort": {
-            "label": "Check {k}",
+            "label": "Check",
             "over": {"k": f"linspace(0, 1, {count})"},
             "variables": {"assigned": "k"},
         }})
@@ -153,9 +154,9 @@ def test_authored_trial_rule_size_only_changes_with_the_count_digits():
 
 
 def test_generated_labels_must_be_distinct_and_leave_trial_identity_unchanged():
-    members = {"reach": {"label": "Reach {k}", "over": {"k": "0..1"}}}
+    members = {"reach": {"label": "Reach", "over": {"k": "0..1"}}}
     original = _task(members)
-    renamed = _task({"reach": members["reach"] | {"label": "Goal {k}"}})
+    renamed = _task({"reach": members["reach"] | {"label": "Goal", "member_label": "Sample {k}"}})
     assert renamed.lower() == original.lower()
 
     duplicate = _task(members | {"plain": {"label": "Reach 1"}})

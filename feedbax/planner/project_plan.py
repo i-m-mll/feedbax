@@ -81,6 +81,7 @@ from feedbax.contracts.project_inputs import (
 )
 from feedbax.contracts.project_resolution import (
     BaseReaders,
+    missing_document_detail,
     LoadedModelRead,
     ProjectDiagnostic,
     ResolutionCode,
@@ -1017,7 +1018,7 @@ def _identified(
 ) -> tuple[_Members, dict[tuple[str, LabelName], str]]:
     """Give each step-valued label value an ID that digests the references of the members sharing it.
 
-    The ID names no step, so Change Key and Rename leave every request alone, while members from one step still
+    The ID names no step, so a new step key or label leaves every request alone, while members from one step still
     share one value. Two values whose members are the same requests, such as a step and its duplicate, are told
     apart by their order. A ``labelled`` role's members carry the IDs as labels, ahead of their other labels.
     """
@@ -1640,12 +1641,12 @@ def _trial_place(problem: Problem) -> tuple[str, tuple[str, ...]]:
 
 
 def _family_origins(
-    members: Mapping[str, StoredFamilyMember], keys: set[str], *, label_placeholders: bool,
+    members: Mapping[str, StoredFamilyMember], keys: set[str],
 ) -> dict[str, tuple[str, Mapping[str, str]]]:
     if not any(member.over for member in members.values()):
         return {}
     origins = {}
-    for member in expand_members(members, label_placeholders=label_placeholders):
+    for member in expand_members(members):
         if member.key in keys:
             if member.coordinates:
                 origins[member.key] = member.source_key, member.coordinate_names
@@ -1679,7 +1680,7 @@ def _authored_family_problems(
                     sources = {key: key.partition(f"--{axis}=")[0] for key in keys}
         else:
             members = StoredObjectiveDocument.model_validate(authored).terms
-        found = _family_origins(members, set(sources.values()), label_placeholders=role == "task")
+        found = _family_origins(members, set(sources.values()))
         origins[role, collection] = {key: found[source] for key, source in sources.items() if source in found}
 
     placed = []
@@ -2201,9 +2202,6 @@ class _PlanWork:
     external_reads: dict[str, dict[object, object]] = field(default_factory=dict)
 
 
-_EXTERNAL_READERS = ("external", "figure_external")
-
-
 def observe_plan_input[Key, T](reader: Callable[[Key], T], observations: dict[Key, object], name: Key) -> T:
     """Read ``name`` and record what was read, a failed read included, so a later compile can check it is unchanged."""
     try:
@@ -2215,12 +2213,21 @@ def observe_plan_input[Key, T](reader: Callable[[Key], T], observations: dict[Ke
     return value
 
 
+def observing_plan_inputs(readers: BaseReaders) -> tuple[BaseReaders, dict[str, dict[object, object]]]:
+    """``readers`` with every input reader recording what it reads, and the record they fill."""
+    observations: dict[str, dict[object, object]] = {kind: {} for kind in readers.inputs()}
+    return replace(readers, **{
+        kind: partial(observe_plan_input, reader, observations[kind]) for kind, reader in readers.inputs().items()
+    }), observations
+
+
 def same_plan_inputs(readers: BaseReaders, expected: Mapping[str, Mapping[object, object]]) -> bool:
-    """Whether every input a compile observed reads the same now."""
+    """Whether every input a compile observed reads the same now, from the same kinds of reader."""
+    inputs = readers.inputs()
+    if inputs.keys() != expected.keys():
+        return False
     for kind, observed in expected.items():
-        reader = getattr(readers, kind)
-        if reader is None:
-            return False
+        reader = inputs[kind]
         current: dict[object, object] = {}
         for name in observed:
             try:
@@ -5297,7 +5304,7 @@ class _Compiler:
                     ResolutionCode.BAD_REFERENCE, path, "Choose a Loaded Model document.", name,
                     missing_subject=reference.source.document if reference.source.unresolved else None,
                 )
-            document = compose_document(self.variants[variant].documents.get, reference.source.document, regions=self.regions)
+            document = compose_document(self.variants[variant].documents.get, reference.source.document, regions=self.regions, use="Loaded Model")
             if isinstance(document, ProjectDiagnostic):
                 return replace(document, path=path, step=name)
             try:
@@ -5354,10 +5361,12 @@ class _Compiler:
             subset_document = terms.subset
             if terms.unresolved:
                 return ProjectDiagnostic(
-                    ResolutionCode.MISSING_DOCUMENT, f"{path}.where", subset_document,
+                    ResolutionCode.MISSING_DOCUMENT, f"{path}.where", missing_document_detail("Subset"),
                     name, document=subset_document, missing_subject=subset_document,
                 )
-            document = compose_document(self.variants[variant].documents.get, subset_document, regions=self.regions)
+            document = compose_document(
+                self.variants[variant].documents.get, subset_document, regions=self.regions, use="Subset",
+            )
             if isinstance(document, ProjectDiagnostic):
                 return replace(document, path=f"{path}.where", step=name)
             try:
@@ -5635,13 +5644,7 @@ def compile_project(
         training_methods = load_application().bundle.training_methods
     if synthesis_methods is None and any(step.kind == "synthesize" for step in project.steps.values()):
         synthesis_methods = load_application().bundle.synthesis_methods
-    readers = replace(
-        readers,
-        external=cache(readers.external) if readers.external is not None else None,
-        figure_external=cache(readers.figure_external) if readers.figure_external is not None else None,
-        terminal_train=cache(readers.terminal_train) if readers.terminal_train is not None else None,
-        imported_model=cache(readers.imported_model) if readers.imported_model is not None else None,
-    )
+    readers = replace(readers, **{kind: cache(reader) for kind, reader in readers.inputs().items()})
     if capture_sources or memo is None or readers.run is not None or readers.row is not None:
         return _Compiler(
             project, readers, source_runs, operations=operations, components=components,
@@ -5655,11 +5658,7 @@ def compile_project(
     ticket, previous = memo._begin(authority)
     if not same_plan_inputs(readers, previous.external_reads):
         previous = _PlanWork()
-    external_reads: dict[str, dict[object, object]] = {}
-    for kind in _EXTERNAL_READERS:
-        if (reader := getattr(readers, kind)) is not None:
-            external_reads[kind] = {}
-            readers = replace(readers, **{kind: partial(observe_plan_input, reader, external_reads[kind])})
+    readers, external_reads = observing_plan_inputs(readers)
     compiler = _Compiler(
         project, readers, source_runs, previous, operations, components, functions, python_tasks=python_tasks,
         training_methods=training_methods, figure_templates=figure_templates, synthesis_methods=synthesis_methods,

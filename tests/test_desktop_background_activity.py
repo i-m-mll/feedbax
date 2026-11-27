@@ -316,7 +316,7 @@ def test_interrupted_owned_host_leaves_the_running_train_resumable_on_the_next_h
     runtime = os.path.realpath(sys.executable)
     release = Path(runtime).parent.parent
     monkeypatch.setenv("FEEDBAX_DESKTOP_RELEASE_ROOT", str(release))
-    host = HostClient(private_hosts / "host")
+    host = HostClient(private_hosts / "host", interpreter=Path(sys.executable))
     owner = host.ping()["pid"]
     attempt = replace(
         Job("attempt", "project", "train:attempt", minimal_worker.launch(tmp_path)),
@@ -381,7 +381,7 @@ def test_background_interrupt_retires_owned_host_and_resumes_exact_train(tmp_pat
     _project(projects / "reach", batches=1000)
     folders = ProjectFolderService(projects)
     app = create_app(projects_dir=projects, desktop_release=release)
-    host = HostClient(root)
+    host = HostClient(root, interpreter=Path(sys.executable))
     owner = host.ping()["pid"]
     plan = folders.read_plan("reach", revision=None)
     try:

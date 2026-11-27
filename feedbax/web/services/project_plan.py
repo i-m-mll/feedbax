@@ -54,6 +54,7 @@ from feedbax.contracts.jobs import (
     StudioProjectWindowMapProblem,
     StudioProjectWindowMapRow,
     StudioProjectWindowMapStep,
+    StudioStepEditor,
     StudioProjectWindowMapSubset,
     StudioEvaluationCheckpointSeries,
     StudioEvaluationObjectiveSeries,
@@ -71,6 +72,8 @@ from feedbax.contracts.jobs import (
     StudioSavedTrainRuns,
     StudioTrialName,
 )
+from feedbax.contracts.project import InlineBase, Step
+from feedbax.contracts.rollout import ROLLOUT_TYPE
 from feedbax.contracts.project_inputs import (
     BatchCheckpoint, BoundRank, InputBinding, SelectedAxisValue, StepReference, SubsetTerms,
     producer_member_key, subset_to_rows,
@@ -97,7 +100,7 @@ from feedbax.contracts.project_resolution import ProjectDiagnostic
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.result_address import parse_labels
 from feedbax.contracts.project_sweep import (
-    CheckpointRuleAxis, SetAxis, authored_sweep_axis_name, axis_coordinates, model_field_target, sweep_value_name,
+    Axis, CheckpointRuleAxis, GeneratedAxis, InputAxis, NamedAxis, SetAxis, authored_sweep_axis_name, axis_coordinates, model_field_target, sweep_value_name,
 )
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.run_rule import (
@@ -518,6 +521,9 @@ class ProjectPlanRead:
                     status_counts=dict(counts[variant, step_id]),
                     axes=axes(variant, step_id),
                     rule_metrics=sorted(rule_metrics[variant, step_id]),
+                    editors=step_editors(
+                        project.steps.get(step_id) if (project := plan.variant_projects.get(variant)) else None,
+                    ),
                 )
                 for (variant, step_id), step in plan.steps.items() if includes(variant)
             ],
@@ -648,6 +654,55 @@ def plan_request_address(key: RunKey | ElementKey) -> PlanRequestAddressFields:
         if key.member is not None:
             address["member"] = key.member
     return address
+
+
+_TRIAL_SET_KINDS = {"every_condition": None, "conditions": "ids", "sample": "count"}
+
+
+def _own_field(path: str) -> bool:
+    """Whether a sweep path is one of an Evaluate's own fields: its Model's by address, its Task's, its Seed and
+    its sampled Trials."""
+    return path.startswith(("{", "trial_documents.")) or path in {"params.seed", "params.trial_set.count"}
+
+
+def _own_field_axis(axis: Axis) -> bool:
+    paths = (
+        [axis.path] if isinstance(axis, GeneratedAxis)
+        else [path for value in axis.values.values() if value is not None for path in value.patches]
+        if isinstance(axis, NamedAxis) else []
+    )
+    return bool(paths) and all(_own_field(path) for path in paths)
+
+
+def step_editors(step: Step | None) -> list[StudioStepEditor]:
+    """The editors of an Evaluate step's own definition that Studio draws: the Trials rule of an inline rollout,
+    and each subject selection's runs when its subjects are swept selections of steps."""
+    if step is None or step.kind != "evaluate" or step.deltas:
+        return []
+    editors: list[StudioStepEditor] = []
+    payload = step.base.inline if isinstance(step.base, InlineBase) else None
+    params = payload.get("params") if isinstance(payload, dict) and payload.get("evaluation_type") == ROLLOUT_TYPE else None
+    rule = params.get("trial_set") if isinstance(params, dict) and "trials" not in params else None
+    if isinstance(rule, dict) and (kind := rule.get("kind")) in _TRIAL_SET_KINDS:
+        member = _TRIAL_SET_KINDS[kind]
+        value = rule.get(member) if member is not None else None
+        if member is None or member == "count" and isinstance(value, int) or (
+            member == "ids" and isinstance(value, list) and all(isinstance(item, str) for item in value)
+        ):
+            editors.append("trials")
+    subject = step.inputs.get("subject")
+    selections = [subject] if isinstance(subject, StepReference) else subject if isinstance(subject, list) else []
+    sweep = step.sweep
+    axes = [axis for axis in sweep.axes.values() if axis is not None] if sweep is not None else []
+    subject_axis = sweep.axes.get("subject") if sweep is not None else None
+    if (
+        selections and all(reference.variants is None for reference in selections)
+        and isinstance(subject_axis, InputAxis) and subject_axis.input == "subject"
+        and sweep is not None and not sweep.rows and sweep.combination is None
+        and all(isinstance(axis, (InputAxis, CheckpointRuleAxis)) or _own_field_axis(axis) for axis in axes)
+    ):
+        editors.append("subject_runs")
+    return editors
 
 
 def _step_references(

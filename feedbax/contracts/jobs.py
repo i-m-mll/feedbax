@@ -388,6 +388,10 @@ class StudioProjectWindowMapAxis(StrictModel):
     values: list[StudioProjectWindowMapAxisValue]
 
 
+StudioStepEditor = Literal["trials", "subject_runs"]
+"""An editor Studio draws for a step: its Trials rule, or each subject selection's runs."""
+
+
 class StudioProjectWindowMapStep(StrictModel):
     variant: str
     step_id: str
@@ -403,6 +407,8 @@ class StudioProjectWindowMapStep(StrictModel):
     """Axes gathered from runs, followed by authored axes with no gathered values."""
     rule_metrics: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     """The metrics the step's finished Train runs report, which a lowest or highest term ranks by."""
+    editors: list[StudioStepEditor] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """The editors of the step's own definition that apply to it as authored."""
 
 
 class StudioProjectWindowMapEdge(StrictModel):
@@ -435,11 +441,13 @@ class StudioProjectWindowMapProblem(StrictModel):
     @classmethod
     def from_diagnostic(cls, diagnostic: ProjectDiagnostic, *, declaration: str) -> StudioProjectWindowMapProblem:
         source = f"steps/{diagnostic.step}.json" if diagnostic.step else declaration
+        # A document that is gone holds no place; its Problem is placed at the slot that names it.
+        held = None if diagnostic.document == diagnostic.missing_subject else diagnostic.document
         return cls(
             code=diagnostic.code, path=diagnostic.path, detail=diagnostic.detail,
             variant=diagnostic.variant, step=diagnostic.step, row=diagnostic.row,
             place=definition_place(
-                path_parts(diagnostic.path), lambda _slot: diagnostic.document,
+                path_parts(diagnostic.path), lambda _slot: held,
                 element=diagnostic.element, element_name=diagnostic.element_name, member=diagnostic.model_address,
                 variation=lambda _name: diagnostic.variation_target,
             ) if diagnostic.step else None,
