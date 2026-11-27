@@ -191,6 +191,42 @@ def _start(deep_name="inner", *, decorated=False, fanout=False, default=False):
     })
 
 
+@pytest.mark.parametrize("operation", ["duplicate", "paste"])
+def test_copy_leaves_the_source_card_header_reachable(operation):
+    source = ModelAddress.model_validate(_address((), "component", id="outer"))
+    nested = ModelAddress.model_validate(_address(("outer",), "component", id="same"))
+    state = _execute(_start(), "place_cards", placements=[
+        {"address": source.model_dump(mode="json"), "position": {"x": 300, "y": 200}},
+    ]).state
+    selection = [source.model_dump(mode="json")]
+    if operation == "duplicate":
+        result = _execute(state, "duplicate", selection=selection)
+    else:
+        clipboard = _execute(state, "copy", selection=selection).clipboard
+        result = _execute(state, "paste", graph=_address(), clipboard=clipboard)
+
+    (copy,) = result.changed
+    assert result.state.positions[source.to_text()].model_dump() == {"x": 300, "y": 200}
+    assert result.state.positions[copy.to_text()].model_dump() == {"x": 336, "y": 236}
+    copied_child = nested.model_copy(update={"composites": (copy.element.id,)})
+    assert result.state.positions[copied_child.to_text()] == state.positions[nested.to_text()]
+
+
+def test_group_places_its_card_at_one_of_the_selected_members():
+    addresses = [ModelAddress.model_validate(_address((), "component", id=id_)) for id_ in ("same", "sink")]
+    positions = [{"x": 300, "y": 150}, {"x": 550, "y": 240}]
+    selection = [address.model_dump(mode="json") for address in addresses]
+    state = _execute(_start(), "place_cards", placements=[
+        {"address": address, "position": position} for address, position in zip(selection, positions, strict=True)
+    ]).state
+    result = _execute(state, "group", selection=selection, name="Controller")
+    group = result.changed[-1]
+    assert result.state.positions[group.to_text()].model_dump() == positions[0]
+    for member in addresses:
+        moved = member.model_copy(update={"composites": (group.element.id,)})
+        assert result.state.positions[moved.to_text()] == state.positions[member.to_text()]
+
+
 def test_boundary_cards_keep_positions_until_their_graph_goes():
     inner = ModelAddress.model_validate(_address(("outer", "child"), "inputs"))
     root = ModelAddress.model_validate(_address((), "outputs"))
