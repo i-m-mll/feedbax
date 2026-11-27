@@ -302,12 +302,12 @@ export function callOf(model: FieldModel): CallDraft | undefined {
   return { function: value.function, args: model.structure!.arguments ?? [] };
 }
 
-/** The names of a function's positional parameters, from its signature (`x[, delta]`, `start, stop, over=T`). */
-export function parameterNames(info: StudioFieldFunction) {
-  if (info.parameters?.length) return info.parameters.map(({ label }) => label);
-  const inner = info.signature.includes('(') ? info.signature.slice(info.signature.indexOf('(') + 1, info.signature.lastIndexOf(')'))
-    : info.signature;
-  return inner.split(',').map((part) => part.replace(/[[\]]/g, '').trim()).filter((part) => part && !part.includes('='));
+/** The label of argument `index` of a call of `info`: its fixed parameter's, and past those its repeated parameter's. */
+export function parameterLabel(info: StudioFieldFunction, index: number) {
+  const fixed = info.parameters ?? [];
+  const label = index < fixed.length ? fixed[index]!.label : info.variadic_parameter?.label;
+  if (label === undefined) throw new Error(`The registry labels no argument ${index + 1} of ${info.id}`);
+  return label;
 }
 
 /**

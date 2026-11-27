@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { StudioFieldFunction } from '@/generated/studioContracts';
 import { studioName } from '@/components/activity/studioVocabulary';
-import { callText, parameterNames, rootFunctions, withFunction, type CallDraft, type FieldEdit, type FieldModel } from './fieldModel';
+import { callText, parameterLabel, rootFunctions, withFunction, type CallDraft, type FieldEdit, type FieldModel } from './fieldModel';
 import { setPartDraft } from './partDrafts';
 import { usePartMenu } from './partMenu';
 import { ValueField } from './ValueField';
@@ -31,7 +31,7 @@ export function CallParts({ model, call, offered, kind, menu }: {
     return failure;
   }
   const current = model.functions.find(({ id }) => id === call.function);
-  const labels = current ? parameterNames(current) : [];
+  if (!current) throw new Error(`The field offers no function ${call.function}`);
   const base = { names: model.names, functions: model.functions, kinds: [], kind: 'value' } as const;
   const parts: FieldModel[] = [
     {
@@ -43,7 +43,7 @@ export function CallParts({ model, call, offered, kind, menu }: {
       }),
     },
     ...call.args.map((arg, index): FieldModel => ({
-      ...base, id: `${model.id}.${index}`, label: labels[index] ?? String(index + 1), text: arg ?? '', type: { kind: 'string' },
+      ...base, id: `${model.id}.${index}`, label: parameterLabel(current, index), text: arg ?? '', type: { kind: 'string' },
       commit: commit && ((edit) => edit.kind === 'text'
         ? write({ ...call, args: call.args.map((value, at) => at === index ? edit.text : value) })
         : Promise.resolve(undefined)),

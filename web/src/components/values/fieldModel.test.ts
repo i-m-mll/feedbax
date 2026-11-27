@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { completions, valueKind, type FieldModel } from './fieldModel';
+import type { StudioFieldFunction } from '@/generated/studioContracts';
+import { completions, parameterLabel, valueKind, type FieldModel } from './fieldModel';
 
 const model = {
   names: [{ id: 'speed', name: 'speed', type: { base: 'real', dimensions: {} } }],
@@ -24,4 +25,14 @@ it('reads a sequence rule at the field root as a Sweep and a choice over one as 
     count: { kind: 'literal', value: 5 } } as const;
   expect(valueKind(rule, [])).toBe('sweep');
   expect(valueKind({ kind: 'draw', family: 'choice', args: [rule] }, [])).toBe('draw');
+});
+
+// Catches a repeated argument labelled from the start of the call rather than past its fixed parameters, or left unlabelled.
+it('labels a variadic call\'s fixed arguments by their parameters and the rest by its repeated parameter', () => {
+  const choice = {
+    id: 'choice', label: 'Random choice', signature: 'choice(p, *options)', display_class: 'draw', min_args: 2, max_args: null,
+    parameters: [{ name: 'p', label: 'Probabilities' }], variadic_parameter: { name: 'options', label: 'Option' },
+  } satisfies StudioFieldFunction;
+  expect([0, 1, 2].map((index) => parameterLabel(choice, index))).toEqual(['Probabilities', 'Option', 'Option']);
+  expect(() => parameterLabel({ ...choice, variadic_parameter: null }, 1)).toThrow();
 });
