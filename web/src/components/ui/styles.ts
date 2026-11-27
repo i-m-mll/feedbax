@@ -26,6 +26,11 @@ export const popupItem =
   'flex h-row cursor-default select-none items-center gap-2 rounded-row px-row-inline outline-none ' +
   'data-[highlighted]:bg-shell-hover data-[disabled]:opacity-45 ' + glyph;
 
+/** A row's name: cut only once its secondary text is gone. */
 export const primaryText = 'min-w-0 flex-auto truncate';
 
-export const secondaryText = 'min-w-0 shrink-[1000] truncate pl-4 text-shell-muted';
+/**
+ * A row's secondary text, cut first: flex shrinks items in proportion to factor times width, so the factor is large
+ * enough that the name's share of any overflow stays under a layout unit and draws no ellipsis.
+ */
+export const secondaryText = 'min-w-0 shrink-[1000000] truncate pl-4 text-shell-muted';
