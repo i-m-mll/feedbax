@@ -8,6 +8,7 @@ from feedbax.contracts.jobs import JobReceipt
 from feedbax.contracts.manifest import canonical_manifest_path
 from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import PlanRequests, compile_project
+from feedbax.application.composition import load_application
 from feedbax.planner.project_plan_io import dump_plan_requests, load_plan_requests
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_refs import BestRank, ProductRef
@@ -48,7 +49,7 @@ def test_best_plan_identity_changes_with_candidates_and_refuses_unsupported_rule
     before = compile_project(Project.model_validate(raw))
     assert not before.diagnostics
     plan_requests = PlanRequests.from_plan(before)
-    decoded, _ = load_plan_requests(dump_plan_requests(plan_requests, None))
+    decoded, _ = load_plan_requests(dump_plan_requests(plan_requests, None), load_application().bundle.training_methods)
     assert decoded == plan_requests
     leaf = raw["steps"]["train"]["sweep"]["axes"]["rate"]["values"]
     edit = "settings.optimizer.learning_rate.value"

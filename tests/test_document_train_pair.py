@@ -25,6 +25,7 @@ from feedbax.contracts.project import Project
 from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.project_io import ProjectConfiguration, load_text_project
 from feedbax.planner.project_plan import PlanRequests, ProjectPlanMemo, RunKey, compile_project
+from feedbax.application.composition import load_application
 from feedbax.planner.project_plan_io import dump_plan_requests, load_plan_requests
 from feedbax.contracts.request_identity import decode_request, encode_request
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
@@ -299,7 +300,7 @@ def test_document_learning_rate_sweep_projects_only_after_expansion(authored, pr
     assert len(plan.requests) == len(plan.runs) == 3
     assert len(prepared_trials) == 1
     reviewed = PlanRequests.from_plan(plan)
-    restored, _ = load_plan_requests(dump_plan_requests(reviewed, None))
+    restored, _ = load_plan_requests(dump_plan_requests(reviewed, None), load_application().bundle.training_methods)
     assert restored.requests == reviewed.requests
     assert restored.documents == reviewed.documents
 

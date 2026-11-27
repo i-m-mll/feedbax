@@ -10,6 +10,7 @@ from feedbax.contracts.manifest import canonical_manifest_path
 from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.project_io import read_text_project_snapshot
 from feedbax.planner.project_plan import RunKey
+from feedbax.application.composition import load_application
 from feedbax.planner.project_plan_io import load_plan_requests
 from feedbax.contracts.studio_place import StudioAnalysisPlace, StudioStepPlace
 from feedbax.host import HostClient
@@ -82,7 +83,7 @@ def test_cli_reads_and_plans_a_portable_loaded_model(host, tmp_path, monkeypatch
     review = tmp_path / "review.json"
     assert main(["plan", str(root), "--out", str(review)]) == 0
     assert not capsys.readouterr().err
-    exported, _ = load_plan_requests(review.read_bytes())
+    exported, _ = load_plan_requests(review.read_bytes(), load_application().bundle.training_methods)
     assert exported.requests == expected.plan.requests
     asset = root / loaded.archive_path("portable")
     assert main(["plan", str(root), "--out", str(asset)]) == 2

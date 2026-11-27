@@ -11,6 +11,7 @@ from feedbax.contracts.jobs import JobReceipt
 from feedbax.contracts.manifest import canonical_manifest_path
 from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import ElementChange, PlanRequests, compile_project, diff_plan_requests
+from feedbax.application.composition import load_application
 from feedbax.planner.project_plan_io import dump_plan_requests, load_plan_requests
 from feedbax.contracts.project_sources import ValueSource
 from feedbax.contracts.request_identity import decode_request, encode_request
@@ -54,7 +55,7 @@ def _rank_review(root, target, plan, capsys):
     assert main(["plan", str(root), "--out", str(target)]) == 0
     capsys.readouterr()
     data = target.read_bytes()
-    review, variants = load_plan_requests(data)
+    review, variants = load_plan_requests(data, load_application().bundle.training_methods)
     expected = PlanRequests.from_plan(plan)
     assert replace(review, source_index=None) == expected
     assert tuple(review.entries) == tuple(expected.entries)
@@ -105,7 +106,7 @@ def test_grouped_rank_plan_preserves_group_keys_and_diagnoses_invalid_groups():
     origin = ValueSource("variant", "reverse", "/documents/ranked/payload/rule", variant="reverse")
     assert projected.sources[named_key]["/inputs/subject/where"] == origin
     review = PlanRequests.from_plan(unnamed_plan)
-    restored, scope = load_plan_requests(dump_plan_requests(review, ("reverse",)))
+    restored, scope = load_plan_requests(dump_plan_requests(review, ("reverse",)), load_application().bundle.training_methods)
     assert scope == ("reverse",)
     assert list(restored.subset_sources) == [("reverse", "baseline", "subject")]
     assert restored.subset_sources["reverse", "baseline", "subject"].origin == origin
@@ -280,7 +281,7 @@ def test_saved_grouped_best_binds_and_freezes_each_group(host, tmp_path, monkeyp
     first, second, *_ = subset["source"]["rows"]
     first["row"] = second["row"]
     with pytest.raises(ValueError, match="Invalid subset source for"):
-        load_plan_requests(json.dumps(tampered).encode())
+        load_plan_requests(json.dumps(tampered).encode(), load_application().bundle.training_methods)
     changes = diff_plan_requests(before_review, after_review)
     assert changes == diff_plan_requests(saved.plan, frozen.plan)
     named_plan = service.read(project, revision=snapshot.revision, source_runs=named_keys).settled.plan
