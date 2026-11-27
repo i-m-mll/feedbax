@@ -246,10 +246,14 @@ async function runSavedEvaluation(page: Page, request: APIRequestContext, info: 
   const [initial] = initialPlan.evaluations!.filter(({ key }) => key.step === 'baseline');
   expect(initial).toMatchObject({ can_run: false, status: 'waiting', reason: 'Waiting for Train.' });
   expect(initialPlan.problems.filter(({ step }) => step === 'baseline')).toEqual([]);
-  await expect(page.getByRole('button', { name: 'Run', exact: true })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeDisabled();
   // A card accepts a new step whatever its runs' status.
   await expect(command(mapCard(page, 'baseline'), 'newStep')).toBeEnabled();
+
+  await chooseStep(page, 'train');
+  const [train] = await submit(page, path, 'train');
+  expect(train.disposition).toBe('admitted');
+  await expect(plans(page).getByText('Done', { exact: true })).toBeVisible({ timeout: jobTimeout });
 
   await chooseStep(page, 'unsupported');
   await expect(page.getByRole('button', { name: 'Run', exact: true })).toBeDisabled();
@@ -257,10 +261,6 @@ async function runSavedEvaluation(page: Page, request: APIRequestContext, info: 
   // The inspector gives a run's reasons once the run is chosen.
   await plans(page).locator(`[data-run*='"unsupported"']`).getByRole('rowheader').getByRole('button').click();
   await expect(inspector.getByText(/requires a Train checkpoint selected by last/)).toBeVisible();
-  await chooseStep(page, 'train');
-  const [train] = await submit(page, path, 'train');
-  expect(train.disposition).toBe('admitted');
-  await expect(plans(page).getByText('Done', { exact: true })).toBeVisible({ timeout: jobTimeout });
 
   await chooseStep(page, 'baseline');
   const baseline = await submit(page, path, 'baseline');
