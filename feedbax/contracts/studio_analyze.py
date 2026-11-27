@@ -104,6 +104,8 @@ class StudioAnalyzeAuthoring(StrictModel):
     """The ports of the run's operation outputs, by element and product, including carried or mapped stack coordinates."""
     sources: dict[ProjectName, dict[ProjectName, list[DatasetSource]]]
     """Compatible inputs and outputs of plannable operations, by receiving element and role."""
+    input_names: dict[ProjectName, NonemptyText] = Field(default_factory=dict)
+    """Each declared input's name: what the step binds it to, or its kind while it is unbound."""
     variables: dict[str, dict[str, list[str]]]
     """Each operation's parameter choices: the matching variables of a dataset selector, and the bound label
     dimensions of a parameter that lists the dimensions a port takes whole."""
