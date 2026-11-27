@@ -1,30 +1,23 @@
 import { expect, test } from './fixtures/studio';
 import type { APIRequestContext, Page } from '@playwright/test';
-import { modelDocumentSchemaId, type StudioProjectSnapshot, type StudioSavedTrainRuns } from '../../src/generated/studioContracts';
-import { appendManagedFiles, fixture, mapStep, runProjectFixture, seedManagedProject, mapCard } from './fixtures/canonicalTrain';
+import type { StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import { mapStep, seedManagedProject, mapCard } from './fixtures/canonicalTrain';
 import { applyTo } from './fixtures/controls';
 import { documentChoice } from './fixtures/members';
-
-/** A document's differences, none where it stores none; undefined for a document that is not there. */
-const differencesOf = (document: object | undefined) =>
-  document && ((document as { differences?: object }).differences ?? {});
+import {
+  documentMarksAttachment, documentMarksEvaluateTask, documentMarksNarrowed, documentMarksProject, documentMarksThird,
+  documentMarksTraining,
+} from './fixtures/seeds/documentMarks';
+import type { Seed } from './fixtures/seeds/registry';
+import { baseOf, differencesOf, documentKeys, documentLabelled, storedDocument, storedMembers } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
-/** An Evaluate step of `subject`; its label is authored, so a spec reads it as given. */
-const evaluation = (id: string, subject: string, label = 'Check') => ({ kind: 'step', id, step: {
-  kind: 'evaluate',
-  label,
-  base: { inline: {
-    evaluation_type: 'feedbax.rollout',
-    params: { seed: 731, trial_policy: 'paired', variation: [], trial_set: { kind: 'every_condition' } },
-  } },
-  inputs: { subject: { step: subject, checkpoint: 'last' } },
-} });
+const check = { id: 'check', subject: 'train' };
 
-/** `train` and `sibling` read `point-mass`, and each of `extra` is added after them. */
-async function project(request: APIRequestContext, extra: readonly unknown[] = []) {
-  const { snapshot, projectPath } = await seedManagedProject(request, [...await fixture('history-files'), ...extra]);
+/** A project of `files`, a seed of `fixtures/seeds/documentMarks.ts`. */
+async function project(request: APIRequestContext, files: readonly Seed[]) {
+  const { snapshot, projectPath } = await seedManagedProject(request, files);
   async function saved() {
     const response = await request.get(projectPath);
     expect(response.ok()).toBe(true);
@@ -43,8 +36,12 @@ async function project(request: APIRequestContext, extra: readonly unknown[] = [
     const planned = (await runs()).window_map?.requests ?? [];
     return Object.fromEntries(planned.filter(({ element }) => !element).map(({ key, request_id }) => [key.step, request_id]));
   }
-  const documents = async () => (await saved()).project.documents ?? {};
-  return { snapshot, saved, runs, requests, documents };
+  /** The documents step `step` reads, as the plan resolves them. */
+  async function reads(step: string) {
+    const mapped = (await runs()).window_map?.steps.find(({ step_id }) => step_id === step);
+    return Object.values(mapped?.document_ids ?? {});
+  }
+  return { snapshot, saved, runs, requests, reads };
 }
 
 function modelView(page: Page) {
@@ -69,7 +66,7 @@ function modelView(page: Page) {
 }
 
 test('a based document marks the value it changes, and Reset of its only one gives the step its runs on the base', { tag: '@slow' }, async ({ page, request }) => {
-  const { snapshot, requests, documents } = await project(request);
+  const { snapshot, saved, requests } = await project(request, await documentMarksProject([]));
   const { picker, mass, open, setMass } = modelView(page);
 
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
@@ -90,12 +87,12 @@ test('a based document marks the value it changes, and Reset of its only one giv
   await page.getByRole('menuitem', { name: 'Reset', exact: true }).click();
   await expect(mass).toHaveValue(base);
   await expect(mass).not.toHaveAccessibleDescription(/Changed/);
-  await expect.poll(async () => differencesOf((await documents())['point-mass-2'])).toEqual({});
+  await expect.poll(async () => differencesOf(await saved(), 'point-mass-2')).toEqual([]);
   expect(await requests()).toEqual(initial);
 });
 
 test('an edit in an Evaluate step\'s Model view makes a document for the evaluation alone', { tag: '@slow' }, async ({ page, request }) => {
-  const { snapshot, requests, documents } = await project(request, [evaluation('check', 'train')]);
+  const { snapshot, saved, requests } = await project(request, await documentMarksProject([check]));
   const { picker, menu, mass, card, open, setMass } = modelView(page);
 
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
@@ -104,13 +101,13 @@ test('an edit in an Evaluate step\'s Model view makes a document for the evaluat
   await expect(card('Evaluate', 'check')).toHaveAttribute('data-document-scope', 'lit');
   for (const step of ['train', 'sibling']) await expect(card('Train', step)).toHaveAttribute('data-document-scope', 'plain');
   const initial = await requests();
-  const files = await documents();
+  const files = await saved();
   await setMass('2.5', 'Selected Readers');
   await expect(picker).toHaveAttribute('data-document', 'point-mass-2');
   await expect(mass).toHaveValue('2.5');
   await expect(mass).toHaveAccessibleDescription('Changed by Check');
-  expect((await documents())['point-mass-2']).toMatchObject({ base: { document: 'point-mass' } });
-  expect((await documents())['point-mass']).toEqual(files['point-mass']);
+  expect(baseOf(await saved(), 'point-mass-2')).toBe('point-mass');
+  expect(storedDocument(await saved(), 'point-mass')).toEqual(storedDocument(files, 'point-mass'));
   const edited = await requests();
   expect(edited.check).not.toBe(initial.check);
   expect([edited.train, edited.sibling]).toEqual([initial.train, initial.sibling]);
@@ -128,8 +125,8 @@ test('an edit in an Evaluate step\'s Model view makes a document for the evaluat
   await expect(rename).toHaveValue(duplicate);
   await page.keyboard.press('Escape');
   await expect(picker).toHaveText(duplicate);
-  const [key, file] = Object.entries(await documents()).find(([, document]) => document.label === duplicate)!;
-  expect(file).not.toHaveProperty('base');
+  const key = documentLabelled(await saved(), duplicate);
+  expect(baseOf(await saved(), key)).toBeUndefined();
   await picker.click();
   const third = documentChoice(menu, key).locator('span').last();
   expect(await third.evaluate((element) => getComputedStyle(element).paddingInlineStart)).toBe('0px');
@@ -137,12 +134,7 @@ test('an edit in an Evaluate step\'s Model view makes a document for the evaluat
 });
 
 test('Detach of an evaluation\'s based Model is stored, marks the Evaluate\'s Model and leaves its Task readable', async ({ page, request }) => {
-  const narrowed = { kind: 'document', id: 'point-mass-2', document: {
-    schema: modelDocumentSchemaId, label: 'Point mass 2', base: { document: 'point-mass' },
-  } };
-  const check = evaluation('check', 'train');
-  (check.step.base.inline as Record<string, unknown>).trial_documents = { model: { document: 'point-mass-2' } };
-  const { snapshot, documents } = await project(request, [narrowed, check]);
+  const { snapshot, saved } = await project(request, await documentMarksNarrowed());
   const { primary, picker, menu } = modelView(page);
   const header = primary.locator('.studio-window-slot__header');
 
@@ -153,7 +145,7 @@ test('Detach of an evaluation\'s based Model is stored, marks the Evaluate\'s Mo
   await expect(header.getByRole('alert')).toHaveCount(0);
   await picker.click();
   await menu.getByRole('menuitem', { name: 'Detach', exact: true }).click();
-  await expect.poll(async () => (await documents())['point-mass-2']).not.toHaveProperty('base');
+  await expect.poll(async () => baseOf(await saved(), 'point-mass-2')).toBeUndefined();
   await expect(header.getByRole('alert')).toHaveCount(1);
   await expect(primary.locator('.react-flow__node').filter({ hasText: 'Point mass' })).toBeVisible();
   await page.getByRole('tab', { name: 'Task', exact: true }).click();
@@ -162,19 +154,15 @@ test('Detach of an evaluation\'s based Model is stored, marks the Evaluate\'s Mo
 });
 
 test('a second Evaluate step and a new Train step can each pick the evaluation\'s document', { tag: '@slow' }, async ({ page, request }) => {
-  const { snapshot, saved } = await project(request, [evaluation('check', 'train'), evaluation('check-2', 'train', 'Check 2')]);
+  const { snapshot, reads } = await project(request, await documentMarksProject([check, { id: 'check-2', subject: 'train', label: 'Check 2' }]));
   const { picker, menu, open, setMass } = modelView(page);
-  const reads = async (step: string) => {
-    const base = (await saved()).project.steps?.[step]?.base;
-    return base && 'inline' in base ? (base.inline as { trial_documents?: { model?: { document: string } } }).trial_documents?.model?.document : undefined;
-  };
 
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await open('check');
   await mapStep(page, 'check-2').click({ modifiers: ['Shift'] });
   await setMass('2.5', 'Selected Readers');
   await expect(picker).toHaveAttribute('data-document', 'point-mass-2');
-  expect(await reads('check-2')).toBeUndefined();
+  expect(await reads('check-2')).not.toContain('point-mass-2');
 
   for (const step of ['check-2', 'sibling']) {
     await mapStep(page, step).click();
@@ -183,12 +171,12 @@ test('a second Evaluate step and a new Train step can each pick the evaluation\'
     await picker.click();
     await documentChoice(menu, 'point-mass-2').click();
     await expect(picker).toHaveAttribute('data-document', 'point-mass-2');
-    await expect.poll(() => reads(step)).toBe('point-mass-2');
+    await expect.poll(() => reads(step)).toContain('point-mass-2');
   }
 });
 
 test('a Train step put in an Evaluate step\'s Model view takes the edit, and no document is made', { tag: '@slow' }, async ({ page, request }) => {
-  const { snapshot, requests, documents } = await project(request, [evaluation('check', 'train')]);
+  const { snapshot, saved, requests } = await project(request, await documentMarksProject([check]));
   const { picker, card, open, setMass } = modelView(page);
 
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
@@ -197,16 +185,16 @@ test('a Train step put in an Evaluate step\'s Model view takes the edit, and no 
   await mapStep(page, 'sibling').click({ modifiers: ['Shift'] });
   for (const step of ['train', 'sibling']) await expect(card('Train', step)).toHaveAttribute('data-document-scope', 'lit');
   const initial = await requests();
-  const names = Object.keys(await documents());
+  const names = documentKeys(await saved());
   await setMass('2.5');
   await expect.poll(async () => (await requests()).train).not.toBe(initial.train);
   expect((await requests()).sibling).not.toBe(initial.sibling);
-  expect(Object.keys(await documents())).toEqual(names);
+  expect(documentKeys(await saved())).toEqual(names);
   await expect(picker).toHaveText('Point mass');
 });
 
 test('an Evaluate step pointed at a Model document unrelated to its subject\'s cannot run, for that document', async ({ page, request }) => {
-  const { snapshot, runs, documents } = await project(request, [evaluation('check', 'train')]);
+  const { snapshot, saved, runs } = await project(request, await documentMarksProject([check]));
   const { picker, menu } = modelView(page);
 
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
@@ -219,7 +207,7 @@ test('an Evaluate step pointed at a Model document unrelated to its subject\'s c
   const created = await rename.inputValue();
   await page.keyboard.press('Escape');
   await expect(picker).toHaveText(created);
-  const [key] = Object.entries(await documents()).find(([, file]) => file.label === created)!;
+  const key = documentLabelled(await saved(), created);
   await expect.poll(async () => (await runs()).window_map?.problems.filter(({ step }) => step === 'check')
     .map(({ place }) => place)).toEqual([expect.objectContaining({ document: key })]);
   expect((await runs()).window_map?.rows.find(({ key }) => key.step === 'check')?.status).toBe('cannot_run');
@@ -232,7 +220,7 @@ test('an Evaluate step pointed at a Model document unrelated to its subject\'s c
 });
 
 test('a based Objective document marks the term value it changes, and Reset gives it the base\'s', { tag: '@slow' }, async ({ page, request }) => {
-  const { snapshot, requests, documents } = await project(request);
+  const { snapshot, saved, requests } = await project(request, await documentMarksProject([]));
   const primary = page.locator('[data-slot="primary"]').getByRole('tabpanel');
   const picker = primary.locator('.studio-window-slot__header').getByRole('button', { name: /^Objective Document / });
   const table = primary.getByRole('table', { name: 'Objective Terms', exact: true });
@@ -259,25 +247,12 @@ test('a based Objective document marks the term value it changes, and Reset give
   await page.getByRole('menuitem', { name: 'Reset', exact: true }).click();
   await expect(name).toHaveValue('');
   await expect(inspected).not.toHaveAccessibleDescription(/Changed/);
-  await expect.poll(async () => differencesOf((await documents())['simple-reaches-objective-2'])).toEqual({});
+  await expect.poll(async () => differencesOf(await saved(), 'simple-reaches-objective-2')).toEqual([]);
   expect(await requests()).toEqual(initial);
 });
 
 test('an attachment a based Model document adds is marked as authored there, and not in a document based on it', async ({ page, request }) => {
-  const { snapshot: seeded } = await project(request);
-  const { snapshot } = await appendManagedFiles(request, seeded, [
-    { kind: 'document', id: 'point-mass-2', document: {
-      schema: modelDocumentSchemaId, label: 'Point mass 2', base: { document: 'point-mass' }, differences: {
-        '/interior/wires/decode/attachments': { value: { lag: { kind: 'delay', delay: '1 st' } } },
-      },
-    } },
-    { kind: 'document', id: 'point-mass-3', document: { schema: modelDocumentSchemaId, label: 'Point mass 3', base: { document: 'point-mass-2' } } },
-  ]);
-  const pointed = await request.patch(`/api/projects/${snapshot.project_id}`, { data: { revision: snapshot.revision, files: [{
-    address: { kind: 'step', id: 'train' },
-    patches: [{ op: 'replace', path: '/base/inline/trial_documents/model', value: { document: 'point-mass-3' } }],
-  }] } });
-  expect(pointed.ok(), await pointed.text()).toBe(true);
+  const { snapshot } = await project(request, await documentMarksAttachment());
   const drawer = page.getByRole('complementary', { name: 'Details Drawer' });
   const wire = drawer.getByRole('treeitem', { name: 'Recurrent controller.output → Motor command.input', exact: true });
   const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
@@ -300,18 +275,7 @@ test('an attachment a based Model document adds is marked as authored there, and
 });
 
 test('a based Training document marks the value it changes inside its field, and Reset on the mark gives it the base\'s', async ({ page, request }) => {
-  const { snapshot: seeded, saved, requests, documents } = await project(request);
-  const keys = ['method', 'settings', 'training_config'] as const;
-  const inline = (seeded.project.steps!.train.base as { inline: Record<string, unknown> }).inline;
-  const { snapshot } = await appendManagedFiles(request, seeded, [{ kind: 'document', id: 'training', document: {
-    schema: 'feedbax.spec.training_document', label: 'Training', payload: Object.fromEntries(keys.map((key) => [key, inline[key]])),
-  } }]);
-  const shared = await request.patch(`/api/projects/${snapshot.project_id}`, { data: { revision: snapshot.revision, files:
-    ['train', 'sibling'].map((id) => ({ address: { kind: 'step', id }, patches: keys.map((key) => ({
-      op: 'replace', path: `/base/inline/${key}`, value: { document: 'training', pointer: `/${key}` },
-    })) })),
-  } });
-  expect(shared.ok(), await shared.text()).toBe(true);
+  const { snapshot, saved, requests } = await project(request, await documentMarksTraining(['train', 'sibling']));
   const primary = page.locator('[data-slot="primary"]').getByRole('tabpanel');
   const picker = primary.locator('.studio-window-slot__header').getByRole('button', { name: /^Training Document / });
   const batches = primary.getByRole('textbox', { name: 'Batches', exact: true });
@@ -342,29 +306,12 @@ test('a based Training document marks the value it changes inside its field, and
   await page.getByRole('menuitem', { name: 'Reset', exact: true }).click();
   await expect(batches).toHaveValue(base);
   await expect(batches).not.toHaveAccessibleDescription(/Changed/);
-  await expect.poll(async () => differencesOf((await documents())['training-2'])).toEqual({});
+  await expect.poll(async () => differencesOf(await saved(), 'training-2')).toEqual([]);
   expect(await requests()).toEqual(initial);
 });
 
 test('a based Training document marks the class it changes, and Reset gives it the base\'s', async ({ page, request }) => {
-  const { snapshot: seeded, documents } = await project(request);
-  const keys = ['method', 'settings', 'training_config'] as const;
-  const inline = (seeded.project.steps!.train.base as { inline: Record<string, unknown> }).inline;
-  const { snapshot } = await appendManagedFiles(request, seeded, [
-    { kind: 'document', id: 'training', document: {
-      schema: 'feedbax.spec.training_document', label: 'Training', payload: Object.fromEntries(keys.map((key) => [key, inline[key]])),
-    } },
-    { kind: 'document', id: 'training-2', document: {
-      schema: 'feedbax.spec.training_document', label: 'Training 2', base: { document: 'training' },
-      differences: { '/settings/optimizer/type': { value: 'adabelief' } },
-    } },
-  ]);
-  const pointed = await request.patch(`/api/projects/${snapshot.project_id}`, { data: { revision: snapshot.revision, files: [{
-    address: { kind: 'step', id: 'train' }, patches: keys.map((key) => ({
-      op: 'replace', path: `/base/inline/${key}`, value: { document: 'training-2', pointer: `/${key}` },
-    })),
-  }] } });
-  expect(pointed.ok(), await pointed.text()).toBe(true);
+  const { snapshot, saved } = await project(request, await documentMarksTraining(['train'], 'adabelief'));
   const primary = page.locator('[data-slot="primary"]').getByRole('tabpanel');
   const optimizer = primary.getByRole('region', { name: /Optimizer/ }).first();
 
@@ -374,20 +321,14 @@ test('a based Training document marks the class it changes, and Reset gives it t
   await expect(primary.getByRole('textbox', { name: 'Batches', exact: true })).not.toHaveAccessibleDescription(/Changed/);
   await optimizer.getByRole('button', { name: 'Changed', exact: true }).first().click();
   await page.getByRole('menuitem', { name: 'Reset', exact: true }).click();
-  await expect.poll(async () => differencesOf((await documents())['training-2'])).toEqual({});
+  await expect.poll(async () => differencesOf(await saved(), 'training-2')).toEqual([]);
   await expect(optimizer.getByRole('combobox', { name: 'Optimizer', exact: true })).toHaveValue('Adam');
   await expect(optimizer.getByRole('button', { name: 'Changed', exact: true })).toHaveCount(0);
 });
 
 test('an Evaluate step\'s Task edit marks the value its document changes, and Reset gives it the base\'s', async ({ page, request }) => {
-  const files = (JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.evaluate_authoring')) as { kind: string; id: string }[])
-    .filter(({ id }) => id !== 'conditions');
-  const { snapshot, projectPath } = await seedManagedProject(request, [...files, evaluation('check', 'train')]);
-  const documents = async () => {
-    const response = await request.get(projectPath);
-    return (await response.json() as StudioProjectSnapshot).project.documents ?? {};
-  };
-  const before = Object.keys(await documents());
+  const { snapshot, saved } = await project(request, await documentMarksEvaluateTask());
+  const before = documentKeys(await saved());
   const task = page.getByRole('tabpanel', { name: 'Task', exact: true });
   const target = task.getByRole('table', { name: 'Variables', exact: true }).getByRole('row')
     .filter({ has: page.getByRole('textbox', { name: 'Rename target', exact: true }) })
@@ -401,22 +342,17 @@ test('an Evaluate step\'s Task edit marks the value its document changes, and Re
   await target.fill('[0.24 m, 0.05 m]');
   await target.press('Enter');
   await expect(target).toHaveAccessibleDescription('Changed by Check');
-  const created = Object.keys(await documents()).filter((name) => !before.includes(name));
+  const created = documentKeys(await saved()).filter((name) => !before.includes(name));
   expect(created).toHaveLength(1);
   await task.getByRole('button', { name: 'Changed', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Reset', exact: true }).click();
   await expect(target).toHaveValue(base);
   await expect(target).not.toHaveAccessibleDescription('Changed by Check');
-  await expect.poll(async () => differencesOf((await documents())[created[0]])).toEqual({});
+  await expect.poll(async () => differencesOf(await saved(), created[0]!)).toEqual([]);
 });
 
 test('a narrowed edit for two of three readers makes one document, and later edits of the base reach it by the document rule', { tag: '@slow' }, async ({ page, request }) => {
-  const [...files] = await fixture('history-files');
-  const sibling = files.at(-1) as { id: string; step: { base: { inline: { seed: number } } } };
-  const third = structuredClone(sibling);
-  third.id = 'third';
-  third.step.base.inline.seed = 92;
-  const { snapshot, requests, documents } = await project(request, [third]);
+  const { snapshot, saved, requests } = await project(request, await documentMarksThird());
   const { picker, mass, open, setMass } = modelView(page);
   const changed = async (before: Record<string, string>) => {
     const after = await requests();
@@ -431,7 +367,7 @@ test('a narrowed edit for two of three readers makes one document, and later edi
   await setMass('2.5', 'Selected Readers');
   await expect(picker).toHaveAttribute('data-document', 'point-mass-2');
   expect(await changed(before)).toEqual(['sibling', 'train']);
-  const variant = (await documents())['point-mass-2'];
+  const variant = storedDocument(await saved(), 'point-mass-2');
 
   await open('third');
   await expect(picker).toHaveText('Point mass');
@@ -439,7 +375,7 @@ test('a narrowed edit for two of three readers makes one document, and later edi
   before = await requests();
   await setMass('3');
   await expect.poll(() => changed(before)).toEqual(['third']);
-  expect((await documents())['point-mass-2']).toEqual(variant);
+  expect(storedDocument(await saved(), 'point-mass-2')).toEqual(variant);
 
   for (const step of ['train', 'sibling']) await mapStep(page, step).click({ modifiers: ['Shift'] });
   await expect(picker).toHaveText('Point mass');
@@ -447,11 +383,11 @@ test('a narrowed edit for two of three readers makes one document, and later edi
   await setMass('4');
   await expect.poll(() => changed(before)).toEqual(['sibling', 'third', 'train']);
   await expect(mass).toHaveValue('4');
-  expect(differencesOf((await documents())['point-mass-2'])).toEqual({});
+  expect(differencesOf(await saved(), 'point-mass-2')).toEqual([]);
 });
 
 test('a subject moved to a new document leaves its evaluation\'s document as it was, and picking the old one back restores the evaluation', { tag: '@slow' }, async ({ page, request }) => {
-  const { snapshot, requests, documents } = await project(request, [evaluation('check', 'train')]);
+  const { snapshot, saved, requests } = await project(request, await documentMarksProject([check]));
   const { picker, menu, open, setMass } = modelView(page);
 
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
@@ -459,7 +395,7 @@ test('a subject moved to a new document leaves its evaluation\'s document as it 
   await setMass('2.5', 'Selected Readers');
   await expect(picker).toHaveAttribute('data-document', 'point-mass-2');
   const evaluated = await requests();
-  const files = await documents();
+  const { documents: files } = storedMembers(await saved());
 
   await open('train');
   await expect(picker).toHaveText('Point mass');
@@ -467,9 +403,9 @@ test('a subject moved to a new document leaves its evaluation\'s document as it 
   await expect(picker).toHaveText('Point mass1 of 3');
   await setMass('3', 'Selected Readers');
   await expect(picker).toHaveAttribute('data-document', 'point-mass-3');
-  const { 'point-mass-3': created, ...rest } = await documents();
+  const { 'point-mass-3': _created, ...rest } = storedMembers(await saved()).documents;
   expect(rest).toEqual(files);
-  expect(created).toMatchObject({ base: { document: 'point-mass' } });
+  expect(baseOf(await saved(), 'point-mass-3')).toBe('point-mass');
   const moved = await requests();
   expect(moved.check).toBeDefined();
   expect([moved.train, moved.check]).not.toEqual([evaluated.train, evaluated.check]);

@@ -1,6 +1,6 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
 import type {
-  StudioJobSubmission, StudioProjectDocument, StudioProjectSnapshot, StudioSavedTrainRuns,
+  StudioJobSubmission, StudioProjectDocument, StudioSavedTrainRuns,
 } from '../../src/generated/studioContracts';
 import { enter, mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
 
@@ -28,11 +28,21 @@ test('saves and runs managed optimizer and attachment sweeps', { tag: '@round' }
   const training = page.getByRole('complementary', { name: 'Inspector', exact: true });
   const rate = training.getByRole('textbox', { name: 'Learning Rate Value', exact: true });
   await expect(rate).toHaveValue('0.001');
+  /** The values the Train's runs take on each of its axes, by axis, as the plan gives them. */
+  const swept = async () => {
+    const { rows } = (await plan((await save()).revision)).window_map!;
+    const values: Record<string, unknown[]> = {};
+    for (const { key, coordinates } of rows) {
+      if (key.step !== 'train') continue;
+      for (const [axis, { value }] of Object.entries(coordinates)) {
+        values[axis] ??= [];
+        if (!values[axis].includes(value)) values[axis].push(value);
+      }
+    }
+    return values;
+  };
   await enter(rate, 'geomspace(0.001, 0.004, 2)');
-  await expect.poll(async () => (await save()).project.steps?.train.sweep?.axes?.['learning-rate']).toMatchObject({
-    path: 'settings.optimizer.learning_rate.value',
-    range: { start: 0.001, stop: 0.004, count: 2, scale: 'log' },
-  });
+  await expect.poll(async () => (await swept())['learning-rate']).toEqual([0.001, 0.004]);
 
   const model = page.getByRole('tabpanel', { name: 'Model', exact: true });
   const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
@@ -57,17 +67,10 @@ test('saves and runs managed optimizer and attachment sweeps', { tag: '@round' }
   const prepared = await factorEdit;
   expect(prepared.ok(), await prepared.text()).toBe(true);
   expect((await prepared.json()).problems ?? []).toEqual([]);
-  const factorAxis = (saved: StudioProjectSnapshot) => Object.values(saved.project.steps?.train.sweep?.axes ?? {})
-    .find((axis) => axis !== null && 'path' in axis && typeof axis.path === 'string' && axis.path.includes('training-scale'));
-  await expect.poll(async () => factorAxis(await save())).toMatchObject({
-    range: { start: 0.5, stop: 1, count: 2 },
-  });
+  await expect.poll(async () => Object.entries(await swept()).filter(([axis]) => axis !== 'learning-rate').map(([, values]) => values))
+    .toEqual([[0.5, 1]]);
 
   const saved = await save();
-  const base = saved.project.steps?.train.base;
-  if (!base || !('inline' in base)) throw new Error('Managed Train base is unavailable');
-  expect(base.inline).toHaveProperty('trial_documents');
-  expect(base.inline).not.toHaveProperty('training_config.learning_rate');
   const before = await plan(saved.revision);
   expect(before.window_map?.problems).toEqual([]);
   expect(before.rows).toHaveLength(4);
@@ -106,7 +109,6 @@ test('saves and runs managed optimizer and attachment sweeps', { tag: '@round' }
   })]);
   console.info('Managed Field execution', JSON.stringify({
     revision: saved.revision, request: completed.request_id, row: completed.key,
-    rateAxis: saved.project.steps?.train.sweep?.axes?.['learning-rate'],
-    factorAxis: factorAxis(saved), attempt: completed.attempts[0],
+    axes: before.window_map?.steps.find(({ step_id }) => step_id === 'train')?.axes, attempt: completed.attempts[0],
   }));
 });

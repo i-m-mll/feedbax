@@ -1,9 +1,14 @@
 """Check browser seeds with Studio's native file creation and registered writer."""
 
 from dataclasses import dataclass
+from functools import cache
 from importlib import import_module
+import json
 from pathlib import Path
 import re
+import shutil
+import subprocess
+import tempfile
 
 import pytest
 from fastapi.testclient import TestClient
@@ -139,6 +144,40 @@ def test_browser_python_seed(action, arguments, registries, tmp_path):
         action.command(str(home), *arguments)
         root = AppPaths.resolve(instance_root=home).web / "projects" / name
     _verify_folder(registries, root)
+
+
+def _dump_seeds(*arguments: str) -> object:
+    bun = shutil.which("bun")
+    assert bun, "The seed gate builds the TypeScript seeds with Bun."
+    done = subprocess.run(
+        [bun, "scripts/dump-seeds.ts", *arguments], cwd=_REPO / "web", capture_output=True, text=True, timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+@cache
+def _typescript_seed_plan() -> dict:
+    return _dump_seeds("bases")
+
+
+@cache
+def _typescript_seeds() -> dict[str, object]:
+    bases = {}
+    for base in _typescript_seed_plan()["bases"]:
+        action = import_module(base["module"]).ACTIONS[base["action"]]
+        assert isinstance(action, FileSeed), f"{base['module']}:{base['action']} is not a file seed."
+        key = json.dumps([base["module"], base["action"], *base["arguments"]], separators=(",", ":"))
+        bases[key] = json.loads(json.dumps(action.command(*base["arguments"])))
+    with tempfile.NamedTemporaryFile("w", suffix=".json") as given:
+        json.dump(bases, given)
+        given.flush()
+        return _dump_seeds("files", given.name)
+
+
+@pytest.mark.parametrize("name", _typescript_seed_plan()["samples"])
+def test_browser_typescript_seed(name, registries, tmp_path):
+    _create_files(tmp_path, registries, _typescript_seeds()[name])
 
 
 @dataclass(frozen=True)

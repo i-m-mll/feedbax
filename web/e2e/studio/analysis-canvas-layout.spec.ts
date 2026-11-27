@@ -1,8 +1,9 @@
 import { expect, test } from './fixtures/studio';
 import type { Locator } from '@playwright/test';
-import { analysisDocumentSchemaId, type StudioProjectDocument, type StudioProjectSnapshot } from '../../src/generated/studioContracts';
+import type { StudioProjectDocument, StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { appendManagedFiles, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { pick } from './fixtures/controls';
+import { analysisCanvasLayoutAnalyze } from './fixtures/seeds/analysisCanvasLayout';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -62,26 +63,7 @@ test('keeps every Analysis card clear of the others and every wire clear of the 
   const opened = await request.get(path + '/open');
   expect(opened.ok(), await opened.text()).toBe(true);
   const { snapshot } = await opened.json() as StudioProjectDocument;
-  await appendManagedFiles(request, snapshot, [
-    { kind: 'document', id: 'analysis', document: { schema: analysisDocumentSchemaId, label: 'Analysis', payload: {
-      inputs: { states: { kind: 'dataset' } },
-      operations: {
-        align: {
-          label: 'Align', operation: 'feedbax.aligned_velocity',
-          params: {
-            position: '/v1/model/state/plant/effector~1position', velocity: '/v1/model/state/plant/effector~1velocity',
-            target: '/v1/task/output/target_pos',
-          },
-          inputs: { states: { input: 'states' } },
-        },
-        summarize: {
-          label: 'Summarize', operation: 'feedbax.summarize_velocity', params: { ddof: 1, bounds_scale: 1.0 },
-          inputs: { velocity: { element: 'align', product: 'velocity' } },
-        },
-      },
-    } } },
-    { kind: 'step', id: 'analyze', step: { kind: 'analyze', label: 'Analyze', base: { document: 'analysis' }, inputs: { states: { step: 'baseline' } } } },
-  ]);
+  await appendManagedFiles(request, snapshot, await analysisCanvasLayoutAnalyze());
   const edit = async (action: () => Promise<unknown>) => {
     const saving = page.waitForResponse((response) => response.request().method() === 'PATCH' && new URL(response.url()).pathname === path);
     await action();

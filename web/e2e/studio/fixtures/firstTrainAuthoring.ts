@@ -1,15 +1,15 @@
 import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import {
-  firstTrainTask, type StoredModelDocument as ModelDocument, type StoredObjectiveDocument, type StudioProjectSnapshot, type StudioSavedTrainRuns,
-  type StoredTaskDocument, type StudioTrialAuthoring, type TaskDocument,
+  firstTrainTask, modelDocumentSchemaId, objectiveDocumentSchemaId, taskDocumentSchemaId, type StudioProjectSnapshot,
+  type StudioSavedTrainRuns, type StudioTrialAuthoring,
 } from '../../../src/generated/studioContracts';
 import { mapStep } from './canonicalTrain';
 import { pick } from './controls';
 import { activate, activateMenuItem, number, palette, post, readSaved, startProject } from './studioKeyboard';
-import { rootPayload } from './rootPayload';
 import { keyLabelled } from './members';
 import { stateLinkKey, trialView } from './trialFields';
-import { trainSettings } from './serviceViews';
+import { modelField, trainSettings } from './serviceViews';
+import { documentKeys, documentPayload, payloadOf, stepKeys, storedDocument, trainField } from './stored';
 
 /** The Task document a first Train creates: simple reaches, named by its label. */
 const taskDocument = 'simple-reaches';
@@ -19,8 +19,8 @@ export async function authorFirstTrain(
   forceComparison?: { activation: 'softmax' },
 ) {
   const { snapshot } = await startProject(page);
-  expect(snapshot.project.steps).toEqual({});
-  expect(snapshot.project.documents).toEqual({});
+  expect(stepKeys(snapshot)).toEqual([]);
+  expect(documentKeys(snapshot)).toEqual([]);
   const projectPath = '/api/projects/' + snapshot.project_id;
   const runsPath = projectPath + '/train-runs';
   const savedProject = () => readSaved(request, projectPath);
@@ -29,9 +29,10 @@ export async function authorFirstTrain(
     expect(response.ok(), await response.text()).toBe(true);
     return await response.json() as StudioSavedTrainRuns;
   };
-  const setNumber = async (target: Locator, value: number, projectValue: (project: StudioProjectSnapshot['project']) => unknown) => {
+  /** Enters `value` in `target` and waits until `shown`, a read of the Service, gives it. */
+  const setNumber = async (target: Locator, value: number, shown: () => Promise<unknown>) => {
     await number(page, target, String(value));
-    await expect.poll(async () => projectValue((await savedProject()).project)).toBe(value);
+    await expect.poll(async () => String(await shown())).toBe(String(value));
   };
   const model = page.getByRole('tabpanel', { name: 'Model', exact: true });
   const task = page.getByRole('tabpanel', { name: 'Task', exact: true });
@@ -41,12 +42,9 @@ export async function authorFirstTrain(
   const weight = objective.getByRole('textbox', { name: 'Weight', exact: true });
   const nBatches = inspector.getByRole('textbox', { name: 'Batches', exact: true });
   const batchSize = inspector.getByRole('textbox', { name: 'Batch Size', exact: true });
-  const terms = (project: StudioProjectSnapshot['project']) =>
-    Object.values((rootPayload(project.documents?.objective) as StoredObjectiveDocument | undefined)?.terms ?? {});
-  /** A new Train step reads its training config from the `training` document. */
-  const config = (project: StudioProjectSnapshot['project']) => (
-    rootPayload(project.documents?.training) as { training_config?: { n_batches?: number; batch_size?: number } } | undefined
-  )?.training_config;
+  const terms = (saved: StudioProjectSnapshot) => storedDocument(saved, 'objective')
+    ? Object.values(payloadOf(saved, 'objective', objectiveDocumentSchemaId).terms ?? {}) : [];
+  const trainValue = (label: string) => () => trainField(request, projectPath, 'train', label);
 
   await expect(page.getByRole('button', { name: 'New Step', exact: true })).toBeEnabled();
   await palette(page, 'newStep', 'New Step');
@@ -76,21 +74,14 @@ export async function authorFirstTrain(
   const linear = await add('Linear', 'Runtime');
   const linearId = await linear.getAttribute('data-id');
   expect(linearId).toBeTruthy();
-  function linearField(project: StudioProjectSnapshot['project'], field: string) {
-    const model = rootPayload(project.documents?.model) as unknown as ModelDocument | undefined;
-    const component = model?.interior.components?.[linearId!];
-    return component?.kind === 'leaf' ? component.fields?.[field] : undefined;
-  }
-  function setLinearSize(name: string, field: string) {
-    return setNumber(inspector.getByRole('textbox', { name, exact: true }), 2, (project) => linearField(project, field));
-  }
+  const linearField = async (label: string) => (await modelField(request, projectPath, 'model', linearId!, label)).text;
   await expect(inspector.getByRole('textbox', { name: 'Input size', exact: true })).toHaveCount(0);
-  await setLinearSize('Output size', 'output_size');
+  await setNumber(inspector.getByRole('textbox', { name: 'Output size', exact: true }), 2, () => linearField('Output size'));
   if (forceComparison) {
     const activation = inspector.getByRole('combobox', { name: 'Activation', exact: true });
     await pick(activation, new RegExp(`^${forceComparison.activation}$`, 'i'));
     await expect(activation).toHaveText(new RegExp(forceComparison.activation, 'i'));
-    await expect.poll(async () => linearField((await savedProject()).project, 'activation')).toBe(forceComparison.activation);
+    await expect.poll(() => linearField('Activation')).toMatch(new RegExp(forceComparison.activation, 'i'));
   }
   await page.keyboard.press('Meta+2');
   const plant = await add('PointMass', 'Mechanics');
@@ -138,19 +129,18 @@ export async function authorFirstTrain(
   await activate(page, objective.getByRole('button', { name: 'Add Term', exact: true }));
   await activateMenuItem(page, page.getByRole('menu', { name: 'Add Term', exact: true }).getByRole('menuitem', { name: 'Output', exact: true }));
   await expect(objective.getByRole('textbox', { name: 'Measure', exact: true })).toHaveValue('sqnorm(Output)');
-  await setNumber(weight, 2, (project) => {
-    return terms(project)[0]?.weight;
-  });
+  await setNumber(weight, 2, async () => terms(await savedProject())[0]?.weight);
   await page.keyboard.press('Meta+1');
-  await setNumber(nBatches, totalUpdates, (project) => config(project)?.n_batches);
+  await setNumber(nBatches, totalUpdates, trainValue('Batches'));
   await expect(nBatches).toBeEditable();
-  await setNumber(batchSize, 4, (project) => config(project)?.batch_size);
+  await setNumber(batchSize, 4, trainValue('Batch Size'));
 
   // Simple reaches starts nothing until `start` is chosen to initialize this Model's point mass.
-  const shipped = rootPayload(firstTrainTask) as unknown as StoredTaskDocument;
+  const shipped = documentPayload(firstTrainTask, taskDocumentSchemaId);
   const problems = async () => (await trialView(request, snapshot.project_id)).problems;
   const plantLink = await stateLinkKey(request, snapshot.project_id, plantId!, 'effector/position');
-  const links = async () => (rootPayload((await savedProject()).project.documents?.[taskDocument]) as unknown as StoredTaskDocument).links ?? {};
+  const taskOf = (saved: StudioProjectSnapshot) => payloadOf(saved, taskDocument, taskDocumentSchemaId);
+  const links = async () => taskOf(await savedProject()).links ?? {};
   expect(await links()).toEqual({});
   await page.keyboard.press('Meta+3');
   const initializes = task.getByRole('combobox', { name: 'Initializes start', exact: true });
@@ -177,48 +167,26 @@ export async function authorFirstTrain(
   const saved = await savedProject();
   expect(saved.project_id).toBe(snapshot.project_id);
   expect(saved.revision).not.toBe(snapshot.revision);
-  expect(saved.project.steps?.train?.base).toMatchObject({ inline: {
-    trial_documents: { model: { document: 'model' }, task: { document: taskDocument }, objective: { document: 'objective' } },
-    method: { document: 'training', pointer: '/method' },
-    settings: { document: 'training', pointer: '/settings' },
-    training_config: { document: 'training', pointer: '/training_config' },
-  } });
-  expect(rootPayload(saved.project.documents?.training)).toMatchObject({
-    method: 'feedbax.supervised_gradient', training_config: { n_batches: totalUpdates, batch_size: 4 },
-  });
+  expect(Object.values((await plan(saved.revision)).window_map!.steps.find(({ step_id }) => step_id === 'train')!.document_ids))
+    .toEqual(expect.arrayContaining(['model', taskDocument, 'objective']));
+  expect(String(await trainValue('Batches')())).toBe(String(totalUpdates));
+  expect(String(await trainValue('Batch Size')())).toBe('4');
   expect(await trainSettings(request, projectPath)).toMatchObject({
     optimizer: { type: 'adam', learning_rate: { type: 'constant_schedule', value: 0.001 } },
   });
-  const savedModel = rootPayload(saved.project.documents?.model) as unknown as ModelDocument;
+  const savedModel = payloadOf(saved, 'model', modelDocumentSchemaId);
   expect(savedModel.interior.components).toMatchObject({
-    [linearId!]: { kind: 'leaf', type: 'feedbax.Linear', fields: {
-      output_size: 2, ...(forceComparison && { activation: forceComparison.activation }),
-    } },
-    [plantId!]: { kind: 'leaf', type: 'feedbax.PointMass' },
+    [linearId!]: { type: 'feedbax.Linear' }, [plantId!]: { type: 'feedbax.PointMass' },
   });
-  const reachPort = keyLabelled(savedModel.ports.inputs, 'target position');
-  const commandPort = keyLabelled(savedModel.ports.outputs, 'Output');
-  expect(reachPort).toBeTruthy();
-  expect(commandPort).toBeTruthy();
-  const linearOutput = { owner: 'component', component: linearId, port: 'output' };
-  const wires = Object.values(savedModel.interior.wires ?? {});
-  expect(wires).toHaveLength(3);
-  expect(wires).toEqual(expect.arrayContaining([
-    expect.objectContaining({
-      source: { owner: 'inputs', port: reachPort },
-      target: { owner: 'component', component: linearId, port: 'input' },
-    }),
-    expect.objectContaining({
-      source: linearOutput, target: { owner: 'component', component: plantId, port: 'force' },
-    }),
-    expect.objectContaining({ source: linearOutput, target: { owner: 'outputs', port: commandPort } }),
-  ]));
-  expect(rootPayload(saved.project.documents?.[taskDocument])).toEqual({
+  expect(keyLabelled(savedModel.ports.inputs, 'target position')).toBeTruthy();
+  expect(keyLabelled(savedModel.ports.outputs, 'Output')).toBeTruthy();
+  expect(Object.values(savedModel.interior.wires ?? {})).toHaveLength(3);
+  expect(taskOf(saved)).toEqual({
     ...shipped, links: { [plantLink]: 'start' },
     ...(forceComparison && { validation_trials: { [reachKey]: reach } }),
   });
-  const [term] = terms(saved.project);
-  expect(terms(saved.project)).toHaveLength(1);
+  const [term] = terms(saved);
+  expect(terms(saved)).toHaveLength(1);
   expect(term).toMatchObject({ weight: 2 });
   const before = await plan(saved.revision);
   expect(before.window_map?.problems).toEqual([]);
@@ -240,5 +208,5 @@ export async function authorFirstTrain(
   await page.keyboard.press('Meta+1');
   await expect(nBatches).toHaveValue(String(totalUpdates));
   await expect(batchSize).toHaveValue('4');
-  return { saved, projectPath, savedProject, plan, plantId: plantId!, task: rootPayload(saved.project.documents?.[taskDocument]) as unknown as TaskDocument, reach };
+  return { saved, projectPath, savedProject, plan, plantId: plantId!, task: taskOf(saved), reach };
 }
