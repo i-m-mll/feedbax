@@ -94,6 +94,21 @@ def test_task_pairing_prefers_the_matching_signal_id(tmp_path, competing_label):
         assert folders.read_plan("implicit-binding", revision=None).plan.row(run).request_id == original.row(run).request_id
 
 
+def test_evaluate_of_a_synthesized_controller_shows_its_authored_task_names(tmp_path):
+    project = load_shipped_projects()["point-mass-reaching"]
+    folders = ProjectFolderService(tmp_path)
+    _save_project(folders, "reaching", project)
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        response = client.post("/api/projects/reaching/authoring/trials", json={
+            "revision": folders.read("reaching").revision,
+            "run": {"variant": "default", "step": "controller-reaches", "row": "default"},
+        })
+        assert response.status_code == 200, response.text
+        view = StudioTrialAuthoring.model_validate(response.json())
+        assert [(variable.id, variable.name) for variable in view.variables] == [("goal", "Goal")]
+        assert [(signal.id, signal.name) for signal in view.signals] == [("reference", "Reference")]
+
+
 @pytest.mark.parametrize("rename", ["signal", "root input"])
 def test_renaming_keeps_each_delayed_reaches_pairing(tmp_path, rename):
     """Task and Model label edits leave explicit input bindings and optional inputs alone."""

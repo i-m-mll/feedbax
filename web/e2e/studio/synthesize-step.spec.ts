@@ -129,7 +129,8 @@ test('the shipped linear controller draws its solved reach in the Scene', { tag:
       revision, token: `linear-controller-scene-${step}`, run_keys: [{ variant: 'default', step, row: 'default' }],
     } });
     expect(response.status(), await response.text()).toBe(202);
-    expect((await response.json() as StudioJobSubmission).items[0]?.disposition).toBe('admitted');
+    const [item] = submittedFor((await response.json() as StudioJobSubmission).items, step);
+    expect(item?.disposition).toBe('admitted');
     await expect.poll(async () => {
       const state = await request.get(runsPath, { params: { window_map: true, revision } });
       expect(state.ok(), await state.text()).toBe(true);

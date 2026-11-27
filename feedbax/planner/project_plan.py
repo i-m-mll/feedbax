@@ -647,6 +647,8 @@ class SelectedRunDefinition:
     task_additions: tuple[TaskAdditions, ...] = ()
     subject_model: ModelDocument | None = None
     """The upstream row's unplaced Model with authored labels, for projecting Evaluate."""
+    subject_task: StoredTaskDocument | None = None
+    """The upstream row's authored Task, before request encoding strips its display names."""
 
 
 @dataclass(frozen=True)
@@ -4808,7 +4810,7 @@ class _Compiler:
                 if producer is None and subject.candidates and "objective" in definition.input_documents:
                     producer = subject.candidates[0]
                 if producer is not None and (source := self.model_sources.get(producer)) is not None:
-                    definition = replace(definition, subject_model=source.model)
+                    definition = replace(definition, subject_model=source.model, subject_task=source.stored_task)
             self.selected_definitions[key] = (
                 replace(definition, payload=deepcopy(definition.payload))
                 if self.previous is not None else definition
