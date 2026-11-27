@@ -860,10 +860,23 @@ def _product_documents(plan, key, objective, *, authored_model: ModelDocument | 
     return documents
 
 
+def _evaluation_product_preview(plan, key, definition) -> RunKey | None:
+    if selected := evaluate_subject(definition):
+        return selected[0]
+    if (
+        "objective" in definition.input_documents and isinstance(run := plan.row(key), PlannedRun)
+        and (binding := run.inputs.get("subject")) is not None
+    ):
+        if isinstance(binding.member.reference, BestRank):
+            # Plan checks the Objective on every candidate. The editor only needs one field scope.
+            return binding.candidates[0]
+    return None
+
+
 def _evaluate_documents(plan, key, definition, bundle, *, first: bool, objective):
-    upstream = evaluate_subject(definition)
+    upstream = _evaluation_product_preview(plan, key, definition)
     if upstream:
-        documents = _product_documents(plan, upstream[0], objective, authored_model=definition.subject_model if first else None)
+        documents = _product_documents(plan, upstream, objective, authored_model=definition.subject_model if first else None)
     elif "subject" in definition.input_documents:
         documents = _initial_trial_documents(plan, key, definition, bundle, first=first, objective=objective)
     else:
@@ -877,7 +890,7 @@ def _evaluate_documents(plan, key, definition, bundle, *, first: bool, objective
             if isinstance(task, TaskDocument) and isinstance(preview_task, TaskDocument):
                 preview_task = task.model_copy(update={"validation_trials": preview_task.validation_trials})
             documents = _with_task(documents, preview_task)
-    objective_use = ObjectiveUse.INHERITED if upstream else ObjectiveUse.TRAIN
+    objective_use = ObjectiveUse.INHERITED if upstream and "objective" not in definition.input_documents else ObjectiveUse.TRAIN
     projection = _project(documents, bundle, objective_use=objective_use)
     if projection.pair is None:
         return documents, projection, None
@@ -913,7 +926,7 @@ def _evaluate_documents(plan, key, definition, bundle, *, first: bool, objective
                 subject_ref = effective.inputs["subject"][0].reference
                 if upstream and isinstance(subject_ref, BestRank):
                     candidate = next(candidate for candidate in subject_ref.candidates
-                                     if (candidate.variant, candidate.row) == (upstream[0].variant, upstream[0].row))
+                                     if (candidate.variant, candidate.row) == (upstream.variant, upstream.row))
                     settings = settings.for_best_candidate(candidate.key)
                 if settings.variation and settings.variation != params.variation:
                     lowered = resolve_evaluation_variant(
@@ -1095,17 +1108,17 @@ def _planned_family_problems(plan, key, families, preview):
 
 
 def _authored_evaluate_documents(plan, key, definition, bundle, objective):
-    upstream = evaluate_subject(definition)
+    upstream = _evaluation_product_preview(plan, key, definition)
     if upstream is None:
         documents = _initial_trial_documents(plan, key, definition, bundle, first=True, objective=objective)
         stored_task = stored_trial_task_slot(definition.input_documents["task"].payload)
     else:
-        documents = _product_documents(plan, upstream[0], objective, authored_model=definition.subject_model)
+        documents = _product_documents(plan, upstream, objective, authored_model=definition.subject_model)
         stored_task = _stored_task_view(plan, definition, documents.task_source, include_variation=False)
         own, _ = trial_document_slots(definition.payload)
         model = documents.model
         if (content := own.get("model")) is not None:
-            producer = plan.row(upstream[0])
+            producer = plan.row(upstream)
             assert producer is not None
             producer_model = producer.document_ids.get(EVALUATION_MODEL)
             model_name = definition.document_ids.get("payload.trial_documents.model")
@@ -1171,6 +1184,8 @@ def _pairing(plan, key, bundle, *, definition=None, first: bool = True):
         objective_editor(stored, families, bundle.expression_functions)
         if first and (stored := _stored_objective_view(plan, key, definition)) is not None else None
     )
+    if not first and (entry := definition.input_documents.get("objective")) is not None:
+        objective = StoredObjectiveDocument.model_validate(entry.payload).lower()
     step = plan.steps[key.variant, key.step]
     upstream = evaluate_subject(definition) if step.kind == "evaluate" else None
     uses_trial_sets = first and plan.variant_projects[key.variant].steps[key.step].set_fields
@@ -1183,7 +1198,9 @@ def _pairing(plan, key, bundle, *, definition=None, first: bool = True):
         origins = _set_origins(plan, key, definition, task_origins)
         condition_variables = documents.task.variables if documents.task is not None else ()
         documents = _trial_set_task(documents, origins)
-        objective_use = ObjectiveUse.INHERITED if upstream else ObjectiveUse.TRAIN
+        objective_use = (
+            ObjectiveUse.INHERITED if upstream and "objective" not in definition.input_documents else ObjectiveUse.TRAIN
+        )
         projected = replace(_project(documents, bundle, objective_use=objective_use), task_origins=task_origins)
         if isinstance(stored_task, StoredTaskDocument) and isinstance(documents.task_source, TaskDocument):
             stored_task = StoredTaskDocument.from_lowered(
@@ -1570,7 +1587,9 @@ def _prepare_edits(
         json_pointer_parts(edit.path)[:1] == ("validation_trials",) for edit in change.edits
     ) and _effective_task_payload(plan, definition) is None:
         raise ProjectFolderInvalid("This Task's validation rows have no authored keys to edit.")
-    if isinstance(documents, _InitialTrialDocuments) and edited_role is not None:
+    if edited_role is not None and (
+        isinstance(documents, _InitialTrialDocuments) or step.kind == "evaluate" and edited_role == "objective"
+    ):
         document_path = f"inputs.{edited_role}"
     elif step.kind in {"train", "synthesize"} and edited_role is not None:
         field, _ = _changed_value(documents, definition, edited_role)
@@ -2193,7 +2212,7 @@ def trial_authoring(
         else "payload.task" if step.kind == "synthesize" else f"{own_prefix}{_task_field(task)}"
     )
     model_document = definition.document_ids.get(f"{own_prefix}model")
-    objective_path = f"{own_prefix}objective"
+    objective_path = "inputs.objective" if step.kind == "evaluate" else f"{own_prefix}objective"
     objective_document = definition.document_ids.get(objective_path)
     objective_source = StudioTrialObjectiveSource(kind="own", step=key.step) if documents.objective is not None else None
     if isinstance(documents, _InitialTrialDocuments):
@@ -2201,8 +2220,6 @@ def trial_authoring(
         subject = definition.input_documents["subject"]
         if subject.schema_id == LOADED_MODEL_SCHEMA_ID:
             model_document = model_document or LoadedModelDocument.model_validate(subject.payload).model.document
-        objective_path = "inputs.objective"
-        objective_document = definition.document_ids.get(objective_path)
     task_source = None
     task_field_sources = {}
     reset_model = documents.model
@@ -2211,15 +2228,17 @@ def trial_authoring(
         if producer is not None:
             upstream_prefix = "payload." if producer.kind == "synthesize" else "payload.trial_documents."
             model_document = producer.document_ids.get(f"{upstream_prefix}model")
-            objective_document = producer.document_ids.get(f"{upstream_prefix}objective")
+            if objective_document is None:
+                objective_document = producer.document_ids.get(f"{upstream_prefix}objective")
         if model_document is not None:
             authored_model = compose_document(project.documents.get, model_document)
             if not isinstance(authored_model, ProjectDiagnostic):
                 reset_model = StoredModelDocument.model_validate(authored_model.payload).lower(bundle.components)
-        objective_source = StudioTrialObjectiveSource(
-            kind="synthesize" if producer is not None and producer.kind == "synthesize" else "train",
-            step=upstream[0].step,
-        )
+        if "objective" not in definition.input_documents:
+            objective_source = StudioTrialObjectiveSource(
+                kind="synthesize" if producer is not None and producer.kind == "synthesize" else "train",
+                step=upstream[0].step,
+            )
         task_source = evaluate_value_source(plan, upstream[1], variant=key.variant)
         for target, origin_path in projected.task_origins.items():
             if target[0] != "task":

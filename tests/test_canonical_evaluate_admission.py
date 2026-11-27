@@ -14,6 +14,7 @@ from feedbax.contracts.code_validity import ReceiptEvidence
 from feedbax.contracts.dataset import DatasetProductRef
 from feedbax.contracts.effective_success import INDEX_REF
 from feedbax.contracts.model_address import ModelAddress
+from feedbax.contracts.objective_document import StoredObjectiveDocument
 from feedbax.contracts.project import Project
 from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.project_io import ProjectConfiguration
@@ -113,6 +114,89 @@ def test_managed_plan_resolves_task_owned_trial_ids():
     plan = compile_project(Project.model_validate(raw))
     assert any(problem.step == "baseline" and problem.path == "payload.params.trial_set"
                and "Declare a trial-set rule" in problem.detail for problem in plan.diagnostics)
+
+
+def test_saved_evaluate_scores_its_own_objective_on_the_train_checkpoint(host, tmp_path, monkeypatch):
+    from tests.test_document_train_pair import authored_documents, document_project
+
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv("JAX_ENABLE_X64", "0")
+    registry = new_application_registry_bundle()
+    jobs = JobService(host, registry)
+    folders = ProjectFolderService(tmp_path / "projects")
+    project = "explicit-objective"
+    raw = document_project(authored_documents(), evaluation=True)
+    raw["steps"]["train"]["base"]["inline"]["training_config"]["n_batches"] = 1
+    authored = raw["documents"]["objective"]["payload"]
+    effort = authored["terms"]["effort"] | {"weight": 3}
+    score = {"id": "check-score", "terms": {"check-effort": effort}}
+    raw["documents"]["check-score"] = raw["documents"]["objective"] | {"label": "Check score", "payload": score}
+    inherited = raw["steps"]["baseline"]
+    raw["steps"]["check"] = inherited | {"inputs": inherited["inputs"] | {
+        "objective": {"kind": "objective", "source": {"document": "check-score"}},
+    }}
+    _save_project(folders, project, Project.model_validate(raw))
+    plan = folders.read_plan(project, revision=None)
+    assert not plan.plan.diagnostics, plan.plan.diagnostics
+    train_key, check_key = [RunKey("default", step, "default") for step in ("train", "check")]
+    assert not plan.plan.row(check_key).problems, plan.plan.row(check_key).problems
+    (train,) = jobs.admit_plan(folders, plan, run_keys=(train_key,), token=token("objective-train")).items
+    (check,) = jobs.admit_plan(folders, plan, run_keys=(check_key,), token=token("objective-check")).items
+    assert train.disposition == check.disposition == "admitted", (train, check)
+    trained = wait_until(lambda: job_row(host, train.job_id, "succeeded") or job_row(host, train.job_id, "failed"))
+    assert trained["state"] == "succeeded", trained.get("outcome")
+    completed = wait_until(lambda: job_row(host, check.job_id, "succeeded") or job_row(host, check.job_id, "failed"))
+    assert completed["state"] == "succeeded", completed.get("outcome")
+
+    checkpoint = PublishedTrainingCheckpoint.model_validate(trained["outcome"]["completion"]["checkpoint"])
+    slot = read_method_checkpoint(
+        checkpoint.checkpoint_root, checkpoint.pointer, components=registry.components,
+        model_store=ImmutableArtifactBlobProvider(plan.store_path),
+    ).model
+    row = plan.plan.row(train_key)
+    spec = decode_request(plan.plan.requests[row.request_id], plan.plan.documents.__getitem__).spec
+    documents = spec.trial_documents
+    objective = StoredObjectiveDocument.model_validate(score).lower()
+    paired = compile_trial_execution(
+        documents.model, documents.task_source, registry.components, registry.expression_functions,
+        python_tasks=registry.python_tasks, objective=objective, input_bindings=documents.input_bindings,
+        initialization_key=model_initialization_key(spec.seed or 0), artifact_provider=slot.provider,
+    )
+    assert isinstance(paired, PreparedTrialExecution), paired
+    reference = paired.execution.evaluate(
+        slot.restore(paired.executable.graph), paired.objective, TaskParameters(),
+        key=jax.random.PRNGKey(731), trial_ids=documents.task_source.condition_ids,
+    )
+    result = jobs.read_evaluation_result(project=plan.project_id, store=plan.store_path, job_id=check.job_id)
+    with result.open_states() as dataset:
+        np.testing.assert_allclose(dataset.data("objective/trial_loss")[0, 0], reference.objective.trial_losses, atol=1e-7)
+        assert {"objective/terms/check-effort", "objective/coverage/check-effort"} <= dataset.descriptor.variables.keys()
+
+    effort["weight"] = 5
+    _save_project(folders, project, Project.model_validate(raw))
+    changed = folders.read_plan(project, revision=None).plan
+    before = {run.key: run.request_id for run in plan.plan.runs}
+    assert {run.key for run in changed.runs if run.request_id != before[run.key]} == {check_key}
+
+
+# Catches a plan reread after an edit that reuses an Evaluate's lowered row when only its stated Objective changed,
+# so Studio shows the finished run Done although its request is another.
+def test_stating_an_objective_is_a_new_request_of_the_evaluate_alone(tmp_path):
+    from tests.test_document_train_pair import authored_documents, document_project
+
+    folders = ProjectFolderService(tmp_path / "projects")
+    raw = document_project(authored_documents(), evaluation=True)
+    raw["documents"]["check-score"] = raw["documents"]["objective"] | {"label": "Check score"}
+    _save_project(folders, "stated", Project.model_validate(raw))
+    before = {run.key: run.request_id for run in folders.read_plan("stated", revision=None).plan.runs}
+    raw["steps"]["baseline"]["inputs"] = raw["steps"]["baseline"]["inputs"] | {
+        "objective": {"kind": "objective", "source": {"document": "check-score"}},
+    }
+    _save_project(folders, "stated", Project.model_validate(raw))
+    warm = {run.key: run.request_id for run in folders.read_plan("stated", revision=None).plan.runs}
+    cold = {run.key: run.request_id for run in ProjectFolderService(folders.root).read_plan("stated", revision=None).plan.runs}
+    assert warm == cold
+    assert {key.step for key in warm if warm[key] != before[key]} == {"baseline"}
 
 
 def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypatch):

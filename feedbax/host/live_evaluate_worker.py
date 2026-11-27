@@ -17,7 +17,9 @@ from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import publish_dataset
-from feedbax.persistence.canonical_evaluate import BoundEvaluationJobInput, decode_rollout_request
+from feedbax.persistence.canonical_evaluate import (
+    BoundEvaluationJobInput, decode_evaluation_request, decode_rollout_request, read_evaluation_objective,
+)
 from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
 from feedbax.host.method_checkpoint import read_method_checkpoint
 from feedbax.host.model_checkpoint import ModelRestoreTarget
@@ -49,9 +51,8 @@ def live_evaluation_callback(
     assignment = strict_json_loads(raw)
     request = BoundEvaluationJobInput.model_validate(assignment["launch"])
     store = ImmutableArtifactBlobProvider(launch.manifest_root)
-    _, params, subject = decode_rollout_request(
-        request.request_id, store.get_object(request.canonical_request.request),
-    )
+    raw_request = store.get_object(request.canonical_request.request)
+    _, params, subject = decode_rollout_request(request.request_id, raw_request)
     if (
         request.project_id != launch.project_id or request.manifest_root != launch.manifest_root
         or subject != request.canonical_request.checkpoint or subject.request_id != launch.request_id
@@ -61,6 +62,7 @@ def live_evaluation_callback(
     coordinates = frozenset(assignment["updates"])
     evaluation_job_id = assignment["evaluation_job_id"]
     train_stop = Path(os.environ["FEEDBAX_HOST_STOP_FILE"])
+    objective_override = read_evaluation_objective(decode_evaluation_request(raw_request), store)
     evaluation_stop = Path(assignment["stop_file"])
 
     executables = RolloutExecutables()
@@ -99,6 +101,7 @@ def live_evaluation_callback(
                 initial = _prepare_model_rollout(
                     launch.spec.trial_documents, params, slot, checkpoint.completed_updates,
                     seed=seed, registry=registry, source_driver=source_driver,
+                    objective_override=objective_override,
                 )
                 scoring_kernel = initial.scorer.kernel(capture_state=initial.layout.capture)
         else:

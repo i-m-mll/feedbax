@@ -93,6 +93,20 @@ def seed(home: str, project_id: str):
     return _seed(home, project_id, _evaluation_project())
 
 
+def seed_stated_objectives(home: str, project_id: str):
+    """The evaluation project with two more Objective documents: `Score`, its effort term weighed twice, and `Unscored`,
+    whose effort term measures an output the Model does not have."""
+    raw = _evaluation_project()
+    score = deepcopy(raw["documents"]["objective"])
+    score["label"] = "Score"
+    score["payload"]["terms"]["effort"]["weight"] = 2
+    unscored = deepcopy(raw["documents"]["objective"])
+    unscored["label"] = "Unscored"
+    unscored["payload"]["terms"]["effort"]["measure"] = "sqnorm(outputs.absent)"
+    raw["documents"].update({"score": score, "unscored": unscored})
+    return _seed(home, project_id, raw)
+
+
 def seed_eight_trials(home: str, project_id: str):
     """The evaluation project with a task of eight validation trials, which the baseline records every one of."""
     raw = _evaluation_project()
@@ -409,6 +423,7 @@ def observe(home: str, project: str, revision: str, trial_index: str):
 ACTIONS = {
     "seed": HomeSeed(seed),
     "seed-eight-trials": HomeSeed(seed_eight_trials),
+    "seed-stated-objectives": HomeSeed(seed_stated_objectives),
     "seed-own-trials": HomeSeed(seed_own_trials),
     "seed-sixty-four-trials": HomeSeed(seed_sixty_four_trials),
     "seed-two-replicates": HomeSeed(seed_two_replicates),
