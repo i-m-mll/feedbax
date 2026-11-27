@@ -98,7 +98,8 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@rou
   const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
   const graph = (saved: StudioProjectSnapshot) => payloadOf(saved, 'analysis', analysisDocumentSchemaId);
   const summary = (saved: StudioProjectSnapshot) => {
-    const figure = graph(saved).views?.['velocity-summary']?.figure;
+    const view = graph(saved).views?.['velocity-summary'];
+    const figure = view && 'figure' in view ? view.figure : undefined;
     if (!figure || !('layers' in figure)) throw new Error('The Analysis has no Velocity Summary figure of its own');
     return figure;
   };
@@ -216,7 +217,7 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@rou
     x: summaryBox!.x - paneBox!.x + summaryBox!.width + 100, y: summaryBox!.y - paneBox!.y,
   } }));
   await analysis.getByRole('group', { name: 'Select Velocity Summary', exact: true }).click();
-  const wired = await edit(() => pick(role('Summary'), 'Trial summary · Velocity summary'));
+  const wired = await edit(() => pick(role('Data'), 'Trial summary · Velocity summary'));
   await expect(analysis.locator('.react-flow__edge')).toHaveCount(3);
   const original = await plan(wired.revision);
   const requests = (projection: typeof original) => Object.fromEntries(
@@ -264,7 +265,7 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@rou
   await addMark('Data');
   await edit(() => pick(role('Data 2'), 'Peak velocity summary · Peak velocity summary'));
   await addMark('Points');
-  await edit(() => pick(role('Data'), 'data-2'));
+  await edit(() => pick(inspector.getByRole('region', { name: 'Data field', exact: true }).getByRole('combobox'), 'Data 2'));
   await edit(() => pick(role('X'), 'peak_time'));
   // A new points layer reads what the figure's band reads; the peak summary names its fields the same.
   for (const [field, value] of [['Y', 'mean'], ['Lower', 'lower'], ['Upper', 'upper']] as const) {

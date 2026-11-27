@@ -340,7 +340,7 @@ function useTrainForm(props: Props) {
   const definedFields = shown?.fields ?? [];
   const methodField = definedFields.find(({ id }) => id === '/method');
   const methods = catalogEntries(catalog.data, 'training_methods');
-  const method = catalog.data?.registries.training_methods?.entries
+  const method = catalog.data?.registries.training_methods.entries
     .find((entry) => 'key' in entry && entry.key === methodField?.value);
   const settingsSchema = method && 'settings_schema' in method ? method.settings_schema : undefined;
   // The settings form draws the fields below `/settings` by the method's schema.

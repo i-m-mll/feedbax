@@ -16,7 +16,7 @@ from pydantic import (
     model_validator,
 )
 
-from feedbax.contracts.artifact_custody import CONTENT_OBJECT_REF_PREFIX, ContentObjectRef
+from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes, validate_canonical_json_v2
 from feedbax.contracts.request_refs import ContentRef, ReferenceValue, Sha256
@@ -35,6 +35,7 @@ def _valid_name(value: str) -> str:
 
 type Name = Annotated[StrictStr, AfterValidator(_valid_name)]
 type DimensionSize = Annotated[int, Field(ge=0, strict=True)]
+type FieldDType = Literal["bool", "int", "float", "complex", "text"]
 
 
 class TrialFigureTime(StrictModel):
@@ -51,6 +52,7 @@ class FieldDescriptor(StrictModel):
     model_config = ConfigDict(frozen=True)
 
     dims: tuple[Name, ...]
+    dtype: FieldDType | None = Field(default=None, exclude_if=lambda value: value is None)
     units: StrictStr | None = None
     quantity: StrictStr | None = None
     label: StrictStr | None = None
@@ -177,8 +179,4 @@ class DatasetProductRef(ReferenceValue):
     @property
     def object_ref(self) -> ContentObjectRef:
         """The custody reference derived from the portable content identity."""
-        return ContentObjectRef(
-            object_id=f"{CONTENT_OBJECT_REF_PREFIX}{self.content.sha256}",
-            sha256=self.content.sha256,
-            size_bytes=self.content.size,
-        )
+        return ContentObjectRef((self.content.sha256, self.content.size))

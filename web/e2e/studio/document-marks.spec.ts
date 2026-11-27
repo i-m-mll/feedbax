@@ -254,7 +254,7 @@ test('a based Objective document marks the term value it changes, and Reset give
 test('an attachment a based Model document adds is marked as authored there, and not in a document based on it', async ({ page, request }) => {
   const { snapshot } = await project(request, await documentMarksAttachment());
   const drawer = page.getByRole('complementary', { name: 'Details Drawer' });
-  const wire = drawer.getByRole('treeitem', { name: 'Recurrent controller.output → Motor command.input', exact: true });
+  const wire = drawer.getByRole('treeitem', { name: 'Recurrent controller.Output → Motor command.Input', exact: true });
   const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
   const delay = (marked: boolean) => inspector.getByRole('treeitem', { name: marked ? /^Delay ◇/ : /^Delay\b/ });
 

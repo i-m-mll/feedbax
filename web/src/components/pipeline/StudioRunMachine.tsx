@@ -1,7 +1,7 @@
 import { appTip } from '@window-shell/browser/tooltip';
 import { Monitor } from 'lucide-react';
 import { useId, type ReactNode } from 'react';
-import { studioDateTime, studioMachineStatus, studioMoney, studioName, studioOpeningStep, studioRunStatus, studioUnit } from '@/components/activity/studioVocabulary';
+import { studioDateTime, studioDuration, studioFormat, studioMachineStatus, studioMoney, studioName, studioOpeningStep, studioRunStatus, studioUnit } from '@/components/activity/studioVocabulary';
 import { Button } from '@/components/ui/Button';
 import type { BarControl } from '@/components/ui/CommandBar';
 import { Dialog } from '@/components/ui/Dialog';
@@ -141,10 +141,47 @@ export function StudioMachineApproval({ quote, busy, error, onApprove, onCancel 
     [studioName('atExpiry'), studioName('undownloadedResultsDestroyed')],
     [studioName('idleWithResults'), `${studioName(quote.idle_with_results)} · ${rate}/h`],
   ];
-  return <Dialog ariaLabel={status} manageFocus onClose={onCancel}
+  return <RunConfirmation heading={status} values={values} busy={busy} error={error}
+    action={studioName('approve')} onConfirm={onApprove} onCancel={onCancel} />;
+}
+
+/** The Trains a Run would start upstream of its targets, on This Mac, with how long each took when it last ran. */
+export function StudioTrainConfirmation({ trains, busy, error, onStart, onCancel }: {
+  trains: readonly { readonly id: string; readonly label: string; readonly lastSeconds?: number }[];
+  busy: boolean;
+  error?: string;
+  onStart: () => void;
+  onCancel: () => void;
+}) {
+  const values: [string, ReactNode][] = [
+    [studioName('machine'), studioName('thisMac')],
+    [studioName('runs'), <ol className="list-decimal ps-5">
+      {trains.map(({ id, label, lastSeconds }) => <li key={id} data-run-id={id}>
+        {label}
+        <span className="ms-2 text-shell-muted">
+          {lastSeconds === undefined ? studioFormat('notRunBefore')
+            : studioFormat('lastRunTook', { duration: studioDuration(lastSeconds) })}
+        </span>
+      </li>)}
+    </ol>],
+  ];
+  return <RunConfirmation heading={studioName('startTraining')} values={values} busy={busy} error={error}
+    action={studioName('start')} onConfirm={onStart} onCancel={onCancel} />;
+}
+
+function RunConfirmation({ heading, values, busy, error, action, onConfirm, onCancel }: {
+  heading: string;
+  values: readonly [string, ReactNode][];
+  busy: boolean;
+  error?: string;
+  action: string;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return <Dialog ariaLabel={heading} manageFocus onClose={onCancel}
     closeOnEscape={!busy} closeOnBackdrop={false}
     panelClassName="max-h-[90vh] w-[min(32rem,90vw)] overflow-auto">
-    <h2 className="font-semibold">{status}</h2>
+    <h2 className="font-semibold">{heading}</h2>
     <dl className="my-3 space-y-2 text-sm">
       {values.map(([label, value]) => <div key={label} className="grid grid-cols-[9rem_minmax(0,1fr)] gap-2">
         <dt className="font-medium">{label}</dt><dd className="break-words">{value}</dd>
@@ -153,7 +190,7 @@ export function StudioMachineApproval({ quote, busy, error, onApprove, onCancel 
     {error && <p className="text-shell-status-failure" role="alert">{error}</p>}
     <div className="mt-3 flex justify-end gap-2">
       <Button data-dialog-autofocus onClick={onCancel} disabled={busy}>{studioName('cancel')}</Button>
-      <Button variant="primary" onClick={onApprove} disabled={busy}>{studioName('approve')}</Button>
+      <Button variant="primary" onClick={onConfirm} disabled={busy}>{action}</Button>
     </div>
   </Dialog>;
 }

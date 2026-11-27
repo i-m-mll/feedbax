@@ -64,7 +64,7 @@ def seed(home: str, folder_name: str, scope: str):
     if scope in {"equations", "mechanics-port", "within-step"}:
         add_physical_interior(raw, scope)
     if scope == "variant":
-        raw["sweep"] = {"rows": {"control": {}, "treated": {}}}
+        raw["sweep"] = {"rows": {"control": {"label": "Control"}, "treated": {"label": "Treated"}}}
     elif scope == "sweep":
         raw["steps"]["baseline"]["sweep"] = {"axes": {"seed": {"values": {
             "control": {"label": "Control", "patches": {"params.seed": {"op": "replace", "value": 2}}},

@@ -436,7 +436,7 @@ class Store:
 
 
     def mirror_collected_train(
-        self, job: dict, state: str, receipt: dict | None, progress: dict | None, delivery: int,
+        self, job: dict, state: str, receipt: list[str | int] | None, progress: dict | None, delivery: int,
         submitted_at_ms: int, ended_at_ms: int,
     ) -> None:
         """Acknowledge terminal Train custody only after it is committed to this Host."""
@@ -484,7 +484,7 @@ class Store:
         )
 
     def mirror_collected_evaluate(
-        self, job: dict, receipt: dict, progress: dict | None, delivery: int,
+        self, job: dict, receipt: list[str | int], progress: dict | None, delivery: int,
         submitted_at_ms: int, ended_at_ms: int,
     ) -> None:
         """Record the terminal attempt only after its exact Store receipt is admitted locally."""
@@ -609,7 +609,10 @@ class Store:
         )
         return {
             "outcome": "succeeded",
-            "receipt": {"manifest_id": row["id"], "manifest_sha256": ref["sha256"]},
+            "receipt": {
+                "manifest_id": row["id"],
+                "manifest_sha256": ContentObjectRef.model_validate(ref).sha256,
+            },
             "store_success": ref,
         }
 
@@ -679,7 +682,7 @@ class Store:
         return SuccessView(ImmutableArtifactBlobProvider(root))
 
     @staticmethod
-    def _light_receipt(view, source: sqlite3.Row) -> dict:
+    def _light_receipt(view, source: sqlite3.Row) -> list[str | int]:
         from feedbax.contracts.artifact_custody import ContentObjectRef
 
         if source["state"] != "succeeded":
@@ -1251,7 +1254,7 @@ class Store:
                    WHERE j.project=? AND j.state='succeeded'
                    AND j.request IN (SELECT value FROM json_each(?))
                    AND json_extract(j.data, '$.manifest_root')=?
-                   AND json_type(j.outcome, '$.store_success')='object'
+                   AND json_type(j.outcome, '$.store_success')='array'
                    AND json_extract(j.outcome, '$.completion.request_id')=j.request
                    AND json_extract(j.outcome, '$.completion.project_id')=j.project
                    AND json_extract(j.outcome, '$.completion.producer_job_id')=j.id

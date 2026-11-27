@@ -19,6 +19,7 @@ from feedbax.contracts.project_inputs import AxisValueId, ProjectName, RowKey
 from feedbax.contracts.stored_model import (
     StoredModelComponent, StoredModelDocument, StoredModelSignalSource, StoredModelWire, StoredWireAttachment,
 )
+from feedbax.contracts.studio_refinements import validate_cross_field_refinements
 from feedbax.contracts.studio_scope import StudioStoreChoice
 from feedbax.contracts.request_refs import Name
 from feedbax.contracts.studio_project import StudioProjectSnapshot
@@ -53,18 +54,24 @@ class ModelSelection(StrictModel):
 
 
 class PlaceCard(StrictModel):
+    """Where a card is drawn and whether it is flipped; what is not given stays as it is."""
+
     address: ModelAddress
-    position: ModelPosition
+    position: ModelPosition | None = None
+    flipped: bool | None = None
+
+    @model_validator(mode="after")
+    def _places(self) -> PlaceCard:
+        validate_cross_field_refinements("PlaceCard", self)
+        return self
 
 
-class MoveCards(StrictModel):
-    op: Literal["move_cards"]
+class PlaceCards(StrictModel):
+    """Places cards of one graph; the wires in ``rerouted`` lose their stored waypoints."""
+
+    op: Literal["place_cards"]
     placements: Annotated[tuple[PlaceCard, ...], Field(min_length=1)]
-
-
-class FlipComponent(StrictModel):
-    op: Literal["flip_component"]
-    address: ModelAddress
+    rerouted: tuple[ModelAddress, ...] = ()
 
 
 class CollapseGraph(StrictModel):
@@ -222,8 +229,11 @@ class UngroupComposite(StrictModel):
 
 
 class ModelEditCommand(StrictModel):
+    """An operation, with the arrangement a graph that stores no layout was shown in, written in the same transaction."""
+
+    arrangement: PlaceCards | None = None
     operation: Annotated[
-        AddComponent | MoveCards | FlipComponent | CollapseGraph | RouteWire
+        AddComponent | PlaceCards | CollapseGraph | RouteWire
         | DeleteElements | ConnectSignal | ConnectTaskSignal | ConnectPhysical | AddPort | RemovePort
         | RenameElement | MovePort | SetField | SetModelAttachment | MoveWireAttachment
         | InsertComponentOnWire | InsertComponentOnPhysicalConnection

@@ -1,0 +1,41 @@
+{
+  "schema": "feedbax.analysis_document.v2",
+  "label": "Kick velocity analysis",
+  "payload": {
+    "inputs": {"states": {"kind": "dataset"}},
+    "operations": {
+      "aligned": {
+        "operation": "feedbax.aligned_velocity",
+        "label": "Align velocity",
+        "inputs": {"states": {"input": "states"}},
+        "params": {
+          "position": "/v1/model/state/plant/effector~1position",
+          "velocity": "/v1/model/state/plant/effector~1velocity",
+          "target": "/v1/task/output/target_pos"
+        }
+      },
+      "peaks": {
+        "operation": "feedbax.summarize_peak_velocity",
+        "label": "Summarize peak velocity",
+        "inputs": {"velocity": {"element": "aligned", "product": "velocity"}},
+        "params": {"ddof": 1}
+      }
+    },
+    "views": {
+      "peak-by-kick": {
+        "table": {
+          "rows": ["kick", "condition"],
+          "columns": [
+            {"value": "kick"},
+            {"value": "mean"},
+            {"value": "standard_deviation", "format": ".2g"},
+            {"value": "count"}
+          ],
+          "select": {"checkpoint": {"index": 0}}
+        },
+        "label": "Peak velocity by kick",
+        "inputs": {"summary": {"element": "peaks", "product": "summary"}}
+      }
+    }
+  }
+}

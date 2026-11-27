@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from feedbax.contracts.base import (
     canonical_json_bytes,
@@ -30,7 +31,7 @@ def _write_manifest(path: Path, payload: dict[str, object]) -> None:
     path.write_text(json.dumps(payload), encoding="utf-8")
 
 
-def test_load_manifest_rejects_unsupported_non_graph_embedded_spec_with_path(
+def test_load_manifest_refuses_the_legacy_inline_evaluation_definition(
     tmp_path: Path,
 ) -> None:
     manifest_path = tmp_path / "evaluation-manifest.json"
@@ -39,6 +40,7 @@ def test_load_manifest_rejects_unsupported_non_graph_embedded_spec_with_path(
         {
             "kind": "EvaluationRunManifest",
             "id": "feedbax-evaluation-run:test",
+            "schema_version": "feedbax.manifest.evaluation_run.v2",
             "evaluation_spec": {
                 "kind": "EvaluationRunSpec",
                 "schema_id": "feedbax.spec.evaluation_run",
@@ -52,13 +54,8 @@ def test_load_manifest_rejects_unsupported_non_graph_embedded_spec_with_path(
         },
     )
 
-    with pytest.raises(UnsupportedSpecVersion) as excinfo:
+    with pytest.raises(ValidationError, match="evaluation_spec"):
         load_manifest(manifest_path)
-
-    message = str(excinfo.value)
-    assert "path='evaluation_spec'" in message
-    assert "kind='EvaluationRunSpec'" in message
-    assert "source_version='feedbax.spec.evaluation_run.v0'" in message
 
 
 def test_spec_payload_writer_stamps_non_graph_family_and_hashes_current_inline() -> None:

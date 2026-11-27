@@ -1,44 +1,107 @@
 import { studioFormat, studioReason, studioRunReason, studioRunStatus } from '@/components/activity/studioVocabulary';
-import type { PlanRunView } from '@/features/pipeline/planView';
+import type { PlanRunView, PlanStepView, PlanView, RunAddress } from '@/features/pipeline/planView';
+
+/** A run Run brings up to date: one of its targets, or a run upstream of one. */
+export interface PlannedRun {
+  readonly step: PlanStepView;
+  readonly run: PlanRunView;
+  readonly target: boolean;
+  /** The IDs of the runs it reads. */
+  readonly producers: readonly string[];
+}
 
 /** What keeps Run from running the runs it targets now. */
 export type RunBlock =
   | { readonly kind: 'approval' }
   | { readonly kind: 'machine'; readonly machine: string }
-  /** The target run whose state stands for why none of them can run. */
-  | { readonly kind: 'run'; readonly run: PlanRunView };
+  /** Nothing to start, as a run left out cannot run; `step` names its step when it is not a target. */
+  | { readonly kind: 'cannot'; readonly run: PlanRunView; readonly step?: string }
+  /** Nothing to start, as a run left out is live where the Run cannot join it; `machine` is undefined for This Mac. */
+  | { readonly kind: 'elsewhere'; readonly step: string; readonly machine?: string }
+  /** Nothing to start: the first live target, or none when every target is Done. */
+  | { readonly kind: 'settled'; readonly run?: PlanRunView };
 
-const inProgress = new Set<PlanRunView['state']>([
-  'queued', 'awaiting_authorization', 'blocked', 'waiting', 'starting', 'running', 'stopping', 'collecting', 'checking',
-]);
+export interface RunReadiness {
+  /** The runs that cannot run or are live where the Run cannot join them, and every run downstream of one, producers first. */
+  readonly leftOut: readonly PlannedRun[];
+  /** The other runs Run would start, producers first. */
+  readonly start: readonly PlannedRun[];
+  /** The Trains Run would start that are not targets, which the user confirms first. */
+  readonly confirm: readonly PlannedRun[];
+  readonly block?: RunBlock;
+}
+
+/** The targets and every run upstream of them, producers first. */
+export function runExpansion(plan: PlanView, targets: readonly RunAddress[]): PlannedRun[] {
+  const runs = new Map(plan.steps.flatMap((step) => step.runs.map((run) => [run.id, { step, run }] as const)));
+  const producers = new Map<string, string[]>();
+  for (const { from, to } of plan.edges) producers.set(to.runId, [...producers.get(to.runId) ?? [], from.runId]);
+  const targeted = new Set(targets.map(({ runId }) => runId));
+  const ordered: PlannedRun[] = [];
+  const seen = new Set<string>();
+  const visit = (id: string) => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    for (const producer of producers.get(id) ?? []) visit(producer);
+    const found = runs.get(id);
+    if (found) ordered.push({ ...found, target: targeted.has(id), producers: producers.get(id) ?? [] });
+  };
+  for (const { runId } of targets) visit(runId);
+  return ordered;
+}
 
 /**
- * Why Run is disabled, or nothing when it can run. `targets` are the runs Run acts on and `runnable` counts those it
- * would submit; a quote waiting for approval, then an unready machine, come before the runs' own states.
+ * What Run would do with the runs `planned` expands its targets to, on its machine, `rented` when that is not This
+ * Mac. A target runs only with its whole upstream: a run that cannot run, or is live where the Run cannot join it, is
+ * left out with everything downstream of it, and the rest is started, joined or kept as the plan's `onRun` says. Run is
+ * enabled exactly when nothing blocks it.
  */
-export function runBlock({ targets, runnable, quoted, unreadyMachine }: {
-  readonly targets: readonly PlanRunView[];
-  readonly runnable: number;
+export function runReadiness({ planned, rented, quoted, unreadyMachine, machineLabel }: {
+  readonly planned: readonly PlannedRun[];
+  /** The Run's machine when it is rented. */
+  readonly rented?: string;
   readonly quoted: boolean;
   /** The chosen machine's name, when it is not ready. */
   readonly unreadyMachine?: string;
-}): RunBlock | undefined {
-  if (quoted) return { kind: 'approval' };
-  if (unreadyMachine !== undefined) return { kind: 'machine', machine: unreadyMachine };
-  if (runnable > 0) return undefined;
-  const run = targets.find(({ state }) => state === 'cannot_run') ??
-    targets.find(({ state }) => inProgress.has(state)) ?? targets[0];
-  return run && { kind: 'run', run };
+  /** The name of the rented machine a run is live on. */
+  readonly machineLabel: (id: string) => string;
+}): RunReadiness {
+  /** Only a run live on This Mac is joined, and only by a Run on This Mac: each rented session has its own Host. */
+  const cause = ({ run }: PlannedRun) => run.onRun === 'cannot' ||
+    run.onRun === 'live' && (run.liveTarget !== undefined || rented !== undefined);
+  const left = new Set<string>();
+  for (const entry of planned) {
+    if (cause(entry) || entry.producers.some((id) => left.has(id))) left.add(entry.run.id);
+  }
+  const leftOut = planned.filter(({ run }) => left.has(run.id));
+  const start = planned.filter(({ run }) => !left.has(run.id) && run.onRun === 'submit');
+  const confirm = rented ? [] : start.filter(({ step, target }) => step.kind === 'train' && !target);
+  return { leftOut, start, confirm, block: block() };
+
+  function block(): RunBlock | undefined {
+    if (quoted) return { kind: 'approval' };
+    if (unreadyMachine !== undefined) return { kind: 'machine', machine: unreadyMachine };
+    if (start.length) return undefined;
+    const first = leftOut[0];
+    if (first?.run.onRun === 'cannot') return { kind: 'cannot', run: first.run, step: first.target ? undefined : first.step.label };
+    const live = first?.run.liveTarget;
+    if (first) return { kind: 'elsewhere', step: first.step.label, machine: live === undefined ? undefined : machineLabel(live) };
+    return { kind: 'settled', run: planned.find(({ run, target }) => target && run.onRun === 'live')?.run };
+  }
 }
 
 export function runBlockReason(block: RunBlock) {
   switch (block.kind) {
     case 'approval': return studioRunStatus('awaiting_authorization');
     case 'machine': return studioReason('unavailable', block.machine);
-    case 'run': {
-      const status = studioRunStatus(block.run.state);
-      const reason = block.run.state === 'cannot_run' ? studioRunReason(block.run) ?? block.run.blockedBy?.label : undefined;
-      return reason ? studioFormat('reasonedName', { name: status, reason }) : status;
+    case 'cannot': {
+      const status = studioRunStatus('cannot_run');
+      const reason = studioRunReason(block.run) ?? block.run.blockedBy?.label;
+      const named = reason && block.step ? studioFormat('stepReason', { step: block.step, reason }) : reason;
+      return named ? studioFormat('reasonedName', { name: status, reason: named }) : status;
     }
+    case 'elsewhere': return block.machine === undefined ? studioFormat('waitingForStep', { step: block.step })
+      : studioFormat('waitingOnMachine', { step: block.step, machine: block.machine });
+    case 'settled': return studioRunStatus(block.run?.state ?? 'succeeded');
   }
 }

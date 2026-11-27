@@ -66,7 +66,7 @@ const sampleStep: PlanStepView = {
   id: 'reach', label: 'reach', kind: 'train', sweeps: [rates, seeds], inputs: [],
   runs: rates.values.flatMap((rate, r) => seeds.values.map((seed, s): PlanRunView => {
     const state = sampleStates[r * 2 + s];
-    return { id: `${rate.id}-${seed.id}`, label: `${rate.label} · ${seed.label}`, values: { rate: rate.id, seed: seed.id }, status: state, state, results: [] };
+    return { id: `${rate.id}-${seed.id}`, label: `${rate.label} · ${seed.label}`, values: { rate: rate.id, seed: seed.id }, status: state, state, results: [], onRun: 'submit' };
   })),
   statusCounts: { succeeded: 2, running: 1, not_run: 1 },
 };

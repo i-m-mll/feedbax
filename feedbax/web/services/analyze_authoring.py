@@ -6,9 +6,9 @@ from feedbax.application.stored_regions import compose_document
 from feedbax.analysis.operations import OperationRegistry
 from feedbax.builtins.figure_templates import VelocitySummary, VelocitySummarySettings
 from feedbax.component_registry import ComponentRegistry
-from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA, AnalysisDocument, DatasetSource, OperationDataset, StepInput
+from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA, AnalysisDocument, DatasetSource, FigureElement, OperationDataset, StepInput, TableElement
 from feedbax.contracts.dataset import FieldDescriptor
-from feedbax.contracts.figure_document import FigureTemplateRef, StoredFigureDocument, StoredSpanLayer, validate_figure_bindings
+from feedbax.contracts.figure_document import FigureDocument, FigureTemplateRef, StoredFigureDocument, StoredSpanLayer, VariableBinding, validate_figure_bindings
 from feedbax.contracts.jobs import StudioProjectWindowMapProblem
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
 from feedbax.contracts.model_document import ModelDocument
@@ -43,16 +43,19 @@ from feedbax.contracts.studio_analyze import (
     StudioAnalyzeRemove,
     StudioAnalyzeRequest,
     StudioAnalyzeReset,
+    StudioAnalyzeTableColumnValues,
+    StudioAnalyzeTableValues,
     StudioAnalyzeWire,
     StudioFigureColorScaleValues,
     StudioFigureLayerValues,
 )
 from feedbax.contracts.studio_place import path_parts, task_start
+from feedbax.contracts.table_document import table_default_format, table_field_dtype, table_header
 from feedbax.contracts.studio_project import AuthoredFileAddress, StudioProjectFilePatch
 from feedbax.jobs import JobConflict, JobNotFound
 from feedbax.planner.project_plan import EVALUATION_MODEL, PlannedAnalyzeRun, PlannedRun, ProjectPlan, RunKey, compile_project
 from feedbax.plot.templates import FigureTemplateRegistry
-from feedbax.project_members import generated_name
+from feedbax.project_members import figure_role_names, generated_name
 from feedbax.web.services.authored_scope import preview_plan
 from feedbax.web.services.project_folder import ProjectFolderInvalid
 from feedbax.web.services.project_plan import ProjectPlanRead, ProjectPlanService
@@ -160,8 +163,59 @@ def _figure_values(analysis: AnalysisDocument | None) -> dict[str, StudioAnalyze
                 for name, scale in figure.color_scales.items()
             },
         )
-        for key, view in analysis.views.items() if isinstance(figure := view.figure, StoredFigureDocument)
+        for key, view in analysis.views.items()
+        if isinstance(view, FigureElement) and isinstance(figure := view.figure, StoredFigureDocument)
     }
+
+
+def _table_values(analysis: AnalysisDocument | None, row: PlannedAnalyzeRun | None) -> dict[str, StudioAnalyzeTableValues]:
+    if analysis is None:
+        return {}
+    values = {}
+    for key, view in analysis.views.items():
+        if not isinstance(view, TableElement):
+            continue
+        (source,) = view.inputs.values()
+        port = None
+        if row is not None:
+            port = (
+                row.dataset_inputs.get(source.input) if isinstance(source, StepInput)
+                else row.dataset_outputs.get(source.element, {}).get(source.product)
+            )
+        fields = port.variables | port.coordinates if port is not None else {}
+        columns = []
+        for column in view.table.columns:
+            name = column.value.variable if isinstance(column.value, VariableBinding) else column.value
+            field = fields.get(name)
+            columns.append(StudioAnalyzeTableColumnValues(
+                header=table_header(name, field) if field is not None else None,
+                format=table_default_format(table_field_dtype(field)) if field is not None else None,
+            ))
+        values[key] = StudioAnalyzeTableValues(columns=columns)
+    return values
+
+
+def _resolved_figures(
+    analysis: AnalysisDocument, row: PlannedAnalyzeRun | None, templates: FigureTemplateRegistry,
+) -> dict[str, FigureDocument]:
+    """Each view's figure as the run lowers it, or as its template or inline document gives it before a run."""
+    figures = {}
+    for name, view in analysis.views.items():
+        if isinstance(view, TableElement):
+            continue
+        figure = row.figures.get(name) if row is not None else None
+        if figure is None:
+            try:
+                if isinstance(view.figure, FigureTemplateRef):
+                    template = templates.resolve(view.figure.template)
+                    figure = template.function(template.settings_model.model_validate(view.figure.settings))
+                elif isinstance(view.figure, StoredFigureDocument):
+                    figure = view.figure.lower()
+            except (KeyError, ValueError):
+                continue
+        if figure is not None:
+            figures[name] = figure
+    return figures
 
 
 def _sources(
@@ -200,18 +254,10 @@ def _sources(
                 choices.append(source)
 
     for name, view in analysis.views.items():
-        figure = row.figures.get(name) if row is not None else None
-        if figure is None:
-            try:
-                if isinstance(view.figure, FigureTemplateRef):
-                    template = templates.resolve(view.figure.template)
-                    figure = template.function(template.settings_model.model_validate(view.figure.settings))
-                elif isinstance(view.figure, StoredFigureDocument):
-                    figure = view.figure.lower()
-            except (KeyError, ValueError):
-                continue
-        if figure is None:
-            continue
+        if isinstance(view, TableElement):
+            (role,) = view.inputs
+            sources[name][role] = [source for source, _ in ports]
+    for name, figure in _resolved_figures(analysis, row, templates).items():
         for role in figure.data:
             use = figure.model_copy(update={
                 "data": (role,), "layers": tuple(layer for layer in figure.layers if layer.role == role),
@@ -336,7 +382,7 @@ def _review_wire(
         if (problem.variant, problem.step, problem.row) == (key.variant, key.step, key.row)
     ]
     path = f"payload.{family}.{wire.element}"
-    if family == "views":
+    if family == "views" and isinstance(analysis.views[wire.element], FigureElement):
         row = next((row for row in plan.rows if row.key == key and isinstance(row, PlannedAnalyzeRun)), None)
         figure = row.figures.get(wire.element) if row is not None else None
         label = member_name(analysis.views, wire.element)
@@ -458,14 +504,14 @@ def _add_figure_layer(
     project: Project, document: str, change: StudioAnalyzeAddFigureLayer,
 ) -> tuple[str, StudioAnalyzeEdit]:
     view = _analysis(project, document).views.get(change.view)
-    if view is None or not isinstance(view.figure, StoredFigureDocument):
+    if not isinstance(view, FigureElement) or not isinstance(view.figure, StoredFigureDocument):
         raise ValueError("Select a view with an inline Figure.")
     used = set(view.figure.layers)
     for name in project.documents:
         if name != document and document in base_chain(project.documents, name):
             based = _catalog_analysis(project, name)
             child = based.views.get(change.view) if based is not None else None
-            if child is not None and isinstance(child.figure, StoredFigureDocument):
+            if isinstance(child, FigureElement) and isinstance(child.figure, StoredFigureDocument):
                 used.update(child.figure.layers)
     key = generated_name(change.layer.mark, used.__contains__)
     edit = SetProjectValue(
@@ -687,6 +733,11 @@ def analyze_authoring(
                 row = candidate if isinstance(candidate, PlannedAnalyzeRun) else None
         analysis = _catalog_analysis(project, saved_document)
         sources = _sources(analysis, registry, states, row, templates) if analysis is not None else {}
+        figure_roles = {
+            name: figure_role_names(figure.data) for name, figure in _resolved_figures(analysis, row, templates).items()
+        } | {
+            name: figure_role_names(view.inputs) for name, view in analysis.views.items() if isinstance(view, TableElement)
+        } if analysis is not None else {}
         dimensions = sorted({
             label
             for bindings in row.inputs.values() for binding in bindings for label in binding.member.labels
@@ -695,7 +746,7 @@ def analyze_authoring(
             problem for problem in plan.diagnostics
             if (problem.variant, problem.step, problem.row) == (key.variant, key.step, key.row)
             and problem.element is not None
-            and path_parts(problem.path)[3:4] in (("params",), ("inputs",))
+            and path_parts(problem.path)[3:4] in (("params",), ("inputs",), ("table",))
         )
         variables = {definition.key: _variable_choices(definition, states, dimensions) for definition in definitions}
         models = _state_models(project, plan, row, service.folders.components) if row is not None and states is not None else []
@@ -716,6 +767,8 @@ def analyze_authoring(
         variable_names=_variable_names(variables, states, models, task_names),
         figure=StoredFigureDocument.from_lowered(VelocitySummary(VelocitySummarySettings())),
         figure_values=_figure_values(analysis),
+        table_values=_table_values(analysis, row),
+        figure_roles=figure_roles,
         input_names=_input_names(project, key.step, analysis, registry),
         created_layer=created_layer if stored.files or stored.created else None,
         changed=changed_from_base(project, saved_document),

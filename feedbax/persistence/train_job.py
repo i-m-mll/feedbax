@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from pydantic import Field, model_validator
 
 from feedbax.contracts.artifact_custody import (
-    CONTENT_OBJECT_REF_PREFIX, ContentBinding, ContentObjectRef, ContentTreeRef, StoreTransferProgress,
+    ContentBinding, ContentObjectRef, ContentTreeRef, StoreTransferProgress,
 )
 from feedbax.contracts.base import StrictModel, sha256_bytes
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
@@ -60,9 +60,7 @@ class TrainJobEntry(StrictModel):
         """The exact binding object named by the committed job ref."""
         raw = self._canonical_bytes()
         digest = sha256_bytes(raw)
-        return ContentObjectRef(
-            object_id=CONTENT_OBJECT_REF_PREFIX + digest, sha256=digest, size_bytes=len(raw),
-        )
+        return ContentObjectRef((digest, len(raw)))
 
     def _canonical_bytes(self) -> bytes:
         return canonical_json_v2_bytes(self.model_dump(mode="json"))

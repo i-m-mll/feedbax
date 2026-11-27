@@ -29,7 +29,7 @@ async function projected(model: Locator) {
 test('a dragged Model card keeps its place and shape from release until its move has saved', async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
   const move = await hold(page, `${projectPath}/model/edit`, (body) =>
-    (body as { command?: { operation?: { op?: string } } }).command?.operation?.op === 'move_cards');
+    (body as { command?: { operation?: { op?: string } } }).command?.operation?.op === 'place_cards');
   const model = await openModel(page, snapshot.project_id);
   const card = model.locator('.react-flow__node[data-id="@inputs"]');
   await projected(model);
@@ -212,7 +212,7 @@ test('a moved Model card is stored under its compact address and is drawn there 
 
   const header = (await card.locator('header').boundingBox())!;
   const saved = page.waitForResponse((response) => new URL(response.url()).pathname === `${projectPath}/model/edit` &&
-    response.request().postDataJSON()?.command?.operation?.op === 'move_cards');
+    response.request().postDataJSON()?.command?.operation?.op === 'place_cards');
   await page.mouse.move(header.x + 20, header.y + header.height / 2);
   await page.mouse.down();
   await page.mouse.move(header.x + 100, header.y + header.height / 2 + 70, { steps: 8 });
@@ -262,7 +262,7 @@ test('a Model card renamed while a later projection loads keeps the name field f
 test('a Model field edited while a card move saves stays editable and saves after it', async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
   const move = await hold(page, `${projectPath}/model/edit`, (body) =>
-    (body as { command?: { operation?: { op?: string } } }).command?.operation?.op === 'move_cards');
+    (body as { command?: { operation?: { op?: string } } }).command?.operation?.op === 'place_cards');
   const model = await openModel(page, snapshot.project_id);
   const card = model.locator('.react-flow__node[data-id="cell"]');
   await card.locator('header').click();

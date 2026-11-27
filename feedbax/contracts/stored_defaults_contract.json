@@ -484,6 +484,7 @@
     "params": {}
   },
   "feedbax.contracts.analysis_document.StepInput": {},
+  "feedbax.contracts.analysis_document.TableElement": {},
   "feedbax.contracts.array_values.ConstantArrayValueSpec": {},
   "feedbax.contracts.array_values.SparseCooArrayValueSpec": {},
   "feedbax.contracts.array_values.SparseCooEntrySpec": {},
@@ -1577,6 +1578,9 @@
   "feedbax.contracts.report_document.ReportFigure": {
     "caption": null
   },
+  "feedbax.contracts.report_document.ReportTable": {
+    "caption": null
+  },
   "feedbax.contracts.report_document.ReportText": {},
   "feedbax.contracts.request_refs.CheckpointBatches": {},
   "feedbax.contracts.request_refs.CheckpointCadence": {},
@@ -1777,6 +1781,13 @@
         "kind": "graph"
       }
     }
+  },
+  "feedbax.contracts.table_document.StoredTable": {
+    "select": {}
+  },
+  "feedbax.contracts.table_document.TableColumn": {
+    "header": null,
+    "format": null
   },
   "feedbax.contracts.task_document.Marker": {},
   "feedbax.contracts.task_document.PythonTaskSelection": {

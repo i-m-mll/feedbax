@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { route, separate, type Box, type Point } from './cardGeometry';
+import { route, separate, spread, type Box, type Point } from './cardGeometry';
 
 const options = { clearance: 10, bend: 40 };
 const right = (box: Box): Point => ({ x: box.x + box.width, y: box.y + box.height / 2 });
@@ -17,13 +17,13 @@ function crosses(points: readonly Point[], box: Box) {
 describe('route', () => {
   it('runs straight between cards in a row', () => {
     const a = { x: 0, y: 0, width: 100, height: 30 }, b = { x: 200, y: 0, width: 100, height: 30 };
-    expect(route([a, b], right(a), left(b), options)).toEqual([right(a), left(b)]);
+    expect(route([a, b], { from: right(a), to: left(b), leaves: 1, enters: 1 }, options)).toEqual([right(a), left(b)]);
   });
 
   it('goes around a card standing between source and target instead of through it', () => {
     const a = { x: 0, y: 0, width: 100, height: 30 }, wall = { x: 150, y: -40, width: 100, height: 110 };
     const b = { x: 300, y: 0, width: 100, height: 30 };
-    const points = route([a, wall, b], right(a), left(b), options)!;
+    const points = route([a, wall, b], { from: right(a), to: left(b), leaves: 1, enters: 1 }, options)!;
     expect(crosses(points, wall)).toBe(false);
     expect(points[1].x).toBeGreaterThan(points[0].x);
     expect(points.at(-2)!.x).toBeLessThan(points.at(-1)!.x);
@@ -31,10 +31,45 @@ describe('route', () => {
 
   it('loops a wire to a card on its left around both cards, leaving right and entering left', () => {
     const a = { x: 300, y: 0, width: 100, height: 30 }, b = { x: 0, y: 0, width: 100, height: 30 };
-    const points = route([a, b], right(a), left(b), options)!;
+    const points = route([a, b], { from: right(a), to: left(b), leaves: 1, enters: 1 }, options)!;
     expect(crosses(points, a) || crosses(points.slice(1, -1), b)).toBe(false);
     expect(points[1].x).toBeGreaterThan(points[0].x);
     expect(points.at(-2)!.x).toBeLessThan(points.at(-1)!.x);
+  });
+
+  it('leaves a flipped card from the side its output is drawn on and enters a flipped card on its right', () => {
+    const a = { x: 300, y: 0, width: 100, height: 30 }, b = { x: 0, y: 0, width: 100, height: 30 };
+    const points = route([a, b], { from: left(a), to: right(b), leaves: -1, enters: -1 }, options)!;
+    expect(points).toEqual([left(a), right(b)]);
+  });
+
+  it('keeps clear of a card on the way back from a flipped chain', () => {
+    const a = { x: 300, y: 0, width: 100, height: 30 }, wall = { x: 150, y: -40, width: 100, height: 110 };
+    const b = { x: 0, y: 0, width: 100, height: 30 };
+    const points = route([a, wall, b], { from: left(a), to: right(b), leaves: -1, enters: -1 }, options)!;
+    expect(crosses(points, wall)).toBe(false);
+  });
+});
+
+describe('spread', () => {
+  it('moves two wires sharing a channel apart, keeps the outer one outside, and leaves their ports where they are', () => {
+    // Two return wires running under one card: the wider one, whose ends are further out, encloses the narrower.
+    const inner = [{ x: 100, y: 0 }, { x: 110, y: 0 }, { x: 110, y: 50 }, { x: -10, y: 50 }, { x: -10, y: 0 }, { x: 0, y: 0 }];
+    const outer = [{ x: 100, y: 10 }, { x: 130, y: 10 }, { x: 130, y: 50 }, { x: -30, y: 50 }, { x: -30, y: 10 }, { x: 0, y: 10 }];
+    const shown = spread(new Map([['inner', { net: 'a', points: inner }], ['outer', { net: 'b', points: outer }]]), 6, 10);
+    const runY = (id: string) => shown.get(id)![2].y;
+    expect(runY('outer')).toBeGreaterThan(runY('inner'));
+    expect(runY('outer') - runY('inner')).toBe(6);
+    expect(shown.get('inner')![0]).toEqual(inner[0]);
+    expect(shown.get('outer')!.at(-1)).toEqual(outer.at(-1));
+  });
+
+  it('keeps branches of one signal together', () => {
+    const one = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 50 }, { x: 200, y: 50 }, { x: 200, y: 80 }, { x: 210, y: 80 }];
+    const two = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 50 }, { x: 150, y: 50 }, { x: 150, y: 90 }, { x: 160, y: 90 }];
+    const shown = spread(new Map([['one', { net: 'a', points: one }], ['two', { net: 'a', points: two }]]), 6, 10);
+    expect(shown.get('one')).toEqual(one);
+    expect(shown.get('two')).toEqual(two);
   });
 });
 

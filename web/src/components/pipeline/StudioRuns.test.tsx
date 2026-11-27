@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
+import type { ContentObjectRef } from "@/generated/studioContracts";
 import type { PlanStepView, PlanView } from "@/features/pipeline/planView";
 import { emptyPipelineSelection, selectStep, type PipelineSelection, type PipelineSelectionState } from "@/features/pipeline/selection";
 import { bindStudioCommand } from "@/features/projectWindow/studioCommands";
@@ -18,15 +19,15 @@ const train: PlanStepView = {
     { id: "seed", label: "Seed", values: [{ id: "one", label: "Seed 1", valueLabel: "1" }, { id: "two", label: "Seed 2", valueLabel: "2" }] },
   ],
   runs: [
-    { id: "a", label: "Rate 0.001 · Seed 1", values: { rate: "low", seed: "one" }, status: "succeeded", state: "succeeded", results: [] },
-    { id: "b", label: "Rate 0.003 · Seed 1", values: { rate: "high", seed: "one" }, status: "succeeded", state: "succeeded", results: [] },
-    { id: "c", label: "Rate 0.003 · Seed 2", values: { rate: "high", seed: "two" }, status: "stale", state: "stale", results: [], reason: "Learning rate 0.001 → 0.003" },
+    { id: "a", label: "Rate 0.001 · Seed 1", values: { rate: "low", seed: "one" }, status: "succeeded", state: "succeeded", results: [], onRun: 'submit' },
+    { id: "b", label: "Rate 0.003 · Seed 1", values: { rate: "high", seed: "one" }, status: "succeeded", state: "succeeded", results: [], onRun: 'submit' },
+    { id: "c", label: "Rate 0.003 · Seed 2", values: { rate: "high", seed: "two" }, status: "stale", state: "stale", results: [], onRun: 'submit', reason: "Learning rate 0.001 → 0.003" },
   ],
   statusCounts: { succeeded: 2, stale: 1 },
 };
 const evaluate: PlanStepView = {
   id: "eval", kind: "evaluate", label: "Test reach", inputs: [], sweeps: [], statusCounts: { not_run: 1 },
-  runs: [{ id: "a", label: "Straight reach", values: {}, status: "not_run", state: "not_run", results: [] }],
+  runs: [{ id: "a", label: "Straight reach", values: {}, status: "not_run", state: "not_run", results: [], onRun: 'submit' }],
 };
 const plan: PlanView = {
   steps: [train, evaluate],
@@ -119,7 +120,7 @@ it("virtualizes an authoritative 1,000-row result and keeps its full accessible 
 });
 
 it("names pivot cells from both axes and retains explicit rows without coordinates", () => {
-  showRuns({ ...train, runs: [...train.runs, { id: "explicit", label: "Custom reach", values: {}, status: "not_run", state: "not_run", results: [] }] });
+  showRuns({ ...train, runs: [...train.runs, { id: "explicit", label: "Custom reach", values: {}, status: "not_run", state: "not_run", results: [], onRun: 'submit' }] });
   fireEvent.click(screen.getByRole("button", { name: "Pivot" }));
   const pivot = within(screen.getByRole("table", { name: "Pivot" }));
   const run = pivot.getByRole("button", { name: "Select Rate 0.003 · Seed 1 · Done" });
@@ -130,7 +131,7 @@ it("names pivot cells from both axes and retains explicit rows without coordinat
 });
 
 it("draws a Results differ reason as one row per change", () => {
-  const receipt = { object_id: "content:a", sha256: "a".repeat(64), size_bytes: 1 };
+  const receipt: ContentObjectRef = ["a".repeat(64), 1];
   const run = {
     ...train.runs[0], status: "succeeded" as const, state: "stale" as const,
     results: [{ requestId: "r", jobId: "j", validity: { receipt, state: "stale" as const, reasons: [{
@@ -201,4 +202,13 @@ it("draws an Evaluate run's trials, replicates, duration, finish and size in its
   expect(cell("duration")).toBe(studioDuration(90));
   expect(cell("finished")).toBe(studioDateTime(90_000));
   expect(cell("size")).toBe(studioBytes(2048));
+});
+
+it("shows one Run, marked busy, while a Run is being sent", () => {
+  render(<StudioRunControls sending commands={[
+    bindStudioCommand("run", () => {}), bindStudioCommand("stop", () => {}, { enabled: false }),
+  ]} />);
+  const runs = screen.getAllByRole("button", { name: "Run" });
+  expect(runs).toHaveLength(1);
+  expect(runs[0].getAttribute("aria-busy")).toBe("true");
 });

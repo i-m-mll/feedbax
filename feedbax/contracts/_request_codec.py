@@ -28,7 +28,9 @@ from feedbax.contracts.graph import (
     RetainedObservableSpec,
 )
 from feedbax.contracts.objective_document import ObjectiveTerm
-from feedbax.contracts.request_identity_guard import IdentityAbsent, IdentityAuthoredAlternative, IdentityWideInteger
+from feedbax.contracts.request_identity_guard import (
+    IdentityAbsent, IdentityAuthoredAlternative, IdentityUntaggedFamily, IdentityWideInteger,
+)
 from feedbax.contracts.request_refs import ReferenceValue
 from feedbax.contracts.task_document import Variable
 
@@ -164,6 +166,14 @@ def _authored_alternative(model: type[BaseModel], name: str) -> type | None:
 
 
 @cache
+def _untagged_family(model: type[BaseModel], name: str) -> type[BaseModel] | None:
+    return next(
+        (item.model for item in model.model_fields[name].metadata if isinstance(item, IdentityUntaggedFamily)),
+        None,
+    )
+
+
+@cache
 def _field_annotation(model: type[BaseModel], name: str) -> Any:
     annotation = model.model_fields[name].annotation
     if isinstance(annotation, ForwardRef):
@@ -211,6 +221,7 @@ class _EncodingField:
     wide_integer: bool
     array_parameters: bool
     authored_alternative: type | None
+    untagged_family: type[BaseModel] | None
     absent: Any
     projected_absence: tuple[Any, bytes] | None = None
 
@@ -228,6 +239,7 @@ def _encoding_field(
         _wide_integer(model, name),
         model is ComponentSpec and name == "params",
         _authored_alternative(model, name),
+        _untagged_family(model, name),
         absent,
     )
 
@@ -297,7 +309,7 @@ def _encode_field(
         return str(value) if abs(value) > _SAFE_INT else value
     if field.array_parameters:
         return _array_parameters(value, decode=False)
-    return encode(value, field.annotation, pins, explicit=explicit)
+    return encode(value, field.annotation, pins, explicit=explicit, untagged_family=field.untagged_family)
 
 
 def encode(
@@ -307,6 +319,7 @@ def encode(
     *,
     explicit: bool = False,
     projected_fields: Mapping[str, Any] | None = None,
+    untagged_family: type[BaseModel] | None = None,
 ) -> Any:
     """Project a typed value into JSON. With pins, omit equal absent values."""
     annotation = _annotation(annotation) if pins is None else pins.annotation(annotation)
@@ -314,7 +327,7 @@ def encode(
         model = type(value)
         fields = _encoding_fields(model, {}) if pins is None else pins.encoding_fields(model)
         result = {}
-        if _tagged(annotation):
+        if model is not untagged_family and _tagged(annotation):
             result[_FAMILY] = _family(model)
         for field in fields:
             name = field.name
@@ -357,7 +370,7 @@ def _project_absent(field: _EncodingField, pins: PinnedFields) -> Any:
     value = field.absent
     if not isinstance(value, (dict, list)) or not value and not _model_choices(annotation):
         return value
-    restored = decode(value, annotation, pins.fields)
+    restored = decode(value, annotation, pins.fields, untagged_family=field.untagged_family)
     validated = TypeAdapter(annotation).validate_json(json.dumps(restored))
     return _encode_field(field, validated, pins)
 
@@ -379,27 +392,33 @@ def _decode_model(model: type[BaseModel], value: dict, pins: Mapping) -> dict:
             item = int(item)
         if model is ComponentSpec and name == "params":
             item = _array_parameters(item, decode=True)
-        result[fields[name].alias or name] = decode(item, _field_annotation(model, name), pins)
+        result[fields[name].alias or name] = decode(
+            item, _field_annotation(model, name), pins, untagged_family=_untagged_family(model, name),
+        )
     for name in fields:
         if _wire(model, name):
             result[fields[name].alias or name] = fields[name].default
     return result
 
 
-def decode(value: Any, annotation: Any, pins: Mapping) -> Any:
+def decode(
+    value: Any, annotation: Any, pins: Mapping, *, untagged_family: type[BaseModel] | None = None,
+) -> Any:
     """Fill pinned values recursively before model validation can apply author defaults."""
     annotation = _annotation(annotation)
     choices = _model_choices(annotation)
     if isinstance(value, dict) and choices:
         if not _tagged(annotation):
             return _decode_model(choices[0], value, pins)
+        if _FAMILY not in value and untagged_family is not None:
+            return _decode_model(untagged_family, value, pins)
         family = value.get(_FAMILY)
         if family == _OPAQUE and _opaque_mapping(annotation):
             if value.keys() != {_FAMILY, "value"} or not isinstance(value["value"], dict):
                 raise ValueError("Invalid opaque value in stored request")
             return value["value"]
         for model in choices:
-            if _family(model) == family:
+            if model is not untagged_family and _family(model) == family:
                 return _decode_model(
                     model, {key: item for key, item in value.items() if key != _FAMILY}, pins
                 )
@@ -474,6 +493,10 @@ def describe_models(roots: Iterable[type[BaseModel]]) -> dict[str, Any]:
             row: dict[str, Any] = {}
             if families := _union_families(member):
                 row["families"] = sorted(families)
+            if (untagged := _untagged_family(annotation, name)) is not None:
+                if untagged not in _model_choices(member) or _family(untagged) not in families:
+                    raise ValueError(f"Unknown untagged family in {annotation.__name__}.{name}")
+                row["untagged_family"] = _family(untagged)
             if values := _enumerated_values(member):
                 row["values"] = sorted(values, key=canonical_json_v2_bytes)
             if not field.is_required() and (annotation, name) not in _REQUIRED_STORED:

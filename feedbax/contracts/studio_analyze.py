@@ -14,6 +14,7 @@ from feedbax.contracts.project import DocumentEdit, Pointer, Sha256
 from feedbax.contracts.project_inputs import DocumentInputReference, NonemptyText, ProjectName, StepReference
 from feedbax.contracts.stored_members import StoredMemberKey
 from feedbax.contracts.studio_project import CreateNamedDocument, StudioProjectFilePatch
+from feedbax.contracts.table_document import NumberFormat
 
 
 class StudioAnalyzeWire(StrictModel):
@@ -94,6 +95,15 @@ class StudioAnalyzeFigureValues(StrictModel):
     color_scales: dict[Name, StudioFigureColorScaleValues]
 
 
+class StudioAnalyzeTableColumnValues(StrictModel):
+    header: str | None
+    format: NumberFormat | None
+
+
+class StudioAnalyzeTableValues(StrictModel):
+    columns: list[StudioAnalyzeTableColumnValues]
+
+
 class StudioAnalyzeAuthoring(StrictModel):
     revision: Sha256
     document: ProjectName
@@ -114,6 +124,10 @@ class StudioAnalyzeAuthoring(StrictModel):
     figure: StoredFigureDocument
     figure_values: dict[ProjectName, StudioAnalyzeFigureValues]
     """Layer names, span styles, and color scales of the Analysis document's inline views."""
+    table_values: dict[ProjectName, StudioAnalyzeTableValues]
+    """Each table's default column headings and formats, in authored column order."""
+    figure_roles: dict[ProjectName, dict[Name, NonemptyText]] = Field(default_factory=dict)
+    """Each view's data roles, in the figure's order, with the name Studio shows for each."""
     created_layer: StoredMemberKey | None = Field(default=None, exclude_if=lambda key: key is None)
     changed: list[Pointer] = Field(default_factory=list)
     """The pointers at which the document's composed content differs from its base's."""

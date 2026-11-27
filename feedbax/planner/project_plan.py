@@ -133,7 +133,8 @@ from feedbax.contracts.project_sweep import (
 from feedbax.contracts.project_sources import (
     ExpressionSources, ValueSource, changed_sources, patch_source, place_source, pointer, source_at, source_shape,
 )
-from feedbax.contracts.report_document import ReportDocument
+from feedbax.contracts.report_document import ReportDocument, ReportFigure, ReportTable
+from feedbax.contracts.table_document import TABLE_ROLE, TableDocument, TablePort
 from feedbax.contracts.set_document import SetProblem, document_subject_model, model_slot, resolve_set_axes, trial_model_path
 from feedbax.contracts.request_identity import EncodedRequest, RequestDocumentMemo
 from feedbax.contracts.request_refs import (
@@ -186,7 +187,7 @@ if TYPE_CHECKING:
     from feedbax.contracts.request_specs import RequestSpec, TrialDocuments
     from feedbax.tasks.registry import PythonTaskRegistry
     from feedbax.training.evaluation_variant import EvaluationVariant
-    from feedbax.training.methods import TrainingMethodRegistry
+    from feedbax.training.methods import TrainingInputDriver, TrainingMethodRegistry
     from feedbax.component_registry import ComponentRegistry
     from feedbax.compiler.model_document import LoweredModelDocument
     from feedbax.contracts.expression_registry import FunctionRegistry
@@ -539,7 +540,7 @@ class PlannedElement:
     kind: Literal["analyze", "render"]
     request_id: RequestId
     inputs: Mapping[str, tuple[PlannedInput, ...]]
-    outputs: Mapping[str, DatasetPort | PlotlyFigurePort]
+    outputs: Mapping[str, DatasetPort | PlotlyFigurePort | TablePort]
     names: LabelNames = field(default_factory=dict)
     """What the step-valued label values of this request and of the operations it reads name."""
     mapped: Mapping[str, MemberLabel] = field(default_factory=dict)
@@ -1610,6 +1611,7 @@ class _PreparedTrainRow:
     documents: TrialDocuments
     preparation: _TrainPreparation
     model: _ModelSource
+    input_driver: TrainingInputDriver | None
 
 
 @dataclass
@@ -1632,7 +1634,7 @@ def _builtin_expression_registry():
 def _trial_place(problem: Problem) -> tuple[str, tuple[str, ...]]:
     """The trial document a pairing Problem lies in, and its path in that document."""
     match problem.path:
-        case ("model" | "task" | "python_task" | "objective" | "set_fields" as role, *parts):
+        case ("model" | "task" | "python_task" | "objective" | "set_fields" | "method" as role, *parts):
             pass
         case ("terms", *_):
             role, parts = "objective", problem.path
@@ -1717,7 +1719,7 @@ def _trial_problems(
         role, parts = _trial_place(problem)
         if role == "task":
             parts = authored_task_link_path(parts)
-        if role == "set_fields":
+        if role in {"set_fields", "method"}:
             slot = (role,)
         elif initial:
             slot = ("inputs", "subject" if role == "model" else "task" if role == "python_task" else role)
@@ -1904,7 +1906,7 @@ def _encode_row(
     inputs: Mapping[str, PlannedInput],
     lowering_stamp: _RowLoweringStamp | None,
     document_memo: RequestDocumentMemo,
-    prepare_trial: Callable[[TrialDocuments], _TrainPreparation | tuple[Problem, ...]],
+    prepare_trial: Callable[..., _TrainPreparation | tuple[Problem, ...]],
     document_ids: Mapping[str, str],
     python_tasks: PythonTaskRegistry,
     model_source: _ModelSource | None = None,
@@ -1932,6 +1934,9 @@ def _encode_row(
     metric_names = frozenset()
     pairing_problems: tuple[RunProblem, ...] = ()
     preparation: _TrainPreparation | None = None
+    unresolved_task: tuple[Problem, ...] = ()
+    stored_trial = payload.get("trial_documents")
+    input_driver = None
     if prepared_train is not None:
         payload = payload | {"trial_documents": prepared_train.documents}
         preparation = prepared_train.preparation
@@ -1940,7 +1945,6 @@ def _encode_row(
     elif kind == "train":
         from feedbax.tasks.registry import resolve_python_task_instance
         try:
-            stored_trial = payload.get("trial_documents")
             authored = lower_stored_trial_documents(stored_trial, components=components)
             if model_source is not None and authored.task is not None:
                 assert isinstance(stored_trial, dict)
@@ -1949,12 +1953,11 @@ def _encode_row(
             authored = _place_trial(authored, placed)
             if authored.python_task is not None:
                 resolved = resolve_python_task_instance(authored.python_task, python_tasks)
-                if not isinstance(resolved, tuple):
+                if isinstance(resolved, tuple):
+                    unresolved_task = resolved
+                else:
                     authored = authored.model_copy(update={"python_task": resolved.selection()})
-            else:
-                resolved = None
             payload = payload | {"trial_documents": authored}
-            prepared = resolved if isinstance(resolved, tuple) else prepare_trial(authored)
         except StoredTaskDraftError as error:
             return _LoweredRow(None, (_task_draft_problem(
                 key, error, EVALUATION_TASK, document_ids, document_pointers,
@@ -1968,44 +1971,28 @@ def _encode_row(
                 ResolutionCode.INVALID_PAYLOAD, "payload.trial_documents", str(error), key.step,
                 row=key.row, variant=key.variant,
             ),), lowering_stamp)
-        assert model_source is not None
-        if isinstance(prepared, tuple):
-            # The Python task does not resolve, or the Model, Task and Objective do not pair: the row is planned and
-            # cannot run.
-            assert isinstance(stored_trial, dict)
-            problems = _authored_family_problems(
-                prepared, task=stored_trial.get("task"), objective=stored_trial.get("objective"),
-                runtime_task=authored.task_source,
-            )
-            pairing_problems = _trial_problems(problems, authored.model)
-            model_source = replace(model_source, unpaired=True)
-        else:
-            preparation = prepared
-            checkpoint_problem = preparation.checkpoint_problem
-    if preparation is not None and prepared_train is None:
-        assert model_source is not None
-        if isinstance(preparation.evaluation, ProjectDiagnostic):
-            model_source = replace(
-                model_source, evaluation_problem=replace(preparation.evaluation, document=model_source.document),
-            )
-        else:
-            model_source = replace(
-                model_source, evaluation_graph=preparation.evaluation, evaluation_states=preparation.evaluation_states,
-            )
     missing_key = None
     try:
         if kind == "report":
             document = ReportDocument.model_validate(payload)
-            expected = set(document.figure_roles)
+            expected = document.product_roles
             invalid = [
                 (ResolutionCode.INVALID_PAYLOAD, "payload.blocks", "The report has no blocks."),
             ] if not document.blocks else []
             invalid += [
-                (ResolutionCode.BAD_REFERENCE, f"inputs.{role}", "required figure input is missing")
-                for role in sorted(expected - inputs.keys())
+                (ResolutionCode.BAD_REFERENCE, f"inputs.{role}", f"required {expected[role]} input is missing")
+                for role in sorted(expected.keys() - inputs.keys())
             ] + [
-                (ResolutionCode.BAD_REFERENCE, f"inputs.{role}", "unknown Report figure role")
-                for role in sorted(inputs.keys() - expected)
+                (ResolutionCode.BAD_REFERENCE, f"inputs.{role}", "unknown Report view role")
+                for role in sorted(inputs.keys() - expected.keys())
+            ] + [
+                (ResolutionCode.BAD_REFERENCE, f"payload.blocks.{index}.{role}", f"Choose a {role} for this block.")
+                for index, block in enumerate(document.blocks)
+                if isinstance(block, (ReportFigure, ReportTable))
+                and (role := "figure" if isinstance(block, ReportFigure) else "table")
+                and (binding := inputs.get(getattr(block, role))) is not None
+                and isinstance(reference := binding.member.reference, ProductRef)
+                and reference.role != role
             ]
             if invalid:
                 return _LoweredRow(
@@ -2070,7 +2057,7 @@ def _encode_row(
             except UnknownDeclaration as error:
                 raise _PayloadProblems.unknown("method", error) from error
             try:
-                spec, method, _ = normalize_train_method(spec, training_methods)
+                spec, method, settings = normalize_train_method(spec, training_methods)
                 metric_names = method.metric_names(spec)
             except ValidationError as error:
                 model = training_methods.resolve(spec.method).settings_model
@@ -2078,6 +2065,34 @@ def _encode_row(
                     (".".join(("settings", *settings_error_path(model, failure["loc"]))), failure["msg"])
                     for failure in error.errors(include_url=False, include_input=False)
                 )) from error
+            try:
+                input_driver = method.input_driver(settings)
+            except ValueError as error:
+                raise _PayloadProblems((("method", str(error)),)) from error
+            if prepared_train is None or prepared_train.input_driver != input_driver:
+                assert model_source is not None and isinstance(stored_trial, dict)
+                documents = spec.trial_documents
+                prepared = unresolved_task or prepare_trial(documents, input_driver=input_driver)
+                if isinstance(prepared, tuple):
+                    problems = _authored_family_problems(
+                        prepared, task=stored_trial.get("task"), objective=stored_trial.get("objective"),
+                        runtime_task=documents.task_source,
+                    )
+                    pairing_problems = _trial_problems(problems, documents.model)
+                    preparation = None
+                    checkpoint_problem = None
+                    model_source = replace(model_source, unpaired=True, evaluation_graph=None, evaluation_problem=None)
+                else:
+                    preparation = prepared
+                    checkpoint_problem = prepared.checkpoint_problem
+                    evaluation = prepared.evaluation
+                    model_source = replace(
+                        model_source,
+                        evaluation_graph=evaluation if isinstance(evaluation, GraphSpec) else None,
+                        evaluation_states=prepared.evaluation_states,
+                        evaluation_problem=replace(evaluation, document=model_source.document)
+                        if isinstance(evaluation, ProjectDiagnostic) else None,
+                    )
         if isinstance(spec, EvaluationRequestSpec) and spec.evaluation_type == ROLLOUT_TYPE and "trials" in spec.params:
             settings = RolloutParameters.model_validate(spec.params)
 
@@ -2145,7 +2160,7 @@ def _encode_row(
     else:
         if remember_train is not None and preparation is not None:
             assert isinstance(spec, DocumentTrainingRequestSpec) and model_source is not None
-            remember_train(_PreparedTrainRow(spec.trial_documents, preparation, model_source))
+            remember_train(_PreparedTrainRow(spec.trial_documents, preparation, model_source, input_driver))
         if isinstance(spec, DocumentTrainingRequestSpec) and preparation is not None:
             assert model_source is not None
             model_source = replace(model_source, trained=_TrainedSource(
@@ -2338,7 +2353,7 @@ class _Compiler:
         self.source_sweeps: dict[tuple[str, str], SourceSweep] | None = {} if capture_sources else None
         self.variant_sites: dict[str, bool] = {}
         self.source_variants: frozenset[str] = frozenset()
-        self.trial_preparations: dict[tuple[bool, bytes], _TrainPreparation | tuple[Problem, ...]] = {}
+        self.trial_preparations: dict[tuple[bool, TrainingInputDriver | None, bytes], _TrainPreparation | tuple[Problem, ...]] = {}
         self.work = _PlanWork()
         if previous is not None:
             self.work.inline_origins.update(previous.inline_origins)
@@ -3232,7 +3247,9 @@ class _Compiler:
             assert isinstance(reference, ProductRef)
             terminal = self.terminal_sources[reference.request_id]
             documents = terminal.train.trial_documents.product_documents()
-            preparation = self.prepare_train_trial(documents, verify_objective=False)
+            assert self.training_methods is not None
+            _, method, settings = normalize_train_method(terminal.train, self.training_methods)
+            preparation = self.prepare_train_trial(documents, verify_objective=False, input_driver=method.input_driver(settings))
             if isinstance(preparation, tuple):
                 return _LoweredRow(None, tuple(ProjectDiagnostic(
                     ResolutionCode.INVALID_PAYLOAD, "inputs.subject", problem.reason,
@@ -3452,16 +3469,17 @@ class _Compiler:
 
     def prepare_train_trial(
         self, documents: TrialDocuments, *, verify_objective: bool = True,
+        input_driver: TrainingInputDriver | None = None,
     ) -> _TrainPreparation | tuple[Problem, ...]:
-        identity = verify_objective, to_json(
+        identity = verify_objective, input_driver, to_json(
             documents.model_dump(exclude_unset=True, round_trip=True), inf_nan_mode="constants",
         )
         if (prepared := self.trial_preparations.get(identity)) is None:
-            prepared = self.trial_preparations[identity] = self._prepare_train_trial(documents, verify_objective)
+            prepared = self.trial_preparations[identity] = self._prepare_train_trial(documents, verify_objective, input_driver)
         return prepared
 
     def _prepare_train_trial(
-        self, documents: TrialDocuments, verify_objective: bool,
+        self, documents: TrialDocuments, verify_objective: bool, input_driver: TrainingInputDriver | None,
     ) -> _TrainPreparation | tuple[Problem, ...]:
         from feedbax.compiler.checkpoint_fit import Misfit, checkpoint_projection
         from feedbax.compiler.model_document import complete_model_fields
@@ -3474,7 +3492,7 @@ class _Compiler:
             return resolve_trial_execution(
                 complete_model_fields(trial.model, components), trial.task_source, components, functions,
                 python_tasks=self.python_tasks, objective=objective, input_bindings=trial.input_bindings,
-                keyed_root_ports=True,
+                keyed_root_ports=True, input_driver=input_driver,
             )
 
         placed = pair(documents, documents.objective if verify_objective else None)
@@ -4782,11 +4800,35 @@ class _Compiler:
     def compile_report_step(
         self, variant: str, name: str, template: StepComposition, active: tuple[tuple[str, str], ...],
     ) -> tuple[PlannedRun, ...]:
+        document = self.variants[variant].steps[name].base
+        document_id = document.document if isinstance(document, DocumentReference) else None
+        try:
+            authored = template.bind(self.variants[variant]).authored_payload()
+            report = ReportDocument.model_validate(authored)
+        except ValidationError as error:
+            self.diagnostics.extend(
+                ProjectDiagnostic(
+                    ResolutionCode.INVALID_PAYLOAD, ".".join(map(str, ("payload", *item["loc"]))),
+                    item["msg"], name, variant=variant, document=document_id,
+                )
+                for item in error.errors(include_url=False, include_input=False)
+            )
+            return ()
+        roles = report.product_roles
+        table_blocks = {block.table: index for index, block in enumerate(report.blocks) if isinstance(block, ReportTable)}
         selected = {}
         for name_of_role in sorted(template.inputs):
-            role = _Role(name_of_role, True, "analyze", PLOTLY_FIGURE_ROLE)
+            if name_of_role not in roles:
+                self.diagnostics.append(ProjectDiagnostic(
+                    ResolutionCode.BAD_REFERENCE, f"inputs.{name_of_role}", "unknown Report view role",
+                    name, variant=variant, document=document_id,
+                ))
+                return ()
+            role = _Role(name_of_role, True, "analyze", roles[name_of_role])
             result = self.select_input(variant, name, template, role, active)
             if isinstance(result, ProjectDiagnostic):
+                if name_of_role in table_blocks:
+                    result = replace(result, path=f"payload.blocks.{table_blocks[name_of_role]}.table", document=document_id)
                 self.diagnostics.append(replace(result, variant=variant))
                 return ()
             members, _, subsets = result
@@ -4819,7 +4861,7 @@ class _Compiler:
                 else:
                     self.diagnostics.append(ProjectDiagnostic(
                         ResolutionCode.BAD_REFERENCE, f"inputs.{role}",
-                        f"figure role requires one row; candidates are {', '.join(candidates) or 'none'}",
+                        f"{roles[role]} role requires one row; candidates are {', '.join(candidates) or 'none'}",
                         name, row=row.id, variant=variant,
                     ))
                     break
@@ -5529,7 +5571,9 @@ class _Compiler:
                 )
             requests: tuple[tuple[RequestId, PlannedElement | None], ...] = ()
             if isinstance(run, PlannedAnalyzeRun) and (elements := run.requests(reference.element or "")):
-                port = DatasetPort if role.operation_outputs else PlotlyFigurePort
+                port = DatasetPort if role.operation_outputs else {PLOTLY_FIGURE_ROLE: PlotlyFigurePort, TABLE_ROLE: TablePort}[
+                    role.product_role
+                ]
                 if not all(isinstance(element.outputs.get(role.product_role), port) for element in elements):
                     address = f"{run.key.variant}/{run.key.step}/{run.key.row}/{reference.element}"
                     return ProjectDiagnostic(
@@ -5870,14 +5914,16 @@ def _authored_request_change(
     if relative == ("analysis_type",):
         relative = ("operation",)
     elif new.kind == "render" and relative[:1] == ("document",):
-        relative = ("figure", *relative[1:])
-        if len(relative) > 2 and relative[1] in {"layout", "layers"} and relative[2].isdigit():
-            assert isinstance(old.spec, RenderRequestSpec) and isinstance(new.spec, RenderRequestSpec)
+        assert isinstance(old.spec, RenderRequestSpec) and isinstance(new.spec, RenderRequestSpec)
+        view = "table" if isinstance(new.spec.document, TableDocument) else "figure"
+        relative = (view, *relative[1:])
+        if view == "figure" and len(relative) > 2 and relative[1] in {"layout", "layers"} and relative[2].isdigit():
             index = int(relative[2])
             names = {
                 members[index].name
                 for spec in (old.spec, new.spec)
-                if index < len(members := getattr(spec.document, relative[1]))
+                if isinstance(spec.document, FigureDocument)
+                and index < len(members := getattr(spec.document, relative[1]))
             }
             # Two different names at one index are a change to the collection's order or membership.
             relative = (*relative[:2], names.pop(), *relative[3:]) if len(names) == 1 else relative[:2]
