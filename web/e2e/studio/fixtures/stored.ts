@@ -2,7 +2,7 @@ import { expect, type APIRequestContext } from '@playwright/test';
 import type {
   AnalysisDocument, Document, DocumentDifference, ReportDocument, SetDocument, Step, StoredFigureDocument,
   StoredModelDocument, StoredObjectiveDocument, StoredTaskDocument, StudioProjectSnapshot, StudioProjectWindowMap,
-  StudioProjectWindowMapStep, StudioSavedTrainRuns, StudioTrainAuthoring,
+  StudioJobSubmission, StudioProjectWindowMapStep, StudioSavedTrainRuns, StudioTrainAuthoring,
 } from '../../../src/generated/studioContracts';
 import {
   analysisDocumentSchemaId, figureDocumentSchemaId, modelDocumentSchemaId, objectiveDocumentSchemaId, setDocumentSchemaId,
@@ -219,4 +219,9 @@ export async function stepDocuments(
 ): Promise<Readonly<Record<string, string>>> {
   const { document_ids: documents } = await mappedStep(request, projectPath, revision, step, variant);
   return Object.fromEntries(Object.entries(documents).map(([path, document]) => [path.split('.').at(-1)!, document]));
+}
+
+/** The items of a Run submission for `step`'s runs (an Analyze answers per element); Run also answers for the upstream it reuses. */
+export function submittedFor(items: StudioJobSubmission['items'], step: string): StudioJobSubmission['items'] {
+  return items.filter(({ run_key }) => (JSON.parse(run_key.split('/elements/')[0]) as string[])[1] === step);
 }
