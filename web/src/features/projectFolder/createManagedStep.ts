@@ -1,3 +1,4 @@
+import { studioName } from '@/components/activity/studioVocabulary';
 import type { PlanRunView, PlanStepView } from '@/features/pipeline/planView';
 import type {
   CreateNamedDocument, CreateNamedStep, ReportDocument, StepReference, StudioProjectWindowMapElement, StudioSavedTrainRuns,
@@ -10,6 +11,7 @@ import { withSubsetTerms } from './selectionEdits';
 
 type NamedStep = CreateNamedStep['step'];
 
+/** Create the step and the document it is based on in one revision, so a failed attempt leaves neither. */
 async function createManagedStep(
   editor: ProjectEditController,
   revision: string,
@@ -20,25 +22,12 @@ async function createManagedStep(
   const { saved } = editor.getSnapshot();
   const sourceKind = step.kind === 'analyze' ? 'evaluate' : 'analyze';
   if (saved.revision !== revision || saved.project.steps?.[sourceStepId]?.kind !== sourceKind) throw new ProjectEditConflictError();
-  const steps = saved.project.steps ?? {};
-  const documents = saved.project.documents ?? {};
-  const read = (name: string) => Object.values(steps).some(({ base }) => 'document' in base && base.document === name);
-  /** A document an earlier attempt created and no step reads, which this attempt takes instead of making another. */
-  const same = (stored: object, intended: object) => {
-    const actual = new Map(Object.entries(stored));
-    const fields = Object.entries(intended);
-    return actual.size === fields.length && fields.every(([key, value]) => JSON.stringify(actual.get(key)) === JSON.stringify(value));
-  };
-  const left = Object.keys(documents).find((name) => !read(name) && same(documents[name], { ...document, label: documents[name].label }));
-  const file: CreateNamedDocument = left === undefined
-    ? { kind: 'document', ...await namedDocument(editor, document, revision) as Pick<CreateNamedDocument, 'id' | 'document'> }
-    : { kind: 'document', id: left, document: documents[left] as CreateNamedDocument['document'] };
-  const documentId = file.id;
-  const acknowledged = left !== undefined ? saved : (await editor.createFile(file, revision)).snapshot;
-  const { id, label } = await editor.nameMember({ kind: 'step', step: step.kind }, acknowledged.revision);
-  await editor.createFile({
-    kind: 'step', id, step: { ...step, label, base: { document: documentId } },
-  }, acknowledged.revision);
+  const file = await namedDocument(editor, document, revision);
+  const { id, label } = await editor.nameMember({ kind: 'step', step: step.kind }, revision);
+  await editor.createFiles(studioName('newStep'), [
+    { kind: 'document', ...file } as CreateNamedDocument,
+    { kind: 'step', id, step: { ...step, label, base: { document: file.id } } },
+  ], revision);
   return id;
 }
 
