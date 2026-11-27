@@ -4688,7 +4688,14 @@ export type StudioAnalyzeAuthoring = {
   "problems"?: Array<StudioProjectWindowMapProblem>;
 };
 
-export type StudioAnalyzeChange = StudioAnalyzeWire | StudioAnalyzeEdit | StudioAnalyzeRemove | StudioAnalyzeReset | StudioAnalyzeAddFigureLayer;
+export type StudioAnalyzeChange = StudioAnalyzeWire | StudioAnalyzeDeclare | StudioAnalyzeEdit | StudioAnalyzeRemove | StudioAnalyzeReset | StudioAnalyzeAddFigureLayer;
+
+export type StudioAnalyzeDeclare = {
+  "kind": "declare";
+  "element": string;
+  "role": string;
+  "binding": StepReference | DocumentInputReference;
+};
 
 export type StudioAnalyzeEdit = {
   "kind": "edit";
@@ -14000,8 +14007,17 @@ export const StudioAnalyzeAuthoringSchema: z.ZodType<StudioAnalyzeAuthoring> = z
 ) as unknown as z.ZodType<StudioAnalyzeAuthoring>;
 
 export const StudioAnalyzeChangeSchema: z.ZodType<StudioAnalyzeChange> = z.lazy(() =>
-  z.union([StudioAnalyzeWireSchema, StudioAnalyzeEditSchema, StudioAnalyzeRemoveSchema, StudioAnalyzeResetSchema, StudioAnalyzeAddFigureLayerSchema])
+  z.union([StudioAnalyzeWireSchema, StudioAnalyzeDeclareSchema, StudioAnalyzeEditSchema, StudioAnalyzeRemoveSchema, StudioAnalyzeResetSchema, StudioAnalyzeAddFigureLayerSchema])
 ) as unknown as z.ZodType<StudioAnalyzeChange>;
+
+export const StudioAnalyzeDeclareSchema: z.ZodType<StudioAnalyzeDeclare> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("declare"),
+    "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "role": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "binding": z.union([StepReferenceSchema, DocumentInputReferenceSchema]),
+  }).strict()
+) as unknown as z.ZodType<StudioAnalyzeDeclare>;
 
 export const StudioAnalyzeEditSchema: z.ZodType<StudioAnalyzeEdit> = z.lazy(() =>
   z.object({
