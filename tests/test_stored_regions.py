@@ -304,7 +304,7 @@ def test_studio_sweeps_a_train_setting_omitted_at_its_default(tmp_path, settings
         assert all(definition.sources[rate].kind == "sweep_value" for definition in selected.selected_definitions.values())
 
         captured = compile_project(folders.read("fixture").project, capture_sources=True)
-        reviewed, _ = load_plan_requests(dump_plan_requests(PlanRequests.from_plan(captured), ("default",)), load_application().bundle.training_methods)
+        reviewed, _ = load_plan_requests(dump_plan_requests(PlanRequests.from_plan(captured), ("default",)), load_application().bundle)
         for row in plan.rows:
             source = reviewed.source_index.source(row.key, tuple(rate[1:].split("/")))
             assert source == selected.selected_definitions[row.key].sources[rate]

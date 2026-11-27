@@ -83,7 +83,7 @@ def test_cli_reads_and_plans_a_portable_loaded_model(host, tmp_path, monkeypatch
     review = tmp_path / "review.json"
     assert main(["plan", str(root), "--out", str(review)]) == 0
     assert not capsys.readouterr().err
-    exported, _ = load_plan_requests(review.read_bytes(), load_application().bundle.training_methods)
+    exported, _ = load_plan_requests(review.read_bytes(), load_application().bundle)
     assert exported.requests == expected.plan.requests
     asset = root / loaded.archive_path("portable")
     assert main(["plan", str(root), "--out", str(asset)]) == 2
