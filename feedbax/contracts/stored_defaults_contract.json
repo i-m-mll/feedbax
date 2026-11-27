@@ -78,6 +78,18 @@
     "centering": "mean",
     "normalization": "none"
   },
+  "feedbax.builtins.linear_operations.InducedGainParameters": {
+    "tolerance": 1e-08,
+    "max_iterations": 10000
+  },
+  "feedbax.builtins.linear_operations.LinearizeParameters": {
+    "openings": [],
+    "about": null
+  },
+  "feedbax.builtins.linear_operations.PeakGainParameters": {
+    "tolerance": 1e-08,
+    "max_iterations": 100
+  },
   "feedbax.builtins.linear_synthesis.LqgSettings": {},
   "feedbax.builtins.mechanics.force_fields.CurlFieldConfig": {
     "scale": 1.0,
