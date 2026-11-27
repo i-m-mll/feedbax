@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
+    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
     from feedbax.application.bundle import ApplicationRegistryBundle
     from feedbax.contracts.method_checkpoint import MethodCheckpointClock
@@ -233,6 +234,7 @@ def _prepare_train(
     launch: BoundStudioTrainingJobInput, *, binding: VerifiedTrainBinding,
     registries: ApplicationRegistryBundle, producer: PublishedTrainingCheckpoint | None,
     resumed: bool, source_spec: DocumentTrainingRequestSpec | None, phase: Callable[[str], None],
+    producer_model_store: ImmutableArtifactBlobProvider | None = None,
 ) -> _PreparedTrain:
     from feedbax.contracts.method_checkpoint import MethodCheckpointIdentity
     from feedbax.contracts.loaded_model import ImportedModelSource, decode_imported_model_document
@@ -289,7 +291,10 @@ def _prepare_train(
     if producer is not None:
         phase("restoring")
         with numerical_work():
-            restored = read_method_checkpoint(producer.checkpoint_root, producer.pointer, components=registries.components)
+            restored = read_method_checkpoint(
+                producer.checkpoint_root, producer.pointer, components=registries.components,
+                model_store=producer_model_store,
+            )
         if restored.clock.completed_updates != producer.completed_updates:
             raise ValueError("Checkpoint coordinate differs from its pinned binding.")
         if len(restored.model.replica_ids) != config.replicates:
@@ -451,7 +456,7 @@ def _run(
     )
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.persistence.method_checkpoint import (
-        bind_method_checkpoint_content, materialize_checkpoint_content, retain_checkpoint_evidence,
+        bind_method_checkpoint_content, materialize_checkpoint_content,
     )
     from feedbax.persistence.train_metrics import MetricDelta, latest_metrics as read_latest_metrics, materialize_metrics, read_metric_prefix
     from feedbax.runtime._graph_key_schedule import derive_key
@@ -607,6 +612,7 @@ def _run(
         prepared = _prepare_train(
             launch, binding=trial_binding, registries=registries, producer=producer, resumed=resume is not None,
             source_spec=source_launch.spec if source_launch is not None else None, phase=events.phase,
+            producer_model_store=store if collected is None else None,
         )
         state, loop = prepared.state, prepared.loop
         execution, writer, templates = prepared.execution, prepared.model_writer, prepared.templates
@@ -634,7 +640,7 @@ def _run(
                 kind="resume" if resume is not None else "predecessor",
                 pointer=producer.pointer,
                 content=(collected.recovery.content if collected is not None else
-                         bind_method_checkpoint_content(producer.checkpoint_root, producer.pointer, store)),
+                         bind_method_checkpoint_content(producer.checkpoint_root, producer.pointer, store, model_store=store)),
                 source_request=source_request,
             )
         capture = TrainCapture(loop, state, prepared.schedule, TrainReplay(
@@ -700,8 +706,8 @@ def _run(
                 clock=prepared.clock.model_copy(update={"completed_updates": completed}),
                 state=state, model_writer=writer, model_templates=templates, replica_ids=replica_ids, final=final,
                 validity=validity, metrics_prefix=metric_prefix,
+                model_store=store, evidence=evidence,
             )
-            retain_checkpoint_evidence(store, write.root, write.latest_pointer, evidence=evidence)
             inherited_refs = ()
             checkpoint_proofs[write.latest_pointer.transaction_id] = validity, metric_prefix
             checkpoint = PublishedTrainingCheckpoint(
@@ -793,7 +799,7 @@ def _run(
                     validity, metrics_prefix = checkpoint_proofs[checkpoint.pointer.transaction_id]
                     custody.append(TrainJobCheckpoint(
                         pointer=checkpoint.pointer, validity=validity, metrics_prefix=metrics_prefix,
-                        content=bind_method_checkpoint_content(checkpoint.checkpoint_root, checkpoint.pointer, store),
+                        content=bind_method_checkpoint_content(checkpoint.checkpoint_root, checkpoint.pointer, store, model_store=store),
                     ).model_dump(mode="json"))
                 staged = store.store_object(canonical_json_v2_bytes(custody))
             except (OSError, ValueError) as error:

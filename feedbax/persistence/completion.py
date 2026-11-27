@@ -52,7 +52,6 @@ def train_source_slots(launch: dict) -> frozenset[str] | None:
 
 def _checkpoint_slot_paths(binding: dict) -> dict[str, Path]:
     from feedbax.contracts.method_checkpoint import CheckpointLatestPointer, MethodCheckpointManifest, method_checkpoint_extra_path
-    from feedbax.persistence.model_tree import checkpoint_model_object_path
 
     root = Path(binding["manifest_root"])
     checkpoint = binding["checkpoint"]
@@ -64,7 +63,7 @@ def _checkpoint_slot_paths(binding: dict) -> dict[str, Path]:
         raise CompletionFileError("Train checkpoint manifest changed before source verification")
     decoded = MethodCheckpointManifest.model_validate_json(data)
     return {
-        "model": (manifest.parent / checkpoint_model_object_path(decoded.model.tree.descriptor)).relative_to(root),
+        "model": content_object_relative_path(decoded.model.tree.descriptor.sha256),
         "extra": (manifest.parent / method_checkpoint_extra_path(decoded.extra)).relative_to(root),
     }
 
@@ -126,12 +125,6 @@ def verify_completion_files(
             if name not in selected
         }
         retained = {path.as_posix() for name, path in slots.items() if name in selected}
-        model_path = slots.get("model")
-        model_root = (
-            model_path.parents[3]
-            if model_path is not None and model_path.parts[-4:-2] == ("artifacts", "sha256")
-            else None
-        )
         paths = set()
         for item in files:
             relative = item["path"]
@@ -142,19 +135,15 @@ def verify_completion_files(
                 continue
             digest = item["sha256"]
             canonical = content_object_relative_path(digest).as_posix()
-            model_member = model_root is not None and relative == (model_root / canonical).as_posix()
-            if relative == canonical or model_member or relative in retained:
+            if relative == canonical or relative in retained:
                 ref = ContentObjectRef(
                     object_id=CONTENT_OBJECT_REF_PREFIX + digest,
                     sha256=digest,
                     size_bytes=item["size_bytes"],
                 )
-                if relative in retained or (model_member and "model" in selected):
-                    require_sound(store, ref)
-                if relative == canonical or model_member:
-                    custody = ImmutableArtifactBlobProvider(root / model_root) if model_member else store
-                    require_sound(custody, ref)
-                    custody.verify_object(ref, verifier="Host input")
+                require_sound(store, ref)
+                if relative == canonical:
+                    store.verify_object(ref, verifier="Host input")
                     continue
             with completion_file(root, relative) as (stream, size):
                 if (

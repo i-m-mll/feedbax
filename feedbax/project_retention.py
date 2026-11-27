@@ -144,8 +144,8 @@ def _checkpoint_files(root: Path, checkpoint: PublishedTrainingCheckpoint) -> di
     if pointer.completed_updates != checkpoint.completed_updates:
         raise ValueError("checkpoint coordinate differs from the retained job")
     sizes = {}
-    for relative, ref in method_checkpoint_files(expected, pointer, include_extra=True).items():
-        path = expected / relative
+    store = ImmutableArtifactBlobProvider(root)
+    for path, ref in method_checkpoint_files(expected, pointer, include_extra=True, model_store=store).items():
         with completion_file(root, path.relative_to(root).as_posix()) as (_, size):
             if size != ref.size_bytes:
                 raise ValueError(f"checkpoint file size differs: {path.relative_to(root)}")

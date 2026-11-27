@@ -149,7 +149,7 @@ def _member_files(
     refs = (manifest.model.tree.descriptor, *model.members.values())
     files = {
         relative: manifest_ref,
-        **{relative.parent / checkpoint_model_object_path(ref): ref for ref in refs},
+        **{checkpoint_model_object_path(ref): ref for ref in refs},
     }
     if include_extra:
         files[relative.parent / method_checkpoint_extra_path(manifest.extra)] = manifest.extra.object
@@ -158,24 +158,37 @@ def _member_files(
 
 def method_checkpoint_files(
     root: Path, pointer: CheckpointLatestPointer, *, include_extra: bool,
+    model_store: ImmutableArtifactBlobProvider | None = None,
 ) -> dict[Path, ContentObjectRef]:
+    """Locate every authenticated file in the active or materialized checkpoint."""
     relative, manifest, manifest_ref = _local_manifest(root, pointer)
-    return _member_files(
-        relative, manifest, manifest_ref,
-        ImmutableArtifactBlobProvider(root / relative.parent / MODEL_CHECKPOINT_STORE),
-        include_extra=include_extra,
-    )
+    source = model_store or ImmutableArtifactBlobProvider(root / MODEL_CHECKPOINT_STORE)
+    return {
+        _checkpoint_source_path(root, source, path, ref): ref
+        for path, ref in _member_files(relative, manifest, manifest_ref, source, include_extra=include_extra).items()
+    }
+
+
+def _checkpoint_source_path(
+    root: Path, source: ImmutableArtifactBlobProvider, relative: Path, ref: ContentObjectRef,
+) -> Path:
+    return source.object_path(ref) if relative.is_relative_to(MODEL_CHECKPOINT_STORE) else root / relative
 
 
 def bind_method_checkpoint_content(
     root: Path, pointer: CheckpointLatestPointer, provider: ImmutableArtifactBlobProvider, *,
-    include_extra: bool = True,
+    include_extra: bool = True, model_store: ImmutableArtifactBlobProvider | None = None,
 ) -> ContentBinding:
-    files = method_checkpoint_files(root, pointer, include_extra=include_extra)
+    relative, manifest, manifest_ref = _local_manifest(root, pointer)
+    source = model_store or ImmutableArtifactBlobProvider(root / MODEL_CHECKPOINT_STORE)
+    files = _member_files(relative, manifest, manifest_ref, source, include_extra=include_extra)
     kind = _content_kind(include_extra)
     with provider._exclusive_lock():
         members = {
-            relative.as_posix(): provider._store_file(root / relative, sha256=ref.sha256, size_bytes=ref.size_bytes)
+            relative.as_posix(): ref if source == provider and relative.is_relative_to(MODEL_CHECKPOINT_STORE)
+            else provider._store_file(
+                _checkpoint_source_path(root, source, relative, ref), sha256=ref.sha256, size_bytes=ref.size_bytes,
+            )
             for relative, ref in files.items()
         }
         members[LATEST_NAME] = provider.store_object(canonical_json_v2_bytes(pointer.model_dump(mode="json")))

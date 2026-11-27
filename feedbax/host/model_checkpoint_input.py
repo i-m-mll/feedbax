@@ -48,14 +48,13 @@ def retain_checkpoint_model(
 ) -> Product:
     manifest, _ = read_retained_checkpoint(store, evidence, producer)
     files = _publication_files(publication)
-    members = method_checkpoint_files(checkpoint.checkpoint_root, checkpoint.pointer, include_extra=False)
-    for relative, ref in members.items():
-        if relative.as_posix() == checkpoint.pointer.manifest_relative_path:
+    members = method_checkpoint_files(checkpoint.checkpoint_root, checkpoint.pointer, include_extra=False, model_store=store)
+    for path, ref in members.items():
+        if path == checkpoint.checkpoint_root / checkpoint.pointer.manifest_relative_path:
             continue
-        path = checkpoint.checkpoint_root / relative
         if files.get(path.relative_to(store.root).as_posix()) != (ref.sha256, ref.size_bytes):
             raise ValueError("Checkpoint model object is absent from the exact Host evidence")
-        store._store_file(path, sha256=ref.sha256, size_bytes=ref.size_bytes)
+        store.verify_object(ref)
     return model_product(manifest)
 
 

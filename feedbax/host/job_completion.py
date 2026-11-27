@@ -72,6 +72,14 @@ def _file(root: Path, path: Path, digest: str, size: int) -> dict:
     return {"path": path.relative_to(root).as_posix(), "sha256": digest, "size_bytes": size}
 
 
+def _unique_completion_files(files: list[dict]) -> list[dict]:
+    by_path = {}
+    for file in files:
+        if by_path.setdefault(file["path"], file) != file:
+            raise CompletionFileError("Completion assigns different content to one file.")
+    return list(by_path.values())
+
+
 def training_metric_file(root: Path, attempt: str, manifest: TrainingRunManifest) -> dict | None:
     """Read the declared metrics member; the Store verifies its bytes at ingress."""
     records = [artifact for artifact in manifest.artifacts if artifact.role == "training_metrics"]
@@ -105,9 +113,10 @@ def checkpoint_reference(checkpoint: PublishedTrainingCheckpoint) -> ParentRef:
 
 def _checkpoint_files(root: Path, checkpoint: PublishedTrainingCheckpoint, scope: CheckpointReadScope) -> list[dict]:
     return [
-        _file(root, checkpoint.checkpoint_root / relative, ref.sha256, ref.size_bytes)
-        for relative, ref in method_checkpoint_files(
+        _file(root, path, ref.sha256, ref.size_bytes)
+        for path, ref in method_checkpoint_files(
             checkpoint.checkpoint_root, checkpoint.pointer, include_extra=scope == "full",
+            model_store=ImmutableArtifactBlobProvider(root),
         ).items()
     ]
 
@@ -197,12 +206,12 @@ def verify_training_completion(
         transaction = read_method_checkpoint_manifest(expected_root, pointer)
         if not _checkpoint_matches_request(transaction.identity, launch) or transaction.clock.completed_updates != target:
             raise CompletionFileError("Authenticated checkpoint disagrees with its admitted method or request.")
-        files = [
+        files = _unique_completion_files([
             _file(root, binding_path, binding_sha256, len(binding_raw)),
             _file(root, receipt_path, receipt["manifest_sha256"], len(raw)),
             *(_file(root, path, ref.sha256, ref.size_bytes) for path, ref in request_files),
             *_checkpoint_files(root, checkpoint, scope),
-        ]
+        ])
         metrics = training_metric_file(root, producer_job_id, manifest)
         method = dict(provenance["method"])
         if method.pop("key") != launch.spec.method:
@@ -267,6 +276,7 @@ def verify_training_model_product(completion: dict) -> tuple[Product, SemanticMo
     checkpoint = PublishedTrainingCheckpoint.model_validate(completion["checkpoint"])
     model = read_method_checkpoint(
         checkpoint.checkpoint_root, checkpoint.pointer, components=load_application().bundle.components,
+        model_store=ImmutableArtifactBlobProvider(Path(completion["manifest_root"])),
     ).model
     descriptor = model.tree.descriptor
     return Product(

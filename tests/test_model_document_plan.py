@@ -2316,7 +2316,10 @@ def test_three_level_model_train_evaluate_and_rename_current(host, tmp_path, cap
     trained = finished(train_job)
     assert trained["state"] == "succeeded", trained.get("outcome")
     checkpoint = PublishedTrainingCheckpoint.model_validate(trained["outcome"]["completion"]["checkpoint"])
-    slot = read_method_checkpoint(checkpoint.checkpoint_root, checkpoint.pointer, components=new_application_registry_bundle().components).model
+    slot = read_method_checkpoint(
+        checkpoint.checkpoint_root, checkpoint.pointer, components=new_application_registry_bundle().components,
+        model_store=ImmutableArtifactBlobProvider(plan.store_path),
+    ).model
     assert slot is not None
     restored = slot.restore()
     assert restored.input_shapes == {"task-input": (2,)}

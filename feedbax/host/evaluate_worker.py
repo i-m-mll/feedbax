@@ -214,8 +214,10 @@ def prepare_rollout(
     if request is None:
         raise CannotRun("/inputs/subject", "Managed Evaluate needs an authored Train checkpoint.")
     registry = load_application().bundle
-    slot = read_method_checkpoint(checkpoint.checkpoint_root, checkpoint.pointer, components=registry.components).model
     store = ImmutableArtifactBlobProvider(source.manifest_root)
+    slot = read_method_checkpoint(
+        checkpoint.checkpoint_root, checkpoint.pointer, components=registry.components, model_store=store,
+    ).model
     authored = read_success_request(
         RequestObject(id=source.request_id, object=request.request, documents=request.documents), store.get_object,
     ).spec

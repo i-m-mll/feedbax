@@ -56,7 +56,6 @@ def publish_train_success(
     request = RequestObject.model_validate({
         "id": request_id, "object": binding["request"], "documents": binding["documents"],
     })
-    model_root = checkpoint_root / relative.parent / "semantic-model"
     resume = launch.get("resume")
     recovery = _occurrence(resume["pointer"]) if resume is not None else None
     if collected is not None:
@@ -106,7 +105,6 @@ def publish_train_success(
         bindings = collected.inputs if collected is not None else bind_train_inputs(
             view, request, predecessor, synthesized=synthesized,
         )
-        source = ImmutableArtifactBlobProvider(model_root)
         files = {file["path"]: (file["sha256"], file["size_bytes"]) for file in completion["files"]}
         manifest_path = checkpoint_root / relative
         manifest = _check_model_slot(store_root, manifest_path, pointer, product)
@@ -116,8 +114,10 @@ def publish_train_success(
                 raise ValueError("Checkpoint object is absent from the accepted completion evidence")
             return store._store_file(path, sha256=digest, size_bytes=size)
 
-        for ref in success_content_objects(source, product):
-            retain(source.object_path(ref), ref.sha256, ref.size_bytes)
+        for ref in success_content_objects(store, product):
+            if files.get(store.object_path(ref).relative_to(store_root).as_posix()) != (ref.sha256, ref.size_bytes):
+                raise ValueError("Checkpoint model object is absent from the accepted completion evidence")
+            store.verify_object(ref)
         extra = manifest.extra
         retain(manifest_path.parent / method_checkpoint_extra_path(extra), extra.object.sha256, extra.object.size_bytes)
         if metrics is not None:

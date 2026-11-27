@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, fields, is_dataclass
 from inspect import getattr_static
 import os
@@ -46,6 +47,7 @@ from feedbax.persistence.method_checkpoint import (
     method_checkpoint_pointer,
     read_checkpoint_file,
     read_method_checkpoint_manifest,
+    retain_checkpoint_evidence,
 )
 from feedbax.persistence.model_tree import MODEL_CHECKPOINT_STORE
 from feedbax.persistence.semantic_fingerprint import (
@@ -218,6 +220,8 @@ def write_method_checkpoint(
     state: TrainingState, model_writer: SemanticModelWriter,
     model_templates: Sequence[Graph], replica_ids: tuple[str, ...], final: bool = False,
     content_provider: ImmutableArtifactBlobProvider | None = None,
+    model_store: ImmutableArtifactBlobProvider | None = None,
+    evidence: tuple[ContentObjectRef | ContentTreeRef, ...] = (),
     validity: ContentTreeRef | None = None,
     metrics_prefix: ContentObjectRef | None = None,
 ) -> MethodCheckpointWrite:
@@ -236,35 +240,40 @@ def write_method_checkpoint(
         ),
         descriptor_sha256=encoded.descriptor_sha256,
     )
-    with TemporaryDirectory(prefix=f".{transaction_id}.", dir=transactions) as scratch:
-        staged = Path(scratch)
-        models = tuple(replica_value(state.model, index) for index in range(len(replica_ids)))
-        model = model_writer.publish(
-            staged, models, templates=model_templates, replica_ids=replica_ids,
-        )
-        write_bytes_atomic(staged / method_checkpoint_extra_path(extra), encoded.data)
-        manifest = MethodCheckpointManifest(
-            transaction_id=transaction_id, run_id=run_id, final=final,
-            identity=identity, clock=clock, model=model, extra=extra, validity=validity,
-            metrics_prefix=metrics_prefix,
-        )
-        raw = canonical_json_v2_bytes(manifest.model_dump(mode="json"))
-        write_bytes_atomic(staged / manifest_path.name, raw)
-        os.rename(staged, manifest_path.parent)
-    sync_parent_directories(manifest_path)
-    pointer = method_checkpoint_pointer(manifest, raw)
-    binding = None
-    if content_provider is not None:
-        binding = bind_method_checkpoint_content(root, pointer, content_provider)
-    write_bytes_atomic(root / LATEST_NAME, canonical_json_v2_bytes(pointer.model_dump(mode="json")))
+    local = model_store is None
+    store = model_store or ImmutableArtifactBlobProvider(root / MODEL_CHECKPOINT_STORE)
+    with (nullcontext() if local else store._exclusive_lock()):
+        with TemporaryDirectory(prefix=f".{transaction_id}.", dir=transactions) as scratch:
+            staged = Path(scratch)
+            models = tuple(replica_value(state.model, index) for index in range(len(replica_ids)))
+            model = model_writer.publish_to(
+                store, models, templates=model_templates, replica_ids=replica_ids,
+                root_id=transaction_id if local else None, root_kind="logical-ref",
+            )
+            write_bytes_atomic(staged / method_checkpoint_extra_path(extra), encoded.data)
+            manifest = MethodCheckpointManifest(
+                transaction_id=transaction_id, run_id=run_id, final=final,
+                identity=identity, clock=clock, model=model, extra=extra, validity=validity,
+                metrics_prefix=metrics_prefix,
+            )
+            raw = canonical_json_v2_bytes(manifest.model_dump(mode="json"))
+            write_bytes_atomic(staged / manifest_path.name, raw)
+            os.rename(staged, manifest_path.parent)
+        sync_parent_directories(manifest_path)
+        pointer = method_checkpoint_pointer(manifest, raw)
+        if not local:
+            retain_checkpoint_evidence(store, root, pointer, evidence=(*evidence, model.tree))
+        write_bytes_atomic(root / LATEST_NAME, canonical_json_v2_bytes(pointer.model_dump(mode="json")))
+    binding = bind_method_checkpoint_content(root, pointer, content_provider, model_store=store) if content_provider else None
     return MethodCheckpointWrite(root, manifest_path, pointer, manifest, binding)
 
 
 def read_method_checkpoint(
     root: Path, pointer: CheckpointLatestPointer, *, components: ComponentRegistry,
+    model_store: ImmutableArtifactBlobProvider | None = None,
 ) -> MethodCheckpoint:
     manifest = read_method_checkpoint_manifest(root, pointer)
     manifest_path = root / pointer.manifest_relative_path
-    provider = ImmutableArtifactBlobProvider(manifest_path.parent / MODEL_CHECKPOINT_STORE)
+    provider = model_store or ImmutableArtifactBlobProvider(root / MODEL_CHECKPOINT_STORE)
     model = SemanticModelSlot.open_store(provider, manifest.model.tree, manifest.model.encoding, components=components)
     return MethodCheckpoint(manifest_path, manifest, model)
