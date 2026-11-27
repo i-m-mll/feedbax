@@ -24,6 +24,13 @@ class IdentityAuthoredAlternative:
 
 
 @dataclass(frozen=True)
+class IdentityUntaggedFamily:
+    """Keep one established model's encoding when adding tagged alternatives."""
+
+    model: type
+
+
+@dataclass(frozen=True)
 class IdentityWideInteger:
     """Encode integers outside the JCS safe range as decimal text."""
 
@@ -82,7 +89,14 @@ def validate_identity_transition(old: dict, new: dict, *, migrations: Collection
             active = current[name]
             old_families = set(prior.get("families", ()))
             active_families = set(active.get("families", ()))
-            if bool(old_families) != bool(active_families) or not old_families <= active_families:
+            prior_untagged = prior.get("untagged_family")
+            active_untagged = active.get("untagged_family")
+            if (
+                not old_families <= active_families
+                or (prior_untagged != active_untagged and bool(old_families))
+                or (not old_families and active_families and active_untagged is None)
+                or (active_untagged is not None and active_untagged not in active_families)
+            ):
                 raise ValueError(f"Identity family discriminator changed: {model}.{name}")
             if _absent(prior) != _absent(active):
                 if (

@@ -15,6 +15,12 @@
     "setValue": "Set Value",
     "addOperation": "Add Operation",
     "addFigure": "Add Figure",
+    "addTable": "Add Table",
+    "tables": "Tables",
+    "table": "Table",
+    "addColumn": "Add Column",
+    "header": "Header",
+    "numberFormat": "Format",
     "addText": "Add Text",
     "reportTitle": "Report Title",
     "text": "Text",
@@ -648,7 +654,8 @@
     "takesText": "{value} takes text",
     "takesField": "{value} takes fields of the data",
     "takesDistinct": "{value} takes distinct values",
-    "takesIncreasingPair": "{value} takes a low and a high number"
+    "takesIncreasingPair": "{value} takes a low and a high number",
+    "takesNumberFormat": "{value} takes a format such as .2f or .1%"
   },
   "format": {
     "readOnly": "Read-only",

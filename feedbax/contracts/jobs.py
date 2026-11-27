@@ -524,7 +524,7 @@ class StudioProjectWindowMapRequest(StudioSavedLightHistory):
 
 
 class StudioProjectWindowMapElement(StrictModel):
-    """An operation or figure of an Analyze row, with its requests: one, or one per combination of the labels it
+    """An operation or view of an Analyze row, with its requests: one, or one per combination of the labels it
     maps over. Its status is their summary."""
 
     key: StudioSavedTrainKey
@@ -532,7 +532,7 @@ class StudioProjectWindowMapElement(StrictModel):
     kind: Literal["analyze", "render"]
     status: JobStatus
     reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
-    figure: StepReference | None = Field(default=None, exclude_if=lambda value: value is None)
+    view: StepReference | None = Field(default=None, exclude_if=lambda value: value is None)
     requests: list[StudioProjectWindowMapRequest] = Field(min_length=1)
 
 

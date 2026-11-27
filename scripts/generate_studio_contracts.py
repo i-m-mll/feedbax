@@ -68,6 +68,7 @@ from feedbax.contracts.studio_figure import (
     FigureLayoutMeta, FigurePanelMeta, FigureProduct, FigureRun, FigureTraceMeta, PlotlyLayout, PlotlyTrace,
 )
 from feedbax.contracts.report_document import ReportDocument
+from feedbax.contracts.table_document import TableContent, TableDocument, TablePort, TableProduct
 from feedbax.contracts.dataset import DatasetDescriptor
 from feedbax.contracts.studio_analyze import (
     StudioAnalyzeAuthoring, StudioAnalyzeRequest, StudioOperationDatasetPage,
@@ -592,6 +593,10 @@ AUTHORED_CONTRACT_MODELS = (
     Problem,
     RangeValues,
     ReportDocument,
+    TableContent,
+    TableDocument,
+    TablePort,
+    TableProduct,
     SampleValues,
     SiteProjection,
     StudioAnalyzeAuthoring,
