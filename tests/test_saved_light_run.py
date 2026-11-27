@@ -121,9 +121,9 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_p
             row = next(row for row in window()["rows"] if row["key"]["step"] == "report")
             return row["light"] | {"status": row["status"]}
 
-        def run(name, rows):
+        def run(name, rows, *, reuse_completed=False):
             submitted = json_object(client.post(f"{url}/train-runs", json={
-                "revision": revision, "token": token(name), "run_keys": rows,
+                "revision": revision, "token": token(name), "run_keys": rows, "reuse_completed": reuse_completed,
             }), 202)
             for item in submitted["items"]:
                 job = wait_until(lambda: (
@@ -157,6 +157,22 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_p
             assert all(isinstance(variable, str) for variable in layout["discrete_variables"])
             assert "label" not in descriptor["variables"]["/v1/task/output/target_pos"]
 
+            from feedbax.dataset import Dataset
+            from feedbax.persistence.dataset import publish_dataset
+
+            legacy_layout = layout | {
+                "epochs": [[epoch, "Earlier epoch"] for epoch in layout["epochs"]],
+                "discrete_variables": [
+                    {"id": variable, "label": "Earlier variable"} for variable in layout["discrete_variables"]
+                ],
+            }
+            legacy_data = Dataset.bind(
+                descriptor | {"attrs": descriptor["attrs"] | {"trial_record": legacy_layout}},
+                tensor_shapes={field: data.descriptor.shape(field) for field in data.descriptor.tensor_names},
+                load_tensor=data.data,
+            )
+            legacy = publish_dataset(store, legacy_data)
+
         changed = json_object(client.post(f"{url}/authoring/trials", json={
             "revision": revision, "run": rollout,
             "change": {"kind": "structure", "changes": [{
@@ -182,7 +198,7 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_p
         }))
         assert mean["layout"]["meta"]["panels"]["position"]["time"]["zero_epoch"] == "move"
         assert mean["layout"]["yaxis"]["title"]["text"] == "Renamed target (m)"
-        assert [trace["name"] for trace in mean["data"] if trace.get("showlegend")] == [
+        assert [trace["name"] for trace in mean["data"] if trace.get("showlegend", True)] == [
             "Reach goal=[0.4, -0.05]", "Reach goal=[0.212, 0.341]",
         ]
         renamed_report = report_result()
@@ -198,6 +214,27 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_p
         assert [(trace["x"], trace["y"]) for trace in after["data"]] == [
             (trace["x"], trace["y"]) for trace in before["data"]
         ]
+
+        # Supply an authentic old dataset header after the usual receipt check.
+        # The Plan can diagnose that record without decoding it or reusing it.
+        from feedbax import jobs as jobs_module
+
+        authenticate = jobs_module._verified_evaluation_result
+
+        def with_legacy_states(job, view, **kwargs):
+            result = authenticate(job, view, **kwargs)
+            return replace(result, states=legacy) if result is not None and job["id"] == source["job_id"] else result
+
+        monkeypatch.setattr(jobs_module, "_verified_evaluation_result", with_legacy_states)
+        (unreadable,) = window()["evaluations"]
+        assert unreadable["status"] == "corrupt"
+        assert unreadable["result"] is None and unreadable["can_run"]
+        assert "Run Evaluate again" in unreadable["reason"]
+        run("rerun-unreadable-rollout", [rollout], reuse_completed=True)
+        (new_evaluation,) = window()["evaluations"]
+        assert new_evaluation["status"] == "succeeded"
+        assert new_evaluation["result"]["job_id"] != source["job_id"]
+        assert new_evaluation["request_id"] == unreadable["request_id"]
 
 
 def _saved_light_definition(*, paired=False):
