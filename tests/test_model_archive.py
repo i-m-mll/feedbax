@@ -282,6 +282,7 @@ def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archi
     from feedbax.contracts.project import Project
     from feedbax.web.app import create_app
     from feedbax.web.services.project_folder import ProjectFolderService
+    from tests.support.trial_replay import trial_rows
     from tests.support.host import job_row, token, wait_until
     from tests.test_canonical_evaluate_admission import _save_project
     from tests.test_project_report_plan import _report_project
@@ -375,16 +376,16 @@ def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archi
             assert not np.allclose(expected[0], expected[1])
             for index in range(2):
                 recorded = expect(client.post(f"{path}/evaluate-replay", json={
-                    **replay, "replicate": index, "trial": trial,
+                    **replay, "replicate": index, "show": {"kind": "trial", "id": trial},
                 }))
-                (drawn,) = recorded["drawn"]["trials"]
+                (drawn,) = trial_rows(recorded["drawn"])
                 assert drawn["id"] == trial
                 np.testing.assert_array_equal(drawn["states"][recorded["position"]]["samples"], expected[index])
         for selection, reason in (
             ({}, "choose a retained replicate for replay"),
             ({"replicate": 2}, "the chosen replicate is absent"),
         ):
-            refusal = client.post(f"{path}/evaluate-replay", json={**replay, **selection})
+            refusal = client.post(f"{path}/evaluate-replay", json={**replay, "show": {"kind": "trials"}, **selection})
             assert refusal.status_code == 422 and f"/replicate: {reason}" in refusal.text
 
         products = {element["name"]: element["requests"][0]["result"]["products"] for element in window["analysis_elements"]}

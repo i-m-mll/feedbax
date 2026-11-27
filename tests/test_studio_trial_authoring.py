@@ -27,6 +27,7 @@ from feedbax.tasks.registry import PythonTaskRegistry
 from feedbax.web.app import create_app
 from feedbax.web.services import project_plan as window_service
 from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.trial_replay import trial_rows
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_document_task_parity import _model_payload
 from tests.test_document_train_pair import authored_documents, document_project
@@ -427,7 +428,7 @@ def test_revision_bound_task_and_objective_edits_run_on_host(private_host, tmp_p
             "input_bindings": {"task-input": "reach_target"}, "count": 1,
         })
         assert sample.status_code == 200, sample.text
-        np.testing.assert_allclose(sample.json()["drawn"]["trials"][0]["inputs"]["reach_target"], [[0.22, 0]] * 12)
+        np.testing.assert_allclose(trial_rows(sample.json()["drawn"])[0]["inputs"]["reach_target"], [[0.22, 0]] * 12)
 
         def submit(selected, name):
             response = client.post(f"/api/projects/{project}/train-runs", json={
@@ -926,7 +927,7 @@ def test_two_set_entries_at_one_intervention_are_recorded_apart(tmp_path):
         sample = client.post("/api/execution/task-trials/sample", json=body)
     assert sample.status_code == 200, sample.text
     onsets = {}
-    for trial in sample.json()["drawn"]["trials"]:
+    for trial in trial_rows(sample.json()["drawn"]):
         (active,) = [key for key, window in trial["intervention_windows"].items() if any(window)]
         onsets.setdefault(SetInterventionKey.model_validate_json(active).entry, set()).add(
             trial["intervention_windows"][active].index(True))
@@ -956,7 +957,7 @@ def test_trial_authoring_shows_authored_fields_for_a_windowed_set_entry(tmp_path
         response = client.post(f"/api/projects/{project}/authoring/trials", json=body)
         sample = client.post("/api/execution/task-trials/sample", json=body | {"project_id": project, "nominal": True})
         assert sample.status_code == 200, sample.text
-        trial, = sample.json()["drawn"]["trials"]
+        trial, = trial_rows(sample.json()["drawn"])
         window, = trial["intervention_windows"].values()
         assert [index for index, active in enumerate(window) if active] == list(range(10, 15))
     assert response.status_code == 200, response.text
@@ -1387,7 +1388,7 @@ def test_until_scene_ends_at_entry_after_holding_or_at_limit(tmp_path, condition
     assert response.status_code == 200, response.text
     data = response.json()
     assert data["drawn"]["kind"] == "trials", data["drawn"]
-    (trial,) = data["drawn"]["trials"]
+    (trial,) = trial_rows(data["drawn"])
     assert [(cue["start"], cue["end"], cue["outcome"]) for cue in trial["timeline"]] == [
         (0, boundary, outcome), (boundary, boundary + 2, 1),
     ]

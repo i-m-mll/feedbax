@@ -8,6 +8,7 @@ import jax
 import numpy as np
 import pytest
 
+from feedbax.contracts.jobs import ReplayTrial
 from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import ReceiptEvidence
@@ -37,6 +38,7 @@ from feedbax.runtime._graph_key_schedule import model_initialization_key
 from feedbax.persistence.evidence import stage_evidence
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
+from tests.support.trial_replay import trial_rows
 from tests.support.host import admit, held_until_released, job_row, restart, run_job, token, wait_until
 from tests.support.store_damage import writable_store_object
 
@@ -324,11 +326,11 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
             hidden = dataset.select(carry, labels={"trial": trial_ids[0]})[0, 0, :3]
         assert selected == [carry]
         selected.clear()
-        replay = outcomes[baseline].replay(trial_ids[0])
+        replay = outcomes[baseline].replay(ReplayTrial(kind="trial", id=trial_ids[0]))
         assert {"checkpoint", "state_time", position} <= set(selected)
         assert carry not in selected
-        assert replay.drawn.trials[0].id == trial_ids[0]
-        np.testing.assert_array_equal(np.asarray(replay.drawn.trials[0].states[replay.position].samples[:3], dtype=first.dtype), first)
+        assert replay.drawn.trials[0]["id"] == trial_ids[0]
+        np.testing.assert_array_equal(np.asarray(trial_rows(replay.drawn)[0]["states"][replay.position]["samples"][:3], dtype=first.dtype), first)
     np.testing.assert_allclose(first, reference.history[position][0, :3], atol=1e-7)
     np.testing.assert_allclose(hidden, reference.history[carry][0, :3], atol=1e-7)
     cohort = {trial.id: trial for trial in documents.task_source.validation_trials}
