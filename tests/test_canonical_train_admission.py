@@ -93,7 +93,8 @@ def test_completed_short_train_metrics_plot_exact_updates(host, tmp_path, monkey
         manifest = load_manifest(canonical_manifest_path("TrainingRunManifest", manifest_info["manifest_id"], root=store.root))
         assert manifest_metric_history(manifest) == (head, 1)
         history = read_metric_prefix(store, head, completed=3, origin=0)
-        assert set(history.references) <= set(ReceiptClosure(store).owned_objects(success.ref))
+        owned = ReceiptClosure(store).owned_objects(success.ref)
+        assert all(ref in owned for ref in history.references)
         assert not list(checkpoint.checkpoint_root.glob("**/*.jsonl"))
 
         response = client.get(endpoint, params={"project": project, "intervals": 256})
