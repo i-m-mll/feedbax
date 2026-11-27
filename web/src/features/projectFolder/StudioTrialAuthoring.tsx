@@ -2,7 +2,7 @@ import clsx from 'clsx';
 import { Fragment, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { queryOptions, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import {
-  catalogEntries, isExpiredExpressionContext, readStudioTrialAuthoring, readTrialExpressionMenu, useAuthoringCatalog,
+  catalogEntries, drawTrialStructure, isExpiredTrialView, readStudioTrialAuthoring, readTrialExpressionMenu, useAuthoringCatalog,
 } from '@/api/studioAuthoring';
 import { newestRead } from '@/api/queryClient';
 import { shownError } from '@/api/shownErrors';
@@ -35,11 +35,10 @@ import { partMenuKey } from '@/components/values/partMenu';
 import { humanizeLabel } from '@/components/values/humanizeLabel';
 import type {
   IndexRule, JsonValue, ProjectValueEdit, StoredObjectiveDocument, StoredObjectiveTerm, StudioObjectiveTerm, StudioSavedTrainKey, StudioTrialAuthoring, StudioTrialAuthoringRequest,
-  StudioEvaluateValueSource, StudioTrialField, TaskStructureChange, TrialTermAggregate,
+  StoredTaskDocument, StudioEvaluateValueSource, StudioTrialField, TaskStructureChange, TrialTermAggregate,
 } from '@/generated/studioContracts';
 import { authoredPointer } from './authoredEdits';
 import { hasMember } from './memberKeys';
-import { restructured } from './task/restructured';
 import { addressKey } from './model/modelGraph';
 import { BatchTrace, TermTrace, TrialTrace } from './task/SignalTrace';
 import { epochBoundaries, signalAggregate, signalSteps, type TrialShown } from './task/trialSample';
@@ -122,10 +121,9 @@ export function useTrialAuthoring(
       (key) => JSON.stringify(key[3]) === JSON.stringify(run)),
   });
   const { project: authored } = useSyncExternalStore(editor.subscribe, editor.getSnapshot).saved;
-  /** The structure changes sent and not yet settled, drawn on the task until the service answers or refuses them. */
-  const [sent, setSent] = useState<readonly TaskStructureChange[]>([]);
-  const data = useMemo(() => query.data && sent.length && 'variables' in query.data.task
-    ? { ...query.data, task: restructured(query.data.task, sent) } : query.data, [query.data, sent]);
+  const drawing = useStructureDraw(project, run, query.data);
+  const data = useMemo(() => query.data && drawing.task
+    ? { ...query.data, task: drawing.task } : query.data, [query.data, drawing.task]);
   /** An Evaluate step's documents change the values it reads; another step's differ from their documents' bases. */
   const view: TrialView | undefined = useMemo(() => {
     if (!data || !run) return undefined;
@@ -137,19 +135,19 @@ export function useTrialAuthoring(
     const menuKey = (context: string, field: string) => [project, context, field];
     /** Reads a menu of this view; once the service no longer holds it, reads the view again and asks that one. */
     const menus = (field: string): PartMenus => ({
-      kind: 'served', key: menuKey(data.expression_context, field),
+      kind: 'served', key: menuKey(data.view, field),
       read: async (part, signal) => {
-        const ask = (expression_context: string, signal: AbortSignal) =>
-          readTrialExpressionMenu(project, { revision: data.revision, run, expression_context, field, part }, signal);
+        const ask = (view: string, signal: AbortSignal) =>
+          readTrialExpressionMenu(project, { revision: data.revision, run, view, field, part }, signal);
         try {
-          return await ask(data.expression_context, signal);
+          return await ask(data.view, signal);
         } catch (error) {
-          if (!isExpiredExpressionContext(error)) throw error;
+          if (!isExpiredTrialView(error)) throw error;
           const fresh = await queryClient.fetchQuery({ ...trialAuthoringQuery(project, data.revision, run), staleTime: 0 });
           // The reloaded view's own read of this menu, which its field may already have started, is this one.
           return queryClient.fetchQuery({
-            queryKey: partMenuKey(menuKey(fresh.expression_context, field), part),
-            queryFn: ({ signal: own }) => ask(fresh.expression_context, own), staleTime: Infinity,
+            queryKey: partMenuKey(menuKey(fresh.view, field), part),
+            queryFn: ({ signal: own }) => ask(fresh.view, own), staleTime: Infinity,
           });
         }
       },
@@ -161,8 +159,8 @@ export function useTrialAuthoring(
   /** Stores a change, answering with what the service made of it, or why the write was refused. */
   const send = editable && run && query.data ? (name: string, change: Change, removes?: boolean) => {
     const committedFrom = document.activeElement;
-    const drawn = change.kind === 'structure' ? change.changes : [];
-    if (drawn.length) setSent((before) => [...before, ...drawn]);
+    const drawn = change.kind === 'structure' ? drawing.send(change.changes) : undefined;
+    let kept = false;
     return editor.command(async (saved) => {
       const request = { revision: saved.revision, run, change, scope: scope(change) };
       // An edit that reaches beyond the selection waits here, holding later commands, until a store is chosen.
@@ -185,11 +183,10 @@ export function useTrialAuthoring(
         if (settled.status === 'refused') return shownError(settled.error);
         // The commit settles once the view of what it stored is read, so its field never draws the value it replaced.
         await queryClient.prefetchQuery(trialAuthoringQuery(project, editor.getSnapshot().saved.revision, run));
+        kept = true;
       }
       return result;
-    }).catch(shownError).finally(() => {
-      if (drawn.length) setSent((before) => before.filter((each) => !drawn.includes(each)));
-    });
+    }).catch(shownError).finally(() => drawn?.settle(kept));
   } : undefined;
   const commit: Commit | undefined = send && (async (name, change, removes) => {
     const answer = await send(name, change, removes);
@@ -206,6 +203,54 @@ export function useTrialAuthoring(
     return typeof answer === 'string' ? { refused: answer } : answer?.created_term ? { term: answer.created_term } : undefined;
   });
   return { view, error: query.error, retry: () => { void query.refetch(); }, commit, relate, addTerm };
+}
+
+/**
+ * The task of `shown`, the read on view, once the structure changes sent and not yet settled are stored, as the
+ * service draws it from the view it holds; undefined while none is pending, before the first draw answers, or when
+ * the service refuses the changes.
+ */
+function useStructureDraw(project: string, run: StudioSavedTrainKey | undefined, shown: StudioTrialAuthoring | undefined) {
+  const queryClient = useQueryClient();
+  const [task, setTask] = useState<StoredTaskDocument>();
+  const pending = useRef<(readonly TaskStructureChange[])[]>([]);
+  const asked = useRef<AbortController>(undefined);
+  const latest = useRef(shown);
+  latest.current = shown;
+  const ask = () => {
+    asked.current?.abort();
+    const view = latest.current;
+    const changes = pending.current.flat();
+    if (!changes.length || !view || !run) {
+      asked.current = undefined;
+      setTask(undefined);
+      return;
+    }
+    const controller = new AbortController();
+    asked.current = controller;
+    const draw = (of: StudioTrialAuthoring) =>
+      drawTrialStructure(project, { revision: of.revision, run, view: of.view, changes }, controller.signal);
+    void draw(view).catch(async (error) => {
+      if (!isExpiredTrialView(error)) throw error;
+      return draw(await queryClient.fetchQuery({ ...trialAuthoringQuery(project, view.revision, run), staleTime: 0 }));
+    }).then((answer) => {
+      if (asked.current === controller) setTask(answer.kind === 'drawn' ? answer.task : undefined);
+    }, () => {
+      if (asked.current === controller) setTask(undefined);
+    });
+  };
+  /** Draws `changes` after those pending; `settle` ends them, and a refused one is drawn away from those that remain. */
+  const send = (changes: readonly TaskStructureChange[]) => {
+    pending.current = [...pending.current, changes];
+    ask();
+    return {
+      settle(kept: boolean) {
+        pending.current = pending.current.filter((each) => each !== changes);
+        if (!pending.current.length || !kept) ask();
+      },
+    };
+  };
+  return { task, send };
 }
 
 export function TrialTaskForm({ view, commit }: { view: TrialView; commit?: Commit }) {

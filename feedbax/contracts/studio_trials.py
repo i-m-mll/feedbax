@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import Field, JsonValue, field_serializer, model_validator
+from pydantic import Field, JsonValue, RootModel, field_serializer, model_validator
 
 from feedbax.contracts.project_sweep import SetTrialSampling
 from feedbax.contracts.base import StrictModel
@@ -178,12 +178,40 @@ class StudioTrialExpressionMenuRequest(StrictModel):
 
     revision: Sha256
     run: StudioSavedTrainKey
-    expression_context: str
-    """The opaque context returned by trial authoring for this view."""
+    view: str
+    """The token trial authoring answered with for this view."""
     field: Pointer
     """The path of the StudioTrialField that owns the expression."""
     part: NodePath
     """The relative path of the part in the expression. The root path is empty."""
+
+
+class StudioTrialStructureRequest(StrictModel):
+    """Structure changes, in order, to the task of a prepared trial view."""
+
+    revision: Sha256
+    run: StudioSavedTrainKey
+    view: str
+    """The token trial authoring answered with for this view."""
+    changes: list[TaskStructureChange] = Field(min_length=1)
+
+
+class StudioTrialStructureDrawn(StrictModel):
+    """The task as the view's authoring read shows it once the changes are stored."""
+
+    kind: Literal["drawn"]
+    task: StoredTaskDocument
+
+
+class StudioTrialStructureRefused(StrictModel):
+    kind: Literal["refused"]
+    problems: list[Problem] = Field(min_length=1)
+
+
+class StudioTrialStructureDraw(RootModel[Annotated[
+    StudioTrialStructureDrawn | StudioTrialStructureRefused, Field(discriminator="kind"),
+]]):
+    pass
 
 
 class StudioTrialEpoch(StrictModel):
@@ -272,8 +300,8 @@ class StudioObjectiveTermValues(StrictModel):
 class StudioTrialAuthoring(StudioFieldSiteTables):
     revision: Sha256
     run: StudioSavedTrainKey
-    expression_context: str
-    """Identifies the prepared view for subsequent expression menu requests."""
+    view: str
+    """Identifies the prepared view for its expression menus and structure draws."""
     model: ProjectName | None
     task_document: ProjectName | None
     objective_document: ProjectName | None

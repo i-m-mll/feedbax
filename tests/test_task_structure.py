@@ -7,7 +7,7 @@ import pytest
 
 from feedbax.contracts.expression_values import CallValue, LiteralValue, ValueType
 from feedbax.contracts.model_address import ModelAddress
-from feedbax.contracts.studio_trials import StudioTrialAuthoring
+from feedbax.contracts.studio_trials import StudioTrialAuthoring, StudioTrialStructureDraw
 from feedbax.contracts.task_document import BLANK_STORED_TASK, Marker, StoredTaskDocument
 from feedbax.web.app import create_app
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
@@ -408,3 +408,43 @@ def test_a_variable_with_problems_marks_each_field_that_reads_it_where_it_reads_
         field = marked["/task/signals/goal/cells/move/value"]
         (problem,) = field.problems
         assert field.text[problem.span.start:problem.span.end] == "catch", (field.text, problem)
+
+
+def _drawn(project, view: StudioTrialAuthoring, changes: list):
+    response = project.client.post(f"{_URL}/authoring/trials/structure", json={
+        "revision": view.revision, "run": view.run.model_dump(mode="json"), "view": view.view, "changes": changes,
+    })
+    assert response.status_code == 200, response.text
+    return StudioTrialStructureDraw.model_validate(response.json()).root
+
+
+def test_a_drawn_structure_change_is_the_task_the_read_shows_once_it_is_stored(tmp_path):
+    """Catches a draw that differs from what is stored, which the grid would show until the store settles."""
+    project = _project(tmp_path)
+    with project.client:
+        for changes in (
+            [{"op": "add", "member": "variable", "name": "gain"}],
+            [{"op": "rename", "member": "variable", "id": "gain", "name": "g"}],
+            [{"op": "move", "member": "variable", "id": "gain", "index": 0}],
+            [{"op": "set_type", "member": "variable", "id": "gain", "type": {"base": "integer"}}],
+            [{"op": "set_variable_count", "id": "gain", "count": {"kind": "literal", "value": 3}}],
+            [{"op": "set_variable_marker", "id": "target", "marker": {"shape": "square", "filled": True}}],
+            [{"op": "remove", "member": "variable", "id": "gain"}],
+            [{"op": "add", "member": "epoch", "name": "settle", "index": 1},
+             {"op": "repeat", "first_epoch": "hold", "last_epoch": "settle"}],
+            [{"op": "set_repeat_count", "id": "repeat", "count": {"kind": "literal", "value": 3}}],
+            [{"op": "remove_repeat", "id": "repeat"}],
+            [{"op": "add", "member": "signal", "name": "extra", "type": DURATION}],
+            [{"op": "present", "signal": "extra", "epoch": "hold", "text": "2 st"}],
+            [{"op": "set_span", "signal": "extra", "cell": "hold", "first_epoch": "hold", "last_epoch": "cue"}],
+            [{"op": "absent", "signal": "extra", "cell": "hold"}],
+            [{"op": "link", "address_text": LINKED.to_authored_text(), "variable": "target"}],
+        ):
+            view = _change(project, None)
+            drawn = _drawn(project, view, changes)
+            assert drawn.kind == "drawn", (changes, drawn)
+            stored = _change(project, changes)
+            assert stored.files, (changes, stored.problems)
+            _save(project, stored)
+            assert drawn.task == _change(project, None).task, changes
+

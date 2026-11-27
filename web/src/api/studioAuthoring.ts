@@ -14,6 +14,8 @@ import {
   type StudioTrialAuthoring,
   type StudioTrialAuthoringRequest,
   type StudioTrialExpressionMenuRequest,
+  type StudioTrialStructureDraw,
+  type StudioTrialStructureRequest,
   type StudioTrainAuthoring,
   type StudioTrainAuthoringRequest,
   type StudioTrainStartRequest,
@@ -179,10 +181,25 @@ export async function readTrialExpressionMenu(
   }
 }
 
-/** The trial authoring view a menu was asked of is no longer held by the service. */
-export const isExpiredExpressionContext = (error: unknown) => isHttpConflict(error) &&
+/** The task of a trial authoring view once structure changes are stored, drawn by the service without a compile. */
+export async function drawTrialStructure(
+  projectId: string, body: StudioTrialStructureRequest, signal: AbortSignal,
+): Promise<StudioTrialStructureDraw> {
+  const path = '/api/projects/' + encodeURIComponent(projectId) + '/authoring/trials/structure';
+  try {
+    const response = await requestJson(path, {
+      method: 'POST', body: sentBody('StudioTrialStructureRequest', body, path), cache: 'no-store', signal,
+    });
+    return parseContract('StudioTrialStructureDraw', response);
+  } catch (error) {
+    throw asApiRequestError(error, path);
+  }
+}
+
+/** The trial authoring view a menu or draw was asked of is no longer held by the service. */
+export const isExpiredTrialView = (error: unknown) => isHttpConflict(error) &&
   typeof error.detail === 'object' && error.detail !== null && 'code' in error.detail &&
-  error.detail.code === 'trial_expression_context_unavailable';
+  error.detail.code === 'trial_view_unavailable';
 
 export async function readAuthoringCatalog(signal: AbortSignal): Promise<StudioAuthoringCatalog> {
   const path = '/api/projects/authoring/catalog';

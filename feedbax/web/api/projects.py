@@ -53,7 +53,8 @@ from feedbax.contracts.studio_project import (
 )
 from feedbax.contracts.studio_sets import StudioSetEdit, StudioSetEditRequest, StudioSetsOffered, StudioSetsOfferedRequest
 from feedbax.contracts.studio_trials import (
-    StudioTrialAuthoring, StudioTrialAuthoringRequest, StudioTrialExpressionMenuRequest,
+    StudioTrialAuthoring, StudioTrialAuthoringRequest, StudioTrialExpressionMenuRequest, StudioTrialStructureDraw,
+    StudioTrialStructureRequest,
 )
 from feedbax.contracts.studio_checkpoint_rule import StudioCheckpointRuleEdit, StudioCheckpointRuleRequest
 from feedbax.contracts.studio_subset import (
@@ -288,6 +289,13 @@ def read_trial_authoring(
     ))
 
 
+def _trial_view_unavailable() -> HTTPException:
+    return HTTPException(
+        409, detail={"code": "trial_view_unavailable", "message": "Reload trial authoring before asking of its view again."},
+        headers=_NO_STORE,
+    )
+
+
 @router.post("/{project_id}/authoring/trials/expression-menu")
 def read_trial_expression_menu(
     project_id: ProjectName, body: StudioTrialExpressionMenuRequest, request: Request, response: Response,
@@ -296,17 +304,27 @@ def read_trial_expression_menu(
         folders = request.app.state.project_folders
         folders.read_authored_snapshot(project_id, revision=body.revision)
         functions = request.app.state.bootstrap_state.bundle.expression_functions
-        part = folders.trial_expression_menus.menu(project_id, body, functions)
+        part = folders.trial_views.menu(project_id, body, functions)
         if part is None:
-            raise HTTPException(
-                409, detail={
-                    "code": "trial_expression_context_unavailable",
-                    "message": "Reload trial authoring before requesting another expression menu.",
-                }, headers=_NO_STORE,
-            )
+            raise _trial_view_unavailable()
         return part
 
     return _project_response(response, read)
+
+
+@router.post("/{project_id}/authoring/trials/structure")
+def draw_trial_structure(
+    project_id: ProjectName, body: StudioTrialStructureRequest, request: Request, response: Response,
+) -> StudioTrialStructureDraw:
+    from feedbax.web.services.trial_authoring import trial_structure_draw
+
+    def draw() -> StudioTrialStructureDraw:
+        drawn = trial_structure_draw(request.app.state.project_folders, project_id, body)
+        if drawn is None:
+            raise _trial_view_unavailable()
+        return drawn
+
+    return _project_response(response, draw)
 
 
 @router.post("/{project_id}/authoring/analyze")
