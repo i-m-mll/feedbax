@@ -648,6 +648,7 @@
   },
   "format": {
     "deleteProject": "Delete {name}?",
+    "removeFrom": "Remove from {name}",
     "leavesUnfed": "Leaves {name} unfed",
     "fitMissing": "{address} missing · {replica}",
     "fitUnexpected": "{address} unexpected · {replica}",

@@ -185,10 +185,20 @@ class StudioProjectListEntry(StrictModel):
     modified: AwareDatetime
     """When the most recently modified authored project file was saved."""
     step_count: int = Field(ge=0)
+    place: Literal["home", "opened"]
+    """A home project lies in Studio's data home and can be deleted; an opened one was opened in place and is only
+    listed."""
 
 
 class StudioProjectList(StrictModel):
     projects: list[StudioProjectListEntry]
+    open_folder: bool
+    """Whether the Service shows the system's folder dialog to open a folder in place."""
+
+
+class StudioOpenedFolder(StrictModel):
+    location: str
+    """The absolute URL of the opened folder's project window, which may be served from another origin."""
 
 
 class StudioProjectNew(StrictModel):

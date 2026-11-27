@@ -180,6 +180,6 @@ class PackageAvailability:
             )
             return (
                 f"Package {package!r} is not available: this Studio runs in {running}, not in the project's "
-                f"environment {root / 'pyproject.toml'}. Open the project with `scripts/dev.sh --project {folder}`."
+                f"environment {root / 'pyproject.toml'}."
             )
         return f"Package {package!r} is not installed in the project's environment {root / 'pyproject.toml'}."

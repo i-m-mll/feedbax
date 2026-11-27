@@ -24,6 +24,7 @@ from feedbax.web.api import (
     domains,
     execution,
     figures,
+    folders,
     graphs,
     inspection,
     jobs,
@@ -33,6 +34,7 @@ from feedbax.web.api import (
     trajectories,
 )
 from feedbax.web.config import BASE_DIR
+from feedbax.web.launcher import StudioLauncher
 from feedbax.web.services.desktop_jobs import StudioJobLifecycle
 from feedbax.web.services.job_activity import JobActivity
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -60,9 +62,9 @@ def create_app(
     remote_runs: StudioRemoteRuns | None = None,
     automatic_run: AutomaticRun = DEFAULT_AUTOMATIC_RUN,
     quick_duration: timedelta = QUICK_RECEIPT_DURATION,
-    open_folder: Path | None = None,
+    launcher: StudioLauncher | None = None,
 ) -> FastAPI:
-    """Serve Studio; ``open_folder`` is a project folder opened in place at every start, wherever it lies."""
+    """Serve Studio; ``launcher`` holds the project folders opened in place, wherever they lie, and opens more."""
     project_root = projects_dir if projects_dir is not None else BASE_DIR / "projects"
 
     @asynccontextmanager
@@ -82,8 +84,12 @@ def create_app(
                 running_environment(),
             ),
         )
-        if open_folder is not None:
-            app.state.project_folders.open_native_folder(open_folder)
+        if launcher is not None:
+            for folder in launcher.folders().folders:
+                try:
+                    app.state.project_folders.open_native_folder(folder)
+                except (OSError, ValueError):
+                    service_log.warning("Could not open %s in place.", folder, exc_info=True)
         app.state.job_service = JobService(
             HostClient(), app.state.bootstrap_state.bundle,
             targets=targets, submit_session=submit_session,
@@ -128,6 +134,7 @@ def create_app(
         lifespan=_lifespan,
     )
     app.state.project_folders = ProjectFolderService(project_root, load_examples=load_shipped_examples)
+    app.state.launcher = launcher
 
     app.include_router(graphs.router, prefix="/api/graphs", tags=["graphs"])
     app.include_router(components.router, prefix="/api/components", tags=["components"])
@@ -142,6 +149,8 @@ def create_app(
         service_log.error("Studio error %s %s", report.ref, report.model_dump_json(exclude_defaults=True))
 
     app.include_router(jobs.router)
+    if launcher is not None:
+        app.include_router(folders.router)
     app.include_router(projects.router)
     app.include_router(execution.router, prefix="/api/execution", tags=["execution"])
     app.include_router(inspection.router, prefix="/api/inspection", tags=["inspection"])

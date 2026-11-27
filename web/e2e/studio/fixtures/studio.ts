@@ -23,6 +23,11 @@ export const pythonEnvironment = {
 
 /** The Python application each Studio instance serves. */
 export type StudioBackend = 'app' | 'remote';
+
+/** The file whose folder a Studio's folder dialog chooses; with no file, the dialog is cancelled. */
+export function folderChoice(home: string) {
+  return join(home, 'folder-choice');
+}
 /** `preview` serves the memoized production build; `dev` serves source modules through Vite. */
 export type StudioFrontend = 'preview' | 'dev';
 
@@ -107,7 +112,9 @@ export async function launchStudio(backend: StudioBackend, frontend: StudioFront
   const start = (...args: string[]) => {
     const child = spawn('uv', [
       'run', '--offline', '--no-sync', 'python', '-B', '-m', backendModules[backend],
-      '--home', home, '--backend-port', String(backendPort), ...args,
+      '--home', home, '--backend-port', String(backendPort),
+      '--folder-picker', `${join(repo, '.venv', 'bin', 'python')} -B ${join(repo, 'tests', 'support', 'folder_picker.py')} ${folderChoice(home)}`,
+      ...args,
     ], {
       cwd: repo,
       env: { ...pythonEnvironment, FEEDBAX_OWNER_PID: String(process.pid), FEEDBAX_STUDIO_TEST_HOME: home },
@@ -146,7 +153,7 @@ export async function launchStudio(backend: StudioBackend, frontend: StudioFront
       await expect.poll(healthy).toBe(false);
     },
     startBackend: async () => {
-      start('--backend-only');
+      start('--backend-only', '--port', String(webPort));
       await expect.poll(healthy, { timeout: launchTimeout }).toBe(true);
     },
     serviceLog: log,
