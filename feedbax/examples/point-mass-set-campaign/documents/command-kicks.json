@@ -39,7 +39,7 @@
             "value": "0.5 * sign * axis"
           }
         },
-        "label": "Command pulse {axis} {sign}",
+        "label": "Command pulse",
         "differences": {
           "/interior/wires/drive/attachments/kick-pulse": {
             "value": {
