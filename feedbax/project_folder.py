@@ -78,7 +78,7 @@ from feedbax.contracts.project_io import (
     text_project_settings_edit,
 )
 from feedbax.planner.project_plan import (
-    ProjectPlan, ProjectPlanMemo, RunKey, _builtin_model_registry, compile_project, compiler_authority, observe_plan_input,
+    ProjectPlan, ProjectPlanMemo, RunKey, _builtin_model_registry, compile_project, compiler_authority, observing_plan_inputs,
     project_variants, same_plan_inputs,
 )
 from feedbax.contracts.project_resolution import BaseReaders, ProjectDiagnostic, ResolutionCode
@@ -585,12 +585,7 @@ def compile_saved_project(
         ),
         readers.external is not None, readers.figure_external is not None,
     )
-    observations: dict[str, dict[object, object]] = {}
-    observed_readers = {}
-    for kind in ("external", "terminal_train", "imported_model", "figure_external"):
-        if (reader := getattr(readers, kind)) is not None:
-            observations[kind] = {}
-            observed_readers[kind] = partial(observe_plan_input, reader, observations[kind])
+    observed, observations = observing_plan_inputs(readers)
     memo = memo if memo is not None else SavedPlanMemo()
     reusable = readers.run is None and readers.row is None
     with memo.lock:
@@ -603,7 +598,7 @@ def compile_saved_project(
                 text.project, source_runs=source_runs, memo=memo,
                 operations=operations, components=components, functions=functions, python_tasks=python_tasks,
                 figure_templates=figure_templates, training_methods=training_methods, synthesis_methods=synthesis_methods,
-                readers=replace(readers, **observed_readers),
+                readers=observed,
             )
             settled = SettledProjectPlan(
                 project_id, text.revision, semantic_root, text.configuration, store, plan, readers, text.root,
@@ -1261,33 +1256,43 @@ class ProjectFolder:
     def open(self, project_id: str) -> StudioProjectDocument:
         return self._open_folder(self._folder(project_id))
 
-    def list_projects(self) -> StudioProjectList:
-        """List valid home projects without opening them or recovering pending writes."""
+    def list_projects(self, opened: Iterable[Path] = (), *, open_folder: bool = False) -> StudioProjectList:
+        """List valid home projects, then the valid folders ``opened`` in place, without opening them or recovering
+        pending writes."""
         try:
             children = tuple(self.root.iterdir())
         except FileNotFoundError:
             children = ()
         except OSError as error:
             raise ProjectFolderInvalid(str(error)) from error
-        projects = []
-        for child in children:
-            try:
-                if not child.is_dir(follow_symlinks=False):
-                    continue
-                location = ProjectFolderLocation.selected(child)
-                text = self._load(location.path)
-                stamps = (text_file_stamp(location.path / name, location.path) for name in text.files)
-                modified_ns = max(mtime_ns for _, _, _, _, mtime_ns, _ in stamps)
-                if ProjectFolderLocation.selected(child) != location:
-                    continue
-            except (OSError, ProjectFolderInvalid, ProjectReadError):
-                continue
-            projects.append(StudioProjectListEntry(
-                project_id=location.project_id, name=text.configuration.project,
-                folder=str(location.path), step_count=len(text.project.steps),
-                modified=datetime.fromtimestamp(modified_ns / 1_000_000_000, tz=timezone.utc),
-            ))
-        return StudioProjectList(projects=sorted(projects, key=lambda project: (project.name, project.project_id)))
+        home = (entry for child in children if (entry := self._list_entry(child, "home")) is not None)
+        projects = {entry.project_id: entry for entry in home}
+        for folder in opened:
+            entry = self._list_entry(folder, "opened")
+            if entry is not None:
+                projects.setdefault(entry.project_id, entry)
+        return StudioProjectList(
+            projects=sorted(projects.values(), key=lambda project: (project.name, project.project_id)),
+            open_folder=open_folder,
+        )
+
+    def _list_entry(self, folder: Path, place: Literal["home", "opened"]) -> StudioProjectListEntry | None:
+        try:
+            if not folder.is_dir(follow_symlinks=False):
+                return None
+            location = ProjectFolderLocation.selected(folder)
+            text = self._load(location.path)
+            stamps = (text_file_stamp(location.path / name, location.path) for name in text.files)
+            modified_ns = max(mtime_ns for _, _, _, _, mtime_ns, _ in stamps)
+            if ProjectFolderLocation.selected(folder) != location:
+                return None
+        except (OSError, ProjectFolderInvalid, ProjectReadError):
+            return None
+        return StudioProjectListEntry(
+            project_id=location.project_id, name=text.configuration.project,
+            folder=str(location.path), step_count=len(text.project.steps),
+            modified=datetime.fromtimestamp(modified_ns / 1_000_000_000, tz=timezone.utc), place=place,
+        )
 
     def represented_declaration(self, project_id: str, identity: tuple[int, int]) -> Path:
         location = self._folder(project_id)

@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 from pydantic import Field, JsonValue, model_validator
 
 from feedbax.contracts.base import StrictModel
+from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.expression_sequence import structural_integer
 from feedbax.contracts.expression_storage import (
     EXPRESSION_MEMBER_RESERVED_KEYS, StoredExpression, StoredTime, lower_expression, store_expression,
@@ -32,6 +33,24 @@ from feedbax.contracts.window import StoredWindow, Window
 
 TASK_DOCUMENT_SCHEMA_ID = "feedbax.spec.task_document"
 STORED_TASK_DOCUMENT_SCHEMA_ID = "feedbax.spec.task_document.v2"
+
+
+class SetEntryRef(ValueRecord):
+    """A Set entry a step's trials read: the axis that places its Set, and the entry's authored key."""
+
+    axis: str
+    entry: str
+
+
+class SetInterventionKey(StrictModel):
+    """A Set entry's intervention as a trial record names it: where it acts, and the entry by its axis and authored key."""
+
+    address: ModelAddress
+    axis: str
+    entry: str
+
+    def to_text(self) -> str:
+        return canonical_json_v2_bytes(self.model_dump(mode="json")).decode("utf-8")
 
 
 class SetVariableChoices(ValueRecord):
@@ -251,6 +270,8 @@ class _SignalFields[CellsT, ExpressionT, WindowT, AddressT](ValueRecord):
     window: WindowT | None = Field(default=None, exclude_if=lambda value: value is None)
     intervention: AddressT | None = Field(default=None, exclude_if=lambda value: value is None)
     """The canonical Model address of the intervention this generated signal gates."""
+    set_entry: SetEntryRef | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The Set entry whose intervention this generated signal gates, where a Set entry's does."""
 
 
 class Signal(_SignalFields[tuple[Cell, ...], Expression, Window, str], _NamedTaskMember):

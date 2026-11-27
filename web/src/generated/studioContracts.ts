@@ -4061,6 +4061,11 @@ export type SetEntryParts = {
   "off"?: WeightPart;
 };
 
+export type SetEntryRef = {
+  "axis": string;
+  "entry": string;
+};
+
 export type SetEntryTask = {
   "kind": "set_entry_task";
   "step": string;
@@ -4077,6 +4082,12 @@ export type SetFieldWeight = {
   "entry": string | null;
   "part"?: "on" | "off" | null;
   "weight": WeightPart;
+};
+
+export type SetInterventionKey = {
+  "address": ModelAddress;
+  "axis": string;
+  "entry": string;
 };
 
 export type SetLink = {
@@ -4166,6 +4177,7 @@ export type Signal = {
   "absent"?: Expression | null;
   "window"?: Window | null;
   "intervention"?: string | null;
+  "set_entry"?: SetEntryRef | null;
 };
 
 export type SignalSpace = "point" | "free";
@@ -4553,6 +4565,7 @@ export type StoredSignal = {
   "absent"?: StoredExpression | null;
   "window"?: StoredWindow | null;
   "intervention"?: StoredModelAddressKey | null;
+  "set_entry"?: SetEntryRef | null;
 };
 
 export type StoredSignalInput = {
@@ -5153,6 +5166,10 @@ export type StudioObjectiveTermValues = {
   "reduction": Reduction;
 };
 
+export type StudioOpenedFolder = {
+  "location": string;
+};
+
 export type StudioOperationDatasetPage = {
   "field": Name;
   "offset": DimensionSize;
@@ -5203,6 +5220,7 @@ export type StudioProjectFilePatch = {
 
 export type StudioProjectList = {
   "projects": Array<StudioProjectListEntry>;
+  "open_folder": boolean;
 };
 
 export type StudioProjectListEntry = {
@@ -5211,6 +5229,7 @@ export type StudioProjectListEntry = {
   "folder": string;
   "modified": string;
   "step_count": number;
+  "place": "home" | "opened";
 };
 
 export type StudioProjectMemberNames = {
@@ -13142,6 +13161,13 @@ export const SetEntryPartsSchema: z.ZodType<SetEntryParts> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<SetEntryParts>;
 
+export const SetEntryRefSchema: z.ZodType<SetEntryRef> = z.lazy(() =>
+  z.object({
+    "axis": z.string(),
+    "entry": z.string(),
+  }).strict()
+) as unknown as z.ZodType<SetEntryRef>;
+
 export const SetEntryTaskSchema: z.ZodType<SetEntryTask> = z.lazy(() =>
   z.object({
     "kind": z.literal("set_entry_task"),
@@ -13163,6 +13189,14 @@ export const SetFieldWeightSchema: z.ZodType<SetFieldWeight> = z.lazy(() =>
     "weight": WeightPartSchema,
   }).strict()
 ) as unknown as z.ZodType<SetFieldWeight>;
+
+export const SetInterventionKeySchema: z.ZodType<SetInterventionKey> = z.lazy(() =>
+  z.object({
+    "address": ModelAddressSchema,
+    "axis": z.string(),
+    "entry": z.string(),
+  }).strict()
+) as unknown as z.ZodType<SetInterventionKey>;
 
 export const SetLinkSchema: z.ZodType<SetLink> = z.lazy(() =>
   z.object({
@@ -13280,6 +13314,7 @@ export const SignalSchema: z.ZodType<Signal> = z.lazy(() =>
     "absent": z.union([ExpressionSchema, z.null()]).optional(),
     "window": z.union([WindowSchema, z.null()]).optional(),
     "intervention": z.union([z.string(), z.null()]).optional(),
+    "set_entry": z.union([SetEntryRefSchema, z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<Signal>;
 
@@ -13829,6 +13864,7 @@ export const StoredSignalSchema: z.ZodType<StoredSignal> = z.lazy(() =>
     "absent": z.union([StoredExpressionSchema, z.null()]).optional(),
     "window": z.union([StoredWindowSchema, z.null()]).optional(),
     "intervention": z.union([StoredModelAddressKeySchema, z.null()]).optional(),
+    "set_entry": z.union([SetEntryRefSchema, z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StoredSignal>;
 
@@ -14612,6 +14648,12 @@ export const StudioObjectiveTermValuesSchema: z.ZodType<StudioObjectiveTermValue
   }).strict()
 ) as unknown as z.ZodType<StudioObjectiveTermValues>;
 
+export const StudioOpenedFolderSchema: z.ZodType<StudioOpenedFolder> = z.lazy(() =>
+  z.object({
+    "location": z.string(),
+  }).strict()
+) as unknown as z.ZodType<StudioOpenedFolder>;
+
 export const StudioOperationDatasetPageSchema: z.ZodType<StudioOperationDatasetPage> = z.lazy(() =>
   z.object({
     "field": NameSchema,
@@ -14681,6 +14723,7 @@ export const StudioProjectFilePatchSchema: z.ZodType<StudioProjectFilePatch> = z
 export const StudioProjectListSchema: z.ZodType<StudioProjectList> = z.lazy(() =>
   z.object({
     "projects": z.array(StudioProjectListEntrySchema),
+    "open_folder": z.boolean(),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectList>;
 
@@ -14691,6 +14734,7 @@ export const StudioProjectListEntrySchema: z.ZodType<StudioProjectListEntry> = z
     "folder": z.string(),
     "modified": z.string().datetime({ offset: true }),
     "step_count": z.number().int().safe().min(0),
+    "place": z.union([z.literal("home"), z.literal("opened")]),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectListEntry>;
 
@@ -16062,6 +16106,7 @@ export const contractSchemas = {
   StoredModelDocument: StoredModelDocumentSchema,
   SetDocument: SetDocumentSchema,
   SetEntry: SetEntrySchema,
+  SetInterventionKey: SetInterventionKeySchema,
   PythonTaskSelection: PythonTaskSelectionSchema,
   ObjectiveDocument: ObjectiveDocumentSchema,
   Window: WindowSchema,
@@ -16125,6 +16170,7 @@ export const contractSchemas = {
   StudioProjectDocument: StudioProjectDocumentSchema,
   StudioProjectExamples: StudioProjectExamplesSchema,
   StudioProjectList: StudioProjectListSchema,
+  StudioOpenedFolder: StudioOpenedFolderSchema,
   StudioProjectNew: StudioProjectNewSchema,
   StudioProjectPlanChanged: StudioProjectPlanChangedSchema,
   StudioProjectWindowMap: StudioProjectWindowMapSchema,
@@ -16265,6 +16311,7 @@ export interface ContractTypeMap {
   StoredModelDocument: StoredModelDocument;
   SetDocument: SetDocument;
   SetEntry: SetEntry;
+  SetInterventionKey: SetInterventionKey;
   PythonTaskSelection: PythonTaskSelection;
   ObjectiveDocument: ObjectiveDocument;
   Window: Window;
@@ -16328,6 +16375,7 @@ export interface ContractTypeMap {
   StudioProjectDocument: StudioProjectDocument;
   StudioProjectExamples: StudioProjectExamples;
   StudioProjectList: StudioProjectList;
+  StudioOpenedFolder: StudioOpenedFolder;
   StudioProjectNew: StudioProjectNew;
   StudioProjectPlanChanged: StudioProjectPlanChanged;
   StudioProjectWindowMap: StudioProjectWindowMap;

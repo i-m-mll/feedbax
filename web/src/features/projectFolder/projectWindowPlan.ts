@@ -490,3 +490,21 @@ function resultCounts(counts: Readonly<Record<string, number>>, runs: readonly P
   return Object.fromEntries(Object.entries(folded).filter(([state, count]) =>
     count > 0 && statusCounted(state as StudioResultState)));
 }
+
+/**
+ * `plan`, read from an earlier revision, with the steps of `project`, the saved revision: a step the plan does not
+ * hold yet is drawn from its document, without runs, and a step the revision removed is not drawn.
+ */
+export function withAuthoredSteps(plan: PlanView, project: Project): PlanView {
+  const authored = project.steps ?? {};
+  const planned = new Set(plan.steps.map(({ id }) => id));
+  const added = Object.entries(authored).filter(([id]) => !planned.has(id)).map(([id, step]): PlanStepView => ({
+    id, label: labelOf(authored, id), kind: step.kind, group: step.group, inputs: [], sweeps: [], runs: [], statusCounts: {},
+  }));
+  if (!added.length && plan.steps.every(({ id }) => id in authored)) return plan;
+  const kept = plan.steps.filter(({ id }) => id in authored);
+  return {
+    steps: [...kept, ...added].sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true })),
+    edges: plan.edges.filter(({ from, to }) => from.stepId in authored && to.stepId in authored),
+  };
+}
