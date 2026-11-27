@@ -20,7 +20,7 @@ from feedbax.contracts.project_io import (
     read_text_project_snapshot,
 )
 from feedbax.contracts.project_sweep import Sweep
-from feedbax.contracts.studio_authoring import StudioAuthoringCatalog
+from feedbax.contracts.studio_authoring import AuthoringCatalog, StudioAuthoringCatalog
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.store_check import StoreCheckResult
 from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID
@@ -268,7 +268,7 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
         "plan": (StudioSavedTrainRuns, (str(walkthrough), "--out", str(baseline))),
         "status": (StudioSavedTrainRuns, (str(walkthrough / "reaching.feedbax"),)),
         "run": (StudioJobSubmission, (str(declaration), "train", "--label", "explicit actor")),
-        "describe": (StudioAuthoringCatalog, ()),
+        "describe": (AuthoringCatalog, ()),
     }
     assert cases.keys() == PROJECT_COMMANDS.keys() - {"store"}
 
@@ -368,9 +368,11 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
         assert attempt.job_id == submission.items[0].job_id
         response = client.get("/api/projects/authoring/catalog")
         assert response.status_code == 200
-        assert StudioAuthoringCatalog.model_validate(response.json()) == results["describe"]
+        studio_catalog = StudioAuthoringCatalog.model_validate(response.json())
+        assert studio_catalog.step_inputs == results["describe"].step_inputs
+        assert studio_catalog.analyze_inputs == results["describe"].analyze_inputs
 
-    selected, problems = call(["describe", "step:report", "--json"], 0, StudioAuthoringCatalog)
+    selected, problems = call(["describe", "step:report", "--json"], 0, AuthoringCatalog)
     assert problems == []
     assert selected.step_payloads == {"report": results["describe"].step_payloads["report"]}
     assert selected.document_families == selected.registries == {}

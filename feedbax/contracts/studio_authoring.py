@@ -95,12 +95,13 @@ class StudioTaskCatalog(StrictModel):
     value_types: list[StudioNamedValueType]
 
 
-class _AuthoringInputs(StrictModel):
+class _AuthoringCatalog[Registries](StrictModel):
     step_inputs: dict[str, dict[str, InputRole]]
     """Each step kind's inputs by name."""
     analyze_inputs: dict[str, InputRole]
     """The input an Analyze document's declaration of each kind gives its step."""
     tasks: StudioTaskCatalog
+    registries: Registries
 
 
 class StudioAuthoringRegistries(StrictModel):
@@ -110,22 +111,19 @@ class StudioAuthoringRegistries(StrictModel):
     figure_templates: AuthoringRegistry[StudioAuthoringDeclaration]
 
 
-class StudioAuthoringCatalog(_AuthoringInputs):
+class StudioAuthoringCatalog(_AuthoringCatalog[StudioAuthoringRegistries]):
     """Declarations and input roles read by Studio's editors."""
 
-    registries: StudioAuthoringRegistries
 
-
-class AuthoringCatalog(_AuthoringInputs):
+class AuthoringCatalog(_AuthoringCatalog[dict[str, AuthoringRegistry[
+    ComponentDefinition | OperationDefinition | StudioAuthoringDeclaration | FunctionInfo
+]]]):
     """Authored schemas and available declarations for `feedbax describe`."""
 
     project_grammar: dict[str, JsonValue]
     step_grammar: dict[str, JsonValue]
     step_payloads: dict[str, dict[str, JsonValue]]
     document_families: dict[str, StudioAuthoredDocumentFamily]
-    registries: dict[str, AuthoringRegistry[
-        ComponentDefinition | OperationDefinition | StudioAuthoringDeclaration | FunctionInfo
-    ]]
 
 
 class StudioAuthoringOption(StrictModel):
