@@ -357,6 +357,11 @@ def main() -> None:
             print(f"export {name}={shlex.quote(str(value))}")
         return
     if args.action == "detach":
+        merged = subprocess.run(
+            ["git", "symbolic-ref", "-q", "HEAD"], cwd=Path.cwd(), capture_output=True, text=True, timeout=10,
+        ).stdout.strip()
+        if merged != BRANCH or Path.cwd().resolve() != root.resolve():
+            return
         log = cache / "deploy.log"
         with log.open("ab") as output:
             subprocess.Popen(

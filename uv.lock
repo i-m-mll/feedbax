@@ -7,24 +7,6 @@ resolution-markers = [
     "python_full_version < '3.13'",
 ]
 
-[manifest]
-constraints = [
-    { name = "nvidia-cublas", specifier = "==13.1.0.3" },
-    { name = "nvidia-cuda-crt", specifier = "==13.0.88" },
-    { name = "nvidia-cuda-cupti", specifier = "==13.0.85" },
-    { name = "nvidia-cuda-nvcc", specifier = "==13.0.88" },
-    { name = "nvidia-cuda-nvrtc", specifier = "==13.0.88" },
-    { name = "nvidia-cuda-runtime", specifier = "==13.0.96" },
-    { name = "nvidia-cudnn-cu13", specifier = "==9.14.0.64" },
-    { name = "nvidia-cufft", specifier = "==12.0.0.61" },
-    { name = "nvidia-cusolver", specifier = "==12.0.4.66" },
-    { name = "nvidia-cusparse", specifier = "==12.6.3.3" },
-    { name = "nvidia-nccl-cu13", specifier = "==2.27.7" },
-    { name = "nvidia-nvjitlink", specifier = "==13.0.88" },
-    { name = "nvidia-nvshmem-cu13", specifier = "==3.3.20" },
-    { name = "nvidia-nvvm", specifier = "==13.0.88" },
-]
-
 [[package]]
 name = "absl-py"
 version = "2.1.0"
@@ -643,6 +625,23 @@ analysis = [
 config = [
     { name = "ruamel-yaml" },
 ]
+cuda = [
+    { name = "jax", extra = ["cuda13"], marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "nvidia-cublas", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "nvidia-cuda-crt", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "nvidia-cuda-cupti", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "nvidia-cuda-nvcc", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "nvidia-cuda-nvrtc", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "nvidia-cuda-runtime", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "nvidia-cudnn-cu13", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "nvidia-cufft", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "nvidia-cusolver", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "nvidia-cusparse", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "nvidia-nccl-cu13", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "nvidia-nvjitlink", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "nvidia-nvshmem-cu13", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "nvidia-nvvm", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+]
 mjx = [
     { name = "mujoco-core" },
     { name = "mujoco-mjx" },
@@ -690,8 +689,7 @@ dev = [
 ]
 mjx-warp = [
     { name = "dill" },
-    { name = "feedbax", extra = ["mjx"] },
-    { name = "jax", extra = ["cuda13"], marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "feedbax", extra = ["cuda", "mjx"] },
     { name = "mujoco-mjx", extra = ["warp"] },
 ]
 mjx-warp-cpu = [
@@ -717,6 +715,7 @@ requires-dist = [
     { name = "ipywidgets", marker = "extra == 'all'", specifier = ">=8.1.5" },
     { name = "ipywidgets", marker = "extra == 'notebook'", specifier = ">=8.1.5" },
     { name = "jax", specifier = ">=0.10.2" },
+    { name = "jax", extras = ["cuda13"], marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'cuda'", specifier = ">=0.10.2" },
     { name = "jaxlib", specifier = ">=0.10.2" },
     { name = "jaxtyping", specifier = ">=0.2.38" },
     { name = "kaleido", marker = "extra == 'all'", specifier = "==0.2.1" },
@@ -731,6 +730,20 @@ requires-dist = [
     { name = "notebook", marker = "extra == 'all'", specifier = ">=7.4.1" },
     { name = "notebook", marker = "extra == 'notebook'", specifier = ">=7.4.1" },
     { name = "numpy", specifier = ">=2.5.1" },
+    { name = "nvidia-cublas", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'cuda'", specifier = "==13.1.0.3" },
+    { name = "nvidia-cuda-crt", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'cuda'", specifier = "==13.0.88" },
+    { name = "nvidia-cuda-cupti", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'cuda'", specifier = "==13.0.85" },
+    { name = "nvidia-cuda-nvcc", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'cuda'", specifier = "==13.0.88" },
+    { name = "nvidia-cuda-nvrtc", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'cuda'", specifier = "==13.0.88" },
+    { name = "nvidia-cuda-runtime", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'cuda'", specifier = "==13.0.96" },
+    { name = "nvidia-cudnn-cu13", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'cuda'", specifier = "==9.14.0.64" },
+    { name = "nvidia-cufft", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'cuda'", specifier = "==12.0.0.61" },
+    { name = "nvidia-cusolver", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'cuda'", specifier = "==12.0.4.66" },
+    { name = "nvidia-cusparse", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'cuda'", specifier = "==12.6.3.3" },
+    { name = "nvidia-nccl-cu13", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'cuda'", specifier = "==2.27.7" },
+    { name = "nvidia-nvjitlink", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'cuda'", specifier = "==13.0.88" },
+    { name = "nvidia-nvshmem-cu13", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'cuda'", specifier = "==3.3.20" },
+    { name = "nvidia-nvvm", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'cuda'", specifier = "==13.0.88" },
     { name = "optax", specifier = ">=0.2.8" },
     { name = "optimistix", specifier = ">=0.0.10" },
     { name = "packaging", specifier = ">=24.2" },
@@ -768,7 +781,7 @@ requires-dist = [
     { name = "uvicorn", marker = "extra == 'web'", specifier = ">=0.29.0" },
     { name = "websockets", marker = "extra == 'web'", specifier = ">=15,<16" },
 ]
-provides-extras = ["analysis", "config", "persistence", "training", "viz", "web", "notebook", "mjx", "all"]
+provides-extras = ["analysis", "config", "persistence", "training", "viz", "web", "notebook", "mjx", "cuda", "all"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -782,8 +795,8 @@ dev = [
 ]
 mjx-warp = [
     { name = "dill", specifier = ">=0.3.9" },
+    { name = "feedbax", extras = ["cuda"] },
     { name = "feedbax", extras = ["mjx"] },
-    { name = "jax", extras = ["cuda13"], marker = "platform_machine == 'x86_64' and sys_platform == 'linux'", specifier = ">=0.10.2" },
     { name = "mujoco-mjx", extras = ["warp"], specifier = "==4.0.0" },
 ]
 mjx-warp-cpu = [

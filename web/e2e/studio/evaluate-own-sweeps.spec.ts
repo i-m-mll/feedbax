@@ -1,11 +1,11 @@
 import { expect, test } from './fixtures/studio';
-import { enter, mapStep, runProjectFixture, seedManagedProject, sweepLabel, mapCard } from './fixtures/canonicalTrain';
+import { enter, mapStep, seedManagedProject, sweepLabel, mapCard } from './fixtures/canonicalTrain';
+import { pythonSeeds } from './fixtures/seeds/registry';
 
 // Catches an Evaluate whose Trials take no sweep, whose sweep is not crossed with the runs it evaluates, or whose
 // Trials editor is lost once its step has an axis of its own.
 test("typing a list in an Evaluate's Trials sweeps them across its subject's seeds", async ({ page, request }) => {
-  const files = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.evaluate_authoring', 'own-sweep-files'));
-  const { snapshot } = await seedManagedProject(request, files);
+  const { snapshot } = await seedManagedProject(request, await pythonSeeds('web.e2e.studio.fixtures.evaluate_authoring', 'own-sweep-files'));
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'probe').click();
   const card = mapCard(page, 'probe');
@@ -21,8 +21,7 @@ test("typing a list in an Evaluate's Trials sweeps them across its subject's see
 
 // Catches Add Sweep missing from an Evaluate, listing none of the fields its own Task defines, or not sweeping one.
 test("Add Sweep on an Evaluate lists its own fields and its Task's", async ({ page, request }) => {
-  const files = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.evaluate_authoring', 'own-sweep-files'));
-  const { snapshot } = await seedManagedProject(request, files);
+  const { snapshot } = await seedManagedProject(request, await pythonSeeds('web.e2e.studio.fixtures.evaluate_authoring', 'own-sweep-files'));
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'probe').click();
   const card = mapCard(page, 'probe');

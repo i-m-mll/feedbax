@@ -1,4 +1,5 @@
 import { expect, test } from './fixtures/studio';
+import { storedMembers } from './fixtures/stored';
 import { type Locator, type Page } from '@playwright/test';
 import type { StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
@@ -125,7 +126,7 @@ test('the rail separator follows the divider and every view keeps its place', as
     'web.e2e.studio.fixtures.managed_report', 'seed', studio.home, 'furniture-kinds',
   ));
   const response = await request.get(`/api/projects/${project}`);
-  const steps = Object.entries((await response.json() as StudioProjectSnapshot).project.steps ?? {});
+  const steps = Object.entries(storedMembers(await response.json() as StudioProjectSnapshot).steps);
   const stepOf = (kind: string) => steps.find(([, step]) => step.kind === kind)![0];
   await page.goto(`/?project=${encodeURIComponent(project)}`);
   await mapStep(page, stepOf('train')).click();

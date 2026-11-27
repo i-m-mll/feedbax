@@ -4678,6 +4678,7 @@ export type StudioAnalyzeAuthoring = {
   "states": DatasetPort | null;
   "operation_outputs"?: Record<string, Record<string, DatasetPort>>;
   "sources": Record<string, Record<string, Array<StepInput | OperationDataset>>>;
+  "input_names"?: Record<string, string>;
   "variables": Record<string, Record<string, Array<string>>>;
   "variable_names"?: Record<string, string>;
   "figure": StoredFigureDocument;
@@ -6308,7 +6309,7 @@ export const blankStoredModel = {
   "step_seconds": "0.01 s",
   "ports": {},
   "interior": {}
-};
+} as const satisfies StoredModelDocument;
 export const blankStoredTask = {
   "id": "task",
   "variables": {},
@@ -6322,10 +6323,10 @@ export const blankStoredTask = {
     }
   },
   "signals": {}
-};
+} as const satisfies StoredTaskDocument;
 export const blankStoredObjective = {
   "id": "objective"
-};
+} as const satisfies StoredObjectiveDocument;
 
 export const modelDocumentSchemaId = "feedbax.spec.model.v2";
 export const taskDocumentSchemaId = "feedbax.spec.task_document.v2";
@@ -13996,6 +13997,7 @@ export const StudioAnalyzeAuthoringSchema: z.ZodType<StudioAnalyzeAuthoring> = z
     "states": z.union([DatasetPortSchema, z.null()]),
     "operation_outputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), DatasetPortSchema)).optional(),
     "sources": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(z.union([StepInputSchema, OperationDatasetSchema])))),
+    "input_names": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.string().min(1)).optional(),
     "variables": z.record(z.string(), z.record(z.string(), z.array(z.string()))),
     "variable_names": z.record(z.string(), z.string()).optional(),
     "figure": StoredFigureDocumentSchema,

@@ -44,7 +44,7 @@ from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCo
 from feedbax.contracts.project_sweep import SetAxis
 from feedbax.contracts.set_document import SetEntry, read_set
 from feedbax.planner.project_plan import (
-    EVALUATION_MODEL, EVALUATION_TASK, PlannedRow, PlannedRun, RunKey, compile_project, resolve_authored_evaluation_task,
+    EVALUATION_MODEL, EVALUATION_TASK, PlannedRow, PlannedRun, RunKey, resolve_authored_evaluation_task,
 )
 from feedbax.project_members import generated_name
 from feedbax.project_model_selection import selected_model, stored_trial_task_slot, trial_document_slots
@@ -90,7 +90,7 @@ from feedbax.contracts.expression_text import parse, print_field
 from feedbax.studio.value_structure import value_structure
 from feedbax.objectives.document import ObjectiveExecutor, ObjectiveUse, compile_objective, epoch_outcome_references
 from feedbax.application.bundle import ApplicationRegistryBundle
-from feedbax.web.services.authored_scope import edited_authored_rows
+from feedbax.web.services.authored_scope import edited_authored_rows, preview_plan
 from feedbax.web.services.evaluate_sources import (
     _document_changes, _read_changed_model, authored_pinned_model, evaluate_subject, evaluate_value_source,
 )
@@ -787,7 +787,9 @@ def _initial_trial_documents(plan, key, definition, bundle, *, first: bool, obje
     if subject.schema_id == LOADED_MODEL_SCHEMA_ID:
         model = definition.pinned_model
         if model is None:
-            raise ProjectFolderInvalid("The selected Loaded Model is unavailable.")
+            refusal = _lowering_refusal(plan, key)
+            assert refusal is not None, "A Loaded Model row with no model reports why it did not lower."
+            raise refusal
         if first:
             navigation = LoadedModelDocument.model_validate(subject.payload).model
             project = plan.variant_projects[key.variant]
@@ -825,7 +827,9 @@ def _evaluate_documents(plan, key, definition, bundle, *, first: bool, objective
         subject = next((row for row in plan.runs if row.key == upstream[0]), None)
         raw = plan.requests.get(subject.request_id) if subject else None
         if raw is None:
-            raise ProjectFolderInvalid("The selected Evaluate has no planned model-producing subject.")
+            raise (subject and _lowering_refusal(plan, subject.key)) or ProjectFolderInvalid(
+                "The selected Evaluate has no planned model-producing subject."
+            )
         request = decode_request(raw, plan.documents.__getitem__).spec
         if not isinstance(request, (DocumentTrainingRequestSpec, SynthesisRequestSpec)):
             raise ProjectFolderInvalid("The selected Evaluate has no managed model-producing subject.")
@@ -955,17 +959,20 @@ def _task_edit_origins(edits):
     return origins
 
 
+def _lowering_refusal(plan, key) -> ProjectFolderInvalid | None:
+    """Why the row at ``key`` did not lower: its first diagnostic, else its first Problem."""
+    problem = next((
+        item for item in plan.diagnostics
+        if item.step == key.step and item.row == key.row and item.variant in (None, key.variant)
+    ), None) or next(iter(row.problems if (row := plan.row(key)) is not None else ()), None)
+    return ProjectFolderInvalid(problem.detail) if problem is not None else None
+
+
 def _definition(plan, key):
     """The run's definition; a run whose own definition is refused is refused with its problem."""
     definition = plan.selected_definitions.get(key)
     if definition is None:
-        problem = next((
-            item for item in plan.diagnostics
-            if item.step == key.step and item.row == key.row and item.variant in (None, key.variant)
-        ), None)
-        if problem is not None:
-            raise ProjectFolderInvalid(problem.detail)
-        raise ProjectFolderInvalid("The selected run no longer belongs to this step.")
+        raise _lowering_refusal(plan, key) or ProjectFolderInvalid("The selected run no longer belongs to this step.")
     return definition
 
 
@@ -1830,15 +1837,6 @@ def _validate_files(
     if not selected <= possible:
         raise ProjectFolderInvalid("The selected runs no longer belong to this edit.")
 
-    def compile_sources(project, source_runs):
-        return compile_project(
-            project, readers=settled.readers, source_runs=source_runs,
-            operations=folders.operations, components=bundle.components,
-            functions=bundle.expression_functions, python_tasks=bundle.python_tasks,
-            figure_templates=bundle.figure_templates, training_methods=bundle.training_methods,
-            synthesis_methods=bundle.synthesis_methods,
-        )
-
     before = settled.plan
     if not possible <= before.selected_definitions.keys():
         before = folders.read_plan(settled.project_id, revision=body.revision, source_runs=possible).plan
@@ -1847,7 +1845,7 @@ def _validate_files(
         if not stored.files and not stored.created:
             return EditStore(kind, label, source, frozenset(), (stored, project, before))
         authored = preview_stored(project, stored)
-        after = compile_sources(authored, possible)
+        after = preview_plan(folders, settled, authored, source_runs=possible)
         runs = _changed_runs(before, after, stored.reached) if edited_rows is None else edited_rows(before, after)
         value = stored, authored, after
         if kind == "all_readers":

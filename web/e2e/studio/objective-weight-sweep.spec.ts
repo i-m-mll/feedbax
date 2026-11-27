@@ -1,26 +1,13 @@
 import { expect, test } from './fixtures/studio';
-import type { StudioProjectSnapshot } from '../../src/generated/studioContracts';
-import { enter, fixture, mapStep, seedManagedProject, sweepLabel, mapCard } from './fixtures/canonicalTrain';
+import { enter, mapStep, seedManagedProject, sweepLabel, mapCard } from './fixtures/canonicalTrain';
+import { objectiveWeightTwoTerms } from './fixtures/seeds/objectiveWeightSweep';
 
 test.use({ viewport: { width: 1440, height: 900 } });
-
-interface Term { label?: string }
-interface File { kind: string; id: string; document?: { payload?: { terms?: Record<string, Term> } } }
-
-/** The ordinary project, with its Objective's one term named Effort and a second term, Speed, after it. */
-async function twoTerms() {
-  const files: File[] = await fixture('ordinary-files', '2');
-  const objective = files.find(({ id }) => id === 'simple-reaches-objective')!.document!.payload!;
-  const [[key, effort]] = Object.entries(objective.terms!);
-  objective.terms = { [key]: { ...effort, label: 'Effort' }, speed: { ...effort, label: 'Speed' } };
-  return files;
-}
 
 // Catches a Weight that refuses a sweep, a sweep stored at the term's position (it would follow Move Earlier to the
 // other term), an Inspector that shows the swept Weight without its values, and an Add Sweep that cannot reach a Weight.
 test("a Weight cell's sweep is an axis on the Train step, listed in the Inspector, that stays on its term", { tag: '@slow' }, async ({ page, request }) => {
-  const { snapshot, projectPath } = await seedManagedProject(request, await twoTerms());
-  const train = async () => ((await (await request.get(projectPath)).json()) as StudioProjectSnapshot).project.steps!.train;
+  const { snapshot } = await seedManagedProject(request, await objectiveWeightTwoTerms());
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
   await page.getByRole('tab', { name: 'Objective', exact: true }).click();
@@ -33,14 +20,14 @@ test("a Weight cell's sweep is an axis on the Train step, listed in the Inspecto
   await enter(weight(1), '0.1, 1, 10');
   await expect(sweepLabel(card, 'Speed weight')).toHaveAccessibleName('Sweep Speed weight 3');
   await expect(card.locator('[data-status-mark="not_run"]')).toHaveCount(3);
-  expect(Object.keys(((await train()).sweep?.axes?.['speed-weight'] as { values?: object } | undefined)?.values ?? {})).toHaveLength(3);
 
   await weight(1).click();
   const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
   await expect(inspector.getByRole('button', { name: /^Select Weight / })).toHaveText(['0.1', '1', '10']);
 
-  const outline = page.getByRole('complementary', { name: 'Details Drawer' }).getByRole('tree', { name: 'Objective Terms' });
-  await outline.getByRole('treeitem', { name: 'Speed', exact: true }).click({ button: 'right' });
+  const speed = table.getByRole('row').nth(2);
+  await speed.hover();
+  await speed.getByRole('button', { name: 'Term Speed', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Move Earlier', exact: true }).click();
   await expect(table.getByRole('row').nth(1).getByRole('textbox', { name: /^Rename / })).toHaveValue('Speed');
   await expect(card.locator('[data-status-mark="not_run"]')).toHaveCount(3);

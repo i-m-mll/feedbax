@@ -178,16 +178,8 @@ export function useManagedAnalyze({
       Object.keys(definitions.get(value.operation)?.outputs ?? {}).map((product) => ({
         step: card.id, element, product, name: outputName(card.label, value.label, product),
       }))));
-  /** A role bound to another card's operation output is shown by the card and the output. */
-  function boundName(role: string) {
-    const bound = step?.inputs?.[role];
-    if (!bound || Array.isArray(bound) || typeof bound !== 'object' || !('element' in bound) || !('step' in bound)) return role;
-    const { step: card, element: source, product } = bound as { step: string; element?: string | null; product?: string | null };
-    if (!source || !product) return role;
-    const shownCard = steps.find(({ id }) => id === card);
-    if (!shownCard) throw new Error(`The plan has no step ${card}.`);
-    return outputName(shownCard.label, labelOf(cardAnalysis(card)?.operations, source), product);
-  }
+  /** A declared input is shown by what the step binds it to, as the Service names it. */
+  const inputName = (input: string) => (catalog && catalog.document === document ? catalog.input_names?.[input] : undefined) ?? '';
   const selectedInput = selected ? declarations[selected] : undefined;
   const authoringCatalog = useAuthoringCatalog().data;
   const inputRoles = authoringCatalog?.analyze_inputs;
@@ -380,7 +372,7 @@ export function useManagedAnalyze({
   ];
   const problemOf = (name: string) => diagnostics.find((item) => placeElement(item.place) === name)?.detail;
   const items: CanvasNode[] = [
-    ...Object.keys(declarations).map((name) => ({ id: name, selectionId: name, name: boundName(name), glyph: <Database /> })),
+    ...Object.keys(declarations).map((name) => ({ id: name, selectionId: name, name: inputName(name), glyph: <Database /> })),
     ...[...Object.keys(operations).map((name) => [name, <Sigma />] as const),
       ...Object.keys(figures).map((name) => [name, <ChartLine />] as const)].map(([name, glyph]): CanvasNode => ({
       id: name, selectionId: name, name: shown(name), glyph, problem: problemOf(name), status: planned.get(name)?.status,
@@ -464,7 +456,7 @@ export function useManagedAnalyze({
       }, canEdit, [selected, layersPlace]);
       return created;
     } : undefined} />;
-  const inspector = selected && (operation || figure || selectedInput) && <Inspector name={operation || figure ? shown(selected) : boundName(selected)}
+  const inspector = selected && (operation || figure || selectedInput) && <Inspector name={operation || figure ? shown(selected) : inputName(selected)}
     type={operation ? definition?.label ?? operation.operation : figure ? studioName('figures') : humanizeLabel(selectedInput!.kind ?? 'dataset')}
     attachments={layers}>
     {(operation || figure) && <KeyField value={selected} name={shown(selected)}
@@ -501,7 +493,7 @@ export function useManagedAnalyze({
         else if (gesture.kind === 'document') bind(selected, documentBinding(gesture.role, gesture.document));
       } : undefined} />}
     {selected && document && (operation ?? figure) && <AnalyzeElementInputs document={document} element={selected} roles={roles}
-      inputs={(operation ?? figure)!.inputs} declarations={declarations} outputs={outputs} picking={selection}
+      inputs={(operation ?? figure)!.inputs} declarations={declarations} inputName={inputName} outputs={outputs} picking={selection}
       sources={catalog?.document === document ? catalog.sources[selected] ?? {} : {}}
       readers={inputRoles && key && roleReaders({
         roles: inputRoles, self: key.step, steps, project: saved.project, documents: shownDocuments(draft), inputs: step?.inputs ?? {},
@@ -593,6 +585,7 @@ export function useManagedAnalyze({
     /** Whether no edit of its own is in flight and its catalog is read. */
     settled: !busy && !authoring.isFetching,
     selectedFigure: figure ? selected : undefined,
+    inputName,
     analysis: {
       body: <CanvasStrip viewport={viewport}><div className="min-h-0 flex-1">
         <ManagedDocumentCanvas key={scope} selectedIds={element.selectedIds} onSelect={selectElement} items={items} connections={connections} viewportRef={canvas}

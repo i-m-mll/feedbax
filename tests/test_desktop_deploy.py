@@ -95,3 +95,25 @@ def test_a_deploy_requested_while_one_waits_installs_only_the_newest_develop(dep
         first.join(HANG_SECONDS)
     assert result == {"commit": "second"}
     assert machine.builds == ["first", "second"] and machine.installs == ["second"]
+
+
+@pytest.mark.parametrize("branch, deploys", [("develop", True), ("feature/lane", False)])
+def test_only_a_merge_into_the_root_develop_checkout_starts_a_deploy(deploy, tmp_path, monkeypatch, branch, deploys):
+    root = tmp_path / "repo"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", branch, str(root)], check=True)
+    started = []
+    monkeypatch.setattr(deploy, "repository", lambda: root)
+    popen = subprocess.Popen
+
+    def launch(command, *args, **kwargs):
+        if "--report" in command:
+            started.append(command)
+            return None
+        return popen(command, *args, **kwargs)
+
+    monkeypatch.setattr(deploy.subprocess, "Popen", launch)
+    monkeypatch.setattr(sys, "argv", ["deploy.py", "detach"])
+    monkeypatch.chdir(root)
+    deploy.main()
+    assert bool(started) is deploys

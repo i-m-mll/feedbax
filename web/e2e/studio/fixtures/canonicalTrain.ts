@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { runPython } from './python';
+import { pythonSeeds, type Seed } from './seeds/registry';
 import { activate, activateMenuItem, chooseStepKind, number, testProjectName } from './studioKeyboard';
 
 
@@ -26,11 +27,17 @@ export async function runProjectFixture(module: string, ...arguments_: string[])
   return runPython({ module }, arguments_);
 }
 
-export async function fixture(...arguments_: string[]) {
-  return JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.canonical_train', ...arguments_));
+/** The canonical Train fixture's files for a seed action (`…-files`), or what another of its actions prints. */
+export async function fixture(action: `${string}-files`, ...arguments_: string[]): Promise<readonly Seed[]>;
+export async function fixture(action: string, ...arguments_: string[]): Promise<unknown>;
+export async function fixture(action: string, ...arguments_: string[]) {
+  if (action.endsWith('-files')) return pythonSeeds(CANONICAL_TRAIN, action, ...arguments_);
+  return JSON.parse(await runProjectFixture(CANONICAL_TRAIN, action, ...arguments_));
 }
 
-export async function seedManagedProject(request: APIRequestContext, files: readonly unknown[], origin = '') {
+const CANONICAL_TRAIN = 'web.e2e.studio.fixtures.canonical_train';
+
+export async function seedManagedProject(request: APIRequestContext, files: readonly Seed[], origin = '') {
   const response = await request.post(origin + '/api/projects', { data: { name: testProjectName() } });
   expect(response.status()).toBe(201);
   const { snapshot, configuration } = await response.json() as StudioProjectDocument;
@@ -38,7 +45,7 @@ export async function seedManagedProject(request: APIRequestContext, files: read
 }
 
 export async function appendManagedFiles(
-  request: APIRequestContext, initial: StudioProjectDocument['snapshot'], files: readonly unknown[], origin = '',
+  request: APIRequestContext, initial: StudioProjectDocument['snapshot'], files: readonly Seed[], origin = '',
 ) {
   let snapshot = initial;
   const projectPath = `/api/projects/${snapshot.project_id}`;

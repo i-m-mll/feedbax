@@ -1,21 +1,13 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
 import type { StudioJobSubmission, StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
 import { captureStudioWindow, fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
+import { pipelineMapCanvasSeeds } from './fixtures/seeds/pipelineMapCanvas';
 import { scanStudio } from './fixtures/studioAccessibility';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
 test('navigates and resizes the saved pipeline canvas without changing zoom', { tag: '@round' }, async ({ page, request }, info) => {
-  const [model, task, objective, train, successor] = await fixture('managed-files');
-  const unrelated = { ...structuredClone(train), id: 'unrelated' };
-  train.step.base.inline.seed = 0;
-  train.step.sweep = { axes: { seed: { values: {
-    first: { label: '1', patches: { 'seed': { value: 1 } } },
-    second: { label: '2', patches: { 'seed': { value: 2 } } },
-    third: { label: '3', patches: { 'seed': { value: 3 } } },
-  } } } };
-  successor.step.inputs.checkpoint.where = { rule: 'seed=first,third' };
-  const { snapshot, projectPath } = await seedManagedProject(request, [model, task, objective, train, successor, unrelated]);
+  const { snapshot, projectPath } = await seedManagedProject(request, await pipelineMapCanvasSeeds());
   const region = page.locator('[data-studio-focus-region="map"]:visible');
   const canvas = page.locator('[data-map-canvas]');
   const edge = canvas.locator('[data-map-edge]');
@@ -205,8 +197,7 @@ test('navigates and resizes the saved pipeline canvas without changing zoom', { 
 
 // Catches: a window narrowed after the map was fitted leaves the rightmost step cut off.
 test('a narrowed window fits the map again so every step stays in view', async ({ page, request }) => {
-  const [model, task, objective, train, successor] = await fixture('managed-files');
-  const { snapshot } = await seedManagedProject(request, [model, task, objective, train, successor]);
+  const { snapshot } = await seedManagedProject(request, await fixture('managed-files'));
   const canvas = page.locator('[data-map-canvas]');
   await page.goto(`/?project=${snapshot.project_id}`);
   await expect(canvas.locator('[data-map-edge]')).toHaveCount(1);

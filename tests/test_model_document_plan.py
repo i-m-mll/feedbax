@@ -1235,6 +1235,21 @@ def _use_initial_evaluation(raw):
     evaluation["base"]["inline"]["params"]["input_bindings"] = dict(trial["input_bindings"])
 
 
+def test_a_memoized_plan_relowers_an_initial_evaluate_whose_documents_changed():
+    """Catch an initial-Model Evaluate reused from the memo after the Task or Model it reads was edited."""
+    raw = _model_project()
+    _use_initial_evaluation(raw)
+    memo = ProjectPlanMemo()
+    compile_project(Project.model_validate(raw), memo=memo)
+    for change in (
+        lambda: raw["documents"]["task"]["payload"]["variables"]["start"].update(value="[U(-0.2, 0.5), U(-0.3, 0.45)]"),
+        lambda: raw["documents"]["reach-model"]["payload"].update(step_seconds="0.02 s"),
+    ):
+        change()
+        project = Project.model_validate(raw)
+        assert compile_project(project, memo=memo) == compile_project(project)
+
+
 def test_plan_reports_all_authored_graph_problems_for_train_and_initial_evaluate():
     """Catch a dangling wire in an invalid Model masking an independently repairable wire."""
     raw = _model_project()

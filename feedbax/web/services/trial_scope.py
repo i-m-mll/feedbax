@@ -25,7 +25,7 @@ from feedbax.contracts.project import (
     document_edit_value, json_pointer_parts, member_name, same_json,
 )
 from feedbax.contracts.project_inputs import ObjectiveDocumentReference, SweepExceptionTerms, TaskDocumentReference
-from feedbax.planner.project_plan import RunKey, compile_project
+from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.project_resolution import (
     BaseReaders, ProjectDiagnostic, StepTemplate, compose_step, document_write_target,
@@ -46,6 +46,7 @@ from feedbax.project_folder import _free_member_name, document_file
 from feedbax.studio.selection import StoredEdit, TrainSelection, merged_files
 from feedbax.studio.step_differences import normalized_patches
 from feedbax.web.services.axis_values import axis_values, values_rule
+from feedbax.web.services.authored_scope import preview_plan
 from feedbax.web.services.project_folder import ProjectFolderInvalid, preview_authored_files
 
 
@@ -1097,11 +1098,7 @@ def train_selection(
             regions=settled.readers.stored_regions,
         )
         if not defer_scope and (stored.files or stored.created):
-            candidate = compile_project(
-                preview_stored(project, stored), readers=settled.readers,
-                operations=folders.operations, components=folders.components, functions=folders.functions,
-                python_tasks=folders.python_tasks, figure_templates=folders.figure_templates,
-            )
+            candidate = preview_plan(folders, settled, preview_stored(project, stored))
             refuse_unreached(settled.plan, candidate, selected or reached_runs(
                 settled.plan, {scope.variant} if variant else settled.plan.variants, (), stored.reached,
             ))

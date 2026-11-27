@@ -1,4 +1,5 @@
 import { expect, test } from './fixtures/studio';
+import { stepKeys } from './fixtures/stored';
 import type { APIRequestContext, Page } from '@playwright/test';
 import type { StudioLoadedModelImportResult, StudioProjectWindowMapProblem, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
 import { appendManagedFiles, fixture, mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
@@ -62,7 +63,7 @@ test('every view of every step of a hold-campaign project renders, with only Ser
 
   const setViews = new Set<string>();
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
-  for (const step of Object.keys(snapshot.project.steps ?? {})) {
+  for (const step of stepKeys(snapshot)) {
     await mapStep(page, step).click();
     await expect(tabs.first()).toBeVisible();
     await expect(page.locator('[aria-busy="true"]')).toHaveCount(0);

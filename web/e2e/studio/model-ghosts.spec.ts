@@ -1,8 +1,9 @@
 import { expect, test } from './fixtures/studio';
 import type { Locator, Page } from '@playwright/test';
-import type { StudioProjectSnapshot } from '../../src/generated/studioContracts';
+import { setDocumentSchemaId, type StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { chooseSweepValue, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { modelEdit, pick } from './fixtures/controls';
+import { payloadOf } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -61,8 +62,7 @@ test('a component a selected set entry removes is drawn in place as a ghost, and
   await expect(ghost).toHaveCount(0);
   await expect(plant).toBeVisible();
   const stored = await (await request.get(projectPath)).json() as StudioProjectSnapshot;
-  const entries = (stored.project.documents!.arms as unknown as { payload: { entries: Record<string, { differences?: object }> } }).payload.entries;
-  expect(entries.drop.differences ?? {}).toEqual({});
+  expect(payloadOf(stored, 'arms', setDocumentSchemaId).entries.drop?.differences ?? {}).toEqual({});
 });
 
 /** Outside the primary variant the Model read with the selected entry is not refused, and its removal is drawn the same way. */

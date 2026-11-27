@@ -1,12 +1,13 @@
 import { holdsMissing, joinText, plainText, referentName, Shown, type ShownText } from '@/components/ui/ShownText';
-import { Plus, X } from 'lucide-react';
+import clsx from 'clsx';
+import { ChevronDown, Plus, X } from 'lucide-react';
 import { studioAccessibleName, studioName } from '@/components/activity/studioVocabulary';
 import { IconButton } from '@/components/ui/Button';
 import { ChangeMark as ChangedMark } from '@/components/ui/ChangeMark';
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/components/ui/Menu';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/Popover';
 import { Select } from '@/components/ui/Select';
-import { fieldBox } from '@/components/ui/styles';
+import { fieldBox, glyph } from '@/components/ui/styles';
 import type { ChangeMark } from '@/components/values/fieldModel';
 import type { FieldModel } from '@/components/values/fieldModel';
 import { changeTip, ValueField } from '@/components/values/ValueField';
@@ -226,8 +227,10 @@ export function WindowCell({ window, host }: { window: Window | null | undefined
   return <Popover>
     <div data-field-box="" className={fieldBox}>
       <PopoverTrigger aria-label={studioAccessibleName('window', text || studioName('wholeTrial'))} aria-invalid={missing}
-        className="flex h-full min-w-0 flex-1 items-center truncate px-control-inline text-left font-mono text-xs outline-none">
-        {drawn}
+        className={clsx('flex h-full min-w-0 flex-1 cursor-default items-center gap-1 rounded-control px-control-inline text-left',
+          'font-mono text-xs outline-none hover:bg-shell-hover data-[popup-open]:bg-shell-hover', glyph)}>
+        <span className="min-w-0 flex-1 truncate">{drawn}</span>
+        <ChevronDown aria-hidden="true" className="text-shell-muted" />
       </PopoverTrigger>
       {changed && <span className="flex shrink-0 pr-1">
         <ChangedMark tip={changeTip(changed.from)} reset={changed.reset && (() => { void changed.reset!(); })} />

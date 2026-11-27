@@ -61,14 +61,10 @@
   --studio-category-text: #747474;
   --studio-shadow-soft: 0 12px 32px rgba(15, 23, 42, 0.08);
   --studio-shadow-lift: 0 18px 40px rgba(15, 23, 42, 0.12);
-  --studio-shade-top: inset 0 10px 8px -8px rgba(15, 23, 42, 0.16);
-  --studio-shade-bottom: inset 0 -10px 8px -8px rgba(15, 23, 42, 0.16);
 }
 
 :root[data-theme='dark'] {
   --studio-shell-accent: #c1aedf;
-  --studio-shade-top: inset 0 10px 8px -8px rgba(0, 0, 0, 0.5);
-  --studio-shade-bottom: inset 0 -10px 8px -8px rgba(0, 0, 0, 0.5);
   --studio-scrim: rgba(0, 0, 0, 0.5);
   --studio-logo-ink: var(--text-primary);
   --studio-logo-paper: var(--surface-header);
@@ -186,17 +182,6 @@
   mask-composite: intersect;
 }
 
-/* A drawer list shows whole rows: a shade inside the edge it overflows marks the rows past it, over no row's text. */
-[data-section-body].studio-scroll-fade:has([data-list-row]) {
-  --studio-scroll-fade: 0px;
-}
-
-[data-section-body].studio-scroll-fade:has([data-list-row])[data-overflow-top] { box-shadow: var(--studio-shade-top); }
-[data-section-body].studio-scroll-fade:has([data-list-row])[data-overflow-bottom] { box-shadow: var(--studio-shade-bottom); }
-[data-section-body].studio-scroll-fade:has([data-list-row])[data-overflow-top][data-overflow-bottom] {
-  box-shadow: var(--studio-shade-top), var(--studio-shade-bottom);
-}
-
 .studio-scroll-fade[data-overflow-top] { --fade-top: var(--studio-scroll-fade); }
 .studio-scroll-fade[data-overflow-bottom] { --fade-bottom: var(--studio-scroll-fade); }
 .studio-scroll-fade[data-overflow-left] { --fade-left: var(--studio-scroll-fade); }
@@ -283,7 +268,18 @@
   line-height: 0;
 }
 
-.studio-table[data-held] tr > .studio-table-margin.studio-table-margin { background: var(--table-surface); }
+.studio-table[data-held] tbody tr > .studio-table-margin.studio-table-margin { background: var(--table-surface); }
+
+/*
+ * The header band spans the table's region: every cell of the head, the margin's and the column handles' included,
+ * is in the header's fill, and the box draws the band and its line on past the table's trailing edge.
+ */
+.studio-table thead :is(.studio-table-margin, .studio-table-handles > *, .studio-table-add-column) { background-color: var(--surface-header); }
+.studio-table thead tr:last-child > .studio-table-margin { border-bottom: 1px solid var(--border-muted); }
+.studio-table-box:has(> .studio-table > thead) {
+  background:
+    linear-gradient(to top, var(--border-muted) 1px, var(--surface-header) 1px) top / 100% var(--fade-inset-top) no-repeat;
+}
 
 .studio-table .studio-table-handles > * { height: 1rem; }
 
@@ -411,6 +407,12 @@
 
 /* The potential row draws no lines. */
 .studio-table-add-row > td { border: 0; padding: 0; }
+/*
+ * The add control's plus starts where the text of the cells above starts: the button's inset around its 1.15em glyph,
+ * and the plus's own inset of 3.5 of its 24 units, are taken back.
+ */
+.studio-table-add-row > td.studio-table-add { padding-inline-start: var(--row-padding-inline); }
+.studio-table-add > * { margin-inline-start: calc((1.15em - 1.5em) / 2 - 1.15em * 3.5 / 24); }
 
 .studio-card {
   position: relative;
