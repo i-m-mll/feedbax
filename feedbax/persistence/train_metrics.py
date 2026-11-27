@@ -10,15 +10,23 @@ import os
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from pydantic import Field, JsonValue
+
 from feedbax.contracts.artifact_custody import ContentObjectRef
+from feedbax.contracts.base import StrictModel
 from feedbax.contracts.effective_success import Success, read_effective_request, success_content_ref
 from feedbax.contracts.request_refs import ConditionalProduct, RequestId
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
 from feedbax.contracts.run_rule import metric_condition_holds
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.method_checkpoint import TrainMetricPrefix, TrainMetricUpdate
+from feedbax.contracts.method_checkpoint import TrainMetricPrefix
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+
+
+class _MetricUpdate(StrictModel):
+    update: int = Field(gt=0, strict=True)
+    metrics: dict[str, JsonValue]
 
 
 @dataclass(frozen=True)
@@ -85,14 +93,14 @@ def _train_metrics_ref(success: Success) -> ContentObjectRef:
     return ref
 
 
-def read_train_metric_updates(store: ImmutableArtifactBlobProvider, success: Success) -> list[TrainMetricUpdate]:
+def read_train_metric_updates(store: ImmutableArtifactBlobProvider, success: Success) -> list[_MetricUpdate]:
     """Verify and decode the per-update history owned by a completed Train receipt."""
     if success.continuation is None:
         raise ValueError("The exact Train receipt has no final update coordinate.")
     raw = store.get_object(_train_metrics_ref(success))
     if not raw.endswith(b"\n"):
         raise ValueError("The final Train metric row is incomplete.")
-    updates = [TrainMetricUpdate.model_validate(strict_json_loads(line)) for line in BytesIO(raw)]
+    updates = [_MetricUpdate.model_validate(strict_json_loads(line)) for line in BytesIO(raw)]
     clock = success.continuation.clock
     if (
         len(updates) != clock.completed_updates - clock.segment_start

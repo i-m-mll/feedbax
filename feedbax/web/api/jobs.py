@@ -14,6 +14,7 @@ from starlette.concurrency import run_in_threadpool
 from feedbax.contracts.dataset import DatasetDescriptor
 from feedbax.contracts.execution_target import ExecutionTargets, LOCAL_TARGET_ID, TargetRunKind
 from feedbax.contracts.jobs import (
+    MAX_TRAIN_METRIC_INTERVALS,
     StudioActivityJob,
     StudioEvaluationObjectiveSeries,
     StudioEventReset,
@@ -344,12 +345,15 @@ def list_jobs(request: Request, project: str | None = None) -> StudioJobSnapshot
         raise _host_error(exc) from exc
 
 
-@router.get("/jobs/{job_id}/training-metrics")
+@router.get("/jobs/{job_id}/training-metrics", response_model=StudioTrainMetricHistory)
 def train_metric_history(
-    job_id: str, project: Annotated[str, Query(min_length=1)], request: Request,
+    job_id: str,
+    project: Annotated[str, Query(min_length=1)],
+    intervals: Annotated[int, Query(ge=1, le=MAX_TRAIN_METRIC_INTERVALS)],
+    request: Request,
 ) -> StudioTrainMetricHistory:
     try:
-        return _jobs(request).read_train_metric_history(project=project, job_id=job_id)
+        return _jobs(request).read_train_metric_history(project=project, job_id=job_id, intervals=intervals)
     except JobNotFound as exc:
         raise HTTPException(404, detail="No completed Train metric history for this attempt.") from exc
     except JobConflict as exc:

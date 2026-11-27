@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import Field, JsonValue, model_validator
+from pydantic import Field, model_validator
 
 from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
 from feedbax.contracts.base import StrictModel, sha256_bytes
@@ -46,11 +46,6 @@ class MethodCheckpointModel(ReferenceValue):
 class MethodCheckpointExtra(ReferenceValue):
     object: ContentObjectRef
     descriptor_sha256: Sha256
-
-
-class TrainMetricUpdate(StrictModel):
-    update: int = Field(gt=0, strict=True)
-    metrics: dict[str, JsonValue]
 
 
 class TrainMetricPrefix(ReferenceValue):
