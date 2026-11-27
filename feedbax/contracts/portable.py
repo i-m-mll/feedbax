@@ -481,7 +481,7 @@ def graph_port_contract(graph, *, registry=None) -> Ports:
         interface = derive_acausal_interface(graph)
         return Ports(
             {name: payload.port_type() for name, payload in interface.input_payloads.items()},
-            {name: signal_port_type() for name in interface.output_ports},
+            {name: signal_port_type("Measurement") for name in interface.output_ports},
         )
     if not graph.input_bindings and not graph.output_bindings:
         return Ports({}, {})
@@ -503,7 +503,11 @@ def graph_port_contract(graph, *, registry=None) -> Ports:
                 if port in types:
                     result[public] = types[port]
                 elif resolved.meta.dynamic_port_policy is not None:
-                    result[public] = resolved.meta.dynamic_port_policy.dynamic_port_type
+                    layout = registry.dynamic_port_layout(node.type, node.params)
+                    assert layout is not None
+                    result[public] = resolved.meta.dynamic_port_policy.port_type_at(
+                        layout, "input" if direction == "inputs" else "output", port,
+                    )
                 else:
                     raise ValueError(
                         f"Template boundary {public!r} references an untyped port {node.type}.{port}"

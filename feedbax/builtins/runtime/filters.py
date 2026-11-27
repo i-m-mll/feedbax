@@ -79,7 +79,7 @@ class LowPassFilter(GraphNode):
     """Continuous-time first-order low-pass filter."""
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"input": PortType(dtype="vector")}, outputs={"output": PortType(dtype="vector")}
+        inputs={"input": PortType(label="Input", dtype="vector")}, outputs={"output": PortType(label="Output", dtype="vector")}
     )
 
     input_ports: ClassVar = tuple(ports.inputs)
@@ -263,7 +263,7 @@ class HighPassFilter(Component):
     config: ClassVar[type[BaseModel]] = _HighPassFilterConfig
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"input": PortType(dtype="vector")}, outputs={"output": PortType(dtype="vector")}
+        inputs={"input": PortType(label="Input", dtype="vector")}, outputs={"output": PortType(label="Output", dtype="vector")}
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         output_prototype_fn=stateful_vector_output_prototype
@@ -341,7 +341,7 @@ class BandPassFilter(Component):
     config: ClassVar[type[BaseModel]] = _BandPassFilterConfig
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"input": PortType(dtype="vector")}, outputs={"output": PortType(dtype="vector")}
+        inputs={"input": PortType(label="Input", dtype="vector")}, outputs={"output": PortType(label="Output", dtype="vector")}
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         output_prototype_fn=stateful_vector_output_prototype

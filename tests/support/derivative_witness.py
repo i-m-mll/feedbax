@@ -68,8 +68,8 @@ class QuadraticFeedback(Component):
 
     config: ClassVar = NoSettings
     ports: ClassVar = Ports(
-        inputs={"input": PortType(dtype="vector", shape=(1,))},
-        outputs={"output": PortType(dtype="vector", shape=(1,))},
+        inputs={"input": PortType(label="Input", dtype="vector", shape=(1,))},
+        outputs={"output": PortType(label="Output", dtype="vector", shape=(1,))},
         required_inputs=("input",),
     )
     component_options: ClassVar = ComponentOptions(

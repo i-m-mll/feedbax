@@ -99,16 +99,16 @@ def _delay_steps(owner, period: float | None, scope: tuple[str, ...] = ()):
 def _declared_ports(authority: ModelRegistryPorts, owner, scope=()):
     for direction, ports in (("input", owner.ports.inputs), ("output", owner.ports.outputs)):
         for port in ports:
-            yield ModelPortProjection(address=_boundary_port(scope, direction, port.id), type=port.type)
+            yield ModelPortProjection(address=_boundary_port(scope, direction, port.id), label=port.name, type=port.type)
     for port in owner.ports.physical:
-        yield ModelPhysicalPortProjection(address=_boundary_port(scope, "physical", port.id), type=port.type)
+        yield ModelPhysicalPortProjection(address=_boundary_port(scope, "physical", port.id), label=port.name, type=port.type)
     for key, component in owner.interior.components.items():
         if component.kind == "composite":
             for direction, ports in (("input", component.ports.inputs), ("output", component.ports.outputs)):
                 for port in ports:
-                    yield ModelPortProjection(address=_port(scope, key, direction, port.id), type=port.type)
+                    yield ModelPortProjection(address=_port(scope, key, direction, port.id), label=port.name, type=port.type)
             for port in component.ports.physical:
-                yield ModelPhysicalPortProjection(address=_port(scope, key, "physical", port.id), type=port.type)
+                yield ModelPhysicalPortProjection(address=_port(scope, key, "physical", port.id), label=port.name, type=port.type)
             yield from _declared_ports(authority, component, (*scope, key))
             continue
         try:
@@ -116,13 +116,17 @@ def _declared_ports(authority: ModelRegistryPorts, owner, scope=()):
         except ValueError:
             continue  # A broken dynamic layout does not prevent reading the other occurrences.
         for (direction, port), declaration in declarations.items():
+            assert declaration.label is not None
             if isinstance(declaration.type, SignalType):
-                yield ModelPortProjection(address=_port(scope, key, direction, port), type=declaration.type)
+                yield ModelPortProjection(
+                    address=_port(scope, key, direction, port), label=declaration.label, type=declaration.type,
+                )
             if direction == "physical":
                 type_ = conserving_port_type(declaration, owner.interior.physical_domain)
                 if type_ in get_args(PhysicalPortType):
                     yield ModelPhysicalPortProjection(
-                        address=_port(scope, key, direction, port), type=cast(PhysicalPortType, type_),
+                        address=_port(scope, key, direction, port), label=declaration.label,
+                        type=cast(PhysicalPortType, type_),
                     )
 
 
@@ -264,13 +268,13 @@ def model_projection(folders, project_id, body, bundle):
         if not leaves or leaves[0].path:
             base = table.structured_base(port.address)
             ports.append(ModelPortProjection(
-                address=port.address,
+                address=port.address, label=port.label,
                 type=port.type.model_copy(update={"base": base}) if base is not None else port.type,
                 readers=tuple(readers.get(port.address.to_text(), ())),
             ))
         for leaf in leaves:
             ports.append(ModelPortProjection(
-                address=leaf.address, type=leaf.signal_type,
+                address=leaf.address, label=port.label, type=leaf.signal_type,
                 readers=tuple(readers.get(leaf.address.to_text(), ())),
             ))
     placed = {address.to_text(): address.to_authored_text() for address in _placed_addresses(model)}

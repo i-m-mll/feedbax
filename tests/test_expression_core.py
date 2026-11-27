@@ -488,6 +488,7 @@ def test_plugin_state_is_a_pytree_and_run_randomness_uses_the_run_key():
             FunctionInfo(
                 id="demo.counter",
                 signature="counter()",
+                label="Counter",
                 display_class=FunctionClass.MATH,
                 min_args=0,
                 max_args=0,
@@ -504,6 +505,7 @@ def test_plugin_state_is_a_pytree_and_run_randomness_uses_the_run_key():
             FunctionInfo(
                 id="demo.run_random",
                 signature="run_random()",
+                label="Run draw",
                 display_class=FunctionClass.MATH,
                 min_args=0,
                 max_args=0,
