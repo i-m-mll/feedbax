@@ -2578,7 +2578,9 @@ def _evaluation_replicates(store: ImmutableArtifactBlobProvider, states: Dataset
     from feedbax.persistence.evaluation_trial_records import read_trial_layout
 
     with open_stored_dataset(store, states) as dataset:
-        read_trial_layout(dataset.descriptor)
+        # An update series whose every checkpoint is a gap holds no trials, so it records no trial layout.
+        if dataset.descriptor.dimensions.get("update") != 0:
+            read_trial_layout(dataset.descriptor)
         count = dataset.descriptor.dimensions.get(REPLICATE_DIM)
         if count == 0:
             raise ValueError("The retained Evaluate has no replicate members.")
