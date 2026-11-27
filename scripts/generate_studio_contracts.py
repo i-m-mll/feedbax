@@ -1486,9 +1486,14 @@ def model_type_hints(model: type[BaseModel]) -> dict[str, Any]:
 def model_dependencies(model: type[BaseModel]) -> tuple[type[BaseModel], ...]:
     """Return Pydantic models referenced by a generated model's fields."""
     dependencies: list[type[BaseModel]] = []
+    visited: dict[int, Any] = {}
 
     def collect(annotation: Any) -> None:
         annotation = _alias_value(_wire_annotation(annotation))
+        # A recursive alias such as TrainMetricValue names itself; each annotation is read once.
+        if id(annotation) in visited:
+            return
+        visited[id(annotation)] = annotation
         if isinstance(annotation, type) and issubclass(annotation, BaseModel):
             if annotation is not model and annotation not in dependencies:
                 dependencies.append(annotation)
@@ -1559,9 +1564,17 @@ def generate() -> str:
         "const invalidJsonValue = z.never({ invalid_type_error: 'Expected a JSON value' });\n"
         "export type ParamValue = JsonPrimitive | unknown[] | Record<string, unknown>;\n"
         "export type TrainMetricValue = number | null | TrainMetricValue[];\n"
-        "const trainMetricValueSchema: z.ZodType<TrainMetricValue> = z.lazy(\n"
-        "  () => z.union([jsonNumber, jsonNull, z.array(trainMetricValueSchema)]),\n"
-        ");\n\n"
+        "function isTrainMetricValue(value: unknown): value is TrainMetricValue {\n"
+        "  return value === null || (typeof value === 'number' ? Number.isFinite(value)\n"
+        "    : Array.isArray(value) && value.every(isTrainMetricValue));\n"
+        "}\n"
+        "class TrainMetricValueSchema extends z.ZodType<TrainMetricValue> {\n"
+        "  _parse(input: z.ParseInput): z.ParseReturnType<TrainMetricValue> {\n"
+        "    return isTrainMetricValue(input.data) ? z.OK(input.data) : trainMetricValueRefusal._parse(input);\n"
+        "  }\n"
+        "}\n"
+        "const trainMetricValueSchema: z.ZodType<TrainMetricValue> = new TrainMetricValueSchema({});\n"
+        "const trainMetricValueRefusal: z.ZodType<TrainMetricValue> = z.union([jsonNumber, jsonNull, z.array(trainMetricValueSchema)]);\n\n"
         f"{interfaces}\n\n"
         f"{authored_types}\n\n"
         f"export const acausalReportDefaults = {json.dumps(acausal_report_defaults, indent=2)};\n\n"

@@ -16,6 +16,7 @@ import type {
 import { pick } from './fixtures/controls';
 import { mappedStep, storedStep, submittedFor } from './fixtures/stored';
 import { palette } from './fixtures/studioKeyboard';
+import { pointedIntervals } from './fixtures/metricPlot';
 
 /** What the `observe` fixture reads of a resumed successor's attempts. */
 type Observed = {
@@ -119,7 +120,7 @@ test('Mounted saved Train runs a canonical successor through Jobs', { tag: '@rou
   await expect(runButton).toBeVisible();
   const results = page.locator('[data-slot="secondary"]').getByRole('region', { name: 'Results', exact: true }).last();
   const loss = results.getByRole('img', { name: 'Metric train_loss', exact: true });
-  await expect(loss.locator(`line[data-attempt="${stoppedJob}"] title`).first()).toBeAttached({ timeout: jobTimeout });
+  await expect(loss.locator(`path[data-attempt="${stoppedJob}"]`)).toBeAttached({ timeout: jobTimeout });
   const stop = await request.post('/api/jobs/stop', { data: { job_ids: [stoppedJob], mode: 'checkpoint' } });
   expect(stop.status(), await stop.text()).toBe(202);
   await expect(table.getByText('Stopped', { exact: true })).toBeVisible({ timeout: jobTimeout });
@@ -154,14 +155,12 @@ test('Mounted saved Train runs a canonical successor through Jobs', { tag: '@rou
   await expect(results.getByRole('list', { name: 'Train steps' }).getByRole('listitem')).toHaveText([
     `${trainName} 1–2`, `${successorName} 3–1202`,
   ]);
-  await expect(loss.locator(`line[data-attempt="${job}"] title`).last()).toContainText(`${trainName} · Local updates `);
-  await expect(loss.locator(`line[data-attempt="${stoppedJob}"] title`).last()).toContainText(
-    `–${evidence.successor.resumed_from}`,
-  );
-  await expect(loss.locator(`line[data-attempt="${successorJob}"] title`).first()).toContainText(
-    `Local updates ${evidence.successor.resumed_from + 1}–`,
-  );
-  await expect(loss.locator(`line[data-attempt="${successorJob}"] title`).last()).toContainText(`${successorName} · Local updates `);
+  const pointed = await pointedIntervals(loss);
+  const texts = (attempt: string) => pointed.filter((interval) => interval.attempt === attempt).map(({ text }) => text);
+  expect(texts(job).at(-1)).toContain(`${trainName} · Local updates `);
+  expect(texts(stoppedJob).at(-1)).toContain(`–${evidence.successor.resumed_from}`);
+  expect(texts(successorJob)[0]).toContain(`Local updates ${evidence.successor.resumed_from + 1}–`);
+  expect(texts(successorJob).at(-1)).toContain(`${successorName} · Local updates `);
   const { last } = evidence.successor.terminal_loss.metrics.train_loss;
   await expect(results.getByRole('region', { name: 'Metric train_loss', exact: true }).locator('[aria-description="Last value at update 1202"]')).toHaveText(
     formatMetric(last),
@@ -255,25 +254,10 @@ test('Saved Train compares authenticated receipts after a partial run and stoppe
   async function expectLoss(jobId: string, expected: LossSample[]) {
     const series = loss.locator(`[data-result-attempt="${jobId}"]`);
     await expect(series.locator('polyline')).toBeAttached();
-    await expect.poll(() => series.locator('line[data-update][data-value]').evaluateAll((points) =>
-      points.map((point) => ({ update: Number(point.getAttribute('data-update')), value: Number(point.getAttribute('data-value')) })),
-    )).toEqual(expected);
     await expect.poll(() => series.locator('polyline').evaluate((line: SVGPolylineElement) => line.points.numberOfItems))
       .toBe(expected.length);
-    const locations = await series.evaluate((group) => {
-      const curve = group.querySelector('polyline')!;
-      return Array.from(group.querySelectorAll<SVGLineElement>('line[data-update]'), (line, index) => {
-        const point = curve.points.getItem(index);
-        const first = Number(line.getAttribute('y1'));
-        const last = Number(line.getAttribute('y2'));
-        return {
-          update: Number(line.getAttribute('data-update')),
-          aligned: Math.abs(point.x - Number(line.getAttribute('x1'))) < 0.001
-            && point.y >= Math.min(first, last) - 0.001 && point.y <= Math.max(first, last) + 0.001,
-        };
-      });
-    });
-    expect(locations).toEqual(expected.map(({ update }) => ({ update, aligned: true })));
+    expect((await pointedIntervals(loss, series)).map(({ attempt, update, value }) => ({ attempt, update, value })))
+      .toEqual(expected.map((sample) => ({ attempt: jobId, ...sample })));
   }
   async function editNumber(label: string, value: number, before: string) {
     await mapStep(page, 'train').click();
@@ -585,8 +569,10 @@ test('Mounted field sweep continues exactly two Train rows with state', { tag: '
     await expect(results.getByRole('list', { name: 'Train steps' }).getByRole('listitem')).toHaveText([
       `${await mapName(page, 'train')} 1–2`, `${await mapName(page, childId)} 3–6`,
     ]);
-    await expect(loss.locator(`line[data-attempt="${producer.job_id}"] title`).last()).toHaveText(/Updates \d+–2 .*Local updates \d+–2/);
-    await expect(loss.locator(`line[data-attempt="${attempt.job_id}"] title`).last()).toHaveText(/Updates \d+–6 .*Local updates \d+–4/);
+    const pointed = await pointedIntervals(loss);
+    const last = (job: string) => pointed.filter((interval) => interval.attempt === job).at(-1)?.text;
+    expect(last(producer.job_id)).toMatch(/Updates \d+–2 .*Local updates \d+–2/);
+    expect(last(attempt.job_id)).toMatch(/Updates \d+–6 .*Local updates \d+–4/);
     await expect(results.getByRole('region', { name: 'Metric train_loss', exact: true }).locator('[aria-description="Last value at update 6"]')).toHaveText(
       formatMetric(evidence[attempt.job_id].last_loss),
     );

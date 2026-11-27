@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import {
   AddModelAttachmentSchema,
@@ -12,6 +13,7 @@ import {
   SessionTargetSchema,
   SparseCooArrayValueSpecSchema,
   SparseCooEntrySpecSchema,
+  StudioTrainMetricHistorySchema,
   StudioValueEnumerableSpecSchema,
 } from '@/generated/studioContracts';
 import { canonicalJsonV2 } from '@/utils/canonicalJsonV2';
@@ -186,4 +188,25 @@ describe('generated Studio constraint parity', () => {
       }).success,
     ).toBe(false);
   });
+});
+
+it('refuses a Train metric entry that is not a number, null or a list of them, naming the entry', () => {
+  const { reply } = JSON.parse(
+    readFileSync(new URL('../../../tests/fixtures/train_metric_intervals.json', import.meta.url), 'utf8'),
+  ) as { reply: { metrics: Record<string, unknown>[] } };
+  expect(StudioTrainMetricHistorySchema.safeParse(reply).success).toBe(true);
+  for (const field of ['mean', 'min', 'max', 'final'] as const) {
+    for (const bad of ['1', true, { value: 1 }]) {
+      const metrics = structuredClone(reply.metrics);
+      const vector = metrics[1];
+      const entry = field === 'final' ? vector : vector[field] as unknown[];
+      const path = field === 'final' ? ['metrics', 1, 'final'] : ['metrics', 1, field, 2];
+      if (field === 'final') (entry as { final: unknown[] }).final[1] = bad;
+      else (entry as unknown[][])[2][1] = bad;
+      const result = StudioTrainMetricHistorySchema.safeParse({ ...reply, metrics });
+      expect(result.success, `${field} ${JSON.stringify(bad)}`).toBe(false);
+      expect(result.error?.issues.some((issue) => JSON.stringify(issue.path) === JSON.stringify(path)),
+        `${field} ${JSON.stringify(bad)}: ${JSON.stringify(result.error?.issues.map(({ path }) => path))}`).toBe(true);
+    }
+  }
 });

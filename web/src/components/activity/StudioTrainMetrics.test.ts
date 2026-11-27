@@ -35,7 +35,7 @@ it('keeps loss intervals and held-out objectives across repeated checkpoint resu
   interval(latest, 112, 116, 2, 1);
 
   const history = studioRunHistory(latest, attempts, events);
-  expect(history.metrics.map(({ name }) => name)).toEqual(['train_loss']);
+  expect(history.metrics.map(({ path }) => path)).toEqual([['train_loss']]);
   expect(history.metrics[0].points.map(({ jobId, start, end, elements: [reading] }) => [jobId, start, end, reading?.value])).toEqual([
     ['first', 90, 96, 8], ['first', 96, 100, 6], ['resumed', 100, 112, 4], ['latest', 112, 116, 2],
   ]);
@@ -90,10 +90,10 @@ it('reads every metric a method names, a vector metric as one series per element
   }
 
   const { metrics } = studioRunHistory(attempt, [attempt], events);
-  expect(metrics.map(({ name, vector, points }) => [name, vector, points.map(({ elements }) => elements.map((e) => e?.value))]))
+  expect(metrics.map(({ path, vector, points }) => [path, vector, points.map(({ elements }) => elements.map((e) => e?.value))]))
     .toEqual([
-      ['price', false, [[2], [4], [6]]],
-      ['losses', true, [[2, -2], [4, -4], [6, -6]]],
+      [['price'], false, [[2], [4], [6]]],
+      [['losses'], true, [[2, -2], [4, -4], [6, -6]]],
     ]);
 });
 
@@ -131,18 +131,18 @@ it('maps the shared interval reply to one reading per interval and element', () 
   const attempt = { job_id: history.job_id, continues: null };
 
   const { metrics } = studioRunHistory(attempt, [attempt], [], new Map([[attempt.job_id, history]]));
-  expect(metrics.map(({ name, vector, points }) => [name, vector, points.map(({ start, end, elements }) => [start, end,
+  expect(metrics.map(({ path, vector, points }) => [path, vector, points.map(({ start, end, elements }) => [start, end,
     elements.map((reading) => reading && [reading.value, reading.interval?.count, reading.interval?.min, reading.interval?.max, reading.last])])]))
     .toEqual([
-      ['count', false, [
+      [['count'], false, [
         [5, 8, [[4, 3, 2, 6, undefined]]], [8, 10, [[1.5, 2, 1, 2, undefined]]], [10, 11, [[12, 1, 12, 12, 12]]],
       ]],
-      ['diagnostic.signal.with.dot', true, [
+      [['diagnostic', 'signal.with.dot'], true, [
         [5, 8, [[2, 3, 1, 3, undefined], null]],
         [8, 10, [[0, 2, -2, 2, undefined], [6, 2, 4, 8, undefined]]],
         [10, 11, [[9, 1, 9, 9, 9], null]],
       ]],
-      ['loss', false, [
+      [['loss'], false, [
         [5, 8, [[2.2, 3, 1.1, 3.3, undefined]]], [8, 10, [[6.6, 2, 5.5, 7.7, undefined]]], [10, 11, [null]],
       ]],
     ]);

@@ -75,7 +75,7 @@ test('M1 starts an ordinary run, watches loss, and resumes the checkpoint from A
     await runs(page).getByRole('button').first().click();
     await openResultsSlot(page);
     const plot = page.getByRole('img', { name: 'Metric train_loss', exact: true });
-    await expect(plot.locator('line title').filter({ hasText: /samples?/ }).first()).toBeAttached({ timeout: jobTimeout });
+    await expect(plot.locator('path[data-attempt]').first()).toBeAttached({ timeout: jobTimeout });
 
     await page.getByRole('button', { name: /^Activity( \d+)?$/ }).click();
     const activity = page.getByRole('region', { name: 'Activity', exact: true });

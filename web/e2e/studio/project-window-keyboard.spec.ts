@@ -168,7 +168,7 @@ test('authors, checkpoint-resumes and evaluates a subset from one fresh managed 
   await expect(runs.getByRole('button', { name: 'Open Run', exact: true })).toBeEnabled();
   await palette(page, 'openRun', 'Open Run');
   const loss = results.getByRole('img', { name: 'Metric train_loss', exact: true });
-  await expect(loss.locator(`line[data-attempt="${initial.job_id}"] title`).first()).toBeAttached({ timeout: jobTimeout });
+  await expect(loss.locator(`path[data-attempt="${initial.job_id}"]`)).toBeAttached({ timeout: jobTimeout });
   const stopping = post(page, '/api/jobs/stop');
   await page.keyboard.press('Meta+Period');
   const stop = await stopping;
@@ -617,7 +617,7 @@ test('the keyboard authors, runs and stops a strict checkpoint continuation and 
   await palette(page, 'openRun', 'Open Run');
   const results = page.getByRole('tabpanel', { name: 'Results', exact: true });
   await expect(results).toBeFocused();
-  await expect(results.getByRole('img', { name: 'Metric train_loss', exact: true }).locator(`line[data-attempt="${job}"] title`).first()).toBeAttached({ timeout: jobTimeout });
+  await expect(results.getByRole('img', { name: 'Metric train_loss', exact: true }).locator(`path[data-attempt="${job}"]`)).toBeAttached({ timeout: jobTimeout });
   const stopped = post(page, '/api/jobs/stop');
   await page.keyboard.press('Meta+Period');
   const stop = await stopped;
