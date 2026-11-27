@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { useQuery, type QueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { newestRead } from '@/api/queryClient';
 import { isRefusal } from '@/api/request';
 import { shownError } from '@/api/shownErrors';
 import { StudioRegion, studioReadState } from '@/components/activity/StudioRegion';
@@ -129,10 +130,11 @@ function useTrainFieldsQuery(
 ) {
   const { project_id: projectId, revision } = useSyncExternalStore(editor.subscribe, editor.getSnapshot).saved;
   const body = { revision, ...selection };
+  const queries = useQueryClient();
   return { body, fields: useQuery({
     ...trainFieldsQuery(editor, projectId, stepId, body),
     enabled: stepId !== undefined && !runPending,
-    placeholderData: (previous, query) => query?.queryKey[1] === projectId && query.queryKey[2] === stepId ? previous : undefined,
+    placeholderData: () => newestRead<Awaited<ReturnType<typeof projectTrainFields>>>(queries, ['train-fields', projectId, stepId]),
   }) };
 }
 
@@ -256,10 +258,11 @@ function useTrainForm(props: Props) {
   const [methodReason, setMethodReason] = useState<string>();
   const scope = runSelection(props.run, props.fieldRows, props.fieldAxes, props.chosen, props.step);
   const shows = (id: string) => !props.trainingDocument || inTrainingDocument(id);
+  const queries = useQueryClient();
   const definition = useQuery({
     ...trainAuthoringQuery(editor, projectId, stepId, revision, scope),
     enabled: !props.runPending,
-    placeholderData: (previous) => previous?.project_id === projectId && previous.step_id === stepId ? previous : undefined,
+    placeholderData: () => newestRead<Awaited<ReturnType<typeof readStudioTrainAuthoring>>>(queries, ['train-authoring', projectId, stepId]),
   });
   const catalog = useAuthoringCatalog();
   const confirmRemoval = useRunRemoval();

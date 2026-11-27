@@ -327,9 +327,10 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const variantApplies = shown ? primaryVariant : true;
   const prefetched = useRef<string>();
   useEffect(() => {
-    // Each step's inspector reads are made once its revision's plan is read, so selecting a step draws at once.
+    // Each step's inspector reads are made once the variant's first plan is read, so selecting a step draws at once;
+    // after an edit, a step draws its newest read until its own arrives.
     const rows = plans.current ? shown?.window_map?.rows : undefined;
-    const at = `${saved.revision}/${variant}`;
+    const at = `${saved.project_id}/${variant}`;
     if (!rows || prefetched.current === at) return;
     prefetched.current = at;
     for (const [stepId, authored] of Object.entries(saved.project.steps ?? {})) {
