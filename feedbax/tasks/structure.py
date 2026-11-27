@@ -203,9 +203,12 @@ def _edit_member(
                 update["signals"] = _respanned(document, rest, change.id)
                 update["repeats"] = _repeated_after_epoch_edit(document, rest, change.id)
             if change.member in ("variable", "epoch"):
-                key = "variables" if change.member == "variable" else "epoch_steps"
+                keys = ("variables",) if change.member == "variable" else ("epoch_steps", "epoch_rules")
                 update["validation_trials"] = tuple(
-                    trial.model_copy(update={key: {k: v for k, v in getattr(trial, key).items() if k != change.id}})
+                    trial.model_copy(update={
+                        key: {name: value for name, value in getattr(trial, key).items() if name != change.id}
+                        for key in keys
+                    })
                     for trial in document.validation_trials
                 )
             return document.model_copy(update=update)

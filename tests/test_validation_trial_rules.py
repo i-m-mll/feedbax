@@ -129,8 +129,11 @@ def test_family_and_listed_trials_lower_and_run_identically_in_generated_order()
 
     family, listed = positions(family), positions(listed)
     expanded = family.lower()
+    assert len(expanded.validation_trials) == 1
     together = listed.lower()
-    assert expanded == together
+    assert len(expanded.validation_trials) == 1 and expanded.validation_trials[0].over
+    assert len(together.validation_trials) == 4 and not any(trial.over for trial in together.validation_trials)
+    assert expanded.condition_ids == together.condition_ids
     assert expanded.condition_ids == ("reach-0-0", "reach-0-1", "reach-1-0", "reach-1-1")
     assert family.validation_trial_families() == {"reach": expanded.condition_ids}
     assert family.lower(first=True).condition_ids == ("reach-0-0",)
@@ -149,9 +152,11 @@ def test_family_and_listed_trials_lower_and_run_identically_in_generated_order()
 def test_structural_error_uses_the_authored_member_and_its_failing_combination():
     task = _task({"check": {"label": "Check", "over": {"k": "1..2"}, "epoch_steps": {"prep": "4 % (k - 2)"}}})
     assert task.lower(first=True).validation_trials[0].epoch_steps == {"prep": 0}
-    with pytest.raises(StoredTaskDraftError, match=r"zero.*k=2") as error:
-        task.lower()
-    assert error.value.path == ("validation_trials", "check", "epoch_steps", "prep")
+    problems = _compile(task.lower())
+    assert not isinstance(problems, DocumentTask)
+    (error,) = problems
+    assert "zero" in error.reason and "k=2" in error.reason
+    assert error.path == ("validation_trials", "check", "epoch_steps", "prep")
 
 
 def test_authored_trial_rule_size_only_changes_with_the_count_digits():

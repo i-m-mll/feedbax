@@ -168,8 +168,10 @@ def test_mapped_evaluate_preserves_exact_rollout_values_but_changes_the_recorded
     def scalar_sampling(task, parameters, *, key, trial_ids):
         assert isinstance(task, DocumentTask)
         keys = jnp.stack([derive_key(key, "evaluate-trial", trial) for trial in trial_ids])
-        rows = tuple(task.validation_rows[task.condition_ids.index(trial)] for trial in trial_ids)
-        batch = jax.tree.map(lambda *values: jnp.stack(values), *rows)
+        indices = tuple(task.condition_ids.index(trial) for trial in trial_ids)
+        batch = jax.tree.map(
+            lambda column: jnp.stack([jnp.asarray(column[index]) for index in indices]), task.validation_rows,
+        )
         trials = map_trial_samples(
             lambda item: task.sample(item[0]._replace(fields=parameters.fields), key, item[1]),
             (batch, keys), keys,

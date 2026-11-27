@@ -2,6 +2,8 @@
 
 from copy import deepcopy
 
+import pytest
+
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.project_sweep import model_field_path
 from feedbax.contracts.project import Project, diff
@@ -83,6 +85,56 @@ def _plan(data):
 
 def _ids(data):
     return {run.key.step: run.request_id for run in _plan(data).runs}
+
+
+@pytest.mark.parametrize("trial_set", [{"kind": "every_condition"}, {"kind": "conditions", "ids": ["reach"]}])
+def test_plan_and_requests_keep_a_crossed_validation_rule_compact(monkeypatch, trial_set):
+    from feedbax.contracts import _request_codec, request_identity
+    from feedbax.tasks import document as task_runtime
+    from tests.test_document_train_pair import authored_documents, document_project
+
+    compile_expression = task_runtime.compile_expression
+    encode_node = _request_codec.encode
+
+    def measure(draw_end, expected_trials):
+        raw = document_project(authored_documents(), evaluation=True)
+        raw["documents"]["task"]["payload"]["validation_trials"] = {"reach": {
+            "label": "Reach",
+            "over": {"direction": "100..101", "draw": f"100..{draw_end}"},
+            "variables": {"start": "polar(0.1 m, (direction - 100) * 45°)"},
+            "epoch_steps": {"hold": 2},
+        }}
+        raw["documents"]["bank"] = {"label": "Bank", "schema": "feedbax.set_document.v2", "payload": {
+            "entries": {"first": {"label": "First"}, "second": {"label": "Second"}},
+        }}
+        evaluate = raw["steps"]["baseline"]
+        evaluate["set_fields"] = {"bank": {"axis": {"set": "bank"}, "sampling": {"kind": "listed"}}}
+        evaluate["base"]["inline"]["params"]["trial_set"] = trial_set
+        expression_calls = codec_nodes = 0
+
+        def count_expression(*args, **kwargs):
+            nonlocal expression_calls
+            expression_calls += 1
+            return compile_expression(*args, **kwargs)
+
+        def count_node(*args, **kwargs):
+            nonlocal codec_nodes
+            codec_nodes += 1
+            return encode_node(*args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(task_runtime, "compile_expression", count_expression)
+            patch.setattr(_request_codec, "encode", count_node)
+            patch.setattr(request_identity, "encode", count_node)
+            plan = _plan(raw)
+        assert not plan.diagnostics, plan.diagnostics
+        train, evaluate = plan.runs
+        assert (train.kind, evaluate.kind) == ("train", "evaluate")
+        assert len(evaluate.trial_names) == expected_trials
+        return expression_calls, codec_nodes, len(plan.requests[train.request_id]), len(plan.requests[evaluate.request_id])
+
+    small, large = measure(101, 8), measure(227, 512)
+    assert small == large, (small, large)
 
 
 def test_a_change_held_in_a_document_gives_the_ids_of_the_change_stored_on_the_step():

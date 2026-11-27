@@ -820,14 +820,13 @@ def _lower_evaluation_task_edits(
         and isinstance(resolved, StoredTaskDocument) and isinstance(authored, StoredTaskDocument)
     ):
         if resolved.validation_trials == authored.validation_trials:
-            lowered = lowered.model_copy(update={"validation_trials": base.validation_trials})
+            lowered = lowered.model_copy(update={
+                "validation_trials": base.validation_trials, "validation_set_axes": base.validation_set_axes,
+            })
         else:
-            from feedbax.compiler.set_fields import cross_set_validation_trials, listed_set_validation_choices
+            from feedbax.compiler.set_fields import cross_set_validation_trials
 
-            if choices := listed_set_validation_choices(base):
-                lowered = lowered.model_copy(update={
-                    "validation_trials": cross_set_validation_trials(lowered.validation_trials, choices),
-                })
+            lowered = cross_set_validation_trials(lowered, base.validation_set_choices())
     origins = {}
     for origin, edit in task_edits:
         if edit.path == "task":
@@ -1701,32 +1700,13 @@ def _authored_family_problems(
     problems: tuple[Problem, ...], *, task: object = None, objective: object = None,
     runtime_task: TaskDocument | PythonTaskSelection | None = None,
 ) -> tuple[Problem, ...]:
-    """Relocate generated terms and trials after scientific pairing has returned its Problems."""
-    families = {("task", "validation_trials"): task, ("objective", "terms"): objective}
+    """Relocate generated Objective terms after pairing; Task rules report their authored field."""
     locations = tuple(_trial_place(problem) for problem in problems)
-    origins = {}
-    for (role, collection), authored in families.items():
-        keys = {path[1] for owner, path in locations if owner == role and path[:1] == (collection,) and len(path) > 1}
-        if authored is None or not keys:
-            continue
-        sources = {key: key for key in keys}
-        if role == "task":
-            document = authored if isinstance(authored, StoredTaskDocument) else StoredTaskDocument.model_validate(authored)
-            members = document.validation_trials
-            if isinstance(runtime_task, TaskDocument) and any("=" in key for key in keys):
-                from feedbax.compiler.set_fields import listed_set_validation_choices
-
-                if choices := listed_set_validation_choices(runtime_task):
-                    axis = min(choices)  # axis_values_id writes the crossed suffix in axis order.
-                    sources = {key: key.partition(f"--{axis}=")[0] for key in keys}
-        else:
-            members = StoredObjectiveDocument.model_validate(authored).terms
-        found = _family_origins(members, set(sources.values()))
-        origins[role, collection] = {key: found[source] for key, source in sources.items() if source in found}
-
+    keys = {path[1] for role, path in locations if role == "objective" and path[:1] == ("terms",) and len(path) > 1}
+    origins = _family_origins(StoredObjectiveDocument.model_validate(objective).terms, keys) if objective is not None and keys else {}
     placed = []
     for problem, (role, path) in zip(problems, locations, strict=True):
-        key = None if len(path) < 2 else origins.get((role, path[0]), {}).get(path[1])
+        key = origins.get(path[1]) if role == "objective" and path[:1] == ("terms",) and len(path) > 1 else None
         if key is not None:
             source, coordinates = key
             problem = problem.model_copy(update={
