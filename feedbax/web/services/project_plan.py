@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from functools import cache
@@ -28,6 +28,7 @@ from feedbax.contracts.effective_success import (
     Success, read_effective_request, read_success_request, success_content_ref,
 )
 from feedbax.contracts.expression_values import Expression
+from feedbax.contracts.execution_target import LOCAL_TARGET_ID, SessionTarget, TargetId
 from feedbax.contracts.figure_document import PLOTLY_FIGURE_ROLE, FigureDocument, PlotlyFigurePort
 from feedbax.contracts.studio_figure import FigureTaskNames
 from feedbax.contracts.table_document import TABLE_MEDIA_TYPE, TABLE_ROLE, TablePort, TableProduct
@@ -38,7 +39,10 @@ from feedbax.contracts.intent_diff import first_request_change
 from feedbax.contracts.jobs import (
     StudioActivityJob,
     StudioBoundBestSubject,
+    StudioJobSubmission,
+    StudioSubmissionActor,
     JobStatus,
+    RunAction,
     StudioBestRankGroup,
     StudioPlanRequest,
     StudioProjectWindowMap,
@@ -127,6 +131,7 @@ from feedbax.jobs import (
     JobConflict,
     JobNotFound,
     JobService,
+    PlanRunAdmission,
     PlanJobAttempt,
     PlanJobAttempts,
     PlanJobReader,
@@ -135,6 +140,7 @@ from feedbax.jobs import (
     saved_request_status,
 )
 from feedbax.orchestration.session_jobs import ApprovedRowStatus
+from feedbax.project_folder import SavedProjectPlans
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.store_damage import inspect_without_recording
@@ -166,6 +172,11 @@ class PlanStatusRow:
     reason: str | None
     requests: tuple[PlanStatusRow, ...] = ()
     """The requests of an element that maps over labels, whose summary this row is."""
+    element_action: RunAction | None = None
+
+    @property
+    def on_run(self) -> RunAction:
+        return self.element_action or run_action(self.status)
 
     def flattened(self) -> Iterator[PlanStatusRow]:
         yield self
@@ -246,6 +257,16 @@ class ProjectPlanRead:
             else:
                 reason = None if row_problems or row.problems else "No request could be planned."
                 yield PlanStatusRow(row.key, label, JobStatus.CANNOT_RUN, reason)
+
+    def live_target(self, key: RunKey, status: PlanStatusRow) -> TargetId | None:
+        if status.on_run != "live":
+            return None
+        if (opening := self.openings.get(key)) is not None:
+            return opening.target
+        attempt = active_plan_attempt(self.attempts_by_run.get(key, ()))
+        if attempt is not None and isinstance(attempt.target, SessionTarget):
+            return attempt.target.profile
+        return None
 
     @classmethod
     def without_history(cls, settled: SettledProjectPlan) -> ProjectPlanRead:
@@ -352,17 +373,7 @@ class ProjectPlanRead:
             if isinstance(key, RunKey) and status.status is not JobStatus.NOT_CHOSEN:
                 counts[key.variant, key.step][status.status.value] += 1
 
-        edge_keys = [
-            (producer, run.key) for run in plan.runs for binding in run.inputs.values()
-            for producer in binding.sources
-        ]
-        edge_keys.extend(
-            (producer, row.key)
-            for row in plan.rows if isinstance(row, (PlannedAnalyzeRun, BlockedRow))
-            for members in row.inputs.values()
-            for binding in members
-            for producer in binding.sources
-        )
+        edge_keys = [(producer, row.key) for row in plan.rows for producer in _run_producers(row)]
 
         check_metric = _final_metric_check(self.settled, self.history)
 
@@ -541,6 +552,8 @@ class ProjectPlanRead:
                     name=row.name,
                     label=row.label,
                     status=statuses[row.key].status,
+                    on_run=statuses[row.key].on_run,
+                    live_target=self.live_target(row.key, statuses[row.key]),
                     reason=statuses[row.key].reason,
                     opening_step=opening.opening_step if (opening := self.openings.get(row.key)) is not None else None,
                     collection_progress=next((
@@ -723,6 +736,118 @@ def _step_references(
             yield f"{role}.{index}", reference
 
 
+def run_action(status: JobStatus) -> RunAction:
+    match status:
+        case JobStatus.CANNOT_RUN:
+            return "cannot"
+        case (JobStatus.QUEUED | JobStatus.AWAITING_AUTHORIZATION | JobStatus.STARTING | JobStatus.RUNNING
+              | JobStatus.STOPPING | JobStatus.COLLECTING):
+            return "live"
+        case JobStatus.SUCCEEDED | JobStatus.NOT_CHOSEN:
+            return "settled"
+        case _:
+            return "submit"
+
+
+@dataclass(frozen=True)
+class RunSelectionRow:
+    key: RunKey
+    action: RunAction
+    target: bool
+    live_target: TargetId | None
+    label: str
+    reason: str | None
+
+
+def _run_producers(row: PlannedRow | None) -> Iterator[RunKey]:
+    if isinstance(row, PlannedRun):
+        members = row.inputs.values()
+    elif isinstance(row, (PlannedAnalyzeRun, BlockedRow)):
+        members = chain.from_iterable(row.inputs.values())
+    else:
+        return
+    for binding in members:
+        yield from binding.sources
+
+
+def run_selection(read: ProjectPlanRead, targets: Collection[RunKey]) -> tuple[RunSelectionRow, ...]:
+    """Select a saved plan's dependencies in the same order as the submitted targets."""
+    plan = read.settled.plan
+    statuses = {row.key: row for row in read.status_rows() if isinstance(row.key, RunKey)}
+    problems: dict[RunKey, str] = {}
+    for problem in (*plan.diagnostics, *read.evaluation_problems):
+        if problem.variant is not None and problem.step is not None and problem.row is not None:
+            problems.setdefault(RunKey(problem.variant, problem.step, problem.row), problem.detail)
+    seen = set()
+    rows = []
+    selected = set(targets)
+
+    def visit(key: RunKey) -> None:
+        if key in seen:
+            return
+        seen.add(key)
+        row = plan.row(key)
+        if row is None:
+            rows.append(RunSelectionRow(key, "cannot", key in selected, None, key.step,
+                                        "No saved run matches the selection."))
+            return
+        for producer in _run_producers(row):
+            visit(producer)
+        status = statuses[key]
+        reason = status.reason
+        if status.on_run == "cannot":
+            reason = problems.get(key) or (row.problems[0].detail if row.problems else reason)
+        rows.append(RunSelectionRow(
+            key, status.on_run, key in selected, read.live_target(key, status), status.label, reason,
+        ))
+
+    for key in targets:
+        visit(key)
+    return tuple(rows)
+
+
+def run_refusals(
+    plan: ProjectPlan, rows: Sequence[RunSelectionRow], target: TargetId,
+    labels: Mapping[TargetId, str] | None = None,
+) -> dict[RunKey, str]:
+    refused: dict[RunKey, str] = {}
+    for row in rows:
+        planned = plan.row(row.key)
+        upstream = next((refused[source] for source in _run_producers(planned) if source in refused), None)
+        if upstream is not None:
+            refused[row.key] = upstream
+        elif row.action == "cannot":
+            refused[row.key] = row.reason or "This row cannot run."
+        elif row.action == "live" and (target != LOCAL_TARGET_ID or row.live_target is not None):
+            live = row.live_target or LOCAL_TARGET_ID
+            machine = "This Mac" if live == LOCAL_TARGET_ID else (labels or {}).get(live, live)
+            refused[row.key] = f"Waiting for {row.label} on {machine}."
+    return refused
+
+
+def admit_run_selection(
+    read: ProjectPlanRead, targets: Sequence[RunKey], folders: SavedProjectPlans, jobs: JobService, *,
+    token: str, start_trains: Collection[RunKey] = (), rerun_targets: bool = False,
+    actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"),
+) -> StudioJobSubmission:
+    selected = run_selection(read, targets)
+    labels = {option.profile.id: option.profile.label for option in jobs.execution_targets().targets}
+    refused = run_refusals(read.settled.plan, selected, LOCAL_TARGET_ID, labels)
+    keys = tuple(row.key for row in selected)
+    confirmed = set(start_trains).intersection(keys)
+    trains = {row.key for row in read.settled.plan.runs if row.kind == "train"}
+    trains_to_confirm = tuple(
+        row.key for row in selected
+        if row.action == "submit" and not row.target
+        and row.key in trains and row.key not in refused and row.key not in confirmed
+    )
+    return jobs.admit_plan(
+        folders, read.settled, run_keys=keys, token=token, actor=actor,
+        reuse_completed=not rerun_targets,
+        expanded=PlanRunAdmission(targets, confirmed, refused, trains_to_confirm),
+    )
+
+
 def _planned_status(
     key: RunKey | ElementKey, label: str, problems: Sequence[ProjectDiagnostic | RunProblem],
 ) -> PlanStatusRow:
@@ -736,14 +861,16 @@ def _analysis_status(
     """The summary status of a card's elements, or of a mapped element's requests, as a swept step's runs have."""
     if problems or not elements:
         return _planned_status(key, label, problems)
+    actions = {child.on_run for child in elements}
+    action = next(value for value in ("cannot", "submit", "live", "settled") if value in actions)
     for status in (
         JobStatus.CORRUPT, JobStatus.CANNOT_RUN, JobStatus.FAILED, JobStatus.BLOCKED,
         JobStatus.STOPPING, JobStatus.RUNNING, JobStatus.STARTING, JobStatus.QUEUED,
         JobStatus.INTERRUPTED, JobStatus.STOPPED, JobStatus.STALE, JobStatus.WAITING, JobStatus.NOT_RUN,
     ):
         if (child := next((row for row in elements if row.status == status), None)) is not None:
-            return PlanStatusRow(key, label, status, child.reason)
-    return PlanStatusRow(key, label, JobStatus.SUCCEEDED, None)
+            return PlanStatusRow(key, label, status, child.reason, element_action=action)
+    return PlanStatusRow(key, label, JobStatus.SUCCEEDED, None, element_action=action)
 
 
 def _saved_figure_names(view: ProjectPlanRead, receipt: Success) -> dict[str, FigureTaskNames]:
@@ -1208,6 +1335,7 @@ def read_settled_project_plan(
             by_request[observed.request_id] = (*local, PlanJobAttempt(
                 observed.job_id, observed.status, observed.phase, observed.progress, observed.reason, None,
                 continues=observed.continues, collection_progress=observed.collection_progress,
+                target=observed.target,
             ))
         jobs = replace(jobs, by_request=MappingProxyType(by_request))
     history = dict(_train_history(settled, jobs))
@@ -1285,11 +1413,11 @@ def _dependency_status(
     dependency: tuple[JobStatus, str] | None, status: JobStatus, reason: str | None,
 ) -> tuple[JobStatus, str | None]:
     """Explain open or stale rows while preserving a current receipt's validity."""
-    if dependency is not None and (
-        status in {JobStatus.NOT_RUN, JobStatus.QUEUED}
-        or dependency[0] is JobStatus.STALE and status is JobStatus.STALE
-    ):
-        return dependency
+    if dependency is not None:
+        if status is JobStatus.QUEUED:
+            return status, dependency[1]
+        if status is JobStatus.NOT_RUN or dependency[0] is status is JobStatus.STALE:
+            return dependency
     return status, reason
 
 
@@ -1476,11 +1604,11 @@ def _evaluation_row(
                 }
                 for attempt in jobs.by_request.get(subject.request_id, ())
             )
-            if not can_run and dependency is None:
+            if not can_run and not sources:
                 raise CannotRun("/inputs/subject", "Synthesize must publish its model before Evaluate can run.")
         else:
             can_run = set(producers) <= jobs.checkpoint_producers
-        if not can_run and dependency is None:
+        if not can_run and not sources:
             raise CannotRun("/inputs/subject", EVALUATION_SUBJECT_REQUIRED)
         if can_run and isinstance(subject, ProductRef) and isinstance(subject.select, BatchSetMember) and not set(subject.select.batches) <= set(
             jobs.checkpoint_catalogs.get(subject.request_id, ())

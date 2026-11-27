@@ -404,13 +404,18 @@ export interface StudioSavedTrainRunRequest {
   run_keys: StudioSavedTrainKey[];
   target?: string;
   token: string;
-  reuse_completed?: boolean;
+  start_trains?: StudioSavedTrainKey[];
 }
 
 export interface StudioSavedMachineQuoteRequest {
   revision: string;
   run_keys: StudioSavedTrainKey[];
   target?: string;
+}
+
+export interface StudioRunRefusal {
+  code: "trains_unconfirmed";
+  run_keys: StudioSavedTrainKey[];
 }
 
 export interface StudioMachineApproval {
@@ -3987,6 +3992,8 @@ export type RuleLayer = {
   "style"?: LineStyle;
 };
 
+export type RunAction = "submit" | "live" | "settled" | "cannot";
+
 export type RunBase = {
   "run": string;
 };
@@ -5470,6 +5477,8 @@ export type StudioProjectWindowMapRow = {
   "input_axes"?: Record<string, StudioProjectWindowMapInputAxis>;
   "member_key"?: string | null;
   "status": JobStatus;
+  "on_run": RunAction;
+  "live_target"?: string | null;
   "reason"?: string | null;
   "opening_step"?: "acquiring" | "connecting" | "copying" | "installing" | "starting_host" | null;
   "collection_progress"?: StoreTransferProgress | null;
@@ -7430,7 +7439,7 @@ export const StudioSavedTrainRunRequestSchema: z.ZodType<StudioSavedTrainRunRequ
       "run_keys": z.array(StudioSavedTrainKeySchema).min(1),
       "target": z.string().min(1).regex(new RegExp("^\\S+$")).optional(),
       "token": z.string().min(1).max(128),
-      "reuse_completed": z.boolean().optional(),
+      "start_trains": z.array(StudioSavedTrainKeySchema).optional(),
     })
     .strict()
 ) as unknown as z.ZodType<StudioSavedTrainRunRequest>;
@@ -7444,6 +7453,15 @@ export const StudioSavedMachineQuoteRequestSchema: z.ZodType<StudioSavedMachineQ
     })
     .strict()
 ) as unknown as z.ZodType<StudioSavedMachineQuoteRequest>;
+
+export const StudioRunRefusalSchema: z.ZodType<StudioRunRefusal> = z.lazy(() =>
+  z
+    .object({
+      "code": z.literal("trains_unconfirmed"),
+      "run_keys": z.array(StudioSavedTrainKeySchema),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioRunRefusal>;
 
 export const StudioMachineApprovalSchema: z.ZodType<StudioMachineApproval> = z.lazy(() =>
   z
@@ -13176,6 +13194,10 @@ export const RuleLayerSchema: z.ZodType<RuleLayer> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<RuleLayer>;
 
+export const RunActionSchema: z.ZodType<RunAction> = z.lazy(() =>
+  z.union([z.literal("submit"), z.literal("live"), z.literal("settled"), z.literal("cannot")])
+) as unknown as z.ZodType<RunAction>;
+
 export const RunBaseSchema: z.ZodType<RunBase> = z.lazy(() =>
   z.object({
     "run": z.string().min(1),
@@ -15158,6 +15180,8 @@ export const StudioProjectWindowMapRowSchema: z.ZodType<StudioProjectWindowMapRo
     "input_axes": z.record(z.string(), StudioProjectWindowMapInputAxisSchema).optional(),
     "member_key": z.union([z.string(), z.null()]).optional(),
     "status": JobStatusSchema,
+    "on_run": RunActionSchema,
+    "live_target": z.union([z.string().min(1).regex(new RegExp("^\\S+$")), z.null()]).optional(),
     "reason": z.union([z.string(), z.null()]).optional(),
     "opening_step": z.union([z.union([z.literal("acquiring"), z.literal("connecting"), z.literal("copying"), z.literal("installing"), z.literal("starting_host")]), z.null()]).optional(),
     "collection_progress": z.union([StoreTransferProgressSchema, z.null()]).optional(),
@@ -16326,6 +16350,7 @@ export const contractSchemas = {
   StudioSavedTrainRow: StudioSavedTrainRowSchema,
   StudioSavedTrainRunRequest: StudioSavedTrainRunRequestSchema,
   StudioSavedMachineQuoteRequest: StudioSavedMachineQuoteRequestSchema,
+  StudioRunRefusal: StudioRunRefusalSchema,
   StudioMachineApproval: StudioMachineApprovalSchema,
   StudioMachineApprovalReceipt: StudioMachineApprovalReceiptSchema,
   StudioMachineQuote: StudioMachineQuoteSchema,
@@ -16538,6 +16563,7 @@ export interface ContractTypeMap {
   StudioSavedTrainRow: StudioSavedTrainRow;
   StudioSavedTrainRunRequest: StudioSavedTrainRunRequest;
   StudioSavedMachineQuoteRequest: StudioSavedMachineQuoteRequest;
+  StudioRunRefusal: StudioRunRefusal;
   StudioMachineApproval: StudioMachineApproval;
   StudioMachineApprovalReceipt: StudioMachineApprovalReceipt;
   StudioMachineQuote: StudioMachineQuote;

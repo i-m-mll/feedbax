@@ -154,10 +154,13 @@ def test_a_revised_operation_replaces_the_saved_table_and_report(host, tmp_path,
 
         def run(revision, name, steps):
             submitted = expect(client.post(f"{path}/train-runs", json={
-                "revision": revision, "token": token(name), "reuse_completed": True,
+                "revision": revision, "token": token(name),
                 "run_keys": [{"variant": "default", "step": step, "row": "default"} for step in steps],
             }), 202).json()
             for item in submitted["items"]:
+                if item["disposition"] == "reused":
+                    continue
+                assert item["disposition"] == "admitted", item
                 job = wait_until(lambda: (
                     observed if (observed := job_row(host, item["job_id"])) and observed["outcome"] is not None else None
                 ))

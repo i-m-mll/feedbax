@@ -2,15 +2,19 @@
 
 from base64 import b64decode, b64encode
 from copy import deepcopy
-from dataclasses import replace
+from contextlib import closing
+from dataclasses import asdict, replace
 from datetime import timedelta
 from hashlib import sha256
+import json
 import re
+import sys
 
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.builtins.figure_templates import SpeedByTrial, SpeedByTrialSettings
 from feedbax.cli import main
 from feedbax.contracts.artifact_custody import ContentObjectRef
@@ -21,14 +25,18 @@ from feedbax.contracts.receipt_validity import FileDifference, ReceiptValidity
 from feedbax.planner.project_plan import ElementKey, RunKey, compile_project
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.studio_figure import FigureProduct
+from feedbax.jobs import JobService, plan_attempt_key
 from feedbax.examples import load_shipped_projects
+from feedbax.host import AdmissionItem
 from feedbax.host.light_jobs import dataset_member
+from feedbax.host.store import Store
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.validity.project_admission import ProjectValidity
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
+from feedbax.web.services.project_plan import admit_run_selection, read_settled_project_plan
 from tests.test_canonical_evaluate_admission import _save_project, managed_evaluation_definition
 from tests.support.host import admit, held_until_released, job_row, run_job, token, wait_until
 from tests.support.managed_train_fixture import managed_train_project
@@ -263,6 +271,345 @@ def _saved_light_definition(*, paired=False):
     return project
 
 
+def test_run_on_a_report_starts_the_confirmed_chain_once(host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv("JAX_ENABLE_X64", "0")
+    projects = tmp_path / "projects"
+    folders = ProjectFolderService(projects)
+    definition = _saved_light_definition()
+    _save_project(folders, "reaching", Project.model_validate(definition))
+    path = "/api/projects/reaching/train-runs"
+
+    def key(step):
+        return {"variant": "default", "step": step, "row": "default"}
+
+    with TestClient(create_app(projects_dir=projects, automatic_run="off")) as client:
+        def plan(revision):
+            response = client.get(path, params={"revision": revision, "window_map": True})
+            assert response.status_code == 200, response.text
+            return response.json()["window_map"]
+
+        def assert_actions(window, items):
+            actions = {row["key"]["step"]: row["on_run"] for row in window["rows"]}
+            status_actions = {"not_run": "submit", "waiting": "submit", "stale": "submit", "succeeded": "settled"}
+            elements = {(element["key"]["step"], element["name"]): status_actions[request["status"]]
+                        for element in window["analysis_elements"] for request in element["requests"]}
+            expected = {}
+            for request in window["requests"]:
+                run = RunKey(**request["key"])
+                name = request.get("element")
+                key = run if name is None else ElementKey(run, name, request.get("member"))
+                action = actions[run.step] if name is None else elements[run.step, name]
+                expected[plan_attempt_key(key)] = {"submit": "admitted", "settled": "reused"}[action]
+            assert {item["run_key"]: item["disposition"] for item in items} == expected
+
+        revision = folders.open("reaching").snapshot.revision
+        cold = plan(revision)
+        assert {row["on_run"] for row in cold["rows"]} == {"submit"}
+        body = {"revision": revision, "token": token("run-report"), "run_keys": [key("report")]}
+        refused = client.post(path, json=body)
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["detail"] == {"code": "trains_unconfirmed", "run_keys": [key("train")]}
+        assert not host.jobs(project=folders.open("reaching").snapshot.project_id)
+        assert not (projects / "reaching" / "results").exists()
+
+        submitted = client.post(path, json={**body, "start_trains": [key("train")]})
+        assert submitted.status_code == 202, submitted.text
+        items = submitted.json()["items"]
+        assert [item["disposition"] for item in items] == ["admitted"] * 6, items
+        assert_actions(cold, items)
+        request_ids = []
+        for item in items:
+            job_id = item["job_id"]
+            job = wait_until(lambda: job_row(host, job_id, "succeeded") or job_row(host, job_id, "failed"))
+            assert job["state"] == "succeeded", job["outcome"]
+            request_ids.append(job["request"])
+        assert [request.partition(":")[0] for request in request_ids] == [
+            "train", "evaluate", "analyze", "analyze", "render", "report",
+        ]
+        settled = plan(revision)
+        assert {entry["request_id"] for entry in settled["requests"]} == set(request_ids)
+        assert {(row["status"], row["on_run"]) for row in settled["rows"]} == {("succeeded", "settled")}
+
+        reused = client.post(path, json={**body, "token": token("report-current")})
+        assert reused.status_code == 202, reused.text
+        assert [item["disposition"] for item in reused.json()["items"]] == ["reused"] * 6
+        assert_actions(settled, reused.json()["items"])
+
+        definition["documents"]["velocity-analysis"]["payload"]["operations"]["summarize"]["params"]["bounds_scale"] = 2
+        _save_project(folders, "reaching", Project.model_validate(definition))
+        revision = folders.open("reaching").snapshot.revision
+        edited = plan(revision)
+        assert {row["key"]["step"]: row["on_run"] for row in edited["rows"]} == {
+            "train": "settled", "baseline": "settled", "analyze": "submit", "report": "submit",
+        }
+        changed = client.post(path, json={**body, "revision": revision, "token": token("report-edited")})
+        assert changed.status_code == 202, changed.text
+        items = changed.json()["items"]
+        assert [item["disposition"] for item in items] == ["reused"] * 3 + ["admitted"] * 3
+        assert_actions(edited, items)
+        for item in items[3:]:
+            job = wait_until(lambda: job_row(host, item["job_id"], "succeeded") or job_row(host, item["job_id"], "failed"))
+            assert job["state"] == "succeeded", job["outcome"]
+
+
+
+def test_an_invalid_upstream_refuses_only_its_own_branch(host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    folders = ProjectFolderService(tmp_path)
+    definition = _saved_light_definition()
+    definition["steps"]["broken-train"] = broken = deepcopy(definition["steps"]["train"])
+    broken["base"]["inline"]["trial_documents"]["objective"] = {"document": "broken-objective"}
+    definition["documents"]["broken-objective"] = objective = deepcopy(definition["documents"]["objective"])
+    objective["payload"]["terms"]["effort"]["weight"] = "undefined_weight + 1"
+    definition["steps"]["broken-evaluate"] = broken = deepcopy(definition["steps"]["baseline"])
+    broken["inputs"]["subject"]["step"] = "broken-train"
+    _save_project(folders, "reaching", Project.model_validate(definition))
+    snapshot = folders.open("reaching").snapshot
+    path = "/api/projects/reaching/train-runs"
+
+    def key(step):
+        return {"variant": "default", "step": step, "row": "default"}
+
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        window = client.get(path, params={"revision": snapshot.revision, "window_map": True}).json()["window_map"]
+        problems = {problem["step"]: problem["detail"] for problem in window["problems"]}
+        assert "undefined_weight" in problems["broken-train"]
+        assert {row["key"]["step"]: row["on_run"] for row in window["rows"] if row["key"]["step"].startswith("broken")} == {
+            "broken-train": "cannot", "broken-evaluate": "cannot",
+        }
+
+        def run(*steps):
+            response = client.post(path, json={
+                "revision": snapshot.revision, "token": token("-".join(steps)), "run_keys": [key(step) for step in steps],
+                "start_trains": [key("broken-train"), key("train")],
+            })
+            assert response.status_code == 202, response.text
+            return response.json()["items"]
+
+        broken = run("broken-evaluate")
+        assert [item["run_key"] for item in broken] == [
+            plan_attempt_key(RunKey(**key(step))) for step in ("broken-train", "broken-evaluate")
+        ]
+        for item in broken:
+            assert item["disposition"] == "rejected" and item["job_id"] is None, item
+            assert problems["broken-train"] in item["reason"]
+        assert not host.jobs(project=snapshot.project_id)
+
+        mixed = run("broken-evaluate", "baseline")
+        assert mixed[:2] == broken
+        assert [item["run_key"] for item in mixed[2:]] == [
+            plan_attempt_key(RunKey(**key(step))) for step in ("train", "baseline")
+        ]
+        assert [item["disposition"] for item in mixed[2:]] == ["admitted", "admitted"]
+        assert {job["id"] for job in host.jobs(project=snapshot.project_id)} == {item["job_id"] for item in mixed[2:]}
+
+
+def test_running_train_is_joined_and_a_failed_chain_can_be_retried(host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv("JAX_ENABLE_X64", "0")
+    folders = ProjectFolderService(tmp_path)
+    _save_project(folders, "reaching", Project.model_validate(_saved_light_definition()))
+    revision = folders.open("reaching").snapshot.revision
+    path = "/api/projects/reaching/train-runs"
+    release = tmp_path / "fail-train"
+
+    def key(step):
+        return {"variant": "default", "step": step, "row": "default"}
+
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        def plan():
+            response = client.get(path, params={"revision": revision, "window_map": True})
+            assert response.status_code == 200, response.text
+            return {row["key"]["step"]: row for row in response.json()["window_map"]["rows"]}
+
+        def run(name, step, *, start_trains=()):
+            response = client.post(path, json={
+                "revision": revision, "token": token(name), "run_keys": [key(step)],
+                "start_trains": [key(train) for train in start_trains],
+            })
+            assert response.status_code == 202, response.text
+            return response.json()["items"]
+
+        service = client.app.state.job_service
+        with monkeypatch.context() as patch:
+            # Hold the actual saved Train admission open, then fail its exact Host attempt on cue.
+            crash = held_until_released(release) + "raise SystemExit(1)"
+            patch.setattr(service, "_training_worker", replace(
+                service._training_worker, argv=(sys.executable, "-c", crash), warm_entrypoint=None,
+            ))
+            (train,) = run("train-alone", "train")
+            assert train["disposition"] == "admitted"
+            try:
+                wait_until(lambda: job_row(host, train["job_id"], "running"))
+                rows = plan()
+                assert rows["train"]["on_run"] == "live"
+                assert rows["baseline"]["on_run"] == "submit"
+
+                attached, evaluate = run("join-train", "baseline")
+                assert (attached["disposition"], attached["job_id"]) == ("attached", train["job_id"])
+                assert evaluate["disposition"] == "admitted"
+                rows = plan()
+                assert (rows["baseline"]["status"], rows["baseline"]["on_run"]) == ("queued", "live")
+                assert rows["baseline"]["reason"] == "Waiting for Train."
+            finally:
+                release.touch()
+
+        wait_until(lambda: job_row(host, train["job_id"], "failed"))
+        wait_until(lambda: job_row(host, evaluate["job_id"], "blocked"))
+        rows = plan()
+        assert (rows["train"]["status"], rows["train"]["on_run"]) == ("failed", "submit")
+        assert (rows["baseline"]["status"], rows["baseline"]["on_run"]) == ("blocked", "submit")
+        retry = run("retry-evaluate", "baseline", start_trains=("train",))
+        assert [item["disposition"] for item in retry] == ["admitted", "admitted"]
+        assert {item["job_id"] for item in retry}.isdisjoint({train["job_id"], evaluate["job_id"]})
+        for item in retry:
+            job = wait_until(lambda: job_row(host, item["job_id"], "succeeded") or job_row(host, item["job_id"], "failed"))
+            assert job["state"] == "succeeded", job["outcome"]
+
+
+@pytest.mark.parametrize(
+    "edge,target,cut,downstream",
+    [
+        ("train-evaluate", "baseline", "train", ("baseline",)),
+        ("train-continuation", "successor", "train", ("successor",)),
+        ("evaluate-operation", "report", "baseline", ("align", "summarize", "profile", "report")),
+        ("operation-report", "report", "summarize", ("profile", "report")),
+    ],
+    ids=["train-evaluate", "train-continuation", "evaluate-operation", "operation-report"],
+)
+def test_a_late_host_refusal_prunes_only_descendants(host, tmp_path, monkeypatch, edge, target, cut, downstream):
+    definition = _saved_light_definition()
+    definition["steps"]["independent"] = independent = deepcopy(definition["steps"]["train"])
+    independent["base"]["inline"]["seed"] = 7
+    definition["steps"]["successor"] = {
+        "label": "Successor", "kind": "train", "base": {"step": "train"},
+        "inputs": {"checkpoint": {"step": "train", "checkpoint": "last"}},
+        "deltas": [{"layer_id": "initialize", "patches": [
+            {"path": "checkpoint_initialization", "op": "add", "value": "initialize_from"},
+            {"path": "seed", "op": "add", "value": 8},
+        ]}],
+    }
+    registry = new_application_registry_bundle()
+    folders = ProjectFolderService(tmp_path / "projects", operations=registry.operations,
+                                   figure_templates=registry.figure_templates)
+    _save_project(folders, "late-admission", Project.model_validate(definition))
+    reviewed = folders.read_plan("late-admission", revision=None)
+    assert not reviewed.plan.diagnostics, reviewed.plan.diagnostics
+    jobs = JobService(host, registry)
+    read = read_settled_project_plan(reviewed, jobs)
+
+    def run(step):
+        return RunKey("default", step, "default")
+
+    def name(step):
+        if step in ("align", "summarize", "profile"):
+            return plan_attempt_key(ElementKey(run("analyze"), step))
+        return plan_attempt_key(run(step))
+
+    store = Store(tmp_path / "host.db")
+    with closing(store.db):
+        def admit_after_live_binding(token, items, *, record):
+            raw = json.loads(json.dumps([asdict(item) for item in items]))
+            assert all(item["job"] is not None for item in raw), raw
+            by_name = {item["run_key"]: item["job"] for item in raw}
+            by_id = {job["id"]: job for job in by_name.values()}
+            positions = {job_id: i for i, job_id in enumerate(by_id)}
+            assert all(
+                positions[dependency["job_id"]] < positions[job_id]
+                for job_id, job in by_id.items() for dependency in job["edges"]
+            )
+            seed_ids = {}
+            seeds = []
+
+            def seed(job):
+                parent_ids = {edge["job_id"]: seed(by_id[edge["job_id"]]) for edge in job["edges"]}
+                if job["id"] in seed_ids:
+                    return seed_ids[job["id"]]
+                seeded = deepcopy(job)
+                seeded["id"] = seed_ids[job["id"]] = "live-" + job["id"]
+                for dependency in seeded["edges"]:
+                    dependency["job_id"] = parent_ids[dependency["job_id"]]
+                if job is by_name[name(cut)]:
+                    launch = seeded["launch"]
+                    if cut == "train":
+                        launch["payload"]["manifest_root"] = str(tmp_path / "different-store")
+                    else:
+                        launch["env"]["TEST_LATE_BINDING"] = edge
+                seeds.append(asdict(AdmissionItem(seeded["id"])) | {"job": seeded})
+                return seeded["id"]
+
+            seed(by_name[name(cut)])
+            inserted = store.admit("seed-live", seeds, {"target": record["target"]}, allow_completion=True)
+            assert [item["disposition"] for item in inserted["items"]] == ["admitted"] * len(seeds), inserted
+
+            for item in raw:
+                # The production snapshot predates this Store's events. The only new matching rows are live.
+                item["checked_through"] = 0
+            result = store.admit(token, raw, record, allow_completion=True)
+            expected_refused = {name(step) for step in (cut, *downstream)}
+            results = {item["run_key"]: item for item in result["items"]}
+            assert {key for key, item in results.items() if item["disposition"] == "rejected"} == expected_refused
+            assert "different" in results[name(cut)]["reason"]
+            for key, item in results.items():
+                proposed = by_name[key]["id"]
+                if key in expected_refused:
+                    assert item["job_id"] is None and item["reason"], item
+                    assert store.get(proposed) is None
+                elif proposed in seed_ids:
+                    assert (item["disposition"], item["job_id"]) == ("attached", seed_ids[proposed])
+                else:
+                    assert (item["disposition"], item["job_id"]) == ("admitted", proposed)
+                    assert store.get(proposed)["state"] == "queued"
+            assert results[name("independent")]["disposition"] == "admitted"
+            return result
+
+        monkeypatch.setattr(host, "admit", admit_after_live_binding)
+        submitted = admit_run_selection(read, (run(target), run("independent")), folders, jobs,
+                                        token=token(edge), start_trains=(run("train"),))
+        (independent,) = [item for item in submitted.items if item.run_key == name("independent")]
+        assert independent.disposition == "admitted"
+
+
+def test_cli_run_confirms_upstream_trains_and_only_repeats_named_targets(host, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv("JAX_ENABLE_X64", "0")
+    folders = ProjectFolderService(tmp_path)
+    _save_project(folders, "reaching", Project.model_validate(_saved_light_definition()))
+    project = folders.read_plan("reaching", revision=None).project_id
+    invoke = ["run", str(tmp_path / "reaching"), "analyze", "--json"]
+    assert main(invoke) == 2
+    output = capsys.readouterr()
+    assert output.out == ""
+    (line,) = output.err.splitlines()
+    problem = json.loads(line)
+    assert problem["code"] == "trains_unconfirmed"
+    assert "train" in problem["detail"] and "--start-trains" in problem["detail"]
+    assert not host.jobs(project=project)
+    assert not (tmp_path / "reaching" / "results").exists()
+
+    assert main([*invoke, "--start-trains"]) == 0
+    output = capsys.readouterr()
+    assert not output.err
+    admitted = json.loads(output.out)["items"]
+    assert [item["disposition"] for item in admitted] == ["admitted"] * 5
+    for item in admitted:
+        job = wait_until(lambda: job_row(host, item["job_id"], "succeeded") or job_row(host, item["job_id"], "failed"))
+        assert job["state"] == "succeeded", job["outcome"]
+    assert main(invoke) == 0
+    output = capsys.readouterr()
+    assert not output.err
+    rerun = json.loads(output.out)["items"]
+    assert [item["disposition"] for item in rerun] == ["reused"] * 2 + ["admitted"] * 3
+    for old, new in zip(admitted[2:], rerun[2:], strict=True):
+        assert new["job_id"] != old["job_id"]
+        job = wait_until(lambda: job_row(host, new["job_id"], "succeeded") or job_row(host, new["job_id"], "failed"))
+        assert job["state"] == "succeeded", job["outcome"]
+
+
 def test_saved_operation_products_can_be_read_without_a_figure(host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
@@ -395,9 +742,9 @@ def test_saved_light_chain_reuses_exact_receipts_and_retains_a_stale_figure(host
         def revision():
             return expect(client.get(path)).json()["revision"]
 
-        def run(rev, name, *steps, reuse_completed=False):
+        def run(rev, name, *steps):
             return expect(client.post(f"{path}/train-runs", json={
-                "revision": rev, "token": token(name), "reuse_completed": reuse_completed,
+                "revision": rev, "token": token(name),
                 "run_keys": [{"variant": "default", "step": step, "row": "default"} for step in steps],
             }), 202).json()["items"]
 
@@ -499,8 +846,8 @@ def test_saved_light_chain_reuses_exact_receipts_and_retains_a_stale_figure(host
         assert main(["status", str(projects / project)]) == 0
         assert "bounds_scale" in capsys.readouterr().out
 
-        rerun = run(edited, "scoped-rerun", "analyze", "report", reuse_completed=True)
-        assert [item["disposition"] for item in rerun] == ["reused", "admitted", "admitted", "admitted"], rerun
+        rerun = run(edited, "scoped-rerun", "report")
+        assert [item["disposition"] for item in rerun] == ["reused"] * 3 + ["admitted"] * 3, rerun
         rerun_jobs = {job["id"]: job for job in terminal(9)}
         assert rerun_jobs[by_kind["evaluate"]["id"]] == by_kind["evaluate"]
         current, current_report = projection(edited)
@@ -525,9 +872,9 @@ def test_saved_light_chain_reuses_exact_receipts_and_retains_a_stale_figure(host
         assert capsys.readouterr().out.count(" reused ") == 6
         assert {job["id"] for job in host.jobs(project=project_id)} == set(rerun_jobs)
 
-        (replacement,) = run(revision(), "replace-train", "train")
-        assert replacement["disposition"] == "admitted"
-        (new_train,) = [job for job in terminal(10) if job["id"] == replacement["job_id"]]
+        assert main(["run", str(projects / project), "train"]) == 0
+        assert " admitted " in capsys.readouterr().out
+        (new_train,) = [job for job in terminal(10) if job["id"] not in rerun_jobs]
         assert new_train["request"] == by_kind["train"]["request"]
         assert main(["run", str(projects / project), "baseline"]) == 0
         (new_evaluate,) = [
@@ -612,7 +959,7 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(host, tm
             assert copy["disposition"] == "attached" and copy["job_id"] == evaluate["job_id"]
             window = plan(revision)["window_map"]
             waiting = {row["key"]["step"]: row for row in window["evaluations"]}
-            assert waiting["baseline"]["status"] == "waiting"
+            assert waiting["baseline"]["status"] == "queued"
             assert waiting["baseline"]["reason"] == "Waiting for Fit reaching controller."
             assert waiting["baseline"]["can_run"]
             assert not any(row.get("step") == "baseline" for row in window["problems"])

@@ -27,6 +27,7 @@ from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.planner.project_plan import compile_project
 from feedbax.project_folder import ProjectRevisionConflict, resave_project_declaration
+from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web.app import create_app
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.store_damage import writable_store_object
@@ -395,14 +396,11 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
     (changed,) = (entry for entry in drift.review if entry.state == "changed")
     assert changed.key.step == "report" and changed.path == "payload.blocks.0.markdown"
 
-    rejected, problems = call(
-        ["run", str(walkthrough), "report", "--json"], 1, StudioJobSubmission,
-    )
-    refused = [item for item in rejected.items if item.disposition == "rejected"]
-    assert refused
-    assert [(problem.code, problem.address) for problem in problems] == [
-        ("admission_rejected", item.run_key) for item in refused
-    ]
+    _, problems = call(["run", str(walkthrough), "report", "--json"], 2)
+    (unconfirmed,) = problems
+    assert (unconfirmed.code, unconfirmed.address) == ("trains_unconfirmed", "/runs")
+    assert "train" in unconfirmed.detail and "--start-trains" in unconfirmed.detail
+    assert not host.jobs(project=ProjectFolderLocation.selected(walkthrough).project_id)
 
     _edit(
         walkthrough, files, "velocity-analysis",
