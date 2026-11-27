@@ -237,6 +237,7 @@ def _prepare_model_rollout(
     documents: TrialDocuments, params: RolloutParameters, slot: SemanticModelSlot, coordinate: int,
     *, seed: int, registry: ApplicationRegistryBundle,
 ) -> PreparedRollout:
+    documents = documents.product_documents()
     initial = InitialModelSource(document=documents.model, seed=seed)
     return _prepare_weighted_rollout(
         initial, documents.task_source, documents.objective, documents.input_bindings,
@@ -375,6 +376,7 @@ def _prepare_synthesized_rollout(
 ) -> PreparedRollout:
     from feedbax.host.model_checkpoint import SemanticModelSlot
 
+    documents = documents.product_documents()
     slot = SemanticModelSlot.open_store(store, source.tree, source.encoding, components=registry.components)
     return _prepare_weighted_rollout(
         source.initial, documents.task_source, documents.objective, documents.input_bindings, params, slot,
