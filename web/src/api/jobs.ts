@@ -63,8 +63,8 @@ export function fetchSavedEvaluationObjective(project: string, input: StudioSave
     { contract: 'StudioSavedEvaluationRead', body: input });
 }
 
-export function fetchTrainMetricHistory(project: string, jobId: string, signal?: AbortSignal) {
-  const query = new URLSearchParams({ project });
+export function fetchTrainMetricHistory(project: string, jobId: string, intervals: number, signal?: AbortSignal) {
+  const query = new URLSearchParams({ project, intervals: String(intervals) });
   return readContract(`/api/jobs/${encodeURIComponent(jobId)}/training-metrics?${query}`, 'StudioTrainMetricHistory', { signal });
 }
 

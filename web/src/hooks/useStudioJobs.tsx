@@ -18,7 +18,7 @@ import {
   stopStudioJobs,
   warmStudioWorkers,
 } from '@/api/jobs';
-import type { StudioActivityJob, StudioJobEvent, StudioJobSnapshot, StudioTrainMetricHistory, TrainMetricUpdate } from '@/generated/studioContracts';
+import type { StudioActivityJob, StudioJobEvent, StudioJobSnapshot, StudioTrainMetricHistory } from '@/generated/studioContracts';
 import { studioFormat, studioName, studioRunStatus, studioStep } from '@/components/activity/studioVocabulary';
 import type { StudioJobCommand, StudioJobMessage, StudioJobPort } from '@/jobs/studioJobConnection';
 import { openJobPort } from '@/jobs/studioJobStream';
@@ -323,25 +323,28 @@ export function useStudioJobHistory(projectId: string | null) {
   return useQuery<StudioJobEvent[]>({ queryKey: historyKey(projectId), queryFn: skipToken });
 }
 
+/** The intervals a completed Train's retained metric history is read in: the resolution its chart draws. */
+const TRAIN_METRIC_INTERVALS = 256;
+
 /**
- * The retained per-update metrics of completed Train attempts, by attempt. An attempt whose history could not be read
- * maps to no updates, and `error` says why.
+ * The retained metric histories of completed Train attempts, by attempt. An attempt whose history could not be read
+ * maps to `null`, and `error` says why.
  */
 export function useTrainMetricHistories(projectId: string, jobIds: readonly string[]) {
   const attempts = JSON.stringify(jobIds);
   const combine = useCallback((results: UseQueryResult<StudioTrainMetricHistory>[]) => {
     const ids = JSON.parse(attempts) as string[];
     return {
-      retained: new Map(results.flatMap(({ data, isError }, index): [string, readonly TrainMetricUpdate[]][] =>
-        data ? [[ids[index], data.updates]] : isError ? [[ids[index], []]] : [])),
+      retained: new Map(results.flatMap(({ data, isError }, index): [string, StudioTrainMetricHistory | null][] =>
+        data ? [[ids[index], data]] : isError ? [[ids[index], null]] : [])),
       error: results.find(({ isError }) => isError)?.error,
       retry: () => { for (const result of results) if (result.isError) void result.refetch(); },
     };
   }, [attempts]);
   return useQueries({
     queries: jobIds.map((jobId) => ({
-      queryKey: ['train-metric-history', projectId, jobId] as const,
-      queryFn: ({ signal }: { signal: AbortSignal }) => fetchTrainMetricHistory(projectId, jobId, signal),
+      queryKey: ['train-metric-history', projectId, jobId, TRAIN_METRIC_INTERVALS] as const,
+      queryFn: ({ signal }: { signal: AbortSignal }) => fetchTrainMetricHistory(projectId, jobId, TRAIN_METRIC_INTERVALS, signal),
       staleTime: Infinity,
     })),
     combine,

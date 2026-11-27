@@ -96,7 +96,7 @@ it('reads every metric a method names, a vector metric as one series per element
     ]);
 });
 
-it('plots a completed attempt from its retained updates and the attempt it resumes from its intervals', () => {
+it('plots a retained attempt and the live attempt it resumes from as one metric', () => {
   const first = { job_id: 'first', continues: null };
   const latest = { job_id: 'latest', continues: first.job_id };
   const progress: [string, number, number | null][] = [['first', 0, null], ['first', 2, 0], ['latest', 2, null], ['latest', 5, 2]];
@@ -106,14 +106,18 @@ it('plots a completed attempt from its retained updates and the attempt it resum
       completed_updates: end, metrics: {},
       ...start !== null && { metric_interval: {
         start_exclusive: start, end_inclusive: end,
-        metrics: { loss: { count: end - start, mean: 9, min: 8, max: 10, last: 8 } },
+        metrics: { terms: { effort: { count: end - start, mean: 9, min: 8, max: 10, last: 8 } } },
       } },
     },
   }));
-  const retained = new Map([['latest', [3, 4, 5].map((update) => ({ update, metrics: { loss: update } }))]]);
+  const retained = new Map([['latest', {
+    job_id: 'latest', start_exclusive: 2, ends: [3, 5],
+    metrics: [{ path: ['terms', 'effort'], mean: [3, 4.5], min: [3, 4], max: [3, 5], final: 5 }],
+  }]]);
 
-  const { metrics: [loss] } = studioRunHistory(latest, [first, latest], events, retained);
-  expect(loss.points.map(({ jobId, end, elements: [reading] }) => [jobId, end, reading?.value])).toEqual([
-    ['first', 2, 9], ['latest', 3, 3], ['latest', 4, 4], ['latest', 5, 5],
+  const { metrics } = studioRunHistory(latest, [first, latest], events, retained);
+  expect(metrics).toHaveLength(1);
+  expect(metrics[0].points.map(({ jobId, start, end, elements: [reading] }) => [jobId, start, end, reading?.value])).toEqual([
+    ['first', 0, 2, 9], ['latest', 2, 3, 3], ['latest', 3, 5, 4.5],
   ]);
 });
