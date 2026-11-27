@@ -2007,7 +2007,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
               if (!owner || !found) return [];
               const provenance = trainRuns.get(id)?.result?.provenance ?? trainRuns.get(id)?.previous?.provenance;
               return [{
-                id, label: studioFormat('stepRun', { step: owner.label, run: found.label }),
+                id, label: owner.runs.length > 1 ? studioFormat('stepRun', { step: owner.label, run: found.label }) : owner.label,
                 lastSeconds: provenance ? (Date.parse(provenance.ended_at) - Date.parse(provenance.started_at)) / 1000 : undefined,
               }];
             })}
