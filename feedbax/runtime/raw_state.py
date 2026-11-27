@@ -33,6 +33,7 @@ class BoundStateValue:
     field: RetainedStateField
     read: Callable[[State, dict | None], jax.Array]
     owner: tuple[str, ...]
+    model_delay: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -260,6 +261,7 @@ def _bind_carries(graph: Graph, authored: GraphSpec, scope: tuple[str, ...]) -> 
                 ),
                 _delay_reader(target, scope, delay.model_wire_id, leaf, layout.steps, index),
                 scope,
+                (delay.model_wire_id, delay.model_delay_id),
             ))
     return tuple(delays) + tuple(
         BoundStateValue(
@@ -268,7 +270,7 @@ def _bind_carries(graph: Graph, authored: GraphSpec, scope: tuple[str, ...]) -> 
                 (f"{'/'.join((*scope, node))}:{state.axis}",), state.units, space=state.space,
             ),
             _carry_reader((node, port), scope),
-            scope,
+            (*scope, node),
         )
         for (node, port), state in state_loops.items()
     )

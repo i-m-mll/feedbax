@@ -19,8 +19,8 @@ from feedbax.compiler.model_reset import ModelResetError
 from feedbax.contracts.expression_values import Level, Problem, ProblemCode
 from feedbax.contracts.graph import GraphSpec
 from feedbax.contracts.model_address import (
-    ComponentElement, ComponentPortAddress, FieldElement, InputBoundaryEnd, ModelAddress, OutputBoundaryEnd,
-    PortElement, WireElement,
+    AttachmentElement, ComponentElement, ComponentPortAddress, FieldElement, InputBoundaryEnd, ModelAddress,
+    OutputBoundaryEnd, PortElement, WireElement,
 )
 from feedbax.contracts.model_values import SignalLeafPath
 from feedbax.execution.trial_execution import sample_evaluation_trials, sample_trial
@@ -30,7 +30,7 @@ from feedbax.runtime._signal_schedule import ScopedPort, SignalSchedule, SignalS
 from feedbax.runtime.graph import (
     Graph, GraphSignalEdits, GraphTraceRequest, _nested_cycle_key, _select_state_path, signal_leaf_value,
 )
-from feedbax.runtime.raw_state import StateLayoutError, bind_raw_state
+from feedbax.runtime.raw_state import BoundStateValue, StateLayoutError, bind_raw_state
 from feedbax.tasks.document import PendingTrial, TaskParameters, Trial
 
 
@@ -355,7 +355,7 @@ def _state_layout(model, graph, state, carry, *, excluding=()):
         state, carry = structure.unflatten(leaves)
         return state, _state_samples(graph, state, carry)
 
-    return tuple(parts), capture, replace
+    return tuple(parts), capture, replace, tuple(item for item, _ in indexes)
 
 
 def _concrete_signal(parameters, signal: _Signal, address: ModelAddress):
@@ -502,7 +502,7 @@ def _linearize(model, task, inputs, outputs, openings, about):
         graph, task.inits, key=key, inputs=external, input_series=True, reset_values=task.variables,
     )
     state, carry = reset.state, reset.cycle_init
-    layout, capture, restore = _state_layout(model, graph, state, carry)
+    layout, capture, restore, _ = _state_layout(model, graph, state, carry)
 
     schedule = resolve_signal_schedule(model.resolution.graph)
     opened = frozenset(_actual(graph, schedule, _Signal(_opened_port(model, item), "input")).port for item in openings)
@@ -563,6 +563,7 @@ class _Excitation:
 class _Cut:
     scope: tuple[str, ...]
     measurement: _Signal
+    measurement_address: ModelAddress
     reference: _Signal
     reference_address: ModelAddress
     excitations: tuple[_Excitation, ...]
@@ -641,7 +642,7 @@ def _cut_controller(model: PreparedTrialExecution, controller: ModelAddress, gra
     drives = _drive_bindings(model, graph, schedule, ((command_at, command), *(
         (item.address, item.signal) for item in excitations
     )))
-    return _Cut(path, measurement, reference, reference_at, tuple(excitations), drives, tuple(probes), means)
+    return _Cut(path, measurement, measurement_at, reference, reference_at, tuple(excitations), drives, tuple(probes), means)
 
 
 def _external(model: PreparedTrialExecution, trial: Trial) -> dict:
@@ -659,6 +660,37 @@ def _agree(actual, expected) -> bool:
 
 def _tree_agree(actual, expected) -> bool:
     return all(_agree(left, right) for left, right in zip(jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True))
+
+
+def _state_holder(model: PreparedTrialExecution, value: BoundStateValue) -> ModelAddress:
+    if value.model_delay is None:
+        return _owner_address(model, value.owner)
+    wire, delay = value.model_delay
+    return ModelAddress(composites=value.owner, element=AttachmentElement(
+        kind="attachment", parent=WireElement(kind="wire", id=wire), id=delay,
+    ))
+
+
+def _require_constant_plant(
+    model: PreparedTrialExecution, cut: _Cut, matrices: tuple[jax.Array, ...],
+    layout: tuple[StateCoordinates, ...], holders: tuple[BoundStateValue, ...],
+) -> None:
+    series = tuple((name, np.asarray(values)) for name, values in zip(("A", "B", "H", "D"), matrices, strict=True))
+    if all(_agree(values, values[0]) for _, values in series):
+        return
+    for step in range(1, len(series[0][1])):
+        for name, values in series:
+            if _agree(values[step], values[0]):
+                continue
+            address = cut.measurement_address
+            if name in {"A", "B"}:
+                row = next(
+                    index for index, (current, initial) in enumerate(zip(values[step], values[0], strict=True))
+                    if not _agree(current, initial)
+                )
+                value = next(holder for coordinates, holder in zip(layout, holders, strict=True) if coordinates.stop > row)
+                address = _state_holder(model, value)
+            raise _Refused(f"The plant's {name} matrix first changes at zero-based step {step}.", address)
 
 
 def _stack_jacobians(jac, drive: _Drive):
@@ -714,7 +746,7 @@ def _lower(model: PreparedTrialExecution, controller: ModelAddress):
         )
 
     first = reset(origin, key)
-    layout, capture, restore = _state_layout(model, graph, first.state, first.cycle_init, excluding=cut.scope)
+    layout, capture, restore, holders = _state_layout(model, graph, first.state, first.cycle_init, excluding=cut.scope)
     x0 = capture(first.state, first.cycle_init)
     n = x0.size
     if not n:
@@ -800,8 +832,7 @@ def _lower(model: PreparedTrialExecution, controller: ModelAddress):
             raise _Refused("The reference depends on plant state or command.", cut.reference_address)
 
     B, D = Bs[:, :, :m], Ds[:, :, :m]
-    if not all(_agree(parts, parts[0]) for parts in (As, B, Hs, D)):
-        raise _Refused("Linear synthesis currently requires time-invariant plant matrices.", controller)
+    _require_constant_plant(model, cut, (As, B, Hs, D), layout, holders)
     A, B, H, D = As[0], B[0], Hs[0], D[0]
 
     state_traces = tuple(trace for trace in execution.observations if trace.kind == "state_path")
@@ -836,7 +867,7 @@ def _lower(model: PreparedTrialExecution, controller: ModelAddress):
     )
     _verify_synthesis_trials(
         model, cut, reset, bases, capture, sample_steps, jacobians, observe, x0, (A, B, H, D),
-        X, Y, centred, xs, us, values, time,
+        X, Y, centred, xs, us, values, time, layout, holders,
     )
     inputs = _linear_inputs(cut, dynamics, trial_bases, external, time, key, xs, values, As, Bs, Hs, Ds, f0, y0)
     return LinearProblem(A, B, H, D, centred, inputs, x0, X, Y, identified, steps, execution.task.period, layout)
@@ -939,7 +970,7 @@ def _reference_maps(
 
 def _verify_synthesis_trials(
     model, cut, reset, bases, capture, sample_steps, jacobians, observe, x0, matrices,
-    X, Y, cost, xs, us, values, time,
+    X, Y, cost, xs, us, values, time, layout, holders,
 ):
     objective, source = model.objective, model.execution.task
     assert objective is not None
@@ -969,7 +1000,9 @@ def _verify_synthesis_trials(
         external = _external(model, trial)
         baseline = bases(initial, external, trial_key)
         (a, b), (h, d) = jacobians(*baseline, external, time, trial_key, xs, values)
-        if not all(_agree(actual, expected) for actual, expected in zip((a, b[:, :, :m], h, d[:, :, :m]), matrices, strict=True)):
+        trial_matrices = (a, b[:, :, :m], h, d[:, :, :m])
+        _require_constant_plant(model, cut, trial_matrices, layout, holders)
+        if not all(_agree(actual, expected) for actual, expected in zip(trial_matrices, matrices, strict=True)):
             raise _Refused("The open-loop plant matrices vary between trials.", cut.reference_address)
         _, samples = sample_steps(*baseline, external, time, trial_key, xs, values)
         ref = samples[_REFERENCE].reshape((len(time), -1))
