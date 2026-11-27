@@ -414,9 +414,8 @@ export interface StudioSavedMachineQuoteRequest {
 }
 
 export interface StudioRunRefusal {
-  code: "cannot_run" | "trains_unconfirmed" | "other_machine";
+  code: "trains_unconfirmed";
   run_keys: StudioSavedTrainKey[];
-  reason?: string | null;
 }
 
 export interface StudioMachineApproval {
@@ -7351,9 +7350,8 @@ export const StudioSavedMachineQuoteRequestSchema: z.ZodType<StudioSavedMachineQ
 export const StudioRunRefusalSchema: z.ZodType<StudioRunRefusal> = z.lazy(() =>
   z
     .object({
-      "code": z.union([z.literal("cannot_run"), z.literal("trains_unconfirmed"), z.literal("other_machine")]),
+      "code": z.literal("trains_unconfirmed"),
       "run_keys": z.array(StudioSavedTrainKeySchema),
-      "reason": z.string().nullable().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<StudioRunRefusal>;
