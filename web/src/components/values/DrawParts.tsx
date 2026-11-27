@@ -42,7 +42,7 @@ export function DrawParts({ model, draw }: { model: FieldModel; draw: DrawDraft 
   const parts: FieldModel[] = [
     {
       ...base, id: model.id + '.family', label: studioName('family'), text: null, value: draw.family,
-      type: { kind: 'choice', options: families.map(({ id, label }) => ({ value: id, label: label ?? id })) },
+      type: { kind: 'choice', options: families.map(({ id, label }) => ({ value: id, label })) },
       commit: commit && ((edit) => {
         const chosen = edit.kind === 'set' && families.find(({ id }) => id === edit.value);
         return chosen && chosen.id !== draw.family ? write(withFamily(model, draw, chosen)) : Promise.resolve(undefined);
