@@ -22,7 +22,7 @@ import { LibraryList, type LibraryItem } from '@/features/projectWindow/LibraryL
 import { bindStudioCommand } from '@/features/projectWindow/studioCommands';
 import {
   AnalysisDocumentSchema, type AnalysisDocument, type InputBinding, type JsonPrimitive, type JsonValue, type OperationElement,
-  type ParamSchema, type PresentationPosition, type StudioAnalyzeAuthoring, type StudioAnalyzeChange, type StudioProjectSnapshot,
+  type ParamSchema, type PresentationPosition, type StudioAnalyzeAuthoring, type StudioAnalyzeChange, type StudioAnalyzeDeclare, type StudioProjectSnapshot,
   type StudioSavedTrainKey, type StudioSavedTrainRuns, type SubsetTerms, type TrialMeanSelection,
 } from '@/generated/studioContracts';
 import { authoredPointer } from './authoredEdits';
@@ -34,7 +34,7 @@ import { outputName, type PlanStepView } from '@/features/pipeline/planView';
 import { heldElementKeys } from './analysisElements';
 import { labelOf, shownDocuments } from './memberLabels';
 import { keyUnavailable } from './projectMemberName';
-import { AnalyzeElementInputs } from './AnalyzeReferences';
+import { AnalyzeElementInputs, roleReaders } from './AnalyzeReferences';
 import { SelectionRule } from './SelectionRule';
 import { changedSelections, selectionProblems, stepSelections, withSubsetTerms } from './selectionEdits';
 import { documentBinding, InputEditor } from './InputEditor';
@@ -314,6 +314,10 @@ export function useManagedAnalyze({
     if (!key) return;
     void perform((current) => save(current, humanizeLabel(role), { kind: 'wire', element, role, source }), canEdit, [element, role]);
   }
+  function declare(element: string, role: string, binding: StudioAnalyzeDeclare['binding']) {
+    if (!key) return;
+    void perform((current) => save(current, humanizeLabel(role), { kind: 'declare', element, role, binding }), canEdit, [element, role]);
+  }
   function bind(role: string, binding: InputBinding) {
     if (!key) return;
     void perform(async (current) => {
@@ -499,7 +503,11 @@ export function useManagedAnalyze({
     {selected && document && (operation ?? figure) && <AnalyzeElementInputs document={document} element={selected} roles={roles}
       inputs={(operation ?? figure)!.inputs} declarations={declarations} outputs={outputs} picking={selection}
       sources={catalog?.document === document ? catalog.sources[selected] ?? {} : {}}
-      refusal={(role) => roleRefusal(selected, role)} onWire={canEdit ? (role, source) => wire(selected, role, source) : undefined} />}
+      readers={inputRoles && key && roleReaders({
+        roles: inputRoles, self: key.step, steps, project: saved.project, documents: shownDocuments(draft), inputs: step?.inputs ?? {},
+      })}
+      refusal={(role) => roleRefusal(selected, role)} onWire={canEdit ? (role, source) => wire(selected, role, source) : undefined}
+      onDeclare={canEdit ? (role, binding) => declare(selected, role, binding) : undefined} />}
     {selectedProblems.map((problem) => <ProblemRow key={problem.path + problem.detail} problem={problem} />)}
     {shownStatus && <p role="status">{studioRunStatus(shownStatus.status)}
       {shownStatus.status === 'failed' && shownStatus.reason

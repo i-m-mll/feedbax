@@ -16,7 +16,9 @@ from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, Stor
 from feedbax.contracts.operation import (
     DatasetInputPort,
     DatasetPort,
+    ModelPort,
     OperationDefinition,
+    TaskPort,
     WholeDimensions,
     operation_input_port, require_dataset_fields,
     require_dataset_port,
@@ -34,6 +36,7 @@ from feedbax.contracts.semantic_values import model_state_address
 from feedbax.contracts.studio_analyze import (
     StudioAnalyzeAddFigureLayer,
     StudioAnalyzeAuthoring,
+    StudioAnalyzeDeclare,
     StudioAnalyzeEdit,
     StudioAnalyzeFigureValues,
     StudioAnalyzeRemove,
@@ -44,6 +47,7 @@ from feedbax.contracts.studio_analyze import (
     StudioFigureLayerValues,
 )
 from feedbax.contracts.studio_place import path_parts, task_start
+from feedbax.contracts.studio_project import AuthoredFileAddress, StudioProjectFilePatch
 from feedbax.jobs import JobConflict, JobNotFound
 from feedbax.planner.project_plan import EVALUATION_MODEL, PlannedAnalyzeRun, PlannedRun, ProjectPlan, RunKey, compile_project
 from feedbax.plot.templates import FigureTemplateRegistry
@@ -79,6 +83,13 @@ def _analysis(project: Project, document: str) -> AnalysisDocument:
     if isinstance(composed, ProjectDiagnostic):
         raise ValueError(composed.detail)
     return AnalysisDocument.model_validate(composed.payload)
+
+
+def _composed_payload(project: Project, document: str) -> Payload:
+    composed = compose_document(project.documents.get, document)
+    if isinstance(composed, ProjectDiagnostic) or not isinstance(composed.payload, dict):
+        raise ValueError(f"{member_name(project.documents, document)} cannot be composed.")
+    return composed.payload
 
 
 def _catalog_analysis(project: Project, document: str) -> AnalysisDocument | None:
@@ -194,25 +205,88 @@ def _removal(analysis: AnalysisDocument, element: str) -> list[DocumentEdit]:
     return edits
 
 
+def _operation_port(analysis: AnalysisDocument, element: str, role: str, registry: OperationRegistry):
+    operation = analysis.operations[element]
+    expected = registry.resolve(operation.operation).value.definition.inputs.get(role)
+    if expected is None:
+        raise ValueError(f"Unknown operation input {role!r}.")
+    return expected
+
+
 def _wire_edit(
     analysis: AnalysisDocument, wire: StudioAnalyzeWire, registry: OperationRegistry, states: DatasetPort | None,
 ):
     family = "operations" if wire.element in analysis.operations else "views"
-    source = _port(wire.source, analysis, registry, states)
     if family == "operations":
-        operation = analysis.operations[wire.element]
-        expected = registry.resolve(operation.operation).value.definition.inputs.get(wire.role)
-        if expected is None:
-            raise ValueError(f"Unknown operation input {wire.role!r}.")
-        if not isinstance(expected, DatasetPort):
-            raise ValueError(f"Operation input {wire.role!r} does not accept a dataset.")
-        require_dataset_port(source, expected)
+        expected = _operation_port(analysis, wire.element, wire.role, registry)
+        if isinstance(expected, ModelPort | TaskPort):
+            declared = analysis.inputs.get(wire.source.input) if isinstance(wire.source, StepInput) else None
+            if declared is None or declared.kind != expected.kind:
+                raise ValueError(f"Choose a {expected.kind} for {wire.role!r}.")
+        else:
+            require_dataset_port(_port(wire.source, analysis, registry, states), expected)
     elif wire.element not in analysis.views:
         raise ValueError(f"Unknown figure {wire.element!r}.")
     return family, SetProjectValue(
         op="replace", path=pointer((family, wire.element, "inputs", wire.role)),
         value=wire.source.model_dump(mode="json"),
     )
+
+
+def _declaration(
+    project: Project, payload: Payload, analysis: AnalysisDocument, change: StudioAnalyzeDeclare,
+    chosen: frozenset[str], registry: OperationRegistry,
+) -> tuple[str, list[DocumentEdit], list[StudioProjectFilePatch]]:
+    """The input ``change`` wires its role to, the document edits that declare it and wire the role, and the step
+    patches that bind it for the ``chosen`` steps."""
+    if change.element not in analysis.operations:
+        raise ValueError(f"Unknown operation {change.element!r}.")
+    expected = _operation_port(analysis, change.element, change.role, registry)
+    if not isinstance(expected, ModelPort | TaskPort):
+        raise ValueError(f"Operation input {change.role!r} reads a dataset.")
+    binding = change.binding.model_dump(mode="json", exclude_none=True)
+    steps = [project.steps[step] for step in sorted(chosen)]
+
+    def bound(name: str) -> bool:
+        return all(
+            (value := step.inputs.get(name)) is not None and not isinstance(value, list)
+            and value.model_dump(mode="json", exclude_none=True) == binding
+            for step in steps
+        )
+
+    name = next((
+        name for name, declared in analysis.inputs.items() if declared.kind == expected.kind and bound(name)
+    ), None)
+    edits: list[DocumentEdit] = []
+    files: list[StudioProjectFilePatch] = []
+    if name is None:
+        name = generated_name(change.role, lambda name: name in analysis.inputs or any(name in step.inputs for step in steps))
+        declaration = {"kind": expected.kind}
+        edits.append(
+            SetProjectValue(op="add", path=pointer(("inputs", name)), value=declaration) if "inputs" in payload
+            else SetProjectValue(op="add", path=pointer(("inputs",)), value={name: declaration})
+        )
+        files = [
+            StudioProjectFilePatch(address=AuthoredFileAddress(kind="step", id=step_id), patches=[
+                SetProjectValue(op="add", path=pointer(("inputs", name)), value=binding) if step.inputs
+                else SetProjectValue(op="add", path=pointer(("inputs",)), value={name: binding}),
+            ])
+            for step_id, step in zip(sorted(chosen), steps)
+        ]
+    edits.append(SetProjectValue(
+        op="replace", path=pointer(("operations", change.element, "inputs", change.role)), value={"input": name},
+    ))
+    return name, edits, files
+
+
+def _review_declaration(plan: ProjectPlan, key: RunKey, name: str, change: StudioAnalyzeDeclare) -> None:
+    """Refuse a declared input the plan of the stored edit cannot read on ``key``'s run."""
+    paths = (f"inputs.{name}", f"payload.operations.{change.element}.inputs.{change.role}")
+    for problem in plan.diagnostics:
+        if problem.step == key.step and problem.variant in (None, key.variant) and problem.row in (None, key.row) and any(
+            problem.path == path or problem.path.startswith(f"{path}.") for path in paths
+        ):
+            raise ValueError(problem.detail)
 
 
 def _review_wire(
@@ -293,7 +367,7 @@ def analyze_edit(
     plan: ProjectPlan,
     key: RunKey,
     document: str,
-    change: StudioAnalyzeWire | StudioAnalyzeEdit | StudioAnalyzeRemove | StudioAnalyzeReset,
+    change: StudioAnalyzeWire | StudioAnalyzeDeclare | StudioAnalyzeEdit | StudioAnalyzeRemove | StudioAnalyzeReset,
     chosen: frozenset[str],
     registry: OperationRegistry,
     states: DatasetPort | None,
@@ -313,10 +387,16 @@ def analyze_edit(
     if key.step not in chosen or not chosen <= lit_steps(project.documents, users, document):
         raise ValueError("The chosen steps no longer match this document.")
     family = None
+    declared = None
+    bindings: list[StudioProjectFilePatch] = []
     if isinstance(change, StudioAnalyzeWire):
         analysis = _analysis(project, document)
         family, edit = _wire_edit(analysis, change, registry, states)
         edits: list[DocumentEdit] = [edit]
+    elif isinstance(change, StudioAnalyzeDeclare):
+        declared, edits, bindings = _declaration(
+            project, _composed_payload(project, document), _analysis(project, document), change, chosen, registry,
+        )
     elif isinstance(change, StudioAnalyzeEdit):
         edits = list(change.edits)
     elif isinstance(change, StudioAnalyzeRemove):
@@ -325,13 +405,15 @@ def analyze_edit(
         edits = base_value_edits(project, document, change.paths)
     stored = document_write(
         project, document, edits, chosen, users, adapt=lambda payload: _parameter_edits(payload, edits, registry),
-    )
+    ).then(bindings)
     if not (stored.files or stored.created):
         return stored, plan
     candidate = preview_stored(project, stored)
     reviewed = compile_candidate(candidate) if compile_candidate is not None else compile_project(candidate, operations=registry)
     if family is not None:
         _review_wire(reviewed, key, analysis, family, change, states)
+    if declared is not None:
+        _review_declaration(reviewed, key, declared, change)
     return stored, reviewed
 
 
