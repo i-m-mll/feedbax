@@ -117,7 +117,7 @@ class AddNoise(Component):
     )
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"input": PortType(dtype="any")}, outputs={"output": PortType(dtype="any")}
+        inputs={"input": PortType(label="Input", dtype="any")}, outputs={"output": PortType(label="Output", dtype="any")}
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         output_prototype_fn=input_passthrough_output_prototype
@@ -364,8 +364,8 @@ def _vector_transform_output_prototype(
 
 
 _VECTOR_PORT_TYPES = PortTypeSpec(
-    inputs={"input": PortType(dtype="vector")},
-    outputs={"output": PortType(dtype="vector")},
+    inputs={"input": PortType(label="Input", dtype="vector")},
+    outputs={"output": PortType(label="Output", dtype="vector")},
 )
 
 

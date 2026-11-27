@@ -54,8 +54,8 @@ class AnalyticalMusculoskeletalPlant(Mechanics, Component):
     )
     component_sources = _PRESENTATION_SOURCES
     ports = Ports(
-        inputs={"excitation": PortType(dtype="vector")},
-        outputs={"effector": PortType(dtype="vector"), "state": PortType(dtype="state")},
+        inputs={"excitation": PortType(label="Excitation", dtype="vector")},
+        outputs={"effector": PortType(label="Effector", dtype="vector"), "state": PortType(label="State", dtype="state")},
     )
     config_bindings = (
         ConfigBinding(path="backend.n_substeps", name="n_steps"),

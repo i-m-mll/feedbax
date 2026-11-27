@@ -34,6 +34,8 @@ class LinearController(GraphTemplate):
     config = LinearControllerSettings
     model_name = "Linear Controller"
     model_input_defaults = {"reference": [0.0]}
+    input_port_labels = {"measurement": "Measurement", "reference": "Reference"}
+    output_port_labels = {"command": "Command", "estimate": "Estimate"}
     component_options = ComponentOptions(
         is_composite=True,
         template_id="feedbax.templates.linear_controller",

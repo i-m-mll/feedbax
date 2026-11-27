@@ -38,24 +38,28 @@ class Change:
 
 @dataclass(frozen=True, init=False)
 class History:
+    first_revision: int
     changes: tuple[Change, ...]
     source: Path | None
 
-    def __init__(self, *changes: Change):
-        if tuple(change.destination for change in changes) != tuple(range(2, len(changes) + 2)):
+    def __init__(self, *changes: Change, first_revision: int = 1):
+        require_revision(first_revision)
+        expected = range(first_revision + 1, first_revision + len(changes) + 1)
+        if tuple(change.destination for change in changes) != tuple(expected):
             raise ValueError(
-                "Change destinations must be consecutive explicit integers starting at 2"
+                "Change destinations must be consecutive explicit integers after the first revision"
             )
         frame = inspect.currentframe().f_back
         filename = frame.f_code.co_filename
         object.__setattr__(
             self, "source", None if filename.startswith("<") else Path(filename).resolve()
         )
+        object.__setattr__(self, "first_revision", first_revision)
         object.__setattr__(self, "changes", changes)
 
     @property
     def revision(self):
-        return len(self.changes) + 1
+        return self.first_revision + len(self.changes)
 
     def endpoints(self, namespace: str, current_name: str):
         names = {self.revision: current_name}

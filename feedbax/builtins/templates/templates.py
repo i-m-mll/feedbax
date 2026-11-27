@@ -502,6 +502,7 @@ class SimpleFeedbackConfig(BaseModel):
 class RecurrentController(GraphTemplate):
     """Explicit Concatenate, recurrent cell, and readout controller graph."""
 
+    input_port_labels = {"input": "Input", "feedback": "Feedback"}
     config = RecurrentControllerConfig
     component_options = ComponentOptions(
         is_composite=True,
@@ -518,6 +519,7 @@ class RecurrentController(GraphTemplate):
 class SimpleFeedbackLoop(GraphTemplate):
     """Feedback channel, controller, efferent path, and mechanics loop."""
 
+    input_port_labels = {"input": "Input"}
     config = SimpleFeedbackConfig
     component_options = ComponentOptions(
         is_composite=True,

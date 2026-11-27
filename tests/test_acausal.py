@@ -88,7 +88,7 @@ def test_duplicate_through_equation_definition_rejected() -> None:
 def test_unresolved_through_dependency_rejected_during_assembly() -> None:
     broken = AcausalElement(name="broken")
     broken.ports["flange"] = AcausalPort(
-        name="flange",
+        name="flange", label="Flange",
         domain=Domain.TRANSLATIONAL,
         across_vars=("pos", "vel"),
         through_var="force",

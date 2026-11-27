@@ -251,6 +251,7 @@ def _prepare_train(
     from feedbax.training.method_runtime import TrainingLoop, initialize_method, stack_replicas
     from feedbax.host.model_checkpoint import SemanticModelSlot, SemanticModelWriter
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+    from feedbax.persistence.canonical_train import _resolve_trial
     from feedbax.training.train_driver import TrainSchedule, carries_method_state, train_start_clock
     from feedbax.validity.recording import numerical_work
 
@@ -265,7 +266,6 @@ def _prepare_train(
     imported_model = None
     synthesized = None
     if producer is None and (reference := launch.canonical_request.model) is not None:
-        from feedbax.persistence.canonical_train import _resolve_trial
         from feedbax.persistence.model_input import read_synthesized_model
 
         phase("restoring")
@@ -276,7 +276,7 @@ def _prepare_train(
             synthesized_slot = SemanticModelSlot.open_store(
                 store, synthesized.tree, synthesized.encoding, components=registries.components,
             )
-            synthesis_graph = _resolve_trial(synthesis, registries).graph
+            synthesis_graph = _resolve_trial(synthesis.trial_documents.product_documents(), registries).graph
         if len(synthesized_slot.replica_ids) != config.replicates:
             raise ValueError("/training_config/replicates: A Synthesize model contains one replica.")
         replica_ids = synthesized_slot.replica_ids
@@ -312,6 +312,11 @@ def _prepare_train(
 
     phase("building")
     graph = trial.graph.graph
+    product_documents = spec.trial_documents.product_documents()
+    product_trial = trial
+    if product_documents is not spec.trial_documents:
+        with numerical_work():
+            product_trial = _resolve_trial(product_documents, registries)
     model_assets = restored.model.provider if restored is not None else (
         synthesized_slot.provider if synthesized is not None else (
             imported_slot.provider if imported is not None else model_artifact_provider(graph)
@@ -332,16 +337,12 @@ def _prepare_train(
     models = templates
     if restored is not None:
         source_spec = source_spec or spec
-        documents = source_spec.trial_documents
-        source_graph = trial.graph
-        variant = None
-        if documents != spec.trial_documents:
-            from feedbax.persistence.canonical_train import _resolve_trial
-
+        documents = source_spec.trial_documents.product_documents()
+        source_graph = product_trial.graph
+        if documents != product_documents:
             with numerical_work():
-                source_graph = _resolve_trial(source_spec, registries).graph
-            if source_graph.graph != trial.graph.graph:
-                variant = trial.graph
+                source_graph = _resolve_trial(documents, registries).graph
+        variant = trial.graph if source_graph.graph != trial.graph.graph else None
         model_source = CheckpointModelSource(
             tree=restored.model.tree,
             encoding=restored.model.encoding,
@@ -386,6 +387,18 @@ def _prepare_train(
     writer = SemanticModelWriter.for_graph(graph, model_assets, registries.components)
     if writer is None:
         raise ValueError("Managed Train requires a graph with semantic checkpoint model owners.")
+    if product_trial is not trial:
+        with numerical_work():
+            template = product_trial.realize(
+                initialization_key=model_initialization_key(spec.seed, replica_ids[0]),
+                artifact_provider=model_assets,
+            )
+        if isinstance(template, tuple):
+            problem = template[0]
+            raise ValueError("/set_fields/" + "/".join(map(str, problem.path)) + ": " + problem.reason)
+        writer = writer.with_product_template(
+            product_trial.graph.graph, template.executable.graph, components=registries.components,
+        )
     execution, objective = paired[0].execution, paired[0].objective
     assert objective is not None
     with numerical_work():

@@ -13,14 +13,14 @@ from feedbax.component_registry import ComponentRegistry
 from feedbax.component_registry.declarations import DeclaredComponent
 from feedbax.contracts.acausal import EquationsDomain
 from feedbax.contracts.acausal_interface import is_acausal_type
-from feedbax.contracts.component import ComponentDefinition
+from feedbax.contracts.component import ComponentDefinition, PortTypeSpec
 from feedbax.contracts.graph import GraphSpec, WireSpec
 from feedbax.contracts.model_address import ComponentPortEnd, InputBoundaryEnd, OutputBoundaryEnd
 from feedbax.contracts.model_document import (
     CompositeComponent, DelayAttachment, DelayInitialWire, GraphInterior, LeafComponent,
     InputDefault, ModelDocument, ModelPorts, ModelTime, ModelWire, SignalInput, SignalOutput, SignalType,
 )
-from feedbax.contracts.portable import GraphTemplate
+from feedbax.contracts.portable import GraphTemplate, graph_port_contract
 
 
 def instantiate_model_template(name: str, registry: ComponentRegistry, period: float) -> CompositeComponent:
@@ -65,7 +65,7 @@ def _template_component(
     is_graph_template = owner is not None and issubclass(owner, GraphTemplate)
     defaults = owner.model_input_defaults if is_graph_template else {}
     name = (owner.model_name if is_graph_template else None) or declaration.name.rsplit(".", 1)[-1]
-    return _composite(name, graph, registry, period, input_defaults=defaults)
+    return _composite(name, graph, registry, period, input_defaults=defaults, port_types=declaration.port_types)
 
 
 def _component_end(node: str, port: str) -> ComponentPortEnd:
@@ -74,7 +74,7 @@ def _component_end(node: str, port: str) -> ComponentPortEnd:
 
 def _composite(
     name: str, graph: GraphSpec, registry: ComponentRegistry, period: float | None,
-    *, input_defaults: Mapping[str, JsonValue] | None = None,
+    *, input_defaults: Mapping[str, JsonValue] | None = None, port_types: PortTypeSpec | None = None,
 ) -> CompositeComponent:
     if period is not None and graph.step_seconds not in (None, period):
         raise ValueError(f"The template {name} requires its own step length")
@@ -162,17 +162,22 @@ def _composite(
         wires[key] = ModelWire(source=_component_end(node, source), target=OutputBoundaryEnd(owner="outputs", port=port))
     if len(wires) != len(graph.wires) + len(graph.input_bindings) + len(graph.output_bindings):
         raise ValueError(f"The template {name} repeats a wire")
+    if port_types is None:
+        port_types = graph_port_contract(graph, registry=registry).types
     component = CompositeComponent(
         kind="composite", name=name,
         ports=ModelPorts(
             inputs=tuple(
                 SignalInput(
-                    id=port, name=port, type=SignalType(),
+                    id=port, name=port_types.inputs[port].label, type=SignalType(),
                     default=InputDefault(value=defaults[port]) if port in defaults else None,
                 )
                 for port in graph.input_ports
             ),
-            outputs=tuple(SignalOutput(id=port, name=port, type=SignalType()) for port in graph.output_ports),
+            outputs=tuple(
+                SignalOutput(id=port, name=port_types.outputs[port].label, type=SignalType())
+                for port in graph.output_ports
+            ),
         ),
         interior=GraphInterior(components=components, wires=wires),
     )
