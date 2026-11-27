@@ -859,7 +859,7 @@ class Clamp(Component):
 class Constant(Component):
     """Constant value output."""
 
-    model_facts = ModelFacts(checkpointable=False)
+    model_facts = ModelFacts()
 
     ports: ClassVar[Ports] = Ports(inputs={}, outputs={"output": PortType(dtype="any")})
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
