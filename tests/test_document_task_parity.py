@@ -613,7 +613,7 @@ def test_objective_family_reports_one_masked_sum_without_changing_the_loss(funct
 
     fields, coords, layout = trial_dataset_fields(
         task, TrialEvaluation(result, trials, retained, None, traces), RawStateLayout(()),
-        leading=("update", "condition"), labels={}, places=places,
+        leading=("update", "condition"), places=places,
     )
     for name_, summary in result.terms.items():
         fields[f"objective/terms/{name_}"] = DatasetVariable(np.asarray([[summary.value]]), ("update", "condition"))

@@ -38,13 +38,9 @@ def unequal_epochs():
     """Two trials reach Move at different times. Samples exist after their last epoch."""
     axes = ("condition", "trial")
     layout = RecordedTrialLayout(
-        epochs=(("hold", "Hold"), ("move", "Move")),
+        epochs=("hold", "move"),
         positions=(_POSITION,), configurations=(),
-        discrete_variables=(
-            TrialClockChoice(id="direction", label="Direction"),
-            TrialClockChoice(id="start", label="Start"),
-            TrialClockChoice(id="target", label="Target"),
-        ),
+        discrete_variables=("direction", "start", "target"),
     )
     return Dataset.from_arrays(
         {
@@ -91,7 +87,7 @@ def test_mean_shelf_pools_epoch_rows_and_held_samples_on_the_alignment_clock():
         return TrialRecord(
             id=name, inits={}, inputs={"target": [0] * 4}, present={"target": signal},
             variables={"group": name}, variable_defined={},
-            timeline=[TaskTimelineCue(epoch="move", label="Move", start=start, end=end, outcome=1)],
+            timeline=[TaskTimelineCue(epoch="move", start=start, end=end, outcome=1)],
             terms={"cost": TrialTerm(steps=term, covered=True)},
         )
 
@@ -104,8 +100,8 @@ def test_mean_shelf_pools_epoch_rows_and_held_samples_on_the_alignment_clock():
         "pulse": [0, .5, .5, 0], "only-second": [0, 0, .5, 0],
     }
     options = TrialMeanOptions(
-        by=[TrialClockChoice(id="group", label="Group")],
-        align=[TrialClockChoice(id="move", label="Move")],
+        by=[TrialClockChoice(id="group")],
+        align=[TrialClockChoice(id="move")],
     )
     result = mean_trial_paths([first, second], np.arange(5), options, TrialMeanSelection(align="move"))
     assert len(result.conditions) == 2
@@ -137,9 +133,7 @@ def test_saved_mean_groups_discrete_values_and_intersects_aligned_times(unequal_
     assert [trial.id for trial in one.drawn.trials] == ["second"]
     assert one.mean is None
     assert one.mean_options is not None
-    assert [(choice.id, choice.label) for choice in one.mean_options.by] == [
-        ("direction", "Direction"), ("start", "Start"), ("target", "Target"),
-    ]
+    assert [choice.id for choice in one.mean_options.by] == ["direction", "start", "target"]
     assert [choice.id for choice in one.mean_options.align] == ["hold", "move"]
 
     aligned = result.replay(mean=TrialMeanSelection(align="move", by=["direction"]))
@@ -232,7 +226,9 @@ def test_saved_figure_mean_uses_the_same_aligned_sample_reference(unequal_epochs
     from feedbax.contracts.request_identity import decode_request, encode_request
     from feedbax.contracts.request_refs import InputMember, ProductRef
     from feedbax.contracts.request_specs import RenderRequestSpec
-    from feedbax.host.light_worker import render_saved_figure
+    from feedbax.contracts.studio_figure import FigureTaskNames
+    from feedbax.host.light_worker import _figure_recorded_dataset, render_saved_figure
+    from feedbax.plot.dataset_figure import render
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.persistence.dataset import publish_dataset
 
@@ -264,12 +260,33 @@ def test_saved_figure_mean_uses_the_same_aligned_sample_reference(unequal_epochs
         descriptor={"descriptor_sha256": ref.descriptor_sha256},
     ),)}
     plain = json.loads(render_saved_figure(store, request, bindings))
-    rendered = json.loads(render_saved_figure(store, request, bindings, mean=TrialMeanSelection(align="move")))
+    descriptor = unequal_epochs.descriptor
+
+    def recorded_source(trials):
+        def subset(name):
+            axis = descriptor.field(name).dims
+            selection = tuple(trials if dim == "trial" else slice(None) for dim in axis)
+            return Variable.from_field(unequal_epochs.data(name, selection), descriptor.field(name), axis)
+
+        data = Dataset.from_arrays(
+            {name: subset(name) for name in descriptor.variables},
+            coords={name: subset(name) for name in descriptor.coords}, attrs=descriptor.attrs,
+        )
+        return _figure_recorded_dataset(data, frozenset())
+
+    # Direction 0 has one trial in each retained dataset. They must contribute
+    # to one mean and band even though the display names come from today's Task.
+    recorded = [recorded_source(slice(0, 1)), recorded_source(slice(1, None))]
+    rendered = json.loads(render(
+        document, {"states": unequal_epochs}, mean=TrialMeanSelection(align="move"),
+        recorded_trials={"states": recorded},
+        task_names={"states": FigureTaskNames(axes={}, variables={"direction": "Reach direction", "target": "Goal"})},
+    ).to_json())
     assert rendered["layout"]["meta"]["panels"]["path"]["time"]["zero_epoch"] == "move"
     traces = rendered["data"]
     assert traces[-1] == plain["data"][-1]
     assert [trace["meta"]["group"]["trial"] for trace in traces[:-1] if "trial" in trace["meta"]["group"]] == list(_TRIALS)
-    labels = ("Direction=0 · Target=[0.3, -0.2]", "Direction=1 · Target=[0.3, 0.1]")
+    labels = ("Reach direction=0 · Goal=[0.3, -0.2]", "Reach direction=1 · Goal=[0.3, 0.1]")
     for direction, (indices, label) in enumerate(zip(((0, 1), (2,)), labels, strict=True)):
         group = {
             "condition": "condition-id", "direction": direction,

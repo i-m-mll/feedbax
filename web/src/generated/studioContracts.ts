@@ -2247,7 +2247,6 @@ export interface TrainContinuation {
 
 export interface TaskTimelineCue {
   epoch: string;
-  label: string;
   start: number;
   end: number;
   outcome: 0 | 1 | 2 | 3;
@@ -2266,7 +2265,6 @@ export interface TrialClockAlignment {
 
 export interface TrialClockChoice {
   id: string;
-  label: string;
 }
 
 export interface TrialClockSpan {
@@ -2291,7 +2289,6 @@ export interface TrialMeanCondition {
 
 export interface TrialMeanEpoch {
   epoch: string;
-  label: string;
   occurrence: number;
   start: TrialBoundarySummary;
   end: TrialBoundarySummary;
@@ -2461,7 +2458,6 @@ export interface TrialUnavailable {
 
 export interface TaskEpochShare {
   epoch: string;
-  label: string;
   share: number[];
 }
 
@@ -4802,9 +4798,9 @@ export type StudioAuthoringDeclaration = {
 export type StudioAuthoringField = {
   "id": string;
   "label": string;
-  "value": string | number | null;
+  "value": string | number | Array<number> | null;
   "source": StudioAuthoringSource | null;
-  "control": StudioAuthoringChoice | StudioAuthoringNumber | null;
+  "control": StudioAuthoringChoice | StudioAuthoringNumber | StudioAuthoringSequence | null;
 };
 
 export type StudioAuthoringNumber = {
@@ -4828,6 +4824,10 @@ export type StudioAuthoringOrigin = {
 export type StudioAuthoringRegistry = {
   "entries": Array<ComponentDefinition | OperationDefinition | StudioAuthoringDeclaration | FunctionInfo>;
   "origins": Record<string, StudioAuthoringOrigin>;
+};
+
+export type StudioAuthoringSequence = {
+  "kind": "sequence";
 };
 
 export type StudioAuthoringSource = {
@@ -10543,7 +10543,6 @@ export const TaskTimelineCueSchema: z.ZodType<TaskTimelineCue> = z.lazy(() =>
   z
     .object({
       "epoch": z.string(),
-      "label": z.string(),
       "start": z.number().int().safe(),
       "end": z.number().int().safe(),
       "outcome": z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]),
@@ -10574,7 +10573,6 @@ export const TrialClockChoiceSchema: z.ZodType<TrialClockChoice> = z.lazy(() =>
   z
     .object({
       "id": z.string(),
-      "label": z.string(),
     })
     .strict()
 ) as unknown as z.ZodType<TrialClockChoice>;
@@ -10615,7 +10613,6 @@ export const TrialMeanEpochSchema: z.ZodType<TrialMeanEpoch> = z.lazy(() =>
   z
     .object({
       "epoch": z.string(),
-      "label": z.string(),
       "occurrence": z.number().int().safe(),
       "start": TrialBoundarySummarySchema,
       "end": TrialBoundarySummarySchema,
@@ -10891,7 +10888,6 @@ export const TaskEpochShareSchema: z.ZodType<TaskEpochShare> = z.lazy(() =>
   z
     .object({
       "epoch": z.string(),
-      "label": z.string(),
       "share": z.array(z.number().finite()),
     })
     .strict()
@@ -14177,9 +14173,9 @@ export const StudioAuthoringFieldSchema: z.ZodType<StudioAuthoringField> = z.laz
   z.object({
     "id": z.string(),
     "label": z.string(),
-    "value": z.union([z.string(), z.number().int().safe(), z.number().finite(), z.null()]),
+    "value": z.union([z.string(), z.number().int().safe(), z.number().finite(), z.array(z.union([z.number().int().safe(), z.number().finite()])), z.null()]),
     "source": z.union([StudioAuthoringSourceSchema, z.null()]),
-    "control": z.union([z.union([StudioAuthoringChoiceSchema, StudioAuthoringNumberSchema]), z.null()]),
+    "control": z.union([z.union([StudioAuthoringChoiceSchema, StudioAuthoringNumberSchema, StudioAuthoringSequenceSchema]), z.null()]),
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoringField>;
 
@@ -14213,6 +14209,12 @@ export const StudioAuthoringRegistrySchema: z.ZodType<StudioAuthoringRegistry> =
     "origins": z.record(z.string(), StudioAuthoringOriginSchema),
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoringRegistry>;
+
+export const StudioAuthoringSequenceSchema: z.ZodType<StudioAuthoringSequence> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("sequence"),
+  }).strict()
+) as unknown as z.ZodType<StudioAuthoringSequence>;
 
 export const StudioAuthoringSourceSchema: z.ZodType<StudioAuthoringSource> = z.lazy(() =>
   z.object({
