@@ -313,7 +313,7 @@ def test_cold_plan_checks_assets_before_publishing_any_store_bytes(tmp_path, arc
         refused("linked-dir", "symlink")
 
 
-def test_loaded_model_locator_and_request_identity_survive_rekey_and_respell(tmp_path, archive_bundle):
+def test_loaded_model_locator_and_request_identity_survive_a_respelling(tmp_path, archive_bundle):
     _, _, _, _, archive, _ = archive_bundle
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         folders = client.app.state.project_folders
@@ -322,24 +322,6 @@ def test_loaded_model_locator_and_request_identity_survive_rekey_and_respell(tmp
         loaded = _loaded(imported)
         asset = loaded.archive_path("portable")
         requests = _check_plan(folders, "original").plan.requests
-
-        renamed = _clone(tmp_path, "renamed")
-        based = {
-            "label": "Other fit", "schema": imported["snapshot"]["project"]["documents"]["portable"]["schema"],
-            "base": {"document": "portable"},
-        }
-        (renamed / "documents/based-fit.json").write_text(json.dumps(based))
-        (renamed / "models/based-fit.feedbax-model").write_bytes(archive)
-        current = _expect(client.get("/api/projects/renamed"))
-        changed = _expect(client.post("/api/projects/renamed/members/command", json={
-            "revision": current["revision"], "presentation_revision": current["presentation_revision"],
-            "command": {"kind": "change_key", "family": "documents", "member": "portable", "key": "different-name"},
-        }))
-        documents = changed["snapshot"]["project"]["documents"]
-        assert documents["different-name"]["payload"]["archive"] == asset
-        assert documents["based-fit"]["differences"] == {"/archive": {"value": "models/based-fit.feedbax-model"}}
-        assert _check_plan(folders, "renamed").plan.requests == requests
-        assert (renamed / asset).read_bytes() == archive
 
         respelled = _clone(tmp_path, "respelled")
         file = respelled / "documents/portable.json"

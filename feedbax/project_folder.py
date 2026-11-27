@@ -93,9 +93,9 @@ from feedbax.project_model_assets import (
 )
 from feedbax.persistence.reachability import DEFAULT_SUPERSEDED_DAYS
 from feedbax.project_members import (
-    change_member_key, duplicate_document_name, duplicate_step, fresh_element_keys, generated_name,
+    duplicate_document_name, duplicate_step, fresh_element_keys, generated_name,
     allocate_member_name, label_member, merge_cards, new_document_name, new_step_name,
-    preserve_dangling_member, preserve_loaded_archive_paths, regroup_refused, split_card,
+    preserve_dangling_member, regroup_refused, split_card,
 )
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.examples import ShippedExample
@@ -1666,7 +1666,7 @@ class ProjectFolder:
                 for card in (member, *(command.others if command.kind == "merge" else ())):
                     if card not in text.project.steps:
                         raise ProjectFolderNotFound(f"steps/{card}.json")
-            elif command.kind in ("rename", "change_key") and command.family == "elements":
+            elif command.kind == "rename" and command.family == "elements":
                 document = command.document
                 assert document is not None
                 if document not in text.project.documents:
@@ -1707,20 +1707,11 @@ class ProjectFolder:
             elif command.kind == "rename":
                 name = member
                 project = label_member(source, command.family, member, command.label, document=command.document)
-            elif command.kind == "change_key" and command.family == "elements":
-                name = command.key
-                if name in element_keys():
-                    raise ProjectFolderInvalid(f"An operation or figure already holds the key {name}.")
-                project, shown = change_member_key(
-                    source, shown, "elements", member, name, document=command.document,
-                )
             else:
                 family = command.family
                 members = getattr(text.project, family)
                 copy_label = None
-                if command.kind == "change_key":
-                    name = command.key
-                elif family == "documents":
+                if family == "documents":
                     name, copy_label = duplicate_document_name(text.project.documents, member, command.name)
                 else:
                     step = text.project.steps[member]
@@ -1728,26 +1719,21 @@ class ProjectFolder:
                     name, copy_label = command.name or copy.id, copy.label
                 if name in members:
                     raise ProjectFileExists(f"{family}/{name}.json")
-                if command.kind == "change_key":
-                    project, shown = change_member_key(source, shown, family, member, name)
-                    if family == "documents" and members[member].schema_id == LOADED_MODEL_SCHEMA_ID:
-                        preserve_loaded_archive_paths(text.project.documents, project["documents"], member, name)
+                source = preserve_dangling_member(source, family, name)
+                if family == "steps":
+                    assert copy_label is not None
+                    project, shown = duplicate_step(source, shown, member, name, copy_label)
                 else:
-                    source = preserve_dangling_member(source, family, name)
-                    if family == "steps":
-                        assert copy_label is not None
-                        project, shown = duplicate_step(source, shown, member, name, copy_label)
-                    else:
-                        copy = composed(member)
-                        copy["label"] = copy_label
-                        if copy["schema"] == ANALYSIS_SCHEMA:
-                            copy["payload"] = fresh_element_keys(copy["payload"], element_keys())
-                        elif copy["schema"] == LOADED_MODEL_SCHEMA_ID:
-                            loaded = LoadedModelDocument.model_validate(copy["payload"])
-                            copy["payload"]["archive"] = loaded.archive_path(member)
-                        project = {**source, "documents": {**source["documents"], name: copy}}
-                        if member in shown.get("documents", {}):
-                            shown["documents"] = {**shown["documents"], name: shown["documents"][member]}
+                    copy = composed(member)
+                    copy["label"] = copy_label
+                    if copy["schema"] == ANALYSIS_SCHEMA:
+                        copy["payload"] = fresh_element_keys(copy["payload"], element_keys())
+                    elif copy["schema"] == LOADED_MODEL_SCHEMA_ID:
+                        loaded = LoadedModelDocument.model_validate(copy["payload"])
+                        copy["payload"]["archive"] = loaded.archive_path(member)
+                    project = {**source, "documents": {**source["documents"], name: copy}}
+                    if member in shown.get("documents", {}):
+                        shown["documents"] = {**shown["documents"], name: shown["documents"][member]}
             try:
                 validated = Project.model_validate(project)
                 presentation = PresentationDocument.model_validate(shown)

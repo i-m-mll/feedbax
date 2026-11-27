@@ -1,4 +1,4 @@
-import type { NamedFileCreation, StoredTaskDocument } from '../../../../src/generated/studioContracts';
+import type { NamedFileCreation } from '../../../../src/generated/studioContracts';
 import {
   blankStoredTask, modelDocumentSchemaId, objectiveDocumentSchemaId, taskDocumentSchemaId,
 } from '../../../../src/generated/studioContracts';
@@ -48,7 +48,7 @@ export const refusedException = seed('project-window-refused-exception', {
   },
 });
 
-const blankTask = rootDocument('task', taskDocumentSchemaId, 'Task', blankStoredTask as StoredTaskDocument);
+const blankTask = rootDocument('task', taskDocumentSchemaId, 'Task', blankStoredTask);
 const blankObjective = rootDocument('objective', objectiveDocumentSchemaId, 'Objective', { id: 'objective' });
 
 /** A Model with no ports and no interior, labelled `label`. */

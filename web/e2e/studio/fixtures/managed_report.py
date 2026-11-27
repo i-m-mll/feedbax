@@ -4,7 +4,6 @@ from copy import deepcopy
 import json
 from pathlib import Path
 
-from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.project import RootDocument, Step
 from feedbax.contracts.project_sweep import Sweep
 from feedbax.application.project_writer import dump_text_project
@@ -39,16 +38,10 @@ def seed(home: str, project_id: str):
 
 
 def seed_labels(home: str, project_id: str):
-    """The Analyze project with a Report of its figure, and an unrelated Analysis document holding the key `held`."""
+    """The Analyze project with a Report of its figure."""
     paths = AppPaths.resolve(instance_root=Path(home))
     root = paths.web / "projects" / project_id
     project = _project()
-    analysis = project.documents["velocity-analysis"].payload
-    project.documents["other-analysis"] = RootDocument.model_validate({
-        "schema": ANALYSIS_SCHEMA,
-        "label": "Other analysis",
-        "payload": {**analysis, "operations": {"held": {**analysis["operations"]["align"], "label": "Held"}}, "views": {}},
-    })
     project.documents["velocity-report"] = RootDocument.model_validate({
         "schema": "feedbax.report_document.v1",
         "label": "Velocity report",
