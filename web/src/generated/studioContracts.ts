@@ -2247,7 +2247,6 @@ export interface TrainContinuation {
 
 export interface TaskTimelineCue {
   epoch: string;
-  label: string;
   start: number;
   end: number;
   outcome: 0 | 1 | 2 | 3;
@@ -2266,7 +2265,6 @@ export interface TrialClockAlignment {
 
 export interface TrialClockChoice {
   id: string;
-  label: string;
 }
 
 export interface TrialClockSpan {
@@ -2291,7 +2289,6 @@ export interface TrialMeanCondition {
 
 export interface TrialMeanEpoch {
   epoch: string;
-  label: string;
   occurrence: number;
   start: TrialBoundarySummary;
   end: TrialBoundarySummary;
@@ -2461,7 +2458,6 @@ export interface TrialUnavailable {
 
 export interface TaskEpochShare {
   epoch: string;
-  label: string;
   share: number[];
 }
 
@@ -10524,7 +10520,6 @@ export const TaskTimelineCueSchema: z.ZodType<TaskTimelineCue> = z.lazy(() =>
   z
     .object({
       "epoch": z.string(),
-      "label": z.string(),
       "start": z.number().int().safe(),
       "end": z.number().int().safe(),
       "outcome": z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]),
@@ -10555,7 +10550,6 @@ export const TrialClockChoiceSchema: z.ZodType<TrialClockChoice> = z.lazy(() =>
   z
     .object({
       "id": z.string(),
-      "label": z.string(),
     })
     .strict()
 ) as unknown as z.ZodType<TrialClockChoice>;
@@ -10596,7 +10590,6 @@ export const TrialMeanEpochSchema: z.ZodType<TrialMeanEpoch> = z.lazy(() =>
   z
     .object({
       "epoch": z.string(),
-      "label": z.string(),
       "occurrence": z.number().int().safe(),
       "start": TrialBoundarySummarySchema,
       "end": TrialBoundarySummarySchema,
@@ -10872,7 +10865,6 @@ export const TaskEpochShareSchema: z.ZodType<TaskEpochShare> = z.lazy(() =>
   z
     .object({
       "epoch": z.string(),
-      "label": z.string(),
       "share": z.array(z.number().finite()),
     })
     .strict()

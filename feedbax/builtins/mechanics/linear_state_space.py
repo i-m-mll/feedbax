@@ -1,14 +1,16 @@
-"""Discrete linear state-space mechanics component."""
+"""Linear state-space mechanics components."""
 
 from __future__ import annotations
 
+from abc import abstractmethod
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Annotated, Any, Literal
 
 from equinox import Module, field
 from equinox.nn import State, StateIndex
 import jax
 import jax.numpy as jnp
+from jax.scipy.linalg import expm
 from jaxtyping import Array, PRNGKeyArray, PyTree
 
 from feedbax.contracts.component_history import Change, History
@@ -16,7 +18,6 @@ from feedbax.contracts.component import PortType
 from feedbax.contracts.model_values import ModelFacts, StateReset, StateValue, TrialParameter
 from feedbax.runtime.graph import Component
 from feedbax.contracts.portable import Ports, ConfigBinding, ComponentOptions
-from typing import Annotated
 from pydantic import Field
 from feedbax.runtime.state import CartesianState
 from feedbax.contracts.array_values import (
@@ -149,13 +150,20 @@ def linear_state_space_output_prototype(
     }
 
 
-_DEFAULT_A = (
+_DEFAULT_CONTINUOUS_A = (
+    (0.0, 0.0, 1.0, 0.0),
+    (0.0, 0.0, 0.0, 1.0),
+    (0.0, 0.0, 0.0, 0.0),
+    (0.0, 0.0, 0.0, 0.0),
+)
+_DEFAULT_CONTINUOUS_B = ((0.0, 0.0), (0.0, 0.0), (1.0, 0.0), (0.0, 1.0))
+_DEFAULT_DISCRETE_A = (
     (1.0, 0.0, 0.01, 0.0),
     (0.0, 1.0, 0.0, 0.01),
     (0.0, 0.0, 1.0, 0.0),
     (0.0, 0.0, 0.0, 1.0),
 )
-_DEFAULT_B = ((0.0, 0.0), (0.0, 0.0), (0.01, 0.0), (0.0, 0.01))
+_DEFAULT_DISCRETE_B = ((0.0, 0.0), (0.0, 0.0), (0.01, 0.0), (0.0, 0.01))
 _PLANT_STATE = StateValue("vector", ("vector",), "1", "unit", ("state",), reset=StateReset())
 
 
@@ -166,31 +174,9 @@ def _materialize_dt(params):
     return {"dt": 0.01, **params}
 
 
-class LinearStateSpace(Component):
-    """Discrete linear state-space mechanics.
+class LinearStateSpacePlant(Component):
+    """Shared step and state projections for discrete transitions."""
 
-    Steps
-
-    ``x_next = A @ x + B @ u + B_w @ epsilon``
-
-    once per call. The disturbance input ``epsilon`` is optional at execution
-    time and defaults to zeros with the width of ``B_w``.
-
-    Model feedback wires read the state and effector at the start of the step.
-    The step returns the advanced state and the effector with the applied force.
-
-    Args:
-        A: Discrete state matrix, shape ``[n_state, n_state]``.
-        B: Input matrix, shape ``[n_state, n_input]``.
-        B_w: Optional disturbance matrix, shape ``[n_state, n_epsilon]``.
-        dt: Control timestep metadata. The stepping equation is already
-            discrete and does not integrate over ``dt``.
-        initial_state: Optional initial state vector, shape ``[n_state]``.
-        pos_slice: Half-open slice selecting effector position from the state.
-        vel_slice: Half-open slice selecting effector velocity from the state.
-    """
-
-    component_history = History(Change(2, migrate=_materialize_dt))
     model_facts = ModelFacts(states=(_PLANT_STATE,))
     ports = Ports(
         inputs={"force": PortType(dtype="vector"), "epsilon": PortType(dtype="vector")},
@@ -213,15 +199,13 @@ class LinearStateSpace(Component):
 
     def __init__(
         self,
-        A: Annotated[Any, Field(json_schema_extra={"feedbax": {"type": "array"}})] = _DEFAULT_A,
-        B: Annotated[Any, Field(json_schema_extra={"feedbax": {"type": "array"}})] = _DEFAULT_B,
-        B_w: Annotated[Any, Field(json_schema_extra={"feedbax": {"type": "array"}})] = None,
-        dt: Annotated[float, Field(ge=0)] = 1.0,
-        initial_state: Annotated[
-            Any, Field(json_schema_extra={"feedbax": {"type": "array"}})
-        ] = None,
-        pos_slice: tuple[int, int] = (0, 2),
-        vel_slice: tuple[int, int] = (2, 4),
+        A: Any,
+        B: Any,
+        B_w: Any,
+        dt: float,
+        initial_state: Any,
+        pos_slice: tuple[int, int],
+        vel_slice: tuple[int, int],
     ):
         self.A = jnp.asarray(A, dtype=float)
         self.B = jnp.asarray(B, dtype=float)
@@ -260,8 +244,9 @@ class LinearStateSpace(Component):
             force=force,
         )
 
+    @abstractmethod
     def _transition(self, state: State) -> Array:
-        return self.A
+        """Return the transition matrix for this trial."""
 
     def __call__(
         self,
@@ -300,6 +285,67 @@ class LinearStateSpace(Component):
         }
 
 
+Discretization = Literal["exact", "euler"]
+
+
+def _discretize(
+    A: Array, B: Array, B_w: Array, dt: float, method: Discretization,
+) -> tuple[Array, Array, Array]:
+    if method == "euler":
+        return jnp.eye(A.shape[0], dtype=A.dtype) + dt * A, dt * B, dt * B_w
+    if method != "exact":
+        raise ValueError("Discretization must be exact or Euler.")
+    states, inputs = B.shape
+    control_width = inputs + B_w.shape[1]
+    upper = jnp.concatenate((A, B, B_w), axis=1)
+    lower = jnp.zeros((control_width, states + control_width), dtype=A.dtype)
+    transition = expm(dt * jnp.concatenate((upper, lower), axis=0))[:states]
+    return transition[:, :states], transition[:, states:states + inputs], transition[:, states + inputs:]
+
+
+class LinearStateSpace(LinearStateSpacePlant):
+    """Continuous linear state-space mechanics, discretized once at the Model Step.
+
+    The default zero-order hold is exact for force and disturbance values held
+    over one sample. Euler also holds those inputs fixed during the step.
+    Feedback reads the pre-step state and outputs expose the advanced state.
+    """
+
+    component_history = History(first_revision=3)
+    config_bindings = (
+        *LinearStateSpacePlant.config_bindings,
+        ConfigBinding(path="continuous_A", name="A"),
+        ConfigBinding(path="continuous_B", name="B"),
+        ConfigBinding(path="continuous_B_w", name="B_w"),
+    )
+
+    continuous_A: Array
+    continuous_B: Array
+    continuous_B_w: Array | None
+    discretization: Discretization = field(static=True)
+
+    def __init__(
+        self,
+        A: Annotated[Any, Field(json_schema_extra={"feedbax": {"type": "array"}})] = _DEFAULT_CONTINUOUS_A,
+        B: Annotated[Any, Field(json_schema_extra={"feedbax": {"type": "array"}})] = _DEFAULT_CONTINUOUS_B,
+        B_w: Annotated[Any, Field(json_schema_extra={"feedbax": {"type": "array"}})] = None,
+        dt: Annotated[float, Field(ge=0)] = 1.0,
+        initial_state: Annotated[Any, Field(json_schema_extra={"feedbax": {"type": "array"}})] = None,
+        pos_slice: tuple[int, int] = (0, 2),
+        vel_slice: tuple[int, int] = (2, 4),
+        discretization: Discretization = "exact",
+    ):
+        super().__init__(A, B, B_w, dt, initial_state, pos_slice, vel_slice)
+        self.continuous_A = self.A
+        self.continuous_B = self.B
+        self.continuous_B_w = self.B_w if B_w is not None else None
+        self.discretization = discretization
+        self.A, self.B, self.B_w = _discretize(self.A, self.B, self.B_w, self.dt, discretization)
+
+    def _transition(self, state: State) -> Array:
+        return self.A
+
+
 _DEFAULT_DELTA_A = SparseCooArrayValueSpec(
     schema_id=ARRAY_VALUE_SCHEMA_ID,
     schema_version=ARRAY_VALUE_SCHEMA_VERSION,
@@ -312,7 +358,7 @@ _DEFAULT_DELTA_A = SparseCooArrayValueSpec(
 ).model_dump(mode="json")
 
 
-class StructuralLinearStateSpace(LinearStateSpace):
+class StructuralLinearStateSpace(LinearStateSpacePlant):
     """Discrete linear mechanics with a task-selectable structural ``delta_A``.
 
     Unlike force-port interventions, the perturbation changes the matrix that
@@ -328,7 +374,7 @@ class StructuralLinearStateSpace(LinearStateSpace):
         trial_parameters=(TrialParameter("active", "boolean"), TrialParameter("scale", "real", dtype_from="state")),
     )
     config_bindings = (
-        *LinearStateSpace.config_bindings,
+        *LinearStateSpacePlant.config_bindings,
         ConfigBinding(
             path="structural_params_index.init", group=StructuralLinearDynamicsPerturbation
         ),
@@ -338,8 +384,8 @@ class StructuralLinearStateSpace(LinearStateSpace):
 
     def __init__(
         self,
-        A: Annotated[Any, Field(json_schema_extra={"feedbax": {"type": "array"}})] = _DEFAULT_A,
-        B: Annotated[Any, Field(json_schema_extra={"feedbax": {"type": "array"}})] = _DEFAULT_B,
+        A: Annotated[Any, Field(json_schema_extra={"feedbax": {"type": "array"}})] = _DEFAULT_DISCRETE_A,
+        B: Annotated[Any, Field(json_schema_extra={"feedbax": {"type": "array"}})] = _DEFAULT_DISCRETE_B,
         *,
         delta_A: Annotated[
             Any, Field(json_schema_extra={"feedbax": {"type": "object"}})

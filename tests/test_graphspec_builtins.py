@@ -1534,7 +1534,7 @@ def test_registered_linear_state_space_output_prototype() -> None:
     outputs = _registered_outputs(
         "feedbax.LinearStateSpace",
         {
-            "A": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            "A": [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0]],
             "B": [[1.0, 0.0], [0.0, 1.0], [0.0, 0.0]],
             "pos_slice": [0, 1],
             "vel_slice": [1, 3],

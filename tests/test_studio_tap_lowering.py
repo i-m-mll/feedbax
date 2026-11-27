@@ -130,10 +130,12 @@ def test_serialized_recurrent_tap_preserves_owned_state_reset_and_distinguishes_
         "nodes": {
             "plant": {
                 "type": "feedbax.LinearStateSpace",
+                "revision": 3,
                 "params": {
-                    "A": [[1.0, 0.0], [0.0, 1.0]],
-                    "B": [[1.0, 0.0], [0.0, 1.0]],
+                    "A": [[0.0, 0.0], [0.0, 0.0]],
+                    "B": [[50.0, 0.0], [0.0, 50.0]],
                     "dt": 0.02,
+                    "discretization": "euler",
                     "initial_state": [1.0, 2.0],
                     "pos_slice": [0, 1],
                     "vel_slice": [1, 2],
