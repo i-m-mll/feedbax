@@ -3,7 +3,7 @@ import { Columns3, Rows3 } from 'lucide-react';
 import { useState } from 'react';
 import { requestJson } from '@/api/request';
 import { StudioRegion, studioReadState } from '@/components/activity/StudioRegion';
-import { studioAccessibleName, studioFormat, studioName, studioReason } from '@/components/activity/studioVocabulary';
+import { studioAccessibleName, studioName, studioReason } from '@/components/activity/studioVocabulary';
 import { InspectorAddRow } from '@/components/ui/Inspector';
 import { MenuItem } from '@/components/ui/Menu';
 import { Select } from '@/components/ui/Select';
@@ -12,7 +12,8 @@ import { TextField } from '@/components/ui/TextField';
 import { Tree } from '@/components/ui/Tree';
 import { humanizeLabel } from '@/components/values/humanizeLabel';
 import {
-  parseContract, type FieldDescriptor, type JsonValue, type StoredTable, type StudioSavedLightHistory, type TableColumn,
+  parseContract, type FieldDescriptor, type JsonValue, type StoredTable, type StudioAnalyzeTableValues, type StudioSavedLightHistory,
+  type TableColumn,
 } from '@/generated/studioContracts';
 import type { FigureMemberEdit, RoleFields } from './FigureLayers';
 import { LightResultChoice } from './SavedLightProducts';
@@ -31,15 +32,15 @@ function dimensionsOf(fields: RoleFields) {
 
 const fieldLabel = (name: string, field: FieldDescriptor | undefined) => field?.label ?? humanizeLabel(name);
 
-/** A column's header when it names none: its field's label, and its unit. */
-export function defaultHeader(name: string, field: FieldDescriptor | undefined) {
-  const label = fieldLabel(name, field);
-  return field?.units ? studioFormat('withUnit', { name: label, unit: field.units }) : label;
-}
-
-/** Whether the field holds floating-point values, which alone take a number format. */
-function floating(field: FieldDescriptor | undefined) {
-  return (field as { dtype?: string } | undefined)?.dtype?.startsWith('float') ?? false;
+/**
+ * The headers a table draws: each column's own, else the default the Service gives it, else, for a column the Service
+ * has not yet read, its field's label.
+ */
+export function tableHeaders(table: StoredTable, values: StudioAnalyzeTableValues | undefined, fields: RoleFields) {
+  return table.columns.map(({ value, header }, index) => {
+    const name = variableOf(value);
+    return header ?? values?.columns[index]?.header ?? fieldLabel(name, fields[name]);
+  });
 }
 
 /**
@@ -66,7 +67,7 @@ const selectionText = (value: Selection | undefined) =>
 
 /** The pointer, under the table, of each field the editor draws, by which a Problem lands on it. */
 export const tablePlace = {
-  rows: ['rows'],
+  row: (index: number) => ['rows', String(index)],
   value: (column: number) => ['columns', String(column), 'value'],
   header: (column: number) => ['columns', String(column), 'header'],
   format: (column: number) => ['columns', String(column), 'format'],
@@ -76,7 +77,7 @@ export const tablePlace = {
 /** The pointers `tablePlace` gives for `table`. */
 export function tablePlaces(table: StoredTable, fields: RoleFields) {
   return [
-    tablePlace.rows,
+    ...table.rows.map((_, index) => tablePlace.row(index)),
     ...table.columns.flatMap((_, index) => [tablePlace.value(index), tablePlace.header(index), tablePlace.format(index)]),
     ...dimensionsOf(fields).map(tablePlace.select),
   ];
@@ -86,8 +87,10 @@ export function tablePlaces(table: StoredTable, fields: RoleFields) {
  * A table's Rows, Columns and Select, read against the fields its data offers. Each edit is the member edits of the
  * stored table that make it; a Problem lands on the field its place names.
  */
-export function TableFields({ table, fields, edit, problem, refusal }: {
+export function TableFields({ table, values, fields, edit, problem, refusal }: {
   table: StoredTable;
+  /** The Service's reading of the table: each column's default header and default number format, if it takes one. */
+  values?: StudioAnalyzeTableValues;
   fields: RoleFields;
   edit?: (label: string, edits: readonly FigureMemberEdit[]) => void;
   problem(path: readonly string[]): string | undefined;
@@ -115,7 +118,8 @@ export function TableFields({ table, fields, edit, problem, refusal }: {
     {remove && <MenuItem disabled={count === 1} onClick={remove}>{studioName('remove')}</MenuItem>}
   </>;
   const message = (text: string | undefined) => text && <p role="alert">{text}</p>;
-  const valueField = column && fields[variableOf(column.value)];
+  const headers = tableHeaders(table, values, fields);
+  const defaultFormat = values?.columns[at]?.format ?? undefined;
   return <div className="grid min-w-0 gap-2">
     {message(refusal)}
     <div className="grid gap-1">
@@ -132,7 +136,7 @@ export function TableFields({ table, fields, edit, problem, refusal }: {
           edit(studioName('rows'), [{ op: 'replace', path: ['rows'], value: [...table.rows, dim] },
             ...dim in select ? withoutSelection(select, dim) : []])}>{fieldLabel(dim, fields[dim])}</MenuItem>)}
       </InspectorAddRow>}
-      {message(problem(tablePlace.rows))}
+      {message(table.rows.map((_, index) => problem(tablePlace.row(index))).find(Boolean))}
     </div>
     <div className="grid gap-1">
       <span className="font-medium">{studioName('columns')}</span>
@@ -140,7 +144,7 @@ export function TableFields({ table, fields, edit, problem, refusal }: {
         onSelectedChange={(ids) => { const id = ids.at(-1); if (id) setChosen(choose(id)); }}
         nodes={table.columns.map((item, index) => ({
           id: `column:${index}`, glyph: <Columns3 />,
-          name: item.header ?? defaultHeader(variableOf(item.value), fields[variableOf(item.value)]),
+          name: headers[index],
         }))}
         menu={edit ? (node) => {
           const index = choose(node.id);
@@ -153,18 +157,21 @@ export function TableFields({ table, fields, edit, problem, refusal }: {
           setChosen(table.columns.length);
         }}>{fieldLabel(name, fields[name])}</MenuItem>)}
       </InspectorAddRow>}
+      {table.columns.flatMap((_, index) => index === at ? []
+        : [problem(tablePlace.value(index)), problem(tablePlace.format(index))].filter(Boolean)
+          .map((text) => <p key={`${index}:${text}`} role="alert">{headers[index]} · {text}</p>))}
       {column && <div className="grid gap-1 pt-1">
         <label className="grid gap-1">{studioName('value')}
           <Select aria-label={studioName('value')} disabled={!edit} value={variableOf(column.value)}
             items={[...new Set([...names, variableOf(column.value)])].map((name) => ({ value: name, label: fieldLabel(name, fields[name]) }))}
             onValueChange={(name) => setColumn({
               ...column, value: typeof column.value === 'string' ? name : { ...column.value, variable: name },
-              ...floating(fields[name]) ? {} : { format: undefined },
             })} />
           {message(problem(tablePlace.value(at)))}
         </label>
         <label className="grid gap-1">{studioName('header')}
           <TextField key={JSON.stringify([at, column.header])} defaultValue={column.header ?? ''} disabled={!edit}
+            placeholder={values?.columns[at]?.header ?? undefined}
             onBlur={({ currentTarget }) => {
               const header = currentTarget.value.trim() || undefined;
               if (header !== (column.header ?? undefined)) setColumn({ ...column, header });
@@ -172,7 +179,8 @@ export function TableFields({ table, fields, edit, problem, refusal }: {
             onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
           {message(problem(tablePlace.header(at)))}
         </label>
-        {(floating(valueField) || column.format) && <FormatField key={JSON.stringify([at, column.format])} format={column.format ?? undefined}
+        {(defaultFormat || column.format) && <FormatField key={JSON.stringify([at, column.format])} format={column.format ?? undefined}
+          defaults={values?.columns[at]}
           disabled={!edit} problem={problem(tablePlace.format(at))}
           onCommit={(format) => setColumn({ ...column, format })} />}
       </div>}
@@ -200,12 +208,15 @@ function withoutSelection(select: NonNullable<StoredTable['select']>, dim: strin
   return Object.keys(select).length === 1 ? [{ op: 'remove', path: ['select'] }] : [{ op: 'remove', path: ['select', dim] }];
 }
 
-function FormatField({ format, disabled, problem, onCommit }: {
-  format?: string; disabled: boolean; problem?: string; onCommit(format: string | undefined): void;
+function FormatField({ format, defaults, disabled, problem, onCommit }: {
+  format?: string;
+  /** The Service's reading of the column, whose format it applies when the column states none. */
+  defaults?: StudioAnalyzeTableValues['columns'][number];
+  disabled: boolean; problem?: string; onCommit(format: string | undefined): void;
 }) {
   const [refused, setRefused] = useState(false);
   return <label className="grid gap-1">{studioName('numberFormat')}
-    <TextField defaultValue={format ?? ''} disabled={disabled} invalid={refused || !!problem}
+    <TextField defaultValue={format ?? ''} disabled={disabled} placeholder={defaults?.format ?? undefined} invalid={refused || !!problem}
       onBlur={({ currentTarget }) => {
         const text = currentTarget.value.trim();
         if (text && !formatPattern.test(text)) { setRefused(true); return; }

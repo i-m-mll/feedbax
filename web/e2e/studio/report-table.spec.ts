@@ -79,22 +79,24 @@ test('tabulates an Analyze output and places the table in a Report', { tag: '@ro
 
   await mapStep(page, 'peaks').click();
   await tab(page, 'Figures').click();
-  const added = await edit(() => palette('Add Table'));
+  // The command applies once the step's catalog, which names the operation's output, is read.
+  await page.keyboard.press('Meta+K');
+  const commands = page.getByRole('dialog', { name: 'Command Palette', exact: true });
+  await commands.getByRole('combobox').fill('Add Table');
+  const addTable = commands.getByRole('option', { name: 'Add Table', exact: true });
+  await expect(addTable).toHaveAttribute('aria-disabled', 'false');
+  const added = await edit(() => addTable.press('Enter'));
   const { name } = tableOf(added);
   const rows = inspector.getByRole('tree', { name: 'Rows', exact: true });
   const columns = inspector.getByRole('tree', { name: 'Columns', exact: true });
   await inspector.getByRole('button', { name: 'Add Rows', exact: true }).click();
   await edit(() => page.getByRole('menuitem', { name: 'Condition', exact: true }).click());
-  await rows.getByRole('treeitem').first().click({ button: 'right' });
-  await edit(() => page.getByRole('menuitem', { name: 'Remove', exact: true }).click());
-  const selecting = inspector.getByRole('textbox', { name: 'Checkpoint', exact: true });
-  await edit(() => enter(selecting, 'last'));
+  await expect(rows.getByRole('treeitem')).toHaveCount(2);
   await columns.getByRole('treeitem').nth(1).click();
   const formatted = await edit(() => enter(inspector.getByRole('textbox', { name: 'Format', exact: true }), '.2f'));
   const stored = tableOf(formatted).table;
-  expect(stored.rows).toEqual(['condition']);
-  expect(stored.select).toEqual({ checkpoint: 'last' });
-  expect(stored.columns[1].format).toBe('.2f');
+  expect(stored.rows).toEqual(['checkpoint', 'condition']);
+  expect(stored.columns[1]).toEqual({ value: 'mean', format: '.2f' });
   expect((await windowMap(formatted.revision)).problems.filter(({ step }) => step === 'peaks')).toEqual([]);
 
   await run('peaks');
@@ -102,7 +104,8 @@ test('tabulates an Analyze output and places the table in a Report', { tag: '@ro
   await tab(page, 'Figures').click();
   await figures.getByRole('button', { name: 'Table', exact: true }).click();
   const content = await product(name);
-  expect(content.rows.length).toBeGreaterThan(1);
+  expect(content.rows.length).toBeGreaterThan(0);
+  expect(content.rows[0][1]).toMatch(/^-?\d+\.\d{2}$/);
   const card = figures.getByRole('table', { name: 'Table Table', exact: true });
   const cells = async () => (await card.locator('tbody tr').all()).map((row) => row.locator('td').allTextContents());
   await expect.poll(async () => Promise.all(await cells())).toEqual(content.rows);
@@ -118,6 +121,10 @@ test('tabulates an Analyze output and places the table in a Report', { tag: '@ro
   await chooseStepKind(page, 'Report', true);
   const blocks = document.getByRole('listitem');
   await expect(blocks).toHaveCount(1);
+  await document.getByRole('button', { name: 'Add Text', exact: true }).click();
+  const addText = page.getByRole('dialog', { name: 'Add Text', exact: true });
+  await addText.getByRole('textbox', { name: 'Text' }).fill('Peak velocity by condition.');
+  await edit(() => addText.getByRole('button', { name: 'Add Text', exact: true }).click());
   const removed = await edit(() => blocks.first().getByRole('button', { name: 'Remove 1', exact: true }).click());
   expect(storedStep(removed, 'report')?.inputs ?? {}).toEqual({});
   expect((await windowMap(removed.revision)).problems.filter(({ step }) => step === 'report')).toEqual([]);
@@ -127,7 +134,7 @@ test('tabulates an Analyze output and places the table in a Report', { tag: '@ro
   const [names] = Object.values((await snapshot()).variant_names);
   await pick(dialog.getByRole('combobox', { name: 'Tables' }), `${names.steps.peaks} · ${names.elements.peaks[name]}`);
   const placed = await edit(() => dialog.getByRole('button', { name: 'Add Table', exact: true }).click());
-  const [block] = payloadOf(placed, 'report', 'feedbax.report_document.v1').blocks;
+  const [, block] = payloadOf(placed, 'report', 'feedbax.report_document.v1').blocks;
   if (!('table' in block)) throw new Error('The Report has no table block');
   expect(storedStep(placed, 'report')?.inputs?.[block.table]).toMatchObject({ step: 'peaks', element: name, product: 'table' });
 

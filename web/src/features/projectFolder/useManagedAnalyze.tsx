@@ -44,7 +44,7 @@ import { ProblemRow } from '@/features/projectWindow/StudioProblems';
 import { SavedFigureResult } from './SavedLightProducts';
 import { FigureLayers, offeredFields, type FigureMemberEdit, type RoleFields } from './FigureLayers';
 import { holdsProducts, OperationProducts } from './OperationProducts';
-import { defaultHeader, newTable, SavedTableResult, TableFields, tablePlaces } from './TableView';
+import { newTable, SavedTableResult, TableFields, tableHeaders, tablePlaces } from './TableView';
 import { ElementRequests, requestMember } from './ElementRequests';
 import type { GestureFailures } from './refusals';
 
@@ -510,6 +510,7 @@ export function useManagedAnalyze({
       return created;
     } : undefined} />;
   const tableEditor = selected && table && <TableFields key={JSON.stringify([scope, selected])} table={table.table} fields={tableFields}
+    values={catalog?.table_values[selected]}
     refusal={roleRefusal(selected, tablePlace)}
     problem={(path) => fieldProblem(authoredPointer(['table', ...path]))}
     edit={canEdit ? (label, edits) => void perform(
@@ -656,10 +657,8 @@ export function useManagedAnalyze({
     },
     figures: { body: <>{figureList}
       {shownTable ? <SavedTableResult key={JSON.stringify([scope, shownFigure])} history={shownPlan || undefined}
-        name={shown(shownFigure!)} headers={shownTable.table.columns.map(({ value, header }) => {
-          const name = typeof value === 'string' ? value : value.variable;
-          return header ?? defaultHeader(name, fieldsOf(shownTable)[name]);
-        })} />
+        name={shown(shownFigure!)}
+        headers={tableHeaders(shownTable.table, catalog?.table_values[shownFigure!], fieldsOf(shownTable))} />
         : shownFigure && shownPlan && <SavedFigureResult key={JSON.stringify([scope, shownFigure])}
           history={shownPlan} name={shown(shownFigure)} project={saved.project_id} revision={saved.revision} mean={mean} />}
     </>, drawer, inspector: libraryInspector || (viewElement ? inspector : undefined) },
