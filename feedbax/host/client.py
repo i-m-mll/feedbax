@@ -35,7 +35,8 @@ from feedbax.host.protocol import (
     SessionStatus,
     StopMode,
 )
-from feedbax.host.python import same_python_argv
+from feedbax.host.python import python_argv
+from feedbax.host.source import host_source
 
 
 def default_root() -> Path:
@@ -44,15 +45,15 @@ def default_root() -> Path:
     ).expanduser()
 
 
-def launch_host(root: Path, env: Mapping[str, str] | None = None) -> subprocess.Popen:
-    """Start a Host process at `root` in a session of its own, logging to its `host.log`.
+def launch_host(root: Path, interpreter: Path, env: Mapping[str, str] | None = None) -> subprocess.Popen:
+    """Start a Host process at `root` under `interpreter`, in a session of its own, logging to its `host.log`.
 
     Every start by a client goes through here; `env` replaces the inherited environment.
     """
     private_directory(root)
     with (root / "host.log").open("ab") as log:
         process = subprocess.Popen(
-            same_python_argv("-m", "feedbax.host", "--root", str(root)),
+            python_argv(str(interpreter), "-m", "feedbax.host", "--root", str(root)),
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=log,
@@ -104,13 +105,31 @@ def _running(pid: int) -> bool:
     return True
 
 
+def require_matching_host(host: "HostClient") -> None:
+    """Refuse the Host at `host`'s root, starting it if `host` may, unless it loaded this process's Feedbax source."""
+    expected = host_source()
+    running = host.ping()
+    source = running.get("source")
+    if source != expected:
+        reported_path = source.get("package", "unreported") if isinstance(source, dict) else "unreported"
+        reported_digest = source.get("sha256", "unreported") if isinstance(source, dict) else "unreported"
+        raise HostError(
+            "source_differs",
+            f"Studio cannot use Host PID {running['pid']} at {host.root}. "
+            f"The Host loaded {reported_path} ({reported_digest}); "
+            f"this process uses {expected['package']} ({expected['sha256']}). "
+            "Stop that Host when its jobs are safe to stop, then try again.",
+        )
+
+
 @contextlib.contextmanager
-def owned_host(root: Path, *, mode: ShutdownMode = "interrupt") -> Iterator["HostClient"]:
-    """Start the Host at the private `root` and end it, with its jobs and workers, when the block exits.
+def owned_host(root: Path, interpreter: Path, *, mode: ShutdownMode = "interrupt") -> Iterator["HostClient"]:
+    """Start the Host at the private `root` under `interpreter` and end it, with its jobs and workers, when the
+    block exits.
 
     The creator of a private root owns its Host. The default root's Host belongs to no client and outlives them.
     """
-    client = HostClient(root)
+    client = HostClient(root, interpreter=interpreter)
     client.ping()
     try:
         yield client
@@ -121,10 +140,13 @@ def owned_host(root: Path, *, mode: ShutdownMode = "interrupt") -> Iterator["Hos
 
 class HostClient:
     def __init__(
-        self, root: Path | None = None, *,
+        self, root: Path | None = None, *, interpreter: Path | None = None,
         attachment: StdioAttachment | None = None, session: SessionAccess | None = None,
     ):
+        """``interpreter`` is the Python this client starts a Host with when none answers; without one it starts
+        none at its root."""
         self.root = (root or default_root()).resolve()
+        self.interpreter = interpreter
         self.address = socket_path(self.root)
         self._attachment = attachment
         self._session = session
@@ -166,9 +188,9 @@ class HostClient:
             try:
                 return self._connect(timeout)
             except (FileNotFoundError, ConnectionRefusedError):
-                if not self._start_allowed:
+                if not self._start_allowed or self.interpreter is None:
                     raise
-                process = launch_host(self.root)
+                process = launch_host(self.root, self.interpreter)
             deadline = time.monotonic() + HANG_SECONDS
             while True:
                 try:
