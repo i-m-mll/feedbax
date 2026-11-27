@@ -6,7 +6,7 @@ import { studioAccessibleName } from '@/components/activity/studioVocabulary';
 import { IconButton } from '@/components/ui/Button';
 import { FieldProblem, FieldProblemReason } from '@/components/ui/FieldProblem';
 import { usePopupLayer } from '@/components/ui/popupLayer';
-import { disabledLook, fieldFrame, fieldInput, focusRing, glyph, leadingSlot, popupItem, popupSurface } from '@/components/ui/styles';
+import { disabledLook, fieldFrame, fieldInput, focusRing, glyph, leadingSlot, popupItem, popupSurface, primaryText } from '@/components/ui/styles';
 import {
   pickKey, usePick, type ElementSelectionStore, type PickTarget, type ReferencePick,
 } from '@/features/projectWindow/elementSelection';
@@ -72,7 +72,7 @@ export function ReferenceField({ label, groups, value, onChoose, picking, proble
             'hover:[&:not([data-disabled])]:bg-shell-hover data-[popup-open]:bg-shell-hover aria-[invalid=true]:border-shell-status-failure',
             focusRing, glyph, disabledLook)}>
           {value?.glyph && <span aria-hidden="true" className={leadingSlot}>{value.glyph}</span>}
-          <span className="min-w-0 flex-1 truncate text-left">{value?.label ?? '—'}</span>
+          <span className={clsx(primaryText, 'text-left')}>{value?.label ?? '—'}</span>
           {problem && <FieldProblem reason={problem} />}
           <ChevronDown aria-hidden="true" className="text-shell-muted" />
         </Combobox.Trigger>
@@ -92,7 +92,7 @@ export function ReferenceField({ label, groups, value, onChoose, picking, proble
                           <Combobox.ItemIndicator className="flex"><Check /></Combobox.ItemIndicator>
                         </span>
                         {choice.glyph && <span aria-hidden="true" className="flex text-shell-muted">{choice.glyph}</span>}
-                        <span className="flex-1 truncate">{choice.label}</span>
+                        <span className={primaryText}>{choice.label}</span>
                       </Combobox.Item>
                     )}
                   </Combobox.Collection>

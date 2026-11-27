@@ -1,22 +1,24 @@
 import { PanelBottomOpen, Pause, Play, Repeat, RotateCcw, StepBack, StepForward, type LucideIcon } from 'lucide-react';
 import { useRef, useState } from 'react';
-import { studioFormat, studioName, studioUnit, type StudioNameId } from '@/components/activity/studioVocabulary';
+import { studioFormat, studioName, type StudioNameId } from '@/components/activity/studioVocabulary';
 import { SPEED_OPTIONS, usePlaybackTransport } from '@/components/viewer/usePlaybackTransport';
 import { IconButton } from '@/components/ui/Button';
 import { Select } from '@/components/ui/Select';
 import { Slider } from '@/components/ui/Slider';
 import { usePublishedAxis, type TimeAxisStore } from './timeAxis';
+import { timeText, useTimeUnit } from './timeText';
 import { TrialPicker, type TrialPickerProps } from './TrialPicker';
 
 /**
  * The shown time, in seconds: where it starts (0, the trial's start, or under Mean the earliest time from Align's
- * epoch) and its length, its frame times, and its epochs' spans, drawn as bands on the scrubber.
+ * epoch) and its length, its frame times, its epochs' spans, drawn as bands on the scrubber, and the Step its frames are on.
  */
 export interface ClockTimeline {
   readonly start: number;
   readonly duration: number;
   readonly frameTimes: readonly number[];
   readonly bands: readonly { readonly start: number; readonly end: number }[];
+  readonly step?: number;
 }
 
 const speedItems = SPEED_OPTIONS.map((option) => ({ value: String(option), label: `${option}×` }));
@@ -43,7 +45,6 @@ function ReplicatePicker({ count, selected, onSelect }: ClockReplicates) {
 }
 
 const percent = (value: number, total: number) => `${(100 * value / total).toFixed(3)}%`;
-const seconds = (value: number) => `${value.toFixed(2)} ${studioUnit('second')}`;
 
 /**
  * The bottom bar's clock, on two lines. The upper holds the scrubber, with the shown trial's epochs as bands, and the
@@ -60,7 +61,9 @@ export function ClockGroup({ timeline, time, onTimeChange, axis, shelfOpen, onSh
   readonly shelfOpen: boolean;
   readonly onShelfChange: (open: boolean) => void;
 }) {
-  const { start, duration, frameTimes, bands } = timeline;
+  const { start, duration, frameTimes, bands, step } = timeline;
+  const unit = useTimeUnit();
+  const readout = (value: number) => timeText(value, step, unit, { grid: step });
   const [speed, setSpeed] = useState(1);
   const transport = usePlaybackTransport({
     position: time, start, end: start + duration, speed, frameTimes, onPositionChange: onTimeChange,
@@ -78,7 +81,7 @@ export function ClockGroup({ timeline, time, onTimeChange, axis, shelfOpen, onSh
           aria-label={studioName('playbackPosition')} onValueChange={transport.seek} />
       </div>
       <span className="w-[17ch] whitespace-nowrap pl-2 text-right text-xs tabular-nums text-shell-muted">
-        {seconds(transport.bounded)} / {seconds(start + duration)}
+        {readout(transport.bounded)} / {readout(start + duration)}
       </span>
     </div>
     <div className="studio-clock__controls">

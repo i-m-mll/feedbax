@@ -145,6 +145,7 @@ export function Table({ columns, held = 0, heldEnd = false, addRow, addColumn, m
     table.current.parentElement?.style.setProperty('--fade-inset-left',
       `${widths.current.slice(0, shown).reduce((sum, width) => sum + width, 0)}px`);
     table.current.parentElement?.style.setProperty('--fade-inset-right', `${heldEnd ? widths.current.at(-1) ?? 0 : 0}px`);
+    table.current.parentElement?.style.setProperty('--fade-inset-top', `${table.current.tHead?.offsetHeight ?? 0}px`);
   }, [JSON.stringify(bounds), shown, heldEnd]);
 
   useLayoutEffect(() => {
@@ -311,7 +312,7 @@ export function TableAddColumn() {
   </th>;
 }
 
-/** The potential row: the control in its name cell, the other cells drawing no lines. */
+/** The potential row: the control in its name cell, its glyph at the start of the text above, the other cells drawing no lines. */
 function AddRow({ add }: { add: TableAdd }) {
   const { columns, held, margin } = useContext(Shape);
   const offset = margin ? 1 : 0;
@@ -320,7 +321,7 @@ function AddRow({ add }: { add: TableAdd }) {
     <tr className="studio-table-add-row h-row">
       {margin && <td />}
       {at > 0 && <td colSpan={at} />}
-      <td className="text-center">
+      <td className="studio-table-add">
         <AddControl add={add} />
       </td>
       {columns.length - at - 1 > 0 && <td colSpan={columns.length - at - 1} />}

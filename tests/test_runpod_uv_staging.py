@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-from importlib import metadata
 import json
 import os
 from pathlib import Path
@@ -14,13 +13,11 @@ import pytest
 from feedbax.contracts import strict_json
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.orchestration import runpod_bootstrap
-from feedbax.orchestration.project_packages import pin_project_package
-from feedbax.orchestration.repo_snapshot import RepoSnapshotRecord, RepoSnapshotSourceFault, SealedRepoSnapshot
+from feedbax.orchestration.repo_snapshot import RepoSnapshotRecord, SealedRepoSnapshot
 from feedbax.orchestration.runpod import SubprocessRunPodTransport
 from feedbax.orchestration.runpod_session import RunPodEnvironment, RunPodSessionProvider
 from feedbax.orchestration.runpod_session_provider import RunPodAcquisition
 from feedbax.orchestration.session import SessionError
-from feedbax.plugins.declarations import DistributionSource
 from tests.support.hang import HANG_SECONDS
 
 
@@ -99,7 +96,8 @@ def test_venue_stages_and_runs_exact_uv_offline(tmp_path):
     )
     install = json.dumps({
         "uv_sha256": digest, "uv_version": uv_version, "content_sha256": "repo-digest", "file_count": 1,
-        "timeout": 5, "groups": [], "extras": [], "backend": "cpu", "worker_env": {},
+        "timeout": 5, "directory": ".", "sync_options": [], "feedbax": "a" * 40,
+        "backend": "cpu", "worker_env": {},
     }).encode()
 
     staged.chmod(0o700)
@@ -114,22 +112,7 @@ def test_venue_stages_and_runs_exact_uv_offline(tmp_path):
     assert call("install", install).stdout.strip() == b"{}"
     assert (root / "venv" / "bin" / "python").exists()
 
-    (root / "probe.json").write_bytes(b'{"project_packages":[{}],"project_packages":[]}')
+    (root / "probe.json").write_bytes(b'{"project":{},"project":null}')
     duplicate_probe = call("install", install, check=False)
     assert duplicate_probe.returncode != 0
-    assert b"duplicate JSON object key 'project_packages'" in duplicate_probe.stderr
-
-
-def test_project_package_rejects_ambiguous_editable_metadata(tmp_path, monkeypatch):
-    class Distribution:
-        version = "1.0"
-
-        def read_text(self, name):
-            assert name == "direct_url.json"
-            return '{"url":"file:///chosen","dir_info":{"editable":false,"editable":true}}'
-
-    monkeypatch.setattr(metadata, "distribution", lambda _name: Distribution())
-    source = DistributionSource("fixture", "fixture", "1.0")
-    with pytest.raises(RepoSnapshotSourceFault) as refused:
-        pin_project_package(source, tmp_path)
-    assert isinstance(refused.value.__cause__, strict_json.DuplicateJsonKeyError)
+    assert b"duplicate JSON object key 'project'" in duplicate_probe.stderr

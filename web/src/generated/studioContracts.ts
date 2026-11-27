@@ -1151,6 +1151,7 @@ export interface ModelProjection {
   address_texts: Record<string, string>;
   ports?: ModelPortProjection[];
   physical_ports?: ModelPhysicalPortProjection[];
+  step_seconds?: number | null;
   delay_steps?: Record<string, number | null>;
   task_signals?: ModelTaskSignal[];
   task_inputs?: ModelTaskInput[];
@@ -4669,6 +4670,7 @@ export type StudioAnalyzeAuthoring = {
   "states": DatasetPort | null;
   "operation_outputs"?: Record<string, Record<string, DatasetPort>>;
   "sources": Record<string, Record<string, Array<StepInput | OperationDataset>>>;
+  "input_names"?: Record<string, string>;
   "variables": Record<string, Record<string, Array<string>>>;
   "variable_names"?: Record<string, string>;
   "figure": StoredFigureDocument;
@@ -4680,7 +4682,14 @@ export type StudioAnalyzeAuthoring = {
   "problems"?: Array<StudioProjectWindowMapProblem>;
 };
 
-export type StudioAnalyzeChange = StudioAnalyzeWire | StudioAnalyzeEdit | StudioAnalyzeRemove | StudioAnalyzeReset | StudioAnalyzeAddFigureLayer;
+export type StudioAnalyzeChange = StudioAnalyzeWire | StudioAnalyzeDeclare | StudioAnalyzeEdit | StudioAnalyzeRemove | StudioAnalyzeReset | StudioAnalyzeAddFigureLayer;
+
+export type StudioAnalyzeDeclare = {
+  "kind": "declare";
+  "element": string;
+  "role": string;
+  "binding": StepReference | DocumentInputReference;
+};
 
 export type StudioAnalyzeEdit = {
   "kind": "edit";
@@ -8599,6 +8608,7 @@ export const ModelProjectionSchema: z.ZodType<ModelProjection> = z.lazy(() =>
       "address_texts": z.record(z.string(), z.string()),
       "ports": z.array(ModelPortProjectionSchema).optional(),
       "physical_ports": z.array(ModelPhysicalPortProjectionSchema).optional(),
+      "step_seconds": z.number().finite().nullable().optional(),
       "delay_steps": z.record(z.string(), z.number().int().safe().nullable()).optional(),
       "task_signals": z.array(ModelTaskSignalSchema).optional(),
       "task_inputs": z.array(ModelTaskInputSchema).optional(),
@@ -13969,6 +13979,7 @@ export const StudioAnalyzeAuthoringSchema: z.ZodType<StudioAnalyzeAuthoring> = z
     "states": z.union([DatasetPortSchema, z.null()]),
     "operation_outputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), DatasetPortSchema)).optional(),
     "sources": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(z.union([StepInputSchema, OperationDatasetSchema])))),
+    "input_names": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.string().min(1)).optional(),
     "variables": z.record(z.string(), z.record(z.string(), z.array(z.string()))),
     "variable_names": z.record(z.string(), z.string()).optional(),
     "figure": StoredFigureDocumentSchema,
@@ -13982,8 +13993,17 @@ export const StudioAnalyzeAuthoringSchema: z.ZodType<StudioAnalyzeAuthoring> = z
 ) as unknown as z.ZodType<StudioAnalyzeAuthoring>;
 
 export const StudioAnalyzeChangeSchema: z.ZodType<StudioAnalyzeChange> = z.lazy(() =>
-  z.union([StudioAnalyzeWireSchema, StudioAnalyzeEditSchema, StudioAnalyzeRemoveSchema, StudioAnalyzeResetSchema, StudioAnalyzeAddFigureLayerSchema])
+  z.union([StudioAnalyzeWireSchema, StudioAnalyzeDeclareSchema, StudioAnalyzeEditSchema, StudioAnalyzeRemoveSchema, StudioAnalyzeResetSchema, StudioAnalyzeAddFigureLayerSchema])
 ) as unknown as z.ZodType<StudioAnalyzeChange>;
+
+export const StudioAnalyzeDeclareSchema: z.ZodType<StudioAnalyzeDeclare> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("declare"),
+    "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "role": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "binding": z.union([StepReferenceSchema, DocumentInputReferenceSchema]),
+  }).strict()
+) as unknown as z.ZodType<StudioAnalyzeDeclare>;
 
 export const StudioAnalyzeEditSchema: z.ZodType<StudioAnalyzeEdit> = z.lazy(() =>
   z.object({

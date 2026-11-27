@@ -138,7 +138,7 @@ function StudioRunPivot({ step, state, onSelectionChange, rows, related, runMenu
       </div>
         <Table aria-label={studioName("pivot")} held={1}
           columns={[{ least: "6rem", greatest: "16rem" }, ...x.values.map(() => ({ least: "6rem" }))]}
-          box={{ axis: "both", className: "max-h-96 rounded-surface border border-shell-divider [--fade-inset-top:var(--row-height)]" }}>
+          box={{ axis: "both", className: "max-h-96 rounded-surface border border-shell-divider" }}>
           <thead><tr>
             <TableHeaderCell scope="col">{y.label}</TableHeaderCell>
             {x.values.map((value) => <TableHeaderCell key={value.id} scope="col">{value.label}</TableHeaderCell>)}

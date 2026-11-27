@@ -68,6 +68,7 @@ from feedbax.contracts.manifest import (
     load_manifest_bytes,
     training_run_manifest_id,
 )
+from feedbax.project_environment import WorkerRuntime
 from feedbax.planner.project_plan import (
     ElementKey, PlannedAnalyzeRun, PlannedElement, PlannedRow, PlannedRun, ProjectPlan, RunKey,
     planned_input_groups,
@@ -514,9 +515,9 @@ class JobService(PlanJobReader):
         submit_session: SessionSubmission | None = None,
         automatic_run: AutomaticRun = DEFAULT_AUTOMATIC_RUN,
         quick_duration: timedelta = QUICK_RECEIPT_DURATION,
-        environment_root: Path | None = None,
+        runtime: WorkerRuntime | None = None,
     ) -> None:
-        """``environment_root`` is the uv project of the environment this process and its workers run in."""
+        """``runtime`` is what workers run in; by default this process's own environment."""
         super().__init__(host, components=registries.components, registries=registries)
         self._automatic_run = automatic_run
         self._quick_duration = quick_duration
@@ -526,15 +527,16 @@ class JobService(PlanJobReader):
         self._live_validation_qualifications = {
             (entry.train_request, entry.evaluate_request): entry for entry in live_validation_qualifications
         }
+        runtime = runtime if runtime is not None else WorkerRuntime.running()
         base_worker = Launch(
-            argv=(sys.executable,),
+            argv=(str(runtime.interpreter),),
             env={
                 key: os.environ[key]
                 for key in ("JAX_PLATFORMS", "JAX_ENABLE_X64", "XLA_FLAGS")
                 if key in os.environ
             },
             cwd=str(Path.cwd()),
-            environment_root=str(environment_root) if environment_root is not None else None,
+            environment_root=str(runtime.environment_root) if runtime.environment_root is not None else None,
             preload=("jax",),
         )
         self._training_worker = replace(

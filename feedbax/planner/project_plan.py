@@ -1530,6 +1530,38 @@ class _LoweredRow:
 
 
 @dataclass(frozen=True)
+class _InitialEvaluate:
+    """An initial-Model Evaluate row as lowered, with the document bytes its inputs add to the plan."""
+
+    lowered: _LoweredRow
+    inputs: Mapping[str, PlannedInput]
+    objects: Mapping[str, bytes]
+
+
+class _ReadDocuments(Mapping[str, Document]):
+    """A variant's documents, each read through ``read`` so that compiler work records what it depends on."""
+
+    def __init__(self, documents: Mapping[str, Document], read: Callable[[str], Document | None]):
+        self._documents = documents
+        self._read = read
+
+    def get(self, name: str, default: Document | None = None) -> Document | None:  # type: ignore[override]
+        document = self._read(name)
+        return default if document is None else document
+
+    def __getitem__(self, name: str) -> Document:
+        if (document := self._read(name)) is None:
+            raise KeyError(name)
+        return document
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._documents)
+
+    def __len__(self) -> int:
+        return len(self._documents)
+
+
+@dataclass(frozen=True)
 class _EvaluatePayload:
     """A managed Evaluate's lowered payload and declared Task dataset fields.
 
@@ -1809,6 +1841,13 @@ def _unregistered_component(payload: Payload, components: ComponentRegistry) -> 
     model = payload.get(slot[0])
     if len(slot) == 2:
         model = model.get(slot[1]) if isinstance(model, dict) else None
+    return _unregistered_leaf(model, slot, components)
+
+
+def _unregistered_leaf(
+    model: object, slot: tuple[str, ...], components: ComponentRegistry,
+) -> tuple[str, str] | None:
+    """The dotted path, under ``slot``, and type of the first leaf component of ``model`` that no package registers."""
 
     def walk(owner: object, at: tuple[str, ...]) -> tuple[str, str] | None:
         interior = owner.get("interior") if isinstance(owner, dict) else None
@@ -2148,6 +2187,39 @@ class _PlanWork:
     definitions: dict[RunKey, _WorkEntry[SelectedRunDefinition | None]] = field(default_factory=dict)
     inline_origins: OrderedDict[ValueSource, tuple[str, Any]] = field(default_factory=OrderedDict)
     request_documents: RequestDocumentMemo = field(default_factory=RequestDocumentMemo)
+    initial_rows: dict[RunKey, _WorkEntry[_InitialEvaluate]] = field(default_factory=dict)
+    external_reads: dict[str, dict[object, object]] = field(default_factory=dict)
+
+
+_EXTERNAL_READERS = ("external", "figure_external")
+
+
+def observe_plan_input[Key, T](reader: Callable[[Key], T], observations: dict[Key, object], name: Key) -> T:
+    """Read ``name`` and record what was read, a failed read included, so a later compile can check it is unchanged."""
+    try:
+        value = reader(name)
+    except (OSError, ValueError) as error:
+        observations[name] = (type(error), str(error))
+        raise
+    observations[name] = sha256_bytes(value) if isinstance(value, bytes) else value
+    return value
+
+
+def same_plan_inputs(readers: BaseReaders, expected: Mapping[str, Mapping[object, object]]) -> bool:
+    """Whether every input a compile observed reads the same now."""
+    for kind, observed in expected.items():
+        reader = getattr(readers, kind)
+        if reader is None:
+            return False
+        current: dict[object, object] = {}
+        for name in observed:
+            try:
+                observe_plan_input(reader, current, name)
+            except (OSError, ValueError):
+                pass  # The failed read is also an observation.
+        if observed != current:
+            return False
+    return True
 
 
 class ProjectPlanMemo:
@@ -2228,6 +2300,8 @@ class _Compiler:
         if previous is not None:
             self.work.inline_origins.update(previous.inline_origins)
             self.work.request_documents = previous.request_documents.fork()
+            # A compile defines only the runs it is asked about; the others' definitions stay for a later read.
+            self.work.definitions.update(previous.definitions)
         self.wanted_sources: dict[tuple[str, str], set[str]] = {}
         for key in source_runs:
             self.wanted_sources.setdefault((key.variant, key.step), set()).add(key.row)
@@ -3620,6 +3694,44 @@ class _Compiler:
     def lower_initial_evaluate(
         self, template: StepComposition, key: RunKey, row: ExpandedRow,
     ) -> tuple[_LoweredRow, dict[str, PlannedInput]]:
+        def lower(reader=None, _previous=None) -> _InitialEvaluate:
+            objects: dict[str, bytes] = {}
+            documents = self.variants[key.variant].documents
+            lowered, inputs = self._lower_initial_evaluate(
+                template, key, row, _ReadDocuments(documents, reader or documents.get), objects,
+            )
+            return _InitialEvaluate(lowered, inputs, objects)
+
+        if self.previous is None:
+            initial = lower()
+        else:
+            initial = _work(
+                self.previous.initial_rows,
+                self.work.initial_rows,
+                key,
+                (
+                    template.row_basis,
+                    to_json((
+                        dict(template.inputs),
+                        tuple(row.patches.items()),
+                        tuple(row.patch_origins.items()),
+                        tuple(row.patch_authors.items()),
+                        tuple(row.coordinates.items()),
+                        tuple(entry.model_dump(mode="json") for entry in row.task_additions),
+                        {name: value.model_dump(mode="json")
+                         for name, value in self.variants[key.variant].steps[key.step].set_fields.items()},
+                    )),
+                ),
+                self.authored_inputs[key.variant],
+                lower,
+            )
+        self.documents.update(initial.objects)
+        return initial.lowered, dict(initial.inputs)
+
+    def _lower_initial_evaluate(
+        self, template: StepComposition, key: RunKey, row: ExpandedRow,
+        documents: _ReadDocuments, objects: dict[str, bytes],
+    ) -> tuple[_LoweredRow, dict[str, PlannedInput]]:
         from feedbax.compiler.model_document import ModelCompilationProblem, complete_model_fields
         from feedbax.compiler.set_fields import SetFieldProblem
         from feedbax.execution.trial_resolution import evaluation_conditions, model_compilation_problems, pair_trial_source
@@ -3627,7 +3739,7 @@ class _Compiler:
         from feedbax.tasks.registry import resolve_python_task_instance
         from feedbax.training.evaluation_variant import resolve_evaluation_variant
 
-        resolved = self.resolve_row(template, key, row, None)
+        resolved = self.resolve_row(template, key, row, documents.get)
         if isinstance(resolved, ProjectDiagnostic):
             return _LoweredRow(None, (replace(resolved, variant=key.variant),), resolved=False), {}
         path = "inputs.subject"
@@ -3652,7 +3764,7 @@ class _Compiler:
                 navigation = LoadedModelDocument.model_validate(subject_document.payload).model
                 if (
                     EVALUATION_MODEL not in document_ids and not navigation.unresolved and navigation.pointer is None
-                    and (nav := project.documents.get(navigation.document)) is not None
+                    and (nav := documents.get(navigation.document)) is not None
                     and nav.schema_id == STORED_MODEL_DOCUMENT_SCHEMA_ID
                 ):
                     followed = frozenset({navigation.document})
@@ -3660,6 +3772,14 @@ class _Compiler:
                     document_uses |= followed
             else:
                 assert isinstance(subject_ref, InitialModelReference)
+                if (unregistered := _unregistered_leaf(subject_document.payload, ("inputs", "subject"), components)):
+                    place, type_key = unregistered
+                    document, document_path = _payload_document(place, document_ids, {})
+                    return _LoweredRow(None, (ProjectDiagnostic(
+                        ResolutionCode.INVALID_PAYLOAD, place, missing_declaration("component", type_key), key.step,
+                        row=key.row, variant=key.variant, document=document, document_path=document_path,
+                        missing_key=type_key,
+                    ),)), {}
                 source = self.initial_model_source(subject_ref, subject_document, differences)
                 model = source.document
                 differences = ()
@@ -3675,12 +3795,12 @@ class _Compiler:
                     raise ValueError("A Loaded Model rollout takes its Task from its Task input.")
                 name = resolved.document_ids.get(EVALUATION_MODEL)
                 shared = (
-                    nearest_shared_base(project.documents, navigation.document, name)
+                    nearest_shared_base(documents, navigation.document, name)
                     if name is not None and not navigation.unresolved and navigation.pointer is None else None
                 )
                 if shared is None or not isinstance(slots["model"], dict):
                     raise ValueError("The Evaluate Model must share a document with the Loaded Model.")
-                base = compose_document(project.documents.get, shared, regions=self.regions)
+                base = compose_document(documents.get, shared, regions=self.regions)
                 if isinstance(base, ProjectDiagnostic):
                     raise ValueError(base.detail)
                 assert isinstance(base.payload, dict)
@@ -3725,7 +3845,7 @@ class _Compiler:
             condition_origins = {}
             if fields or differences or effective_model != model:
                 payload, attached = self.evaluate_model_variation(
-                    key, payload, model, effective_model, differences, task, project.documents.get,
+                    key, payload, model, effective_model, differences, task, documents.get,
                 )
                 condition_origins = attached.condition_origins
                 raw = payload["params"]
@@ -3773,7 +3893,7 @@ class _Compiler:
                 **{name: value for name, value in raw.items() if name != "trial_set"},
                 "trials": list(trials),
             }}
-            inputs = {role: _plan_document_content(value, self.documents, components=self.components) for role, value in sources.items()}
+            inputs = {role: _plan_document_content(value, objects, components=self.components) for role, value in sources.items()}
             narrowed = _encode_row(
                 key, "evaluate", payload, inputs, None, self.work.request_documents,
                 self.prepare_train_trial, document_ids, self.python_tasks,
@@ -3785,7 +3905,7 @@ class _Compiler:
                 pinned_model=model if isinstance(subject_ref, LoadedModelReference) else None,
                 followed_documents=followed,
                 trial_names=(
-                    trial_name_parts(authored_task, effective_task, project.documents.get)
+                    trial_name_parts(authored_task, effective_task, documents.get)
                     if isinstance(effective_task, TaskDocument) else numbered_trial_parts(conditions)
                 ),
                 dataset_port=(
@@ -5492,9 +5612,7 @@ def compile_project(
         terminal_train=cache(readers.terminal_train) if readers.terminal_train is not None else None,
         imported_model=cache(readers.imported_model) if readers.imported_model is not None else None,
     )
-    if capture_sources or memo is None or any(
-        reader is not None for reader in (readers.run, readers.external, readers.row, readers.figure_external)
-    ):
+    if capture_sources or memo is None or readers.run is not None or readers.row is not None:
         return _Compiler(
             project, readers, source_runs, operations=operations, components=components,
             functions=functions, python_tasks=python_tasks, figure_templates=figure_templates, training_methods=training_methods,
@@ -5505,11 +5623,20 @@ def compile_project(
         stored_regions=readers.stored_regions,
     )
     ticket, previous = memo._begin(authority)
+    if not same_plan_inputs(readers, previous.external_reads):
+        previous = _PlanWork()
+    external_reads: dict[str, dict[object, object]] = {}
+    for kind in _EXTERNAL_READERS:
+        if (reader := getattr(readers, kind)) is not None:
+            external_reads[kind] = {}
+            readers = replace(readers, **{kind: partial(observe_plan_input, reader, external_reads[kind])})
     compiler = _Compiler(
         project, readers, source_runs, previous, operations, components, functions, python_tasks=python_tasks,
         training_methods=training_methods, figure_templates=figure_templates, synthesis_methods=synthesis_methods,
     )
     plan = compiler.plan()
+    compiler.work.external_reads = external_reads
+    compiler.work.definitions = {key: entry for key, entry in compiler.work.definitions.items() if key in compiler.rows}
     if authority == compiler_authority(
         components, operations, functions, python_tasks, training_methods, figure_templates, synthesis_methods,
         stored_regions=readers.stored_regions,

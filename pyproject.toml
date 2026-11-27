@@ -98,6 +98,24 @@ mjx = [
     "mujoco-core==4.0.0",
     "mujoco-mjx==4.0.0",
 ]
+cuda = [
+    # CUDA 13.0 Update 2 runtime for the R580 driver family.
+    "jax[cuda13]>=0.10.2; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "nvidia-cublas==13.1.0.3; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "nvidia-cuda-crt==13.0.88; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "nvidia-cuda-cupti==13.0.85; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "nvidia-cuda-nvcc==13.0.88; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "nvidia-cuda-nvrtc==13.0.88; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "nvidia-cuda-runtime==13.0.96; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "nvidia-cudnn-cu13==9.14.0.64; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "nvidia-cufft==12.0.0.61; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "nvidia-cusolver==12.0.4.66; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "nvidia-cusparse==12.6.3.3; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "nvidia-nccl-cu13==2.27.7; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "nvidia-nvjitlink==13.0.88; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "nvidia-nvshmem-cu13==3.3.20; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "nvidia-nvvm==13.0.88; sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
 all = [
     "dill>=0.3.9",
     "feedbax[mjx,web]",
@@ -129,23 +147,6 @@ documentation = "https://docs.lprt.ca/feedbax"
 
 [tool.uv]
 config-settings = { editable-mode = "compat" }
-constraint-dependencies = [
-    # CUDA 13.0 Update 2 runtime for the R580 driver family.
-    "nvidia-cublas==13.1.0.3",
-    "nvidia-cuda-crt==13.0.88",
-    "nvidia-cuda-cupti==13.0.85",
-    "nvidia-cuda-nvcc==13.0.88",
-    "nvidia-cuda-nvrtc==13.0.88",
-    "nvidia-cuda-runtime==13.0.96",
-    "nvidia-cudnn-cu13==9.14.0.64",
-    "nvidia-cufft==12.0.0.61",
-    "nvidia-cusolver==12.0.4.66",
-    "nvidia-cusparse==12.6.3.3",
-    "nvidia-nccl-cu13==2.27.7",
-    "nvidia-nvjitlink==13.0.88",
-    "nvidia-nvshmem-cu13==3.3.20",
-    "nvidia-nvvm==13.0.88",
-]
 
 [build-system]
 requires = ["hatchling"]
@@ -168,7 +169,7 @@ mjx-warp-cpu = [
 ]
 mjx-warp = [
     {include-group = "mjx-warp-cpu"},
-    "jax[cuda13]>=0.10.2; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "feedbax[cuda]",
 ]
 
 [tool.hatch.build.targets.sdist]

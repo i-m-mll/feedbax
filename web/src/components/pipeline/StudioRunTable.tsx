@@ -157,7 +157,7 @@ export function StudioRunTable({ step, state, onSelectionChange, rows, related, 
           { least: "8rem", greatest: "28rem" }, { least: "8rem" },
         ]}
         held={named ? 2 : 1}
-        box={{ ref: scroll, axis: "both", className: `${fillSlot ? "h-full" : "max-h-96"} [--fade-inset-top:var(--row-height)]` }}>
+        box={{ ref: scroll, axis: "both", className: `${fillSlot ? "h-full" : "max-h-96"}` }}>
         <thead className="sticky top-0 z-10">
           <tr aria-rowindex={1}>
             <TableHeaderCell aria-hidden="true" className={gutter} />
