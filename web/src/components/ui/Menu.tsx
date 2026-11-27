@@ -94,10 +94,13 @@ export function MenuItem({ glyph, shortcut, children, className, ...props }: Men
 }
 
 /** An item that opens a menu of `children` beside it. */
-export function MenuSubmenu({ label, children }: { label: string; children: ReactNode }) {
+export function MenuSubmenu({ label, glyph, disabled, children, ...attributes }: {
+  label: string; glyph?: ReactNode; disabled?: boolean; children: ReactNode; [data: `data-${string}`]: string | undefined;
+}) {
   return (
-    <BaseMenu.SubmenuRoot>
-      <BaseMenu.SubmenuTrigger className={clsx(popupItem, 'data-[popup-open]:bg-shell-hover')}>
+    <BaseMenu.SubmenuRoot disabled={disabled}>
+      <BaseMenu.SubmenuTrigger className={clsx(popupItem, 'data-[popup-open]:bg-shell-hover')} {...attributes}>
+        {glyph}
         <span className={primaryText}>{label}</span>
         <ChevronRight aria-hidden className="ml-auto text-shell-muted" />
       </BaseMenu.SubmenuTrigger>

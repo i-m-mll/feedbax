@@ -444,11 +444,13 @@ class StudioProjectWindowMapProblem(StrictModel):
     @classmethod
     def from_diagnostic(cls, diagnostic: ProjectDiagnostic, *, declaration: str) -> StudioProjectWindowMapProblem:
         source = f"steps/{diagnostic.step}.json" if diagnostic.step else declaration
+        # A document that is gone holds no place; its Problem is placed at the slot that names it.
+        held = None if diagnostic.document == diagnostic.missing_subject else diagnostic.document
         return cls(
             code=diagnostic.code, path=diagnostic.path, detail=diagnostic.detail,
             variant=diagnostic.variant, step=diagnostic.step, row=diagnostic.row,
             place=definition_place(
-                path_parts(diagnostic.path), lambda _slot: diagnostic.document,
+                path_parts(diagnostic.path), lambda _slot: held,
                 element=diagnostic.element, element_name=diagnostic.element_name, member=diagnostic.model_address,
                 variation=lambda _name: diagnostic.variation_target,
             ) if diagnostic.step else None,

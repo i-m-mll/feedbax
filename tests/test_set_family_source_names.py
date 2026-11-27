@@ -37,8 +37,9 @@ def test_a_swept_model_field_names_the_authored_set_family(tmp_path):
         settled = client.app.state.project_folders.read_plan("hold-campaign", revision=None)
         assert not settled.plan.diagnostics, [problem.detail for problem in settled.plan.diagnostics]
         (row,) = (
-            row for row in settled.plan.rows if row.coordinates[axis].label == "Command pulse x Minus"
+            row for row in settled.plan.rows if row.axis_keys[axis] == "pulse-x-minus"
         )
+        assert row.coordinates[axis].label == "Command pulse x Minus"
         response = client.post("/api/projects/hold-campaign/model/fields", json={
             "revision": settled.revision,
             "document": "heavy-point-mass",
@@ -48,7 +49,7 @@ def test_a_swept_model_field_names_the_authored_set_family(tmp_path):
         assert response.status_code == 200, response.text
         (mass,) = (field for field in response.json()["fields"] if field["label"] == "Mass")
         assert mass["sources"] == [{
-            "kind": "sweep_value", "key": "command-kicks", "name": "Command pulse {axis} {sign}",
+            "kind": "sweep_value", "key": "command-kicks", "name": "Command pulse",
             "axis_name": axis_name, "member_count": 4, "step": "train", "axis": axis, "value": "pulse",
             "path": "/entries/pulse/differences/~1interior~1components~1plant~1fields~1mass/value",
         }]

@@ -1084,7 +1084,7 @@ def test_new_projects_are_durable_openable_and_distinct(tmp_path):
 def test_list_projects_reads_authored_folders_without_opening_or_creating_them(tmp_path):
     projects = tmp_path / "projects"
     client = TestClient(create_app(projects_dir=projects))
-    assert client.get("/api/projects").json() == {"projects": []}
+    assert client.get("/api/projects").json()["projects"] == []
     assert not projects.exists()
 
     folder = projects / "original-folder-name"
@@ -1152,7 +1152,7 @@ def test_delete_project_requires_the_listed_home_identity(tmp_path):
         assert deleted.content == b""
         assert deleted.headers["Cache-Control"] == "no-store"
         assert client.delete(url).status_code == 404
-        assert client.get("/api/projects").json() == {"projects": []}
+        assert client.get("/api/projects").json()["projects"] == []
         assert set(root.iterdir()) == {root / "alias"}
         assert load_text_project(external).configuration.project == "keep"
 

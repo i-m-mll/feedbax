@@ -96,6 +96,42 @@ test('the epochs grid merges cells, draws an absent cell apart from a zero, reor
   expect((await name.boundingBox())!.x).toBe(before);
 });
 
+// Catches a Merge that waits for the service's answer before the grid draws it, or that stays drawn once the service
+// refuses it.
+test('a Merge is drawn before the service answers and undone when it refuses', async ({ page, request }) => {
+  const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
+  const primary = page.locator('[data-slot="primary"]');
+  const grid = primary.getByRole('tabpanel').getByRole('table', { name: 'Epochs', exact: true });
+  const cells = (name: string) => grid.getByRole('row')
+    .filter({ has: page.getByRole('textbox', { name: `Rename ${name}`, exact: true }) }).locator('td[data-cell]');
+
+  await page.goto(`/?project=${snapshot.project_id}`);
+  await mapStep(page, 'train').click();
+  await page.getByRole('tab', { name: 'Task', exact: true }).click();
+  await primary.locator('.studio-window-slot__header').getByRole('button', { name: /^Task Document / }).click();
+  await page.getByRole('menu', { name: 'Task Document', exact: true }).getByRole('menuitem', { name: 'New', exact: true }).click();
+  await page.getByRole('menuitem', { name: /delayed/i }).click();
+  await page.keyboard.press('Escape');
+  await expect(cells('target position')).toHaveCount(2);
+
+  // The service's answer to the Merge is held until the grid is checked, then refused.
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  await page.route((url) => url.pathname === `${projectPath}/authoring/trials`, async (route) => {
+    if ((route.request().postDataJSON() as { change?: { kind: string } }).change?.kind !== 'structure') return route.fallback();
+    await released;
+    await route.fulfill({ status: 422, json: { detail: 'The change leaves the task as it is.' } });
+  });
+  await cells('target position').nth(0).click();
+  await cells('target position').nth(1).click({ modifiers: ['Shift'], position: { x: 4, y: 4 } });
+  await page.getByRole('button', { name: 'Cells target position', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Merge', exact: true }).click();
+  await expect(cells('target position')).toHaveCount(1);
+  await expect(cells('target position')).toHaveAttribute('colspan', '3');
+  release();
+  await expect(cells('target position')).toHaveCount(2);
+});
+
 // Catches a New that acts before the authoring catalog is read instead of opening with Blank alone, or whose menu does
 // not gain the examples once the catalog arrives, a New from an example that shows the file's key instead of the
 // example's label, an absent cell that takes no caret (so only the Inspector could fill it), typed text that is dropped
