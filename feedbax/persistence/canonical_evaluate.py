@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -136,6 +137,7 @@ def evaluation_checkpoint_coordinates(subject: EvaluationSubject) -> tuple[int, 
     return None
 
 
+@lru_cache(maxsize=64)
 def decode_rollout_request(
     request_id: str, raw: bytes,
 ) -> tuple[EvaluationRequestSpec, RolloutParameters, EvaluationSubject]:

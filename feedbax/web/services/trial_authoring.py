@@ -44,7 +44,7 @@ from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCo
 from feedbax.contracts.project_sweep import SetAxis
 from feedbax.contracts.set_document import SetEntry, read_set
 from feedbax.planner.project_plan import (
-    EVALUATION_MODEL, EVALUATION_TASK, PlannedRow, PlannedRun, RunKey, compile_project, resolve_authored_evaluation_task,
+    EVALUATION_MODEL, EVALUATION_TASK, PlannedRow, PlannedRun, RunKey, resolve_authored_evaluation_task,
 )
 from feedbax.project_members import generated_name
 from feedbax.project_model_selection import selected_model, stored_trial_task_slot, trial_document_slots
@@ -90,7 +90,7 @@ from feedbax.contracts.expression_text import parse, print_field
 from feedbax.studio.value_structure import value_structure
 from feedbax.objectives.document import ObjectiveExecutor, ObjectiveUse, compile_objective, epoch_outcome_references
 from feedbax.application.bundle import ApplicationRegistryBundle
-from feedbax.web.services.authored_scope import edited_authored_rows
+from feedbax.web.services.authored_scope import edited_authored_rows, preview_plan
 from feedbax.web.services.evaluate_sources import (
     _document_changes, _read_changed_model, authored_pinned_model, evaluate_subject, evaluate_value_source,
 )
@@ -1830,15 +1830,6 @@ def _validate_files(
     if not selected <= possible:
         raise ProjectFolderInvalid("The selected runs no longer belong to this edit.")
 
-    def compile_sources(project, source_runs):
-        return compile_project(
-            project, readers=settled.readers, source_runs=source_runs,
-            operations=folders.operations, components=bundle.components,
-            functions=bundle.expression_functions, python_tasks=bundle.python_tasks,
-            figure_templates=bundle.figure_templates, training_methods=bundle.training_methods,
-            synthesis_methods=bundle.synthesis_methods,
-        )
-
     before = settled.plan
     if not possible <= before.selected_definitions.keys():
         before = folders.read_plan(settled.project_id, revision=body.revision, source_runs=possible).plan
@@ -1847,7 +1838,7 @@ def _validate_files(
         if not stored.files and not stored.created:
             return EditStore(kind, label, source, frozenset(), (stored, project, before))
         authored = preview_stored(project, stored)
-        after = compile_sources(authored, possible)
+        after = preview_plan(folders, settled, authored, source_runs=possible)
         runs = _changed_runs(before, after, stored.reached) if edited_rows is None else edited_rows(before, after)
         value = stored, authored, after
         if kind == "all_readers":

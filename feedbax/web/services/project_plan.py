@@ -878,7 +878,7 @@ class ProjectPlanService:
         """
         from feedbax.web.services.trial_scope import file_value
         from feedbax.web.services.project_folder import preview_authored_files
-        from feedbax.planner.project_plan import compile_project
+        from feedbax.web.services.authored_scope import preview_plan
 
         view = self.read(project_id, revision=body.revision)
         before = view.settled.plan
@@ -924,12 +924,7 @@ class ProjectPlanService:
         file = file_value(address, authored, (*at, "where"), frozen.model_dump(mode="json", exclude_unset=True))
         if selection.checkpoint is None:
             file.patches.extend(file_value(address, authored, (*at, "checkpoint"), "last").patches)
-        after = compile_project(
-            preview_authored_files(project, [file]), readers=view.settled.readers,
-            operations=self.folders.operations, components=self.folders.components,
-            functions=self.folders.functions, python_tasks=self.folders.python_tasks,
-            figure_templates=self.folders.figure_templates,
-        )
+        after = preview_plan(self.folders, view.settled, preview_authored_files(project, [file]))
         selected = {
             run.key: run for run in after.runs
             if (run.key.variant, run.key.step) == (body.variant, body.step)
