@@ -18,7 +18,7 @@ from feedbax.builtins.runtime.components import GRU, Linear
 from feedbax.contracts.component import PortType
 from feedbax.contracts.expression_values import CallValue, LiteralValue, ValueType
 from feedbax.contracts.model_values import ModelFacts, StateValue
-from feedbax.contracts.operation import DatasetPort, JaxOperation, ModelPort, TaskPort
+from feedbax.contracts.operation import DatasetInputPort, DatasetPort, JaxOperation, ModelPort, TaskPort
 from feedbax.contracts.portable import ComponentOptions, Ports
 from feedbax.contracts.rollout import RAW_STATES_SCHEMA
 from feedbax.contracts.semantic_values import semantic_key
@@ -189,10 +189,10 @@ def _fixed_point_products(model: Graph, levels: tuple[float, ...], params: Fixed
 
 @operation(settings=FixedPointSettings, numerical=JaxOperation(backend="cpu", floating_point_bits=32))
 def fixed_points(
-    model: Annotated[Graph, ModelPort()],
-    task: Annotated[TaskDocument, TaskPort()],
+    model: Annotated[Graph, ModelPort(label="Model")],
+    task: Annotated[TaskDocument, TaskPort(label="Task")],
     params: FixedPointSettings,
-) -> Annotated[Dataset, DatasetOutput("roots", DatasetPort(schema_ids=(FIXED_POINTS,)))]:
+) -> Annotated[Dataset, DatasetOutput("roots", DatasetPort(schema_ids=(FIXED_POINTS,)), label="Fixed points")]:
     """Find and linearise roots on each condition's hidden-state manifold."""
     levels = tuple(float(row.variables["conditioning"].value) for row in task.validation_trials)
     roots, spectrum = _fixed_point_products(model, levels, params)
@@ -232,10 +232,10 @@ def fixed_points(
 
 @operation(settings=NoSettings, numerical=JaxOperation(backend="cpu", floating_point_bits=32))
 def linearise(
-    model: Annotated[Graph, ModelPort()],
-    states: Annotated[Dataset, DatasetPort(schema_ids=(RAW_STATES_SCHEMA,))],
+    model: Annotated[Graph, ModelPort(label="Model")],
+    states: Annotated[Dataset, DatasetInputPort(label="States", schema_ids=(RAW_STATES_SCHEMA,))],
     params: NoSettings,
-) -> Annotated[Dataset, DatasetOutput("jacobians", DatasetPort(schema_ids=(LINEARISED,)))]:
+) -> Annotated[Dataset, DatasetOutput("jacobians", DatasetPort(schema_ids=(LINEARISED,)), label="Jacobians")]:
     """Differentiate one model step at the pre-transition recorded states and inputs."""
     state_field = semantic_key("model", "state", ("feedback",), "value")
     input_field = semantic_key("task", "output", (), "drive")
@@ -259,10 +259,10 @@ def linearise(
 
 @operation(settings=NoSettings)
 def assemble(
-    jacobians: Annotated[Dataset, DatasetPort(schema_ids=(LINEARISED,))],
-    task: Annotated[PythonTaskInstance[DriveSettings], TaskPort(task_key=f"{PACKAGE}.DriveTask")],
+    jacobians: Annotated[Dataset, DatasetInputPort(label="Jacobians", schema_ids=(LINEARISED,))],
+    task: Annotated[PythonTaskInstance[DriveSettings], TaskPort(label="Task", task_key=f"{PACKAGE}.DriveTask")],
     params: NoSettings,
-) -> Annotated[Dataset, DatasetOutput("system", DatasetPort(schema_ids=(ASSEMBLED,)))]:
+) -> Annotated[Dataset, DatasetOutput("system", DatasetPort(schema_ids=(ASSEMBLED,)), label="System")]:
     """Assemble the scalar time-varying system with the task plant's actuation coefficient."""
     ((actuation,),) = task.parameters.disturbance_matrix
     return Dataset.from_arrays({
@@ -277,9 +277,9 @@ class GainSettings(BaseModel, extra="forbid", frozen=True):
 
 @operation(settings=GainSettings, numerical=JaxOperation(backend="cpu", floating_point_bits=64))
 def power_iteration(
-    system: Annotated[Dataset, DatasetPort(schema_ids=(ASSEMBLED,))],
+    system: Annotated[Dataset, DatasetInputPort(label="System", schema_ids=(ASSEMBLED,))],
     params: GainSettings,
-) -> Annotated[Dataset, DatasetOutput("gain", DatasetPort(schema_ids=(GAIN,)))]:
+) -> Annotated[Dataset, DatasetOutput("gain", DatasetPort(schema_ids=(GAIN,)), label="Gain")]:
     """Estimate the induced norm of the finite-horizon system using forward and adjoint sweeps."""
     state = jnp.asarray(system.data("A"), dtype=jnp.float64)
     actuation = jnp.asarray(system.data("B"), dtype=jnp.float64)

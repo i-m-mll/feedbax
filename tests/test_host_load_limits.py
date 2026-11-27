@@ -78,7 +78,7 @@ def test_host_admits_a_light_job_with_edges_without_importing_jax(tmp_path, monk
     definition = OperationDefinition(
         key="fixture.series", owner="fixture", owner_version="1", label="Series", description="Test input",
         param_schema=[], parameter_json_schema={},
-        static_parameters=(), inputs={}, outputs={"series": DatasetOutputPort(schema_ids=(schema,))},
+        static_parameters=(), inputs={}, outputs={"series": DatasetOutputPort(label="Series", schema_ids=(schema,))},
     )
     admitted = AdmittedDeclaration(definition=definition, provider=DistributionSource("fixture", "fixture", "1"))
     series = store_request(blobs, encode_request(AnalysisRequestSpec(analysis_type="fixture.series", params={}), {}))

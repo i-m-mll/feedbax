@@ -3095,6 +3095,7 @@ export type DatasetInputPort = {
   "selected_variables"?: Record<string, FieldDescriptor>;
   "coordinates"?: Record<string, FieldDescriptor>;
   "optional_dimensions"?: Array<string>;
+  "label": string;
   "kind"?: "dataset";
   "takes"?: Takes;
 };
@@ -3105,6 +3106,7 @@ export type DatasetOutputPort = {
   "selected_variables"?: Record<string, FieldDescriptor>;
   "coordinates"?: Record<string, FieldDescriptor>;
   "optional_dimensions"?: Array<string>;
+  "label": string;
   "carries"?: string | null;
 };
 
@@ -3592,6 +3594,7 @@ export type ModelGraphFitProblem = {
 export type ModelOrigin = InitialModelOrigin | LoadedModelOrigin | TrainedModelOrigin | SynthesizedModelOrigin;
 
 export type ModelPort = {
+  "label": string;
   "kind"?: "model";
 };
 
@@ -4679,7 +4682,7 @@ export type StudioAnalyzeAuthoring = {
   "document": string;
   "operations": Array<OperationDefinition>;
   "states": DatasetPort | null;
-  "operation_outputs"?: Record<string, Record<string, DatasetPort>>;
+  "operation_outputs"?: Record<string, Record<string, DatasetOutputPort>>;
   "sources": Record<string, Record<string, Array<StepInput | OperationDataset>>>;
   "input_names"?: Record<string, string>;
   "variables": Record<string, Record<string, Array<string>>>;
@@ -4994,7 +4997,7 @@ export type StudioFamilyValue = {
 export type StudioFieldFunction = {
   "id": string;
   "signature": string;
-  "label"?: string | null;
+  "label": string;
   "parameters"?: Array<FunctionParameter>;
   "display_class": FunctionClass;
   "min_args": number;
@@ -6012,6 +6015,7 @@ export type TaskDocumentReference_DocumentReference_ = {
 };
 
 export type TaskPort = {
+  "label": string;
   "kind"?: "task";
   "task_key"?: string | null;
 };
@@ -11835,6 +11839,7 @@ export const DatasetInputPortSchema: z.ZodType<DatasetInputPort> = z.lazy(() =>
     "selected_variables": z.record(z.string(), FieldDescriptorSchema).optional(),
     "coordinates": z.record(z.string(), FieldDescriptorSchema).optional(),
     "optional_dimensions": z.array(z.string()).optional(),
+    "label": z.string().regex(new RegExp("\\S")),
     "kind": z.literal("dataset").optional(),
     "takes": TakesSchema.optional(),
   }).strict()
@@ -11847,6 +11852,7 @@ export const DatasetOutputPortSchema: z.ZodType<DatasetOutputPort> = z.lazy(() =
     "selected_variables": z.record(z.string(), FieldDescriptorSchema).optional(),
     "coordinates": z.record(z.string(), FieldDescriptorSchema).optional(),
     "optional_dimensions": z.array(z.string()).optional(),
+    "label": z.string().regex(new RegExp("\\S")),
     "carries": z.union([z.string(), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<DatasetOutputPort>;
@@ -12514,6 +12520,7 @@ export const ModelOriginSchema: z.ZodType<ModelOrigin> = z.lazy(() =>
 
 export const ModelPortSchema: z.ZodType<ModelPort> = z.lazy(() =>
   z.object({
+    "label": z.string().regex(new RegExp("\\S")),
     "kind": z.literal("model").optional(),
   }).strict()
 ) as unknown as z.ZodType<ModelPort>;
@@ -14001,7 +14008,7 @@ export const StudioAnalyzeAuthoringSchema: z.ZodType<StudioAnalyzeAuthoring> = z
     "document": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "operations": z.array(OperationDefinitionSchema),
     "states": z.union([DatasetPortSchema, z.null()]),
-    "operation_outputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), DatasetPortSchema)).optional(),
+    "operation_outputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), DatasetOutputPortSchema)).optional(),
     "sources": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(z.union([StepInputSchema, OperationDatasetSchema])))),
     "input_names": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.string().min(1)).optional(),
     "variables": z.record(z.string(), z.record(z.string(), z.array(z.string()))),
@@ -14410,7 +14417,7 @@ export const StudioFieldFunctionSchema: z.ZodType<StudioFieldFunction> = z.lazy(
   z.object({
     "id": z.string(),
     "signature": z.string(),
-    "label": z.union([z.string(), z.null()]).optional(),
+    "label": z.string().regex(new RegExp("\\S")),
     "parameters": z.array(FunctionParameterSchema).optional(),
     "display_class": FunctionClassSchema,
     "min_args": z.number().int().safe(),
@@ -15708,6 +15715,7 @@ export const TaskDocumentReference_DocumentReference_Schema: z.ZodType<TaskDocum
 
 export const TaskPortSchema: z.ZodType<TaskPort> = z.lazy(() =>
   z.object({
+    "label": z.string().regex(new RegExp("\\S")),
     "kind": z.literal("task").optional(),
     "task_key": z.union([z.string(), z.null()]).optional(),
   }).strict()
