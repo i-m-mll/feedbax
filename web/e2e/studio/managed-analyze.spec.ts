@@ -39,6 +39,52 @@ test('places the installed Speed by trial figure from the Analyze Library under 
     .getByRole('group', { name: 'Select Speed by trial', exact: true })).toBeVisible();
 });
 
+// Catches an added operation that waits for the service before it is drawn, or that moves once its place is stored.
+test('an operation added on the canvas is drawn at once where it was put and stays there', async ({ page, request, studio }) => {
+  const project: string = JSON.parse(await runProjectFixture(
+    'web.e2e.studio.fixtures.canonical_evaluate', 'seed', studio.home, 'placed-operation',
+  ));
+  const path = '/api/projects/' + project;
+  const opened = await request.get(path + '/open');
+  expect(opened.ok(), await opened.text()).toBe(true);
+  const { snapshot } = await opened.json() as StudioProjectDocument;
+  await appendManagedFiles(request, snapshot, await managedAnalyzeSpeedLibrary());
+  await page.goto('/?project=' + encodeURIComponent(project));
+  await mapStep(page, 'analyze').click();
+  await tab(page, 'Analysis').click();
+  const canvas = page.getByRole('tabpanel', { name: 'Analysis', exact: true });
+  // The canvas takes additions once the Library is read.
+  await expect(page.getByRole('complementary', { name: 'Details Drawer', exact: true })
+    .getByRole('region', { name: 'Operations', exact: true })).toBeVisible();
+
+  // The Service's naming of the new operation is held until the canvas is checked.
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  await page.route((url) => url.pathname === path + '/members/name', async (route) => {
+    await released;
+    await route.fallback();
+  });
+  const pane = canvas.locator('.react-flow__pane');
+  const box = (await pane.boundingBox())!;
+  await pane.dblclick({ position: { x: box.width - 160, y: box.height - 80 } });
+  const dialog = page.getByRole('dialog', { name: 'Add Operation', exact: true });
+  const chosen = dialog.getByRole('button').first();
+  const label = (await chosen.textContent())!.trim();
+  await chosen.click();
+  const card = canvas.getByRole('group', { name: 'Select ' + label, exact: true });
+  await expect(card).toBeVisible();
+  // Its place on the canvas, which the viewport's fit does not change.
+  const place = () => card.locator('xpath=ancestor::*[contains(@class, "react-flow__node")][1]')
+    .evaluate((node) => (node as HTMLElement).style.transform);
+  const drawn = await place();
+  const placed = page.waitForResponse((response) => response.request().method() === 'PUT'
+    && new URL(response.url()).pathname === path + '/presentation');
+  release();
+  expect((await placed).ok()).toBe(true);
+  await expect(page.getByText('Edited', { exact: true })).toBeHidden();
+  expect(await place()).toBe(drawn);
+});
+
 test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@round' }, async ({ page, request, studio }, info) => {
   const home = studio.home;
   const project = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.canonical_evaluate', 'seed', home, 'managed-analyze'));

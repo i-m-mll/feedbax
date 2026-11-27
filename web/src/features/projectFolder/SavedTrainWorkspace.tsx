@@ -87,7 +87,7 @@ import {
 } from './evaluateAuthoring';
 import { bindProjectEditor } from './openProjectEditor';
 import type { ProjectEditController } from './projectEditController';
-import { axisProblems, bestRankGroups, projectWindowPlan, planVariants, savedRunId, stepSourceRows, unvalued } from './projectWindowPlan';
+import { axisProblems, bestRankGroups, projectWindowPlan, planVariants, savedRunId, stepSourceRows, unvalued, withAuthoredSteps } from './projectWindowPlan';
 import { placeField, placeMember, placeView, removeGraphVariation, type Reveal } from './projectWindowProblems';
 import { settledWindowSelection, useProjectWindowSelection } from './projectWindowSelection';
 import { planWithRefusal, problemKey, type GestureFailures, type Refusal } from './refusals';
@@ -106,10 +106,10 @@ import { saveFile } from '@/components/ui/chooseFile';
 import { filesRemoval, RunRemovalContext, useRunRemovalDialog } from './runRemoval';
 import { AskStoreContext, askStoreWith, sendWithStore } from './storeChoice';
 import {
-  jsonPointerPath, StudioStepField, StudioTrainAuthoringForm, SweepFieldItems, useTrainClassFields, useTrainFieldLabels,
+  jsonPointerPath, prefetchStepForm, StudioStepField, StudioTrainAuthoringForm, SweepFieldItems, useTrainClassFields, useTrainFieldLabels,
 } from './StudioTrainAuthoringForm';
 import {
-  TrialSweepItems, TrialObjectiveInspector, measureAnchor, TrialObjectiveTable, type TrialRuns, TrialTaskForm, TrialTaskInspector, TrialTaskOutline, useTrialAuthoring,
+  TrialSweepItems, TrialObjectiveInspector, measureAnchor, TrialObjectiveTable, type TrialRuns, TrialTaskForm, TrialTaskInspector, TrialTaskOutline, prefetchTrialAuthoring, useTrialAuthoring,
   type TrialChangeScope,
 } from './StudioTrialAuthoring';
 import { inGrid, TrialGridInspector } from './task/trialGrid';
@@ -323,8 +323,29 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const primaryVariant = variant !== null && variant === variants[0];
   /** Whether a command of the primary variant applies: until a plan names the variants it may, and a gesture waits. */
   const variantApplies = shown ? primaryVariant : true;
-  const plan = useMemo(() => withMethodLabels(projectWindowPlan(plans.project, plans.names, shown, variant, validity.checking),
-    plans.project, authoringCatalog), [plans.project, plans.names, shown, variant, validity.checking, authoringCatalog]);
+  const prefetched = useRef<string>();
+  useEffect(() => {
+    // Each step's inspector reads are made once the variant's first plan is read, so selecting a step draws at once;
+    // after an edit, a step draws its newest read until its own arrives.
+    const rows = plans.current ? shown?.window_map?.rows : undefined;
+    const at = `${saved.project_id}/${variant}`;
+    if (!rows || prefetched.current === at) return;
+    prefetched.current = at;
+    for (const [stepId, authored] of Object.entries(saved.project.steps ?? {})) {
+      const row = rows.find(({ key }) => key.step === stepId && key.variant === variant);
+      if (!row) continue;
+      if (primaryVariant && ownDefinition(saved.project, stepId, true) !== null || authored.kind === 'train') {
+        prefetchStepForm(queries, editor, stepId, row.key);
+      }
+      if (['train', 'synthesize', 'evaluate'].includes(authored.kind) && row.resolved !== false) {
+        prefetchTrialAuthoring(queries, saved.project_id, saved.revision, row.key);
+      }
+    }
+  }, [plans.current, shown, saved, variant, primaryVariant, queries, editor]);
+  const plan = useMemo(() => {
+    const read = projectWindowPlan(plans.project, plans.names, shown, variant, validity.checking);
+    return withMethodLabels(plans.current ? read : withAuthoredSteps(read, saved.project), plans.project, authoringCatalog);
+  }, [plans.project, plans.names, plans.current, saved.project, shown, variant, validity.checking, authoringCatalog]);
   const shownPlan = useMemo(() => planWithRefusal(planWithRefusal(plan, readRefusal), refusal), [plan, readRefusal, refusal]);
   const activityResultState = useMemo<ActivityResultState>(() => {
     const states = new Map(plan.steps.flatMap(({ runs }) => runs.flatMap(({ state, results }) =>
@@ -1798,10 +1819,12 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       await editor.flush();
     }, refuseStep(target));
   }
-  const mapPlan = useMemo(() => adding ? { ...shownPlan, steps: [...shownPlan.steps, {
-    id: addingStepId, label: studioStep(adding.kind).name, kind: adding.kind, sweeps: [], runs: [], statusCounts: {},
-    inputs: adding.after ? [{ id: 'source', label: 'source', sourceStepId: adding.after }] : [], adding: true,
-  }] } : shownPlan, [adding, shownPlan]);
+  // Once the saved revision holds the new step, the step is drawn from its document instead of the placeholder.
+  const placeholder = adding?.revision === saved.revision ? adding : undefined;
+  const mapPlan = useMemo(() => placeholder ? { ...shownPlan, steps: [...shownPlan.steps, {
+    id: addingStepId, label: studioStep(placeholder.kind).name, kind: placeholder.kind, sweeps: [], runs: [], statusCounts: {},
+    inputs: placeholder.after ? [{ id: 'source', label: 'source', sourceStepId: placeholder.after }] : [], adding: true,
+  }] } : shownPlan, [placeholder, shownPlan]);
   const mapProps = {
     connect: applies ? {
       accepts: (source: string, target: string) => !!connection(saved.project.steps, source, target),

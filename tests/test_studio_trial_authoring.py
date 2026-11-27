@@ -886,6 +886,53 @@ def test_studio_saves_an_objective_ramp_weighted_by_a_delayed_signal(tmp_path):
         assert stored["weight"] == "(t / T) ** 2 * sqnorm(lag(outputs.command, 5))"
 
 
+def test_two_set_entries_at_one_intervention_are_recorded_apart(tmp_path):
+    """Entries that act at the same Model address are named apart, so the shelf can show each entry's window."""
+    from feedbax.contracts.task_document import SetInterventionKey
+    from feedbax.desktop.release import AppPaths
+    from tests.support.managed_train_fixture import managed_train_project
+    from web.e2e.studio.fixtures.canonical_evaluate import _seed
+
+    def pulse(onset):
+        return {
+            "label": "Onset", "task_variables": {"onset": {
+                "label": "Onset", "type": {"base": "real", "dimensions": {"time": 1}}, "value": onset,
+            }},
+            "differences": {"/interior/wires/drive/attachments": {"value": {"pulse": {
+                "kind": "intervention", "operation": "add", "operands": {"value": {"kind": "value", "value": "[0.5, 0]"}},
+                "window": {"spans": [{
+                    "kind": "interval", "start": {"anchor": {"kind": "trial", "edge": "start"}, "offset": "onset"},
+                    "end": {"offset": "5 st"},
+                }]},
+            }}}},
+        }
+
+    raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    raw["documents"]["pulses"] = {"schema": "feedbax.set_document.v2", "label": "Pulses", "payload": {"entries": {
+        "early": pulse("10 st") | {"label": "Early"}, "late": pulse("20 st") | {"label": "Late"},
+    }}}
+    raw["steps"]["train"]["set_fields"] = {"pulse": {
+        "axis": {"set": "pulses"}, "sampling": {"kind": "weighted", "none": 0, "weights": {"early": 1, "late": 1}},
+    }}
+    project = _seed(str(tmp_path), "two-pulses", raw)
+    folders = ProjectFolderService(AppPaths.resolve(instance_root=tmp_path).web / "projects")
+    snapshot = folders.read(project)
+    (row,) = folders.read_plan(project, revision=snapshot.revision).plan.rows
+    body = {
+        "project_id": project, "revision": snapshot.revision, "count": 16, "seed": 0,
+        "run": {"variant": row.key.variant, "step": row.key.step, "row": row.key.row},
+    }
+    with TestClient(create_app(projects_dir=folders.root)) as client:
+        sample = client.post("/api/execution/task-trials/sample", json=body)
+    assert sample.status_code == 200, sample.text
+    onsets = {}
+    for trial in sample.json()["drawn"]["trials"]:
+        (active,) = [key for key, window in trial["intervention_windows"].items() if any(window)]
+        onsets.setdefault(SetInterventionKey.model_validate_json(active).entry, set()).add(
+            trial["intervention_windows"][active].index(True))
+    assert onsets == {"early": {10}, "late": {20}}
+
+
 @pytest.mark.parametrize("weighted", [False, True])
 def test_trial_authoring_shows_authored_fields_for_a_windowed_set_entry(tmp_path, weighted):
     from feedbax.desktop.release import AppPaths
@@ -1419,7 +1466,8 @@ def test_until_authoring_switches_and_refuses_a_limit_that_rounds_to_zero(tmp_pa
 
 
 def test_a_loaded_model_evaluate_keeps_its_model_when_its_task_does_not_lower(tmp_path):
-    """An Until whose limit is not yet a time is a draft refused at its limit, as on a Train, and not the Loaded Model."""
+    """An Until whose limit is not yet a time is a draft refused at its limit, as on a Train, and not the Loaded Model;
+    the Task's other fields read as they did before the draft."""
     from base64 import b64decode
 
     from web.e2e.studio.fixtures.canonical_train import (
@@ -1455,6 +1503,13 @@ def test_a_loaded_model_evaluate_keeps_its_model_when_its_task_does_not_lower(tm
             own = [choice.id for choice in offered.store_choices or () if choice.steps == [run["step"]]]
             return author(change, own[0]) if own else offered
 
+        def others(view):
+            return {field.path: field.text for field in view.fields
+                    if field.path.startswith(("/task/variables/", "/task/signals/", "/task/repeats/"))
+                    and "/args/" not in field.path}
+
+        original = author(None)
+        before, before_variables = others(original), list(original.task.variables)
         draft = until("true ≤ not a time")
         assert draft.files
         assert [problem.path for problem in draft.problems] == [("task", "epochs", epoch, "end", "limit")]
@@ -1468,6 +1523,55 @@ def test_a_loaded_model_evaluate_keeps_its_model_when_its_task_does_not_lower(tm
         limit = next(field for field in shown.fields if field.path == f"{end}/limit")
         assert limit.text == "not a time"
         assert limit.problems[0].path == ("task", "epochs", epoch, "end", "limit")
+        after = others(shown)
+        assert before and {path: (text, after.get(path)) for path, text in before.items() if after.get(path) != text} == {}
+        assert list(shown.task.variables) == before_variables
+
+
+def test_a_missing_loaded_model_is_named_by_its_use_and_not_its_key(tmp_path):
+    from web.e2e.studio.fixtures.canonical_train import hold_campaign_files, loaded_check_file
+
+    files = [*hold_campaign_files(), loaded_check_file()]
+    raw = {kind + "s": {file["id"]: file[kind] for file in files if file["kind"] == kind} for kind in ("document", "step")}
+    missing = raw["steps"]["loaded-check"]["inputs"]["subject"]["source"]["document"]
+    assert missing not in raw["documents"]
+    folders = ProjectFolderService(tmp_path)
+    _save_project(folders, "gone", Project.model_validate(raw))
+    plan = folders.read_plan("gone", revision=None).plan
+    [problem] = [item for item in plan.diagnostics if (item.step, item.path) == ("loaded-check", "inputs.subject")]
+    assert problem.missing_subject == missing
+    assert missing not in problem.detail
+
+
+def test_a_loaded_model_evaluate_names_its_components_by_their_labels(tmp_path):
+    """Catches an expression over a Loaded Model's component port shown with the component's key."""
+    from base64 import b64decode
+
+    from web.e2e.studio.fixtures.canonical_train import (
+        HOLD_CAMPAIGN_LOADED, HOLD_CAMPAIGN_MODEL, hold_campaign_archive, hold_campaign_files, loaded_check_file,
+    )
+
+    files = [*hold_campaign_files(), loaded_check_file()]
+    raw = {kind + "s": {file["id"]: file[kind] for file in files if file["kind"] == kind} for kind in ("document", "step")}
+    model = raw["documents"][HOLD_CAMPAIGN_MODEL]["payload"]
+    model["interior"]["components"]["readout"]["label"] = "Command readout"
+    objective = raw["documents"][raw["steps"]["loaded-check"]["inputs"]["objective"]["source"]["document"]]["payload"]
+    term = next(iter(objective["terms"]))
+    objective["terms"][term]["measure"] = "sqnorm(out.readout.output)"
+    project = "loaded-labels"
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        folders = client.app.state.project_folders
+        _save_project(folders, project, Project.model_validate(raw))
+        response = client.post(f"/api/projects/{project}/loaded-models/import", params={
+            "revision": folders.read(project).revision, "name": HOLD_CAMPAIGN_LOADED, "model": HOLD_CAMPAIGN_MODEL,
+        }, content=b64decode(hold_campaign_archive()), headers={"Content-Type": "application/octet-stream"})
+        assert response.status_code == 201, response.text
+        shown = client.post(f"/api/projects/{project}/authoring/trials", json={
+            "revision": folders.read(project).revision, "run": {"variant": "default", "step": "loaded-check", "row": "default"},
+        })
+    assert shown.status_code == 200, shown.text
+    measure = next(field for field in shown.json()["fields"] if field["path"] == f"/objective/terms/{term}/measure")
+    assert measure["text"] == 'sqnorm("Command readout.output")'
 
 
 def test_editing_a_draw_bound_replaces_the_authored_expression(tmp_path):

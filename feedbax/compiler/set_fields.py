@@ -39,7 +39,7 @@ from feedbax.contracts.request_refs import axis_values_id
 from feedbax.contracts.set_document import SetEntry, read_set
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument, authored_model_payload
 from feedbax.contracts.task_document import (
-    Cell, Link, SetVariableChoices, Signal, TaskAdditions, TaskDocument, ValidationTrial, Variable, add_to_task,
+    Cell, Link, SetEntryRef, SetVariableChoices, Signal, TaskAdditions, TaskDocument, ValidationTrial, Variable, add_to_task,
 )
 from feedbax.contracts.window import Window
 
@@ -178,6 +178,8 @@ class _Alternative:
     predicate: Expression
     cooccurring: bool
     wire: ModelWire
+    source: str = ""
+    """The authored entry the alternative's generated entry expands, for a Set entry's."""
 
     def problem(self, reason: str) -> SetFieldProblem:
         return SetFieldProblem(self.axis, self.set_name, self.entry, reason)
@@ -224,6 +226,7 @@ class _Union:
         self.signals.append(Signal(
             id=gate_id, name=gate_id, type=_BOOL, absent=LiteralValue(value=False), window=window,
             intervention=address.to_text() if window is not None and address is not None else None,
+            set_entry=SetEntryRef(axis=alt.axis, entry=alt.source) if window is not None and alt.axis else None,
             cells=(Cell(id=gate_id, first_epoch=first, last_epoch=last, value=alt.predicate),),
         ))
         self.inputs.append(SignalInput(id=gate_id, name=gate_id, type=SignalType(base="bool", shape=())))
@@ -268,7 +271,9 @@ class _Union:
                 raise alt.problem(f"Added wire {id!r} conflicts with another entry.")
             self.wires[id] = wire
 
-    def entry(self, axis: str, placement: TrialSetField, entry: str, predicate: Expression, authored: SetEntry) -> None:
+    def entry(
+        self, axis: str, placement: TrialSetField, entry: str, predicate: Expression, authored: SetEntry, source: str,
+    ) -> None:
         set_name = placement.axis.set
         cooccurring = isinstance(placement.sampling, CooccurringSetTrials)
         try:
@@ -307,10 +312,10 @@ class _Union:
         if after.components.keys() != before.components.keys() or added:
             if not changes:
                 raise SetFieldProblem(axis, set_name, entry, "The added branch has no existing wire it can switch.")
-            exemplar = _Alternative(axis, set_name, entry, predicate, cooccurring, next(iter(changes.values())))
+            exemplar = _Alternative(axis, set_name, entry, predicate, cooccurring, next(iter(changes.values())), source)
             self.added_components(exemplar, variant, added)
         for id, wire in changes.items():
-            alt = _Alternative(axis, set_name, entry, predicate, cooccurring, wire)
+            alt = _Alternative(axis, set_name, entry, predicate, cooccurring, wire, source)
             if before.wires[id].target != wire.target:
                 raise alt.problem(f"Wire {id!r} changes its target, which has no qualified trial switch.")
             self.alternatives[id].append(alt)
@@ -419,7 +424,7 @@ class _Union:
             raise SetFieldProblem(axis, placement.axis.set, None, str(error)) from error
         for entry, gate in zip(by_id, gates, strict=True):
             try:
-                self.entry(axis, placement, entry, gate, entries[entry])
+                self.entry(axis, placement, entry, gate, entries[entry], sources[entry])
             except SetFieldProblem as error:
                 if entry == sources[entry]:
                     raise
