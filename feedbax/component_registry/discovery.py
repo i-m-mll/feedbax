@@ -80,13 +80,13 @@ def compile_owner(
                 inputs={
                     name: ports.inputs[name]
                     if name in ports.inputs
-                    else ports.dynamic.dynamic_port_type
+                    else ports.dynamic.port_type_at(layout, "input", name)
                     for name in input_ports
                 },
                 outputs={
                     name: ports.outputs[name]
                     if name in ports.outputs
-                    else ports.dynamic.dynamic_port_type
+                    else ports.dynamic.port_type_at(layout, "output", name)
                     for name in output_ports
                 },
             )

@@ -641,8 +641,8 @@ class VanillaRNN(Component):
     config: ClassVar[type[BaseModel]] = _VanillaRNNConfig
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"input": PortType(dtype="vector"), "hidden": PortType(dtype="vector")},
-        outputs={"output": PortType(dtype="vector"), "hidden": PortType(dtype="vector")},
+        inputs={"input": PortType(label="Input", dtype="vector"), "hidden": PortType(label="Hidden state", dtype="vector")},
+        outputs={"output": PortType(label="Output", dtype="vector"), "hidden": PortType(label="Hidden state", dtype="vector")},
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         output_prototype_fn=recurrent_output_prototype,

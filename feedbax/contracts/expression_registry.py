@@ -50,7 +50,7 @@ class FunctionParameter(ValueRecord):
 class FunctionInfo(ValueRecord):
     id: str
     signature: str
-    label: str | None = None
+    label: str = Field(pattern=r"\S")
     parameters: tuple[FunctionParameter, ...] = ()
     """The named positional parameters, by which a part of a call is addressed and shown."""
     display_class: FunctionClass

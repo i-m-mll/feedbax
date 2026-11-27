@@ -16,7 +16,7 @@ from feedbax.training.methods import TrainingState, training_method
 
 
 class ExternalGain(Component):
-    ports = Ports({"input": PortType(dtype="any")}, {"output": PortType(dtype="any")})
+    ports = Ports({"input": PortType(label="Input", dtype="any")}, {"output": PortType(label="Output", dtype="any")})
     component_options = ComponentOptions(instantaneous=True)
     gain: float = 2.0
 

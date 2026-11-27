@@ -54,6 +54,7 @@ class AcausalPort:
 
     Attributes:
         name: Port identifier (unique within its element).
+        label: Display name declared on the element.
         domain: Physical domain the port belongs to.
         across_vars: Names of across-variable slots, ordered.
             E.g. ``("pos", "vel")`` for translational.
@@ -62,6 +63,7 @@ class AcausalPort:
     """
 
     name: str
+    label: str
     domain: Domain
     across_vars: tuple[str, ...]
     through_var: str
@@ -183,6 +185,7 @@ class AcausalElement:
         return Ports(
             {
                 name: conserving_port_type(
+                    label=port.label,
                     physical_domain=port.domain.value,
                     across_vars=port.across_vars,
                     through_var=port.through_var,

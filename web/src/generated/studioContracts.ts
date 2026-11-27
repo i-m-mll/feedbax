@@ -1118,12 +1118,14 @@ export interface ModelConnectionReview {
 
 export interface ModelPortProjection {
   address: ModelAddress;
+  label: string;
   type: SignalType;
   readers?: string[];
 }
 
 export interface ModelPhysicalPortProjection {
   address: ModelAddress;
+  label: string;
   type: "translational" | "rotational" | "frame";
 }
 
@@ -1889,6 +1891,7 @@ export interface ValidationResult {
 }
 
 export interface PortType {
+  label: string;
   dtype?: string;
   shape?: number[] | null;
   rank?: number | null;
@@ -1935,7 +1938,7 @@ export interface DynamicPortPolicy {
   generated_name_template?: string | null;
   generated_index_origin?: number;
   minimum_count?: number;
-  dynamic_port_type?: PortType;
+  dynamic_port_type: PortType;
   auto_resize_minimum?: number | null;
   concatenate_to_output?: string | null;
 }
@@ -3347,7 +3350,7 @@ export type FunctionClass = "math" | "shape" | "draw" | "penalty" | "sweep_rule"
 export type FunctionInfo = {
   "id": string;
   "signature": string;
-  "label"?: string | null;
+  "label": string;
   "parameters"?: Array<FunctionParameter>;
   "display_class": FunctionClass;
   "min_args": number;
@@ -8558,6 +8561,7 @@ export const ModelPortProjectionSchema: z.ZodType<ModelPortProjection> = z.lazy(
   z
     .object({
       "address": ModelAddressSchema,
+      "label": z.string(),
       "type": SignalTypeSchema,
       "readers": z.array(z.string()).optional(),
     })
@@ -8568,6 +8572,7 @@ export const ModelPhysicalPortProjectionSchema: z.ZodType<ModelPhysicalPortProje
   z
     .object({
       "address": ModelAddressSchema,
+      "label": z.string(),
       "type": z.union([z.literal("translational"), z.literal("rotational"), z.literal("frame")]),
     })
     .strict()
@@ -9886,6 +9891,7 @@ export const ValidationResultSchema: z.ZodType<ValidationResult> = z.lazy(() =>
 export const PortTypeSchema: z.ZodType<PortType> = z.lazy(() =>
   z
     .object({
+      "label": z.string().regex(new RegExp("\\S")),
       "dtype": z.string().optional(),
       "shape": z.array(z.number().int().safe()).nullable().optional(),
       "rank": z.number().int().safe().nullable().optional(),
@@ -9948,13 +9954,13 @@ export const DynamicPortPolicySchema: z.ZodType<DynamicPortPolicy> = z.lazy(() =
       "generated_name_template": z.string().min(1).nullable().optional(),
       "generated_index_origin": z.number().int().safe().optional(),
       "minimum_count": z.number().int().safe().gte(0).optional(),
-      "dynamic_port_type": PortTypeSchema.optional(),
+      "dynamic_port_type": PortTypeSchema,
       "auto_resize_minimum": z.number().int().safe().gte(0).nullable().optional(),
       "concatenate_to_output": z.string().nullable().optional(),
     })
     .strict()
     .superRefine((input, ctx) => {
-      const value = { ...{"input_name_params": [], "output_name_params": [], "fixed_input_ports": [], "fixed_output_ports": [], "generated_index_origin": 0, "minimum_count": 1, "dynamic_port_type": {"dtype": "scalar", "shape": null, "rank": null, "kind": "signal", "physical_domain": null, "across_vars": null, "through_var": null}}, ...input };
+      const value = { ...{"input_name_params": [], "output_name_params": [], "fixed_input_ports": [], "fixed_output_ports": [], "generated_index_origin": 0, "minimum_count": 1}, ...input };
       if (value.count_mode === 'names' && (value.count_param != null || value.direction != null || value.generated_name_template != null || !(value.input_name_params?.length || value.output_name_params?.length) || hasDuplicate(value.input_name_params ?? []) || hasDuplicate(value.output_name_params ?? []) || value.input_name_params?.some((name) => !name) || value.output_name_params?.some((name) => !name))) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
@@ -12169,7 +12175,7 @@ export const FunctionInfoSchema: z.ZodType<FunctionInfo> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "signature": z.string(),
-    "label": z.union([z.string(), z.null()]).optional(),
+    "label": z.string().regex(new RegExp("\\S")),
     "parameters": z.array(FunctionParameterSchema).optional(),
     "display_class": FunctionClassSchema,
     "min_args": z.number().int().safe(),
