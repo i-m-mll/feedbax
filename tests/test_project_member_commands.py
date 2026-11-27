@@ -13,6 +13,7 @@ from feedbax.web.app import create_app
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.support.managed_train_fixture import managed_evaluation_step
 from tests.test_document_train_pair import authored_documents, document_project
+from tests.test_project_history_replay import DECLARATION, _replay_body
 
 PROJECT = "documents"
 URL = f"/api/projects/{PROJECT}"
@@ -79,19 +80,11 @@ def _files(folders):
 def _replay(client, before, after):
     prior = {(item["address"]["kind"], item["address"]["id"]): item for item in before["file_revisions"]}
     current = {(item["address"]["kind"], item["address"]["id"]): item for item in after["file_revisions"]}
-    replay = [
-        {"address": {"kind": kind, "id": id}, "before": current[kind, id]["revision"] if (kind, id) in current else None,
-         "after": prior[kind, id]["data"] if (kind, id) in prior else None}
-        for kind, id in prior.keys() | current.keys()
-        if prior.get((kind, id), {}).get("revision") != current.get((kind, id), {}).get("revision")
-    ]
+    addresses = [key for key in prior.keys() | current.keys() if prior.get(key) != current.get(key)]
     if before["declaration"]["authored_revision"] != after["declaration"]["authored_revision"]:
-        replay.append({
-            "address": {"kind": "declaration", "id": "declaration"},
-            "before": after["declaration"]["revision"], "after": before["declaration"]["data"],
-        })
-    return client.post(f"{URL}/history/replay", json={
-        "revision": after["revision"], "files": replay,
+        addresses.append(DECLARATION)
+    replay = _replay_body(client, after, before, *addresses, url=URL)
+    return client.post(f"{URL}/history/replay", json=replay | {
         "presentation": {"before": after["presentation_revision"], "after": before["presentation"]},
     })
 
