@@ -25,6 +25,9 @@ BACKGROUND_EXECUTABLE = "feedbax-background-activity"
 BACKGROUND_APP = f"Helpers/{BACKGROUND_NAME}.app"
 BACKGROUND_PROGRAM = f"{BACKGROUND_APP}/Contents/MacOS/{BACKGROUND_EXECUTABLE}"
 MANIFEST = "Resources/release.json"
+FIXTURE_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+CONTROL_SOCKET = "state/config/desktop-service/service.sock"
+SOCKET_ADDRESS_LIMIT = 103
 _MACH_O_MAGIC = {
     bytes.fromhex(value) for value in ("cffaedfe", "feedfacf", "cafebabe", "cafebabf")
 }
@@ -223,6 +226,26 @@ def background_identifier(bundle_id: str) -> str:
     return f"{bundle_id}.background-activity"
 
 
+def fixtures() -> Path:
+    return Path.home() / ".feedbax-fixtures"
+
+
+def fixture_root(name: str) -> Path:
+    """Return the one folder that holds a fixture's app and its state."""
+    if not FIXTURE_NAME.fullmatch(name):
+        raise ValueError(f"fixture names are lowercase words joined by hyphens: {name!r}")
+    return fixtures() / name
+
+
+def installation_path(bundle_id: str) -> Path:
+    """Return the only path at which a release with this identifier is installed."""
+    if bundle_id == PRODUCTION_BUNDLE_ID:
+        return Path.home() / "Applications" / APP_NAME
+    if bundle_id.startswith(FIXTURE_PREFIX):
+        return fixture_root(bundle_id.removeprefix(FIXTURE_PREFIX)) / APP_NAME
+    raise ValueError(f"unsupported Studio bundle identifier {bundle_id!r}")
+
+
 def _verify_background_layout(contents: Path, manifest: dict[str, Any]) -> Path | None:
     bundle_id = manifest["bundle_id"]
     resources = manifest["resources"]
@@ -304,8 +327,8 @@ def verify(app: Path) -> dict[str, Any]:
     if bundle_id == PRODUCTION_BUNDLE_ID:
         if "fixture_root" in manifest:
             raise ValueError("production release cannot declare a fixture root")
-    elif not bundle_id.startswith(FIXTURE_PREFIX) or not Path(manifest["fixture_root"]).is_absolute():
-        raise ValueError("fixture release requires an isolated absolute instance root")
+    elif installation_path(bundle_id).parent != Path(manifest["fixture_root"]):
+        raise ValueError("fixture release must keep its state in its own fixture folder")
     for role, relative in manifest["resources"].items():
         resource = contents / relative
         if Path(relative).is_absolute() or ".." in Path(relative).parts:

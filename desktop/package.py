@@ -29,11 +29,14 @@ from seal import (
     BACKGROUND_EXECUTABLE,
     BACKGROUND_NAME,
     BACKGROUND_PROGRAM,
+    CONTROL_SOCKET,
     FIXTURE_PREFIX,
     LAUNCHER,
     PRODUCTION_BUNDLE_ID,
     RELEASE_SCHEMA,
+    SOCKET_ADDRESS_LIMIT,
     background_identifier,
+    fixture_root,
     json_bytes,
     seal,
     sha256,
@@ -174,6 +177,7 @@ def ensure_icons() -> None:
 def build_native(timeout: int) -> None:
     clean_revision()
     ensure_icons()
+    inputs = native_inputs()
     run(*TAURI, "build", "--target", TARGET, "--no-bundle", "--ci", "--", "--locked",
         cwd=DESKTOP, env=native_environment(), timeout=timeout)
     run("cargo", "build", "--release", "--locked", "--target", TARGET,
@@ -251,11 +255,46 @@ def _numerical_wheels(path: Path, locked: dict[str, dict]) -> dict[str, str]:
     return {"sha256": hashlib.sha256(data).hexdigest(), "runtime": "mjx-jax-cpu"}
 
 
-def _release_wheels(stage: Path, manifest: Path) -> tuple[dict[str, dict], dict[str, str]]:
+def _exported_wheels(stage: Path) -> dict[str, dict]:
     lock = stage / "pylock.toml"
     run("uv", "export", "--quiet", "--locked", "--no-dev", "--no-emit-project", "--format", "pylock.toml",
         *(argument for extra in EXTRAS for argument in ("--extra", extra)), "--output-file", lock)
-    wheels = _locked_wheels(lock)
+    return _locked_wheels(lock)
+
+
+def stage_numerical_wheels(cache: Path) -> Path:
+    """Download the locked MJX CPU wheels once per `uv.lock` and return their manifest."""
+    lock_sha256 = sha256(ROOT / "uv.lock")
+    directory = cache / lock_sha256
+    if (directory / "manifest.json").is_file():
+        return directory / "manifest.json"
+    cache.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix=".stage-", dir=cache))
+    try:
+        wheels = _exported_wheels(stage)
+        (stage / "pylock.toml").unlink()
+        entries = []
+        for name in sorted(MJX_WHEELS):
+            wheel = wheels[name]
+            path = stage / wheel["filename"]
+            run("/usr/bin/curl", "--fail", "--location", "--silent", "--show-error",
+                "--output", path, wheel["url"], timeout=600)
+            if sha256(path) != wheel["sha256"]:
+                raise ValueError(f"downloaded wheel does not match uv.lock: {path.name}")
+            entries.append({key: wheel[key] for key in ("filename", "sha256", "url", "version")})
+        (stage / "manifest.json").write_bytes(json_bytes({
+            "schema": WHEEL_SCHEMA, "target": TARGET, "runtime": "mjx-jax-cpu",
+            "lock_sha256": lock_sha256, "wheels": entries,
+        }))
+        stage.rename(directory)
+    finally:
+        if stage.exists():
+            shutil.rmtree(stage)
+    return directory / "manifest.json"
+
+
+def _release_wheels(stage: Path, manifest: Path) -> tuple[dict[str, dict], dict[str, str]]:
+    wheels = _exported_wheels(stage)
     if "warp-lang" in wheels:
         raise ValueError("the macOS MJX CPU profile cannot include warp-lang")
     return wheels, _numerical_wheels(manifest, wheels)
@@ -423,13 +462,12 @@ def package(args: argparse.Namespace) -> None:
         raise ValueError("macOS bundle build number must be a positive numeric version")
     identifier = PRODUCTION_BUNDLE_ID
     fixture = {}
-    if args.fixture_root is not None:
-        if not args.fixture_name or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", args.fixture_name):
-            raise ValueError("fixture builds require a unique lowercase --fixture-name")
+    if args.fixture_name is not None:
         identifier = FIXTURE_PREFIX + args.fixture_name
-        fixture["fixture_root"] = str(args.fixture_root.resolve())
-    elif args.fixture_name is not None:
-        raise ValueError("--fixture-name requires --fixture-root")
+        root = fixture_root(args.fixture_name)
+        if len(os.fsencode(root / CONTROL_SOCKET)) > SOCKET_ADDRESS_LIMIT:
+            raise ValueError(f"fixture name {args.fixture_name!r} makes its control socket path exceed the macOS limit")
+        fixture["fixture_root"] = str(root)
     output = args.output.resolve()
     if output.exists():
         raise FileExistsError(output)
@@ -512,19 +550,23 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("icons")
+    wheels = sub.add_parser("wheels")
+    wheels.add_argument("--cache", type=Path, required=True)
     native = sub.add_parser("native")
     native.add_argument("--timeout", type=int, default=55)
     bundle = sub.add_parser("bundle")
     bundle.add_argument("--output", type=Path, required=True)
     bundle.add_argument("--build-number", required=True)
     bundle.add_argument("--signing-identity", required=True)
-    bundle.add_argument("--fixture-root", type=Path)
     bundle.add_argument("--fixture-name")
     bundle.add_argument("--numerical-manifest", type=Path, required=True)
     bundle.add_argument("--runpod-uv", type=Path, required=True)
     args = parser.parse_args()
     if args.action == "icons":
         ensure_icons()
+        return
+    if args.action == "wheels":
+        print(stage_numerical_wheels(args.cache.resolve()))
         return
     if sys.platform != "darwin" or platform.machine() != "arm64":
         parser.error("packaging requires macOS on Apple Silicon")
