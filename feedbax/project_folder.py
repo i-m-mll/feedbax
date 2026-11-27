@@ -126,7 +126,6 @@ from feedbax.contracts.studio_project import (
     StudioProjectDocument,
     StudioProjectList,
     StudioProjectListEntry,
-    StudioProjectCreateFile,
     StudioProjectCreateFiles,
     StudioProjectPatch,
     StudioProjectPatchBatch,
@@ -1433,14 +1432,11 @@ class ProjectFolder:
                 text = self._load(root)
             return self._document(folder.location, text)
 
-    def create_file(
-        self, project_id: str, body: StudioProjectCreateFile | StudioProjectCreateFiles,
-    ) -> StudioProjectDocument:
-        files = [body.file] if isinstance(body, StudioProjectCreateFile) else body.files
+    def create_files(self, project_id: str, body: StudioProjectCreateFiles) -> StudioProjectDocument:
         with self._locked_folder(project_id) as folder:
             text = self._load(folder.path)
             check_revision("project", body.revision, text.revision)
-            return self._create_files(folder, text, files)
+            return self._create_files(folder, text, body.files)
 
     def _create_files(
         self, folder: _LockedProjectFolder, text: TextProject, files: Sequence[NamedFileCreation],

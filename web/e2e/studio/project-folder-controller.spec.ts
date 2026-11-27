@@ -22,7 +22,6 @@ const batchPath = '/base/inline/training_config/batch_size';
 type Probe = {
   folderEditor: Awaited<ReturnType<typeof openProjectEditor>>;
   renameCommand?: ReturnType<Probe['folderEditor']['editor']['rename']>;
-  createCommand?: ReturnType<Probe['folderEditor']['editor']['createFile']>;
 };
 
 /** A file or value handed to the page, whose argument type is not checked against it. */
@@ -331,7 +330,7 @@ test('M2 managed New authors a Train with named trial documents', { tag: '@slow'
     const folder = await import(entry) as typeof import('../../src/features/projectFolder/openProjectEditor');
     const session = await folder.newProjectEditor('named-train');
     (window as typeof window & Probe).folderEditor = session;
-    const result = await session.editor.createFile(file as NamedFileCreation);
+    const result = { snapshot: await session.editor.createFiles('New Step', [file as NamedFileCreation], session.editor.getSnapshot().saved.revision) };
     return result.snapshot.project_id;
   }, inPage(train));
   const projectPath = `/api/projects/${id}`;
@@ -340,12 +339,15 @@ test('M2 managed New authors a Train with named trial documents', { tag: '@slow'
   const routePath = `**${path}`;
   await page.route(routePath, async (route) => {
     const { revision } = route.request().postDataJSON() as { revision: string };
-    const competing = await request.post(path, { data: { revision, file: task } });
+    const competing = await request.post(path, { data: { revision, files: [task] } });
     expect(competing.status()).toBe(201);
     await route.continue();
   });
   const refusal = await page.evaluate(async (file) => {
-    try { await (window as typeof window & Probe).folderEditor.editor.createFile(file as NamedFileCreation); }
+    try {
+      const { editor } = (window as typeof window & Probe).folderEditor;
+      await editor.createFiles('New Model', [file as NamedFileCreation], editor.getSnapshot().saved.revision);
+    }
     catch (error) { return (error as { status?: number }).status; }
     return null;
   }, inPage(model));
@@ -355,46 +357,32 @@ test('M2 managed New authors a Train with named trial documents', { tag: '@slow'
   expect(documentKeys(competed)).not.toContain(model!.id);
   await page.unroute(routePath);
 
-  let committed!: () => void;
-  const savedOnServer = new Promise<void>((resolve) => { committed = resolve; });
-  let release!: () => void;
-  const hold = new Promise<void>((resolve) => { release = resolve; });
   let requests = 0;
   await page.route(routePath, async (route) => {
     requests++;
     const response = await route.fetch();
     expect(response.status()).toBe(201);
-    committed();
-    await hold;
     await route.abort('failed');
   });
-  try {
-    await page.evaluate((file) => {
-      const probe = window as typeof window & Probe;
-      probe.createCommand = probe.folderEditor.editor.createFile(file as NamedFileCreation);
-    }, inPage(model));
-    await savedOnServer;
-    await page.evaluate((inline) => {
-      (window as typeof window & Probe).folderEditor.editor.edit({ kind: 'step', id: 'train' }, 'Bind Trial Documents', [
-        { op: 'replace', path: '/base/inline', value: inline as JsonValue },
-      ]);
-    }, inPage(definedTrain.base.inline));
-  } finally {
-    release();
-  }
-  await page.evaluate(async () => { await (window as typeof window & Probe).createCommand; });
+  await page.evaluate(async (file) => {
+    const { editor } = (window as typeof window & Probe).folderEditor;
+    await editor.createFiles('New Model', [file as NamedFileCreation], editor.getSnapshot().saved.revision);
+  }, inPage(model));
   await page.unroute(routePath);
-  const saved = await page.evaluate(async (file) => {
+  const saved = await page.evaluate(async ([file, inline]) => {
     const probe = window as typeof window & Probe;
     const { editor } = probe.folderEditor;
+    editor.edit({ kind: 'step', id: 'train' }, 'Bind Trial Documents', [
+      { op: 'replace', path: '/base/inline', value: inline as JsonValue },
+    ]);
     await editor.flush();
-    await editor.createFile(file as NamedFileCreation);
+    await editor.createFiles('New Objective', [file as NamedFileCreation], editor.getSnapshot().saved.revision);
     const result = editor.getSnapshot();
     probe.folderEditor.close();
     return result;
-  }, inPage(objective));
+  }, [inPage(objective), inPage(definedTrain.base.inline)] as const);
   expect(requests).toBe(1);
-  expect(saved).toMatchObject({ outside: null, pending: 0, undoName: 'Bind Trial Documents' });
+  expect(saved).toMatchObject({ outside: null, pending: 0, undoName: 'New Objective' });
   expect(saved.saved.project).toEqual(stored.project);
   const response = await request.get(`/api/projects/${id}/train-runs?revision=${saved.saved.revision}&window_map=true`);
   expect(response.ok(), await response.text()).toBe(true);

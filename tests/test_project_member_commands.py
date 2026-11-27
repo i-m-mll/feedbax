@@ -108,9 +108,9 @@ def test_service_names_a_new_step_against_its_reviewed_revision(studio):
     assert first.json() == {"id": "train", "label": "Train"}
     saved = client.post(f"{root}/files", json={
         "revision": revision,
-        "file": {"kind": "step", "id": first.json()["id"], "step": {
+        "files": [{"kind": "step", "id": first.json()["id"], "step": {
             "kind": "train", "label": first.json()["label"], "base": {"inline": {}},
-        }},
+        }}],
     })
     assert saved.status_code == 201, saved.text
     assert saved.json()["snapshot"]["project"]["steps"]["train"]["label"] == "Train"

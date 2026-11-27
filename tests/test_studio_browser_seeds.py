@@ -230,7 +230,7 @@ def test_browser_evaluate_expression_argument_survives_repair(tmp_path):
         project_id = snapshot["project_id"]
         route = f"/api/projects/{project_id}"
         for file in files():
-            reply = client.post(f"{route}/files", json={"revision": snapshot["revision"], "file": file})
+            reply = client.post(f"{route}/files", json={"revision": snapshot["revision"], "files": [file]})
             assert reply.status_code == 201, reply.text
             snapshot = reply.json()["snapshot"]
 

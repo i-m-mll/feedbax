@@ -730,7 +730,7 @@ def test_scoped_objective_writes_preserve_other_requests(tmp_path, kind):
             assert [(file["id"], file["document"]["base"]) for file in created] == [
                 ("objective-2", {"document": "objective"}),
             ]
-            made = client.post(f"{route}/files", json={"revision": revision, "file": created[0]})
+            made = client.post(f"{route}/files", json={"revision": revision, "files": [created[0]]})
             assert made.status_code == 201, made.text
             revision = folders.read_plan(project, revision=None).revision
         else:
@@ -1240,7 +1240,7 @@ def test_a_whole_step_task_edit_of_a_plain_evaluate_is_its_own_document(tmp_path
         assert not edited["problems"], edited["problems"]
         (created,) = edited["created"]
         assert client.post("/api/projects/check/files", json={
-            "revision": before.revision, "file": created,
+            "revision": before.revision, "files": [created],
         }).status_code == 201
         saved = client.patch("/api/projects/check", json={"revision": folders.read("check").revision, "files": edited["files"]})
         assert saved.status_code == 200, saved.text

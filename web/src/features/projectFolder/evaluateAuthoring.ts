@@ -1,5 +1,5 @@
 import type { PipelineMapStepSource } from '@/components/pipeline/StudioPipelineMap';
-import { studioFormat, studioReason } from '@/components/activity/studioVocabulary';
+import { studioFormat, studioName, studioReason } from '@/components/activity/studioVocabulary';
 import type { PlanRunView, PlanView } from '@/features/pipeline/planView';
 import {
   BatchCheckpointSchema, StepReferenceSchema, UnresolvedValueSchema, UpdateRuleSchema,
@@ -257,7 +257,7 @@ export async function createEvaluation(
   if (!domain) throw new Error('Choose managed runs that share a trial-set rule.');
   const trialSet: TrialSet = domain.kind === 'fixed' ? { kind: 'every_condition' } : { kind: 'sample', count: 1 };
   const { id, label } = await editor.nameMember({ kind: 'step', step: 'evaluate' }, projection.revision);
-  await editor.createFile({
+  await editor.createFiles(studioName('newStep'), [{
     kind: 'step', id,
     step: {
       kind: 'evaluate', label,
@@ -268,7 +268,7 @@ export async function createEvaluation(
       inputs: { subject: { step: step.id, ...checkpoint, ...(where && { where }) } },
       sweep: { axes: { subject: { input: 'subject' } } },
     },
-  }, projection.revision);
+  }], projection.revision);
   return id;
 }
 

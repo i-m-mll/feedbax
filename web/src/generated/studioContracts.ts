@@ -5203,11 +5203,6 @@ export type StudioPresentationWrite = {
   "presentation": PresentationDocument;
 };
 
-export type StudioProjectCreateFile = {
-  "revision": Sha256;
-  "file": NamedFileCreation;
-};
-
 export type StudioProjectCreateFiles = {
   "revision": Sha256;
   "files": Array<NamedFileCreation>;
@@ -14723,13 +14718,6 @@ export const StudioPresentationWriteSchema: z.ZodType<StudioPresentationWrite> =
   }).strict()
 ) as unknown as z.ZodType<StudioPresentationWrite>;
 
-export const StudioProjectCreateFileSchema: z.ZodType<StudioProjectCreateFile> = z.lazy(() =>
-  z.object({
-    "revision": Sha256Schema,
-    "file": NamedFileCreationSchema,
-  }).strict()
-) as unknown as z.ZodType<StudioProjectCreateFile>;
-
 export const StudioProjectCreateFilesSchema: z.ZodType<StudioProjectCreateFiles> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
@@ -16225,7 +16213,6 @@ export const contractSchemas = {
   StudioMemberName: StudioMemberNameSchema,
   StudioMemberNameRequest: StudioMemberNameRequestSchema,
   StudioPresentationWrite: StudioPresentationWriteSchema,
-  StudioProjectCreateFile: StudioProjectCreateFileSchema,
   StudioProjectCreateFiles: StudioProjectCreateFilesSchema,
   StudioProjectDocument: StudioProjectDocumentSchema,
   StudioProjectExamples: StudioProjectExamplesSchema,
@@ -16430,7 +16417,6 @@ export interface ContractTypeMap {
   StudioMemberName: StudioMemberName;
   StudioMemberNameRequest: StudioMemberNameRequest;
   StudioPresentationWrite: StudioPresentationWrite;
-  StudioProjectCreateFile: StudioProjectCreateFile;
   StudioProjectCreateFiles: StudioProjectCreateFiles;
   StudioProjectDocument: StudioProjectDocument;
   StudioProjectExamples: StudioProjectExamples;
