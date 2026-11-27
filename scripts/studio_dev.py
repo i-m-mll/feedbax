@@ -218,6 +218,7 @@ def serve(home: Path, args: argparse.Namespace, scope: ExitStack, backend_app: s
     # The backend ends with this launcher however it ends, SIGKILL included.
     backend = [
         str(interpreter), "-B", "-m", "feedbax.web.serve", "--owner", str(os.getpid()), "--app", backend_app,
+        "--frontend-port", str(port),
         *(("--open", str(args.project)) if args.project is not None else ()),
     ]
     vite = ["bun", "--bun", "vite"]
