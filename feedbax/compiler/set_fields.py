@@ -6,7 +6,6 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import cached_property
-from itertools import product
 
 from pydantic import JsonValue
 
@@ -33,13 +32,12 @@ from feedbax.contracts.model_document import (
 from feedbax.contracts.project_storage import apply_document_differences
 from feedbax.contracts.project import Document, SetDocumentValue, json_pointer_parts
 from feedbax.contracts.project_sweep import (
-    DEFAULT_SWEEP_ROW, CooccurringSetTrials, ListedSetTrials, SetTrialSampling, TrialSetField,
+    CooccurringSetTrials, ListedSetTrials, SetTrialSampling, TrialSetField,
 )
-from feedbax.contracts.request_refs import axis_values_id
 from feedbax.contracts.set_document import SetEntry, read_set
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument, authored_model_payload
 from feedbax.contracts.task_document import (
-    Cell, Link, SetEntryRef, SetVariableChoices, Signal, TaskAdditions, TaskDocument, ValidationTrial, Variable, add_to_task,
+    Cell, Link, SetEntryRef, SetVariableChoices, Signal, TaskAdditions, TaskDocument, Variable, add_to_task,
 )
 from feedbax.contracts.window import Window
 
@@ -576,9 +574,6 @@ class _Union:
                 "components": self.components, "wires": self.wires, "attachments": self.port_attachments,
             }),
         })
-        cohort = self.task.validation_trials
-        if self.conditions:
-            cohort = cross_set_validation_trials(cohort, self.conditions)
         links = self.links
         for node, (base, selectors) in self.curl_activation.items():
             enabled = selectors[0]
@@ -589,9 +584,9 @@ class _Union:
             links.append(Link(model_field=_curl_address(node), variable=variable.reference))
         task = self.task.model_copy(update={
             "variables": tuple(self.variables), "signals": tuple(self.signals),
-            "validation_trials": cohort, "links": tuple(links),
+            "links": tuple(links),
         })
-        return model, task
+        return model, cross_set_validation_trials(task, self.conditions)
 
 
 def _curl_address(component: str) -> str:
@@ -600,32 +595,11 @@ def _curl_address(component: str) -> str:
     )).to_text()
 
 
-def cross_set_validation_trials(
-    cohort: tuple[ValidationTrial, ...], conditions: Mapping[str, tuple[str, ...]],
-) -> tuple[ValidationTrial, ...]:
-    """Pair fixed trials with the listed entries and retain both coordinates in each ID."""
-    trials = []
-    for row in cohort:
-        for selected in product(*(enumerate(entries, 1) for entries in conditions.values())):
-            choices = dict(zip(conditions, selected, strict=True))
-            coordinate = axis_values_id({axis: entry for axis, (_, entry) in choices.items()})
-            trials.append(ValidationTrial(
-                id=f"{row.id or DEFAULT_SWEEP_ROW}--{coordinate}",
-                variables=row.variables | {axis: LiteralValue(value=index) for axis, (index, _) in choices.items()},
-                epoch_steps=row.epoch_steps,
-            ))
-    return tuple(trials)
-
-
-def listed_set_validation_choices(task: TaskDocument) -> dict[str, tuple[str, ...]]:
-    """Recover listed axes from a prepared Task's fixed selector assignments."""
-    first = task.validation_trials[0]
-    if first.id is None or "=" not in first.id:
-        return {}
-    return {
-        variable.id: tuple(entry for entry in variable.set_choices.entries if entry is not None)
-        for variable in task.variables if variable.set_choices is not None and variable.id in first.variables
-    }
+def cross_set_validation_trials(task: TaskDocument, conditions: Mapping[str, tuple[str, ...]]) -> TaskDocument:
+    """Record the ordered listed selectors once for the entire fixed cohort."""
+    if not conditions:
+        return task
+    return task.model_copy(update={"validation_set_axes": tuple(conditions)})
 
 
 def _has_window(wire: ModelWire) -> bool:
