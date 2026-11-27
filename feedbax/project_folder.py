@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 import fcntl
 from functools import lru_cache, partial
 import os
+from os.path import lexists
 from pathlib import Path
 import re
 from secrets import token_hex
@@ -77,7 +78,8 @@ from feedbax.contracts.project_io import (
     text_project_settings_edit,
 )
 from feedbax.planner.project_plan import (
-    ProjectPlan, ProjectPlanMemo, RunKey, _builtin_model_registry, compile_project, compiler_authority, project_variants,
+    ProjectPlan, ProjectPlanMemo, RunKey, _builtin_model_registry, compile_project, compiler_authority, observe_plan_input,
+    project_variants, same_plan_inputs,
 )
 from feedbax.contracts.project_resolution import BaseReaders, ProjectDiagnostic, ResolutionCode
 from feedbax.plugins.declarations import declaration_package
@@ -524,6 +526,7 @@ class _SavedCompilation:
 
 
 _SAVED_PLAN_CACHE_SIZE = 4
+_TEXT_CACHE_SIZE = 8
 
 
 class SavedPlanMemo(ProjectPlanMemo):
@@ -533,32 +536,6 @@ class SavedPlanMemo(ProjectPlanMemo):
         super().__init__()
         self.lock = Lock()
         self.saved: OrderedDict[tuple[object, ...], _SavedCompilation] = OrderedDict()
-
-
-def _observe_plan_input[Key, T](reader: Callable[[Key], T], observations: dict[Key, object], name: Key) -> T:
-    try:
-        value = reader(name)
-    except (OSError, ValueError) as error:
-        observations[name] = (type(error), str(error))
-        raise
-    observations[name] = sha256_bytes(value) if isinstance(value, bytes) else value
-    return value
-
-
-def _same_plan_inputs(readers: BaseReaders, expected: dict[str, dict[object, object]]) -> bool:
-    for kind, observed in expected.items():
-        reader = getattr(readers, kind)
-        if reader is None:
-            return False
-        current: dict[object, object] = {}
-        for name in observed:
-            try:
-                _observe_plan_input(reader, current, name)
-            except (OSError, ValueError):
-                pass  # The failed read is also an observation.
-        if observed != current:
-            return False
-    return True
 
 
 def package_problems(plan: ProjectPlan, packages: PackageAvailability, folder: Path) -> ProjectPlan:
@@ -613,12 +590,12 @@ def compile_saved_project(
     for kind in ("external", "terminal_train", "imported_model", "figure_external"):
         if (reader := getattr(readers, kind)) is not None:
             observations[kind] = {}
-            observed_readers[kind] = partial(_observe_plan_input, reader, observations[kind])
+            observed_readers[kind] = partial(observe_plan_input, reader, observations[kind])
     memo = memo if memo is not None else SavedPlanMemo()
     reusable = readers.run is None and readers.row is None
     with memo.lock:
         previous = memo.saved.get(stamp) if reusable else None
-        if previous is not None and _same_plan_inputs(readers, previous.observations):
+        if previous is not None and same_plan_inputs(readers, previous.observations):
             memo.saved.move_to_end(stamp)
             settled = replace(previous.plan, plan=previous.plan.plan.detached(), readers=readers)
         else:
@@ -1123,7 +1100,9 @@ class ProjectFolder:
             operations=operations, python_tasks=python_tasks, components=components,
         )
         self._load_examples = load_examples
-        self._plan_memo = lru_cache(maxsize=8)(lambda _project_id: SavedPlanMemo())
+        self.plan_memo = lru_cache(maxsize=8)(lambda _project_id: SavedPlanMemo())
+        self._texts: OrderedDict[tuple[Path, tuple[TextFileStamp, ...]], TextProject] = OrderedDict()
+        self._texts_lock = Lock()
         self._known_locations: dict[str, ProjectFolderLocation] = {}
         self._known_locations_lock = Lock()
 
@@ -1182,10 +1161,28 @@ class ProjectFolder:
                 raise ProjectFolderInvalid(str(error)) from error
 
     def _load(self, root: Path, *, declaration: str | None = None) -> TextProject:
+        """Read the folder's authored snapshot, parsing it again only when one of its files changed."""
         try:
-            return read_text_project_snapshot(root, declaration=declaration)
+            try:
+                fingerprint = text_project_fingerprint(root)
+            except OSError as error:
+                raise ProjectReadError(root, str(error)) from error
+            with self._texts_lock:
+                text = self._texts.get((root, fingerprint))
+            if text is None or lexists(root / STUDIO_PATCH_JOURNAL_FILENAME):
+                text = read_text_project_snapshot(root, declaration=declaration)
+                with self._texts_lock:
+                    self._texts[root, fingerprint] = text
+                    while len(self._texts) > _TEXT_CACHE_SIZE:
+                        self._texts.popitem(last=False)
+            elif declaration is not None and text.declaration != declaration:
+                raise ProjectReadError(root / declaration, "not the folder's project declaration")
         except ProjectReadError as error:
             raise ProjectFolderInvalid(str(error)) from error
+        return replace(
+            text, project=text.project.model_copy(deep=True), configuration=text.configuration.model_copy(deep=True),
+            manifest=text.manifest.model_copy(deep=True),
+        )
 
     def _snapshot(self, location: ProjectFolderLocation, text: TextProject) -> StudioProjectSnapshot:
         data, presentation_revision = _read_presentation(text.root)
@@ -1352,7 +1349,7 @@ class ProjectFolder:
         project_id = location.project_id
         return compile_saved_project(
             text, project_id=project_id, store=text.store_path, readers=self._base_readers(location, text),
-            source_runs=source_runs, memo=self._plan_memo(project_id),
+            source_runs=source_runs, memo=self.plan_memo(project_id),
             operations=self.operations, components=self.components, functions=self.functions,
             python_tasks=self.python_tasks, figure_templates=self.figure_templates, training_methods=self.training_methods,
             synthesis_methods=self.synthesis_methods, packages=self.packages,

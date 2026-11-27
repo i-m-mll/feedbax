@@ -115,6 +115,16 @@ def _model_float_dtype(dtype: str | None = None) -> str:
     return jnp.result_type(float).name if dtype in (None, "float32", "float64") else dtype
 
 
+def _constant_dtype(value: object) -> str | None:
+    if not isinstance(value, (bool, int, float, list)):
+        return None
+    try:
+        kind = np.asarray(value).dtype.kind
+    except ValueError:
+        return None
+    return {"b": "bool", "i": "int32", "u": "int32", "f": _model_float_dtype()}.get(kind)
+
+
 def declared_model_input_prototypes(model: ModelDocument) -> dict[str, ShapeDtypeStruct]:
     prototypes = {}
     for port in model.ports.inputs:
@@ -225,6 +235,9 @@ class _Lower:
             field: self.numeric_field(value, scope, owner, ("fields", field))
             for field, value in component.fields.items()
         }
+        if component.type == "feedbax.Constant" and params.get("dtype") is None:
+            if dtype := _constant_dtype(params.get("value")):
+                params["dtype"] = dtype
         return self.with_model_precision(component.type, params)
 
     def with_model_precision(self, type_id: str, params: dict) -> dict:
@@ -501,6 +514,11 @@ class _Lower:
         input_sources = {}
         sampled_outputs = {}
         output_names = {port.id: port.id if path else port.name for port in ports.outputs}
+        driven_inputs: dict[str, set[str]] = {}
+        for wire in interior.wires.values():
+            target = wire.target
+            if isinstance(target, ComponentPortEnd):
+                driven_inputs.setdefault(target.component, set()).add(target.port)
 
         def add_generated(key, type_id, params, *, origin, inputs=("input",)):
             if key in interior.components or key in nodes:
@@ -544,7 +562,10 @@ class _Lower:
                                                    end={"owner": direction, "port": port.id})
                     type_id, input_ports, output_ports = "feedbax.AcausalSystem", list(interface.input_ports), list(interface.output_ports)
                 else:
-                    child = self.graph(component.interior, component.ports, scope)
+                    child = self.graph(
+                        component.interior, component.ports, scope,
+                        available=frozenset(driven_inputs.get(key, ())),
+                    )
                     type_id, input_ports, output_ports = "feedbax.Subgraph", child.input_ports, child.output_ports
                 subgraphs[key] = child
                 nodes[key] = ComponentSpec(
@@ -732,20 +753,15 @@ class _Lower:
             external = port.id if path else port.name
             relay = _generated("input", port.id)
             origin = {"kind": "port", "end": {"owner": "inputs", "port": port.id}}
-            default = not path and external not in available and port.default is not None
-            if default:
+            if port.default is not None and external not in available:
                 value = port.default.value
-                params = {"value": value}
-                if isinstance(value, list):
-                    try:
-                        dtype = np.asarray(value).dtype.kind
-                    except ValueError as error:
-                        raise self.problem(path, "port", "A default requires a rectangular numeric array",
-                                           end={"owner": "inputs", "port": port.id}) from error
-                    if dtype not in {"b", "i", "u", "f"}:
-                        raise self.problem(path, "port", "A default requires a numeric sample",
-                                           end={"owner": "inputs", "port": port.id})
-                    params["dtype"] = {"b": "bool", "i": "int32", "u": "int32", "f": _model_float_dtype()}[dtype]
+                dtype = _constant_dtype(value)
+                if isinstance(value, list) and dtype is None:
+                    raise self.problem(
+                        path, "port", "A default requires a rectangular numeric array",
+                        end={"owner": "inputs", "port": port.id},
+                    )
+                params = {"value": value} if dtype is None else {"value": value, "dtype": dtype}
                 add_generated(relay, "feedbax.Constant", params, origin=origin, inputs=())
             else:
                 add_generated(relay, "feedbax.Input", {}, origin=origin)

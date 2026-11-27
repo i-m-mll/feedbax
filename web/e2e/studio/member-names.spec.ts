@@ -1,7 +1,8 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
 import type { Page } from '@playwright/test';
-import { analysisDocumentSchemaId, type StoredObjectiveTerm, type StudioJobSubmission, type StudioProjectSnapshot, type StudioSavedTrainRuns } from '../../src/generated/studioContracts';
-import { enter, fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
+import { type StudioJobSubmission, type StudioProjectSnapshot, type StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import { enter, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
+import { labelledHistory, signalReaders } from './fixtures/seeds/memberNames';
 import { activityJob, documentPicker, problemGroup } from './fixtures/members';
 
 test.use({ viewport: { width: 1440, height: 900 } });
@@ -26,19 +27,16 @@ async function runStep(page: Page, step: string, runsPath: string) {
 }
 
 test('a member reads the same in the map, Inspector, picker, Problems and Activity', { tag: '@round' }, async ({ page, request }) => {
-  const [model, task, objective, train, sibling] = await fixture('history-files');
-  const siblingLabel = 'Reach sibling';
-  sibling.step.label = siblingLabel;
-  const brokenLabel = 'Broken reach';
-  const broken = { kind: 'step', id: 'broken_reach', step: { kind: 'train', label: brokenLabel, base: { inline: {
-    trial_documents: train.step.base.inline.trial_documents,
-  } } } };
-  const { snapshot, projectPath, configuration } = await seedManagedProject(request, [model, task, objective, train, sibling, broken]);
+  const files = await labelledHistory();
+  const [model, task, , train] = files;
+  if (model?.kind !== 'document' || task?.kind !== 'document' || train?.kind !== 'step') throw new Error('The seed is not the history project');
+  const taskLabel = task.document.label;
+  const { snapshot, projectPath, configuration } = await seedManagedProject(request, files);
   const runsPath = `${projectPath}/train-runs`;
   const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true }).getByRole('heading', { level: 3 });
 
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
-  const labels = { train: train.step.label, sibling: siblingLabel, broken_reach: brokenLabel };
+  const labels = { train: train.step.label, sibling: 'Reach sibling', broken_reach: 'Broken reach' };
   const cardLabel = (step: string) => page.locator(`[data-map-step="${step}"] .studio-map-card__head`);
   async function stepNames(names: Record<string, string>) {
     for (const [id, label] of Object.entries(names)) {
@@ -60,7 +58,7 @@ test('a member reads the same in the map, Inspector, picker, Problems and Activi
     await page.getByRole('tab', { name: 'Model', exact: true }).click();
     await expect(documentPicker(header, model.id)).toHaveText(modelLabel);
     await page.getByRole('tab', { name: 'Task', exact: true }).click();
-    await expect(documentPicker(header, task.id)).toHaveText(task.document.label);
+    await expect(documentPicker(header, task.id)).toHaveText(taskLabel);
 
     await page.getByRole('button', { name: /^Problems \d+$/ }).click();
     await expect(problemGroup(problems, 'step:broken_reach').locator('h2')).toHaveText(names.broken_reach);
@@ -97,35 +95,7 @@ test('a member reads the same in the map, Inspector, picker, Problems and Activi
 // Catches a signal rename that leaves the Model input it fed unfed, an Outline that does not say what feeds it, and an
 // Inputs card that keeps the old name or lists the renamed signal again as an unused port.
 test('renaming a Task signal updates its readers and keeps the Train request', { tag: '@round' }, async ({ page, request }) => {
-  const [model, task, objective, train] = await fixture('ordinary-files', '2');
-  const targetSize: StoredObjectiveTerm = {
-    label: 'Target size', measure: 'sqnorm(target_pos)', measure_type: { base: 'real', dimensions: { length: 2 } },
-  };
-  objective.document.payload.terms['target-size'] = targetSize;
-  const evaluate = { kind: 'step', id: 'evaluate', step: {
-    kind: 'evaluate', label: 'Evaluation', base: { inline: {
-      evaluation_type: 'feedbax.rollout',
-      params: { seed: 731, trial_set: { kind: 'every_condition' }, trial_policy: 'paired', variation: [] },
-    } },
-    inputs: { subject: { step: train.id, checkpoint: 'last' } },
-  } };
-  const analysis = { kind: 'document', id: 'alignment-analysis', document: {
-    schema: analysisDocumentSchemaId, label: 'Alignment', payload: {
-      inputs: { states: { kind: 'dataset' } },
-      operations: { align: {
-        label: 'Align', operation: 'feedbax.aligned_velocity',
-        inputs: { states: { input: 'states' } },
-        params: { target: '/v1/task/output/target_pos' },
-      } },
-    },
-  } };
-  const analyze = { kind: 'step', id: 'analyze', step: {
-    kind: 'analyze', label: 'Analysis', base: { document: analysis.id },
-    inputs: { states: { step: evaluate.id } },
-  } };
-  const { snapshot, projectPath } = await seedManagedProject(
-    request, [model, task, objective, analysis, train, evaluate, analyze],
-  );
+  const { snapshot, projectPath } = await seedManagedProject(request, await signalReaders());
   async function requestId() {
     const saved = await request.get(projectPath);
     expect(saved.ok(), await saved.text()).toBe(true);
@@ -138,9 +108,9 @@ test('renaming a Task signal updates its readers and keeps the Train request', {
   const before = await requestId();
   expect(before).toBeTruthy();
   await page.goto(`/?project=${snapshot.project_id}`);
-  await runStep(page, train.id, `${projectPath}/train-runs`);
-  await runStep(page, evaluate.id, `${projectPath}/train-runs`);
-  await mapStep(page, train.id).click();
+  await runStep(page, 'train', `${projectPath}/train-runs`);
+  await runStep(page, 'evaluate', `${projectPath}/train-runs`);
+  await mapStep(page, 'train').click();
   await page.getByRole('tab', { name: 'Task', exact: true }).click();
   const grid = page.locator('[data-slot="primary"]').getByRole('tabpanel').getByRole('table', { name: 'Epochs', exact: true });
   await enter(grid.getByRole('textbox', { name: 'Rename target position', exact: true }), 'aim');
@@ -162,7 +132,7 @@ test('renaming a Task signal updates its readers and keeps the Train request', {
   const targetTerm = terms.getByRole('row').filter({ has: page.getByRole('textbox', { name: 'Rename Target size', exact: true }) });
   await expect(targetTerm.getByRole('textbox', { name: 'Measure', exact: true })).toHaveValue('sqnorm(aim)');
 
-  await mapStep(page, analyze.id).click();
+  await mapStep(page, 'analyze').click();
   await page.getByRole('tab', { name: 'Analysis', exact: true }).click();
   await page.getByRole('group', { name: 'Select Align', exact: true }).click();
   const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });

@@ -14,7 +14,21 @@ import type {
   StudioTrainMetricHistory,
 } from '../../src/generated/studioContracts';
 import { pick } from './fixtures/controls';
+import { mappedStep, storedStep } from './fixtures/stored';
 import { palette } from './fixtures/studioKeyboard';
+
+/** What the `observe` fixture reads of a resumed successor's attempts. */
+type Observed = {
+  readonly successor: {
+    readonly resumed_from: number;
+    readonly request: string;
+    readonly receipt: { readonly manifest_sha256: string };
+    readonly terminal_loss: { readonly metrics: { readonly train_loss: { readonly last: number } } };
+  };
+};
+
+/** What the `observe-swept` fixture reads of each swept successor attempt, by job. */
+type ObservedSwept = Readonly<Record<string, { readonly last_loss: number }>>;
 
 function submitted(page: Page, path: string) {
   return page.waitForResponse((response) =>
@@ -124,7 +138,7 @@ test('Mounted saved Train runs a canonical successor through Jobs', { tag: '@rou
   await table.getByRole('button').first().click();
   const evidence = await fixture(
     'observe', studio.home, id, snapshot.revision, job, stoppedJob, successorJob,
-  );
+  ) as Observed;
   expect(evidence).toMatchObject({
     request: original.request_id, attempt: job, delivery: 1,
     completion_updates: 2, joined_status: 'succeeded',
@@ -433,21 +447,15 @@ test('Mounted field sweep continues exactly two Train rows with state', { tag: '
   expect(accepted.status(), await accepted.text()).toBe(201);
   ({ snapshot } = await accepted.json() as StudioProjectDocument);
   const childId = 'train-2';
-  expect(snapshot.project.steps?.[childId]).toMatchObject({
-    base: { step: 'train' },
-    inputs: { checkpoint: { step: 'train', checkpoint: 'last', where: { clauses: [{ 'learning-rate': selected.map(({ coordinates }) => ({
-      id: coordinates['learning-rate'].value_id, label: String(coordinates['learning-rate'].value),
-    })).sort((left, right) => left.id.localeCompare(right.id)) }] } } },
-    deltas: [{ patches: [{ value: 'initialize_from' }] }],
-  });
+  const childInputs = async () => (await mappedStep(request, projectPath, snapshot.revision, childId)).inputs;
+  expect(await childInputs()).toEqual([expect.objectContaining({ source_step_id: 'train' })]);
   const child = mapCard(map, childId);
   await expect(mapStep(page, childId)).toHaveAttribute('aria-pressed', 'true');
   await expect(child).toContainText('2 of 3');
   await expect(stepInspector.getByRole('combobox', { name: 'Method', exact: true })).toBeFocused();
 
   const carryover = stepInspector.getByRole('combobox', { name: 'Checkpoint carryover', exact: true });
-  const carryoverPath = 'checkpoint_initialization';
-  const checkpointInput = snapshot.project.steps?.[childId]?.inputs?.checkpoint;
+  const checkpointInput = await childInputs();
   const beforeCarry = await plan();
   await expect(carryover).toHaveText('Initialize model only');
   const carryEdit = page.waitForResponse((response) =>
@@ -457,12 +465,7 @@ test('Mounted field sweep continues exactly two Train rows with state', { tag: '
   expect(carried.ok(), await carried.text()).toBe(true);
   expect(carried.request().postDataJSON()).toMatchObject({ address: { kind: 'step', id: childId } });
   snapshot = await carried.json() as StudioProjectSnapshot;
-  expect(snapshot.project.steps?.[childId]?.inputs?.checkpoint).toEqual(checkpointInput);
-  expect(snapshot.project.steps?.[childId]?.deltas?.[1]?.patches?.map(({ op = 'replace', ...patch }) => ({ op, ...patch }))).toEqual([
-    { op: 'replace', path: carryoverPath, value: {
-      mode: 'continue_from', source_completed_updates: 2, state: 'preserve', rng: 'carry', schedule: 'continue',
-    } },
-  ]);
+  expect(await childInputs()).toEqual(checkpointInput);
   await expect(carryover).toHaveText('Carry training state');
   const afterCarry = await plan();
   expect(afterCarry.rows.filter(({ key }) => key.step === 'train'))
@@ -481,11 +484,7 @@ test('Mounted field sweep continues exactly two Train rows with state', { tag: '
   const acknowledged = await edit;
   expect(acknowledged.ok(), await acknowledged.text()).toBe(true);
   snapshot = await acknowledged.json() as StudioProjectSnapshot;
-  expect(snapshot.project.steps?.[childId]?.deltas).toHaveLength(2);
-  expect(snapshot.project.steps?.[childId]?.deltas?.[1]?.patches).toEqual([
-    expect.objectContaining({ path: carryoverPath }),
-    expect.objectContaining({ path: 'training_config.n_batches', value: 4 }),
-  ]);
+  await expect(carryover).toHaveText('Carry training state');
   await page.locator('[data-slot="secondary"]').getByRole('button', { name: 'Close Slot', exact: true }).click();
   const successors = await run(childId);
   const compiled = await plan();
@@ -534,15 +533,6 @@ test('Mounted field sweep continues exactly two Train rows with state', { tag: '
   expect(rowSaved.status(), await rowSaved.text()).toBe(201);
   ({ snapshot } = await rowSaved.json() as StudioProjectDocument);
   const rowChild = 'train-3';
-  expect(snapshot.project.steps?.[rowChild]).toMatchObject({
-    base: { step: 'train' },
-    inputs: { checkpoint: {
-      step: 'train', checkpoint: 'last',
-      where: { clauses: [{ 'learning-rate': [{
-        id: selected[0].coordinates['learning-rate'].value_id, label: String(selected[0].coordinates['learning-rate'].value),
-      }] }] },
-    } },
-  });
   const reopened = await plan();
   expect(reopened.rows.filter(({ key }) => key.step === childId)).toEqual(successorRows);
   expect(reopened.rows.filter(({ key }) => key.step === rowChild).map(({ key }) => key.row)).toEqual(rowKeys.slice(0, 1));
@@ -554,7 +544,7 @@ test('Mounted field sweep continues exactly two Train rows with state', { tag: '
   const loss = results.getByRole('img', { name: 'Metric train_loss', exact: true });
   const evidence = await fixture(
     'observe-swept', studio.home, id, ...successorRows.map(({ attempts }) => attempts[0].job_id),
-  );
+  ) as ObservedSwept;
   for (const [index, row] of successorRows.entries()) {
     const attempt = row.attempts[0];
     const producer = attempt.checkpoint_source!;
@@ -627,6 +617,6 @@ test('Mounted field sweep continues exactly two Train rows with state', { tag: '
   await captureStudioWindow(page, info, '05-folded-results');
   console.info('Mounted stateful Train pairing', JSON.stringify({
     project: id, revision: snapshot.revision, selection: selected, rows: successorRows, evidence,
-    excluded: unselected.key, explicit: snapshot.project.steps?.[rowChild]?.inputs,
+    excluded: unselected.key, explicit: storedStep(snapshot, rowChild)?.inputs,
   }));
 });

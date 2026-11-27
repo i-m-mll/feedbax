@@ -1,10 +1,10 @@
 import { expect, test } from './fixtures/studio';
 import { type Page } from '@playwright/test';
-import type { StoredObjectiveDocument, StudioProjectSnapshot } from '../../src/generated/studioContracts';
+import { objectiveDocumentSchemaId, type StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { enter, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { pick, reveal } from './fixtures/controls';
 import { openView } from './fixtures/studioKeyboard';
-import { rootPayload } from './fixtures/rootPayload';
+import { mappedStep, payloadOf } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -25,8 +25,12 @@ test('keeps the steps that read an invalid Model editable and marks them waiting
     await action();
     const response = await saving;
     expect(response.ok(), await response.text()).toBe(true);
-    return (await response.json() as StudioProjectSnapshot).project;
+    return await response.json() as StudioProjectSnapshot;
   }
+  /** The runs the Evaluate's subject reads, entry by entry, as the window map gives them. */
+  const subjects = async ({ revision }: StudioProjectSnapshot) => (await mappedStep(request, path, revision, 'conditions')).inputs
+    .filter(({ id }) => id === 'subject' || id.startsWith('subject.'))
+    .map(({ source_step_id, checkpoint }) => ({ source_step_id, checkpoint }));
 
   await page.goto('/?project=' + encodeURIComponent(project), { waitUntil: 'domcontentloaded' });
   await mapStep(page, 'conditions').click();
@@ -67,16 +71,14 @@ test('keeps the steps that read an invalid Model editable and marks them waiting
   await expect.poll(async () => (await (await request.get(path)).json() as StudioProjectSnapshot).revision).toBe(before);
   expect(writes).toEqual([]);
   const listed = await edit(() => pick(empty, 'Train b'));
-  expect(listed.steps!.conditions.inputs!.subject).toEqual([
-    { step: 'train', checkpoint: 'last' }, { step: 'train_b', checkpoint: 'last' },
-  ]);
+  expect((await subjects(listed)).map(({ source_step_id }) => source_step_id)).toEqual(['train', 'train_b']);
   const kind = inspector.getByRole('combobox', { name: 'Checkpoint', exact: true });
   await expect(kind).toHaveCount(1);
   await pick(kind, 'At');
   const update = inspector.getByRole('textbox', { name: 'Update', exact: true });
   const at = await edit(() => enter(update, '5000'));
-  expect(at.steps!.conditions.inputs!.subject).toEqual([
-    { step: 'train', checkpoint: { at: 5000 } }, { step: 'train_b', checkpoint: { at: 5000 } },
+  expect(await subjects(at)).toEqual([
+    { source_step_id: 'train', checkpoint: { at: 5000 } }, { source_step_id: 'train_b', checkpoint: { at: 5000 } },
   ]);
   // A checkpoint outside the range every subject run has saves, with its reason on the field.
   for (const [value, reason] of [[9000, 'Train b · 1 to 8000'], [0, 'Train · 1 to 8000']] as const) {
@@ -84,8 +86,8 @@ test('keeps the steps that read an invalid Model editable and marks them waiting
       await update.fill(String(value));
       await update.press('Enter');
     });
-    expect(outside.steps!.conditions.inputs!.subject).toEqual([
-      { step: 'train', checkpoint: { at: value } }, { step: 'train_b', checkpoint: { at: value } },
+    expect(await subjects(outside)).toEqual([
+      { source_step_id: 'train', checkpoint: { at: value } }, { source_step_id: 'train_b', checkpoint: { at: value } },
     ]);
     await expect(update).toHaveAccessibleDescription(new RegExp(reason));
     await expect(update.locator('..').getByRole('img', { name: 'Problem', exact: true })).toBeVisible();
@@ -107,7 +109,7 @@ test('keeps the steps that read an invalid Model editable and marks them waiting
     await enter(weight, '3');
     await page.getByRole('menu', { name: 'Apply To', exact: true }).getByRole('menuitem', { name: 'All 2 Steps', exact: true }).click();
   });
-  expect(Object.values((rootPayload(weighted.documents?.objective) as StoredObjectiveDocument).terms ?? {})).toHaveLength(1);
+  expect(Object.values(payloadOf(weighted, 'objective', objectiveDocumentSchemaId).terms ?? {})).toHaveLength(1);
   await page.reload();
   await mapStep(page, 'train').click();
   await tab(page, 'Objective').click();

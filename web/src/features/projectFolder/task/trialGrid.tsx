@@ -54,7 +54,7 @@ function endField(view: TrialView, task: StoredTaskDocument, key: string, commit
   ];
   if ('length' in end) return { ...length, kinds };
   if ('condition' in end) {
-    const limit = at('limit', studioName('limit'));
+    const limit = at('limit', studioName('atMost'));
     return {
       ...length, kind: 'until', text: untilText(condition.text ?? '', limit.text ?? ''), structure: undefined, kinds,
       parts: [condition, limit],

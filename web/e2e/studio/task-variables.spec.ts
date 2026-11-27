@@ -1,7 +1,6 @@
 import { expect, test } from './fixtures/studio';
-import type { StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { enter, fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
-import { trialField } from './fixtures/trialFields';
+import { trialField, trialView } from './fixtures/trialFields';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -11,8 +10,7 @@ test.use({ viewport: { width: 1440, height: 900 } });
 // edit the user cannot leave half-done), a mark that declaring the name does not clear, Escape during a save or the
 // read after it showing the replaced value, and a table that a reload does not give back.
 test('the Variables table names, types and values a new task\'s variables, and stores a name that does not resolve with its mark', { tag: '@slow' }, async ({ page, request }) => {
-  const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
-  const saved = async () => ((await (await request.get(projectPath)).json()) as StudioProjectSnapshot).project;
+  const { snapshot } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
   const primary = page.locator('[data-slot="primary"]');
   const header = primary.locator('.studio-window-slot__header');
   const table = primary.getByRole('tabpanel').getByRole('table', { name: 'Variables', exact: true });
@@ -27,12 +25,12 @@ test('the Variables table names, types and values a new task\'s variables, and s
   await page.getByRole('menu', { name: 'Task Document', exact: true }).getByRole('menuitem', { name: 'New', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Blank', exact: true }).click();
   await page.keyboard.press('Escape');
+  /** The new Task as the Service composes it for the Train's run, once the Train reads it. */
   const task = async () => {
-    const project = await saved();
-    const entry = Object.entries(project.documents ?? {}).find(([name]) => /^task(-\d+)?$/.test(name));
-    return entry?.[1] as { payload: { epochs: object } } | undefined;
+    const view = await trialView(request, snapshot.project_id);
+    return view.task_document !== 'simple-reaches-task' && 'epochs' in view.task ? view.task : undefined;
   };
-  await expect.poll(async () => Object.keys((await task())?.payload.epochs ?? {}).length).toBe(1);
+  await expect.poll(async () => Object.keys((await task())?.epochs ?? {}).length).toBe(1);
   await expect(variables).toHaveCount(0);
 
   const add = async (name: string, type: string, text: string) => {
@@ -126,8 +124,7 @@ test('the Variables table names, types and values a new task\'s variables, and s
   releaseSave();
   /** The value the Service reads back for the variable labelled `name`, as Studio shows it. */
   const stored = async (name: string) => {
-    const variables = ((await task())?.payload as unknown as { variables: Record<string, { label: string }> }).variables;
-    const key = Object.entries(variables).find(([, variable]) => variable.label === name)?.[0];
+    const key = Object.entries((await task())?.variables ?? {}).find(([, variable]) => variable.label === name)?.[0];
     return key && (await trialField(request, snapshot.project_id, ['task', 'variables', key, 'value']))?.text;
   };
   await expect.poll(() => stored('offset')).toBe('[0.1 m, 0 m]');
