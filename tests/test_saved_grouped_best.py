@@ -55,7 +55,7 @@ def _rank_review(root, target, plan, capsys):
     assert main(["plan", str(root), "--out", str(target)]) == 0
     capsys.readouterr()
     data = target.read_bytes()
-    review, variants = load_plan_requests(data, load_application().bundle.training_methods)
+    review, variants = load_plan_requests(data, load_application().bundle)
     expected = PlanRequests.from_plan(plan)
     assert replace(review, source_index=None) == expected
     assert tuple(review.entries) == tuple(expected.entries)
@@ -106,7 +106,7 @@ def test_grouped_rank_plan_preserves_group_keys_and_diagnoses_invalid_groups():
     origin = ValueSource("variant", "reverse", "/documents/ranked/payload/rule", variant="reverse")
     assert projected.sources[named_key]["/inputs/subject/where"] == origin
     review = PlanRequests.from_plan(unnamed_plan)
-    restored, scope = load_plan_requests(dump_plan_requests(review, ("reverse",)), load_application().bundle.training_methods)
+    restored, scope = load_plan_requests(dump_plan_requests(review, ("reverse",)), load_application().bundle)
     assert scope == ("reverse",)
     assert list(restored.subset_sources) == [("reverse", "baseline", "subject")]
     assert restored.subset_sources["reverse", "baseline", "subject"].origin == origin
@@ -281,7 +281,7 @@ def test_saved_grouped_best_binds_and_freezes_each_group(host, tmp_path, monkeyp
     first, second, *_ = subset["source"]["rows"]
     first["row"] = second["row"]
     with pytest.raises(ValueError, match="Invalid subset source for"):
-        load_plan_requests(json.dumps(tampered).encode(), load_application().bundle.training_methods)
+        load_plan_requests(json.dumps(tampered).encode(), load_application().bundle)
     changes = diff_plan_requests(before_review, after_review)
     assert changes == diff_plan_requests(saved.plan, frozen.plan)
     named_plan = service.read(project, revision=snapshot.revision, source_runs=named_keys).settled.plan
