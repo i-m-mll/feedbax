@@ -11,7 +11,8 @@ const opacity = (element: Locator) => element.evaluate((node) => Number(getCompu
 const primaryModel = (page: Page) => page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: 'Model', exact: true });
 
 // Catches a wire or port listed among the components (or a composite's interior split out of its row), a delay's start
-// value drawn as a second wire while nothing selects it, and port types drawn on every port with no way to show them.
+// value drawn as a second wire while nothing selects it or across its stub when selected, and port types drawn on every
+// port with no way to show them.
 test('the Outline groups the root graph, a start value is a stub until selected, and types show on hover or by Types', async ({ page, request }) => {
   const { snapshot } = await seedManagedProject(request, await modelViewDelayStart());
   const model = primaryModel(page);
@@ -36,6 +37,7 @@ test('the Outline groups the root graph, a start value is a stub until selected,
   await expect(line).toHaveCount(0);
   await stub.locator('..').getByRole('button').click();
   await expect(line).toHaveCount(1);
+  await expect(stub).toHaveCount(0);
   await model.locator('.react-flow__pane').click({ position: { x: 8, y: 8 } });
   await expect(line).toHaveCount(0);
   await expect(stub).toHaveCount(1);

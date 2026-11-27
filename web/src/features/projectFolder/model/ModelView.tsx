@@ -1272,7 +1272,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
       initial: item.kind === 'delay' && item.initial_source?.kind === 'wire' && item.initial_source.source
         ? {
           card: idFor(item.initial_source.source), handle: `output:${item.initial_source.source.port}`,
-          name: plainText(endLabel(item.initial_source.source)), drawn: selectedIds.has(addressKey(attachmentAddress(address, item.id))),
+          name: plainText(endLabel(item.initial_source.source, ' · ')), drawn: selectedIds.has(addressKey(attachmentAddress(address, item.id))),
         } : undefined,
       drag: !removedHere && !ghost && model && editTopology && !locked ? { document: model.id, address: attachmentAddress(address, item.id) } : undefined,
       ghost: removedHere || ghost || !!displacedAttachments?.has(addressKey(attachmentAddress(address, item.id))),
@@ -1489,12 +1489,12 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     };
   }
   /** The name of a wire end: its owner's and its port's, each marked missing when the drawn graph lacks it. */
-  function endLabel(end: { owner: string; component?: string; port: string }): ShownText {
+  function endLabel(end: { owner: string; component?: string; port: string }, separator = '.'): ShownText {
     const port = portMap.get(idFor(end))?.find((candidate) => candidate.end.port === end.port);
     const component = end.owner === 'component' ? drawnInterior?.components?.[end.component!] : undefined;
     const owner = end.owner === 'component' ? component ? component.label : { missing: end.component! }
       : studioName(end.owner === 'outputs' ? 'outputs' : 'inputs');
-    return joinText([owner, referentName(port, end.port)], '.');
+    return joinText([owner, referentName(port, end.port)], separator);
   }
   function wireName(source: Parameters<typeof endLabel>[0], target: Parameters<typeof endLabel>[0]): ShownText {
     return joinText([endLabel(source), endLabel(target)], ' → ');
