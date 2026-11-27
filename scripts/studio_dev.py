@@ -32,6 +32,8 @@ from feedbax.host.source import host_source
 from feedbax.project_environment import ENVIRONMENT_VARIABLE, EnvironmentFailure, StudioRuntime, project_environment
 from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web import launcher
+from feedbax.web.origin import frontend_origins
+from feedbax.web.rules import rules_process
 from feedbax.web.serve import STUDIO_APP
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -361,6 +363,8 @@ def serve(home: Path, args: argparse.Namespace, scope: ExitStack, backend_app: s
             return build_code
         front = [*vite, "preview", "--outDir", dist]
 
+    # The rules process belongs to this launcher, so its address stays when the backend is replaced or reloads.
+    rules = scope.enter_context(rules_process(frontend_origins(port)))
     listener = scope.enter_context(socket.socket())
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     listener.bind((HOST, backend_port))
@@ -368,7 +372,7 @@ def serve(home: Path, args: argparse.Namespace, scope: ExitStack, backend_app: s
     # The backend ends with this launcher however it ends, SIGKILL included.
     command = [
         "-B", "-m", "feedbax.web.serve", "--owner", str(os.getpid()), "--app", backend_app,
-        "--frontend-port", str(port), "--launcher", str(channel),
+        "--frontend-port", str(port), "--launcher", str(channel), "--rules", rules,
     ]
     folders.backend = Backend(scope, command, listener, runtime, pid_file)
     scope.callback(pid_file.unlink, missing_ok=True)

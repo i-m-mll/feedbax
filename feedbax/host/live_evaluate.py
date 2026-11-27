@@ -237,9 +237,10 @@ def _unchanged_rollout_semantics(source: BoundStudioTrainingJobInput) -> tuple[s
     from feedbax.persistence.canonical_train import _resolve_trial, resolve_training_request_binding
 
     registry = load_application().bundle
-    trial = resolve_training_request_binding(source, registries=registry).trial
+    resolved = resolve_training_request_binding(source, registries=registry)
+    trial = resolved.trial
     documents = source.spec.trial_documents
-    if documents.unplaced is not None:
+    if documents.unplaced is not None or resolved.input_driver is not None:
         trial = _resolve_trial(documents.product_documents(), registry)
     graph = trial.graph.graph
     _, key_schedule = resolve_graph_schedule(graph)

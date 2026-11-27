@@ -7,9 +7,10 @@ import pytest
 
 from feedbax.contracts.expression_values import CallValue, LiteralValue, ValueType
 from feedbax.contracts.model_address import ModelAddress
-from feedbax.contracts.studio_trials import StudioTrialAuthoring
+from feedbax.contracts.studio_trials import StudioTrialAuthoring, StudioTrialStructureDraw, StudioTrialStructureRequest
 from feedbax.contracts.task_document import BLANK_STORED_TASK, Marker, StoredTaskDocument
 from feedbax.web.app import create_app
+from feedbax.web.rules import create_rules_app
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
 from tests.test_model_document_edits import _URL, _Project
 from tests.test_task_document_fields import _save
@@ -408,3 +409,58 @@ def test_a_variable_with_problems_marks_each_field_that_reads_it_where_it_reads_
         field = marked["/task/signals/goal/cells/move/value"]
         (problem,) = field.problems
         assert field.text[problem.span.start:problem.span.end] == "catch", (field.text, problem)
+
+
+_STUDIO = "http://127.0.0.1:3008"
+_RULES = TestClient(create_rules_app(frozenset({_STUDIO})), base_url="http://127.0.0.1:9")
+
+
+def _drawn(view: StudioTrialAuthoring, changes: list):
+    assert view.structure is not None
+    response = _RULES.post("/structure", headers={"Origin": _STUDIO}, content=StudioTrialStructureRequest(
+        structure=view.structure, changes=changes,
+    ).model_dump_json(by_alias=True))
+    assert response.status_code == 200, response.text
+    return StudioTrialStructureDraw.model_validate(response.json()).root
+
+
+def test_a_drawn_structure_change_is_the_task_the_read_shows_once_it_is_stored(tmp_path):
+    """Catches a draw that differs from what is stored, which the grid would show until the store settles."""
+    project = _project(tmp_path)
+    with project.client:
+        for changes in (
+            [{"op": "add", "member": "variable", "name": "gain"}],
+            [{"op": "rename", "member": "variable", "id": "gain", "name": "g"}],
+            [{"op": "move", "member": "variable", "id": "gain", "index": 0}],
+            [{"op": "set_type", "member": "variable", "id": "gain", "type": {"base": "integer"}}],
+            [{"op": "set_variable_count", "id": "gain", "count": {"kind": "literal", "value": 3}}],
+            [{"op": "set_variable_marker", "id": "target", "marker": {"shape": "square", "filled": True}}],
+            [{"op": "remove", "member": "variable", "id": "gain"}],
+            [{"op": "add", "member": "epoch", "name": "settle", "index": 1},
+             {"op": "repeat", "first_epoch": "hold", "last_epoch": "settle"}],
+            [{"op": "set_repeat_count", "id": "repeat", "count": {"kind": "literal", "value": 3}}],
+            [{"op": "remove_repeat", "id": "repeat"}],
+            [{"op": "add", "member": "signal", "name": "extra", "type": DURATION}],
+            [{"op": "present", "signal": "extra", "epoch": "hold", "text": "2 st"}],
+            [{"op": "set_span", "signal": "extra", "cell": "hold", "first_epoch": "hold", "last_epoch": "cue"}],
+            [{"op": "absent", "signal": "extra", "cell": "hold"}],
+            [{"op": "link", "address_text": LINKED.to_authored_text(), "variable": "target"}],
+        ):
+            drawn = _drawn(_change(project, None), changes)
+            assert drawn.kind == "drawn", (changes, drawn)
+            stored = _change(project, changes)
+            assert stored.files, (changes, stored.problems)
+            _save(project, stored)
+            assert drawn.task == _change(project, None).task, changes
+
+
+
+def test_the_rules_process_refuses_a_page_of_another_site():
+    """Catches a rules process that answers, or lets a browser read, a draw another site's page asked for."""
+    body = {"structure": {"task": {}, "stored": {}}, "changes": []}
+    refused = _RULES.post("/structure", headers={"Origin": "http://example.com"}, json=body)
+    assert refused.status_code == 403
+    preflight = _RULES.options("/structure", headers={
+        "Origin": "http://example.com", "Access-Control-Request-Method": "POST",
+    })
+    assert "access-control-allow-origin" not in preflight.headers

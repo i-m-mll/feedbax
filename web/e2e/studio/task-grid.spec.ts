@@ -96,14 +96,17 @@ test('the epochs grid merges cells, draws an absent cell apart from a zero, reor
   expect((await name.boundingBox())!.x).toBe(before);
 });
 
-// Catches a Merge that waits for the service's answer before the grid draws it, or that stays drawn once the service
-// refuses it.
-test('a Merge is drawn before the service answers and undone when it refuses', async ({ page, request }) => {
+// Catches a structure change the grid waits on the service's compile to draw (each change below is drawn while its
+// store is held), and a refused change that stays drawn once the service refuses it.
+test('structure changes are drawn before the service answers and a refused one is undone', async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
+  const spans = async () => Object.values((await delayedReaches(request, projectPath))?.signals.target_pos?.cells ?? {})
+    .map(({ first_epoch, last_epoch }) => [first_epoch, last_epoch]);
   const primary = page.locator('[data-slot="primary"]');
   const grid = primary.getByRole('tabpanel').getByRole('table', { name: 'Epochs', exact: true });
   const cells = (name: string) => grid.getByRole('row')
     .filter({ has: page.getByRole('textbox', { name: `Rename ${name}`, exact: true }) }).locator('td[data-cell]');
+  const header = (name: string) => grid.locator('th[data-epoch]').filter({ has: page.getByRole('textbox', { name: `Rename ${name}`, exact: true }) });
 
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
@@ -114,22 +117,55 @@ test('a Merge is drawn before the service answers and undone when it refuses', a
   await page.keyboard.press('Escape');
   await expect(cells('target position')).toHaveCount(2);
 
-  // The service's answer to the Merge is held until the grid is checked, then refused.
-  let release!: () => void;
-  const released = new Promise<void>((resolve) => { release = resolve; });
+  // Each structure change's store is held until the grid is checked; a rename is then refused.
+  let release: (() => void) | undefined;
   await page.route((url) => url.pathname === `${projectPath}/authoring/trials`, async (route) => {
-    if ((route.request().postDataJSON() as { change?: { kind: string } }).change?.kind !== 'structure') return route.fallback();
-    await released;
-    await route.fulfill({ status: 422, json: { detail: 'The change leaves the task as it is.' } });
+    const change = (route.request().postDataJSON() as { change?: { kind: string; changes: { op: string }[] } }).change;
+    if (change?.kind !== 'structure') return route.fallback();
+    await new Promise<void>((resolve) => { release = resolve; });
+    release = undefined;
+    if (change.changes[0].op === 'rename') return route.fulfill({ status: 422, json: { detail: 'Refused.' } });
+    return route.fallback();
   });
+  const answer = async () => {
+    await expect.poll(() => release !== undefined).toBe(true);
+    release!();
+  };
+
+  await cells('target position').nth(0).getByRole('textbox', { name: /^Absent/ }).click();
+  await page.keyboard.type('start');
+  await page.keyboard.press('Enter');
+  await expect(cells('target position').nth(0).getByRole('textbox', { name: /^Absent/ })).toHaveCount(0);
+  await answer();
+  await expect.poll(spans).toEqual([['hold', 'hold'], ['cue', 'move']]);
+
   await cells('target position').nth(0).click();
   await cells('target position').nth(1).click({ modifiers: ['Shift'], position: { x: 4, y: 4 } });
   await page.getByRole('button', { name: 'Cells target position', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Merge', exact: true }).click();
   await expect(cells('target position')).toHaveCount(1);
   await expect(cells('target position')).toHaveAttribute('colspan', '3');
-  release();
-  await expect(cells('target position')).toHaveCount(2);
+  await answer();
+  await expect.poll(spans).toEqual([['hold', 'move']]);
+
+  await cells('target position').nth(0).click({ position: { x: 4, y: 4 } });
+  await page.getByRole('button', { name: 'Cells target position', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Split', exact: true }).click();
+  await expect(cells('target position').nth(0)).not.toHaveAttribute('colspan', '3');
+  await answer();
+  await expect.poll(spans).toEqual([['hold', 'hold']]);
+
+  await grid.getByRole('button', { name: 'Add Epoch', exact: true }).click();
+  await enter(grid.getByRole('textbox', { name: 'Add Epoch', exact: true }), 'settle');
+  await expect(header('settle')).toBeVisible();
+  await answer();
+  await expect.poll(async () => Object.keys((await delayedReaches(request, projectPath))?.epochs ?? {}).length).toBe(4);
+
+  await enter(grid.getByRole('textbox', { name: 'Rename target position', exact: true }), 'aim');
+  await expect(cells('aim')).toHaveCount(4);
+  await answer();
+  await expect(cells('target position')).toHaveCount(4);
+  await expect(cells('aim')).toHaveCount(0);
 });
 
 // Catches a New that acts before the authoring catalog is read instead of opening with Blank alone, or whose menu does

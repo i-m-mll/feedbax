@@ -34,6 +34,7 @@ class TrainingState(NamedTuple):
 
 type TrainingMetrics = Mapping[str, Array | TrainingMetrics]
 type MethodMetricNames = Sequence[str] | Callable[[DocumentTrainingRequestSpec], Sequence[str]]
+type MethodDrivenInputs[S: BaseModel] = Sequence[str] | Callable[[S], Sequence[str]]
 type MethodInit[S: BaseModel] = Callable[[S, Graph, Array], TrainingState]
 type MethodUpdate[S: BaseModel] = Callable[
     [TrainingState, TrainingContext[S]], tuple[TrainingState, TrainingMetrics]
@@ -44,19 +45,22 @@ type MethodUpdate[S: BaseModel] = Callable[
 class TrainingMethodDeclaration(CallableDeclaration):
     init: MethodInit[Any]
     metrics: MethodMetricNames = ()
+    driven_inputs: MethodDrivenInputs[Any] = ()
 
 
 def training_method[S: BaseModel](
     *, settings: type[S], init: MethodInit[S], key: str | None = None,
     label: str | None = None, renamed_from: tuple[str, ...] = (), metrics: MethodMetricNames = (),
+    driven_inputs: MethodDrivenInputs[S] = (),
 ) -> Callable[[MethodUpdate[S]], MethodUpdate[S]]:
     """Mark a scalar update for package discovery.
 
     Declare scalar final metric names directly, or derive them from the normalized request.
+    Declare driven Model input keys directly, or derive them from the validated method settings.
     """
     declaration = TrainingMethodDeclaration(
         settings_model=settings, init=init, key=key, label=label,
-        renamed_from=renamed_from, metrics=metrics,
+        renamed_from=renamed_from, metrics=metrics, driven_inputs=driven_inputs,
     )
     arguments = signature(init).parameters.values()
     parameter = next(iter(arguments), None)
@@ -74,6 +78,12 @@ def training_method[S: BaseModel](
     return decorate
 
 
+@dataclass(frozen=True)
+class TrainingInputDriver:
+    method_label: str
+    ports: tuple[str, ...]
+
+
 @dataclass(frozen=True, kw_only=True)
 class RegisteredTrainingMethod:
     key: str
@@ -84,10 +94,22 @@ class RegisteredTrainingMethod:
     init: MethodInit[Any]
     update: MethodUpdate[Any]
     metrics: MethodMetricNames
+    driven_inputs: MethodDrivenInputs[Any] = ()
 
     def metric_names(self, request: DocumentTrainingRequestSpec) -> frozenset[str]:
         names = self.metrics(request) if callable(self.metrics) else self.metrics
         return frozenset(names)
+
+    def input_driver(self, settings: BaseModel) -> TrainingInputDriver | None:
+        keys = self.driven_inputs(settings) if callable(self.driven_inputs) else self.driven_inputs
+        label = self.label or self.key
+        if (
+            isinstance(keys, str) or not isinstance(keys, Sequence)
+            or any(not isinstance(key, str) or not key.strip() for key in keys)
+            or len(set(keys)) != len(keys)
+        ):
+            raise ValueError(f"{label} must declare a sequence of distinct Model input keys.")
+        return TrainingInputDriver(label, tuple(keys)) if keys else None
 
 
 class TrainingMethodRegistry:
@@ -101,7 +123,7 @@ class TrainingMethodRegistry:
         entry = RegisteredTrainingMethod(
             key=key, source=source, update=function, init=declaration.init,
             settings_model=declaration.settings_model, label=declaration.label,
-            renamed_from=declaration.renamed_from, metrics=declaration.metrics,
+            renamed_from=declaration.renamed_from, metrics=declaration.metrics, driven_inputs=declaration.driven_inputs,
         )
         self._declarations.add(key, source, function, entry, renamed_from=declaration.renamed_from)
 

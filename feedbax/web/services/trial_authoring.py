@@ -22,7 +22,7 @@ from feedbax.contracts.expression_values import (
 )
 from feedbax.tasks.document import TrialSource, zero
 from feedbax.tasks.registry import resolve_python_task_instance
-from feedbax.tasks.structure import restructure
+from feedbax.tasks.structure import restructured_stored, shown_task
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.member_family import ExpandedFamilyMember, FamilyProblem, expand_family
 from feedbax.contracts.studio_scope import StoreKind
@@ -67,7 +67,7 @@ from feedbax.contracts.studio_trials import (
     StudioTrialExpressionEdit, StudioTrialField,
     StudioSetVariableOrigin, StudioTrialInput, StudioTrialObjectiveSource, StudioTrialObjectiveTermAdd,
     StudioTrialOutput, StudioTrialRelate, StudioTrialReset, StudioTrialSelectDocument, StudioTrialStepScope,
-    StudioTrialStructureEdit, StudioTrialUnresolvedLink, StudioTrialVariable,
+    StudioTrialStructureEdit, StudioTrialTaskStructure, StudioTrialUnresolvedLink, StudioTrialVariable,
 )
 from feedbax.contracts.task_document import (
     PYTHON_TASK_SCHEMA_ID, STORED_TASK_DOCUMENT_SCHEMA_ID, PythonTaskSelection,
@@ -97,7 +97,7 @@ from feedbax.web.services.evaluate_sources import (
 from feedbax.web.services.pinned_model_labels import pinned_model_labels
 from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService
 from feedbax.web.services.set_authoring import prepare_set_entry_task, set_entry_member_count, trial_set_fields
-from feedbax.web.services.trial_expression_menus import TrialExpressionField
+from feedbax.web.services.trial_views import PreparedTrialView, TrialExpressionField
 from feedbax.web.services.store_choice import EditStore, all_readers_store, choose_store
 from feedbax.studio.selection import StoredEdit
 from feedbax.studio.numeric_fields import project_numeric_field, time_conversion
@@ -1733,22 +1733,9 @@ def _structure_edit(change, task, stored_task, scopes) -> StudioTrialDocumentEdi
     """Apply the structural commands atomically and store their keyed document edits."""
     if not isinstance(task, TaskDocument):
         raise ProjectFolderInvalid("A Python task has no structure to change.")
-    changed = task
-    for each in change.changes:
-        changed = restructure(changed, each)
-        if isinstance(changed, Problem):
-            return (changed,)
-    removed_variables = stored_task.variables.keys() - {member.id for member in changed.variables}
-    removed_epochs = stored_task.epochs.keys() - {member.id for member in changed.epochs}
-    trials = {}
-    for key, trial in stored_task.validation_trials.items():
-        changes = {}
-        if removed_variables & trial.variables.keys():
-            changes["variables"] = {name: value for name, value in trial.variables.items() if name not in removed_variables}
-        if removed_epochs & trial.epoch_steps.keys():
-            changes["epoch_steps"] = {name: value for name, value in trial.epoch_steps.items() if name not in removed_epochs}
-        trials[key] = trial.model_copy(update=changes) if changes else trial
-    after = StoredTaskDocument.from_lowered(changed, validation_trials=trials, scopes=scopes)
+    after = restructured_stored(change.changes, task, stored_task, scopes)
+    if isinstance(after, tuple):
+        return after
     raw = stored_project_value(stored_task, keep_explicit=True)
     edits = content_edits(
         raw, stored_project_value(after, keep_explicit=True), schema_id=STORED_TASK_DOCUMENT_SCHEMA_ID,
@@ -2348,21 +2335,27 @@ def trial_authoring(
         for field in projected.resets
     ]
     reset_keys = {reset.address_text for reset in resets}
+    structure = None
     if isinstance(stored_task, StoredTaskDocument):
-        stored_task = stored_task.model_copy(update={"variables": {
+        scoped = {
             id: item.source.task_variables[item.origin.variable]
-            if (item := projected.set_variables.get(id)) is not None and item.scoped else value
-            for id, value in stored_task.variables.items()
-        }})
+            for id, item in projected.set_variables.items() if item.scoped
+        }
+        if isinstance(task, TaskDocument):
+            structure = StudioTrialTaskStructure(
+                task=task, stored=stored_task, spellings=_set_spellings(projected.variables), scoped=scoped,
+            )
+        stored_task = shown_task(stored_task, scoped)
     unresolved_links = [
         StudioTrialUnresolvedLink(key=key, path=task_start_path(reset_model, ModelAddress.from_authored_text(key)))
         for key in stored_task.links if key not in reset_keys
     ] if isinstance(stored_task, StoredTaskDocument) else []
     return StudioTrialAuthoring(
         revision=snapshot.revision, run=body.run,
-        expression_context=folders.trial_expression_menus.remember(
-            project_id, snapshot.revision, key, menu_fields,
+        view=folders.trial_views.remember(
+            PreparedTrialView(project_id, snapshot.revision, key, dict(menu_fields)), read=body.change is None,
         ),
+        structure=structure,
         model=model_document,
         task_document=definition.document_ids.get(task_path) if task_path else None,
         objective_document=objective_document,
@@ -2400,3 +2393,4 @@ def trial_authoring(
         files=stored.files, created=list(stored.created),
         store_choices=store_choices,
     )
+
