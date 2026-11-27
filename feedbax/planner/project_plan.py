@@ -3638,6 +3638,7 @@ class _Compiler:
         components = self.components or _builtin_model_registry()
         followed = frozenset()
         replica_ids = ()
+        pinned = None
         try:
             if resolved.payload.get("evaluation_type") != ROLLOUT_TYPE:
                 raise ValueError("An initial Model subject requires a rollout Evaluate")
@@ -3649,6 +3650,7 @@ class _Compiler:
                 assert isinstance(source, ImportedModelSource)
                 imported = self.read_imported_model(subject_ref, subject_document, source)
                 model, replica_ids = imported.model, imported.replica_ids
+                pinned = model
                 navigation = LoadedModelDocument.model_validate(subject_document.payload).model
                 if (
                     EVALUATION_MODEL not in document_ids and not navigation.unresolved and navigation.pointer is None
@@ -3699,7 +3701,7 @@ class _Compiler:
                     # The Task's conditions are unknown, so its trial rule does not lower to a request.
                     return _LoweredRow(
                         None, (), problems=_trial_problems(unresolved, None, initial=True),
-                        document_ids=document_ids, document_uses=document_uses,
+                        document_ids=document_ids, document_uses=document_uses, pinned_model=pinned,
                     ), {}
             task = authored_document_input(task_ref, resolved.input_documents["task"], python_tasks=tasks)
             assert isinstance(task, (TaskDocument, PythonTaskSelection))
@@ -3716,7 +3718,7 @@ class _Compiler:
             if not isinstance(raw, dict) or "trial_set" not in raw or "trials" in raw:
                 raise ValueError("Declare a trial-set rule for managed Evaluate")
             if problem := _authored_graph_variation_problem(key, payload):
-                return _LoweredRow(None, (problem,)), {}
+                return _LoweredRow(None, (problem,), pinned_model=pinned), {}
             stored_task = (
                 StoredTaskDocument.model_validate(task_document.payload) if isinstance(task, TaskDocument) else None
             )
@@ -3782,7 +3784,7 @@ class _Compiler:
             return replace(
                 narrowed, document_ids=document_ids, document_uses=document_uses,
                 problems=self.locate_sweep_run_problems(problems, template, key, row),
-                pinned_model=model if isinstance(subject_ref, LoadedModelReference) else None,
+                pinned_model=pinned,
                 followed_documents=followed,
                 trial_names=(
                     trial_name_parts(authored_task, effective_task, project.documents.get)
@@ -3801,30 +3803,30 @@ class _Compiler:
             return _LoweredRow(
                 None, (), problems=(RunProblem(problem.path, problem.detail),),
                 document_ids=document_ids, document_uses=document_uses,
-                pinned_model=model if isinstance(subject_ref, LoadedModelReference) else None,
+                pinned_model=pinned,
                 followed_documents=followed,
             ), {}
         except ModelCompilationProblem as error:
             problems = _trial_problems(model_compilation_problems(error), None, initial=True)
             return _LoweredRow(
                 None, (), problems=self.locate_sweep_run_problems(problems, template, key, row),
-                document_ids=document_ids, document_uses=document_uses,
+                document_ids=document_ids, document_uses=document_uses, pinned_model=pinned,
             ), {}
         except StoredTaskDraftError as error:
             return _LoweredRow(None, (_task_draft_problem(
                 key, error, "inputs.task", document_ids, resolved.document_pointers,
-            ),), document_ids=document_ids, document_uses=document_uses), {}
+            ),), document_ids=document_ids, document_uses=document_uses, pinned_model=pinned), {}
         except FamilyProblem as error:
             return _LoweredRow(None, (_objective_family_problem(
                 key, error, "inputs.objective", document_ids, resolved.document_pointers,
-            ),), document_ids=document_ids, document_uses=document_uses), {}
+            ),), document_ids=document_ids, document_uses=document_uses, pinned_model=pinned), {}
         except (KeyError, OSError, ValueError) as error:
             return _LoweredRow(None, (ProjectDiagnostic(
                 ResolutionCode.INVALID_PAYLOAD,
                 error.path if isinstance(error, CannotRun) else path,
                 error.reason if isinstance(error, CannotRun) else str(error),
                 key.step, row=key.row, variant=key.variant, document=resolved.document_ids.get(path),
-            ),), document_ids=document_ids, document_uses=document_uses), {}
+            ),), document_ids=document_ids, document_uses=document_uses, pinned_model=pinned), {}
 
     def read_imported_model(
         self, reference: LoadedModelReference, document: RootDocument, source: ImportedModelSource,

@@ -9,7 +9,7 @@ const hold = 0.05;
 const limit = 0.24;
 
 // Catches an Until that the kind menu does not offer, a draft that leaves the caret after `≤` (the condition typed
-// into the limit), an Until End shown without its Condition and Limit parts, a recorded epoch whose end is not marked
+// into the limit), an Until chosen from the kind menu or an Until End shown without its Condition and At Most parts, a recorded epoch whose end is not marked
 // with how it ended, a condition's ending marked as the limit's (or the reverse), and an ending at another step than
 // the condition held for its duration or the limit reached.
 test('an End made Until in the Task view ends each trial at its condition or its limit, and the shelf says which', { tag: '@slow' }, async ({ page, request }) => {
@@ -27,14 +27,19 @@ test('an End made Until in the Task view ends each trial at its condition or its
   await page.getByRole('menuitemradio', { name: 'Until', exact: true }).click();
   const end = cue.getByRole('textbox', { name: 'End', exact: true });
   await expect(end).toBeFocused();
+  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  const condition = inspector.getByRole('textbox', { name: 'Condition', exact: true });
+  const atMost = inspector.getByRole('textbox', { name: 'At Most', exact: true });
+  await expect(condition).toHaveValue('');
+  await expect(atMost).toBeVisible();
   await page.keyboard.type(`held(catch, ${hold} s)`);
+  await expect(condition).toHaveValue(`held(catch, ${hold} s)`);
   for (const _ of ' ≤ ') await page.keyboard.press('ArrowRight');
   await page.keyboard.type(`${limit} s`);
   await page.keyboard.press('Enter');
   await expect(end).toHaveValue(`held(catch, ${hold} s) ≤ ${limit} s`);
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  await expect(inspector.getByRole('textbox', { name: 'Condition', exact: true })).toHaveValue(`held(catch, ${hold} s)`);
-  await expect(inspector.getByRole('textbox', { name: 'Limit', exact: true })).toHaveValue(`${limit} s`);
+  await expect(condition).toHaveValue(`held(catch, ${hold} s)`);
+  await expect(atMost).toHaveValue(`${limit} s`);
 
   const caught = primary.getByRole('table', { name: 'Variables', exact: true }).getByRole('row')
     .filter({ has: page.getByRole('textbox', { name: 'Rename catch', exact: true }) }).getByRole('cell').nth(-2);
