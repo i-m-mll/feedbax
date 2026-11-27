@@ -264,7 +264,7 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@rou
   await addMark('Data');
   await edit(() => pick(role('Data 2'), 'Peak velocity summary · Peak velocity summary'));
   await addMark('Points');
-  await edit(() => pick(role('Data'), 'Data 2'));
+  await edit(() => pick(inspector.getByRole('region', { name: 'Data field', exact: true }).getByRole('combobox'), 'Data 2'));
   await edit(() => pick(role('X'), 'peak_time'));
   // A new points layer reads what the figure's band reads; the peak summary names its fields the same.
   for (const [field, value] of [['Y', 'mean'], ['Lower', 'lower'], ['Upper', 'upper']] as const) {

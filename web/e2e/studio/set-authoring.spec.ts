@@ -118,7 +118,7 @@ test('authors a set across runs: Duplicate Run, Save Set, a set as a sweep, Inli
   await fromMenu(marks('pair').first(), 'Duplicate Run');
   await expect(marks('pair')).toHaveCount(6);
   await saved();
-  await outlineRow(page, 'Wrapper.Force → Plant.force').click();
+  await outlineRow(page, 'Wrapper.Force → Plant.Force').click();
   await inspector.getByRole('button', { name: 'Add Attachment', exact: true }).click();
   await editModel(() => page.getByRole('menuitem', { name: 'Add Intervention', exact: true }).click(), { axes: { run: ['run-3'] } });
 

@@ -23,13 +23,13 @@ test('a composite\'s empty input handle lists the outside signals apart and brin
   await inputs.getByRole('button', { name: 'Add Port', exact: true }).click();
   const signals = list.getByRole('menuitem');
   const names = await signals.allTextContents();
-  expect(names.filter((name) => name.startsWith('Linear.output'))).toHaveLength(2);
+  expect(names.filter((name) => name.startsWith('Linear.Output'))).toHaveLength(2);
   expect(new Set(names).size).toBe(names.length);
   await page.keyboard.press('Escape');
   await expect(list).toBeHidden();
 
   await inputs.getByRole('button', { name: 'Add Port', exact: true }).click();
-  await edited(page, () => list.getByRole('menuitem', { name: names.find((name) => name.startsWith('Linear.output')), exact: true }).click());
+  await edited(page, () => list.getByRole('menuitem', { name: names.find((name) => name.startsWith('Linear.Output')), exact: true }).click());
   await expect(list).toBeHidden();
   await expect(handles).toHaveCount(ports + 1);
 });
@@ -65,7 +65,7 @@ test('a wire to the Outputs card\'s empty handle adds the output it carries', as
     await page.mouse.up();
   });
   await expect(ports).toHaveCount(before + 1);
-  await expect(model.getByRole('group', { name: /^Wire Linear\.output → Outputs\./ })).toHaveCount(1);
+  await expect(model.getByRole('group', { name: /^Wire Linear\.Output → Outputs\./ })).toHaveCount(1);
 });
 
 /** Ungroup is dimmed, with the reason as its tip, while the composite's port carries an attachment, and applies once it does not. */
