@@ -2191,7 +2191,7 @@ class _PlanWork:
     external_reads: dict[str, dict[object, object]] = field(default_factory=dict)
 
 
-_EXTERNAL_READERS = ("external", "figure_external")
+_EXTERNAL_READERS = ("external", "figure_external", "imported_model")
 
 
 def observe_plan_input[Key, T](reader: Callable[[Key], T], observations: dict[Key, object], name: Key) -> T:
