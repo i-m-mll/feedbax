@@ -1,32 +1,21 @@
 import { expect, test } from './fixtures/studio';
 import type { Locator, Page } from '@playwright/test';
-import { addFromLibrary as add, edited, newModel } from './fixtures/newModel';
+import { addFromLibrary as add, edited, newModel, wireRoute } from './fixtures/newModel';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
 type Point = { x: number; y: number };
 
-async function wire(page: Page, from: Locator, to: Locator) {
-  await edited(page, async () => {
+async function wire(page: Page, model: Locator, from: Locator, to: Locator) {
+  const { changed } = await edited(page, async () => {
     await from.hover();
     await page.mouse.down();
     await to.hover();
     await page.mouse.up();
   });
-}
-
-/** Points along the drawn path of the wire whose label contains `label`, in page coordinates. */
-async function route(model: Locator, label: string) {
-  const path = model.locator(`.react-flow__edge[aria-label*="${label}"] path.react-flow__edge-path`);
-  await expect(path).toHaveCount(1);
-  return path.evaluate((element: SVGPathElement) => {
-    const length = element.getTotalLength();
-    const matrix = element.getScreenCTM()!;
-    return Array.from({ length: 81 }, (_, index) => {
-      const point = element.getPointAtLength((length * index) / 80).matrixTransform(matrix);
-      return { x: point.x, y: point.y };
-    });
-  });
+  const id = changed.find(({ element }) => element.kind === 'wire')?.element.id;
+  if (!id) throw new Error('The edit did not add a wire.');
+  return model.locator(`.react-flow__edge[data-id="${id}"]`);
 }
 
 /** Whether `point` lies inside `card`'s drawn box, ignoring a margin along its edges where the ports sit. */
@@ -53,14 +42,14 @@ async function wiredPair(page: Page) {
   const first = await add(page, model, 'Linear');
   const second = await add(page, model, 'Linear');
   const handle = (card: Locator, id: string) => card.locator(`[data-handleid="${id}"]`);
-  await wire(page, handle(first, 'output:output'), handle(second, 'input:input'));
+  const edge = await wire(page, model, handle(first, 'output:output'), handle(second, 'input:input'));
   expect(errors).toEqual([]);
   const passesBehind = async () => {
-    const points = await route(model, '.Output → ');
+    const points = await wireRoute(edge, 80);
     const cards = [await inside(first), await inside(second)];
     return points.filter((point) => cards.some((within) => within(point)));
   };
-  return { model, first, second, passesBehind };
+  return { model, first, second, edge, passesBehind };
 }
 
 /** A wire into a flipped card, whose input faces away from its source, runs around both cards, not through one. */
@@ -94,14 +83,59 @@ test('wires from a card back to itself nest with the lowest ports innermost', as
   // The header names the type and its headline value, GRU's hidden size, which defaults to 4.
   await expect(gru.locator('header')).toHaveText('GRUGRU · 4');
   const handle = (id: string) => gru.locator(`[data-handleid="${id}"]`);
-  await wire(page, handle('output:output'), handle('input:input'));
-  await wire(page, handle('output:hidden'), handle('input:hidden'));
-  const outer = await route(model, '.Output → ');
-  const inner = await route(model, '.Hidden state → ');
+  const outputWire = await wire(page, model, handle('output:output'), handle('input:input'));
+  const hiddenWire = await wire(page, model, handle('output:hidden'), handle('input:hidden'));
+  const outer = await wireRoute(outputWire, 80);
+  const inner = await wireRoute(hiddenWire, 80);
   const lowest = (points: readonly Point[]) => Math.max(...points.map(({ y }) => y));
   const [output, hidden] = [(await handle('output:output').boundingBox())!, (await handle('output:hidden').boundingBox())!];
   expect(hidden.y).toBeGreaterThan(output.y);
   expect(crosses(outer, inner)).toBe(false);
   expect(lowest(inner)).toBeLessThan(lowest(outer));
   expect(errors).toEqual([]);
+});
+
+/** A card held over a wire mid-drag has the wire run around it at once, not after it is dropped. */
+test('a wire routes around a card while it is dragged across it', async ({ page }) => {
+  const { model, first, second, edge } = await wiredPair(page);
+  const third = await add(page, model, 'Linear');
+  // Leave room between the wired cards for the held card and a wire's clearance on either side of it.
+  const start = (await second.locator('header').boundingBox())!;
+  await edited(page, async () => {
+    await page.mouse.move(start.x + 20, start.y + start.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(start.x + 420, start.y + start.height / 2, { steps: 8 });
+    await page.mouse.up();
+  });
+  const [from, to] = [(await first.boundingBox())!, (await second.boundingBox())!];
+  const [, line] = await wireRoute(edge);
+  const header = (await third.locator('header').boundingBox())!;
+  const body = (await third.boundingBox())!;
+  await page.mouse.move(header.x + 20, header.y + header.height / 2);
+  await page.mouse.down();
+  // Centre the held card on the middle of the wire, between its two cards.
+  const dx = line.x - (body.x + body.width / 2), dy = line.y - (body.y + body.height / 2);
+  await page.mouse.move(header.x + 20 + dx, header.y + header.height / 2 + dy, { steps: 12 });
+  const held = await inside(third);
+  expect(held(line), 'the held card covers where the wire ran').toBe(true);
+  expect((await third.boundingBox())!.x).toBeGreaterThan(from.x);
+  expect((await third.boundingBox())!.x).toBeLessThan(to.x);
+  await expect.poll(async () => (await wireRoute(edge, 80)).filter(held).length).toBe(0);
+  await edited(page, () => page.mouse.up());
+});
+
+/** Two wires returning under the same card are drawn apart, so each can be followed. */
+test('two return wires sharing a channel are drawn apart', async ({ page }) => {
+  const model = await newModel(page);
+  const gru = await add(page, model, 'GRU');
+  const handle = (id: string) => gru.locator(`[data-handleid="${id}"]`);
+  const outputWire = await wire(page, model, handle('output:output'), handle('input:input'));
+  const hiddenWire = await wire(page, model, handle('output:hidden'), handle('input:hidden'));
+  const runs = async (edge: Locator) => {
+    const points = await wireRoute(edge, 80);
+    return points.slice(1).flatMap((point, index) => Math.abs(point.y - points[index].y) < 0.5 ? [point.y] : []);
+  };
+  const [outer, inner] = [await runs(outputWire), await runs(hiddenWire)];
+  const closest = Math.min(...outer.flatMap((a) => inner.map((b) => Math.abs(a - b))));
+  expect(closest).toBeGreaterThanOrEqual(3);
 });

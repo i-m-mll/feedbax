@@ -278,16 +278,22 @@ test('measures drag updates in the mounted Model at 20 and 100 cards', { tag: '@
       await mapStep(page, 'train').click();
       await page.getByRole('tab', { name: 'Model', exact: true }).click();
       const model = page.getByRole('tabpanel', { name: 'Model', exact: true });
-      const selector = '.react-flow__node[data-id="sum-5"]';
+      const middle = Math.floor(cards / 2);
+      const selector = `.react-flow__node[data-id="sum-${middle}"]`;
       await expect(model.locator('.react-flow__node')).toHaveCount(cards + 2);
       await expect(model.locator('.react-flow__edge')).toHaveCount(cards * 3);
       const card = model.locator(selector);
-      const edge = model.locator('.react-flow__edge[data-id="wire-5-a"] .react-flow__edge-path');
+      const edge = model.locator(`.react-flow__edge[data-id="wire-${middle}-a"] .react-flow__edge-path`);
       const header = card.locator('header');
       const lock = model.getByRole('button', { name: 'Lock', exact: true });
       await expect(lock).toBeEnabled();
       await expect(lock).toHaveAttribute('aria-pressed', 'false');
       await model.getByRole('button', { name: 'Fit View', exact: true }).click();
+      for (let box = await header.boundingBox(); box && box.height < 20; box = await header.boundingBox()) {
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.wheel(0, -400);
+        await page.evaluate(() => new Promise(requestAnimationFrame));
+      }
       const samplesByDrag = [];
       for (let repetition = 0; repetition < 4; repetition++) {
         await expect(lock).toBeEnabled();

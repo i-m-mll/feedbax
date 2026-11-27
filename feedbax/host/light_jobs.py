@@ -30,7 +30,7 @@ from feedbax.contracts.effective_success import (
     success_content_ref,
 )
 from feedbax.contracts.execution_target import AttemptTarget, LOCAL_TARGET
-from feedbax.contracts.figure_document import PLOTLY_FIGURE_ROLE, PlotlyFigureProduct
+from feedbax.contracts.figure_document import PLOTLY_FIGURE_ROLE, FigureDocument, PlotlyFigureProduct
 from feedbax.contracts.model_input import INITIAL_MODEL_MEDIA_TYPE, TASK_INPUT_MEDIA_TYPE, DocumentInput
 from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE, SemanticModelEncoding
@@ -47,6 +47,7 @@ from feedbax.contracts.request_specs import (
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.studio_figure import FigureTaskNames
 from feedbax.contracts.synthesis import SynthesisMethodExecution
+from feedbax.contracts.table_document import TABLE_ROLE, TableContent, TableDocument, TableProduct
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.content_retention import read_active_roots
 from feedbax.persistence.effective_success import SuccessView
@@ -203,10 +204,14 @@ def validate_light_requirements(request: DecodedRequest, definition: LightDefini
         roles = definition.inputs.keys()
         (output,) = definition.outputs
     elif isinstance(spec, RenderRequestSpec):
-        roles = spec.document.data
-        output = PLOTLY_FIGURE_ROLE
+        if isinstance(spec.document, TableDocument):
+            roles = (spec.document.dataset,)
+            output = TABLE_ROLE
+        else:
+            roles = spec.document.data
+            output = PLOTLY_FIGURE_ROLE
     elif isinstance(spec, ReportRequestSpec):
-        roles = spec.document.figure_roles
+        roles = spec.document.product_roles
         output = "report"
     else:
         raise ValueError("Expected a registered operation, dataset Figure, or Report document")
@@ -236,11 +241,16 @@ def validate_light_requirements(request: DecodedRequest, definition: LightDefini
         for member in members:
             reference = member.reference
             if isinstance(reference, ProductRef):
+                if isinstance(spec, ReportRequestSpec) and (
+                    reference.role != spec.document.product_roles[role] or not reference.request_id.startswith("render:")
+                ):
+                    raise ValueError(f"Report input {role!r} differs from its declared view product.")
                 continue
             if isinstance(spec, AnalysisRequestSpec) and isinstance(reference, ContentRef):
                 continue
             if isinstance(spec, ReportRequestSpec) and isinstance(reference, ContentRef):
-                PlotlyFigureProduct(content=reference)
+                product_type = TableProduct if spec.document.product_roles[role] == TABLE_ROLE else PlotlyFigureProduct
+                product_type(content=reference)
                 continue
             raise ValueError(f"Input {member.key!r} requires a typed producer product")
     return output
@@ -266,26 +276,28 @@ def report_artifacts(
     bindings: Bindings,
     figure_names: Mapping[str, Mapping[str, FigureTaskNames]],
 ) -> tuple[dict[str, bytes], dict[str, ContentObjectRef]]:
-    documents = {}
-    script_digest = None
-    if spec.document.figure_roles:
-        from plotly.offline import get_plotlyjs  # pyright: ignore[reportMissingTypeStubs]
-
-        script = get_plotlyjs().encode()
-        documents[PLOTLY_SCRIPT_NAME] = script
-        script_digest = sha256(script).hexdigest()
     from feedbax.plot.figure_labels import project_figure_task_labels
 
-    figure_products = {}
-    projected_assets = {}
+    documents = {}
+    script_digest = None
+    figures = {}
+    tables = {}
+    projected = {}
     view = SuccessView(store)
-    for role, (member,) in bindings.items():
+    for role, kind in spec.document.product_roles.items():
+        (member,) = bindings[role]
+        if kind == TABLE_ROLE:
+            product = TableProduct(content=member.content)
+            reference = success_content_ref(product.content)
+            assert isinstance(reference, ContentObjectRef)
+            tables[role] = TableContent.model_validate(strict_json_loads(store.get_object(reference)))
+            continue
         content = member.content
         names = figure_names.get(role)
         if names and any(source.axes for source in names.values()) and member.selection is not None:
             receipt = view.read_receipt(member.selection.receipt)
             figure = read_effective_request(receipt, store.get_object).spec
-            if not isinstance(figure, RenderRequestSpec):
+            if not isinstance(figure, RenderRequestSpec) or not isinstance(figure.document, FigureDocument):
                 raise ValueError("Report figure names require a bound Figure request.")
             ref = success_content_ref(content)
             assert isinstance(ref, ContentObjectRef)
@@ -294,19 +306,25 @@ def report_artifacts(
             if labelled != original:
                 digest = sha256(labelled).hexdigest()
                 content = content.model_copy(update={"sha256": digest, "size": len(labelled)})
-                projected_assets[digest] = labelled
-        figure_products[role] = PlotlyFigureProduct(content=content)
-    report = render_report(spec.document, figure_products, plotly_script_sha256=script_digest)
+                projected[digest] = labelled
+        figures[role] = PlotlyFigureProduct(content=content)
+    if figures:
+        from plotly.offline import get_plotlyjs  # pyright: ignore[reportMissingTypeStubs]
+
+        script = get_plotlyjs().encode()
+        documents[PLOTLY_SCRIPT_NAME] = script
+        script_digest = sha256(script).hexdigest()
+    report = render_report(spec.document, figures, tables, plotly_script_sha256=script_digest)
     documents.update({REPORT_HTML_NAME: report.html.encode(), "report.md": report.markdown.encode()})
-    figures = {}
+    assets = {}
     for path, content in report.figures.items():
-        if (local := projected_assets.get(content.sha256)) is not None:
+        if (local := projected.get(content.sha256)) is not None:
             documents[path] = local
         else:
             ref = success_content_ref(content)
             assert isinstance(ref, ContentObjectRef)  # PlotlyFigureProduct requires a blob.
-            figures[path] = ref
-    return documents, figures
+            assets[path] = ref
+    return documents, assets
 
 
 def light_staging_id(job_id: str) -> str:
@@ -358,13 +376,17 @@ def _verify_staged_product(
         return
     if product.descriptor is not None:
         raise ValueError(
-            "Managed Figure and Report products require content without a secondary descriptor"
+            "Managed view and Report products require content without a secondary descriptor"
         )
     if isinstance(spec, RenderRequestSpec) and isinstance(ref, ContentObjectRef):
-        PlotlyFigureProduct(content=product.content)
-        figure = strict_json_loads(store.get_object(ref))
-        if not isinstance(figure, dict) or not isinstance(figure.get("data"), list):
-            raise ValueError("Managed Figure product must contain Plotly data")
+        if isinstance(spec.document, FigureDocument):
+            PlotlyFigureProduct(content=product.content)
+            figure = strict_json_loads(store.get_object(ref))
+            if not isinstance(figure, dict) or not isinstance(figure.get("data"), list):
+                raise ValueError("Managed Figure product must contain Plotly data")
+        else:
+            TableProduct(content=product.content)
+            TableContent.model_validate(strict_json_loads(store.get_object(ref)))
         return
     if (
         isinstance(spec, ReportRequestSpec)
@@ -381,7 +403,7 @@ def _verify_staged_product(
         directories = tuple(sorted({PurePosixPath(path).parent.as_posix() for path in expected if "/" in path}))
         if actual != expected or tree.directories != directories:
             raise ValueError(
-                "Managed Report tree differs from the document and its labelled figures"
+                "Managed Report tree differs from the document and its labelled views"
             )
         return
     raise ValueError("Managed product differs from the authored output type")

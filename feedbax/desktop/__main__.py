@@ -90,7 +90,7 @@ async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket
     from feedbax.desktop.remote_runs import load_remote_runs
     from feedbax.desktop.transport import DesktopTransport
     from feedbax.revision import assert_feedbax_revision_exact
-    from feedbax.web.app import create_app
+    from feedbax.web.app import create_studio_app
 
     revision = assert_feedbax_revision_exact(release.document["source_commit"])
     backend = jax.default_backend()
@@ -124,7 +124,7 @@ async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket
             "distributions": distributions,
         }
     endpoint = Endpoint.create(studio_socket.getsockname()[1])
-    app = create_app(
+    app = create_studio_app(
         desktop_release=release.contents,
         remote_runs=load_remote_runs(paths, release),
         rules=rules,

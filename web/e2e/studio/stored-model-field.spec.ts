@@ -1,7 +1,7 @@
 import { expect, test } from './fixtures/studio';
 import type { ModelFieldResponse, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
 import { enter, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
-import { chooseStepKind, readSaved } from './fixtures/studioKeyboard';
+import { chooseStepKind, readSaved, written } from './fixtures/studioKeyboard';
 import { placeFromLibrary } from './fixtures/controls';
 import { modelField, modelFields } from './fixtures/serviceViews';
 
@@ -20,13 +20,14 @@ test('reopens a Model duration range and an integer sample in their saved forms'
   const hidden = inspector.getByRole('textbox', { name: 'Hidden size', exact: true });
   await placeFromLibrary(page, 'VanillaRNN');
   await expect(tauText).toHaveValue(/ st$/);
-  await enter(tauText, '30 ms');
+  const save = (action: () => Promise<unknown>) => written(page, projectPath, action);
+  await save(() => enter(tauText, '30 ms'));
   await expect(tauText).toHaveValue('0.03 s');
-  await enter(tauText, 'linspace(20 ms, 40 ms, 3)');
+  await save(() => enter(tauText, 'linspace(20 ms, 40 ms, 3)'));
   await expect(tauText).toHaveValue('linspace(0.02 s, 0.04 s, 3)');
-  await enter(tau.getByRole('textbox', { name: 'Count', exact: true }), '4');
+  await save(() => enter(tau.getByRole('textbox', { name: 'Count', exact: true }), '4'));
   await expect(tauText).toHaveValue('linspace(0.02 s, 0.04 s, 4)');
-  await enter(hidden, 'sample(choice(8, 12), 4)');
+  await save(() => enter(hidden, 'sample(choice(8, 12), 4)'));
   await expect(hidden).toHaveValue('sample(choice(8, 12, per=run), 4)');
   const rnn = await model.locator('.react-flow__node').filter({ hasText: 'VanillaRNN' }).getAttribute('data-id');
   const { revision } = await readSaved(request, projectPath);
@@ -70,23 +71,24 @@ test('edits and reopens a stored Model field sweep through project history', { t
     const { sweep } = await hiddenField();
     return sweep?.kind === 'list' ? sweep.values : undefined;
   };
+  const save = (action: () => Promise<unknown>) => written(page, projectPath, action);
   await expect(hidden).toHaveValue('4');
-  await enter(hidden, '64');
+  await save(() => enter(hidden, '64'));
   await expect(inspector.getByRole('button', { name: 'Hidden size kind: Value' })).toBeVisible();
   await expect(hidden).toHaveValue('64');
-  await expect.poll(async () => (await hiddenField()).text).toBe('64');
+  expect((await hiddenField()).text).toBe('64');
 
   const valueMenu = inspector.getByRole('button', { name: 'Hidden size kind: Value' });
   await valueMenu.click();
   await expect(page.getByRole('menuitemradio')).toHaveText(['Value', 'Sweep']);
   await page.getByRole('menuitemradio', { name: 'Sweep', exact: true }).click();
   await expect(hidden).toBeFocused();
-  await enter(hidden, '64, 96, 128');
+  await save(() => enter(hidden, '64, 96, 128'));
   await expect(inspector.getByText('128', { exact: true })).toBeVisible();
-  await expect.poll(async () => (await swept())?.length).toBe(3);
+  expect((await swept())?.length).toBe(3);
   const ids = (await swept())!.map(({ id }) => id);
-  await enter(hidden, '64, 100, 128');
-  await expect.poll(async () => (await swept())?.map(({ value }) => value)).toContain(100);
+  await save(() => enter(hidden, '64, 100, 128'));
+  expect((await swept())?.map(({ value }) => value)).toContain(100);
   expect((await swept())!.map(({ id }) => id)).toEqual(ids);
 
   const select = page.getByRole('button', { name: /Select Hidden size/ }).first();
@@ -94,19 +96,19 @@ test('edits and reopens a stored Model field sweep through project history', { t
   await expect(hidden).toHaveValue('64, 100, 128');
   await mapStep(page, 'train').click();
   await model.focus();
-  await page.keyboard.press('Meta+Z');
-  await expect.poll(async () => (await swept())?.map(({ value }) => value)).toContain(96);
+  await save(() => page.keyboard.press('Meta+Z'));
+  expect((await swept())?.map(({ value }) => value)).toContain(96);
   await model.focus();
-  await page.keyboard.press('Meta+Shift+Z');
-  await expect.poll(async () => (await swept())?.map(({ value }) => value)).toContain(100);
+  await save(() => page.keyboard.press('Meta+Shift+Z'));
+  expect((await swept())?.map(({ value }) => value)).toContain(100);
   await expect(hidden).toHaveValue('64, 100, 128');
 
-  await enter(hidden, '100');
+  await save(() => enter(hidden, '100'));
   await expect(inspector.getByRole('button', { name: 'Hidden size kind: Value', exact: true })).toBeVisible();
-  await expect.poll(swept).toBeUndefined();
+  expect(await swept()).toBeUndefined();
   await model.focus();
-  await page.keyboard.press('Meta+Z');
-  await expect.poll(async () => (await swept())?.map(({ id }) => id)).toEqual(ids);
+  await save(() => page.keyboard.press('Meta+Z'));
+  expect((await swept())?.map(({ id }) => id)).toEqual(ids);
 
   await page.reload();
   await mapStep(page, 'train').click();

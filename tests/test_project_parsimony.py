@@ -94,10 +94,22 @@ _ANALYSIS = {
         "params": {"ddof": 0, "bounds_scale": 1.0, "variable": "parallel_velocity"},
         "inputs": {"states": {"input": "states"}},
     }},
-    "views": {"profile": {"label": "Profile", "figure": _FIGURE, "inputs": {"summary": {"input": "states"}}}},
+    "views": {
+        "profile": {"label": "Profile", "figure": _FIGURE, "inputs": {"summary": {"input": "states"}}},
+        "table": {"label": "Velocity by condition", "table": {
+            "rows": ["condition"],
+            "columns": [
+                {"value": "condition", "header": None, "format": None},
+                {"value": "mean", "header": "Velocity", "format": ".2f"},
+            ],
+            "select": {},
+        }, "inputs": {"summary": {"element": "summary", "product": "summary"}}},
+    },
 }
 _REPORT = {
-    "title": "Report", "blocks": [{"markdown": "## Summary"}, {"figure": "velocity", "caption": None}],
+    "title": "Report", "blocks": [
+        {"markdown": "## Summary"}, {"figure": "velocity", "caption": None}, {"table": "values", "caption": None},
+    ],
     "completeness": "complete",
 }
 _DOCUMENT_FIXTURES = {

@@ -66,3 +66,5 @@ class JobsSnapshot(TypedDict):
     checkpoint_producers: NotRequired[dict[str, str]]
     finished_checkpoints: NotRequired[dict[str, list[int]]]
     """The checkpoint coordinates each finished Train producer published, by request."""
+    retained_checkpoints: NotRequired[dict[str, list[int]]]
+    """Published coordinates of Train lineages that closed without success, by request."""

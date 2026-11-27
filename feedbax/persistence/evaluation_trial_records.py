@@ -262,10 +262,6 @@ def read_trial_record(
             model_state_address(name).to_text(): dataset.data(name, selection).tolist()
             for name in layout.configurations
         },
-        observations={
-            origin: dataset.data(path, selection)[1 if path.startswith("/v1/model/state/") else 0:].tolist()
-            for origin, path in layout.observations.items()
-        },
     )
 
 

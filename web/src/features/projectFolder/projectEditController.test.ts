@@ -22,10 +22,10 @@ const initial: StudioProjectSnapshot = {
   presentation_revision: hex(2),
   semantic_root: hex(3),
   presentation: null,
-  declaration: { revision: hex(3), data: encoded({}), authored_revision: hex(3) },
+  declaration: { revision: hex(3), authored_revision: hex(3) },
   file_revisions: [
-    { address: model, revision: hex(4), data: encoded({ schema: 'graph', label: 'Model', payload: { value: 1 } }) },
-    { address: task, revision: hex(5), data: encoded({ schema: 'task', label: 'Task', payload: { value: 1 } }) },
+    { address: model, revision: hex(4) },
+    { address: task, revision: hex(5) },
   ],
   project: { documents: {
     model: { schema: 'graph', label: 'Model', payload: { value: 1 } },
@@ -33,18 +33,36 @@ const initial: StudioProjectSnapshot = {
   } },
 };
 
+const initialBytes: readonly (readonly [string, string])[] = [
+  [hex(3), encoded({})],
+  [hex(4), encoded({ schema: 'graph', label: 'Model', payload: { value: 1 } })],
+  [hex(5), encoded({ schema: 'task', label: 'Task', payload: { value: 1 } })],
+];
+
 function fixture(settleMs = 400, start = initial) {
   let current = start;
   let name = 'reach';
-  let sequence = 6;
-  const digests = new Map(start.file_revisions.flatMap(({ data, revision }) => data == null ? [] : [[data, revision] as const]));
+  let sequence = 100;
+  /** The Service's store of file bytes, by revision. */
+  const held = new Map<string, string>(initialBytes);
+  const digests = new Map(initialBytes.map(([revision, data]) => [data, revision]));
+  /** The revision of `data`, a function of its bytes as sha256 is, which the Service then holds. */
   function fileDigest(data: string) {
-    const known = digests.get(data);
-    if (known) return known;
-    const revision = hex(sequence++);
+    const revision = digests.get(data) ?? hex(sequence++);
     digests.set(data, revision);
+    held.set(revision, data);
     return revision;
   }
+  /** Empties the Service's store, keeping only the files of the current snapshot, as a restart's first read does. */
+  const forget = () => {
+    const kept = new Set([current.declaration?.revision, ...current.file_revisions.map(({ revision }) => revision)]);
+    for (const revision of held.keys()) if (!kept.has(revision)) held.delete(revision);
+  };
+  const readFiles = vi.fn<ProjectEditTransport['readFiles']>(async (_id, body) => {
+    const missing = body.files.filter(({ revision }) => !held.has(revision)).map(({ address }) => address);
+    if (missing.length) return { code: 'file_revision_unavailable', addresses: missing };
+    return { files: body.files.map((file) => ({ ...file, data: held.get(file.revision)! })) };
+  });
   const document = () => ({ configuration: { project: name, store: 'results' }, snapshot: current });
   const external = (address: AuthoredFileAddress, edits: readonly ProjectValueEdit[], indent?: number) => {
     if (address.kind === 'declaration') {
@@ -64,7 +82,7 @@ function fixture(settleMs = 400, start = initial) {
       project,
       revision: hex(sequence++),
       file_revisions: current.file_revisions.map((entry) => addressKey(entry.address) === addressKey(address)
-        ? { ...entry, revision: fileDigest(data), data } : entry),
+        ? { ...entry, revision: fileDigest(data) } : entry),
     };
     return current;
   };
@@ -81,7 +99,7 @@ function fixture(settleMs = 400, start = initial) {
       const documents = { ...current.project.documents, [creation.id]: creation.document };
       current = {
         ...current, project: { ...current.project, documents },
-        file_revisions: [...current.file_revisions, { address, revision: fileDigest(data), data }],
+        file_revisions: [...current.file_revisions, { address, revision: fileDigest(data) }],
       };
     }
     for (const { address, patches } of files) external(address, patches);
@@ -100,7 +118,7 @@ function fixture(settleMs = 400, start = initial) {
         revisions.delete(key);
       } else {
         documents[address.id] = JSON.parse(atob(after));
-        revisions.set(key, { address, revision: fileDigest(after), data: after });
+        revisions.set(key, { address, revision: fileDigest(after) });
       }
     }
     current = { ...current, project: { ...current.project, documents }, revision: hex(sequence++), file_revisions: [...revisions.values()] };
@@ -120,7 +138,19 @@ function fixture(settleMs = 400, start = initial) {
     if (body.revision !== current.revision) throw new ApiRequestError('http', '/api/projects/reach/rename', 'Changed', { status: 409 });
     return externalRename(body.name);
   });
-  const create = vi.fn<ProjectEditTransport['create']>();
+  const create = vi.fn<ProjectEditTransport['create']>(async (_id, body) => {
+    if (body.revision !== current.revision) throw new ApiRequestError('http', '/api/projects/reach/files', 'Changed', { status: 409 });
+    for (const file of body.files) {
+      if (file.kind !== 'document') throw new Error('The fake transport creates documents only');
+      const data = btoa(JSON.stringify(file.document));
+      current = {
+        ...current, revision: hex(sequence++),
+        project: { ...current.project, documents: { ...current.project.documents, [file.id]: file.document } },
+        file_revisions: [...current.file_revisions, { address: { kind: 'document', id: file.id }, revision: fileDigest(data) }],
+      };
+    }
+    return document();
+  });
   const memberCommand = vi.fn<NonNullable<ProjectEditTransport['memberCommand']>>(async (_id, body) => {
     if (body.revision !== current.revision) throw new ApiRequestError('http', '/members/command', 'Changed', { status: 409 });
     const { member: from, kind } = body.command;
@@ -147,8 +177,18 @@ function fixture(settleMs = 400, start = initial) {
     const kind = member.kind === 'document' ? member.schema_id.split('.').filter((part) => !/^v[0-9]+$/.test(part)).pop()! : member.kind === 'step' ? member.step : member.family;
     return { id: `named-${kind}`, label: `Named ${kind}` };
   });
-  const editor = new ProjectEditController(document(), { read, write, replay, rename, create, memberCommand, nameMember }, settleMs);
-  return { editor, write, replay, read, rename, create, memberCommand, external, externalRename, current: () => current, restore: (snapshot: StudioProjectSnapshot) => { current = snapshot; } };
+  const editModel = vi.fn<NonNullable<ProjectEditTransport['editModel']>>(async () => {
+    throw new Error('The fake transport has no Model commands');
+  });
+  const editor = new ProjectEditController(
+    document(), { read, readFiles, write, replay, rename, create, memberCommand, nameMember, editModel }, settleMs,
+  );
+  return {
+    editor, write, replay, read, readFiles, editModel, rename, create, memberCommand, external, externalRename, forget,
+    /** Stores `data` in the Service's store and gives its revision. */
+    bytes: fileDigest,
+    current: () => current, restore: (snapshot: StudioProjectSnapshot) => { current = snapshot; },
+  };
 }
 
 afterEach(() => vi.useRealTimers());
@@ -227,7 +267,7 @@ it('creates a Synthesize step whose payload names its documents and method, with
 });
 
 it('records the server’s document bytes when batch creation succeeds but loses its response', async () => {
-  const { editor, create, replay, restore, current } = fixture();
+  const { editor, create, replay, restore, current, bytes } = fixture();
   const authored = { schema: modelDocumentSchemaId, payload: { interior: {} }, label: 'Model' };
   const stored = { schema: authored.schema, label: authored.label, payload: authored.payload };
   const address = { kind: 'document', id: 'blank-model' } as const;
@@ -236,7 +276,7 @@ it('records the server’s document bytes when batch creation succeeds but loses
     restore({
       ...initial, revision: hex(53),
       project: { ...initial.project, documents: { ...initial.project.documents, [address.id]: stored } },
-      file_revisions: [...initial.file_revisions, { address, revision: hex(52), data }],
+      file_revisions: [...initial.file_revisions, { address, revision: bytes(data) }],
     });
     throw new ApiRequestError('network', '/files', 'Response lost');
   });
@@ -249,7 +289,7 @@ it('records the server’s document bytes when batch creation succeeds but loses
   await editor.undo();
   expect(current().project.documents?.[address.id]).toBeUndefined();
   await editor.redo();
-  expect(current().file_revisions.find((entry) => entry.address.id === address.id)?.data).toBe(data);
+  expect(current().file_revisions.find((entry) => entry.address.id === address.id)?.revision).toBe(bytes(data));
   editor.dispose();
 });
 
@@ -311,7 +351,7 @@ it('undoes and redoes placement while preserving a later fold', async () => {
 
 // Catches a successful create refused because the Service stored the file canonically, without the defaults sent.
 it('acknowledges a created file the Service stores without the defaults the request spelled out', async () => {
-  const { editor, create, restore } = fixture();
+  const { editor, create, restore, bytes } = fixture();
   const address = { kind: 'document', id: 'reach-task' } as const;
   const authored = { schema: 'feedbax.spec.task', label: 'Task', payload: { epochs: [], links: [] } };
   const stored = { schema: authored.schema, label: authored.label, payload: { epochs: [] } };
@@ -319,7 +359,7 @@ it('acknowledges a created file the Service stores without the defaults the requ
     const snapshot = {
       ...initial, revision: hex(61),
       project: { ...initial.project, documents: { ...initial.project.documents, [address.id]: stored } },
-      file_revisions: [...initial.file_revisions, { address, revision: hex(60), data: btoa(JSON.stringify(stored)) }],
+      file_revisions: [...initial.file_revisions, { address, revision: bytes(btoa(JSON.stringify(stored))) }],
     };
     restore(snapshot);
     return { configuration: { project: 'reach', store: 'results' }, snapshot };
@@ -360,7 +400,7 @@ it('does not widen a selected Train row to an unselected variant', async () => {
         document_ids: {}, status_counts: { not_run: 1 },
       })),
       rows: rows.map(({ key, name, label, status }) => ({
-        key, name, label, status, coordinates: { seed: { value_id: 'a', label: 'Replicate A', value: 1, axis_value: 'a' } },
+        key, name, label, status, on_run: 'submit', coordinates: { seed: { value_id: 'a', label: 'Replicate A', value: 1, axis_value: 'a' } },
       })),
       edges: [],
       problems: [],
@@ -497,8 +537,8 @@ it('replays exact outside bytes after local Undo canonicalizes the same authored
   expect(replay.mock.calls[0][1].files[0].before).toBe(canonical.revision);
   expect(documentPayload(current().project.documents, undefined, 'task')).toEqual({ value: 1 });
   await editor.redo();
-  expect(current().file_revisions.find(({ address }) => address.id === task.id)?.data)
-    .toBe(outside.file_revisions.find(({ address }) => address.id === task.id)?.data);
+  expect(current().file_revisions.find(({ address }) => address.id === task.id)?.revision)
+    .toBe(outside.file_revisions.find(({ address }) => address.id === task.id)?.revision);
   editor.dispose();
 });
 
@@ -709,13 +749,16 @@ it('undoes a document command and the step use that joined it as one entry', asy
   expect(documentPayload(current().project.documents, undefined, 'model')).toEqual({ value: 'task-2' });
   expect(editor.getSnapshot().undoName).toBe('Duplicate Task');
 
+  const edited = current().file_revisions;
   await editor.undo();
   expect(replay).toHaveBeenCalledOnce();
+  expect(current().file_revisions).toEqual(before.file_revisions);
   expect(current().project.documents).toEqual(before.project.documents);
   expect(current().presentation).toEqual(shown);
   expect(editor.getSnapshot()).toMatchObject({ undoName: null, redoName: 'Duplicate Task' });
 
   await editor.redo();
+  expect(current().file_revisions).toEqual(edited);
   expect(Object.keys(current().project.documents ?? {}).sort()).toEqual(['model', 'task', 'task-2']);
   expect(current().presentation?.documents?.['task-2']).toEqual(shown.documents.task);
   editor.dispose();
@@ -735,6 +778,7 @@ it('undoes a narrowed edit, the document it creates and the patch that follows, 
   }, expect.any(AbortSignal));
   expect(replay).not.toHaveBeenCalled();
   const edited = current().project.documents;
+  const revisions = current().file_revisions;
   expect(Object.keys(edited ?? {}).sort()).toEqual(['model', 'model-2', 'task']);
   expect(editor.getSnapshot()).toMatchObject({ undoName: 'Set Value', redoName: null });
 
@@ -743,7 +787,106 @@ it('undoes a narrowed edit, the document it creates and the patch that follows, 
   expect(current().file_revisions).toEqual(before.file_revisions);
   expect(editor.getSnapshot()).toMatchObject({ undoName: null, redoName: 'Set Value' });
 
+
   await editor.redo();
   expect(current().project.documents).toEqual(edited);
+  expect(current().file_revisions).toEqual(revisions);
+  editor.dispose();
+});
+
+const revisionOf = (snapshot: StudioProjectSnapshot, address: AuthoredFileAddress) =>
+  snapshot.file_revisions.find((file) => addressKey(file.address) === addressKey(address))?.revision;
+
+it('undoes and redoes a Model edit without a token to the exact bytes of every file it wrote', async () => {
+  const { editor, editModel, external, current } = fixture();
+  const before = current();
+  editModel.mockImplementationOnce(async () => {
+    external(model, [value(2)], 2);
+    const snapshot = external(task, [value(3)], 2);
+    return { result: { status: 'applied', snapshot, changed: [], undo_token: null } };
+  });
+  await editor.editModel('Connect', 'model', { kind: 'remove', elements: [] } as never, before);
+  const after = current().file_revisions;
+  expect(editor.getSnapshot().undoName).toBe('Connect');
+
+  await editor.undo();
+  expect(current().file_revisions).toEqual(before.file_revisions);
+  await editor.redo();
+  expect(current().file_revisions).toEqual(after);
+  editor.dispose();
+});
+
+it('undoes a created file and the writes that follow it as one entry, and redoes the exact bytes', async () => {
+  const { editor, current } = fixture();
+  const before = current();
+  const address = { kind: 'document', id: 'objective' } as const;
+  await editor.createFiles('New Objective', [{ ...address, document: { schema: 'objective', label: 'Objective', payload: { value: 1 } } }],
+    before.revision, async () => [{ address, patches: [value(4)] }, { address: task, patches: [value(5)] }]);
+  const after = current().file_revisions;
+  expect(revisionOf(current(), address)).toBeDefined();
+
+  await editor.undo();
+  expect(current().file_revisions).toEqual(before.file_revisions);
+  expect(editor.getSnapshot()).toMatchObject({ undoName: null, redoName: 'New Objective' });
+  await editor.redo();
+  expect(current().file_revisions).toEqual(after);
+  editor.dispose();
+});
+
+it('undoes a burst of more than eight outside saves to the bytes before the burst, and redoes the last', async () => {
+  const { editor, external, current } = fixture();
+  for (let save = 2; save <= 11; save += 1) {
+    editor.observe(external(task, [value(save)], save % 3));
+    await editor.flush();
+  }
+  const after = current().file_revisions;
+  expect(editor.getSnapshot()).toMatchObject({ undoName: 'Outside Change', redoName: null });
+
+  await editor.undo();
+  expect(current().file_revisions).toEqual(initial.file_revisions);
+  expect(editor.getSnapshot().undoName).toBeNull();
+  await editor.redo();
+  expect(current().file_revisions).toEqual(after);
+  editor.dispose();
+});
+
+it('adopts an outside change without an entry when its bytes are gone, and still undoes an edit on another file', async () => {
+  const { editor, external, readFiles, forget, current } = fixture();
+  editor.edit(model, 'Model value', [value(2)]);
+  await editor.flush();
+  const outside = external(task, [value(3)]);
+  const serve = readFiles.getMockImplementation()!;
+  readFiles.mockImplementationOnce(async (...args) => {
+    forget();
+    return serve(...args);
+  });
+  editor.observe(outside);
+  await editor.flush();
+  expect(editor.getSnapshot()).toMatchObject({ saved: outside, undoName: 'Model value' });
+
+  await editor.undo();
+  await editor.flush();
+  expect(revisionOf(current(), model)).toBe(revisionOf(initial, model));
+  expect(revisionOf(current(), task)).toBe(revisionOf(outside, task));
+  editor.dispose();
+});
+
+it('keeps an edit typed while an outside change is being read, and offers both versions', async () => {
+  const { editor, external, readFiles } = fixture();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const serve = readFiles.getMockImplementation()!;
+  readFiles.mockImplementationOnce(async (...args) => {
+    await held;
+    return serve(...args);
+  });
+  const outside = external(task, [value(3)]);
+  editor.observe(outside);
+  await vi.waitFor(() => expect(readFiles).toHaveBeenCalledOnce());
+  editor.edit(task, 'Local Task', [value(4)]);
+  release();
+  await expect(editor.flush()).rejects.toBeInstanceOf(ProjectEditConflictError);
+  expect(editor.getSnapshot()).toMatchObject({ outside, pending: 1 });
+  expect(documentPayload(editor.getSnapshot().draft.documents, undefined, 'task')).toEqual({ value: 4 });
   editor.dispose();
 });

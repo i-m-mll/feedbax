@@ -1,0 +1,13 @@
+{
+  "schema": "feedbax.report_document.v1",
+  "label": "Kick velocity report",
+  "payload": {
+    "title": "Peak velocity by kick",
+    "blocks": [
+      {
+        "markdown": "Each row summarizes peak reach-aligned velocity across the validation trials for one command pulse."
+      },
+      {"table": "peaks"}
+    ]
+  }
+}

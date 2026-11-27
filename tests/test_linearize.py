@@ -6,13 +6,14 @@ import numpy as np
 import pytest
 
 from feedbax.application.composition import load_application
+from feedbax.builtins.linear_operations import LinearizeParameters, linearize as analyze_linearize
 from feedbax.compiler.model_edit import apply_model_edit
 from feedbax.compiler.model_ports import ModelRegistryPorts
 from feedbax.contracts.expression_values import Level, ScopedValue, ValueType
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.model_edit import ModelEditCommand, ModelEditResult, ModelEditState
-from feedbax.contracts.objective_document import ObjectiveDocument
+from feedbax.contracts.objective_document import ObjectiveDocument, StoredObjectiveDocument
 from feedbax.contracts.task_document import TaskDocument
 from feedbax.execution.trial_execution import sample_trial
 from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
@@ -35,7 +36,7 @@ def _port(owner, port, direction):
     })
 
 
-def _pair(delayed, *, grouped=False):
+def _pair(delayed, *, grouped=False, objective=None):
     def wire(a, b, attachments=()):
         def end(value):
             owner, name = value.split(".")
@@ -103,7 +104,7 @@ def _pair(delayed, *, grouped=False):
         model = edit.state.document
     return compile_trial_execution(
         model, task, bundle.components, bundle.expression_functions,
-        python_tasks=bundle.python_tasks, initialization_key=jax.random.key(1),
+        python_tasks=bundle.python_tasks, objective=objective, initialization_key=jax.random.key(1),
     )
 
 
@@ -189,4 +190,44 @@ def test_quadratic_blocks_reproduce_the_compiled_objective_and_refuse_temporal_c
             return observe(x, u) | {"mixed": x[:-1] + x[1:]}
 
         refused = quadratic_cost(objective, trial, coupled, state_width=4, command_width=2)
-        assert isinstance(refused, tuple) and "stage-separable" in refused[0].reason
+        assert isinstance(refused, tuple) and "couples steps 0 and 1" in refused[0].reason
+
+
+def test_linearization_dataset_preserves_the_closed_loop_and_objective_weights():
+    objective = StoredObjectiveDocument.model_validate({
+        "id": "weighted",
+        "terms": {"position": {"measure": "sqnorm(outputs.position)", "weight": 24, "reduction": "mean"}},
+    }).lower()
+    params = LinearizeParameters(
+        inputs=(_port("inputs", "command", "input"),),
+        outputs=(_port("outputs", "position", "output"), "objective"), about=2,
+    )
+    with jax.enable_x64(True):
+        pairing = _pair(True, objective=objective)
+        assert isinstance(pairing, PreparedTrialExecution), pairing
+        product = analyze_linearize(pairing.executable.graph, pairing, params)
+
+    transition = np.zeros((16, 16))
+    transition[:4, :4] = A
+    transition[:4, 4:6] = B
+    transition[4:12, 8:16] = np.eye(8)
+    transition[12:16, :4] = np.eye(4)
+    np.testing.assert_array_equal(product.data("step"), [2])
+    assert product.data("A").dtype == np.float64
+    np.testing.assert_allclose(product.data("A")[0], transition, rtol=0, atol=1e-15)
+    np.testing.assert_allclose(product.data("D")[0, :4], B, rtol=0, atol=1e-15)
+    np.testing.assert_allclose(product.data("D")[0, 4:], 2 * B, rtol=0, atol=1e-15)
+    np.testing.assert_allclose(product.data("C")[0, 4:], 2 * transition[:4], rtol=0, atol=1e-15)
+
+
+def test_linearization_refuses_an_indefinite_objective_at_its_step():
+    objective = StoredObjectiveDocument.model_validate({
+        "id": "negative", "terms": {"position": {"measure": "-sqnorm(outputs.position)", "reduction": "last"}},
+    }).lower()
+    with jax.enable_x64(True):
+        pairing = _pair(False, objective=objective)
+        assert isinstance(pairing, PreparedTrialExecution), pairing
+        refused = linearize(pairing, outputs=("objective",), about=1)
+    (problem,) = refused
+    assert problem.path == ("objective",)
+    assert "not positive semidefinite at step 5" in problem.reason

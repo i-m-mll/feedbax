@@ -1,4 +1,4 @@
-import { asApiRequestError, requestJson, requestResponse, sentBody } from '@/api/request';
+import { asApiRequestError, isHttpConflict, requestJson, requestResponse, sentBody } from '@/api/request';
 import {
   parseContract,
   type ContractTypeMap,
@@ -9,6 +9,9 @@ import {
   type ModelFieldRequest,
   type ModelProjectionRequest,
   type ModelUndoRequest,
+  type StudioAuthoredFiles,
+  type StudioAuthoredFilesRead,
+  type StudioAuthoredFileRevisionsUnavailable,
   type StudioLoadedModelExportRequest,
   type StudioLoadedModelImportQuery,
   type StudioMemberCommand,
@@ -152,6 +155,24 @@ export async function patchProjectFolder(id: string, body: StudioProjectPatch | 
   const path = projectPath(id);
   const payload = 'files' in body ? sentBody('StudioProjectPatchBatch', body, path, 'PATCH') : sentBody('StudioProjectPatch', body, path, 'PATCH');
   return readFolder('StudioProjectSnapshot', id, path, { method: 'PATCH', body: payload, signal });
+}
+
+/**
+ * The exact bytes of each requested file revision, in request order, or the addresses whose revisions the Service no
+ * longer holds. Either every file is read or none is.
+ */
+export async function readProjectFiles(
+  id: string, body: StudioAuthoredFilesRead, signal?: AbortSignal,
+): Promise<StudioAuthoredFiles | StudioAuthoredFileRevisionsUnavailable> {
+  const path = `${projectPath(id)}/files/read`;
+  try {
+    return parseContract('StudioAuthoredFiles', await requestJson(path, {
+      method: 'POST', body: sentBody('StudioAuthoredFilesRead', body, path), signal, cache: 'no-store',
+    }));
+  } catch (error) {
+    if (isHttpConflict(error)) return parseContract('StudioAuthoredFileRevisionsUnavailable', error.detail);
+    throw asApiRequestError(error, path);
+  }
 }
 
 export function replayProjectHistory(id: string, body: StudioProjectReplay, signal?: AbortSignal) {

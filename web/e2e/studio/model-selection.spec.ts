@@ -5,6 +5,7 @@ import { fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain'
 import { modelSelectionDelayedFeedback, modelSelectionScaledDecode } from './fixtures/seeds/modelSelection';
 import { thaw, payloadOf as seedPayload, type Seed } from './fixtures/seeds/registry';
 import { payloadOf } from './fixtures/stored';
+import { wireRoute } from './fixtures/newModel';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -187,7 +188,8 @@ test('a delay is a square where its wire turns dashed, and drags to another wire
 /** Add Hold on a wire stores a Hold there and draws it (catches a Hold that is not offered, or refused as sent). */
 test('Add Hold puts a Hold on the selected wire', async ({ page, request }) => {
   const { model, errors, edit } = await openModel(page, request);
-  await model.locator('.react-flow__edge[data-id="decode"]').click();
+  const [, middle] = await wireRoute(model.locator('.react-flow__edge[data-id="decode"]'));
+  await page.mouse.click(middle.x, middle.y);
   const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
   await inspector.getByRole('button', { name: 'Add Attachment', exact: true }).click();
   const added = edit();

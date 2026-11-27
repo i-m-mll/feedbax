@@ -1,6 +1,7 @@
 import { expect, test } from './fixtures/studio';
 import { type APIRequestContext, type CDPSession, type Locator, type Page } from '@playwright/test';
-import { type ModelEditResponse, type ModelFieldResponse, type StudioJobSubmission, type StudioProjectSnapshot, type StudioSavedTrainRuns, type StudioTrialReplayResponse } from '../../src/generated/studioContracts';
+import { type ModelEditResponse, type ModelFieldResponse, type StudioJobSubmission, type StudioProjectSnapshot, type StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import { replayOf } from './fixtures/replay';
 import { summarizeStudioTrace } from './fixtures/studioTrace';
 import { fixture, mapStep, runName, shownRunLabel, runProjectFixture, seedManagedProject, mapCard } from './fixtures/canonicalTrain';
 import { pickRecordedTrial } from './fixtures/controls';
@@ -336,13 +337,13 @@ async function measureReplay(page: Page, request: APIRequestContext, context: CD
   const scene = page.getByRole('tabpanel', { name: 'Scene', exact: true });
   const cursor = scene.locator('[data-scene-cursor]');
   const responded = page.waitForResponse((response) => response.request().method() === 'POST' &&
-    new URL(response.url()).pathname === path + '/evaluate-replay' && response.request().postDataJSON().trial === trial);
+    new URL(response.url()).pathname === path + '/evaluate-replay' && response.request().postDataJSON().show?.id === trial);
   void responded.catch(() => {});
   await pickRecordedTrial(page, 1);
   const loaded = await responded;
   expect(loaded.ok(), await loaded.text()).toBe(true);
-  expect(loaded.request().postDataJSON()).toMatchObject({ key: row.key, job_id: evaluation.job_id, trial });
-  const replay = await loaded.json() as StudioTrialReplayResponse;
+  expect(loaded.request().postDataJSON()).toMatchObject({ key: row.key, job_id: evaluation.job_id, show: { kind: 'trial', id: trial } });
+  const replay = await replayOf(loaded);
   expect(replay.drawn).toMatchObject({ kind: 'trials', trials: [{ id: trial }] });
   expect(replay.receipt).toEqual(result?.result?.receipt);
   expect(replay.state_time.length).toBe(81);

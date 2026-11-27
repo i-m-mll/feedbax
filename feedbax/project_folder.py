@@ -19,6 +19,7 @@ from shutil import rmtree
 import stat
 from tempfile import TemporaryDirectory
 from threading import Lock
+from types import MappingProxyType
 from typing import Literal, Protocol, TYPE_CHECKING
 
 from pydantic import JsonValue, TypeAdapter, ValidationError
@@ -115,7 +116,10 @@ from feedbax.contracts.studio_project import (
     RemoveProjectValue,
     SetProjectValue,
     StudioAuthoredDeclaration,
+    StudioAuthoredFile,
     StudioAuthoredFileRevision,
+    StudioAuthoredFiles,
+    StudioAuthoredFilesRead,
     StudioMemberCommand,
     StudioMemberCommandResult,
     StudioMemberName,
@@ -346,6 +350,14 @@ class ProjectRevisionConflict(RuntimeError):
         super().__init__(f"{resource.capitalize()} changed before this edit.")
 
 
+class ProjectFileRevisionUnavailable(RuntimeError):
+    """The Service no longer holds one or more requested authored file revisions."""
+
+    def __init__(self, addresses: list[ReplayFileAddress | ReplayDeclarationAddress]) -> None:
+        self.addresses = addresses
+        super().__init__("An authored file revision is unavailable.")
+
+
 def _apply_file_edits(entry: dict, file: StudioProjectFilePatch, *, model_operation: bool = False) -> None:
     original_schema = entry.get("schema")
     order_only = all(isinstance(patch, OrderProjectValue) for patch in file.patches)
@@ -526,6 +538,68 @@ class _SavedCompilation:
 
 _SAVED_PLAN_CACHE_SIZE = 4
 _TEXT_CACHE_SIZE = 8
+_AUTHORED_FILE_CACHE_BYTES = 64 * 1024 * 1024
+
+
+@dataclass
+class _RetainedFile:
+    data: bytes
+    paths: set[str | None]
+
+
+class _AuthoredFileHistory:
+    """Retain exact file revisions for Studio Undo, sharing bytes with parsed snapshots."""
+
+    def __init__(self, capacity: int) -> None:
+        self.capacity = capacity
+        self.size = 0
+        self.files: OrderedDict[tuple[Path, str], _RetainedFile] = OrderedDict()
+        self.latest: dict[Path, tuple[str, frozenset[str]]] = {}
+
+    def is_latest(self, text: TextProject) -> bool:
+        latest = self.latest.get(text.root)
+        return latest is not None and latest[0] == text.revision
+
+    def remember(self, text: TextProject) -> tuple[TextProject, set[tuple[Path, str]]]:
+        root = text.root
+        self.latest[root] = (text.revision, frozenset(text.file_revisions.values()))
+        declaration = text.declaration
+        files = {}
+        for relative, digest in text.file_revisions.items():
+            key = (root, digest)
+            if (stored := self.files.get(key)) is None:
+                data = text.files[relative]
+                self.files[key] = stored = _RetainedFile(data, set())
+                self.size += len(data)
+            else:
+                self.files.move_to_end(key)
+            stored.paths.add(None if relative == declaration else relative)
+            files[relative] = stored.data
+
+        evicted = set()
+        if self.size > self.capacity:
+            # Each folder's latest files remain readable even when they alone exceed the budget.
+            for key in tuple(self.files):
+                folder, digest = key
+                if digest not in self.latest[folder][1]:
+                    self.size -= len(self.files.pop(key).data)
+                    evicted.add(key)
+                    if self.size <= self.capacity:
+                        break
+        return replace(text, files=MappingProxyType(files)), evicted
+
+    def read(self, root: Path, digest: str, relative: str | None) -> bytes | None:
+        key = (root, digest)
+        if (file := self.files.get(key)) is not None and relative in file.paths:
+            self.files.move_to_end(key)
+            return file.data
+        return None
+
+    def discard(self, root: Path) -> None:
+        self.latest.pop(root, None)
+        for key in tuple(self.files):
+            if key[0] == root:
+                self.size -= len(self.files.pop(key).data)
 
 
 class SavedPlanMemo(ProjectPlanMemo):
@@ -1097,6 +1171,7 @@ class ProjectFolder:
         self.plan_memo = lru_cache(maxsize=8)(lambda _project_id: SavedPlanMemo())
         self._texts: OrderedDict[tuple[Path, tuple[TextFileStamp, ...]], TextProject] = OrderedDict()
         self._texts_lock = Lock()
+        self._authored_files = _AuthoredFileHistory(_AUTHORED_FILE_CACHE_BYTES)
         self._known_locations: dict[str, ProjectFolderLocation] = {}
         self._known_locations_lock = Lock()
 
@@ -1163,14 +1238,22 @@ class ProjectFolder:
                 raise ProjectReadError(root, str(error)) from error
             with self._texts_lock:
                 text = self._texts.get((root, fingerprint))
+                latest = text is not None and self._authored_files.is_latest(text)
             if text is None or lexists(root / STUDIO_PATCH_JOURNAL_FILENAME):
                 text = read_text_project_snapshot(root, declaration=declaration)
+                latest = False
+            elif declaration is not None and text.declaration != declaration:
+                raise ProjectReadError(root / declaration, "not the folder's project declaration")
+            if not latest:
                 with self._texts_lock:
+                    text, evicted = self._authored_files.remember(text)
+                    if evicted:
+                        for key, cached in tuple(self._texts.items()):
+                            if any((cached.root, digest) in evicted for digest in cached.file_revisions.values()):
+                                del self._texts[key]
                     self._texts[root, fingerprint] = text
                     while len(self._texts) > _TEXT_CACHE_SIZE:
                         self._texts.popitem(last=False)
-            elif declaration is not None and text.declaration != declaration:
-                raise ProjectReadError(root / declaration, "not the folder's project declaration")
         except ProjectReadError as error:
             raise ProjectFolderInvalid(str(error)) from error
         return replace(
@@ -1232,7 +1315,6 @@ class ProjectFolder:
                 StudioAuthoredFileRevision(
                     address=AuthoredFileAddress(kind=_KINDS[path.parent.name], id=path.stem),
                     revision=digest,
-                    data=b64encode(text.files[relative]).decode("ascii"),
                 )
                 for relative, digest in text.file_revisions.items()
                 if (path := Path(relative)).parent.name in _KINDS
@@ -1240,7 +1322,6 @@ class ProjectFolder:
             declaration=StudioAuthoredDeclaration(
                 revision=text.file_revisions[text.declaration],
                 authored_revision=authored_declaration_revision(text.manifest),
-                data=b64encode(text.files[text.declaration]).decode("ascii"),
             ),
             settings=text.configuration.settings,
             default_keep_superseded_days=DEFAULT_SUPERSEDED_DAYS,
@@ -1322,6 +1403,28 @@ class ProjectFolder:
             if revision is not None:
                 check_revision("project", revision, text.revision)
             return self._snapshot(folder.location, text)
+
+    def read_files(self, project_id: str, body: StudioAuthoredFilesRead) -> StudioAuthoredFiles:
+        """Read a batch of exact authored bytes from one folder's current and retained revisions."""
+        found = []
+        missing = []
+        with self._locked_folder(project_id, write=False) as folder:
+            text = self._load(folder.path)
+            with self._texts_lock:
+                for file in body.files:
+                    address = file.address
+                    relative = None if isinstance(address, ReplayDeclarationAddress) else _relative_file(address)
+                    data = self._authored_files.read(text.root, file.revision, relative)
+                    if data is None:
+                        missing.append(address)
+                    else:
+                        found.append((file, data))
+        if missing:
+            raise ProjectFileRevisionUnavailable(missing)
+        return StudioAuthoredFiles(files=[
+            StudioAuthoredFile(address=file.address, revision=file.revision, data=b64encode(data).decode("ascii"))
+            for file, data in found
+        ])
 
     def read_plan(
         self, project_id: str, *, revision: str | None, source_runs: Iterable[RunKey] = (),
@@ -1409,6 +1512,11 @@ class ProjectFolder:
             self._load(folder.path)
         with self._known_locations_lock:
             self._known_locations.pop(project_id, None)
+        with self._texts_lock:
+            self._authored_files.discard(location.path)
+            for key in tuple(self._texts):
+                if key[0] == location.path:
+                    del self._texts[key]
 
     def rename(self, project_id: str, body: StudioProjectRename) -> StudioProjectDocument:
         with self._locked_folder(project_id) as folder:

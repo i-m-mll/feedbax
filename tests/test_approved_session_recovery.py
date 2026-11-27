@@ -508,6 +508,14 @@ def test_recovered_opening_failure_closes_the_original_machine(tmp_path, monkeyp
         assert challenges == []
 
         revised = folders.read_plan(PROJECT, revision=None)
+
+        def failed_rows():
+            plan = client.get(API, params={"revision": revised.revision, "window_map": "true"})
+            plan.raise_for_status()
+            rows = [row for row in plan.json()["window_map"]["rows"] if row["key"] in [asdict(key) for key in RUNS]]
+            return rows if len(rows) == len(RUNS) and all(row["status"] == "failed" for row in rows) else None
+
+        wait_until(failed_rows)
         new_quote = client.post(f"{API}/quote", json={
             "revision": revised.revision, "target": PROFILE, "run_keys": [asdict(key) for key in RUNS],
         })

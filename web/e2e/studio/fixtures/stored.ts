@@ -183,9 +183,13 @@ export function memberNames(snapshot: Pick<StudioProjectSnapshot, 'project' | 'c
   }
   function analysisLayers(payload: unknown) {
     const { views } = payload as AnalysisDocument;
-    for (const { figure } of Object.values(views ?? {})) {
-      if ('layers' in figure) for (const key of Object.keys(figure.layers)) layerNames.add(key);
-      if ('data' in figure) for (const role of figure.data) keys.add(role);
+    for (const view of Object.values(views ?? {})) {
+      if (!('figure' in view)) {
+        for (const role of Object.keys(view.inputs)) keys.add(role);
+        continue;
+      }
+      if ('layers' in view.figure) for (const key of Object.keys(view.figure.layers)) layerNames.add(key);
+      if ('data' in view.figure) for (const role of view.figure.data) keys.add(role);
     }
   }
 

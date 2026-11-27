@@ -21,6 +21,8 @@ from feedbax.contracts.model_values import ModelFacts, SignalLeafPath
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from pydantic import JsonValue
+
     from feedbax.contracts.component_history import History
     from feedbax.contracts.component_presentation import PresentationOverride
 
@@ -457,6 +459,8 @@ class ComponentOwner:
 class GraphTemplate(ComponentOwner, ABC):
     """Expand one canonical typed configuration into an editable graph."""
 
+    model_name: ClassVar[str | None] = None
+    model_input_defaults: ClassVar[Mapping[str, JsonValue]] = {}
     input_port_labels: ClassVar[Mapping[str, str]] = {}
     output_port_labels: ClassVar[Mapping[str, str]] = {}
 

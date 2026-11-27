@@ -33,7 +33,7 @@ from feedbax.examples import load_shipped_projects
 from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
 from feedbax.host import model_archive
 from feedbax.host.model_archive import UnreadableModelArchive, export_model_archive, stage_model_archive
-from feedbax.host.model_checkpoint import ModelCheckpointError, SemanticModelSlot, SemanticModelWriter
+from feedbax.host.model_checkpoint import SemanticModelSlot, SemanticModelWriter
 from feedbax.host.model_input import ImportedModelWeights, ReconstructedModel, reconstruct_model
 from feedbax.host.operation_runtime import run_operation
 from feedbax.persistence.array_container import decode_array_container, encode_array_container
@@ -134,8 +134,9 @@ def test_float32_archive_restores_exactly_in_an_x64_model_operation(float32_dela
         native = reconstruct_model(InitialModelSource(document=model), registry=registry, artifacts=store)
         assert isinstance(native, ReconstructedModel), native
         slot = SemanticModelSlot.open_store(store, imported.weights, imported.encoding, components=registry.components)
-        with pytest.raises(ModelCheckpointError, match="dtype float64, found .* dtype float32"):
-            slot.restore(native.graph)
+        widened = slot.restore(native.graph).nodes["readout"].layer.weight
+        assert widened.dtype == np.float64
+        np.testing.assert_array_equal(widened, expected[0].astype(np.float64))
 
 
 @pytest.mark.parametrize("mismatch", ["topology", "slot-shape", "input-shape"])
@@ -284,6 +285,7 @@ def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archi
     from feedbax.contracts.project import Project
     from feedbax.web.app import create_app
     from feedbax.web.services.project_folder import ProjectFolderService
+    from tests.support.trial_replay import trial_rows
     from tests.support.host import job_row, token, wait_until
     from tests.test_canonical_evaluate_admission import _save_project
     from tests.test_project_report_plan import _report_project
@@ -377,16 +379,16 @@ def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archi
             assert not np.allclose(expected[0], expected[1])
             for index in range(2):
                 recorded = expect(client.post(f"{path}/evaluate-replay", json={
-                    **replay, "replicate": index, "trial": trial,
+                    **replay, "replicate": index, "show": {"kind": "trial", "id": trial},
                 }))
-                (drawn,) = recorded["drawn"]["trials"]
+                (drawn,) = trial_rows(recorded["drawn"])
                 assert drawn["id"] == trial
                 np.testing.assert_array_equal(drawn["states"][recorded["position"]]["samples"], expected[index])
         for selection, reason in (
             ({}, "choose a retained replicate for replay"),
             ({"replicate": 2}, "the chosen replicate is absent"),
         ):
-            refusal = client.post(f"{path}/evaluate-replay", json={**replay, **selection})
+            refusal = client.post(f"{path}/evaluate-replay", json={**replay, "show": {"kind": "trials"}, **selection})
             assert refusal.status_code == 422 and f"/replicate: {reason}" in refusal.text
 
         products = {element["name"]: element["requests"][0]["result"]["products"] for element in window["analysis_elements"]}

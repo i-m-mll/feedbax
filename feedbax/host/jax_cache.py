@@ -1,6 +1,6 @@
 """The Feedbax-managed persistent JAX compilation cache.
 
-Entries keep JAX's `<key>-cache` names. A write goes to a temporary file named with the
+Entries use `<key>-<codec>-cache` names in one directory. A write goes to a temporary file named with the
 writer's pid and is renamed over the entry, so a reader sees a whole entry or none and
 neither takes a lock. A hit sets the entry's modification time, which records its use.
 Eviction is separate from writing: one process at a time scans the directory and removes
@@ -19,21 +19,30 @@ from pathlib import Path
 import secrets
 import sys
 
-from .io import JAX_CACHE_MAX_SIZE
+from .io import JAX_CACHE_ENV, JAX_CACHE_MAX_SIZE, private_directory
 
 _ENTRY = "-cache"
 _TEMPORARY = ".tmp"
+_ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 
 
-def _entry_cache(directory: Path):
+def directory_for_host(root: Path) -> Path:
+    """Open the private compilation cache shared by a Host's workers and Service."""
+    return private_directory(Path(os.environ.get(JAX_CACHE_ENV) or root / "jax").expanduser())
+
+
+def _entry_cache(directory: Path, codec: str):
     from jax._src.compilation_cache_interface import CacheInterface
 
     class EntryCache(CacheInterface):
         def __init__(self, path: Path):
             self._path = path
 
+        def _entry(self, key: str) -> Path:
+            return self._path / f"{key}-{codec}{_ENTRY}"
+
         def get(self, key: str) -> bytes | None:
-            entry = self._path / f"{key}{_ENTRY}"
+            entry = self._entry(key)
             try:
                 value = entry.read_bytes()
             except FileNotFoundError:
@@ -43,7 +52,7 @@ def _entry_cache(directory: Path):
             return value
 
         def put(self, key: str, value: bytes) -> None:
-            entry = self._path / f"{key}{_ENTRY}"
+            entry = self._entry(key)
             if entry.exists():
                 return
             temporary = entry.with_name(f"{entry.name}.{os.getpid()}.{secrets.token_hex(4)}{_TEMPORARY}")
@@ -72,8 +81,11 @@ def install(directory: Path) -> None:
     for name, value in settings.items():
         jax.config.update(name, value)
     compilation_cache.reset_cache()
+    frame = compilation_cache.compress_executable(b"Feedbax")
+    codec = "zstd" if frame.startswith(_ZSTD_MAGIC) else "zlib"
     # The one private name: `_get_cache` returns this object instead of building JAX's own.
-    compilation_cache._cache = _entry_cache(directory)
+    # Remove the codec suffix when the pinned JAX keys on the codec it actually uses.
+    compilation_cache._cache = _entry_cache(directory, codec)
 
 
 class _InstallAfterJaxImport(importlib.abc.MetaPathFinder):

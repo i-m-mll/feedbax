@@ -247,6 +247,6 @@ def test_loaded_model_evaluates_and_initializes_train_in_a_new_project(host, tmp
         assert selected["result"]["loaded_model"]["kind"] == "imported"
         assert selected["result"].get("checkpoint_source") is None
         replay = expect(client.post(f"{path}/evaluate-replay", json={
-            "revision": revision, "job_id": baseline_job["id"], "key": key("baseline"), "trial": "0",
+            "revision": revision, "job_id": baseline_job["id"], "key": key("baseline"), "show": {"kind": "trial", "id": "0"},
         }))
         np.testing.assert_array_equal(replay["state_time"], actual["state_time"])

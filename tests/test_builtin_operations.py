@@ -29,7 +29,7 @@ _TARGET = "/v1/task/output/reach_target"
 _PARAMETERS = AlignedVelocityParameters(position=_POSITION, velocity=_VELOCITY, target=_TARGET)
 
 
-def _states(*, changing_target=False):
+def _states(*, changing_target=False, conditions=("control", "perturbed")):
     members = ("checkpoint", "condition", "trial")
     state_axes = (*members, "state_time", "xy")
     transition_axes = (*members, "transition", "xy")
@@ -49,7 +49,7 @@ def _states(*, changing_target=False):
         },
         coords={
             "checkpoint": Variable(np.array([10, 20]), ("checkpoint",)),
-            "condition": Variable(np.array(["control", "perturbed"]), ("condition",)),
+            "condition": Variable(np.array(conditions), ("condition",)),
             "trial": Variable(np.array(["alpha", "beta", "gamma"]), ("trial",)),
             "state_time": Variable(time, ("state_time",), units="s"),
             "transition_start": Variable(time[:-1], ("transition",), units="s"),

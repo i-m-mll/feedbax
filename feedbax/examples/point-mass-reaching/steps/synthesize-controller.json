@@ -1,0 +1,12 @@
+{
+  "kind": "synthesize",
+  "label": "Synthesize controller",
+  "base": {
+    "inline": {
+      "model": {"document": "point-mass-controller"},
+      "task": {"document": "controller-reaches-task"},
+      "objective": {"document": "controller-reaches-objective"},
+      "method": "feedbax.lqg"
+    }
+  }
+}

@@ -116,6 +116,14 @@ CROSS_FIELD_REFINEMENTS: dict[str, tuple[CrossFieldRefinement, ...]] = {
     ),
     "TaskTrialSampleRequest": (_ONE_TRIAL_SOURCE,),
     "TrialDocuments": (_ONE_TRIAL_SOURCE,),
+    "PlaceCard": (
+        CrossFieldRefinement(
+            "place-card.places",
+            "A placement gives a position, a flip, or both",
+            lambda value: value.position is None and value.flipped is None,
+            "value.position == null && value.flipped == null",
+        ),
+    ),
     "ExistingModelAttachment": (
         CrossFieldRefinement(
             "model-attachment.address",
@@ -538,6 +546,7 @@ CROSS_FIELD_REFINEMENTS.update(
 REGISTERED_CONSTRAINT_VALIDATORS: dict[str, frozenset[str]] = {
     "StudioTrainMetricHistory": frozenset({"_intervals"}),
     "StudioSetFieldEntry": frozenset({"_entry_label"}),
+    "PlaceCard": frozenset({"_places"}),
     "SessionTargetProfile": frozenset({"_remote_id"}),
     "SessionTarget": frozenset({"_remote_id"}),
     "AddModelAttachment": frozenset({"_attachment", "_wire_hold"}),

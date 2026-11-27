@@ -35,6 +35,7 @@ def _valid_name(value: str) -> str:
 
 type Name = Annotated[StrictStr, AfterValidator(_valid_name)]
 type DimensionSize = Annotated[int, Field(ge=0, strict=True)]
+type FieldDType = Literal["bool", "int", "float", "complex", "text"]
 
 
 class TrialFigureTime(StrictModel):
@@ -51,6 +52,7 @@ class FieldDescriptor(StrictModel):
     model_config = ConfigDict(frozen=True)
 
     dims: tuple[Name, ...]
+    dtype: FieldDType | None = Field(default=None, exclude_if=lambda value: value is None)
     units: StrictStr | None = None
     quantity: StrictStr | None = None
     label: StrictStr | None = None

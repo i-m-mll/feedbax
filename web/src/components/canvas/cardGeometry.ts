@@ -36,67 +36,145 @@ export function roundedPath(points: readonly Point[], radius = 6) {
   return `${path} L ${last.x},${last.y}`;
 }
 
-type Route = { clearance: number; bend: number };
+/** The way a wire runs where it meets a port: rightward (1) or leftward (-1). */
+export type Heading = 1 | -1;
+/** A wire's ends: it leaves `from` heading `leaves` and reaches `to` heading `enters`. */
+export type WireEnds = { from: Point; to: Point; leaves: Heading; enters: Heading };
+export type Wiring = { clearance: number; bend: number };
+
+type Wall = { left: number; right: number; top: number; bottom: number };
 
 /**
- * The orthogonal wire from `from`, leaving rightward, to `to`, entering rightward, that keeps `clearance` from every
- * card and costs least, counting each bend as `bend` of length; undefined when the cards leave no such wire.
+ * The orthogonal wire between `ends` that keeps `clearance` from every card and costs least, counting each bend as `bend`
+ * of length; undefined when the cards leave no such wire. A card whose clearance holds an end is not avoided.
  */
-export function route(cards: readonly Box[], from: Point, to: Point, { clearance, bend }: Route): Point[] | undefined {
-  const start = { x: from.x + clearance, y: from.y }, end = { x: to.x - clearance, y: to.y };
-  const walls = cards.map((card) => ({
+export function route(cards: readonly Box[], { from, to, leaves, enters }: WireEnds, { clearance, bend }: Wiring): Point[] | undefined {
+  const start = { x: from.x + leaves * clearance, y: from.y }, end = { x: to.x - enters * clearance, y: to.y };
+  const holds = (wall: Wall, { x, y }: Point) => x > wall.left && x < wall.right && y > wall.top && y < wall.bottom;
+  const walls = cards.map((card): Wall => ({
     left: card.x - clearance, right: card.x + card.width + clearance, top: card.y - clearance, bottom: card.y + card.height + clearance,
-  }));
-  const inside = ({ x, y }: Point) => walls.some((wall) => x > wall.left && x < wall.right && y > wall.top && y < wall.bottom);
-  if (inside(start) || inside(end)) return undefined;
+  })).filter((wall) => !holds(wall, start) && !holds(wall, end));
   const lines = (values: number[]) => [...new Set(values)].sort((a, b) => a - b);
   const xs = lines([start.x, end.x, ...walls.flatMap((wall) => [wall.left, wall.right])]);
   const ys = lines([start.y, end.y, ...walls.flatMap((wall) => [wall.top, wall.bottom])]);
+  const column = new Map(xs.map((x, index) => [x, index])), row = new Map(ys.map((y, index) => [y, index]));
   const rows = ys.length;
-  /** Whether the step from grid point (i, j) to the next along x (axis 0) or y (axis 1) runs through no card. */
-  const open = (i: number, j: number, axis: 0 | 1) => {
-    const [x0, x1, y0, y1] = axis === 0 ? [xs[i], xs[i + 1], ys[j], ys[j]] : [xs[i], xs[i], ys[j], ys[j + 1]];
-    return !walls.some((wall) => (axis === 0
-      ? wall.top < y0 && y0 < wall.bottom && wall.left < x1 && x0 < wall.right
-      : wall.left < x0 && x0 < wall.right && wall.top < y1 && y0 < wall.bottom));
-  };
-  /** A grid point with the axis a wire there is heading along: it turns in place, at the cost of a bend. */
+  /** Whether the step from grid point (i, j) to (i + 1, j), or to (i, j + 1), runs through a card. */
+  const acrossBlocked = new Uint8Array(xs.length * rows), downBlocked = new Uint8Array(xs.length * rows);
+  for (const wall of walls) {
+    const i0 = column.get(wall.left)!, i1 = column.get(wall.right)!, j0 = row.get(wall.top)!, j1 = row.get(wall.bottom)!;
+    for (let i = i0; i < i1; i += 1) for (let j = j0 + 1; j < j1; j += 1) acrossBlocked[i * rows + j] = 1;
+    for (let i = i0 + 1; i < i1; i += 1) for (let j = j0; j < j1; j += 1) downBlocked[i * rows + j] = 1;
+  }
+  /** A grid point with the axis a wire there is heading along (0 across, 1 down): it turns in place, at the cost of a bend. */
   const state = (i: number, j: number, axis: number) => (i * rows + j) * 2 + axis;
   const cost = new Float64Array(xs.length * rows * 2).fill(Infinity);
   const prior = new Int32Array(cost.length).fill(-1);
-  const origin = state(xs.indexOf(start.x), ys.indexOf(start.y), 0);
-  const goal = state(xs.indexOf(end.x), ys.indexOf(end.y), 0);
+  const goalI = column.get(end.x)!, goalJ = row.get(end.y)!;
+  const origin = state(column.get(start.x)!, row.get(start.y)!, 0);
+  const goal = state(goalI, goalJ, 0);
+  const remaining = (i: number, j: number) => Math.abs(xs[i] - end.x) + Math.abs(ys[j] - end.y);
   cost[origin] = 0;
   const queue = new MinQueue();
-  queue.push(origin, 0);
+  queue.push(origin, remaining(column.get(start.x)!, row.get(start.y)!));
+  const visit = (from: number, i: number, j: number, axis: number, length: number) => {
+    const next = state(i, j, axis);
+    const total = cost[from] + length;
+    if (total < cost[next]) {
+      cost[next] = total;
+      prior[next] = from;
+      queue.push(next, total + remaining(i, j));
+    }
+  };
   for (let current = queue.pop(); current !== undefined; current = queue.pop()) {
     if (current === goal) break;
-    const axis = current % 2, cell = current >> 1, i = Math.floor(cell / rows), j = cell % rows;
-    const steps: [number, number, number, number][] = axis === 0
-      ? [[i + 1, j, 0, i + 1 < xs.length && open(i, j, 0) ? xs[i + 1] - xs[i] : -1], [i - 1, j, 0, i > 0 && open(i - 1, j, 0) ? xs[i] - xs[i - 1] : -1]]
-      : [[i, j + 1, 1, j + 1 < rows && open(i, j, 1) ? ys[j + 1] - ys[j] : -1], [i, j - 1, 1, j > 0 && open(i, j - 1, 1) ? ys[j] - ys[j - 1] : -1]];
-    steps.push([i, j, 1 - axis, bend]);
-    for (const [ni, nj, heading, length] of steps) {
-      if (length < 0) continue;
-      const next = state(ni, nj, heading);
-      const total = cost[current] + length;
-      if (total < cost[next]) {
-        cost[next] = total;
-        prior[next] = current;
-        queue.push(next, total);
-      }
+    const axis = current & 1, cell = current >> 1, i = Math.floor(cell / rows), j = cell % rows;
+    if (axis === 0) {
+      if (i + 1 < xs.length && !acrossBlocked[cell]) visit(current, i + 1, j, 0, xs[i + 1] - xs[i]);
+      if (i > 0 && !acrossBlocked[cell - rows]) visit(current, i - 1, j, 0, xs[i] - xs[i - 1]);
+    } else {
+      if (j + 1 < rows && !downBlocked[cell]) visit(current, i, j + 1, 1, ys[j + 1] - ys[j]);
+      if (j > 0 && !downBlocked[cell - 1]) visit(current, i, j - 1, 1, ys[j] - ys[j - 1]);
     }
+    visit(current, i, j, 1 - axis, bend);
   }
   if (cost[goal] === Infinity) return undefined;
   const corners: Point[] = [to, end];
   for (let at = goal; prior[at] !== -1; at = prior[at]) {
     if (prior[at] >> 1 === at >> 1) corners.push({ x: xs[Math.floor((at >> 1) / rows)], y: ys[(at >> 1) % rows] });
   }
-  corners.push(start);
-  corners.push(from);
-  const distinct = corners.reverse().filter((point, index, all) => index === 0 || point.x !== all[index - 1].x || point.y !== all[index - 1].y);
-  return distinct.filter((point, index, all) => index === 0 || index === all.length - 1
-    || (point.x !== all[index - 1].x || point.x !== all[index + 1].x) && (point.y !== all[index - 1].y || point.y !== all[index + 1].y));
+  corners.push(start, from);
+  return corners.reverse().filter((point, index, all) => index === 0 || point.x !== all[index - 1].x || point.y !== all[index - 1].y)
+    .filter((point, index, all) => index === 0 || index === all.length - 1
+      || (point.x !== all[index - 1].x || point.x !== all[index + 1].x) && (point.y !== all[index - 1].y || point.y !== all[index + 1].y));
+}
+
+/** The orthogonal wire between `ends` with no cards to avoid. */
+export function directRoute(ends: WireEnds, wiring: Wiring) {
+  return route([], ends, wiring)!;
+}
+
+/** A routed wire: `net` names the signal it carries, and wires of one net may share a channel. */
+export type RoutedWire = { net: string; points: readonly Point[] };
+
+type Run = { wire: string; net: string; index: number; at: number; low: number; high: number; lowTurn: number; highTurn: number };
+
+/**
+ * The wires with the runs that share a channel spread `gap` apart, ordered so the spreading adds no crossing where the
+ * turns at the runs' ends allow it, and shifted at most `reach` from where they were. A wire's first and last runs, at
+ * its ports, stay.
+ */
+export function spread(wires: ReadonlyMap<string, RoutedWire>, gap: number, reach: number): Map<string, Point[]> {
+  const result = new Map([...wires].map(([id, wire]) => [id, wire.points.map((point) => ({ ...point }))]));
+  for (const across of [true, false]) {
+    const channels = new Map<number, Run[]>();
+    for (const [wire, { net, points }] of wires) {
+      for (let index = 1; index < points.length - 2; index += 1) {
+        const a = points[index], b = points[index + 1];
+        if (across !== (a.y === b.y)) continue;
+        const [along, off] = across ? ['x', 'y'] as const : ['y', 'x'] as const;
+        const before = points[index - 1][off] - a[off], after = points[index + 2][off] - b[off];
+        const forward = a[along] < b[along];
+        const run: Run = {
+          wire, net, index, at: a[off], low: Math.min(a[along], b[along]), high: Math.max(a[along], b[along]),
+          lowTurn: Math.sign(forward ? before : after), highTurn: Math.sign(forward ? after : before),
+        };
+        channels.set(run.at, [...channels.get(run.at) ?? [], run]);
+      }
+    }
+    for (const runs of channels.values()) {
+      runs.sort((a, b) => a.low - b.low);
+      for (let first = 0; first < runs.length;) {
+        let last = first + 1, high = runs[first].high;
+        while (last < runs.length && runs[last].low < high) high = Math.max(high, runs[last++].high);
+        shift(runs.slice(first, last));
+        first = last;
+      }
+    }
+    function shift(cluster: Run[]) {
+      const nets = [...new Map(cluster.map((run) => [run.net, run])).values()];
+      if (nets.length < 2) return;
+      nets.sort(order);
+      const step = Math.min(gap, (2 * reach) / (nets.length - 1));
+      const offset = new Map(nets.map((run, rank) => [run.net, (rank - (nets.length - 1) / 2) * step]));
+      for (const run of cluster) {
+        const points = result.get(run.wire)!, by = offset.get(run.net)!;
+        for (const point of [points[run.index], points[run.index + 1]]) point[across ? 'y' : 'x'] += by;
+      }
+    }
+  }
+  return result;
+}
+
+/**
+ * Negative when run `a` belongs on the lower side of the channel from `b`. At an end where both turn the same way, the
+ * run reaching further out goes on the far side from the turn, so it encloses the other; where they turn apart, each
+ * goes on the side it turns to.
+ */
+function order(a: Run, b: Run) {
+  const low = a.lowTurn !== b.lowTurn ? a.lowTurn - b.lowTurn : a.low === b.low ? 0 : a.low < b.low ? -a.lowTurn : a.lowTurn;
+  const high = a.highTurn !== b.highTurn ? a.highTurn - b.highTurn : a.high === b.high ? 0 : a.high > b.high ? -a.highTurn : a.highTurn;
+  return Math.sign(low) + Math.sign(high) || (a.net < b.net ? -1 : 1);
 }
 
 class MinQueue {

@@ -32,6 +32,8 @@ class StateLayoutError(ValueError):
 class BoundStateValue:
     field: RetainedStateField
     read: Callable[[State, dict | None], jax.Array]
+    owner: tuple[str, ...]
+    model_delay: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -99,7 +101,9 @@ def _bind_owner(
     slots = jax.tree.leaves(component, is_leaf=lambda item: isinstance(item, StateIndex))
     indices = [slot for slot in slots if isinstance(slot, StateIndex)]
     for slot_name in owner.configuration_slots:
-        configured = getattr(component, slot_name, None)
+        configured = getattr(component, slot_name, ...)
+        if configured is None:
+            continue
         if not any(slot is configured for slot in indices):
             raise StateLayoutError(path, "runtime configuration slots differ from the owner declaration")
         indices = [slot for slot in indices if slot is not configured]
@@ -137,7 +141,7 @@ def _bind_owner(
             except ValueError as error:
                 raise StateLayoutError(path, str(error)) from error
             if selected is None or field.key in selected:
-                values.append(BoundStateValue(field, _leaf_reader(index, fields)))
+                values.append(BoundStateValue(field, _leaf_reader(index, fields), (*scope, name)))
     if covered != leaves.keys():
         raise StateLayoutError(path, "runtime state leaves differ from the owner declaration")
     return tuple(values)
@@ -258,6 +262,8 @@ def _bind_carries(graph: Graph, authored: GraphSpec, scope: tuple[str, ...]) -> 
                     _delay_dimensions(delay, scope, leaf, layout.steps) or (), None if leaf.path else delay.units,
                 ),
                 _delay_reader(target, scope, delay.model_wire_id, leaf, layout.steps, index),
+                scope,
+                (delay.model_wire_id, delay.model_delay_id),
             ))
     return tuple(delays) + tuple(
         BoundStateValue(
@@ -266,6 +272,7 @@ def _bind_carries(graph: Graph, authored: GraphSpec, scope: tuple[str, ...]) -> 
                 (f"{'/'.join((*scope, node))}:{state.axis}",), state.units, space=state.space,
             ),
             _carry_reader((node, port), scope),
+            (*scope, node),
         )
         for (node, port), state in state_loops.items()
     )

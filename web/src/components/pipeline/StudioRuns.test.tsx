@@ -19,15 +19,15 @@ const train: PlanStepView = {
     { id: "seed", label: "Seed", values: [{ id: "one", label: "Seed 1", valueLabel: "1" }, { id: "two", label: "Seed 2", valueLabel: "2" }] },
   ],
   runs: [
-    { id: "a", label: "Rate 0.001 · Seed 1", values: { rate: "low", seed: "one" }, status: "succeeded", state: "succeeded", results: [] },
-    { id: "b", label: "Rate 0.003 · Seed 1", values: { rate: "high", seed: "one" }, status: "succeeded", state: "succeeded", results: [] },
-    { id: "c", label: "Rate 0.003 · Seed 2", values: { rate: "high", seed: "two" }, status: "stale", state: "stale", results: [], reason: "Learning rate 0.001 → 0.003" },
+    { id: "a", label: "Rate 0.001 · Seed 1", values: { rate: "low", seed: "one" }, status: "succeeded", state: "succeeded", results: [], onRun: 'submit' },
+    { id: "b", label: "Rate 0.003 · Seed 1", values: { rate: "high", seed: "one" }, status: "succeeded", state: "succeeded", results: [], onRun: 'submit' },
+    { id: "c", label: "Rate 0.003 · Seed 2", values: { rate: "high", seed: "two" }, status: "stale", state: "stale", results: [], onRun: 'submit', reason: "Learning rate 0.001 → 0.003" },
   ],
   statusCounts: { succeeded: 2, stale: 1 },
 };
 const evaluate: PlanStepView = {
   id: "eval", kind: "evaluate", label: "Test reach", inputs: [], sweeps: [], statusCounts: { not_run: 1 },
-  runs: [{ id: "a", label: "Straight reach", values: {}, status: "not_run", state: "not_run", results: [] }],
+  runs: [{ id: "a", label: "Straight reach", values: {}, status: "not_run", state: "not_run", results: [], onRun: 'submit' }],
 };
 const plan: PlanView = {
   steps: [train, evaluate],
@@ -120,7 +120,7 @@ it("virtualizes an authoritative 1,000-row result and keeps its full accessible 
 });
 
 it("names pivot cells from both axes and retains explicit rows without coordinates", () => {
-  showRuns({ ...train, runs: [...train.runs, { id: "explicit", label: "Custom reach", values: {}, status: "not_run", state: "not_run", results: [] }] });
+  showRuns({ ...train, runs: [...train.runs, { id: "explicit", label: "Custom reach", values: {}, status: "not_run", state: "not_run", results: [], onRun: 'submit' }] });
   fireEvent.click(screen.getByRole("button", { name: "Pivot" }));
   const pivot = within(screen.getByRole("table", { name: "Pivot" }));
   const run = pivot.getByRole("button", { name: "Select Rate 0.003 · Seed 1 · Done" });

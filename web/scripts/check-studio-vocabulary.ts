@@ -132,6 +132,20 @@ function isName(node: ts.Expression): boolean {
     parts.every(isName);
 }
 
+const contracts = resolve(src, 'generated/studioContracts.ts');
+
+/** A field of a generated contract type: text the Service gives, such as a default it applies. */
+function isContractField(node: ts.Expression): boolean {
+  if (ts.isPropertyAccessExpression(node)) {
+    return !!checker.getSymbolAtLocation(node.name)?.declarations?.some((declaration) =>
+      declaration.getSourceFile().fileName === contracts);
+  }
+  if (ts.isIdentifier(node)) return node.text === 'undefined';
+  const parts = branches(node);
+  return parts.length > 0 && (!ts.isBinaryExpression(node) || node.operatorToken.kind !== ts.SyntaxKind.PlusToken) &&
+    parts.every((part) => isName(part) || isContractField(part));
+}
+
 for (const path of sources) {
   const source = program.getSourceFile(path);
   if (!source) throw new Error(`Studio vocabulary source missing: ${relative(web, path)}`);
@@ -150,7 +164,10 @@ for (const path of sources) {
       const attribute = node.name.getText(source);
       const value = node.initializer && ts.isJsxExpression(node.initializer) ? node.initializer.expression : undefined;
       if (attribute === 'title') report(node, 'Use the shell tooltip or a visible label');
-      if ((attribute === 'placeholder' || attribute === 'aria-label') && (!value || !isName(value))) {
+      if (attribute === 'placeholder' && (!value || !(isName(value) || isContractField(value)))) {
+        report(node, `Use a Studio name or a contract field for ${attribute}`);
+      }
+      if (attribute === 'aria-label' && (!value || !isName(value))) {
         report(node, `Use a Studio name for ${attribute}`);
       }
       if (textAttributes.has(attribute)) {

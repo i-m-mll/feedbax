@@ -115,3 +115,44 @@ test('a Synthesize step on the shipped Model is run, read by an Evaluate made fr
   await expect.poll(() => sources('simple-reaches')).toContain('synthesize');
   await run('simple-reaches');
 });
+
+// Catches a successful synthesized rollout whose recorded position never reaches the Scene.
+test('the shipped linear controller draws its solved reach in the Scene', { tag: '@round' }, async ({ page, request, studio }) => {
+  const project: string = JSON.parse(await runProjectFixture(
+    'web.e2e.studio.fixtures.synthesis', 'seed_linear', studio.home, 'linear-controller-scene',
+  ));
+  const projectPath = `/api/projects/${project}`;
+  const runsPath = `${projectPath}/train-runs`;
+  const { revision } = await (await request.get(projectPath)).json() as StudioProjectSnapshot;
+  for (const step of ['synthesize-controller', 'controller-reaches']) {
+    const response = await request.post(runsPath, { data: {
+      revision, token: `linear-controller-scene-${step}`, run_keys: [{ variant: 'default', step, row: 'default' }],
+    } });
+    expect(response.status(), await response.text()).toBe(202);
+    const [item] = submittedFor((await response.json() as StudioJobSubmission).items, step);
+    expect(item?.disposition).toBe('admitted');
+    await expect.poll(async () => {
+      const state = await request.get(runsPath, { params: { window_map: true, revision } });
+      expect(state.ok(), await state.text()).toBe(true);
+      const plan = await state.json() as StudioSavedTrainRuns;
+      return plan.window_map?.rows.find(({ key }) => key.step === step)?.status;
+    }, { timeout: jobTimeout }).toBe('succeeded');
+  }
+
+  await page.goto(`/?project=${project}`);
+  await mapStep(page, 'controller-reaches').click();
+  await tab(page, 'Runs').click();
+  await page.getByRole('table', { name: 'Runs', exact: true }).getByRole('button').first().click();
+  await tab(page, 'Scene').click();
+  const scene = page.getByRole('tabpanel', { name: 'Scene', exact: true });
+  const track = scene.locator('[data-scene-track="picked"]');
+  await expect(track).toBeVisible();
+  await page.getByRole('slider', { name: 'Playback Position', exact: true }).press('End');
+  await expect.poll(() => track.evaluate((line: SVGPolylineElement) => {
+    const count = line.points.numberOfItems;
+    if (count < 2) return 0;
+    const first = line.points.getItem(0);
+    const last = line.points.getItem(count - 1);
+    return Math.hypot(last.x - first.x, last.y - first.y);
+  })).toBeGreaterThan(1);
+});

@@ -1,6 +1,6 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { baseChain, baseOf, documentPayload, stepDocument } from './documentPayload';
-import { ChartLine, Database, Sigma } from 'lucide-react';
+import { ChartLine, Database, Sigma, Table2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { StudioRegion, studioRegionIssue, type StudioRegionState } from '@/components/activity/StudioRegion';
 import { readStudioAnalyze } from '@/api/studioAnalyze';
@@ -44,10 +44,15 @@ import { ProblemRow } from '@/features/projectWindow/StudioProblems';
 import { SavedFigureResult } from './SavedLightProducts';
 import { FigureLayers, offeredFields, type FigureMemberEdit, type RoleFields } from './FigureLayers';
 import { holdsProducts, OperationProducts } from './OperationProducts';
+import { newTable, SavedTableResult, TableFields, tableHeaders, tablePlaces } from './TableView';
 import { ElementRequests, requestMember } from './ElementRequests';
 import type { GestureFailures } from './refusals';
 
 type Source = OperationElement['inputs'][string];
+type View = NonNullable<AnalysisDocument['views']>[string];
+type FigureView = Extract<View, { figure: unknown }>;
+type TableView = Extract<View, { table: unknown }>;
+const isTable = (view: View): view is TableView => 'table' in view;
 
 /**
  * What the step's authoring catalog depends on: the step's shape (its base, sweep, deltas and states input, which the
@@ -77,8 +82,11 @@ interface Placing {
   readonly stored?: boolean;
 }
 const figureItem = 'velocity_summary';
+const tableItem = 'table';
 /** Where a refused edit of a figure's layers or data lands: beside its layers. */
 const layersPlace = '/figure/layers';
+/** Where a refused edit of a table lands: beside its rows and columns. */
+const tablePlace = '/table';
 const summaryTemplate = 'feedbax.VelocitySummary';
 
 export function useManagedAnalyze({
@@ -161,22 +169,25 @@ export function useManagedAnalyze({
   const placedAs = (kind: Placing['kind']) => placed?.kind === kind && !analysis?.[kind]?.[placed.id]
     ? { [placed.id]: placed.value } : undefined;
   const operations: NonNullable<AnalysisDocument['operations']> = { ...analysis?.operations, ...placedAs('operations') as AnalysisDocument['operations'] };
-  const figures: NonNullable<AnalysisDocument['views']> = { ...analysis?.views, ...placedAs('views') as AnalysisDocument['views'] };
+  const views: NonNullable<AnalysisDocument['views']> = { ...analysis?.views, ...placedAs('views') as AnalysisDocument['views'] };
+  const figures = Object.fromEntries(Object.entries(views).filter(([, view]) => !isTable(view))) as Record<string, FigureView>;
+  const tables = Object.fromEntries(Object.entries(views).filter(([, view]) => isTable(view))) as Record<string, TableView>;
   const definitions = new Map(catalog?.operations.map((operation) => [operation.key, operation]));
   const selected = element.selectedId;
   const operation = selected ? operations[selected] : undefined;
   const figure = selected ? figures[selected] : undefined;
+  const table = selected ? tables[selected] : undefined;
   const inlineFigure = figure && 'data' in figure.figure;
   const resolvedFigures = new Map(projection?.window_map?.analysis_figures
     ?.filter(({ key }) => savedRunId(key) === id).map((view) => [view.name, view]));
-  function figureDefinition(name: string, source: NonNullable<AnalysisDocument['views']>[string]['figure']) {
+  function figureDefinition(name: string, source: FigureView['figure']) {
     return resolvedFigures.get(name) ?? ('data' in source ? source : undefined);
   }
   const selectedFigure = selected && figure ? figureDefinition(selected, figure.figure) : undefined;
   const definition = operation && definitions.get(operation.operation);
   const declarations = analysis?.inputs ?? {};
   const figureRoles = (element: string) => catalog?.figure_roles?.[element] ?? {};
-  const roles = figure ? Object.entries(selected ? figureRoles(selected) : {}).map(([name, label]) => ({ name, label, kind: 'dataset' as const }))
+  const roles = figure || table ? Object.entries(selected ? figureRoles(selected) : {}).map(([name, label]) => ({ name, label, kind: 'dataset' as const }))
     : Object.entries(definition?.inputs ?? {}).map(([name, port]) => ({ name, label: port.label, kind: port.kind ?? 'dataset' }));
   const products = (operation: string) => Object.entries(definitions.get(operation)?.outputs ?? {})
     .map(([product, port]) => ({ product, label: port.label }));
@@ -206,7 +217,7 @@ export function useManagedAnalyze({
   const selectedInput = selected ? declarations[selected] : undefined;
   const authoringCatalog = useAuthoringCatalog().data;
   const inputRoles = authoringCatalog?.analyze_inputs;
-  const figureEntries = authoringCatalog?.registries.figure_templates?.entries;
+  const figureEntries = authoringCatalog?.registries.figure_templates.entries;
   const figureTemplates = useMemo(() => figureEntries?.filter((entry) => 'settings_schema' in entry)
     .filter(({ key }) => key !== summaryTemplate) ?? [], [figureEntries]);
   const inputRole = selectedInput && inputRoles?.[selectedInput.kind];
@@ -299,7 +310,8 @@ export function useManagedAnalyze({
     } : undefined };
   }
   /** Places an element named by the Service after what the Library says it is made from. */
-  function add(kind: 'operations' | 'views', named: string, value: Readonly<Record<string, JsonValue>>, point?: PresentationPosition) {
+  function add(kind: 'operations' | 'views', named: string, value: Readonly<Record<string, JsonValue>>, point?: PresentationPosition,
+    undo: 'addOperation' | 'addFigure' | 'addTable' = kind === 'operations' ? 'addOperation' : 'addFigure') {
     let stored = false;
     const adding: Placing = { scope, kind, id: addingElement, value: { ...value, label: named }, point, made: {} };
     if (canEdit) setPlacing(adding);
@@ -307,7 +319,7 @@ export function useManagedAnalyze({
       if (!document) throw new ProjectEditConflictError();
       const { id: name, label } = await editor.nameMember({ kind: 'element', document, family: kind, label: named }, current.revision);
       setPlacing((now) => now?.made === adding.made ? { ...adding, id: name, value: { ...value, label } } : now);
-      await save(current, studioName(kind === 'operations' ? 'addOperation' : 'addFigure'), set([kind, name], { ...value, label }));
+      await save(current, studioName(undo), set([kind, name], { ...value, label }));
       setDialog(undefined);
       if (liveScope.current === scope) {
         setInspected(undefined);
@@ -323,6 +335,26 @@ export function useManagedAnalyze({
   const addFigure = (point?: PresentationPosition) => {
     if (catalog) add('views', humanizeLabel(figureItem), { figure: catalog.figure, inputs: {} }, point);
   };
+  /** The dataset a new table reads: the selected operation's first output, else the last operation's, with its fields. */
+  function tableSource() {
+    const candidates = operation && selected ? [selected] : Object.keys(operations).reverse();
+    for (const element of candidates) {
+      const products = Object.keys(definitions.get(operations[element].operation)?.outputs ?? {});
+      const product = products.find((name) => catalog?.operation_outputs?.[element]?.[name]);
+      if (product) return { element, product, port: catalog!.operation_outputs![element][product] };
+    }
+    return undefined;
+  }
+  function newTableView() {
+    const source = tableSource();
+    const stored = source && newTable({ ...source.port.variables, ...source.port.selected_variables }, source.port.coordinates ?? {});
+    return source && stored
+      ? { table: stored, inputs: { [source.product]: { element: source.element, product: source.product } } } : undefined;
+  }
+  const addTable = (point?: PresentationPosition) => {
+    const value = newTableView();
+    if (value) add('views', studioName('table'), value as unknown as Record<string, JsonValue>, point, 'addTable');
+  };
   const addOperation = (operation: string, point?: PresentationPosition) => {
     const entry = definitions.get(operation);
     if (entry) add('operations', entry.label, { operation, params: {}, inputs: {} }, point);
@@ -331,6 +363,7 @@ export function useManagedAnalyze({
     if (focusedView === 'figures') addFigure();
     else open('add', cursor.current?.scope === scope ? cursor.current.point : undefined);
   }, { name: focusedView === 'figures' ? 'addFigure' : 'addOperation', enabled: editApplies });
+  const addTableCommand = bindStudioCommand('addTable', () => addTable(), { enabled: editApplies && !!newTableView() });
   function wire(element: string, role: string, source: Source) {
     if (!key) return;
     void perform((current) => save(current, roleLabel(element, role)!, { kind: 'wire', element, role, source }), canEdit, [element, role]);
@@ -353,9 +386,9 @@ export function useManagedAnalyze({
 
   const removeCommand = bindStudioCommand('modelRemove', () => {
     if (selected) void perform((current) => save(current, studioName('modelRemove'), { kind: 'remove', element: selected }));
-  }, { enabled: editApplies && !!(operation || figure) });
+  }, { enabled: editApplies && !!(operation || figure || table) });
 
-  const shown = (name: string) => labelOf(name in operations ? operations : figures, name);
+  const shown = (name: string) => labelOf(name in operations ? operations : views, name);
   const nameApplies = bindApplies && !!analysis && !!document;
   const canName = nameApplies;
   const namingNow = naming?.scope === scope ? naming : undefined;
@@ -367,7 +400,7 @@ export function useManagedAnalyze({
     }, canName);
   }
   const refused = !!key && !!projection?.window_map?.regroup_refused?.includes(key.step);
-  const elementKeys = [...Object.keys(operations), ...Object.keys(figures)];
+  const elementKeys = [...Object.keys(operations), ...Object.keys(views)];
   const chosenElements = element.selectedIds.filter((name) => elementKeys.includes(name));
   /** Split: the chosen operations and figures move to a new card beside this one, with the edge between them. */
   function splitCommand(elements: readonly string[]) {
@@ -390,7 +423,7 @@ export function useManagedAnalyze({
   const items: CanvasNode[] = [
     ...Object.keys(declarations).map((name) => ({ id: name, selectionId: name, name: inputName(name), glyph: <Database /> })),
     ...[...Object.keys(operations).map((name) => [name, <Sigma />] as const),
-      ...Object.keys(figures).map((name) => [name, <ChartLine />] as const)].map(([name, glyph]): CanvasNode => ({
+      ...Object.entries(views).map(([name, view]) => [name, isTable(view) ? <Table2 /> : <ChartLine />] as const)].map(([name, glyph]): CanvasNode => ({
       id: name, selectionId: name, name: shown(name), glyph, problem: problemOf(name), status: planned.get(name)?.status,
       menu: () => elementCommands(name),
       naming: namingNow?.element === name ? {
@@ -409,7 +442,7 @@ export function useManagedAnalyze({
     if (placing?.stored && !placedAt) setPlacing(undefined);
   }, [placing, placedAt]);
   const viewport = canvasViewportCommands(() => canvas.current, !!document);
-  const connections = [...Object.entries(operations), ...Object.entries(figures)].flatMap(([target, value]) =>
+  const connections = [...Object.entries(operations), ...Object.entries(views)].flatMap(([target, value]) =>
     Object.entries(value.inputs).map(([role, source]) => {
       const from = 'input' in source ? source.input : source.element;
       const roleName = roleLabel(target, role);
@@ -421,18 +454,29 @@ export function useManagedAnalyze({
         : productLabel === roleName ? roleName : `${productLabel} → ${roleName}`;
       return { id: JSON.stringify([target, role]), source: from, target, label };
     }));
+  /** The fields the data bound to the selected view's `role` offers. */
+  function roleFields(role: string, view: View | undefined = figure): RoleFields {
+    const source = view?.inputs[role];
+    const port = !source ? undefined : 'input' in source ? source.input === 'states' ? catalog?.states ?? undefined : undefined
+      : source.product ? catalog?.operation_outputs?.[source.element]?.[source.product] : undefined;
+    return port ? offeredFields(port) : {};
+  }
+  /** The fields a table reads from its one input. */
+  const fieldsOf = (view: TableView) => roleFields(Object.keys(view.inputs)[0], view);
+  const tableFields: RoleFields = table ? fieldsOf(table) : {};
   const landed = refusal?.scope === scope ? refusal : undefined;
   const elementProblems = diagnostics.filter((item) => selected && placeElement(item.place) === selected);
   /** The fields the inspector draws for the selected element, by the pointer a Problem names one with. */
   const drawnFields = new Set([
     ...roles.map(({ name }) => authoredPointer(['inputs', name])),
+    ...table ? tablePlaces(table.table, tableFields).map((path) => authoredPointer(['table', ...path])) : [],
     ...(definition?.param_schema ?? []).map(({ name }) => authoredPointer(['params', name])),
   ]);
   const fieldProblem = (field: string) => elementProblems.find((item) => placedField(item) === field)?.detail;
   const roleRefusal = (element: string, role: string) =>
     landed && Array.isArray(landed.at) && landed.at[0] === element && landed.at[1] === role ? landed.reason
       : element === selected ? fieldProblem(authoredPointer(['inputs', role])) : undefined;
-  const selectedCommands = selected && (operation || figure) ? elementCommands(selected)
+  const selectedCommands = selected && (operation || figure || table) ? elementCommands(selected)
     : chosenElements.length ? [splitCommand(chosenElements)] : [];
   /** The selected element's Problems that are not drawn on one of its fields. */
   const selectedProblems = elementProblems.filter((item) => !drawnFields.has(placedField(item) ?? ''));
@@ -447,9 +491,10 @@ export function useManagedAnalyze({
       : element?.requests[0];
   };
   const selectedPlan = selected ? planOf(selected, chosenMember) : undefined;
-  /** The figure the Figures view draws: the selected one, else the first, so a window reopened there draws it. */
-  const shownFigure = figure ? selected : Object.keys(figures)[0];
+  /** The view the Figures view draws: the selected one, else the first, so a window reopened there draws it. */
+  const shownFigure = figure || table ? selected : Object.keys(views)[0];
   const shownPlan = shownFigure && planOf(shownFigure, shownFigure === selected ? chosenMember : undefined);
+  const shownTable = shownFigure ? tables[shownFigure] : undefined;
   const shownStatus = selectedPlan ?? selectedElement;
   /** Each operation's request the Results read: the chosen one of the selected mapped operation, else its first with products. */
   const operationResults = Object.keys(operations).flatMap((name) => {
@@ -461,13 +506,6 @@ export function useManagedAnalyze({
     const [name, ...rest] = path;
     const next = setIn(operation.params?.[name], rest, value);
     void perform((current) => save(current, humanizeLabel(name), set(['operations', selected, 'params', name], next)));
-  }
-  /** The fields the data bound to the selected figure's `role` offers. */
-  function roleFields(role: string): RoleFields {
-    const source = figure?.inputs[role];
-    const port = !source ? undefined : 'input' in source ? source.input === 'states' ? catalog?.states ?? undefined : undefined
-      : source.product ? catalog?.operation_outputs?.[source.element]?.[source.product] : undefined;
-    return port ? offeredFields(port) : {};
   }
   const authoredFigure = figure && 'data' in figure.figure ? figure.figure : undefined;
   const figureValues = selected ? catalog?.figure_values[selected] : undefined;
@@ -483,9 +521,18 @@ export function useManagedAnalyze({
       }, canEdit, [selected, layersPlace]);
       return created;
     } : undefined} />;
-  const inspector = selected && (operation || figure || selectedInput) && <Inspector name={operation || figure ? shown(selected) : inputName(selected)}
-    type={operation ? definition?.label ?? operation.operation : figure ? studioName('figures') : humanizeLabel(selectedInput!.kind ?? 'dataset')}
-    attachments={layers}>
+  const tableEditor = selected && table && <TableFields key={JSON.stringify([scope, selected])} table={table.table} fields={tableFields}
+    values={catalog?.table_values[selected]}
+    refusal={roleRefusal(selected, tablePlace)}
+    problem={(path) => fieldProblem(authoredPointer(['table', ...path]))}
+    edit={canEdit ? (label, edits) => void perform(
+      (current) => save(current, label, atFigure(['views', selected, 'table'], edits)), canEdit, [selected, tablePlace],
+    ) : undefined} />;
+  const viewElement = figure ?? table;
+  const inspector = selected && (operation || viewElement || selectedInput) && <Inspector name={operation || viewElement ? shown(selected) : inputName(selected)}
+    type={operation ? definition?.label ?? operation.operation : figure ? studioName('figures') : table ? studioName('table')
+      : humanizeLabel(selectedInput!.kind ?? 'dataset')}
+    attachments={layers || tableEditor}>
     {selected && selectedInput && key && inputRole && <InputEditor label={humanizeLabel(selected)} role={inputRole}
       binding={step?.inputs?.[selected]} self={key.step} project={saved.project} documents={shownDocuments(draft)} steps={steps} picking={selection}
       refusal={roleRefusal(selected, selected)} outputs={cardOutputs} onReveal={selectStep}
@@ -513,8 +560,8 @@ export function useManagedAnalyze({
         if (gesture.kind === 'select') bind(selected, gesture.binding);
         else if (gesture.kind === 'document') bind(selected, documentBinding(gesture.role, gesture.document));
       } : undefined} />}
-    {selected && document && (operation ?? figure) && <AnalyzeElementInputs document={document} element={selected} roles={roles}
-      inputs={(operation ?? figure)!.inputs} declarations={declarations} inputName={inputName} outputs={outputs} picking={selection}
+    {selected && document && (operation ?? viewElement) && <AnalyzeElementInputs document={document} element={selected} roles={roles}
+      inputs={(operation ?? viewElement)!.inputs} declarations={declarations} inputName={inputName} outputs={outputs} picking={selection}
       sources={catalog?.document === document ? catalog.sources[selected] ?? {} : {}}
       readers={inputRoles && key && roleReaders({
         roles: inputRoles, self: key.step, steps, project: saved.project, documents: shownDocuments(draft), inputs: step?.inputs ?? {},
@@ -564,6 +611,7 @@ export function useManagedAnalyze({
       },
     })),
     { id: figureItem, name: humanizeLabel(figureItem), group: studioName('figures'), glyph: <ChartLine /> },
+    { id: tableItem, name: studioName('table'), group: studioName('figures'), glyph: <Table2 /> },
     ...figureTemplates.map((entry) => ({
       id: entry.key, name: entry.label, group: studioName('figures'), glyph: <ChartLine />, terms: entry.key,
     })),
@@ -575,6 +623,7 @@ export function useManagedAnalyze({
   const shownItem = inspected?.scope === scope ? library.find((item) => item.id === inspected.id) : undefined;
   function place(id: string, point?: PresentationPosition) {
     if (id === figureItem) addFigure(point);
+    else if (id === tableItem) addTable(point);
     else if (definitions.has(id)) addOperation(id, point);
     else {
       const template = figureTemplates.find(({ key }) => key === id);
@@ -593,8 +642,8 @@ export function useManagedAnalyze({
       onInspect={(id) => setInspected({ scope, id })}
       onPlace={canEdit ? (id) => place(id) : undefined} />
   </Drawer>;
-  const figureList = <ul className="space-y-2 p-2">{Object.entries(figures).map(([name, view]) => {
-    const caption = figureDefinition(name, view.figure)?.caption;
+  const figureList = <ul className="space-y-2 p-2">{Object.entries(views).map(([name, view]) => {
+    const caption = isTable(view) ? undefined : figureDefinition(name, view.figure)?.caption;
     const result = planned.get(name);
     return <li key={name} className="flex items-center gap-2">
       <Button pressed={shownFigure === name} data-element={name} onClick={() => selectElement(name)}>{shown(name)}</Button>
@@ -605,7 +654,8 @@ export function useManagedAnalyze({
   return {
     /** Whether no edit of its own is in flight and its catalog is read. */
     settled: !busy && !authoring.isFetching,
-    selectedFigure: figure ? selected : undefined,
+    /** The selected figure or table, which a new Report places. */
+    selectedView: figure || table ? selected : undefined,
     inputName,
     analysis: {
       body: <CanvasStrip viewport={viewport}><div className="min-h-0 flex-1">
@@ -618,13 +668,16 @@ export function useManagedAnalyze({
       drawer, inspector: libraryInspector || inspector,
     },
     figures: { body: <>{figureList}
-      {shownFigure && shownPlan && <SavedFigureResult key={JSON.stringify([scope, shownFigure])}
-        history={shownPlan} name={shown(shownFigure)} project={saved.project_id} revision={saved.revision} mean={mean} />}
-    </>, drawer, inspector: libraryInspector || (figure ? inspector : undefined) },
+      {shownTable ? <SavedTableResult key={JSON.stringify([scope, shownFigure])} history={shownPlan || undefined}
+        name={shown(shownFigure!)}
+        headers={tableHeaders(shownTable.table, catalog?.table_values[shownFigure!], fieldsOf(shownTable))} />
+        : shownFigure && shownPlan && <SavedFigureResult key={JSON.stringify([scope, shownFigure])}
+          history={shownPlan} name={shown(shownFigure)} project={saved.project_id} revision={saved.revision} mean={mean} />}
+    </>, drawer, inspector: libraryInspector || (viewElement ? inspector : undefined) },
     results: operationResults.length > 0 ? { body: <OperationProducts operations={operationResults} />, drawer,
       inspector: libraryInspector || (operation ? inspector : undefined) } : undefined,
     commands: document && focusedView === 'analysis' ? [addCommand, removeCommand, ...selectedCommands, ...viewport]
-      : document && focusedView === 'figures' ? [addCommand, removeCommand, ...selectedCommands] : [],
+      : document && focusedView === 'figures' ? [addCommand, addTableCommand, removeCommand, ...selectedCommands] : [],
     overlay: opened && <Dialog ariaLabel={studioName('addOperation')}
       manageFocus panelClassName="grid w-[min(26rem,90vw)] gap-3" onClose={() => setDialog(undefined)}>
       {landed?.at === 'dialog' && <p role="alert">{landed.reason}</p>}

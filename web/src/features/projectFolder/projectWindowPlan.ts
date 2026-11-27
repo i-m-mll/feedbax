@@ -16,10 +16,15 @@ export function savedRunId({ variant, step, row }: SavedTrainRow['key']) {
   return JSON.stringify([variant, step, row]);
 }
 
+/** The key of the run whose ID is `id`. */
+export function savedRunKey(id: string): SavedTrainRow['key'] {
+  const [variant, step, row] = JSON.parse(id) as [string, string, string];
+  return { variant, step, row };
+}
+
 /** The run's ID once its step is named `to`. */
 export function renamedSavedRunId(id: string, to: string) {
-  const [variant, , row] = JSON.parse(id) as [string, string, string];
-  return savedRunId({ variant, step: to, row });
+  return savedRunId({ ...savedRunKey(id), step: to });
 }
 
 /** A step's runs that another step can read, and the step's axes, which name their values. */
@@ -399,6 +404,7 @@ export function projectWindowPlan(
     const problems = rowProblems?.filter(({ code }) => code !== 'blocked_input');
     addRun(row.key.step, {
       id, values, label: (producer ?? row).name, status: row.status, reason, variant: row.key.variant,
+      onRun: row.on_run, liveTarget: row.live_target ?? undefined,
       problems,
       blockedBy: blocking ? { stepId: blocking.step, label: studioFormat('stepRun', {
         step: stepName(blocking.step),
@@ -472,9 +478,10 @@ export function projectWindowPlan(
     // One order whichever source the steps come from, so the drawer and map do not reorder as the plan is read.
     steps: steps.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true })),
     edges: (map?.edges ?? []).filter(({ from_key, to_key }) => from_key.variant === scope && to_key.variant === scope)
-      .map(({ from_key, to_key }) => ({
+      .map(({ from_key, to_key, settled }) => ({
         from: { stepId: from_key.step, runId: savedRunId(from_key) },
         to: { stepId: to_key.step, runId: savedRunId(to_key) },
+        ...settled ? { settled: true as const } : {},
       })),
   };
 }

@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+import pytest
 
 from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.figure_document import PlotlyFigurePort
@@ -12,6 +13,7 @@ from feedbax.contracts.project import BasedDocument, RootDocument, Project, Step
 from feedbax.contracts.project_inputs import StepReference
 from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.contracts.report_document import REPORT_DOCUMENT_SCHEMA_ID
+from feedbax.contracts.table_document import TablePort
 from feedbax.planner.project_plan import (
     ElementChange,
     ElementKey,
@@ -24,6 +26,8 @@ from feedbax.planner.project_plan import (
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_refs import ProductRef
 from feedbax.web.app import create_app
+from feedbax.web.services.project_folder import ProjectFolderService
+from feedbax.web.services.project_plan import ProjectPlanRead
 from tests.test_project_analyze_plan import _operations, _project
 
 
@@ -93,6 +97,27 @@ def test_snapshot_projects_report_completeness_apart_from_the_authored_presence(
     assert report_path.read_bytes() == original
 
 
+def test_an_empty_report_keeps_its_row_and_reports_the_old_figure_input(tmp_path):
+    project = _report_project()
+    project.documents["velocity-report"].payload["blocks"] = []
+    for name, content in dump_text_project(project, ProjectConfiguration(project="reach", store="results")).items():
+        path = tmp_path / "reach" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+
+    plan = ProjectFolderService(tmp_path, operations=_operations()).read_plan("reach", revision=None)
+    window = ProjectPlanRead.without_history(plan).window_map()
+    (row,) = [row for row in window.rows if row.key.step == "report"]
+    assert row.status.value == "cannot_run"
+    assert {
+        (problem.path, problem.detail) for problem in window.problems
+        if (problem.variant, problem.step, problem.row) == (row.key.variant, row.key.step, row.key.row)
+    } == {
+        ("payload.blocks", "The report has no blocks."),
+        ("inputs.velocity_summary", "unknown Report view role"),
+    }
+
+
 def test_report_binds_the_typed_figure_and_preserves_other_requests():
     project = _report_project()
     operations = _operations()
@@ -113,7 +138,7 @@ def test_report_binds_the_typed_figure_and_preserves_other_requests():
     request = decode_request(plan.requests[report.request_id], plan.documents.__getitem__)
     assert request.kind == "report"
     assert request.spec.document.completeness == "complete"
-    assert request.spec.document.figure_roles == ("velocity_summary",)
+    assert request.spec.document.product_roles == {"velocity_summary": "figure"}
     assert request.inputs["velocity_summary"][0].reference == ProductRef(
         request_id=figure.request_id, role="figure"
     )
@@ -278,3 +303,67 @@ def test_wrong_or_ambiguous_figure_ref_is_refused_and_text_report_needs_no_regis
         text.requests[_report_run(text).request_id], text.documents.__getitem__
     )
     assert request.kind == "report" and request.inputs == {}
+
+
+def _summary_table(project):
+    analysis = project.documents["velocity-analysis"].payload
+    view = {
+        "label": "Summary table",
+        "table": {"rows": ["condition"], "columns": [{"value": "condition"}, {"value": "mean"}]},
+        "inputs": {"summary": {"element": "summarize", "product": "summary"}},
+    }
+    analysis["views"]["values"] = view
+    return view["table"]
+
+
+def test_table_requires_an_explicit_choice_for_every_dimension_outside_rows():
+    project = _report_project()
+    table = _summary_table(project)
+    operations = _operations()
+    missing = _compile(project, operations)
+    (problem,) = missing.diagnostics
+    assert problem.path == "payload.views.values.table.columns.1.value"
+    assert "checkpoint" in problem.detail
+    key = ElementKey(_ANALYZE, "values")
+    assert key not in missing.elements
+    assert _PROFILE in missing.elements
+    table["select"] = {"checkpoint": {"index": 0}}
+    table["columns"][1]["value"] = {"variable": "mean", "select": {"state_time": {"index": 1}}}
+    selected = _compile(project, operations)
+    assert not selected.diagnostics
+    assert selected.elements[key].outputs == {"table": TablePort()}
+    table["rows"] = ["condition", "checkpoint", "state_time"]
+    table.pop("select")
+    table["columns"][1]["value"] = "mean"
+    expanded = _compile(project, operations)
+    assert not expanded.diagnostics
+    assert key in expanded.elements
+
+
+def test_table_format_requires_a_floating_point_field():
+    project = _report_project()
+    table = _summary_table(project)
+    table["rows"] = ["condition", "checkpoint", "state_time"]
+    table["columns"] = [{"value": "count", "format": ".2f"}]
+    plan = _compile(project, _operations())
+    (problem,) = plan.diagnostics
+    assert problem.path == "payload.views.values.table.columns.0.format"
+    assert "floating-point" in problem.detail
+    assert ElementKey(_ANALYZE, "values") not in plan.elements
+
+
+@pytest.mark.parametrize("role_collision", [False, True], ids=["figure-product", "shared-role"])
+def test_report_table_refuses_figures_at_the_block(role_collision):
+    project = _report_project()
+    report = project.documents["velocity-report"].payload
+    role = "velocity_summary"
+    if not role_collision:
+        report["blocks"] = [{"markdown": "Text before the table."}]
+    index = len(report["blocks"])
+    report["blocks"].append({"table": role})
+    plan = _compile(project, _operations())
+    (problem,) = plan.diagnostics
+    assert problem.step == "report"
+    assert problem.path == f"payload.blocks.{index}.table"
+    assert problem.document == "velocity-report"
+    assert all(run.kind != "report" for run in plan.runs)

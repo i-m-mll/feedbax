@@ -8,6 +8,7 @@ import jax
 import numpy as np
 import pytest
 
+from feedbax.contracts.jobs import ReplayTrial
 from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import ReceiptEvidence
@@ -22,7 +23,7 @@ from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.host.evaluate_success import publish_evaluate_success
-from feedbax.jobs import JobConflict, JobService
+from feedbax.jobs import JobConflict, JobService, TrainsUnconfirmed
 from feedbax.persistence.array_container import ArrayContainerError, ArrayContainerReader
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
@@ -37,7 +38,8 @@ from feedbax.host.method_checkpoint import read_method_checkpoint
 from feedbax.runtime._graph_key_schedule import model_initialization_key
 from feedbax.persistence.evidence import stage_evidence
 from feedbax.web.services.project_folder import ProjectFolderService
-from feedbax.web.services.project_plan import ProjectPlanService
+from feedbax.web.services.project_plan import ProjectPlanService, admit_run_selection, read_settled_project_plan
+from tests.support.trial_replay import trial_rows
 from tests.support.host import admit, held_until_released, job_row, restart, run_job, token, wait_until
 from tests.support.store_damage import writable_store_object
 
@@ -242,9 +244,13 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     (selector,) = launch(jobs, (unsupported,), "unsupported-selector").items
     assert selector.disposition == "rejected"
     assert selector.reason.startswith("cannot_run /inputs/subject/checkpoint")
-    (missing,) = launch(jobs, (baseline,), "missing-subject").items
-    assert missing.disposition == "rejected"
-    assert missing.reason.startswith("cannot_run /inputs/subject")
+    view = read_settled_project_plan(plan, jobs)
+    with pytest.raises(TrainsUnconfirmed) as unconfirmed:
+        admit_run_selection(view, (baseline,), folders, jobs, token=token("unconfirmed-train"))
+    assert unconfirmed.value.refusal.model_dump() == {
+        "code": "trains_unconfirmed", "run_keys": [{"variant": "default", "step": "train", "row": "default"}],
+    }
+    assert not host.jobs(project=plan.project_id)
 
     host.policy(compute=1)
     release = tmp_path / "release"
@@ -409,11 +415,11 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
             hidden = dataset.select(carry, labels={"trial": trial_ids[0]})[0, 0, :3]
         assert selected == [carry]
         selected.clear()
-        replay = outcomes[baseline].replay(trial_ids[0])
+        replay = outcomes[baseline].replay(ReplayTrial(kind="trial", id=trial_ids[0]))
         assert {"checkpoint", "state_time", position} <= set(selected)
         assert carry not in selected
-        assert replay.drawn.trials[0].id == trial_ids[0]
-        np.testing.assert_array_equal(np.asarray(replay.drawn.trials[0].states[replay.position].samples[:3], dtype=first.dtype), first)
+        assert replay.drawn.trials[0]["id"] == trial_ids[0]
+        np.testing.assert_array_equal(np.asarray(trial_rows(replay.drawn)[0]["states"][replay.position]["samples"][:3], dtype=first.dtype), first)
     np.testing.assert_allclose(first, reference.history[position][0, :3], atol=1e-7)
     np.testing.assert_allclose(hidden, reference.history[carry][0, :3], atol=1e-7)
     cohort = {trial.id: trial for trial in documents.task_source.validation_trials}

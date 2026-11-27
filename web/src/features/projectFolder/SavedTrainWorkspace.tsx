@@ -22,7 +22,7 @@ import type { RunMenu, StepMenu } from '@/components/pipeline/CommandContextMenu
 import type { ActivityResultState } from '@/components/activity/StudioActivity';
 import { useResultValidity } from './useResultValidity';
 import { useFollowingQuery } from '@/hooks/useFollowingQuery';
-import { StudioMachineApproval, studioRunMachineControl } from '@/components/pipeline/StudioRunMachine';
+import { StudioMachineApproval, studioRunMachineControl, StudioTrainConfirmation } from '@/components/pipeline/StudioRunMachine';
 import { SweepExceptions } from '@/components/pipeline/SweepExceptions';
 import { useDrawerSections, useFieldFocus, type FieldFocusRequest } from '@/features/projectWindow/DrawerForms';
 import { FieldIntent } from '@/components/values/fieldIntent';
@@ -76,9 +76,9 @@ import {
   choosePick, clearSelection, isModelAddress, selectElement, useChoosing, useElementSelectionStore, usePick, type PickTarget,
 } from '@/features/projectWindow/elementSelection';
 import { createCheckpointTrain } from './createCheckpointTrain';
-import { analyzeInput, createAnalyze, createReport, isReportFigureSource, type ReportFigureSource } from './createManagedStep';
+import { analyzeInput, createAnalyze, createReport, isReportViewSource, type ReportViewSource } from './createManagedStep';
 import { createSynthesize, createTrain } from './createModelStep';
-import { runBlock, runBlockReason } from './runReadiness';
+import { runBlockReason, runExpansion, runReadiness } from './runReadiness';
 import { trainingDocumentId } from './trainingDocument';
 import {
   authoredTrialDomain, checkpointLabel, createEvaluation, editableCheckpointRule, storedCheckpointRule, evaluateObjectiveEdits, evaluateSubject, statedObjective, evaluateSubjectEdits, exactCheckpoint,
@@ -87,7 +87,7 @@ import {
 } from './evaluateAuthoring';
 import { bindProjectEditor } from './openProjectEditor';
 import type { ProjectEditController } from './projectEditController';
-import { axisProblems, bestRankGroups, projectWindowPlan, planVariants, savedRunId, stepSourceRows, unvalued, withAuthoredSteps } from './projectWindowPlan';
+import { axisProblems, bestRankGroups, projectWindowPlan, planVariants, savedRunId, savedRunKey, stepSourceRows, unvalued, withAuthoredSteps } from './projectWindowPlan';
 import { placeField, placeMember, placeView, removeGraphVariation, type Reveal } from './projectWindowProblems';
 import { settledWindowSelection, useProjectWindowSelection } from './projectWindowSelection';
 import { planWithRefusal, problemKey, type GestureFailures, type Refusal } from './refusals';
@@ -118,7 +118,7 @@ import { documentFamily, fittedModel, useProjectDocuments, type DocumentRole } f
 import { LoadedModelFacts } from './LoadedModelFacts';
 import { useManagedAnalyze } from './useManagedAnalyze';
 import { useSavedPlan } from './useSavedPlan';
-import { figureName, stepReport, useManagedReport } from './useManagedReport';
+import { viewName, stepReport, useManagedReport } from './useManagedReport';
 import { ScrollFade } from '@/components/ui/ScrollFade';
 import type { AxisMenu } from '@/components/pipeline/PipelineRunMarks';
 import { OfferedSets, setAuthoring } from './setAuthoring';
@@ -263,6 +263,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const authoringCatalog = useAuthoringCatalog().data;
   const stepInputs = authoringCatalog?.step_inputs;
   const [machineQuote, setMachineQuote] = useState<StudioMachineQuote>();
+  /** The upstream Trains a Run waits for the user to confirm, by run ID. */
+  const [trainConfirmation, setTrainConfirmation] = useState<readonly string[]>();
   const [rename, setRename] = useState<{ name: string; revision: string }>();
   const projectNameProblemId = useId();
   const projectNameProblem = refusal?.kind === 'projectName' && rename?.revision === saved.revision && !outside
@@ -302,7 +304,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const latestRevision = useRef(saved.revision);
   latestRevision.current = saved.revision;
   const [resultAttempt, setResultAttempt] = useState<{ runId: string; jobId: string }>();
-  const [reportChoices, setReportChoices] = useState<{ revision: string; figures: ReportFigureSource[] }>();
+  const [reportChoices, setReportChoices] = useState<{ revision: string; figures: ReportViewSource[] }>();
   const [sweepStep, setSweepStep] = useState<string>();
   const submission = useRef<{ intent: string; token: string }>();
   const [runSending, setRunSending] = useState(false);
@@ -629,19 +631,10 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const runRows = shown?.rows.filter(({ key }) => runIds.has(savedRunId(key))) ?? [];
   const evaluationRows = shown?.window_map?.evaluations?.filter(({ key }) => runIds.has(savedRunId(key))) ?? [];
   const authoredMap = shown?.window_map;
-  /** The steps whose runs the Service saves as light results, which the window map's rows schedule. */
-  const lightSteps = new Set(plan.steps.filter(({ kind }) => kind === 'synthesize' || kind === 'analyze' || kind === 'report')
-    .map(({ id }) => id));
-  const lightRows = authoredMap?.rows.filter(({ key, status }) =>
-    lightSteps.has(key.step) && runIds.has(savedRunId(key)) && status !== 'cannot_run') ?? [];
-  const runnableTrainRows = runRows.filter(({ status }) => status !== 'cannot_run');
-  const reuseCompleted = !state.selection;
-  const runnableEvaluationRows = evaluationRows.filter(({ can_run, status }) => can_run &&
-    (status === 'not_run' || status === 'stale' || status === 'failed' ||
-      status === 'stopped' || status === 'interrupted' || status === 'corrupt' ||
-      reuseCompleted && status === 'succeeded'));
-  const runnableRows = [...runnableTrainRows, ...runnableEvaluationRows, ...lightRows];
-  const runnableSteps = new Set(runnableRows.map(({ key }) => key.step));
+  const trainRuns = new Map(shown?.rows.map((row) => [savedRunId(row.key), row]));
+  const runTargets = plan.steps.flatMap((item) => selectedRuns(item, runTarget).map(({ id }) => ({ stepId: item.id, runId: id })));
+  const plannedRuns = runExpansion(plan, runTargets);
+  const runnableSteps = new Set(plannedRuns.flatMap(({ step, run }) => run.onRun === 'submit' ? [step.id] : []));
   const machineKinds = [...new Set(plan.steps.filter(({ id }) => runnableSteps.has(id) || id === step?.id)
     .map(({ kind }) => kind))].sort();
   const machineCatalog = useQuery({
@@ -660,6 +653,13 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     profile.id === remoteMachine && availability.state === 'ready');
   /** Whether the chosen machine's catalog is still being read, which leaves the workspace unsettled. */
   const machinePending = !!remoteMachine && machineCatalog.isFetching;
+  const machineLabel = (id: string) =>
+    machineCatalog.data?.targets.find(({ profile }) => profile.id === id)?.profile.label ?? studioName('machine');
+  const readiness = shown ? runReadiness({
+    planned: plannedRuns, rented: remoteMachine, quoted: !!machineQuote,
+    unreadyMachine: remoteMachine && !machinePending && !machineReady ? machineLabel(remoteMachine) : undefined,
+    machineLabel,
+  }) : undefined;
   const mapInputs = authoredMap?.steps.find(({ step_id, variant: id }) => step_id === step?.id && id === variant)?.inputs;
   const subject = mapInputs?.find(({ id }) => id === 'subject');
   const boundByRank = new Map(authoredMap?.evaluations?.flatMap(({ key, bound_subject }) =>
@@ -991,9 +991,16 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     actions.refresh();
   }
 
-  function run() {
-    if (!ready || !shown || !runnableRows.length || machineQuote || !machineReady) return;
-    const keys = runnableRows.map(({ key }) => key);
+  /** Run on its targets; `confirmed` are the upstream Trains the user agreed to start. */
+  function run(confirmed?: readonly string[]) {
+    if (!ready || !shown || !readiness || readiness.block || machineQuote || !machineReady) return;
+    if (!confirmed && readiness.confirm.length) {
+      setTrainConfirmation(readiness.confirm.map(({ run }) => run.id));
+      return;
+    }
+    setTrainConfirmation(undefined);
+    const keys = runTargets.map(({ runId }) => savedRunKey(runId));
+    const startTrains = (confirmed ?? []).map(savedRunKey);
     const { revision } = shown;
     setRunSending(true);
     // Run is acknowledged until the plan read after the submission shows what it did.
@@ -1004,15 +1011,20 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
         setMachineQuote(await quoteSavedRun(project, { revision, run_keys: keys, target: remoteMachine }));
         return;
       }
-      const intent = JSON.stringify([revision, keys, reuseCompleted]);
+      const intent = JSON.stringify([revision, keys, startTrains]);
       const token = submission.current?.intent === intent ? submission.current.token : crypto.randomUUID();
       submission.current = { intent, token };
       const result = await runSavedTrain(project, {
-        revision, run_keys: keys, token, ...(reuseCompleted ? { reuse_completed: true } : {}),
+        revision, run_keys: keys, token, ...(startTrains.length ? { start_trains: startTrains } : {}),
       });
       submission.current = undefined;
-      applySubmission(result);
-    }, refuseRuns(keys.map(savedRunId))).then(() => refetchPlan()).finally(() => setRunSending(false));
+      if (!result.refused) applySubmission(result.answer);
+      else {
+        // The plan changed between the read and the click: the Service names the Trains to confirm now.
+        await refetchPlan();
+        setTrainConfirmation(result.refusal.run_keys.map(savedRunId));
+      }
+    }, refuseRuns(runTargets.map(({ runId }) => runId))).then(() => refetchPlan()).finally(() => setRunSending(false));
   }
 
   function approveMachine() {
@@ -1654,7 +1666,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     });
   }
 
-  function chooseReportFigure(revision: string, figure: ReportFigureSource) {
+  function chooseReportFigure(revision: string, figure: ReportViewSource) {
     setReportChoices(undefined);
     if (!primaryVariant || !ready || revision !== saved.revision) return;
     void perform(async () => {
@@ -1699,11 +1711,11 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     }
     if (sourceStep?.kind === 'analyze' && known) {
       const rows = new Set((source.selection ? selectedRuns(sourceStep, source.selection) : sourceStep.runs).map(({ id }) => id));
-      const figures = (known.window_map?.analysis_elements ?? []).filter(isReportFigureSource)
+      const figures = (known.window_map?.analysis_elements ?? []).filter(isReportViewSource)
         .filter(({ key }) => rows.has(savedRunId(key)));
       if (!figures.length) return undefined;
       const selected = step?.id === sourceStep.id && namedRun && figures.find(({ key, name }) =>
-        savedRunId(key) === savedRunId(namedRun) && name === analyze.selectedFigure);
+        savedRunId(key) === savedRunId(namedRun) && name === analyze.selectedView);
       return { kinds: { report: () => {
         const choice = selected || (figures.length === 1 ? figures[0] : undefined);
         if (choice) chooseReportFigure(saved.revision, choice);
@@ -1869,16 +1881,9 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const activity = bindStudioCommand('activity', () => setPanel((current) => current?.kind === 'activity' ? null : { kind: 'activity' }));
   const problemCommand = bindStudioCommand('problems', () => openProjectProblems());
   const retryCommand = bindStudioCommand('retry', retry);
-  const block = applies && shown && !planPending ? runBlock({
-    targets: plan.steps.flatMap((item) => selectedRuns(item, runTarget)),
-    runnable: runnableRows.length,
-    quoted: !!machineQuote,
-    unreadyMachine: remoteMachine && !machinePending && !machineReady
-      ? machineCatalog.data?.targets.find(({ profile }) => profile.id === remoteMachine)?.profile.label ?? studioName('machine')
-      : undefined,
-  }) : undefined;
-  const runCommand = bindStudioCommand('run', run, {
-    enabled: applies && !machineQuote && (machinePending || Boolean(machineReady)) && (planPending || runnableRows.length > 0),
+  const block = applies && shown && !planPending ? readiness?.block : undefined;
+  const runCommand = bindStudioCommand('run', () => run(), {
+    enabled: applies && !machineQuote && (planPending || !!readiness && !readiness.block),
     reason: block && runBlockReason(block),
     name: selectedJobs.length === 1 && selectedJobs[0].target?.kind === 'session' && selectedJobs[0].status === 'failed'
       ? 'rerun' : 'run',
@@ -2018,6 +2023,18 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
           {focusedDetail?.overlay}
           {analyze.overlay}
           {report.overlay}
+          {trainConfirmation && <StudioTrainConfirmation busy={busy}
+            trains={trainConfirmation.flatMap((id) => {
+              const owner = plan.steps.find((item) => item.runs.some((candidate) => candidate.id === id));
+              const found = owner?.runs.find((candidate) => candidate.id === id);
+              if (!owner || !found) return [];
+              const provenance = trainRuns.get(id)?.result?.provenance ?? trainRuns.get(id)?.previous?.provenance;
+              return [{
+                id, label: owner.runs.length > 1 ? studioFormat('stepRun', { step: owner.label, run: found.label }) : owner.label,
+                lastSeconds: provenance ? (Date.parse(provenance.ended_at) - Date.parse(provenance.started_at)) / 1000 : undefined,
+              }];
+            })}
+            onStart={() => run(trainConfirmation)} onCancel={() => setTrainConfirmation(undefined)} />}
           {machineQuote && <StudioMachineApproval quote={machineQuote} busy={busy}
             error={refusal?.kind === 'quote' ? refusal.reason : undefined}
             onApprove={approveMachine} onCancel={() => {
@@ -2030,7 +2047,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
             {reportChoices.figures.map((figure) => <Button variant="ghost" align="start"
               key={JSON.stringify([figure.key, figure.name])}
               onClick={() => chooseReportFigure(reportChoices.revision, figure)}>
-              {figureName(plans.names, plan, figure, false)}
+              {viewName(plans.names, plan, figure, false)}
             </Button>)}
           </Dialog>}
           {insertMenu.menu}

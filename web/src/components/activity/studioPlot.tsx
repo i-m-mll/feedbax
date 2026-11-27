@@ -41,6 +41,9 @@ export function projectSeries(series: readonly Point[][], preserveAspect = false
   ]));
 }
 
+/** The radius of the largest mark a track draws, its last point; nothing it draws reaches further from its points. */
+export const trackMarkRadius = 3;
+
 export function PlotTrack({ points, dashed, className = 'text-shell-foreground' }: {
   points: Point[]; dashed?: boolean; className?: string;
 }) {
@@ -57,7 +60,7 @@ export function PlotTrack({ points, dashed, className = 'text-shell-foreground' 
         strokeLinejoin="round"
         vectorEffect="non-scaling-stroke"
       />
-      <circle cx={last[0]} cy={last[1]} r={3} fill="currentColor" />
+      <circle cx={last[0]} cy={last[1]} r={trackMarkRadius} fill="currentColor" />
     </g>
   );
 }

@@ -3,18 +3,6 @@
     "dt": 0.01,
     "domain": "translational"
   },
-  "feedbax.builtins.control.affine._AffineFeedbackControllerConfig": {
-    "gain": [
-      [
-        [
-          1.0
-        ]
-      ]
-    ],
-    "bias": null,
-    "feedforward": null,
-    "schedule_policy": "hold"
-  },
   "feedbax.builtins.control.continuous._DerivativeConfig": {
     "dt": 0.01,
     "n_dims": 1,
@@ -50,6 +38,16 @@
     "initial_value": 0.0,
     "input_dtype": null
   },
+  "feedbax.builtins.control.matrix_gain._GainParameter": {
+    "steps": null
+  },
+  "feedbax.builtins.control.matrix_gain._MatrixGainConfig": {
+    "gain": [
+      [
+        1.0
+      ]
+    ]
+  },
   "feedbax.builtins.control.pid._ContinuousPIDParams": {
     "Kp": 1.0,
     "Ki": 0.0,
@@ -80,6 +78,19 @@
     "centering": "mean",
     "normalization": "none"
   },
+  "feedbax.builtins.linear_operations.InducedGainParameters": {
+    "tolerance": 1e-08,
+    "max_iterations": 10000
+  },
+  "feedbax.builtins.linear_operations.LinearizeParameters": {
+    "openings": [],
+    "about": null
+  },
+  "feedbax.builtins.linear_operations.PeakGainParameters": {
+    "tolerance": 1e-08,
+    "max_iterations": 100
+  },
+  "feedbax.builtins.linear_synthesis.LqgSettings": {},
   "feedbax.builtins.mechanics.force_fields.CurlFieldConfig": {
     "scale": 1.0,
     "amplitude": 1.0,
@@ -391,6 +402,12 @@
     "dtype": "float32",
     "bias_init": null
   },
+  "feedbax.builtins.templates.linear_controller.LinearControllerSettings": {
+    "states": 4,
+    "commands": 2,
+    "measurements": 4,
+    "steps": 60
+  },
   "feedbax.builtins.templates.mechanics_templates.MassSpringDamperConfig": {
     "solver_type": "euler",
     "dt": 0.001,
@@ -479,6 +496,10 @@
     "params": {}
   },
   "feedbax.contracts.analysis_document.StepInput": {},
+  "feedbax.contracts.analysis_document.TableElement": {},
+  "feedbax.contracts.array_values.ConstantArrayValueSpec": {},
+  "feedbax.contracts.array_values.SparseCooArrayValueSpec": {},
+  "feedbax.contracts.array_values.SparseCooEntrySpec": {},
   "feedbax.contracts.expression_values.CallValue": {
     "args": [],
     "kwargs": {}
@@ -1569,6 +1590,9 @@
   "feedbax.contracts.report_document.ReportFigure": {
     "caption": null
   },
+  "feedbax.contracts.report_document.ReportTable": {
+    "caption": null
+  },
   "feedbax.contracts.report_document.ReportText": {},
   "feedbax.contracts.request_refs.CheckpointBatches": {},
   "feedbax.contracts.request_refs.CheckpointCadence": {},
@@ -1769,6 +1793,13 @@
         "kind": "graph"
       }
     }
+  },
+  "feedbax.contracts.table_document.StoredTable": {
+    "select": {}
+  },
+  "feedbax.contracts.table_document.TableColumn": {
+    "header": null,
+    "format": null
   },
   "feedbax.contracts.task_document.Marker": {},
   "feedbax.contracts.task_document.PythonTaskSelection": {

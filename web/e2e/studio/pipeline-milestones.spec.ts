@@ -47,14 +47,19 @@ async function savedPlan(request: APIRequestContext, projectPath: string) {
   return await response.json() as StudioSavedTrainRuns;
 }
 
-async function launchRows(page: Page, projectPath: string, keys: StudioSavedTrainKey[]) {
+async function launchRows(page: Page, projectPath: string, keys: StudioSavedTrainKey[], settled: StudioSavedTrainKey[] = []) {
   const posted = responseFor(page, projectPath + '/train-runs');
   await runButton(page).click();
   const response = await posted;
   expect(response.status(), await response.text()).toBe(202);
-  expect(response.request().postDataJSON().run_keys).toEqual(keys);
-  const { items } = await response.json() as StudioJobSubmission;
-  expect(items.map(({ disposition }) => disposition)).toEqual(keys.map(() => 'admitted'));
+  expect(response.request().postDataJSON().run_keys).toEqual([...settled, ...keys]);
+  const items = submittedFor((await response.json() as StudioJobSubmission).items, keys[0].step);
+  const answer = ({ variant, step, row }: StudioSavedTrainKey, disposition: 'admitted' | 'reused') =>
+    ({ run_key: JSON.stringify([variant, step, row]), disposition });
+  expect(items.map(({ run_key, disposition }) => ({ run_key, disposition }))).toEqual([
+    ...settled.map((key) => answer(key, 'reused')),
+    ...keys.map((key) => answer(key, 'admitted')),
+  ]);
 }
 
 test('M1 starts an ordinary run, watches loss, and resumes the checkpoint from Activity', { tag: '@round' },
@@ -121,6 +126,8 @@ test('Activity names the CLI client of a saved Train request, and no client for 
   const label = 'Batch review';
   await page.goto('/?project=' + project);
   await select(page, 'train');
+  const studioJob = await admit(page, projectPath);
+  await expect(runs(page).getByText('Done', { exact: true })).toBeVisible({ timeout: jobTimeout });
   await page.getByRole('button', { name: /^Activity( \d+)?$/ }).click();
   const activity = page.getByRole('region', { name: 'Activity', exact: true });
   const entries = activity.getByRole('region', { name: configuration.project, exact: true }).getByRole('listitem');
@@ -131,10 +138,6 @@ test('Activity names the CLI client of a saved Train request, and no client for 
   const cli = entries.filter({ has: page.getByText('CLI', { exact: true }) });
   await expect(cli.getByText(label, { exact: true })).toBeVisible();
   await expect(cli.getByText('Done', { exact: true })).toBeVisible({ timeout: jobTimeout });
-  await expect(runs(page).getByText('Done', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: /^Activity( \d+)?$/ }).click();
-  const studioJob = await admit(page, projectPath);
-  await page.getByRole('button', { name: /^Activity( \d+)?$/ }).click();
   // A run this Studio submitted names no client; one from the command line does.
   const studioEntry = entries.filter({ hasNot: page.getByText('CLI', { exact: true }) });
   await expect(studioEntry).toHaveCount(1);
@@ -316,7 +319,8 @@ for (const grouped of [false, true]) test(`M2 saves, runs, and freezes a ${group
     await expect(groupedLists[1]).toHaveText(['Rank 1', 'Rank 2']);
     await unfrozen();
   }
-  await launchRows(page, projectPath, (grouped ? ranked.slice(2) : ranked).map(({ key }) => key));
+  await launchRows(page, projectPath, (grouped ? ranked.slice(2) : ranked).map(({ key }) => key),
+    grouped ? ranked.slice(0, 2).map(({ key }) => key) : []);
   await expect(runs(page).getByText('Done', { exact: true })).toHaveCount(ranked.length, { timeout: jobTimeout });
   const completed = (await readPlan()).window_map!.evaluations!.filter(({ key }) => key.step === 'evaluate');
   for (const [index, producer] of expected.entries()) {
@@ -454,7 +458,7 @@ test('M2 authors and widens a saved Evaluate subset without resubmitting complet
   const widened = (await readPlan()).window_map!.evaluations!;
   expect(widened.slice(0, 2)).toEqual(before);
   expect(widened).toHaveLength(3);
-  await launchRows(page, projectPath, [widened[2].key]);
+  await launchRows(page, projectPath, [widened[2].key], before.map(({ key }) => key));
   await expect(runs(page).getByText('Done', { exact: true })).toHaveCount(3, { timeout: jobTimeout });
 
   await page.reload();

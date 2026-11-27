@@ -81,13 +81,18 @@ HOLD_CAMPAIGN_LOADED = "loaded-controllers"
 
 
 def hold_campaign_files():
-    """The installed hold campaign as Studio create-file envelopes."""
+    """Seed the Train and a single Evaluate for the Hold campaign's authoring checks."""
     project = load_shipped_projects()["point-mass-set-campaign"]
-    return [
+    documents = {name: document for name, document in project.documents.items() if name not in {"kick-analysis", "kick-report"}}
+    steps = {name: project.steps[name] for name in ("train", "kick-check")}
+    files = [
         {"kind": kind, "id": name, kind: value.model_dump(mode="json", by_alias=True, exclude_unset=True)}
-        for kind, members in (("document", project.documents), ("step", project.steps))
+        for kind, members in (("document", documents), ("step", steps))
         for name, value in members.items()
     ]
+    (check,) = (file["step"] for file in files if file["id"] == "kick-check")
+    check.pop("sweep", None)
+    return files
 
 
 def hold_campaign_archive() -> str:

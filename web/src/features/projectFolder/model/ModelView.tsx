@@ -58,6 +58,7 @@ import {
   type Attachment, type Component, type LibraryEntry, type PhysicalInterior, type Port,
 } from './modelGraph';
 import { compactLayoutKey, modelLayout } from './modelLayout';
+import { arrange } from './arrange';
 import { timeText, useTimeUnit, type TimeUnit } from '@/components/timeline/timeText';
 import { choosePick, clearSelection, selectElement, useModelSelection, type ElementSelectionStore } from '@/features/projectWindow/elementSelection';
 import { Drawer, DrawerSection, focusInspectorField, type DrawerSections } from '@/features/projectWindow/DrawerForms';
@@ -179,6 +180,12 @@ type Placing = { document: string; graph: string; id: string; component: Compone
 /** The port an empty boundary handle stands for until a wire to it adds the port. */
 const newPort = '__new_port__';
 
+/** The edits made on a graph's canvas that store the arrangement it was shown in, when it stored none. */
+const layoutEdits = new Set<Operation['op']>([
+  'place_cards', 'add_component', 'insert_component', 'insert_physical_component', 'delete', 'cut', 'paste', 'duplicate',
+  'group', 'ungroup', 'connect', 'connect_task_signal', 'connect_physical', 'bring_signal_in', 'route_wire',
+]);
+
 function positionAt(index: number): ModelPosition {
   return { x: 245 + 235 * (index % 4), y: 38 + 160 * Math.floor(index / 4) };
 }
@@ -290,6 +297,8 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   /** The target end the connection being drawn is over, whose replacement is previewed. */
   const [previewTarget, setPreviewTarget] = useState<string>();
   const [held, setHeld] = useState<ReadonlyMap<string, ModelPosition>>();
+  /** Each card's size as the canvas last measured it. */
+  const [measured, setMeasured] = useState<ReadonlyMap<string, { width: number; height: number }>>(new Map());
   /** Components whose add is pending, drawn where they were placed under the id the add gives them. */
   const [placing, setPlacing] = useState<readonly Placing[]>([]);
   /** Where and how each component this view added was placed, by runtime key: its card keeps that until the Service spells it. */
@@ -626,6 +635,34 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   const collapsed = !!layout.collapsed(graph);
   const objects = Object.entries(interior?.components ?? {});
   /**
+   * The graph's arrangement over its drawn cards as measured, ghosts included, so that selecting a value that removes a
+   * component moves nothing; none until every card of the graph is measured.
+   */
+  const arranged = useMemo(() => {
+    const ids = [inputCard, ...Object.keys(drawnInterior?.components ?? {}), outputCard];
+    if (!ids.every((id) => measured.has(id))) return undefined;
+    const wires = [
+      ...Object.values(drawnInterior?.wires ?? {}).map(({ source, target, attachments }) => ({
+        source: idFor(source), target: idFor(target), physical: false,
+        delayed: chainItems(attachments).some(({ kind }) => kind === 'delay'),
+      })),
+      ...Object.values((drawnInterior as Partial<PhysicalInterior> | undefined)?.connections ?? {})
+        .map(({ a, b }) => ({ source: idFor(a), target: idFor(b), physical: true, delayed: false })),
+    ];
+    return arrange(ids.map((id) => ({ id, ...measured.get(id)! })), wires, inputCard, outputCard);
+  }, [drawnInterior, measured]);
+  const cardAddress = (id: string) => at(graph, id === inputCard ? { kind: 'inputs' } : id === outputCard ? { kind: 'outputs' } : { kind: 'component', id });
+  /** A graph that stores no card's position is shown arranged, flips included, until an edit on it stores that. */
+  const unplaced = !!drawnInterior && [inputCard, outputCard, ...Object.keys(drawnInterior.components ?? {})]
+    .every((id) => !layout.position(cardAddress(id)));
+  const arrangedAt = (id: string) => {
+    const at = arranged?.get(id);
+    return at && { x: at.x, y: at.y };
+  };
+  /** The arrangement an edit stores: a ghost is not in the graph the edit changes, so it stores none. */
+  const placements = (shown: NonNullable<typeof arranged>) => [...shown].filter(([id]) => !isGhost(cardAddress(id)))
+    .map(([id, { x, y, flipped }]) => ({ address: cardAddress(id), position: { x, y }, flipped }));
+  /**
    * The Outputs card's place when none is stored: right of the grid columns the components without stored places fill.
    * Added and moved components store theirs, so it does not move as components are added. Ghosts count, so it does
    * not move when a selected value removes a component.
@@ -668,6 +705,8 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   async function attempt(name: string, operation: Operation, choose = true, runs = selectedRuns): Promise<{ address?: ModelAddress; reason: string } | null> {
     if (!model || !editTopology) return { reason: studioReason('unavailable', name) };
     const from = document.activeElement;
+    const arrangement = unplaced && arranged && layoutEdits.has(operation.op)
+      ? { op: 'place_cards' as const, placements: placements(arranged) } : undefined;
     return run(async () => {
         const subject = evaluate?.run ?? projectionRun;
         const scope = subject && { step: subject.step, chosen_steps: [...(await plan.next(({ revision }) =>
@@ -675,7 +714,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
         const reviewed = editor.getSnapshot().saved;
         setIssue(undefined);
         try {
-          const result = await editModel(from, name, model.id, { operation }, reviewed, scope);
+          const result = await editModel(from, name, model.id, { arrangement, operation }, reviewed, scope);
           if (!result) return null;
           if (result.status === 'refused') return { address: result.problem.address, reason: result.problem.detail };
           if (result.status === 'asked') throw new Error('The edit was asked again where it applies.');
@@ -1129,7 +1168,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     if (!placements.length) return;
     const moved = placements.map(({ address, position }) => [addressKey(address), position] as const);
     setHeld((prior) => new Map([...prior ?? [], ...moved]));
-    void apply(studioName('moveCard'), { op: 'move_cards', placements }, false).finally(() => setHeld((prior) => {
+    void apply(studioName('moveCard'), { op: 'place_cards', placements }, false).finally(() => setHeld((prior) => {
       const rest = new Map(prior);
       for (const [key, position] of moved) if (rest.get(key) === position) rest.delete(key);
       return rest.size ? rest : undefined;
@@ -1180,14 +1219,14 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
           enter();
         } }),
       },
-      position: cardPosition(address, () => ghost && wasAt ? wasAt : definition ? positionAt(index)
-        : id === inputCard ? { x: 18, y: 38 } : outputsAt),
+      position: held?.get(key) ?? ((unplaced && arrangedAt(id)) || cardPosition(address, () => ghost && wasAt ? wasAt : definition ? positionAt(index)
+        : id === inputCard ? { x: 18, y: 38 } : outputsAt)),
       selected: !!definition && selectedIds.has(key),
       hidden: !!definition && awaitingText(address) && !landed.current.has(key),
       draggable: !ghost && editTopology && !locked && !pick,
       selectable: !!definition && !pick,
       data: {
-        address, name, headline, ports, collapsed: !!definition && collapsed, flipped: awaitingText(address) ? landed.current.get(key)?.flipped : layout.flipped(address),
+        address, name, headline, ports, collapsed: !!definition && collapsed, flipped: unplaced ? arranged?.get(id)?.flipped : awaitingText(address) ? landed.current.get(key)?.flipped : layout.flipped(address),
         locked: ghost || locked || !editTopology, physicalConnections: !!physical, stacked: definition?.kind === 'composite',
         ghost, change: definition && changeMark(address), portChanges: portChanges.get(id),
         selected: !!definition && selectedIds.has(key),
@@ -1254,8 +1293,6 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
       if (ports) node.data.portSides = new Map([...ports].filter(([, sum]) => sum).map(([key, sum]) => [key, sum < 0 ? 'left' : 'right']));
     }
   }
-  /** How low each wire's ports sit on their cards, which orders the routes between the same cards. */
-  const depths = new Map<string, number>();
   const bundled = new Map<string, ModelEdge>();
   /** The wires the connection being drawn would replace at the target it is over. */
   const previewed = previewTarget ? review?.verdicts.get(previewTarget) : undefined;
@@ -1273,9 +1310,6 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     const target = idFor(to);
     const shownWire = wireName(from, to);
     const wireLabel = plainText(shownWire);
-    const row = (end: typeof from, direction: Port['direction']) => portMap.get(idFor(end))
-      ?.findIndex((candidate) => candidate.direction === direction && candidate.end.port === end.port) ?? 0;
-    depths.set(id, row(from, 'output') + row(to, 'input'));
     const ghost = ghostKeys.has(key);
     const displacedAttachments = displaced.get(key);
     const attached = (list: readonly Attachment[], removedHere: boolean) => list.map((item) => ({
@@ -1286,7 +1320,10 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
       initial: item.kind === 'delay' && item.initial_source?.kind === 'wire' && item.initial_source.source
         ? {
           card: idFor(item.initial_source.source), handle: `output:${item.initial_source.source.port}`,
-          name: plainText(endLabel(item.initial_source.source, ' · ')), drawn: selectedIds.has(addressKey(attachmentAddress(address, item.id))),
+          name: plainText(endLabel(item.initial_source.source, ' · ')),
+          // An Initial that reads the wire's own source needs no line: the wire already runs from it.
+          drawn: selectedIds.has(addressKey(attachmentAddress(address, item.id)))
+            && (idFor(item.initial_source.source) !== source || item.initial_source.source.port !== from.port),
         } : undefined,
       drag: !removedHere && !ghost && model && editTopology && !locked ? { document: model.id, address: attachmentAddress(address, item.id) } : undefined,
       ghost: removedHere || ghost || !!displacedAttachments?.has(addressKey(attachmentAddress(address, item.id))),
@@ -1321,15 +1358,6 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     ...('connections' in (drawnInterior ?? {}) ? Object.entries((drawnInterior as { connections?: Record<string, { a: Parameters<typeof makeEdge>[1]; b: Parameters<typeof makeEdge>[2] }> }).connections ?? {})
       .map(([id, connection]) => makeEdge(id, connection.a, connection.b, 'physical')) : []),
   ];
-  const between = new Map<string, ModelEdge[]>();
-  for (const edge of connections) {
-    if (edge.type !== 'signal') continue;
-    const cards = [edge.source, edge.target].sort().join(' ');
-    between.set(cards, [...between.get(cards) ?? [], edge]);
-  }
-  for (const group of between.values()) {
-    group.sort((a, b) => depths.get(b.id)! - depths.get(a.id)!).forEach((edge, rank) => { edge.data!.rank = rank; });
-  }
   const edges = connections.flatMap((edge) => {
     if (!collapsed || edge.source === edge.target || edge.source.startsWith('@') || edge.target.startsWith('@')) return [edge];
     const endpoints = edge.type === 'physical' ? [edge.source, edge.target].sort() : [edge.source, edge.target];
@@ -1420,6 +1448,12 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   const collapse = bindStudioCommand('collapseAll', () => {
     void apply(studioName(collapsed ? 'expandAll' : 'collapseAll'), { op: 'collapse_graph', graph, collapsed: !collapsed }, false);
   }, { name: collapsed ? 'expandAll' : 'collapseAll', enabled: editTopology });
+  const arrangeGraph = bindStudioCommand('arrange', () => {
+    if (!arranged) return;
+    const rerouted = Object.keys(interior?.wires ?? {}).map((id) => at(graph, { kind: 'wire', id }))
+      .filter((address) => layout.waypoints(address)?.length);
+    void apply(studioName('arrange'), { op: 'place_cards', placements: placements(arranged), rerouted }, false);
+  }, { enabled: editTopology && !locked && !!arranged });
   const lock = bindStudioCommand('lock', () => setLocked((current) => !current), {
     name: locked ? 'unlock' : 'lock', enabled: editTopology,
   });
@@ -1430,7 +1464,8 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     const targetElement = address.element;
     if (targetElement.kind === 'component') return [
       bindStudioCommand('flip', () => {
-        void apply(studioName('flip'), { op: 'flip_component', address }, false);
+        const card = nodes.find((node) => addressKey(node.data.address) === addressKey(address));
+        void apply(studioName('flip'), { op: 'place_cards', placements: [{ address, flipped: !card?.data.flipped }] }, false);
       }, { enabled: editTopology, instance: addressKey(address) }),
       ...(interior?.components?.[targetElement.id]?.kind === 'composite' ? [enterComposite(targetElement.id)] : []),
     ];
@@ -1483,7 +1518,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     ...attachmentsForSelection,
     ...(selection ? topologyCommands(selection) : []),
     ...(leave ? [leave] : []),
-    collapse, lock, types,
+    collapse, arrangeGraph, lock, types,
     ...viewportCommands,
   ];
   function contextual(event: MouseEvent, address: ModelAddress, point: ModelPosition) {
@@ -1757,7 +1792,8 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
       )} />}
       {projected && <div ref={canvasArea} className="min-h-0 flex-1">
         <ModelCanvas key={mountKey} nodes={nodes} edges={edges} physical={!!physical} locked={locked} canEdit={editTopology}
-          collapsed={collapsed} viewportRef={viewport} collapse={collapse} lock={lock} types={types} typesShown={typesShown} viewportCommands={viewportCommands}
+          collapsed={collapsed} viewportRef={viewport} collapse={collapse} lock={lock} arrange={arrangeGraph} types={types} typesShown={typesShown}
+          viewportCommands={viewportCommands} arranging={unplaced && !arranged} onMeasure={setMeasured}
           onCanvasPoint={(point) => { cursor.current = point; }}
           onSearch={openSearch} onNode={(node, extend) => {
             if (!pick && node.data.address.element.kind === 'component') select(node.data.address, extend);

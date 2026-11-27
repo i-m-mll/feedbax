@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, NamedTuple, Never
 from uuid import UUID
 
 from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
-from feedbax.contracts.execution_target import SESSION_RUN_KINDS, OpeningStep, SessionTarget
+from feedbax.contracts.execution_target import SESSION_RUN_KINDS, OpeningStep, SessionTarget, TargetId
 from feedbax.contracts.jobs import JobStatus, StudioJobSubmission
 from feedbax.contracts.project_inputs import ProjectName
 from feedbax.planner.project_plan import RunKey
@@ -114,6 +114,7 @@ class ApprovedRowStatus:
     reason: str | None
     opening_step: OpeningStep | None
     job_id: str | None = None
+    target: TargetId | None = None
 
 
 @dataclass(frozen=True)

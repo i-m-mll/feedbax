@@ -304,7 +304,7 @@ def test_elementwise_affine_modulator_graphspec_round_trips_and_runs() -> None:
     assert jnp.allclose(jnp.asarray(params["bias_init"]), jnp.array([0.1, 0.0, -0.2]))
 
 
-def test_task_data_reference_vector_composes_into_affine_controller_reference() -> None:
+def test_task_data_reference_vector_composes_into_matrix_gain_input() -> None:
     task_binding_spec = {
         "schema_version": "feedbax.spec.studio.task_bindings.v3",
         "exposed_data": [
@@ -340,12 +340,6 @@ def test_task_data_reference_vector_composes_into_affine_controller_reference() 
                 input_ports=[],
                 output_ports=["output"],
             ),
-            "zero_feedback": ComponentSpec(
-                type="feedbax.Constant",
-                params={"value": [0.0, 0.0, 0.0, 0.0]},
-                input_ports=[],
-                output_ports=["output"],
-            ),
             "reference_concatenate": ComponentSpec(
                 type="feedbax.Concatenate",
                 params={"n_inputs": 2},
@@ -353,13 +347,10 @@ def test_task_data_reference_vector_composes_into_affine_controller_reference() 
                 output_ports=["output"],
             ),
             "controller": ComponentSpec(
-                type="feedbax.AffineFeedbackController",
-                params={
-                    "gain": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]],
-                    "schedule_policy": "hold",
-                },
-                input_ports=["feedback", "reference", "feedforward"],
-                output_ports=["command"],
+                type="feedbax.MatrixGain",
+                params={"gain": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]]},
+                input_ports=["input"],
+                output_ports=["output"],
             ),
         },
         wires=[
@@ -370,20 +361,14 @@ def test_task_data_reference_vector_composes_into_affine_controller_reference() 
                 target_port="in_1",
             ),
             WireSpec(
-                source_node="zero_feedback",
-                source_port="output",
-                target_node="controller",
-                target_port="feedback",
-            ),
-            WireSpec(
                 source_node="reference_concatenate",
                 source_port="output",
                 target_node="controller",
-                target_port="reference",
+                target_port="input",
             ),
         ],
         output_ports=["command"],
-        output_bindings={"command": ("controller", "command")},
+        output_bindings={"command": ("controller", "output")},
     )
 
     graph = spec_to_graph(
@@ -407,7 +392,6 @@ def test_task_data_reference_vector_composes_into_affine_controller_reference() 
     assert jnp.allclose(outputs["command"], jnp.asarray([1.5, -2.0]))
     roundtrip = graph_to_spec(graph)
     assert roundtrip.nodes["zero_velocity"].type == "feedbax.Constant"
-    assert roundtrip.nodes["controller"].type == "feedbax.AffineFeedbackController"
     assert roundtrip.input_bindings[plans[0].graph_input] == ("reference_concatenate", "in_0")
 
 

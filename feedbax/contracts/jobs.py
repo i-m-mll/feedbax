@@ -36,6 +36,7 @@ Token = Annotated[str, Field(min_length=1, max_length=128)]
 _DigestPattern = r"^[a-f0-9]{64}$"
 StopMode = Literal["checkpoint", "force"]
 JobAction = Literal["checkpoint", "force", "resume"]
+type RunAction = Literal["submit", "live", "settled", "cannot"]
 
 
 class JobStatus(StrEnum):
@@ -192,13 +193,32 @@ class StudioSavedEvaluationRead(StrictModel):
     job_id: str
 
 
+class ReplayTrial(StrictModel):
+    kind: Literal["trial"]
+    id: str
+
+
+class ReplayTrials(StrictModel):
+    kind: Literal["trials"]
+
+
+class ReplayAggregate(StrictModel):
+    kind: Literal["aggregate"]
+
+
+class ReplayMean(TrialMeanSelection):
+    kind: Literal["mean"]
+
+
+type ReplaySelection = Annotated[
+    ReplayTrial | ReplayTrials | ReplayAggregate | ReplayMean, Field(discriminator="kind"),
+]
+
+
 class StudioSavedEvaluationReplayRequest(StudioSavedEvaluationRead):
-    trial: str | None = None
-    """When absent, select every retained trial at the checkpoint."""
-    aggregate: bool = False
+    show: ReplaySelection
     checkpoint: int | None = Field(default=None, ge=0)
     replicate: int | None = Field(default=None, ge=0)
-    mean: TrialMeanSelection | None = None
 
 
 class StudioEvaluationCheckpoint(StudioTrainCheckpointSource):
@@ -319,6 +339,8 @@ class StudioProjectWindowMapRow(StrictModel):
     )
     member_key: str | None = Field(default=None, exclude_if=lambda value: value is None)
     status: JobStatus
+    on_run: RunAction
+    live_target: TargetId | None = Field(default=None, exclude_if=lambda value: value is None)
     reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
     opening_step: OpeningStep | None = Field(default=None, exclude_if=lambda value: value is None)
     collection_progress: StoreTransferProgress | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -414,6 +436,8 @@ class StudioProjectWindowMapStep(StrictModel):
 class StudioProjectWindowMapEdge(StrictModel):
     from_key: StudioSavedTrainKey
     to_key: StudioSavedTrainKey
+    settled: bool = Field(default=False, exclude_if=lambda value: not value)
+    """The reader's requested updates are already held by this producer's current request."""
 
 
 class StudioProjectWindowMapProblem(StrictModel):
@@ -530,7 +554,7 @@ class StudioProjectWindowMapRequest(StudioSavedLightHistory):
 
 
 class StudioProjectWindowMapElement(StrictModel):
-    """An operation or figure of an Analyze row, with its requests: one, or one per combination of the labels it
+    """An operation or view of an Analyze row, with its requests: one, or one per combination of the labels it
     maps over. Its status is their summary."""
 
     key: StudioSavedTrainKey
@@ -538,7 +562,7 @@ class StudioProjectWindowMapElement(StrictModel):
     kind: Literal["analyze", "render"]
     status: JobStatus
     reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
-    figure: StepReference | None = Field(default=None, exclude_if=lambda value: value is None)
+    view: StepReference | None = Field(default=None, exclude_if=lambda value: value is None)
     requests: list[StudioProjectWindowMapRequest] = Field(min_length=1)
 
 
@@ -576,7 +600,12 @@ class StudioSavedMachineQuoteRequest(StrictModel):
 
 class StudioSavedTrainRunRequest(StudioSavedMachineQuoteRequest):
     token: Token
-    reuse_completed: bool = False
+    start_trains: list[StudioSavedTrainKey] = Field(default_factory=list)
+
+
+class StudioRunRefusal(StrictModel):
+    code: Literal["trains_unconfirmed"]
+    run_keys: list[StudioSavedTrainKey]
 
 
 class StudioMachineQuoteRow(StrictModel):

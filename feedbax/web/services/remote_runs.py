@@ -20,6 +20,7 @@ from feedbax.contracts.execution_target import (
 from feedbax.contracts.jobs import (
     JobStatus, StopMode, StudioActivityJob, StudioJobEventHistory, StudioJobSnapshot, StudioJobStopItem,
     StudioMachineQuote, StudioMachineQuoteRow, StudioRemoteSession, StudioSavedMachineQuoteRequest, StudioVenueCursor,
+    StudioSavedTrainKey,
     StudioVenueStream,
 )
 from feedbax.orchestration.project_lock import ProjectLock
@@ -38,6 +39,7 @@ from feedbax.orchestration.targets import TargetRegistry
 from feedbax.orchestration.venue_history import VenueHistory
 from feedbax.project_environment import running_environment
 from feedbax.project_folder import ProjectFolder, ProjectFolderInvalid, SettledProjectPlan
+from feedbax.web.services.project_plan import ProjectPlanRead, run_refusals, run_selection
 
 
 log = logging.getLogger("uvicorn.error")
@@ -167,15 +169,20 @@ class StudioRemoteRuns:
             self._provider_response(outage.request)
 
     def quote(
-        self, reviewed: SettledProjectPlan, body: StudioSavedMachineQuoteRequest,
+        self, view: ProjectPlanRead, body: StudioSavedMachineQuoteRequest,
     ) -> StudioMachineQuote:
         if body.target == LOCAL_TARGET_ID:
             raise JobConflict("This Mac does not need approval.")
-        keys = tuple(RunKey(key.variant, key.step, key.row) for key in body.run_keys)
-        runs = {run.key: run for run in reviewed.plan.runs if isinstance(run, PlannedRun)}
-        if len(set(keys)) != len(keys) or any(key not in runs or runs[key].admission_problem for key in keys):
-            raise JobConflict("Machine approval requires distinct runnable saved rows.")
-        selected = [runs[key] for key in keys]
+        reviewed = view.settled
+        targets = tuple(RunKey(key.variant, key.step, key.row) for key in body.run_keys)
+        expansion = run_selection(view, targets)
+        refused = run_refusals(expansion, body.target, self._labels)
+        keys = tuple(row.key for row in expansion if row.action == "submit" and row.key not in refused)
+        if not keys:
+            raise JobConflict(next(iter(refused.values()), "There are no saved rows to start."))
+        selected = [reviewed.plan.row(key) for key in keys]
+        if not all(isinstance(run, PlannedRun) for run in selected):
+            raise JobConflict("This machine cannot run the selection.")
         kinds = tuple(run.kind for run in selected)
         if any(kind not in {"train", "evaluate"} for kind in kinds):
             raise JobConflict("This machine cannot run the selection.")
@@ -205,9 +212,9 @@ class StudioRemoteRuns:
             idle_timeout_seconds=request.lifecycle.seconds if isinstance(request.lifecycle, CloseWhenIdle) else None,
             idle_with_results="on", status="awaiting_authorization",
             rows=[
-                StudioMachineQuoteRow(key=key, label=run.label or run.key.step,
+                StudioMachineQuoteRow(key=StudioSavedTrainKey.model_validate(run.key, from_attributes=True), label=run.label or run.key.step,
                                       axes={axis: value for axis, value in data.items() if axis in varied})
-                for key, run, data in zip(body.run_keys, selected, values, strict=True)
+                for run, data in zip(selected, values, strict=True)
             ],
         )
         pending = _PendingRun(quote, reviewed.project_id, reviewed, keys, request)
@@ -473,7 +480,7 @@ class StudioRemoteRuns:
                 if row.job_id in observed_ids:
                     rows.pop(row.key, None)
                 else:
-                    rows[row.key] = row
+                    rows[row.key] = replace(row, target=entry.request.placement.profile)
         return rows
 
     def venue_cursors(self) -> tuple[StudioVenueCursor, ...]:

@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { ApiRequestError, asApiRequestError, isHttpConflict, requestJson, sentBody } from '@/api/request';
+import { composedDrawn, type Composed } from '@/api/jobs';
 import type { CatalogEntry } from '@/components/ui/CatalogPicker';
 import {
   parseContract,
@@ -238,10 +239,12 @@ export async function readAuthoringCatalog(signal: AbortSignal): Promise<StudioA
 }
 
 /** A registry's declarations as catalog rows: label, and the package that declares each. */
-export function catalogEntries(catalog: StudioAuthoringCatalog | undefined, family: string): CatalogEntry[] {
-  const registry = catalog?.registries[family];
-  return (registry?.entries ?? []).flatMap((entry) => 'key' in entry && 'label' in entry && typeof entry.label === 'string'
-    ? [{ key: entry.key, label: entry.label, package: registry!.origins[entry.key]?.package }] : []);
+export function catalogEntries(
+  catalog: StudioAuthoringCatalog | undefined, family: keyof StudioAuthoringCatalog['registries'],
+): CatalogEntry[] {
+  if (!catalog) return [];
+  const { entries, origins } = catalog.registries[family];
+  return entries.map(({ key, label }) => ({ key, label, package: origins[key]?.package }));
 }
 
 /** The registries of declarations, read once per session. */
@@ -269,14 +272,18 @@ export async function checkRunRule(projectId: string, body: StudioRunRuleRequest
 }
 
 /** Trials drawn from a saved run's documents, through the function that draws training trials. */
-export async function sampleTaskTrials(body: StudioRunTaskTrialSampleRequest, signal: AbortSignal): Promise<TaskTrialSampleResponse> {
+export async function sampleTaskTrials(body: StudioRunTaskTrialSampleRequest, signal: AbortSignal): Promise<TaskTrialSample> {
   const path = '/api/execution/task-trials/sample';
   try {
     const response = await requestJson(path, {
       method: 'POST', body: sentBody('StudioRunTaskTrialSampleRequest', body, path), cache: 'no-store', signal,
     });
-    return parseContract('TaskTrialSampleResponse', response);
+    const sample = parseContract('TaskTrialSampleResponse', response);
+    return { ...sample, drawn: composedDrawn(sample.drawn) };
   } catch (error) {
     throw asApiRequestError(error, path);
   }
 }
+
+/** A sampling reply as its readers use it, its trial records composed. */
+export type TaskTrialSample = Omit<TaskTrialSampleResponse, 'drawn'> & { readonly drawn: Composed<TaskTrialSampleResponse['drawn']> };

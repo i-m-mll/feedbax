@@ -52,14 +52,25 @@ def test_installed_cache_writes_one_whole_entry_and_another_process_hits_it(tmp_
     assert entry.stat().st_mtime > 1_000, "the hit did not go through the Feedbax cache"
 
 
-def test_eviction_keeps_recent_entries_and_removes_debris(tmp_path):
+def test_entries_are_read_only_by_the_writer_codec(tmp_path):
+    zlib = jax_cache._entry_cache(tmp_path, "zlib")
+    zstd = jax_cache._entry_cache(tmp_path, "zstd")
+    (tmp_path / "key-cache").write_bytes(b"legacy entry")
+    zlib.put("key", b"zlib executable")
+    assert zstd.get("key") is None
+    zstd.put("key", b"zstd executable")
+    assert zlib.get("key") == b"zlib executable"
+    assert zstd.get("key") == b"zstd executable"
+
+
+def test_eviction_keeps_recent_entries_across_codecs_and_removes_debris(tmp_path):
     directory = tmp_path / "cache"
     directory.mkdir()
-    cache = jax_cache._entry_cache(directory)
-    for index in range(4):
-        (directory / f"k{index}-cache").write_bytes(b"x" * 100)
-        os.utime(directory / f"k{index}-cache", (1_000 + index, 1_000 + index))
-    assert cache.get("k0") == b"x" * 100
+    caches = {codec: jax_cache._entry_cache(directory, codec) for codec in ("zlib", "zstd")}
+    for index, codec in enumerate(("zlib", "zstd", "zlib", "zstd")):
+        caches[codec].put(f"k{index}", b"x" * 100)
+        os.utime(directory / f"k{index}-{codec}-cache", (1_000 + index, 1_000 + index))
+    assert caches["zlib"].get("k0") == b"x" * 100
     dead = subprocess.Popen([sys.executable, "-c", "pass"])
     dead.wait()
     (directory / f"k9-cache.{dead.pid}.0000.tmp").write_bytes(b"partial")
@@ -70,4 +81,4 @@ def test_eviction_keeps_recent_entries_and_removes_debris(tmp_path):
 
     jax_cache.evict(directory, max_size=250)
 
-    assert sorted(path.name for path in directory.iterdir()) == sorted(["k0-cache", "k3-cache", live.name])
+    assert sorted(path.name for path in directory.iterdir()) == sorted(["k0-zlib-cache", "k3-zstd-cache", live.name])

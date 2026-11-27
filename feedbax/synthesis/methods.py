@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from feedbax.contracts.expression_values import Problem
     from feedbax.contracts.model_address import ModelAddress
     from feedbax.dataset import Dataset
+    from feedbax.execution.trial_resolution import PreparedTrialExecution
     from feedbax.objectives.document import ObjectiveExecutor
     from feedbax.runtime.graph import Graph
     from feedbax.tasks.document import TrialSource
@@ -30,12 +31,24 @@ class ParameterSlot:
 
 @dataclass(frozen=True)
 class SynthesisProblem:
-    graph: Graph
-    task: TrialSource
-    objective: ObjectiveExecutor
+    prepared: PreparedTrialExecution
     slots: Mapping[str, ParameterSlot]
     """Parameter layouts by canonical ModelAddress text."""
     target: ModelAddress
+
+    @property
+    def graph(self) -> Graph:
+        return self.prepared.executable.graph
+
+    @property
+    def task(self) -> TrialSource:
+        return self.prepared.execution.task
+
+    @property
+    def objective(self) -> ObjectiveExecutor:
+        objective = self.prepared.objective
+        assert objective is not None
+        return objective
 
 
 @dataclass(frozen=True)

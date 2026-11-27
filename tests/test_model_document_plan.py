@@ -29,6 +29,7 @@ from feedbax.contracts.graph import StudioTaskBindingSpec
 from feedbax.examples import load_shipped_projects
 from feedbax.contracts.jobs import JobStatus
 from feedbax.component_registry import ComponentRegistry
+from tests.support.trial_replay import trial_rows
 from tests.support.component_owners import register_owners
 from feedbax.contracts.model_document import ModelComponent, ModelDocument
 from feedbax.contracts.stored_model import StoredModelDocument, authored_model_payload, stored_model_component
@@ -360,7 +361,7 @@ def test_intervention_window_field_edits_and_sweeps_in_the_authored_unit(tmp_pat
             address = ModelAddress.model_validate(owner).to_text()
             first = round(start.value / documents.model.step_seconds)
             active = [first, first + 1]
-            for trial in draw["drawn"]["trials"]:
+            for trial in trial_rows(draw["drawn"]):
                 assert np.flatnonzero(trial["intervention_windows"][address]).tolist() == active
             batch = client.post(route, json=body | {"aggregate": True})
             assert batch.status_code == 200, batch.text

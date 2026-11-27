@@ -1,5 +1,6 @@
 """Selected-run authoring uses the same task and objective as local Host."""
 
+import json
 
 from copy import deepcopy
 from dataclasses import replace
@@ -27,6 +28,7 @@ from feedbax.tasks.registry import PythonTaskRegistry
 from feedbax.web.app import create_app
 from feedbax.web.services import project_plan as window_service
 from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.trial_replay import trial_rows
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_document_task_parity import _model_payload
 from tests.test_document_train_pair import authored_documents, document_project
@@ -90,6 +92,21 @@ def test_task_pairing_prefers_the_matching_signal_id(tmp_path, competing_label):
         assert (target.signal_id, target.explicit) == ("target_pos", False)
         assert not view.problems
         assert folders.read_plan("implicit-binding", revision=None).plan.row(run).request_id == original.row(run).request_id
+
+
+def test_evaluate_of_a_synthesized_controller_shows_its_authored_task_names(tmp_path):
+    project = load_shipped_projects()["point-mass-reaching"]
+    folders = ProjectFolderService(tmp_path)
+    _save_project(folders, "reaching", project)
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        response = client.post("/api/projects/reaching/authoring/trials", json={
+            "revision": folders.read("reaching").revision,
+            "run": {"variant": "default", "step": "controller-reaches", "row": "default"},
+        })
+        assert response.status_code == 200, response.text
+        view = StudioTrialAuthoring.model_validate(response.json())
+        assert [(variable.id, variable.name) for variable in view.variables] == [("goal", "Goal")]
+        assert [(signal.id, signal.name) for signal in view.signals] == [("reference", "Reference")]
 
 
 @pytest.mark.parametrize("rename", ["signal", "root input"])
@@ -430,14 +447,17 @@ def test_revision_bound_task_and_objective_edits_run_on_host(private_host, tmp_p
             "input_bindings": {"task-input": "reach_target"}, "count": 1,
         })
         assert sample.status_code == 200, sample.text
-        np.testing.assert_allclose(sample.json()["drawn"]["trials"][0]["inputs"]["reach_target"], [[0.22, 0]] * 12)
+        np.testing.assert_allclose(trial_rows(sample.json()["drawn"])[0]["inputs"]["reach_target"], [[0.22, 0]] * 12)
 
         def submit(selected, name):
             response = client.post(f"/api/projects/{project}/train-runs", json={
                 "run_keys": [selected], "revision": revision, "token": token(name),
             })
             assert response.status_code == 202, response.text
-            item, = response.json()["items"]
+            item, = (
+                item for item in response.json()["items"]
+                if json.loads(item["run_key"].split("/elements/")[0])[1] == selected["step"]
+            )
             assert item["disposition"] == "admitted", item
             return item["job_id"]
 
@@ -929,7 +949,7 @@ def test_two_set_entries_at_one_intervention_are_recorded_apart(tmp_path):
         sample = client.post("/api/execution/task-trials/sample", json=body)
     assert sample.status_code == 200, sample.text
     onsets = {}
-    for trial in sample.json()["drawn"]["trials"]:
+    for trial in trial_rows(sample.json()["drawn"]):
         (active,) = [key for key, window in trial["intervention_windows"].items() if any(window)]
         onsets.setdefault(SetInterventionKey.model_validate_json(active).entry, set()).add(
             trial["intervention_windows"][active].index(True))
@@ -959,7 +979,7 @@ def test_trial_authoring_shows_authored_fields_for_a_windowed_set_entry(tmp_path
         response = client.post(f"/api/projects/{project}/authoring/trials", json=body)
         sample = client.post("/api/execution/task-trials/sample", json=body | {"project_id": project, "nominal": True})
         assert sample.status_code == 200, sample.text
-        trial, = sample.json()["drawn"]["trials"]
+        trial, = trial_rows(sample.json()["drawn"])
         window, = trial["intervention_windows"].values()
         assert [index for index, active in enumerate(window) if active] == list(range(10, 15))
     assert response.status_code == 200, response.text
@@ -1452,7 +1472,7 @@ def test_until_scene_ends_at_entry_after_holding_or_at_limit(tmp_path, condition
     assert response.status_code == 200, response.text
     data = response.json()
     assert data["drawn"]["kind"] == "trials", data["drawn"]
-    (trial,) = data["drawn"]["trials"]
+    (trial,) = trial_rows(data["drawn"])
     assert [(cue["start"], cue["end"], cue["outcome"]) for cue in trial["timeline"]] == [
         (0, boundary, outcome), (boundary, boundary + 2, 1),
     ]

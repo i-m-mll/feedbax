@@ -27,6 +27,7 @@ from feedbax.project_environment import PackageAvailability
 from feedbax.examples import ShippedExample
 from feedbax.project_folder import (
     ProjectFileExists as ProjectFileExists,
+    ProjectFileRevisionUnavailable as ProjectFileRevisionUnavailable,
     ProjectFolder,
     ProjectFolderLocation,
     ProjectFolderInvalid as ProjectFolderInvalid,

@@ -3,8 +3,8 @@
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Literal
 
-from feedbax.contracts.dataset import FieldDescriptor, TrialFigureTime
-from feedbax.contracts.expression_values import LENGTH, ScopedValue, ValueType
+from feedbax.contracts.dataset import FieldDType, FieldDescriptor, TrialFigureTime
+from feedbax.contracts.expression_values import LENGTH, ScopedValue, ValueBase, ValueType
 from feedbax.contracts.operation import DatasetPort
 from feedbax.contracts.request_refs import BestRank, ContentRef, ProductRef, UpdateSeriesMember, is_synthesized_model_product
 from feedbax.contracts.retained_state import RetainedStateField
@@ -13,7 +13,10 @@ from feedbax.contracts.task_document import Signal
 
 
 type UpdateAxis = Literal["checkpoint", "update"]
-XY = FieldDescriptor(dims=("xy",))
+XY = FieldDescriptor(dims=("xy",), dtype="text")
+_SIGNAL_DTYPES: dict[ValueBase, FieldDType] = {
+    ValueBase.REAL: "float", ValueBase.INTEGER: "int", ValueBase.BOOLEAN: "bool",
+}
 
 
 def rollout_update_axis(subject: ContentRef | ProductRef | BestRank) -> UpdateAxis | None:
@@ -32,21 +35,21 @@ def rollout_signal_field(
     key = semantic_key("task", "output", (), signal_id)
     axes = (*leading, "trial", "transition")
     if type_.shape == (2,) and type_.dimensions == LENGTH:
-        return key, FieldDescriptor(dims=(*axes, "xy"), units="m", frame="world")
+        return key, FieldDescriptor(dims=(*axes, "xy"), dtype=_SIGNAL_DTYPES[type_.base], units="m", frame="world")
     components = tuple(f"{key}:axis{index}" for index in range(len(type_.shape)))
-    return key, FieldDescriptor(dims=(*axes, *components))
+    return key, FieldDescriptor(dims=(*axes, *components), dtype=_SIGNAL_DTYPES[type_.base])
 
 
 def rollout_coordinates(update_axis: UpdateAxis | None) -> dict[str, FieldDescriptor]:
     time = TrialFigureTime()
-    coordinates = {} if update_axis is None else {update_axis: FieldDescriptor(dims=(update_axis,))}
+    coordinates = {} if update_axis is None else {update_axis: FieldDescriptor(dims=(update_axis,), dtype="int")}
     return {
         **coordinates,
-        "condition": FieldDescriptor(dims=("condition",)),
-        "trial": FieldDescriptor(dims=("trial",)),
-        "state_time": FieldDescriptor(dims=("state_time",), units="s", trial_time=time),
-        "transition_start": FieldDescriptor(dims=("transition",), units="s", trial_time=time),
-        "transition_end": FieldDescriptor(dims=("transition",), units="s", trial_time=time),
+        "condition": FieldDescriptor(dims=("condition",), dtype="text"),
+        "trial": FieldDescriptor(dims=("trial",), dtype="text"),
+        "state_time": FieldDescriptor(dims=("state_time",), dtype="float", units="s", trial_time=time),
+        "transition_start": FieldDescriptor(dims=("transition",), dtype="float", units="s", trial_time=time),
+        "transition_end": FieldDescriptor(dims=("transition",), dtype="float", units="s", trial_time=time),
     }
 
 

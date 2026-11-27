@@ -49,10 +49,11 @@ from feedbax.contracts.receipt_validity import ReceiptValidity, ValidityAcceptan
 from feedbax.contracts.trial_clock import StudioSavedFigureMeanRequest
 from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.host import HostError
-from feedbax.jobs import JobConflict, JobNotFound, JobService
+from feedbax.jobs import JobConflict, JobNotFound, JobService, TrainsUnconfirmed
 from feedbax.orchestration.session import SessionError
 from feedbax.web.api.projects import ProjectRevisionWatch, _project_response
 from feedbax.web.services.job_activity import FollowerStopped, JobActivity
+from feedbax.web.services.project_plan import admit_run_selection
 from feedbax.web.services.remote_runs import StudioRemoteRuns
 
 
@@ -111,16 +112,16 @@ def run_saved_train(
     folders = request.app.state.project_folders
 
     def admit() -> StudioJobSubmission:
-        reviewed = folders.read_plan(project_id, revision=body.revision)
-        return _jobs(request).submit_plan(
-            folders, reviewed,
-            run_keys=[RunKey(key.variant, key.step, key.row) for key in body.run_keys],
-            token=body.token,
-            reuse_completed=body.reuse_completed,
+        reviewed = request.app.state.project_plan.read(project_id, revision=body.revision)
+        return admit_run_selection(
+            reviewed, [RunKey(key.variant, key.step, key.row) for key in body.run_keys], folders, _jobs(request),
+            token=body.token, start_trains={RunKey(key.variant, key.step, key.row) for key in body.start_trains},
         )
 
     try:
         submission = _project_response(response, admit)
+    except TrainsUnconfirmed as exc:
+        raise HTTPException(409, detail=exc.refusal.model_dump(mode="json")) from exc
     except JobConflict as exc:
         raise HTTPException(409, detail=str(exc)) from exc
     except HostError as exc:
@@ -178,7 +179,7 @@ def quote_saved_run(
     remote = _remote_runs(request)
 
     def quote() -> StudioMachineQuote:
-        reviewed = request.app.state.project_folders.read_plan(project_id, revision=body.revision)
+        reviewed = request.app.state.project_plan.read(project_id, revision=body.revision)
         return remote.quote(reviewed, body)
 
     try:

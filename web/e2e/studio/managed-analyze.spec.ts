@@ -98,7 +98,8 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@rou
   const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
   const graph = (saved: StudioProjectSnapshot) => payloadOf(saved, 'analysis', analysisDocumentSchemaId);
   const summary = (saved: StudioProjectSnapshot) => {
-    const figure = graph(saved).views?.['velocity-summary']?.figure;
+    const view = graph(saved).views?.['velocity-summary'];
+    const figure = view && 'figure' in view ? view.figure : undefined;
     if (!figure || !('layers' in figure)) throw new Error('The Analysis has no Velocity Summary figure of its own');
     return figure;
   };

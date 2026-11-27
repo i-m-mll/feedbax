@@ -1569,7 +1569,7 @@ class Store:
     @inspect_without_recording()
     def _project_checkpoints(
         self, rows: list[dict], project: str, root: str, requests: list[str], *, include_producers: bool,
-    ) -> tuple[dict, dict, dict]:
+    ) -> tuple[dict, dict, dict, dict]:
         from feedbax.host.current_checkpoints import CurrentCheckpoints
 
         view = self._success_view(root)
@@ -1577,12 +1577,14 @@ class Store:
         wanted = set(requests)
         producers = {}
         held = {}
+        retained = {}
         if include_producers:
             for request in {job["request"] for job in rows if job["request"].startswith("train:")}:
                 if (anchor := selection.native_anchor(request)) is not None:
                     producers[request] = anchor
-                    if (coordinates := self._finished_checkpoints(anchor)) is not None:
-                        held[request] = list(coordinates)
+                    if (saved := self._saved_checkpoints(anchor)) is not None:
+                        succeeded, coordinates = saved
+                        (held if succeeded else retained)[request] = list(coordinates)
         differences = {}
         for job in rows:
             if (
@@ -1601,11 +1603,10 @@ class Store:
                 launch = json.loads(self.get(job["id"])["launch"])
             if (difference := selection.compare(receipt, launch)) is not None:
                 differences[job["id"]] = difference.model_dump(mode="json")
-        return differences, producers, held
+        return differences, producers, held, retained
 
-    def _finished_checkpoints(self, anchor: str) -> tuple[int, ...] | None:
-        """The checkpoint coordinates a Train lineage published on its way to success; None while no attempt of it
-        has succeeded or one is still live, since it may yet publish more."""
+    def _saved_checkpoints(self, anchor: str) -> tuple[bool, tuple[int, ...]] | None:
+        """Report a Train lineage's published coordinates and whether its selected tip succeeded."""
         lineage = {
             row["id"]: row for row in self.db.execute(
                 """WITH RECURSIVE lineage(id) AS (
@@ -1616,15 +1617,19 @@ class Store:
                 (anchor,),
             )
         }
-        if any(row["state"] in LIVE_STATES for row in lineage.values()):
+        tips = tuple(reversed(lineage.values()))
+        tip = next((row for row in tips if row["state"] in LIVE_STATES), None)
+        if tip is None:
+            tip = next((row for row in tips if row["state"] == "succeeded"), None)
+        if tip is None:
+            tip = next((row for row in tips if row["state"] in {"stopped", "failed", "interrupted"}), None)
+        if tip is None:
             return None
-        tip = next((row for row in reversed(lineage.values()) if row["state"] == "succeeded"), None)
+        succeeded = tip["state"] == "succeeded"
         path = []
         while tip is not None:
             path.append(tip)
             tip = lineage.get(tip["continues"]) if tip["continues"] is not None else None
-        if not path:
-            return None
         held = set()
         upper = None
         for attempt in path:
@@ -1637,7 +1642,7 @@ class Store:
                 if lower < coordinate and (upper is None or coordinate <= upper):
                     held.add(coordinate)
             upper = lower
-        return tuple(sorted(held))
+        return succeeded, tuple(sorted(held))
 
     def jobs_snapshot(
         self, *, record_keys: list[str] | None = None, checkpoint_progress_root: str | None = None,
@@ -1676,12 +1681,13 @@ class Store:
             project = filters.get("project")
             if project is None:
                 raise HostError("invalid_request", "Checkpoint admission requires one project.")
-            differences, producers, held = self._project_checkpoints(
+            differences, producers, held, retained = self._project_checkpoints(
                 snapshot["jobs"], project, *checkpoint_admission,
                 include_producers=bool(filters.get("include_launch")),
             )
             snapshot.update(
                 checkpoint_differences=differences, checkpoint_producers=producers, finished_checkpoints=held,
+                retained_checkpoints=retained,
             )
         if attempt_addresses is not None:
             if (project := filters.get("project")) is None:

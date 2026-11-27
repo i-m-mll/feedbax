@@ -6,7 +6,7 @@ import json
 from pydantic import BaseModel
 
 from feedbax.bin.project_commands import CommandOutput
-from feedbax.contracts.studio_authoring import StudioAuthoringCatalog
+from feedbax.contracts.studio_authoring import AuthoringCatalog
 from feedbax.application.composition import load_application
 
 
@@ -17,7 +17,7 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _select(catalog: StudioAuthoringCatalog, selector: str) -> tuple[str, str]:
+def _select(catalog: AuthoringCatalog, selector: str) -> tuple[str, str]:
     aliases = {
         entry.schema_id: name
         for name, entry in catalog.document_families.items()

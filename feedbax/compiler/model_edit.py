@@ -44,6 +44,7 @@ type Record = dict[str, Any]
 type Direction = Literal["input", "output", "physical"]
 
 _EMPTY_BOUNDARY_PORT = "__new_port__"
+_COPY_OFFSET = 36
 
 
 @dataclass(frozen=True)
@@ -163,6 +164,15 @@ def _new_port(owner: Record, direction: Direction, name: str, port: Port, *, key
     }
     _port_list(owner, direction).append(value)
     return value
+
+
+def _grid_position(index: int) -> edits.ModelPosition:
+    """The Model canvas grid for components without a stored or arranged position."""
+    return edits.ModelPosition(x=245 + 235 * (index % 4), y=38 + 160 * (index // 4))
+
+
+def _offset_copy(position: edits.ModelPosition) -> edits.ModelPosition:
+    return edits.ModelPosition(x=position.x + _COPY_OFFSET, y=position.y + _COPY_OFFSET)
 
 
 def _copy_endpoint(end: Record, ids: dict[str, str]) -> Record:
@@ -881,9 +891,14 @@ class ModelEditDraft:
                     relative = address.model_copy(update={"composites": relative_path})
                     relative_entries[relative.to_text()] = value
             layout[name] = relative_entries
+        components = {}
+        for index, (key, component) in enumerate(graph["components"].items()):
+            if key in ids:
+                components[key] = component
+                relative = _address((), "component", id=key)
+                layout["positions"].setdefault(relative.to_text(), _grid_position(index))
         return edits.ModelClipboard.model_validate({
-            "components": {key: graph["components"][key] for key in ids},
-            "wires": wires, "connections": connections, **layout,
+            "components": components, "wires": wires, "connections": connections, **layout,
         })
 
     def paste(self, address: ModelAddress, clipboard: edits.ModelClipboard) -> None:
@@ -892,12 +907,16 @@ class ModelEditDraft:
         if data["connections"] and "connections" not in graph:
             raise _Refusal(address, "destination graph cannot hold physical connections")
         ids: dict[str, str] = {}
-        for old, component in data["components"].items():
+        for index, (old, component) in enumerate(data["components"].items(), len(graph["components"])):
             self.require_physical_placement(address, graph, component)
             key = _id(graph)
             graph["components"][key] = component
             ids[old] = key
-            self.changed.append(_address(address.composites, "component", id=key))
+            copied = _address(address.composites, "component", id=key)
+            original = _address((), "component", id=old)
+            position = clipboard.positions.get(original.to_text())
+            self.positions[copied.to_text()] = _offset_copy(position) if position is not None else _grid_position(index)
+            self.changed.append(copied)
         wire_ids: dict[str, str] = {}
         for collection, ends in (("wires", ("source", "target")), ("connections", ("a", "b"))):
             for old_id, edge in data[collection].items():
@@ -918,9 +937,13 @@ class ModelEditDraft:
                     first, *rest = old.composites
                     new = old.model_copy(update={"composites": (*address.composites, ids[first], *rest)})
                 elif not old.composites and old.element.kind == "component" and old.element.id in ids:
+                    if name == "positions":
+                        continue
                     new = _address(address.composites, "component", id=ids[old.element.id])
                 elif not old.composites and old.element.kind == "wire" and old.element.id in wire_ids:
                     new = _address(address.composites, "wire", id=wire_ids[old.element.id])
+                    if name == "waypoints":
+                        value = tuple(_offset_copy(point) for point in value)
                 else:
                     raise _Refusal(address, "clipboard layout is outside the copied selection")
                 entries[new.to_text()] = value
@@ -951,6 +974,13 @@ class ModelEditDraft:
         if graph["physical_domain"] is not None:
             raise _Refusal(command.selection[0], "Group requires a Graph interior")
         group_id = _id(graph)
+        group_address = _address(scope, "component", id=group_id)
+        member_positions = (
+            self.positions.get(_address(scope, "component", id=key).to_text()) or _grid_position(index)
+            for index, key in enumerate(graph["components"])
+            if key in ids
+        )
+        self.positions[group_address.to_text()] = min(member_positions, key=lambda point: (point.y, point.x))
         child = CompositeComponent(
             kind="composite", name=command.name, ports=ModelPorts(), interior=GraphInterior(),
         ).model_dump(mode="json")
@@ -993,7 +1023,7 @@ class ModelEditDraft:
             key: key for key in interior["wires"] if key not in graph["wires"]
         })
         self.changed.extend(command.selection)
-        self.changed.append(_address(scope, "component", id=group_id))
+        self.changed.append(group_address)
 
     def _ungroup_wiring(self, address: ModelAddress) -> _UngroupWiring:
         graph, component = self.component(address)
@@ -1402,6 +1432,34 @@ def review_model_connections(
     )
 
 
+def _place_cards(edit: ModelEditDraft, operation: edits.PlaceCards) -> ModelAddress:
+    primary = operation.placements[0].address
+    for placement in operation.placements:
+        address = placement.address
+        if address.composites != primary.composites:
+            raise _Refusal(address, "select components of one graph")
+        if address.element.kind in ("inputs", "outputs"):
+            if placement.flipped:
+                raise _Refusal(address, "Inputs and Outputs are not flipped")
+            edit.context(address)
+        else:
+            edit.component(address)
+        key = address.to_text()
+        if placement.position is not None:
+            edit.positions[key] = placement.position
+        if placement.flipped is True:
+            edit.flipped[key] = True
+        elif placement.flipped is False:
+            edit.flipped.pop(key, None)
+        edit.changed.append(address)
+    for wire in operation.rerouted:
+        _, graph = edit.context(wire)
+        if wire.composites != primary.composites or wire.element.kind != "wire" or wire.element.id not in graph["wires"]:
+            raise _Refusal(wire, "Wire does not exist")
+        edit.waypoints.pop(wire.to_text(), None)
+    return primary
+
+
 def apply_model_edit(
     state: edits.ModelEditState,
     command: edits.ModelEditCommand,
@@ -1425,6 +1483,9 @@ def apply_model_edit(
     clipboard = None
     primary = _address((), "graph")
     try:
+        if command.arrangement is not None:
+            _place_cards(edit, command.arrangement)
+            edit.changed.clear()
         match operation:
             case edits.AddComponent(graph=primary) | edits.InsertComponentOnWire(address=primary):
                 if isinstance(component := operation.component, edits.RegisteredComponent):
@@ -1437,24 +1498,8 @@ def apply_model_edit(
                     edit.add_component(operation, definition)
                 else:
                     edit.insert_component(operation, definition)
-            case edits.MoveCards(placements=placements):
-                primary = placements[0].address
-                for placement in placements:
-                    address = placement.address
-                    if address.composites != primary.composites:
-                        raise _Refusal(address, "select components of one graph")
-                    if address.element.kind in ("inputs", "outputs"):
-                        edit.context(address)
-                    else:
-                        edit.component(address)
-                    edit.positions[address.to_text()] = placement.position
-                    edit.changed.append(address)
-            case edits.FlipComponent(address=primary):
-                edit.component(primary)
-                key = primary.to_text()
-                if not edit.flipped.pop(key, False):
-                    edit.flipped[key] = True
-                edit.changed.append(primary)
+            case edits.PlaceCards():
+                primary = _place_cards(edit, operation)
             case edits.CollapseGraph(graph=primary, collapsed=collapsed):
                 edit.graph(primary)
                 if collapsed:

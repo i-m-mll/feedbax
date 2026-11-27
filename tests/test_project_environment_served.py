@@ -22,7 +22,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.project_folder import ProjectFolderLocation
 from tests.support.environment_project import (
-    OPERATION, PACKAGE_SOURCE, analysis_step, environment_project, trained_project,
+    COMPONENT, OPERATION, PACKAGE_SOURCE, analysis_step, environment_project, trained_project,
 )
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
@@ -78,9 +78,17 @@ class _Studio:
         status = self.status(steps)
         return status if all(found and found <= _SETTLED for found in status.values()) else None
 
-    def operations(self) -> set[str]:
-        catalog = self.get(f"{self.base}/projects/authoring/catalog")
-        return {entry.get("key") for entry in catalog["registries"]["operations"]["entries"]}
+    def components(self) -> set[str]:
+        return {entry["name"] for entry in self.get(f"{self.base}/components")["data"]["components"]}
+
+    def plans(self, step: str) -> bool:
+        try:
+            _, window = self.window()
+        except OSError:
+            return False
+        return any(row["key"]["step"] == step for row in window["rows"]) and not any(
+            problem["step"] == step for problem in window["problems"]
+        )
 
 
 @pytest.mark.round(
@@ -128,8 +136,8 @@ def test_studio_opened_on_a_uv_project_runs_its_package(tmp_path):
         original = source.read_text()
         source.write_text(original + "\n\n" + original[original.index("@operation"):original.index("class Readout")]
                           .replace("def speed(", "def speed_again("))
-        wait_until(lambda: f"{OPERATION}_again" in studio.operations())
         (folder / "steps" / "again.json").write_text(json.dumps(analysis_step(f"{OPERATION}_again", "evaluate")))
+        wait_until(lambda: studio.plans("again"))
         assert studio.run("again") == {"again": {"succeeded"}}
         assert host.ping()["pid"] == host_pid
 
@@ -175,11 +183,11 @@ def test_open_folder_from_studio_on_feedbax_alone_runs_the_folder_in_its_environ
     try:
         wait_until(lambda: studio.answering() or launcher.poll() is not None)
         assert launcher.poll() is None, (tmp_path / "launcher.log").read_text()
-        assert OPERATION not in studio.operations()
+        assert COMPONENT not in studio.components()
         with urlopen(Request(f"{studio.base}/projects/open-folder", method="POST"), timeout=HANG_SECONDS) as response:
             opened = json.load(response)
         assert opened == {"location": f"http://127.0.0.1:{frontend}/?{urlencode({'project': project_id})}"}
-        wait_until(lambda: studio.answering() and OPERATION in studio.operations())
+        wait_until(lambda: studio.answering() and COMPONENT in studio.components())
         assert studio.window()[1]["problems"] == []
         listed = {entry["project_id"]: entry["place"] for entry in studio.get(f"{studio.base}/projects")["projects"]}
         assert listed == {project_id: "opened"}

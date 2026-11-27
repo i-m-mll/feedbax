@@ -1,6 +1,7 @@
 import type { APIRequestContext } from '@playwright/test';
 import { expect, test } from './fixtures/studio';
 import type { StudioProjectSnapshot, TaskTrialSampleResponse } from '../../src/generated/studioContracts';
+import { composedDrawn } from '../../src/api/jobs';
 import { fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
 import { trialPopup } from './fixtures/controls';
 import { trialView } from './fixtures/trialFields';
@@ -19,7 +20,7 @@ async function routeTrials(request: APIRequestContext, snapshot: StudioProjectSn
     },
   });
   expect(response.ok(), await response.text()).toBe(true);
-  const { drawn } = await response.json() as TaskTrialSampleResponse;
+  const drawn = composedDrawn((await response.json() as TaskTrialSampleResponse).drawn);
   if (drawn.kind !== 'trials') throw new Error('The route answered an aggregate.');
   return drawn.trials;
 }

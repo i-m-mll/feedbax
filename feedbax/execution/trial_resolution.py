@@ -35,6 +35,7 @@ from feedbax.contracts.model_address import (
 )
 from feedbax.contracts.model_attachment import is_trial_binding
 from feedbax.contracts.model_document import GraphInterior, ModelDocument, SignalInput, SignalType
+from feedbax.contracts.model_occurrence import graph_leaf_specs
 from feedbax.contracts.model_values import component_model_facts
 from feedbax.contracts.project import json_pointer_parts
 from feedbax.contracts.task_document import PythonTaskSelection
@@ -307,7 +308,27 @@ def pair_trial_source(
         path=("model", *issue.address.stored_path()),
         model_address=issue.address,
     ) for issue in interface.signals.problems)
-    return TrialPair(interface, compiled, lowered, prototypes, bindings, (*links, *problems, *graph_problems), task, driven_defaults)
+    limits = _trial_step_problems(lowered, components, compiled.n_steps)
+    return TrialPair(interface, compiled, lowered, prototypes, bindings, (*links, *problems, *graph_problems, *limits), task, driven_defaults)
+
+
+def _trial_step_problems(
+    lowered: LoweredModelDocument, components: ComponentRegistry, steps: int,
+) -> Iterator[Problem]:
+    for path, node in graph_leaf_specs(lowered.graph):
+        facts = component_model_facts(node, components)
+        if facts is None or facts.trial_step_limit is None:
+            continue
+        limit = facts.trial_step_limit(node.params)
+        if limit is None or steps <= limit:
+            continue
+        address = ModelAddress(
+            composites=path[:-1], element=ComponentElement(kind="component", id=path[-1]),
+        )
+        yield Problem(
+            code=ProblemCode.STRUCTURE, path=("model", *address.stored_path()), model_address=address,
+            reason=f"The schedule has {limit} steps, but the Task needs {steps}.",
+        )
 
 
 def _task_model_output(leaf: ResolvedSignalLeaf) -> bool:

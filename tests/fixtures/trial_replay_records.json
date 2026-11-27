@@ -1,0 +1,50 @@
+{"cases": [
+    {
+      "records": [
+        {"inits": {}, "inputs": {"drive": [0.5, 0.5], "feedback": [1, 1]}, "present": {"drive": [true, true], "feedback": [true, false]}, "variables": {"activation": null, "bias": {}, "override": "present"}, "variable_defined": {}, "timeline": [{"epoch": "reach", "start": 0, "end": 2, "outcome": 1}], "terms": {"effort": {"problems": [], "steps": [true, true], "weights": null, "covered": true, "values": null, "value": null, "relations": [], "places": []}}, "states": {"position": {"units": null, "frame": "world", "samples": [[0.0, 0.0], [1.0, 0.0]]}}, "configurations": {}, "id": "near"},
+        {"inits": {}, "inputs": {"drive": [0.5, 0.5], "feedback": [1, 1]}, "present": {"drive": [true, true], "feedback": [true, false]}, "variables": {"activation": null, "bias": {}}, "variable_defined": {}, "timeline": [{"epoch": "reach", "start": 0, "end": 2, "outcome": 1}], "terms": {"effort": {"problems": [], "steps": [true, true], "weights": null, "covered": true, "values": null, "value": null, "relations": [], "places": []}}, "states": {"position": {"units": null, "frame": "world", "samples": [[0.0, 0.0], [2.0, 0.0]]}}, "configurations": {}, "id": "far"},
+        {"inits": {}, "inputs": {"drive": [0.5, 0.5], "feedback": [1, 2]}, "present": {"drive": [true, true], "feedback": [true, false]}, "variables": {"activation": null, "bias": {}}, "variable_defined": {}, "timeline": [{"epoch": "reach", "start": 0, "end": 2, "outcome": 1}], "terms": {"effort": {"problems": [], "steps": [true, true], "weights": null, "covered": true, "values": null, "value": null, "relations": [], "places": []}}, "states": {"position": {"units": null, "frame": "world", "samples": [[0.0, 0.0], [3.0, 0.0]]}}, "configurations": {}, "id": "middle"}
+      ],
+      "wire": {
+        "kind": "trials",
+        "shared": {
+          "inits": {},
+          "inputs": {"drive": [0.5, 0.5]},
+          "present": {"drive": [true, true], "feedback": [true, false]},
+          "variables": {"activation": null, "bias": {}},
+          "variable_defined": {},
+          "timeline": [{"epoch": "reach", "start": 0, "end": 2, "outcome": 1}],
+          "terms": {"effort": {"problems": [], "steps": [true, true], "weights": null, "covered": true, "values": null, "value": null, "relations": [], "places": []}},
+          "states": {"position": {"units": null, "frame": "world"}},
+          "configurations": {}
+        },
+        "trials": [
+          {"id": "near", "inputs": {"feedback": [1, 1]}, "states": {"position": {"samples": [[0.0, 0.0], [1.0, 0.0]]}}, "variables": {"override": "present"}},
+          {"id": "far", "inputs": {"feedback": [1, 1]}, "states": {"position": {"samples": [[0.0, 0.0], [2.0, 0.0]]}}},
+          {"id": "middle", "inputs": {"feedback": [1, 2]}, "states": {"position": {"samples": [[0.0, 0.0], [3.0, 0.0]]}}}
+        ]
+      }
+    },
+    {
+      "records": [
+        {"inits": {}, "inputs": {"drive": [0.5, 0.5], "feedback": [1, 1]}, "present": {"drive": [true, true], "feedback": [true, false]}, "variables": {"activation": null, "bias": {}, "override": "present"}, "variable_defined": {}, "timeline": [{"epoch": "reach", "start": 0, "end": 2, "outcome": 1}], "terms": {"effort": {"problems": [], "steps": [true, true], "weights": null, "covered": true, "values": null, "value": null, "relations": [], "places": []}}, "states": {"position": {"units": null, "frame": "world", "samples": [[0.0, 0.0], [1.0, 0.0]]}}, "configurations": {}, "id": "near"}
+      ],
+      "wire": {
+        "kind": "trials",
+        "shared": {
+          "inits": {},
+          "inputs": {"drive": [0.5, 0.5], "feedback": [1, 1]},
+          "present": {"drive": [true, true], "feedback": [true, false]},
+          "variables": {"activation": null, "bias": {}, "override": "present"},
+          "variable_defined": {},
+          "timeline": [{"epoch": "reach", "start": 0, "end": 2, "outcome": 1}],
+          "terms": {"effort": {"problems": [], "steps": [true, true], "weights": null, "covered": true, "values": null, "value": null, "relations": [], "places": []}},
+          "states": {"position": {"units": null, "frame": "world", "samples": [[0.0, 0.0], [1.0, 0.0]]}},
+          "configurations": {}
+        },
+        "trials": [
+          {"id": "near"}
+        ]
+      }
+    }
+]}

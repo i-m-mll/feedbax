@@ -1,7 +1,7 @@
 import { studioName } from '@/components/activity/studioVocabulary';
 import type { PlanRunView, PlanStepView } from '@/features/pipeline/planView';
 import type {
-  CreateNamedDocument, CreateNamedStep, ReportDocument, StepReference, StudioProjectWindowMapElement, StudioSavedTrainRuns,
+  CreateNamedDocument, CreateNamedStep, ReportBlock, ReportDocument, StepReference, StudioProjectWindowMapElement, StudioSavedTrainRuns,
 } from '@/generated/studioContracts';
 import { ProjectEditConflictError, type ProjectEditController } from './projectEditController';
 
@@ -46,26 +46,38 @@ export function createAnalyze(editor: ProjectEditController, revision: string, s
   });
 }
 
-export type ReportFigureSource = Omit<StudioProjectWindowMapElement, 'figure'> & {
-  figure: NonNullable<StudioProjectWindowMapElement['figure']>;
+/** An Analyze view a Report can place: a figure or a table, with the reference a Report binds to its product. */
+export type ReportViewSource = Omit<StudioProjectWindowMapElement, 'view'> & {
+  view: NonNullable<StudioProjectWindowMapElement['view']>;
 };
+export type ReportViewKind = 'figure' | 'table';
 
-export function isReportFigureSource(element: StudioProjectWindowMapElement): element is ReportFigureSource {
-  return !!element.figure;
+export function isReportViewSource(element: StudioProjectWindowMapElement): element is ReportViewSource {
+  return !!element.view;
 }
 
-export function reportFigureRole(source: ReportFigureSource) {
-  return 'figure-' + source.name;
+/** Whether the view's product is a figure or a table. */
+export function reportViewKind(source: ReportViewSource): ReportViewKind {
+  return source.view.product === 'table' ? 'table' : 'figure';
 }
 
-export function createReport(editor: ProjectEditController, revision: string, source: ReportFigureSource, title: string) {
+export function reportViewRole(source: ReportViewSource) {
+  return reportViewKind(source) + '-' + source.name;
+}
+
+/** The block that places the view bound to `role`. */
+export function reportViewBlock(kind: ReportViewKind, role: string): ReportBlock {
+  return kind === 'table' ? { table: role } : { figure: role };
+}
+
+export function createReport(editor: ProjectEditController, revision: string, source: ReportViewSource, title: string) {
   const schema = 'feedbax.report_document.v1';
-  const role = reportFigureRole(source);
-  const payload: ReportDocument = { title, blocks: [{ figure: role }] };
+  const role = reportViewRole(source);
+  const payload: ReportDocument = { title, blocks: [reportViewBlock(reportViewKind(source), role)] };
   return createManagedStep(editor, revision, source.key.step, {
     schema,
     payload,
   }, {
-    kind: 'report', inputs: { [role]: source.figure },
+    kind: 'report', inputs: { [role]: source.view },
   });
 }

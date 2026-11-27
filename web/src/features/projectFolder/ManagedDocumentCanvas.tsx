@@ -4,7 +4,8 @@ import {
 } from '@xyflow/react';
 import { memo, useMemo, useRef, type ReactNode, type Ref } from 'react';
 import { studioAccessibleName, studioRunStatus } from '@/components/activity/studioVocabulary';
-import { clearSpot, roundedPath, route, separate, type Box, type Point } from '@/components/canvas/cardGeometry';
+import { clearSpot, roundedPath, separate, type Box, type Point } from '@/components/canvas/cardGeometry';
+import { WireRoutes, useWireRoute } from '@/components/canvas/wireRoutes';
 import { StudioCanvas, type CanvasViewport } from '@/components/canvas/StudioCanvas';
 import { CommandContextMenu } from '@/components/pipeline/CommandContextMenu';
 import { useCarryTarget, type CarryKind } from '@/components/ui/carry';
@@ -59,6 +60,7 @@ const cardWidth = (name: string) => Math.max(150, 56 + name.length * 8);
 /** The space kept between cards, wide enough for a wire to pass between them clear of both. */
 const cardGap = 40;
 const wiring = { clearance: 10, bend: 40 };
+const wireGap = 5;
 const labelSize = (label: string) => ({ width: label.length * 7 + 16, height: 20 });
 
 type WireData = { cards: readonly Box[] };
@@ -76,15 +78,14 @@ function labelPoint(points: readonly Point[], label: string, cards: readonly Box
 /** A wire leaving its source's right side and entering its target's left side, around the cards where they leave room. */
 const Wire = memo(function Wire({ id, data, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, label, style, markerEnd,
   interactionWidth, labelStyle, labelShowBg, labelBgStyle, labelBgPadding, labelBgBorderRadius }: EdgeProps<Edge<WireData>>) {
+  const points = useWireRoute(id);
   const drawn = useMemo(() => {
-    const cards = data?.cards ?? [];
-    const points = route(cards, { x: sourceX, y: sourceY }, { x: targetX, y: targetY }, wiring);
     if (!points) {
       const [path, x, y] = getSmoothStepPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, borderRadius: 6 });
       return { path, at: { x, y } };
     }
-    return { path: roundedPath(points), at: typeof label === 'string' ? labelPoint(points, label, cards) : points[0] };
-  }, [data?.cards, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, label]);
+    return { path: roundedPath(points), at: typeof label === 'string' ? labelPoint(points, label, data?.cards ?? []) : points[0] };
+  }, [points, data?.cards, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, label]);
   return <BaseEdge id={id} path={drawn.path} style={style} markerEnd={markerEnd} interactionWidth={interactionWidth}
     label={label} labelX={drawn.at.x} labelY={drawn.at.y} labelStyle={labelStyle} labelShowBg={labelShowBg}
     labelBgStyle={labelBgStyle} labelBgPadding={labelBgPadding} labelBgBorderRadius={labelBgBorderRadius} />;
@@ -110,8 +111,10 @@ type CanvasProps = {
   drop?: { kind: CarryKind<LibraryItem>; place(id: string, point: PresentationPosition): void };
 };
 
+const everyWire = () => true;
+
 export function ManagedDocumentCanvas(props: CanvasProps) {
-  return <ReactFlowProvider><Canvas {...props} /></ReactFlowProvider>;
+  return <ReactFlowProvider><WireRoutes wiring={wiring} gap={wireGap} routes={everyWire}><Canvas {...props} /></WireRoutes></ReactFlowProvider>;
 }
 
 const labelPlate: [number, number] = [8, 3];

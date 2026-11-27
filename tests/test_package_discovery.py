@@ -25,6 +25,7 @@ from feedbax.host.light_jobs import AdmittedDeclaration, LightDelivery, publish_
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset, publish_dataset
 from feedbax.persistence.effective_success import SuccessView, store_request
+from feedbax.web.api.components import router as component_router
 from feedbax.web.api.figures import router as figure_router
 from feedbax.web.api.projects import router
 from feedbax.application.composition import load_application
@@ -49,6 +50,7 @@ def test_installed_package_appears_in_cli_and_studio_catalogs(installed_site, mo
     state = load_application()
     app = FastAPI()
     app.include_router(router)
+    app.include_router(component_router, prefix="/api/components")
     app.include_router(figure_router, prefix="/api/figures")
     app.state.bootstrap_state = state
     app.state.rules = None
@@ -58,9 +60,12 @@ def test_installed_package_appears_in_cli_and_studio_catalogs(installed_site, mo
     assert response.status_code == 200
     assert main(["describe"]) == 0
     catalog = response.json()
-    assert json.loads(capsys.readouterr().out) == catalog
+    described = json.loads(capsys.readouterr().out)
+    assert set(catalog["registries"]) == {"training_methods", "synthesis_methods", "python_tasks", "figure_templates"}
+    assert "document_families" not in catalog
+    assert len(response.content) <= 200_000
 
-    entries = catalog["registries"]
+    entries = described["registries"]
     for family, key in {
         "components": "entry_point_provider.ExternalGain",
         "python_tasks": "entry_point_provider.ExternalTrial",
@@ -80,6 +85,12 @@ def test_installed_package_appears_in_cli_and_studio_catalogs(installed_site, mo
         if family == "operations":
             assert entry["static_parameters"] == ["unit"]
             assert "default" not in entry["parameter_json_schema"]["properties"]["increments"]
+        if family in catalog["registries"]:
+            assert catalog["registries"][family] == registry
+
+    components = client.get("/api/components")
+    assert components.status_code == 200, components.text
+    assert any(entry["name"] == "entry_point_provider.ExternalGain" for entry in components.json()["data"]["components"])
 
     templates = client.get("/api/figures/templates")
     assert templates.status_code == 200

@@ -1226,6 +1226,7 @@
       "blocks": {
         "families": [
           "feedbax.contracts.report_document.ReportFigure",
+          "feedbax.contracts.report_document.ReportTable",
           "feedbax.contracts.report_document.ReportText"
         ]
       },
@@ -1243,6 +1244,12 @@
         "absent": null
       },
       "figure": {}
+    },
+    "feedbax.contracts.report_document.ReportTable": {
+      "caption": {
+        "absent": null
+      },
+      "table": {}
     },
     "feedbax.contracts.report_document.ReportText": {
       "markdown": {}
@@ -1519,7 +1526,13 @@
       }
     },
     "feedbax.contracts.request_specs.RenderRequestSpec": {
-      "document": {},
+      "document": {
+        "families": [
+          "feedbax.contracts.figure_document.FigureDocument",
+          "feedbax.contracts.table_document.TableDocument"
+        ],
+        "untagged_family": "feedbax.contracts.figure_document.FigureDocument"
+      },
       "names": {
         "absent": {}
       },
@@ -1577,6 +1590,23 @@
           "preserve",
           "reset"
         ]
+      }
+    },
+    "feedbax.contracts.table_document.TableColumn": {
+      "format": {
+        "absent": null
+      },
+      "header": {
+        "absent": null
+      },
+      "value": {}
+    },
+    "feedbax.contracts.table_document.TableDocument": {
+      "columns": {},
+      "dataset": {},
+      "rows": {},
+      "select": {
+        "absent": {}
       }
     },
     "feedbax.contracts.task_document.Cell": {

@@ -12,7 +12,7 @@ from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_t
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.project import RootDocument
-from feedbax.planner.project_plan import compile_project
+from feedbax.planner.project_plan import ElementKey, RunKey, compile_project
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
 from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID
@@ -74,11 +74,13 @@ def test_shipped_trial_examples_plan_train_and_score_validation(tmp_path):
     plan = compile_project(
         project, components=registries.components, functions=registries.expression_functions,
         python_tasks=registries.python_tasks, training_methods=registries.training_methods,
+        synthesis_methods=registries.synthesis_methods,
     )
     assert not plan.diagnostics, plan.diagnostics
-    assert {run.key.step for run in plan.runs} == _VALIDATION_COUNTS.keys()
+    train = [run for run in plan.runs if run.kind == "train"]
+    assert {run.key.step for run in train} == _VALIDATION_COUNTS.keys()
 
-    for run in plan.runs:
+    for run in train:
         name = run.key.step
         assert run.admission_problem is None, run.admission_problem
         request = decode_request(plan.requests[run.request_id], plan.documents.__getitem__).spec
@@ -155,3 +157,47 @@ def test_shipped_trial_examples_plan_train_and_score_validation(tmp_path):
                 [[.4, -.05], [-.21126046, .43746396], [.2117449, -.44091574], [.7, -.05], [.4, .2], [.7, .2]],
                 rtol=0, atol=1e-6,
             )
+
+
+def test_shipped_kick_report_binds_one_table_to_the_four_command_pulses():
+    project = load_shipped_projects()["point-mass-set-campaign"]
+    registries = new_application_registry_bundle()
+
+    def compile_campaign():
+        return compile_project(
+            project, components=registries.components, functions=registries.expression_functions,
+            python_tasks=registries.python_tasks, training_methods=registries.training_methods,
+            operations=registries.operations,
+        )
+
+    plan = compile_campaign()
+    assert not plan.diagnostics, plan.diagnostics
+    assert all(run.admission_problem is None for run in plan.runs)
+    kicks = [run for run in plan.runs if run.key.step == "kick-check"]
+    kick_ids = ["drift", "pulse-x-minus", "pulse-x-plus", "pulse-y-minus", "pulse-y-plus"]
+    assert [run.axis_keys["kick"] for run in kicks] == kick_ids
+
+    analysis = RunKey("default", "kick-analysis", "default")
+    table = plan.elements[ElementKey(analysis, "peak-by-kick")]
+    request = decode_request(plan.requests[table.request_id], plan.documents.__getitem__)
+    assert request.spec.document.rows == ("kick", "condition")
+    pulse_ids = kick_ids[1:]
+    assert list(request.spec.names["kick"]) == pulse_ids
+    operations = [plan.elements[ElementKey(analysis, name)] for name in ("aligned", "peaks")]
+    assert [binding.member.reference.request_id for binding in operations[0].inputs["states"]] == [
+        run.request_id for run in kicks if run.axis_keys["kick"] in pulse_ids
+    ]
+    assert operations[1].inputs["velocity"][0].member.reference.request_id == operations[0].request_id
+    assert table.inputs["summary"][0].member.reference.request_id == operations[1].request_id
+    (report,) = (run for run in plan.runs if run.key.step == "kick-report")
+    assert report.inputs["peaks"].member.reference.request_id == table.request_id
+    assert report.inputs["peaks"].member.reference.role == "table"
+
+    authored_table = project.documents["kick-analysis"].payload["views"]["peak-by-kick"]["table"]
+    authored_table["rows"] = ["condition"]
+    authored_table["columns"] = [column for column in authored_table["columns"] if column["value"] != "kick"]
+    refused = compile_campaign()
+    problem = next(problem for problem in refused.diagnostics if problem.element == table.key.name)
+    assert problem.path == "payload.views.peak-by-kick.table.columns.0.value"
+    assert "kick" in problem.detail
+    assert table.key not in refused.elements

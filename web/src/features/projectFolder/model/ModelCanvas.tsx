@@ -7,12 +7,13 @@ import {
   createContext, memo, useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState,
   type MouseEvent as ReactMouseEvent, type ReactNode, type Ref,
 } from 'react';
-import { Lock, Unlock, ChevronsDownUp, Type } from 'lucide-react';
+import { Lock, Unlock, ChevronsDownUp, Type, Workflow } from 'lucide-react';
 import { appTip } from '@window-shell/browser/tooltip';
 import { FieldProblem } from '@/components/ui/FieldProblem';
 import { studioAccessibleName, studioName } from '@/components/activity/studioVocabulary';
 import { CanvasStrip } from '@/components/canvas/CanvasStrip';
-import { roundedPath } from '@/components/canvas/cardGeometry';
+import { directRoute, roundedPath, route, type Heading } from '@/components/canvas/cardGeometry';
+import { WireRoutes, useWireRoute } from '@/components/canvas/wireRoutes';
 import { StudioCanvas, type CanvasViewport, type CanvasViewportCommand } from '@/components/canvas/StudioCanvas';
 import type { ModelAddress, ModelPosition } from '@/generated/studioContracts';
 import { commandAttributes, type StudioCommand } from '@/features/projectWindow/studioCommands';
@@ -84,15 +85,13 @@ export type ModelEdgeData = {
     id: string; label: string; description: string; mark: string; delay: boolean; select(): void; drag?: ModelLocation;
     /**
      * The output whose signal a delay's Initial reads at the trial's start: its card and handle, and its name, which a stub
-     * under the delay's square shows. While the delay is selected the line from the output is drawn in the stub's place.
+     * under the delay's square shows whenever the line from the output is not `drawn`.
      */
     initial?: { card: string; handle: string; name: string; drawn: boolean };
     ghost?: boolean; change?: ChangeMarkProps;
   }[];
   ghost?: boolean;
   change?: ChangeMarkProps;
-  /** Nesting order among the wires between the same cards, innermost first, for a wire routed under them. */
-  rank?: number;
   bundleCount?: number;
   moveWaypoint?: (index: number, point: ModelPosition) => void;
   problem?: string;
@@ -282,39 +281,44 @@ function labelPlace(path: SVGPathElement, mid: ModelPosition,
   return { point: free || !best ? mid : best.point, along: best?.along ?? length / 2 };
 }
 
-const Wire = memo(function Wire({ id, data, type, source, target, sourceX, sourceY, targetX, targetY,
-  sourcePosition, targetPosition, markerEnd }: EdgeProps<ModelEdge>) {
+const initialWiring = { clearance: 12, bend: 40 };
+
+/** The point halfway along `points`. */
+function middle(points: readonly ModelPosition[]): ModelPosition {
+  const lengths = points.slice(1).map((b, index) => Math.abs(b.x - points[index].x) + Math.abs(b.y - points[index].y));
+  let rest = lengths.reduce((sum, length) => sum + length, 0) / 2;
+  for (const [index, length] of lengths.entries()) {
+    if (rest <= length) {
+      const a = points[index], b = points[index + 1], share = length ? rest / length : 0;
+      return { x: a.x + (b.x - a.x) * share, y: a.y + (b.y - a.y) * share };
+    }
+    rest -= length;
+  }
+  return points.at(-1)!;
+}
+
+/** A wire through its waypoints: out of its source's side, through each in turn, and into its target's side. */
+function waypointRoute(start: ModelPosition, exit: number, end: ModelPosition, entry: number, pivots: readonly ModelPosition[]) {
+  const a = { x: start.x + exit * 16, y: start.y }, b = { x: end.x - entry * 16, y: end.y };
+  const points = [start, a];
+  for (const pivot of pivots) points.push({ x: points.at(-1)!.x, y: pivot.y }, pivot);
+  points.push({ x: b.x, y: points.at(-1)!.y }, b, end);
+  return points.filter((point, index) => index === 0 || point.x !== points[index - 1].x || point.y !== points[index - 1].y);
+}
+
+const Wire = memo(function Wire({ id, data, sourceX, sourceY, targetX, targetY,
+  sourcePosition, targetPosition, markerEnd, type }: EdgeProps<ModelEdge>) {
   const { screenToFlowPosition } = useReactFlow();
   const [moving, setMoving] = useState<{ index: number; point: ModelPosition }>();
-  const physical = type === 'physical';
+  const routed = useWireRoute(id);
   const start = { x: sourceX, y: sourceY }, end = { x: targetX, y: targetY };
-  const exit = sourcePosition === Position.Left ? -1 : 1;
-  const entry = targetPosition === Position.Left ? 1 : -1;
-  /** A wire whose ends face the same way, or whose target lies behind its source's side, runs under both cards rather than through them. */
-  const under = !physical && (exit !== entry || (targetX - sourceX) * exit < 32);
-  const rank = data?.rank ?? 0;
-  const reach = under ? 16 + rank * 10 : 16;
-  const a = { x: sourceX + exit * reach, y: sourceY };
-  const b = { x: targetX - entry * reach, y: targetY };
-  const bottom = useStore((state) => under ? Math.max(...[source, target].map((card) => {
-    const node = state.nodeLookup.get(card);
-    return node ? node.internals.positionAbsolute.y + (node.measured.height ?? 0) : 0;
-  })) : 0);
-  const bend = under ? Math.max(sourceY, targetY, bottom) + 20 + rank * 10 : (sourceY + targetY) / 2;
   const waypoints = data?.waypoints?.map((point, index) => moving?.index === index ? moving.point : point);
-  const pivots = waypoints?.length ? waypoints
-    : [{ x: a.x, y: bend }, { x: b.x, y: bend }];
-  const points = [start, a];
-  for (const pivot of pivots) {
-    const prior = points.at(-1)!;
-    points.push({ x: prior.x, y: pivot.y }, pivot);
-  }
-  points.push({ x: b.x, y: points.at(-1)!.y }, b, end);
-  const turns = points.filter((point, index) => index === 0 || point.x !== points[index - 1].x || point.y !== points[index - 1].y);
-  const geometry = { sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition };
-  const [path, labelX, labelY] = physical ? getBezierPath(geometry)
-    : !under && !waypoints?.length ? getSmoothStepPath({ ...geometry, borderRadius: 6, offset: 16 })
-      : [roundedPath(turns), (a.x + b.x) / 2, bend];
+  const points = waypoints?.length
+    ? waypointRoute(start, sourcePosition === Position.Left ? -1 : 1, end, targetPosition === Position.Left ? 1 : -1, waypoints)
+    : routed;
+  const [path, labelX, labelY] = points ? [roundedPath(points), middle(points).x, middle(points).y]
+    : getSmoothStepPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, borderRadius: 6, offset: 16 });
+  const physical = type === 'physical';
   const delayed = data?.attachments?.some((item) => item.delay);
   const labelled = !!(data?.attachments?.length || data?.bundleCount || data?.problem || data?.change);
   const pathRef = useRef<SVGPathElement>(null);
@@ -332,11 +336,20 @@ const Wire = memo(function Wire({ id, data, type, source, target, sourceX, sourc
   const initialFrom = useStore((state) => {
     const node = initial && state.nodeLookup.get(initial.card);
     const handle = node?.internals.handleBounds?.source?.find((bounds) => bounds.id === initial!.handle);
-    return node && handle ? `${node.internals.positionAbsolute.x + handle.x + handle.width / 2},${node.internals.positionAbsolute.y + handle.y + handle.height / 2}` : undefined;
+    if (!node || !handle) return undefined;
+    const right = handle.position === Position.Right;
+    return `${node.internals.positionAbsolute.x + handle.x + (right ? handle.width : 0)},${node.internals.positionAbsolute.y + handle.y + handle.height / 2},${right ? 1 : -1}`;
   });
+  /** The Initial's line runs orthogonally around the cards from the output it reads to the foot of the Delay's square. */
   const initialPath = initialFrom && (() => {
-    const [x, y] = initialFrom.split(',').map(Number);
-    return getBezierPath({ sourceX: x, sourceY: y, sourcePosition: Position.Right, targetX: mid.x, targetY: mid.y + 9, targetPosition: Position.Bottom })[0];
+    const [x, y, side] = initialFrom.split(',').map(Number);
+    const foot = { x: mid.x, y: mid.y + 9 }, below = { x: mid.x - 12, y: mid.y + 20 };
+    const boxes = [...cards.getState().nodeLookup.values()].map((node) => ({
+      ...node.internals.positionAbsolute, width: node.measured.width ?? 0, height: node.measured.height ?? 0,
+    }));
+    const ends = { from: { x, y }, to: below, leaves: side as Heading, enters: 1 as const };
+    const points = route(boxes, ends, initialWiring) ?? directRoute(ends, initialWiring);
+    return roundedPath([...points, { x: foot.x, y: below.y }, foot]);
   })();
   /** Solid from the source to the delay's square, dashed from it to the target. */
   const dash = delayed && place
@@ -396,6 +409,11 @@ type Props = {
   viewportRef: Ref<CanvasViewport>;
   lock: StudioCommand;
   collapse: StudioCommand;
+  arrange: StudioCommand;
+  /** The graph waits to be shown until its cards are measured and arranged. */
+  arranging: boolean;
+  /** Each card's measured size, whenever one changes. */
+  onMeasure(sizes: ReadonlyMap<string, { width: number; height: number }>): void;
   /** Shows every port's type; without it a port shows its type while hovered or focused. */
   types: StudioCommand;
   typesShown: boolean;
@@ -421,11 +439,21 @@ type Props = {
   onAttachmentDrop(attachment: ModelLocation, edge: ModelEdge): void;
 };
 
+/** The clearance a wire keeps from every card, the cost of a bend in length, and the spacing of wires sharing a channel. */
+const wiring = { clearance: 16, bend: 40 };
+const wireGap = 6;
+const routed = (edge: Edge) => !(edge as ModelEdge).data?.waypoints?.length;
+const carriedCard = 'studio-carried';
+const isCarried = (node: Node) => node.className === carriedCard;
+
 export function ModelCanvas(props: Props) {
-  return <ReactFlowProvider><ModelHandleUpdates><Canvas {...props} /></ModelHandleUpdates></ReactFlowProvider>;
+  return <ReactFlowProvider><ModelHandleUpdates><WireRoutes wiring={wiring} gap={wireGap} routes={routed} carried={isCarried}>
+    <Canvas {...props} />
+  </WireRoutes></ModelHandleUpdates></ReactFlowProvider>;
 }
 
-function Canvas({ nodes, edges, viewportRef, physical, locked, collapsed, canEdit, lock, collapse, types, typesShown, viewportCommands, onCanvasPoint,
+function Canvas({ nodes, edges, viewportRef, physical, locked, collapsed, canEdit, lock, collapse, arrange, arranging, onMeasure,
+  types, typesShown, viewportCommands, onCanvasPoint,
   onSearch, onNode, onEdge, onClear, onBox, onMove, onContext, onConnect, onConnectStart, onConnectEnd, onConnectHover,
   libraryCarry, previewLibrary, onLibraryDrop, onAttachmentDrop }: Props) {
   const { screenToFlowPosition, setNodes, setEdges, getNode, getInternalNode } = useReactFlow<ModelCard, ModelEdge>();
@@ -475,7 +503,7 @@ function Canvas({ nodes, edges, viewportRef, physical, locked, collapsed, canEdi
   const preview = library && previewLibrary(library.value.id, screenToFlowPosition(library.at), splitting, reversed(splitting));
   const split = preview?.wires.length ? splitting?.id : undefined;
   const receiving = attachment && wireAt(attachment.at);
-  const drawnNodes = preview ? [...nodes, ...preview.cards.map((card) => ({ ...card, className: 'studio-carried' }))] : nodes;
+  const drawnNodes = preview ? [...nodes, ...preview.cards.map((card) => ({ ...card, className: carriedCard }))] : nodes;
   const drawnEdges = !preview && !receiving ? edges : [...edges.map((edge): ModelEdge => {
     if (edge.id === split) return { ...edge, className: 'studio-carried-split' };
     if (!attachment || !receiving || !edge.data) return edge;
@@ -501,15 +529,28 @@ function Canvas({ nodes, edges, viewportRef, physical, locked, collapsed, canEdi
     });
   }, [drawnNodes, setNodes, getInternalNode]);
   useLayoutEffect(() => { setEdges(drawnEdges); }, [drawnEdges, setEdges]);
+  const sizes = useStore(({ nodeLookup }) => [...nodeLookup.values()].flatMap(({ id, measured }) =>
+    measured.width && measured.height ? [`${id}\t${measured.width}\t${measured.height}`] : []).join('\n'));
+  const measured = useRef(onMeasure);
+  measured.current = onMeasure;
+  useLayoutEffect(() => {
+    measured.current(new Map(sizes ? sizes.split('\n').map((row) => {
+      const [id, width, height] = row.split('\t');
+      return [id, { width: Number(width), height: Number(height) }];
+    }) : []));
+  }, [sizes]);
   return <CanvasStrip viewport={viewportCommands} tools={<>
     <IconButton label={collapse.label} icon={<ChevronsDownUp />} {...commandAttributes(collapse, 'right')} pressed={collapsed}
       disabled={!collapse.enabled} onClick={collapse.invoke} />
+    <IconButton label={arrange.label} icon={<Workflow />} {...commandAttributes(arrange, 'right')}
+      disabled={!arrange.enabled} onClick={arrange.invoke} />
     <IconButton label={lock.label} icon={locked ? <Lock /> : <Unlock />} {...commandAttributes(lock, 'right')} pressed={locked}
       disabled={!lock.enabled} onClick={lock.invoke} />
     <IconButton label={types.label} icon={<Type />} {...commandAttributes(types, 'right')} pressed={typesShown}
       onClick={types.invoke} />
   </>}>
-    <div className="studio-model-surface" data-port-types={typesShown || undefined} onPointerMove={(event) => onCanvasPoint(point(event))}
+    <div className="studio-model-surface" data-arranging={arranging || undefined} data-port-types={typesShown || undefined}
+      onPointerMove={(event) => onCanvasPoint(point(event))}
       onPointerLeave={() => onCanvasPoint(undefined)}
       onDoubleClick={(event) => {
         if (event.target instanceof Element && event.target.classList.contains('react-flow__pane')) onSearch(point(event));

@@ -11,7 +11,7 @@ import { authorWalkthroughSweep, selectModelComponent, verifyWalkthroughSuccesso
 import { activate, chooseOption, chooseStepKind, createdFiles, number, openView, palette, tabTo, typeValue } from './fixtures/studioKeyboard';
 
 import { applyTo, pick, popupListbox } from './fixtures/controls';
-import { mappedStep, payloadOf, storedStep, storedSweep, trainField } from './fixtures/stored';
+import { mappedStep, payloadOf, storedStep, storedSweep, submittedFor, trainField } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -93,19 +93,24 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
     expect(response.ok(), await response.text()).toBe(true);
     return (await response.json() as StudioJobSnapshot).jobs.map(({ job_id }) => job_id).sort();
   }
-  async function runSaved(reused?: readonly string[]) {
+  async function runSaved() {
     const admitted = mutation('POST', runPath);
     await palette(page, 'run', 'Run');
     const response = await admitted;
     expect(response.status(), await response.text()).toBe(202);
-    expect(Boolean(response.request().postDataJSON().reuse_completed)).toBe(reused !== undefined);
     const { items } = await response.json() as StudioJobSubmission;
     expect(items.filter(({ disposition }) => disposition === 'rejected')).toEqual([]);
-    if (reused) {
-      expect(items.every(({ disposition }) => disposition === 'reused')).toBe(true);
-      expect(items.map(({ job_id }) => job_id).sort()).toEqual(reused);
-    }
-    return items.filter(({ disposition }) => disposition === 'admitted').map(({ job_id }) => job_id!);
+    return [...submittedFor(items, 'analyze'), ...submittedFor(items, 'report')]
+      .filter(({ disposition }) => disposition === 'admitted').map(({ job_id }) => job_id!);
+  }
+  /** Run with every target Done and current: disabled, so nothing is submitted. */
+  async function expectRunSettled() {
+    await page.keyboard.press('Meta+K');
+    const dialog = page.getByRole('dialog', { name: 'Command Palette' });
+    await page.keyboard.type('Run');
+    await expect(dialog.locator('[data-command-id="run"]')).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
   }
   async function runStep(step: string, doneCount = 1, expected?: readonly StudioSavedTrainKey[], selected: readonly string[] = []) {
     await activate(page, mapStep(page, step));
@@ -119,7 +124,7 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
     const response = await admitted;
     expect(response.status(), await response.text()).toBe(202);
     if (expected) expect(response.request().postDataJSON().run_keys).toEqual(expected);
-    const { items } = await response.json() as StudioJobSubmission;
+    const items = submittedFor((await response.json() as StudioJobSubmission).items, step);
     expect(items.map(({ disposition, reason }) => [disposition, reason ?? null])).toEqual(
       Array.from({ length: expected?.length ?? doneCount }, () => ['admitted', null]),
     );
@@ -346,9 +351,9 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
   }
   async function drawnFigure(name: 'Current Result' | 'Previous Result') {
     const region = figures.getByRole('region', { name, exact: true });
-    await expect(region.locator('[role="img"]:not([aria-busy])')).toBeVisible({ timeout: drawing });
     const plot = region.locator('svg.main-svg').first();
-    await expect(plot).toBeVisible();
+    await expect(plot).toBeVisible({ timeout: drawing });
+    await expect(region.locator('[aria-busy]')).toHaveCount(0);
     if (paired) await expectSeparateVelocityLines(plot);
   }
 
@@ -430,7 +435,7 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
   const beforeEdit = [...admittedJobs, ...createdJobs].sort();
   await activate(page, mapStep(page, 'train'));
   await activate(page, mapStep(page, 'train'), 'Meta+Enter');
-  expect(await runSaved(beforeEdit.filter((job) => job !== first?.stopped))).toEqual([]);
+  await expectRunSettled();
   expect(await attempts()).toEqual(beforeEdit);
 
   await activate(page, mapStep(page, 'analyze'));
@@ -525,7 +530,7 @@ test('authors a paired Analyze and shared successors from the primary variant', 
     await page.getByRole('tabpanel', { name: 'Runs', exact: true }).getByRole('button', { name: 'Run', exact: true }).click();
     const response = await admitted;
     expect(response.status(), await response.text()).toBe(202);
-    const { items } = await response.json() as StudioJobSubmission;
+    const items = submittedFor((await response.json() as StudioJobSubmission).items, step);
     expect(items.map(({ disposition }) => disposition)).toEqual(Array(count).fill('admitted'));
     await expect(table.getByText('Done', { exact: true })).toHaveCount(count, { timeout: jobTimeout });
   }
