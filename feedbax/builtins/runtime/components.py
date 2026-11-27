@@ -1757,8 +1757,8 @@ class Switch(Component):
     ports: ClassVar[Ports] = Ports(
         inputs={
             "condition": PortType(label="Condition", dtype="any"),
-            "true_input": PortType(label="True input", dtype="any"),
-            "false_input": PortType(label="False input", dtype="any"),
+            "true_input": PortType(label="Input when true", dtype="any"),
+            "false_input": PortType(label="Input when false", dtype="any"),
         },
         outputs={"output": PortType(label="Output", dtype="any")},
     )

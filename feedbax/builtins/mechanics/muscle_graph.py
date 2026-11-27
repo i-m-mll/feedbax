@@ -60,7 +60,7 @@ class VectorElements(Component):
             direction="output",
             fixed_input_ports=("input",),
             generated_name_template="out_{index}",
-            dynamic_port_type=PortType(label="Excitation", dtype="scalar"),
+            dynamic_port_type=PortType(label="Element", dtype="scalar"),
         ),
     )
     component_options = ComponentOptions(output_prototype_fn=_vector_elements_prototypes)

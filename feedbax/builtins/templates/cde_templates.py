@@ -12,7 +12,7 @@ from feedbax.contracts.graph import (
     GraphSpec,
     WireSpec,
 )
-from feedbax.contracts.portable import ComponentOptions, GraphTemplate, Ports, expansion_configuration
+from feedbax.contracts.portable import ComponentOptions, GraphTemplate, expansion_configuration
 
 
 def _node(type_: str, inputs: list[str], outputs: list[str], **params) -> ComponentSpec:
@@ -234,26 +234,14 @@ class _HybridConfig(_DecayConfig):
 class CDEStandard(GraphTemplate):
     """CDE update from observation increments with a sigmoid action readout."""
 
+    input_port_labels = {
+        "obs": "Observation", "obs_prev": "Previous observation", "h_prev": "Previous hidden state",
+    }
+    output_port_labels = {"h_new": "Hidden state", "action": "Action"}
     config = _CDEConfig
     component_options = ComponentOptions(
         is_composite=True, template_id="feedbax.templates.cde_standard", template_kind="executable"
     )
-
-    @classmethod
-    def port_contract(cls, *, registry=None):
-        ports = super().port_contract(registry=registry)
-        return Ports(
-            inputs={
-                key: ports.inputs[key].model_copy(update={"label": label})
-                for key, label in (
-                    ("obs", "Observation"), ("obs_prev", "Previous observation"), ("h_prev", "Previous hidden state"),
-                )
-            },
-            outputs={
-                key: ports.outputs[key].model_copy(update={"label": label})
-                for key, label in (("h_new", "Updated hidden state"), ("action", "Action"))
-            },
-        )
 
     @classmethod
     def expand(cls, config):
