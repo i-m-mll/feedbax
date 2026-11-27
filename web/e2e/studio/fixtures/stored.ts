@@ -1,4 +1,4 @@
-import { expect, type APIRequestContext } from '@playwright/test';
+import { expect, type APIRequestContext, type APIResponse } from '@playwright/test';
 import type {
   AnalysisDocument, Document, DocumentDifference, ReportDocument, SetDocument, Step, StoredFigureDocument,
   StoredModelDocument, StoredObjectiveDocument, StoredTaskDocument, StudioProjectSnapshot, StudioProjectWindowMap,
@@ -55,6 +55,17 @@ export function taskMemberLabels(snapshot: Pick<StudioProjectSnapshot, 'project'
   return labels;
 }
 
+/** The Scene marker each Task variable stores, by the variable's label; a variable that stores none is absent. */
+export function taskVariableMarkers(snapshot: Pick<StudioProjectSnapshot, 'project' | 'composed'>) {
+  const markers = new Map<string, NonNullable<StoredTaskDocument['variables'][string]['marker']>>();
+  for (const [key, document] of Object.entries(snapshot.project.documents ?? {})) {
+    if (document.schema !== taskDocumentSchemaId) continue;
+    const task = ('payload' in document ? document.payload : snapshot.composed?.[key]) as StoredTaskDocument | undefined;
+    for (const { label, marker } of Object.values(task?.variables ?? {})) if (marker) markers.set(label, marker);
+  }
+  return markers;
+}
+
 /** The key of the document labelled `label`. */
 export function documentLabelled({ project }: Snapshot, label: string) {
   const found = Object.entries(project.documents ?? {}).find(([, document]) => document.label === label);
@@ -89,25 +100,13 @@ export function differencesOf(snapshot: Snapshot, key: string): readonly Documen
 export const replacingStep = ({ project }: Snapshot, key: string, step: Step | undefined) =>
   ({ ...project, steps: { ...project.steps, ...(step && { [key]: step }) } });
 
-/** The project's window map at `revision`: what the Service makes of each step, as the map draws it. */
-export async function windowMap(request: APIRequestContext, projectPath: string, revision: string): Promise<StudioProjectWindowMap> {
-  const response = await request.get(`${projectPath}/train-runs`, { params: { revision, window_map: 'true' } });
-  expect(response.ok(), await response.text()).toBe(true);
-  const { window_map: map } = await response.json() as StudioSavedTrainRuns;
-  if (!map) throw new Error(`The plan at ${revision} has no window map`);
-  return map;
-}
-
 /**
- * The project's window map at its current revision. An edit that lands between reading the revision and the read makes
- * the Service refuse the stale revision; the read is then made at the revision it names.
+ * The response of `read` at `revision`. The Service answers only the current revision, so an edit that lands between
+ * reading a revision and the read makes it refuse the read; the read is then made at the revision the refusal names.
  */
-export async function currentWindowMap(request: APIRequestContext, projectPath: string): Promise<StudioProjectWindowMap> {
-  const saved = await request.get(projectPath);
-  expect(saved.ok(), await saved.text()).toBe(true);
-  let { revision } = await saved.json() as StudioProjectSnapshot;
+async function atCurrentRevision(revision: string, read: (revision: string) => Promise<APIResponse>) {
   for (;;) {
-    const response = await request.get(`${projectPath}/train-runs`, { params: { revision, window_map: 'true' } });
+    const response = await read(revision);
     if (response.status() === 409) {
       const { detail } = await response.json() as { detail: { current?: string } };
       if (detail.current && detail.current !== revision) {
@@ -116,10 +115,29 @@ export async function currentWindowMap(request: APIRequestContext, projectPath: 
       }
     }
     expect(response.ok(), await response.text()).toBe(true);
-    const { window_map: map } = await response.json() as StudioSavedTrainRuns;
-    if (!map) throw new Error(`The plan at ${revision} has no window map`);
-    return map;
+    return response;
   }
+}
+
+/** The revision the project is saved at. */
+async function savedRevision(request: APIRequestContext, projectPath: string) {
+  const saved = await request.get(projectPath);
+  expect(saved.ok(), await saved.text()).toBe(true);
+  return (await saved.json() as StudioProjectSnapshot).revision;
+}
+
+/** The project's plan with its window map, at `revision` or, when none is given, at the revision it is saved at. */
+export async function trainPlan(request: APIRequestContext, projectPath: string, revision?: string): Promise<StudioSavedTrainRuns> {
+  const response = await atCurrentRevision(revision ?? await savedRevision(request, projectPath),
+    (at) => request.get(`${projectPath}/train-runs`, { params: { revision: at, window_map: 'true' } }));
+  return await response.json() as StudioSavedTrainRuns;
+}
+
+/** The project's window map: what the Service makes of each step, as the map draws it. */
+export async function windowMap(request: APIRequestContext, projectPath: string, revision?: string): Promise<StudioProjectWindowMap> {
+  const { window_map: map } = await trainPlan(request, projectPath, revision);
+  if (!map) throw new Error('The plan has no window map');
+  return map;
 }
 
 /** Step `step` of the default variant as the window map gives it: its inputs, documents and axes. */
@@ -217,21 +235,11 @@ export function documentPayload<S extends keyof Payloads>(document: Document | u
  * revision; an edit that lands between reading the revision and the read is read again at the revision it names.
  */
 export async function trainField(request: APIRequestContext, projectPath: string, step: string, label: string) {
-  let { revision } = await (await request.get(projectPath)).json() as StudioProjectSnapshot;
-  for (;;) {
-    const response = await request.post(`${projectPath}/authoring/train/${step}`, { data: { revision } });
-    if (response.status() === 409) {
-      const { detail } = await response.json() as { detail: { current?: string } };
-      if (detail.current && detail.current !== revision) {
-        revision = detail.current;
-        continue;
-      }
-    }
-    expect(response.ok(), await response.text()).toBe(true);
-    const field = (await response.json() as StudioTrainAuthoring).fields.find((item) => item.label === label);
-    if (!field) throw new Error(`Train step ${step} shows no field ${label}`);
-    return field.value;
-  }
+  const response = await atCurrentRevision(await savedRevision(request, projectPath),
+    (revision) => request.post(`${projectPath}/authoring/train/${step}`, { data: { revision } }));
+  const field = (await response.json() as StudioTrainAuthoring).fields.find((item) => item.label === label);
+  if (!field) throw new Error(`Train step ${step} shows no field ${label}`);
+  return field.value;
 }
 
 /**
