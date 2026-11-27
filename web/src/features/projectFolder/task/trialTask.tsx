@@ -258,6 +258,10 @@ function setVariables(view: TrialView, setName: (set: string) => string, weigh?:
 export const selectedVariable = (selected: string | undefined): TaskSelection | undefined =>
   selected?.startsWith('variable:') ? { kind: 'variable', id: selected.slice('variable:'.length) } : undefined;
 
+/** The selected row of Variables: a variable, or a Set entry (`entry:<key>`). */
+const selectedRow = (selected: string | undefined): TaskSelection | undefined =>
+  selected?.startsWith('entry:') ? { kind: 'entry', id: selected.slice('entry:'.length) } : selectedVariable(selected);
+
 /** The Task view of a task document: Variables, and the grid of epochs and signals. */
 export function TrialTaskDocument({ view, commit, runs, entries, selected, select, drawn, setName, toSweep, weigh }: {
   view: TrialView; commit?: Commit; runs?: TrialRuns; selected?: string; select(id: string): void;
@@ -275,7 +279,7 @@ export function TrialTaskDocument({ view, commit, runs, entries, selected, selec
   const shown = useVariables(view, commit, runs, entries);
   if (!shown) return null;
   return <TaskDocumentBody variables={<TaskVariables variables={shown.variables}
-    sets={setVariables(view, setName, weigh, commit, runs).map((set) => ({ ...set, toSweep: toSweep?.(set.axis) }))} unstarted={shown.unstarted} selected={selectedVariable(selected)}
+    sets={setVariables(view, setName, weigh, commit, runs).map((set) => ({ ...set, toSweep: toSweep?.(set.axis) }))} unstarted={shown.unstarted} selected={selectedRow(selected)}
     select={(selection) => select(`${selection.kind}:${selection.id}`)} edits={variableEdits(shown.task, commit, shown.owned, entries?.selected)}
     drawn={drawn} />}
     grid={<TrialTaskGrid view={view} commit={commit} runs={runs} selected={selected} select={select} />} />;

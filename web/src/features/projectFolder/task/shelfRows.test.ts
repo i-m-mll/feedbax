@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ModelAddress, TrialRecord } from '@/generated/studioContracts';
 import { addressKey } from '../model/modelGraph';
 import { trialRows, type ShelfTask } from './shelfRows';
+import { entryKey } from './taskModel';
 
 const pulse: ModelAddress = { composites: [], element: { kind: 'attachment', parent: { kind: 'wire', id: 'drive' }, id: 'pulse' } };
 const curl: ModelAddress = { composites: [], element: { kind: 'attachment', parent: { kind: 'wire', id: 'force' }, id: 'curl' } };
@@ -25,5 +26,17 @@ describe('intervention rows', () => {
     const bars = Object.fromEntries(rows.flatMap((row) => row.kind === 'bars' ? [[row.key, row.bars]] : []));
     expect(bars[`intervention:${addressKey(pulse)}`]).toEqual([{ start: 0.1, end: expect.closeTo(0.3) }]);
     expect(bars[`intervention:${addressKey(curl)}`]).toEqual([{ start: expect.closeTo(0.2), end: expect.closeTo(0.4) }]);
+  });
+
+  // Catches: two Set entries acting at one place drawn as one row, or a row named by its address rather than its entry.
+  it('draws one row per Set entry acting at one place, named by its entry and selecting it', () => {
+    const at = (entry: string) => JSON.stringify({ address: pulse, axis: 'bank', entry });
+    const named = { ...task, entries: new Map([[entryKey('bank', 'early'), { name: 'Early pulse' }], [entryKey('bank', 'late'), { name: 'Late pulse' }]]) };
+    const rows = trialRows(named, record({ [at('early')]: [true, false], [at('late')]: [false, true] }), 0.1)
+      .flatMap((row) => row.kind === 'bars' && [`intervention:${at('early')}`, `intervention:${at('late')}`].includes(row.key) ? [[row.name, row.selects]] : []);
+    expect(rows).toEqual([
+      ['Early pulse', { document: 'task', element: { kind: 'named', id: `entry:${entryKey('bank', 'early')}` } }],
+      ['Late pulse', { document: 'task', element: { kind: 'named', id: `entry:${entryKey('bank', 'late')}` } }],
+    ]);
   });
 });

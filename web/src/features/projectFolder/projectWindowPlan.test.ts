@@ -23,3 +23,30 @@ it('counts a step\'s chosen runs only, so a step whose chosen runs all succeeded
   expect(step.runs.map(({ state }) => state)).toEqual(['succeeded', 'not_chosen', 'succeeded']);
   expect(step.statusCounts).toEqual({ succeeded: 2 });
 });
+
+// Catches: an Evaluate's run reading the wrong result, or its attempt's times in the wrong unit.
+it('records an Evaluate run\'s trials, replicates and attempt times from its result', () => {
+  const key = { variant: 'base', step: 'evaluate', row: 'default' };
+  const project: Project = { steps: { evaluate: { kind: 'evaluate', label: 'Evaluate', base: { inline: {} } } } };
+  const trials = [{ id: 'left', name: 'Left' }, { id: 'right', name: 'Right' }, { id: 'up', name: null }];
+  const saved: StudioSavedTrainRuns = {
+    revision: '0'.repeat(64), rows: [],
+    window_map: {
+      variants: ['base'],
+      steps: [{ variant: 'base', step_id: 'evaluate', label: 'Evaluate', kind: 'evaluate', group: null, document_ids: {}, inputs: [],
+        status_counts: { succeeded: 1 } }],
+      rows: [{ key, name: 'default', label: 'default', status: 'succeeded', coordinates: {} }],
+      edges: [], problems: [],
+      evaluations: [{ key, request_id: 'r', status: 'succeeded', reason: null, can_run: true, trials, result: {
+        job_id: 'j', trials, replicates: 4, receipt: { manifest_id: 'm', manifest_sha256: 'a'.repeat(64) },
+        checkpoint_source: null, size_bytes: 2048,
+        provenance: { feedbax_commit: 'c', feedbax_dirty: false, lock_sha256: null, platform: 'darwin',
+          started_at: '2026-11-27T10:00:00Z', ended_at: '2026-11-27T10:01:30Z' },
+      } }],
+    },
+  };
+  const names = { documents: {}, steps: { evaluate: 'Evaluate' }, elements: {} };
+  const [run] = projectWindowPlan(project, { base: names }, saved, 'base').steps[0].runs;
+  expect(run.record).toEqual({ trials: 3, replicates: 4, sizeBytes: 2048,
+    span: { startMs: Date.UTC(2026, 10, 27, 10), endMs: Date.UTC(2026, 10, 27, 10, 1, 30) } });
+});

@@ -15,7 +15,7 @@ from plotly.colors import qualitative
 from pydantic import JsonValue
 
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.dataset import DatasetDescriptor, FieldDescriptor, TrialFigureTime
+from feedbax.contracts.dataset import REPLICATE_DIM, DatasetDescriptor, FieldDescriptor, TrialFigureTime
 from feedbax.contracts.figure_document import (
     BandLayer,
     BandStyle,
@@ -42,6 +42,7 @@ from feedbax.contracts.rollout import CannotRun
 from feedbax.contracts.studio_figure import FigureRun, FigureTraceMeta
 from feedbax.contracts.trial_clock import TrialMeanOptions, TrialMeanSelection
 from feedbax.dataset import Dataset
+from feedbax.dataset_replicates import replicate_ids
 from feedbax.execution.trial_clock import (
     AlignedSeries, TrialClockRecord, align_trials, aligned_sample_times, common_span, summarize_series, trial_origin,
 )
@@ -606,6 +607,12 @@ def _trial_traces(
             legends.append(_MeanLegend(layer.name, group, parts, summary_traces))
     return traces
 
+def _replicate_names(dataset: Dataset) -> dict[str, Mapping[str, str]]:
+    """Each replicate ID printed as the replicate's place among the dataset's, counted from 1."""
+    ids = replicate_ids(dataset)
+    return {} if ids is None else {REPLICATE_DIM: {id: str(place) for place, id in enumerate(ids, start=1)}}
+
+
 def render(
     figure: FigureDocument,
     datasets: Mapping[str, Dataset],
@@ -618,7 +625,7 @@ def render(
 ) -> go.Figure:
     """Render only the authored bindings and prepared values, printing ``names`` for the value IDs they cover."""
     sources = {
-        name: _Source(dataset, dataset.descriptor, names or {})
+        name: _Source(dataset, dataset.descriptor, _replicate_names(dataset) | dict(names or {}))
         for name, dataset in datasets.items()
         if name in figure.data
     }
