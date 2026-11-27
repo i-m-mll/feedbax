@@ -55,7 +55,7 @@ from feedbax.contracts.rollout import (
 from feedbax.contracts.semantic_values import model_state_address, semantic_key
 from feedbax.contracts.trial_clock import TrialMeanSelection
 from feedbax.contracts.trial_record import StudioTrialReplayResponse, TrialAggregate, TrialRecords
-from feedbax.persistence.evaluation_trial_records import RecordedTrialLayout, read_linear_state_track, read_trial_record
+from feedbax.persistence.evaluation_trial_records import read_linear_state_track, read_trial_layout, read_trial_record
 from feedbax.persistence.checkpoint_selection import selected_coordinates
 from feedbax.persistence.best_selection import completion_score
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -618,10 +618,7 @@ class EvaluationResult:
             state_time = dataset.data("state_time")
             n_steps = len(state_time) - 1
             selection = (*selected, 0)
-            raw_layout = descriptor.attrs.get("trial_record")
-            if raw_layout is None:
-                raise ValueError("The retained result has no trial record.")
-            layout = RecordedTrialLayout.model_validate(raw_layout)
+            layout = read_trial_layout(descriptor)
             position = model_state_address(layout.positions[0]).to_text() if layout.positions else None
             points = ()
             if components is not None and any(

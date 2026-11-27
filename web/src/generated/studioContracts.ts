@@ -4057,6 +4057,11 @@ export type SetEntryParts = {
   "off"?: WeightPart;
 };
 
+export type SetEntryRef = {
+  "axis": string;
+  "entry": string;
+};
+
 export type SetEntryTask = {
   "kind": "set_entry_task";
   "step": string;
@@ -4073,6 +4078,12 @@ export type SetFieldWeight = {
   "entry": string | null;
   "part"?: "on" | "off" | null;
   "weight": WeightPart;
+};
+
+export type SetInterventionKey = {
+  "address": ModelAddress;
+  "axis": string;
+  "entry": string;
 };
 
 export type SetLink = {
@@ -4162,6 +4173,7 @@ export type Signal = {
   "absent"?: Expression | null;
   "window"?: Window | null;
   "intervention"?: string | null;
+  "set_entry"?: SetEntryRef | null;
 };
 
 export type SignalSpace = "point" | "free";
@@ -4549,6 +4561,7 @@ export type StoredSignal = {
   "absent"?: StoredExpression | null;
   "window"?: StoredWindow | null;
   "intervention"?: StoredModelAddressKey | null;
+  "set_entry"?: SetEntryRef | null;
 };
 
 export type StoredSignalInput = {
@@ -13140,6 +13153,13 @@ export const SetEntryPartsSchema: z.ZodType<SetEntryParts> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<SetEntryParts>;
 
+export const SetEntryRefSchema: z.ZodType<SetEntryRef> = z.lazy(() =>
+  z.object({
+    "axis": z.string(),
+    "entry": z.string(),
+  }).strict()
+) as unknown as z.ZodType<SetEntryRef>;
+
 export const SetEntryTaskSchema: z.ZodType<SetEntryTask> = z.lazy(() =>
   z.object({
     "kind": z.literal("set_entry_task"),
@@ -13161,6 +13181,14 @@ export const SetFieldWeightSchema: z.ZodType<SetFieldWeight> = z.lazy(() =>
     "weight": WeightPartSchema,
   }).strict()
 ) as unknown as z.ZodType<SetFieldWeight>;
+
+export const SetInterventionKeySchema: z.ZodType<SetInterventionKey> = z.lazy(() =>
+  z.object({
+    "address": ModelAddressSchema,
+    "axis": z.string(),
+    "entry": z.string(),
+  }).strict()
+) as unknown as z.ZodType<SetInterventionKey>;
 
 export const SetLinkSchema: z.ZodType<SetLink> = z.lazy(() =>
   z.object({
@@ -13278,6 +13306,7 @@ export const SignalSchema: z.ZodType<Signal> = z.lazy(() =>
     "absent": z.union([ExpressionSchema, z.null()]).optional(),
     "window": z.union([WindowSchema, z.null()]).optional(),
     "intervention": z.union([z.string(), z.null()]).optional(),
+    "set_entry": z.union([SetEntryRefSchema, z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<Signal>;
 
@@ -13827,6 +13856,7 @@ export const StoredSignalSchema: z.ZodType<StoredSignal> = z.lazy(() =>
     "absent": z.union([StoredExpressionSchema, z.null()]).optional(),
     "window": z.union([StoredWindowSchema, z.null()]).optional(),
     "intervention": z.union([StoredModelAddressKeySchema, z.null()]).optional(),
+    "set_entry": z.union([SetEntryRefSchema, z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StoredSignal>;
 
@@ -16068,6 +16098,7 @@ export const contractSchemas = {
   StoredModelDocument: StoredModelDocumentSchema,
   SetDocument: SetDocumentSchema,
   SetEntry: SetEntrySchema,
+  SetInterventionKey: SetInterventionKeySchema,
   PythonTaskSelection: PythonTaskSelectionSchema,
   ObjectiveDocument: ObjectiveDocumentSchema,
   Window: WindowSchema,
@@ -16272,6 +16303,7 @@ export interface ContractTypeMap {
   StoredModelDocument: StoredModelDocument;
   SetDocument: SetDocument;
   SetEntry: SetEntry;
+  SetInterventionKey: SetInterventionKey;
   PythonTaskSelection: PythonTaskSelection;
   ObjectiveDocument: ObjectiveDocument;
   Window: Window;

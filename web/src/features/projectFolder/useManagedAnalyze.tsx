@@ -1,7 +1,7 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { baseChain, baseOf, documentPayload, stepDocument } from './documentPayload';
 import { ChartLine, Database, Sigma } from 'lucide-react';
-import { useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { StudioRegion, studioRegionIssue, type StudioRegionState } from '@/components/activity/StudioRegion';
 import { readStudioAnalyze } from '@/api/studioAnalyze';
 import { studioAccessibleName, studioName, studioRunStatus } from '@/components/activity/studioVocabulary';
@@ -63,6 +63,19 @@ function catalogBasis({ saved, draft }: Pick<ProjectEditSnapshot, 'saved' | 'dra
 type RefusalPlace = 'dialog' | readonly [string, string];
 
 const operationCarry = carryKind<LibraryItem>('operation');
+/** The id an added element is drawn under until the Service names it. */
+const addingElement = ' adding';
+interface Placing {
+  readonly scope: string;
+  readonly kind: 'operations' | 'views';
+  readonly id: string;
+  readonly value: Readonly<Record<string, JsonValue>>;
+  readonly point?: PresentationPosition;
+  /** The gesture that made it. */
+  readonly made: object;
+  /** Whether its edit and its place were both stored. */
+  readonly stored?: boolean;
+}
 const figureItem = 'velocity_summary';
 /** Where a refused edit of a figure's layers or data lands: beside its layers. */
 const layersPlace = '/figure/layers';
@@ -142,8 +155,13 @@ export function useManagedAnalyze({
   /** The request of the selected element shown in the inspector, when the element maps over labels. */
   const [chosenRequest, setChosenRequest] = useState<{ scope: string; element: string; member: string }>();
   const opened = dialog?.scope === scope ? dialog : undefined;
-  const operations = analysis?.operations ?? {};
-  const figures = analysis?.views ?? {};
+  /** An element being added, drawn where it was put until it and its place are stored. */
+  const [placing, setPlacing] = useState<Placing>();
+  const placed = placing?.scope === scope ? placing : undefined;
+  const placedAs = (kind: Placing['kind']) => placed?.kind === kind && !analysis?.[kind]?.[placed.id]
+    ? { [placed.id]: placed.value } : undefined;
+  const operations: NonNullable<AnalysisDocument['operations']> = { ...analysis?.operations, ...placedAs('operations') as AnalysisDocument['operations'] };
+  const figures: NonNullable<AnalysisDocument['views']> = { ...analysis?.views, ...placedAs('views') as AnalysisDocument['views'] };
   const definitions = new Map(catalog?.operations.map((operation) => [operation.key, operation]));
   const selected = element.selectedId;
   const operation = selected ? operations[selected] : undefined;
@@ -274,9 +292,13 @@ export function useManagedAnalyze({
   }
   /** Places an element named by the Service after what the Library says it is made from. */
   function add(kind: 'operations' | 'views', named: string, value: Readonly<Record<string, JsonValue>>, point?: PresentationPosition) {
+    let stored = false;
+    const adding: Placing = { scope, kind, id: addingElement, value: { ...value, label: named }, point, made: {} };
+    if (canEdit) setPlacing(adding);
     void perform(async (current) => {
       if (!document) throw new ProjectEditConflictError();
       const { id: name, label } = await editor.nameMember({ kind: 'element', document, family: kind, label: named }, current.revision);
+      setPlacing((now) => now?.made === adding.made ? { ...adding, id: name, value: { ...value, label } } : now);
       await save(current, studioName(kind === 'operations' ? 'addOperation' : 'addFigure'), set([kind, name], { ...value, label }));
       setDialog(undefined);
       if (liveScope.current === scope) {
@@ -286,7 +308,9 @@ export function useManagedAnalyze({
       // A narrowed edit leaves the step reading the document it created.
       const now = key && editor.getSnapshot().draft.steps?.[key.step]?.base;
       if (point) await savePosition(now && 'document' in now ? now.document : document!, name, point);
-    }, canEdit, opened ? 'dialog' : undefined);
+      stored = !!point;
+    }, canEdit, opened ? 'dialog' : undefined).finally(() => setPlacing((now) => now?.made !== adding.made ? now
+      : stored ? { ...now, stored } : undefined));
   }
   const addFigure = (point?: PresentationPosition) => {
     if (catalog) add('views', humanizeLabel(figureItem), { figure: catalog.figure, inputs: {} }, point);
@@ -368,8 +392,14 @@ export function useManagedAnalyze({
   ];
   const canvas = useRef<CanvasViewport>(null);
   /** A based document is laid out as its base is, where it does not place an element itself. */
-  const positions = document ? Object.assign({}, ...[...baseChain(draft.documents, document)].reverse()
+  const storedPositions: Record<string, PresentationPosition> | undefined = document ? Object.assign({}, ...[...baseChain(draft.documents, document)].reverse()
     .map((name) => saved.presentation?.documents?.[name]?.positions)) : undefined;
+  const placedAt = placed?.point && !storedPositions?.[placed.id] ? placed.point : undefined;
+  const positions = placedAt ? { ...storedPositions, [placed!.id]: placedAt } : storedPositions;
+  // An added element's place is drawn from the presentation once the presentation holds it.
+  useEffect(() => {
+    if (placing?.stored && !placedAt) setPlacing(undefined);
+  }, [placing, placedAt]);
   const viewport = canvasViewportCommands(() => canvas.current, !!document);
   const connections = [...Object.entries(operations), ...Object.entries(figures)].flatMap(([target, value]) =>
     Object.entries(value.inputs).map(([role, source]) => {
