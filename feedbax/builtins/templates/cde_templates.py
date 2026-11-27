@@ -8,13 +8,11 @@ from typing import Any
 import jax.numpy as jnp
 
 from feedbax.contracts.graph import (
-    CanvasPositionSpec,
     ComponentSpec,
     GraphSpec,
-    GraphUIState,
-    NodeUIState,
     WireSpec,
 )
+from feedbax.contracts.portable import ComponentOptions, GraphTemplate, Ports, expansion_configuration
 
 
 def _node(type_: str, inputs: list[str], outputs: list[str], **params) -> ComponentSpec:
@@ -218,9 +216,6 @@ def cde_controller_spec(
     )
 
 
-from pydantic import Field
-from feedbax.contracts.portable import GraphTemplate, ComponentOptions, expansion_configuration
-
 _CDEConfig = expansion_configuration(cde_step_spec)
 
 
@@ -243,6 +238,22 @@ class CDEStandard(GraphTemplate):
     component_options = ComponentOptions(
         is_composite=True, template_id="feedbax.templates.cde_standard", template_kind="executable"
     )
+
+    @classmethod
+    def port_contract(cls, *, registry=None):
+        ports = super().port_contract(registry=registry)
+        return Ports(
+            inputs={
+                key: ports.inputs[key].model_copy(update={"label": label})
+                for key, label in (
+                    ("obs", "Observation"), ("obs_prev", "Previous observation"), ("h_prev", "Previous hidden state"),
+                )
+            },
+            outputs={
+                key: ports.outputs[key].model_copy(update={"label": label})
+                for key, label in (("h_new", "Updated hidden state"), ("action", "Action"))
+            },
+        )
 
     @classmethod
     def expand(cls, config):

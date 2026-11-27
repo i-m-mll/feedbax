@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 import feedbax.contracts as contracts
 from feedbax.component_registry import ComponentRegistry
+from feedbax.compiler.model_ports import ModelRegistryPorts
 from feedbax.contracts.component import (
     COMPONENT_DEFINITION_DYNAMIC_PORT_POLICY_MIGRATION_ID,
     COMPONENT_DEFINITION_PORT_KIND_MIGRATION_ID,
@@ -113,7 +114,7 @@ def test_dynamic_port_layout_validation_fails_closed() -> None:
         )
 
 
-def test_registry_exports_external_dynamic_port_policy_in_current_definition() -> None:
+def test_external_dynamic_ports_publish_the_declared_labels_after_resizing() -> None:
     module = ModuleType("test_dynamic_policy_owner")
 
     class VariableFanIn(Component):
@@ -127,7 +128,7 @@ def test_registry_exports_external_dynamic_port_policy_in_current_definition() -
                 direction="input",
                 fixed_output_ports=["output"],
                 generated_name_template="source_{index}",
-                dynamic_port_type=PortType(label="Signal", dtype="vector"),
+                dynamic_port_type=PortType(label="Incoming sample", dtype="vector"),
             ),
         )
 
@@ -148,6 +149,16 @@ def test_registry_exports_external_dynamic_port_policy_in_current_definition() -
     assert payload["schema_version"] == COMPONENT_DEFINITION_SCHEMA_VERSION
     assert payload["dynamic_port_policy"]["count_param"] == "fan_in"
     assert ComponentDefinition.model_validate(payload) == definition
+    assert payload["port_types"]["inputs"]["source_0"]["label"] == "Incoming sample 1"
+    occurrence = {"type": definition.name, "fields": {}, "port_counts": {"fan_in": 3}}
+    port = ModelRegistryPorts(registry).port(occurrence, "input", "source_2")
+    assert port is not None and port.label == "Incoming sample 3"
+
+
+@pytest.mark.parametrize("label", [{}, {"label": "  "}])
+def test_plugin_cannot_declare_a_port_without_a_label(label) -> None:
+    with pytest.raises(ValidationError, match="label"):
+        PortType(dtype="vector", **label)
 
 
 def test_component_definition_v2_migrates_to_optional_dynamic_port_policy() -> None:
