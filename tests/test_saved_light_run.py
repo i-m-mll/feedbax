@@ -164,6 +164,48 @@ def _saved_light_definition(*, paired=False):
     return project
 
 
+def test_run_on_a_report_starts_the_confirmed_chain_once(host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv("JAX_ENABLE_X64", "0")
+    projects = tmp_path / "projects"
+    folders = ProjectFolderService(projects)
+    _save_project(folders, "reaching", Project.model_validate(_saved_light_definition()))
+    path = "/api/projects/reaching/train-runs"
+
+    def key(step):
+        return {"variant": "default", "step": step, "row": "default"}
+
+    with TestClient(create_app(projects_dir=projects, automatic_run="off")) as client:
+        revision = folders.open("reaching").snapshot.revision
+        body = {"revision": revision, "token": token("run-report"), "run_keys": [key("report")]}
+        refused = client.post(path, json=body)
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["detail"] == {"code": "trains_unconfirmed", "run_keys": [key("train")]}
+        assert not host.jobs()
+
+        submitted = client.post(path, json={**body, "start_trains": [key("train")]})
+        assert submitted.status_code == 202, submitted.text
+        items = submitted.json()["items"]
+        assert [item["disposition"] for item in items] == ["admitted"] * 6, items
+        request_ids = []
+        for item in items:
+            job_id = item["job_id"]
+            job = wait_until(lambda: job_row(host, job_id, "succeeded") or job_row(host, job_id, "failed"))
+            assert job["state"] == "succeeded", job["outcome"]
+            request_ids.append(job["request"])
+        assert [request.partition(":")[0] for request in request_ids] == [
+            "train", "evaluate", "analyze", "analyze", "render", "report",
+        ]
+        plan = client.get(path, params={"revision": revision, "window_map": True}).json()["window_map"]
+        assert {entry["request_id"] for entry in plan["requests"]} == set(request_ids)
+        assert {(row["status"], row["on_run"]) for row in plan["rows"]} == {("succeeded", "settled")}
+
+        reused = client.post(path, json={**body, "token": token("report-current")})
+        assert reused.status_code == 202, reused.text
+        assert [item["disposition"] for item in reused.json()["items"]] == ["reused"] * 6
+
+
 def test_saved_operation_products_can_be_read_without_a_figure(host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
