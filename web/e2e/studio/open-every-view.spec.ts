@@ -1,5 +1,5 @@
 import { expect, test } from './fixtures/studio';
-import { stepKeys } from './fixtures/stored';
+import { stepKeys, storedStep } from './fixtures/stored';
 import type { APIRequestContext, Page } from '@playwright/test';
 import type { StudioLoadedModelImportResult, StudioProjectDocument, StudioProjectWindowMapProblem, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
 import { appendManagedFiles, fixture, mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
@@ -107,6 +107,6 @@ test('a Loaded Model Evaluate chooses its trials', { tag: '@round' }, async ({ p
   expect((await saving).ok()).toBe(true);
   await expect(page.getByText('Edited', { exact: true })).toBeHidden();
   const opened = await request.get(`${projectPath}/open`);
-  const step = (await opened.json() as StudioProjectDocument).snapshot.project.steps!['loaded-check'];
+  const step = storedStep((await opened.json() as StudioProjectDocument).snapshot, 'loaded-check')!;
   expect(step.base).toMatchObject({ inline: { params: { trial_set: { kind: 'conditions', ids: [offered[1].id] } } } });
 });
