@@ -34,7 +34,6 @@ from feedbax.contracts.model_origin import InitialModelOrigin, LoadedModelOrigin
 from feedbax.contracts.objective_document import ObjectiveDocument
 from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
 from feedbax.contracts.project_sources import pointer as json_pointer
-from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_refs import (
     BestRank, ContentRef, LastMember, ProductRef, UpdateSeriesMember, is_synthesized_model_product,
 )
@@ -60,6 +59,7 @@ from feedbax.persistence.canonical_evaluate import (
     RolloutParameters,
     SynthesizedSubjectBinding,
     best_bound_rank,
+    decode_evaluation_request,
     decode_rollout_request,
     evaluation_checkpoint_coordinates,
     exact_evaluation_subject,
@@ -67,6 +67,7 @@ from feedbax.persistence.canonical_evaluate import (
     evaluation_subject_provenance,
     initial_evaluation_provenance,
     initial_evaluation_references,
+    read_evaluation_objective,
     verified_imported_subject,
 )
 from feedbax.persistence.model_input import read_synthesized_model
@@ -100,6 +101,7 @@ class ResolvedRollout:
     variant: EvaluationVariant
     source_pair: PreparedTrialExecution
     scorer: RolloutScorer
+    objective: ObjectiveDocument | None
 
 
 @dataclass(frozen=True)
@@ -165,6 +167,7 @@ def resolve_rollout(
     objective: ObjectiveDocument | None, source_graph: GraphSpec | None, params: RolloutParameters,
     *, registry: ApplicationRegistryBundle, model_assets: ImmutableArtifactBlobProvider,
     input_bindings: dict[str, str | None],
+    objective_override: ObjectiveDocument | None = None,
 ) -> ResolvedRollout:
     import jax
 
@@ -176,27 +179,39 @@ def resolve_rollout(
 
     if jax.default_backend() != ROLLOUT_JAX_BACKEND or jax.config.jax_enable_x64 != ROLLOUT_JAX_ENABLE_X64:
         raise CannotRun("/numerical_settings", "requires CPU execution with JAX x64 disabled")
+    varied_bindings = input_bindings | params.input_bindings
+    score_after_variation = objective_override is not None and (
+        bool(params.variation) or varied_bindings != input_bindings
+    )
+    chosen = objective if objective_override is None else objective_override
     base = prepare_model_task(
-        initial, task, objective=objective, registry=registry, artifacts=model_assets,
+        initial, task, objective=None if score_after_variation else chosen, registry=registry, artifacts=model_assets,
         input_bindings=input_bindings,
     )
+
+    def objective_refusal(problem):
+        path = problem.path[1:] if problem.path[:1] == ("objective",) else problem.path
+        if objective_override is not None and path[:1] == ("terms",):
+            return CannotRun(json_pointer(("inputs", "objective", *path)), problem.reason)
+        return None
+
     if isinstance(base, tuple):
         problem = base[0]
-        raise CannotRun(json_pointer(("inputs", "subject", *problem.path)), problem.reason)
+        raise objective_refusal(problem) or CannotRun(json_pointer(("inputs", "subject", *problem.path)), problem.reason)
     source_pair = base.paired
     if source_graph is None:
         source_graph = source_pair.executable.resolved.graph
     validate_evaluation_source(source_graph, registry.components)
     variant = resolve_evaluation_variant(source_graph, task, params.variation, components=registry.components)
     paired = source_pair
-    varied_bindings = input_bindings | params.input_bindings
-    if variant.graph != source_graph or variant.task != task or varied_bindings != input_bindings:
+    if score_after_variation or variant.graph != source_graph or variant.task != task or varied_bindings != input_bindings:
+        objective_use = ObjectiveUse.INHERITED if objective_override is None else ObjectiveUse.TRAIN
         varied = prepare_model_task(
-            initial, variant.task, objective=objective, objective_use=ObjectiveUse.INHERITED,
+            initial, variant.task, objective=chosen, objective_use=objective_use,
             input_bindings=varied_bindings, registry=registry, artifacts=model_assets, graph_override=variant.graph,
         )
         if isinstance(varied, tuple):
-            raise variant.task_refusal(varied[0])
+            raise objective_refusal(varied[0]) or variant.task_refusal(varied[0])
         paired = varied.paired
     try:
         places = bind_trial_places(
@@ -206,11 +221,12 @@ def resolve_rollout(
         scorer = RolloutScorer(paired.execution, paired.objective, params.seed, params.trials, places=places)
     except ValueError as error:
         raise CannotRun("/params/trials", str(error)) from error
-    return ResolvedRollout(paired, variant, source_pair, scorer)
+    return ResolvedRollout(paired, variant, source_pair, scorer, chosen)
 
 
 def prepare_rollout(
     source: BoundStudioTrainingJobInput, checkpoint: PublishedTrainingCheckpoint, params: RolloutParameters,
+    *, objective_override: ObjectiveDocument | None = None,
 ) -> PreparedRollout:
     from feedbax.host.method_checkpoint import read_method_checkpoint
     from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
@@ -229,19 +245,19 @@ def prepare_rollout(
         raise CannotRun("/inputs/subject", "Managed Evaluate needs an authored Train checkpoint.")
     return _prepare_model_rollout(
         documents, params, slot, checkpoint.completed_updates,
-        seed=authored.seed or 0, registry=registry,
+        seed=authored.seed or 0, registry=registry, objective_override=objective_override,
     )
 
 
 def _prepare_model_rollout(
     documents: TrialDocuments, params: RolloutParameters, slot: SemanticModelSlot, coordinate: int,
-    *, seed: int, registry: ApplicationRegistryBundle,
+    *, seed: int, registry: ApplicationRegistryBundle, objective_override: ObjectiveDocument | None = None,
 ) -> PreparedRollout:
     documents = documents.product_documents()
     initial = InitialModelSource(document=documents.model, seed=seed)
     return _prepare_weighted_rollout(
         initial, documents.task_source, documents.objective, documents.input_bindings,
-        params, slot, registry=registry, coordinate=coordinate,
+        params, slot, registry=registry, coordinate=coordinate, objective_override=objective_override,
     )
 
 
@@ -251,11 +267,12 @@ def _prepare_weighted_rollout(
     params: RolloutParameters, slot: SemanticModelSlot, *, registry: ApplicationRegistryBundle,
     coordinate: int | None = None, imported_subject_sha256: str | None = None,
     synthesized_source: SynthesizedModelSource | None = None,
+    objective_override: ObjectiveDocument | None = None,
 ) -> PreparedRollout:
     imported = imported_subject_sha256 is not None
     resolved = resolve_rollout(
         initial, task_source, objective, None if imported else slot.graph, params, registry=registry,
-        model_assets=slot.provider, input_bindings=input_bindings,
+        model_assets=slot.provider, input_bindings=input_bindings, objective_override=objective_override,
     )
     paired, variant, source_pair = resolved.paired, resolved.variant, resolved.source_pair
     source_type = ImportedModelWeights if imported else CheckpointModelSource
@@ -294,7 +311,7 @@ def _prepare_weighted_rollout(
             replica_ids=restored.replica_ids if replicas else (),
         )
     return _prepared_rollout(
-        resolved, restored.graphs[0], member, objective, slot=slot, replicas=replicas,
+        resolved, restored.graphs[0], member, slot=slot, replicas=replicas,
     )
 
 
@@ -315,13 +332,13 @@ def _prepare_initial_rollout(
         model = decode_imported_model_document(store.get_object(source.model))
         slot = SemanticModelSlot.open_store(store, source.weights, source.encoding, components=registry.components)
         return _prepare_weighted_rollout(
-            InitialModelSource(document=model), task, objective, params.input_bindings,
-            params, slot, registry=registry, imported_subject_sha256=refs["subject"].sha256,
+            InitialModelSource(document=model), task, None, params.input_bindings,
+            params, slot, registry=registry, imported_subject_sha256=refs["subject"].sha256, objective_override=objective,
         )
     assert isinstance(source, InitialModelSource)
     resolved = resolve_rollout(
-        source, task, objective, None, params, registry=registry, model_assets=store,
-        input_bindings=params.input_bindings,
+        source, task, None, None, params, registry=registry, model_assets=store,
+        input_bindings=params.input_bindings, objective_override=objective,
     )
     paired, variant = resolved.paired, resolved.variant
     executable = paired.executable
@@ -332,13 +349,13 @@ def _prepare_initial_rollout(
     member = ResolvedInitialRollout(
         initial_model=refs["subject"].sha256, model=model, task=effective_task, trials=params.trials,
     )
-    return _prepared_rollout(resolved, executable.graph, member, objective)
+    return _prepared_rollout(resolved, executable.graph, member)
 
 
 def _prepared_rollout(
     resolved: ResolvedRollout, graph: Graph,
     member: ResolvedRolloutMember | ResolvedInitialRollout | ResolvedSynthesizedRollout,
-    objective: ObjectiveDocument | None, *, slot: SemanticModelSlot | None = None,
+    *, slot: SemanticModelSlot | None = None,
     replicas: tuple[tuple[str, Graph], ...] = (),
 ) -> PreparedRollout:
     from feedbax.runtime.raw_state import StateLayoutError, bind_raw_state
@@ -350,7 +367,7 @@ def _prepared_rollout(
         raise CannotRun(error.path, str(error)) from error
     return PreparedRollout(
         paired, variant, graph, layout, resolved.scorer, slot, member,
-        None if objective is None else rollout_objective_sha256(objective),
+        None if resolved.objective is None else rollout_objective_sha256(resolved.objective),
         paired is not resolved.source_pair, replicas,
     )
 
@@ -358,6 +375,7 @@ def _prepared_rollout(
 def _prepare_stored_rollout(
     store: ImmutableArtifactBlobProvider, model: Product, documents: TrialDocuments, params: RolloutParameters,
     coordinate: int, *, registry: ApplicationRegistryBundle, seed: int,
+    objective_override: ObjectiveDocument | None = None,
 ) -> PreparedRollout:
     from feedbax.host.model_checkpoint import SemanticModelSlot
 
@@ -367,12 +385,14 @@ def _prepare_stored_rollout(
     slot = SemanticModelSlot.open_store(
         store, tree, SemanticModelEncoding.model_validate(model.descriptor), components=registry.components,
     )
-    return _prepare_model_rollout(documents, params, slot, coordinate, seed=seed, registry=registry)
+    return _prepare_model_rollout(
+        documents, params, slot, coordinate, seed=seed, registry=registry, objective_override=objective_override,
+    )
 
 
 def _prepare_synthesized_rollout(
     store: ImmutableArtifactBlobProvider, source: SynthesizedModelSource, documents: TrialDocuments,
-    params: RolloutParameters, *, registry: ApplicationRegistryBundle,
+    params: RolloutParameters, *, registry: ApplicationRegistryBundle, objective_override: ObjectiveDocument | None = None,
 ) -> PreparedRollout:
     from feedbax.host.model_checkpoint import SemanticModelSlot
 
@@ -380,7 +400,7 @@ def _prepare_synthesized_rollout(
     slot = SemanticModelSlot.open_store(store, source.tree, source.encoding, components=registry.components)
     return _prepare_weighted_rollout(
         source.initial, documents.task_source, documents.objective, documents.input_bindings, params, slot,
-        registry=registry, synthesized_source=source,
+        registry=registry, synthesized_source=source, objective_override=objective_override,
     )
 
 
@@ -680,12 +700,15 @@ def _replay_preparations(
         refs = initial_evaluation_references(decoded)
         yield _prepare_initial_rollout(refs, params, registry=registry, store=store)
         return
+    objective_override = read_evaluation_objective(decoded, store)
     (bound,) = receipt.inputs["subject"]
     if is_synthesized_model_product(subject):
         if bound.selection is None:
             raise ValueError("Evaluate receipt lacks its exact Synthesize model selection.")
         synthesized, producer, _ = read_synthesized_model(store, bound.selection.receipt, subject)
-        yield _prepare_synthesized_rollout(store, synthesized, producer.trial_documents, params, registry=registry)
+        yield _prepare_synthesized_rollout(
+            store, synthesized, producer.trial_documents, params, registry=registry, objective_override=objective_override,
+        )
         return
     source = bound.evaluation_subject
     if source is None:
@@ -699,14 +722,14 @@ def _replay_preparations(
             raise ValueError("Retained Train success names a different checkpoint")
         yield _prepare_stored_rollout(
             store, pin.model, spec.trial_documents, params, train.continuation.clock.completed_updates,
-            registry=registry, seed=spec.seed or 0,
+            registry=registry, seed=spec.seed or 0, objective_override=objective_override,
         )
         return
     for publication in source.checkpoints:
         checkpoint, spec = read_retained_checkpoint(store, publication, source.producer)
         yield _prepare_stored_rollout(
             store, model_product(checkpoint), spec.trial_documents, params, checkpoint.clock.completed_updates,
-            registry=registry, seed=spec.seed or 0,
+            registry=registry, seed=spec.seed or 0, objective_override=objective_override,
         )
 
 
@@ -768,9 +791,9 @@ def main(argv: Sequence[str]) -> int:
         store = ImmutableArtifactBlobProvider(request.manifest_root)
         computation = EvaluationComputation(store)
         record_computation(computation.snapshot)
-        spec, params, subject = decode_rollout_request(
-            request.request_id, store.get_object(request.canonical_request.request)
-        )
+        raw_request = store.get_object(request.canonical_request.request)
+        spec, params, subject = decode_rollout_request(request.request_id, raw_request)
+        decoded = decode_evaluation_request(raw_request)
         if subject != request.canonical_request.subject:
             raise ValueError("Launch subject differs from the canonical Evaluate request.")
         events.phase("restoring")
@@ -778,9 +801,9 @@ def main(argv: Sequence[str]) -> int:
         registry = load_application().bundle
         loaded_model = None
         model_origin = None
+        objective_override = None if isinstance(subject, ContentRef) else read_evaluation_objective(decoded, store)
         if isinstance(subject, ContentRef):
             binding = {}
-            decoded = decode_request(store.get_object(launch.request), store.get_object)
             refs = initial_evaluation_references(decoded)
             loaded_model, _ = verified_imported_subject(store, subject)
             model_origin = LoadedModelOrigin(kind="loaded") if loaded_model is not None else InitialModelOrigin(kind="initial")
@@ -795,6 +818,7 @@ def main(argv: Sequence[str]) -> int:
             )
             members = ((None, partial(
                 _prepare_synthesized_rollout, store, source, producer.trial_documents, params, registry=registry,
+                objective_override=objective_override,
             )),)
             train, provenance = [], anchored.provenance(model_origin)
         elif launch.terminal is not None or "terminal" in (binding := read_host_completion_binding()):
@@ -808,13 +832,15 @@ def main(argv: Sequence[str]) -> int:
             coordinate = occurrence.clock.completed_updates
             members = ((coordinate, partial(
                 _prepare_stored_rollout, store, pin.model, authored.trial_documents, params, coordinate,
-                seed=authored.seed or 0, registry=registry,
+                seed=authored.seed or 0, registry=registry, objective_override=objective_override,
             )),)
             train, provenance = terminal_train_provenance(pin, source)
         else:
             checkpoints, selected_params = _bound_native_subject(request, binding, params)
             members = tuple(
-                (point.completed_updates, partial(prepare_rollout, source, point, selected_params))
+                (point.completed_updates, partial(
+                    prepare_rollout, source, point, selected_params, objective_override=objective_override,
+                ))
                 for point, source in checkpoints
             )
             train, provenance = evaluation_subject_provenance(binding)

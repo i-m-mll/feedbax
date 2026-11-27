@@ -138,10 +138,15 @@ def evaluation_checkpoint_coordinates(subject: EvaluationSubject) -> tuple[int, 
 
 
 @lru_cache(maxsize=64)
+def decode_evaluation_request(raw: bytes) -> DecodedRequest:
+    return decode_request(raw, _unexpected_document)
+
+
+@lru_cache(maxsize=64)
 def decode_rollout_request(
     request_id: str, raw: bytes,
 ) -> tuple[EvaluationRequestSpec, RolloutParameters, EvaluationSubject]:
-    decoded = decode_request(raw, _unexpected_document)
+    decoded = decode_evaluation_request(raw)
     spec = decoded.spec
     if decoded.id != request_id or not isinstance(spec, EvaluationRequestSpec):
         raise ValueError("Launch differs from the canonical Evaluate request.")
@@ -155,8 +160,8 @@ def decode_rollout_request(
     subject = members[0].reference
     if isinstance(subject, ContentRef):
         initial_evaluation_references(decoded)
-    elif decoded.inputs.keys() != {"subject"}:
-        raise CannotRun("/inputs", "a model product rollout inherits its Task and Objective")
+    elif decoded.inputs.keys() - {"subject", "objective"}:
+        raise CannotRun("/inputs", "a model product rollout takes its subject and an optional Objective")
     elif not is_synthesized_model_product(subject) and not isinstance(subject, BestRank) and (
         not isinstance(subject, ProductRef)
         or subject.role != "checkpoint"
@@ -167,6 +172,7 @@ def decode_rollout_request(
             "/inputs/subject/checkpoint",
             "requires a Train checkpoint selected by last, an exact batch, a batch set, or an update series",
         )
+    evaluation_objective_reference(decoded)
     try:
         evaluation_checkpoint_coordinates(subject)
     except ValueError as error:
@@ -197,14 +203,29 @@ def initial_evaluation_references(decoded: DecodedRequest) -> dict[str, ContentR
         required["objective"] = {OBJECTIVE_INPUT_MEDIA_TYPE}
     if decoded.inputs.keys() != required.keys():
         raise CannotRun("/inputs", "initial Evaluate requires a Model and Task, with an optional Objective")
-    refs = {}
-    for role, media_types in required.items():
-        members = decoded.inputs[role]
-        content = members[0].reference
-        if len(members) != 1 or not isinstance(content, ContentRef) or content.tree or content.media_type not in media_types:
-            raise CannotRun(f"/inputs/{role}", "requires one immutable document of the declared kind")
-        refs[role] = content
-    return refs
+    return {role: _evaluation_document_reference(decoded, role, media_types) for role, media_types in required.items()}
+
+
+def _evaluation_document_reference(decoded: DecodedRequest, role: str, media_types: set[str]) -> ContentRef:
+    members = decoded.inputs[role]
+    if len(members) == 1 and isinstance(content := members[0].reference, ContentRef):
+        if not content.tree and content.media_type in media_types:
+            return content
+    raise CannotRun(f"/inputs/{role}", "requires one immutable document of the declared kind")
+
+
+def evaluation_objective_reference(decoded: DecodedRequest) -> ContentRef | None:
+    if "objective" in decoded.inputs:
+        return _evaluation_document_reference(decoded, "objective", {OBJECTIVE_INPUT_MEDIA_TYPE})
+    return None
+
+
+def read_evaluation_objective(decoded: DecodedRequest, store: ImmutableArtifactBlobProvider) -> ObjectiveDocument | None:
+    if (ref := evaluation_objective_reference(decoded)) is None:
+        return None
+    objective = read_document_input(ref, store)
+    assert isinstance(objective, ObjectiveDocument)
+    return objective
 
 
 def initial_evaluation_provenance(refs: dict[str, ContentRef]) -> Provenance:
@@ -262,12 +283,15 @@ def verify_synthesized_rollout(
     effective = ResolvedRolloutBinding.model_validate(manifest.metadata["effective_binding"])
     (member,) = effective.members
     params = RolloutParameters.model_validate(manifest.evaluation_spec.inline["params"])
+    request = ContentObjectRef.model_validate(manifest.metadata["canonical_request"])
+    explicit = evaluation_objective_reference(decode_evaluation_request(store.get_object(request)))
+    objective = rollout_objective_sha256(spec.trial_documents.objective) if explicit is None else explicit.sha256
     if (
         not isinstance(member, ResolvedSynthesizedRollout) or member.model_tree != source.tree.descriptor.sha256
         or manifest.model_origin != origin or manifest.provenance != binding.provenance(origin)
         or manifest.input_training_runs or "placement" in manifest.metadata
         or effective.digest() != manifest.metadata.get("effective_binding_sha256")
-        or effective.objective != rollout_objective_sha256(spec.trial_documents.objective)
+        or effective.objective != objective
         or (effective.seed, effective.trial_policy, member.trials) != (params.seed, params.trial_policy, params.trials)
     ):
         raise ValueError("Evaluate receipt differs from its exact Synthesize model subject")
@@ -405,7 +429,8 @@ def decode_evaluation_manifest(
     ):
         raise ValueError("Evaluation manifest does not certify this completed request attempt.")
     request = ContentObjectRef.model_validate(manifest.metadata["canonical_request"])
-    spec, _, subject = decode_rollout_request(request_id, store.get_object(request))
+    raw_request = store.get_object(request)
+    spec, _, subject = decode_rollout_request(request_id, raw_request)
     projection = EvaluationRunSpec.model_validate(manifest.evaluation_spec.inline)
     if (
         projection.evaluation_type != spec.evaluation_type
@@ -417,6 +442,12 @@ def decode_evaluation_manifest(
         )
     ):
         raise ValueError("Evaluate result differs from its canonical request and declared inputs.")
+    if (objective := evaluation_objective_reference(decode_evaluation_request(raw_request))) is not None:
+        store.verify_object(document_input_object(objective))
+        if (effective := manifest.metadata.get("effective_binding")) is not None and (
+            ResolvedRolloutBinding.model_validate(effective).objective != objective.sha256
+        ):
+            raise ValueError("Evaluate result used a different Objective than the request.")
     return manifest, subject
 
 

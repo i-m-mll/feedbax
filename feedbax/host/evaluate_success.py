@@ -222,8 +222,12 @@ def publish_evaluate_success(
                 if terminal_checkpoint is None and "metric_producer" in binding else None,
             ),
         )
+        bounds = {"subject": (bound,)}
+        if explicit := decoded.inputs.get("objective"):
+            (objective,) = explicit
+            bounds["objective"] = (view.resolve(decoded, objective, None),)
         result = view.publish_bound(
-            request, attempt=attempt, products={"states": (product,)}, bindings={"subject": (bound,)},
+            request, attempt=attempt, products={"states": (product,)}, bindings=bounds,
             evaluation_manifest=manifest_object, target=target,
             execution_evidence=execution_evidence,
         )

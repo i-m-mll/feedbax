@@ -45,7 +45,9 @@ from feedbax.persistence.reachability import (
     object_target,
     superseded_days,
 )
-from feedbax.persistence.canonical_evaluate import BoundEvaluationJobInput, initial_evaluation_references
+from feedbax.persistence.canonical_evaluate import (
+    BoundEvaluationJobInput, evaluation_objective_reference, initial_evaluation_references,
+)
 from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
 from feedbax.persistence.method_checkpoint import method_checkpoint_files
 from feedbax.persistence.checkpoint_errors import CheckpointCustodyError
@@ -231,11 +233,13 @@ def _job_roots(
             raise ValueError("Evaluate launch differs from the scoped job")
         refs.append(binding.canonical_request.request)
         terminal = binding.canonical_request.terminal
+        store = ImmutableArtifactBlobProvider(root)
+        decoded = decode_request(store.get_object(binding.canonical_request.request), store.get_object)
         if binding.canonical_request.initial_model is not None:
-            store = ImmutableArtifactBlobProvider(root)
-            decoded = decode_request(store.get_object(binding.canonical_request.request), store.get_object)
             for content in initial_evaluation_references(decoded).values():
                 refs.extend(success_content_objects(store, content))
+        elif (objective := evaluation_objective_reference(decoded)) is not None:
+            refs.extend(success_content_objects(store, objective))
     else:
         gaps.append(f"{name}: no typed canonical launch binding")
 
