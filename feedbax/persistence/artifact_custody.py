@@ -48,7 +48,6 @@ from feedbax.contracts.artifact_custody import (
     ArtifactBlobReferenceError,
     CONTENT_MANIFEST_REF_PREFIX,
     CONTENT_OBJECT_REF_PREFIX,
-    CONTENT_TREE_REF_PREFIX,
     ContentManifestConflictError,
     ContentManifestRef,
     ContentGcReceipt,
@@ -553,12 +552,8 @@ def _object_identity(
             )
         expected_size = _validate_size(size_bytes, field="size_bytes")
     elif isinstance(object_ref, ContentObjectRef):
-        digest = _parse_content_object_id(object_ref.object_id)
-        if object_ref.sha256 != digest:
-            raise ArtifactBlobReferenceError(
-                "content object id digest does not match ContentObjectRef.sha256"
-            )
-        expected_size = object_ref.size_bytes
+        digest = _validate_digest(object_ref.sha256)
+        expected_size = _validate_size(object_ref.size_bytes, field="size_bytes")
         if size_bytes is not None and size_bytes != expected_size:
             raise ArtifactBlobReferenceError(
                 "size_bytes override does not match ContentObjectRef.size_bytes"
@@ -571,9 +566,7 @@ def _object_identity(
 
 
 def _content_ref(digest: str, size: int) -> ContentObjectRef:
-    return ContentObjectRef(
-        object_id=f"{CONTENT_OBJECT_REF_PREFIX}{digest}", sha256=digest, size_bytes=size,
-    )
+    return ContentObjectRef((digest, size))
 
 
 def _read_blob(target: Path, expected_size: int) -> bytes:
@@ -1268,7 +1261,7 @@ class ImmutableArtifactBlobProvider:
     def store_tree(self, tree: ContentTree) -> ContentTreeRef:
         """Store a canonical descriptor whose members already have exact content references."""
         descriptor = self.store_object(canonical_json_v1_bytes(tree.model_dump(mode="json")))
-        return ContentTreeRef(tree_id=f"{CONTENT_TREE_REF_PREFIX}{descriptor.sha256}", descriptor=descriptor)
+        return ContentTreeRef(descriptor=descriptor)
 
     def publish_rooted_tree(
         self,
@@ -1282,33 +1275,7 @@ class ImmutableArtifactBlobProvider:
     ) -> tuple[ContentTreeRef, ContentRootRecord]:
         """Store or reuse exact members, then publish and root their complete tree."""
         with self._exclusive_lock():
-            files: list[ContentTreeFile] = []
-            directories: set[str] = set()
-            for relative_path, source in sorted(members.items()):
-                if isinstance(source, ContentObjectRef):
-                    self.get_object(source)
-                    object_ref = source
-                elif isinstance(source, Path):
-                    object_ref = self.store_object(self._read_regular_source(source))
-                else:
-                    raise TypeError(
-                        "rooted-tree members must be pathlib.Path or ContentObjectRef values"
-                    )
-                canonical_path = ContentTreeFile(
-                    relative_path=relative_path,
-                    object=object_ref,
-                ).relative_path
-                parent = PurePosixPath(canonical_path).parent
-                while parent != PurePosixPath("."):
-                    directories.add(parent.as_posix())
-                    parent = parent.parent
-                files.append(ContentTreeFile(relative_path=canonical_path, object=object_ref))
-
-            tree = ContentTree(
-                directories=tuple(sorted(directories)),
-                files=tuple(files),
-            )
-            tree_ref = self.store_tree(tree)
+            tree_ref = self.store_tree_members(members)
             root = ContentRootRecord(
                 root_id=root_id,
                 root_kind=root_kind,
@@ -1318,6 +1285,26 @@ class ImmutableArtifactBlobProvider:
             )
             self.register_root(root)
             return tree_ref, root
+
+    def store_tree_members(self, members: Mapping[str, Path | ContentObjectRef]) -> ContentTreeRef:
+        """Store an exact tree for the caller to retain in its publication transaction."""
+        files: list[ContentTreeFile] = []
+        directories: set[str] = set()
+        for relative_path, source in sorted(members.items()):
+            if isinstance(source, ContentObjectRef):
+                self.get_object(source)
+                object_ref = source
+            elif isinstance(source, Path):
+                object_ref = self.store_object(self._read_regular_source(source))
+            else:
+                raise TypeError("tree members must be pathlib.Path or ContentObjectRef values")
+            member = ContentTreeFile(relative_path=relative_path, object=object_ref)
+            parent = PurePosixPath(member.relative_path).parent
+            while parent != PurePosixPath("."):
+                directories.add(parent.as_posix())
+                parent = parent.parent
+            files.append(member)
+        return self.store_tree(ContentTree(directories=tuple(sorted(directories)), files=tuple(files)))
 
     @staticmethod
     def _read_regular_source(source: Path) -> bytes:

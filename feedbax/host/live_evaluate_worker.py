@@ -88,7 +88,7 @@ def live_evaluation_callback(
         nonlocal prepared, dependencies, kernel
         with numerical_work():
             slot = read_method_checkpoint(
-                checkpoint.checkpoint_root, checkpoint.pointer, components=registry.components,
+                checkpoint.checkpoint_root, checkpoint.pointer, components=registry.components, model_store=store,
             ).model
         if prepared is None:
             with numerical_work():

@@ -9,7 +9,7 @@ from feedbax.contracts.effective_success import (
     read_effective_request, read_success_object, read_success_request, select_success_product, success_content_ref,
 )
 from feedbax.contracts.base import ParentRef, Provenance
-from feedbax.contracts.manifest import EvaluationRunManifest, EvaluationRunSpec, TrainingRunManifest, load_manifest_bytes, training_run_manifest_id
+from feedbax.contracts.manifest import EvaluationRunManifest, TrainingRunManifest, load_manifest_bytes, training_run_manifest_id
 from feedbax.contracts.model_origin import SynthesizedModelOrigin
 from feedbax.contracts.request_identity import DecodedRequest
 from feedbax.contracts.request_refs import (
@@ -17,12 +17,12 @@ from feedbax.contracts.request_refs import (
     is_synthesized_model_product,
 )
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec, EvaluationRequestSpec
-from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
+from feedbax.persistence.canonical_train import StoredTrainBinding
 from feedbax.contracts.rollout import ROLLOUT_TYPE, RolloutParameters
 from feedbax.contracts.jobs import JobReceipt
 from feedbax.persistence.canonical_evaluate import (
     SynthesizedSubjectBinding,
-    decode_evaluation_manifest, evaluation_manifest_id, initial_evaluation_references, states_product, states_ref,
+    decode_evaluation_manifest, evaluation_manifest_id, initial_evaluation_references, read_resolved_evaluation, states_product, states_ref,
     verified_imported_subject, verify_initial_rollout, verify_synthesized_rollout,
 )
 from feedbax.persistence.array_container import open_array_container
@@ -163,11 +163,10 @@ def evaluation_subject_objects(
             if transaction.clock.completed_updates != spec.target_total:
                 raise ValueError("Best score is detached from its admitted Train execution")
             if receipt.inherited_terminal_checkpoint is not None:
-                launch = BoundStudioTrainingJobInput.model_validate_json(store.get_object(checkpoint.train_binding))
-                resume = launch.resume
+                resume = StoredTrainBinding.model_validate_json(store.get_object(checkpoint.train_binding)).resume
                 if (
                     resume is None or resume.completed_updates != spec.target_total
-                    or (resume.pointer.run_id, resume.pointer.transaction_id, resume.pointer.manifest_sha256)
+                    or (resume.run_id, resume.transaction_id, resume.manifest_sha256)
                     != (checkpoint.occurrence.run_id, checkpoint.occurrence.transaction_id, checkpoint.occurrence.manifest_sha256)
                 ):
                     raise ValueError("Best receipt inherited a different terminal checkpoint")
@@ -300,12 +299,11 @@ def evaluation_subject_objects(
 
 def verify_initial_evaluation_states(
     store: ImmutableArtifactBlobProvider, manifest: EvaluationRunManifest, refs: dict[str, ContentRef],
+    params: RolloutParameters,
 ) -> None:
     from math import isfinite
 
-    member = verify_initial_rollout(store, manifest, refs)
-    spec = EvaluationRunSpec.model_validate(manifest.evaluation_spec.inline)
-    params = RolloutParameters.model_validate(spec.params)
+    member = verify_initial_rollout(store, manifest, refs, params)
     states = states_ref(manifest)
     should_score = "objective" in refs
     with (
@@ -339,45 +337,40 @@ def verify_evaluation_success_evidence(
 ) -> tuple[ContentObjectRef, ...]:
     ref = success.evaluation_manifest
     assert ref is not None
-    manifest, subject = decode_evaluation_manifest(
+    manifest, params, subject = decode_evaluation_manifest(
         store, store.get_object(ref), ref, success.attempt, success.request.id,
         JobReceipt(manifest_id=evaluation_manifest_id(success.attempt), manifest_sha256=ref.sha256),
     )
+    if success.products != {"states": (states_product(manifest),)} or manifest.request != success.request.object:
+        raise ValueError("Accepted Evaluate manifest differs from the typed Store success")
+    manifest_objects = (ref,)
+    if manifest.resolved_binding is not None:
+        manifest_objects += (manifest.resolved_binding,)
+        if visitors is not None:
+            visitors.object(manifest.resolved_binding)
     if isinstance(subject, ContentRef):
         decoded = read_effective_request(success, store.get_object)
-        if (
-            success.products != {"states": (states_product(manifest),)}
-            or manifest.metadata["canonical_request"] != success.request.object.model_dump(mode="json")
-        ):
-            raise ValueError("Accepted initial rollout differs from its Store success")
         refs = initial_evaluation_references(decoded)
-        verify_initial_evaluation_states(store, manifest, refs)
+        verify_initial_evaluation_states(store, manifest, refs, params)
         _, imported = verified_imported_subject(store, refs["subject"])
         if visitors is not None:
             for item in imported:
                 visitors.object(item)
-        return ref, *imported
+        return (*manifest_objects, *imported)
     (bound,) = success.inputs["subject"]
     if is_synthesized_model_product(subject):
         if (
             bound.selection is None or not isinstance(origin := manifest.model_origin, SynthesizedModelOrigin)
-            or success.products != {"states": (states_product(manifest),)}
-            or manifest.metadata["canonical_request"] != success.request.object.model_dump(mode="json")
         ):
             raise ValueError("Accepted Synthesize rollout differs from its Store success")
         binding = SynthesizedSubjectBinding(receipt=bound.selection.receipt, key=origin.key)
-        verify_synthesized_rollout(store, manifest, subject, binding)
-        return (ref,)
+        verify_synthesized_rollout(store, manifest, subject, binding, params)
+        return manifest_objects
     source = bound.evaluation_subject
     assert source is not None
     value = EvaluationSubjectValue.model_validate(bound.descriptor)
-    expected_binding = value.resolved.model_dump(mode="json") if value.resolved else None
-    expected_digest = value.resolved.digest() if value.resolved else None
     if (
-        success.products != {"states": (states_product(manifest),)}
-        or manifest.metadata["canonical_request"] != success.request.object.model_dump(mode="json")
-        or manifest.metadata.get("effective_binding") != expected_binding
-        or manifest.metadata.get("effective_binding_sha256") != expected_digest
+        read_resolved_evaluation(store, manifest) != value.resolved
         or len(manifest.provenance.parents) != len(source.checkpoints) + int(source.terminal_checkpoint is not None)
     ):
         raise ValueError("Accepted Evaluate manifest differs from the typed Store success")
@@ -398,7 +391,7 @@ def verify_evaluation_success_evidence(
         or coverage.get("gaps", []) != [gap.model_dump(mode="json") for gap in value.gaps]
     ):
         raise ValueError("Accepted Evaluate manifest names different checkpoint coverage")
-    evidence = [ref]
+    evidence = list(manifest_objects)
     best = manifest.provenance.metadata.get("best_rank")
     if isinstance(subject, BestRank):
         if (

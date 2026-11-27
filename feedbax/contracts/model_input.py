@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import Field, TypeAdapter
 
-from feedbax.contracts.artifact_custody import CONTENT_OBJECT_REF_PREFIX, ArtifactBlobProvider, ContentObjectRef, ContentTreeRef
+from feedbax.contracts.artifact_custody import ArtifactBlobProvider, ContentObjectRef, ContentTreeRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE, LOADED_MODEL_SCHEMA_ID, ImportedModelSource
 from feedbax.contracts.model_checkpoint import SemanticModelEncoding
@@ -136,9 +136,7 @@ def encode_document_input(value: DocumentInput) -> tuple[ContentRef, bytes]:
 def document_input_object(content: ContentRef) -> ContentObjectRef:
     if content.tree or content.media_type not in DOCUMENT_INPUT_MEDIA_TYPES:
         raise ValueError("Expected an immutable Model, Task or Objective document input")
-    return ContentObjectRef(
-        object_id=CONTENT_OBJECT_REF_PREFIX + content.sha256, sha256=content.sha256, size_bytes=content.size,
-    )
+    return ContentObjectRef((content.sha256, content.size))
 
 
 def read_document_input(content: ContentRef, artifacts: ArtifactBlobProvider) -> DocumentInput:

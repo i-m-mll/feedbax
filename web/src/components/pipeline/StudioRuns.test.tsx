@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
+import type { ContentObjectRef } from "@/generated/studioContracts";
 import type { PlanStepView, PlanView } from "@/features/pipeline/planView";
 import { emptyPipelineSelection, selectStep, type PipelineSelection, type PipelineSelectionState } from "@/features/pipeline/selection";
 import { bindStudioCommand } from "@/features/projectWindow/studioCommands";
@@ -130,7 +131,7 @@ it("names pivot cells from both axes and retains explicit rows without coordinat
 });
 
 it("draws a Results differ reason as one row per change", () => {
-  const receipt = { object_id: "content:a", sha256: "a".repeat(64), size_bytes: 1 };
+  const receipt: ContentObjectRef = ["a".repeat(64), 1];
   const run = {
     ...train.runs[0], status: "succeeded" as const, state: "stale" as const,
     results: [{ requestId: "r", jobId: "j", validity: { receipt, state: "stale" as const, reasons: [{

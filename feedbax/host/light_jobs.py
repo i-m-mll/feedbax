@@ -398,7 +398,7 @@ def publish_light_success(
     provider: object = None,
     target: AttemptTarget = LOCAL_TARGET,
     execution_evidence: ContentObjectRef | None = None,
-) -> dict:
+) -> list[str | int]:
     """Bind the same exact inputs independently and commit the Host-accepted attempt."""
     from feedbax.host.model_checkpoint_input import bind_managed_inputs
 

@@ -14,7 +14,7 @@ import numpy as np
 
 from feedbax.compiler.trainability import model_trainability
 from feedbax.contracts.artifact_custody import (
-    CONTENT_OBJECT_REF_PREFIX, ContentBinding, ContentObjectRef, ContentTree, ContentTreeFile, ContentTreeRef,
+    ContentBinding, ContentObjectRef, ContentTree, ContentTreeFile, ContentTreeRef,
 )
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.computation_validity import (
@@ -320,7 +320,7 @@ def _check_environment(
 
     def keep(raw: bytes) -> ContentObjectRef:
         digest = sha256(raw).hexdigest()
-        ref = ContentObjectRef(object_id=CONTENT_OBJECT_REF_PREFIX + digest, sha256=digest, size_bytes=len(raw))
+        ref = ContentObjectRef((digest, len(raw)))
         outputs[digest] = raw
         return ref
 

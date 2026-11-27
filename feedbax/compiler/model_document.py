@@ -122,7 +122,11 @@ def _constant_dtype(value: object) -> str | None:
         kind = np.asarray(value).dtype.kind
     except ValueError:
         return None
-    return {"b": "bool", "i": "int32", "u": "int32", "f": _model_float_dtype()}.get(kind)
+    if kind == "b":
+        return "bool"
+    # Authored JSON uses one representation for 1 and 1.0. Numeric Constants
+    # are real unless they explicitly declare a dtype.
+    return _model_float_dtype() if kind in "iuf" else None
 
 
 def declared_model_input_prototypes(model: ModelDocument) -> dict[str, ShapeDtypeStruct]:

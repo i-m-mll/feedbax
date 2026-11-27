@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 
-from feedbax.contracts.artifact_custody import CONTENT_OBJECT_REF_PREFIX, ContentObjectRef
+from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import INDEX_REF, decode_success_index
 from feedbax.contracts.store_check import StoreCheckFinding, StoreCheckResult
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
@@ -99,9 +99,7 @@ class _Check:
     def inventory(self) -> None:
         inventory, errors = _inventory_stats(self.store)
         for digest, info in inventory.items():
-            self.verify(ContentObjectRef(
-                object_id=CONTENT_OBJECT_REF_PREFIX + digest, sha256=digest, size_bytes=info.st_size,
-            ))
+            self.verify(ContentObjectRef((digest, info.st_size)))
         # Retention blockers do not imply damage to known objects or references.
         for root in store_roots(
             self.store, datetime.now(UTC), errors, retention_gaps=[], include_history=True,

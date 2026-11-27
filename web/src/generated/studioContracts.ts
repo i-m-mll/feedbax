@@ -1427,7 +1427,9 @@ export interface SolverConfigSpec {
   planar_substeps?: number | null;
 }
 
-export interface ContentObjectRef {
+export type ContentObjectRef = [string, number];
+
+export interface PortableContentObjectRef {
   schema_id?: "feedbax.spec.content_object_ref";
   schema_version?: "feedbax.spec.content_object_ref.v1";
   object_id: string;
@@ -1450,7 +1452,7 @@ export interface SpatialMusclePath {
 }
 
 export interface MuJoCoAssetBinding {
-  asset: ContentObjectRef;
+  asset: PortableContentObjectRef;
   effector_site: string;
   sites?: Record<string, SpatialSite>;
   paths?: Record<string, SpatialMusclePath>;
@@ -6269,7 +6271,7 @@ export const acausalReportDefaults = {
     "input_ports": [],
     "output_ports": []
   },
-  "ContentObjectRef": {
+  "PortableContentObjectRef": {
     "schema_id": "feedbax.spec.content_object_ref",
     "schema_version": "feedbax.spec.content_object_ref.v1"
   },
@@ -9081,7 +9083,9 @@ export const SolverConfigSpecSchema: z.ZodType<SolverConfigSpec> = z.lazy(() =>
     .strict()
 ) as unknown as z.ZodType<SolverConfigSpec>;
 
-export const ContentObjectRefSchema: z.ZodType<ContentObjectRef> = z.lazy(() =>
+export const ContentObjectRefSchema: z.ZodType<ContentObjectRef> = z.tuple([z.string().regex(new RegExp("^[0-9a-f]{64}$")), z.number().int().safe().gte(0)]);
+
+export const PortableContentObjectRefSchema: z.ZodType<PortableContentObjectRef> = z.lazy(() =>
   z
     .object({
       "schema_id": z.literal("feedbax.spec.content_object_ref").optional(),
@@ -9100,7 +9104,7 @@ export const ContentObjectRefSchema: z.ZodType<ContentObjectRef> = z.lazy(() =>
         });
       }
     })
-) as unknown as z.ZodType<ContentObjectRef>;
+) as unknown as z.ZodType<PortableContentObjectRef>;
 
 export const SpatialSiteSchema: z.ZodType<SpatialSite> = z.lazy(() =>
   z
@@ -9127,7 +9131,7 @@ export const SpatialMusclePathSchema: z.ZodType<SpatialMusclePath> = z.lazy(() =
 export const MuJoCoAssetBindingSchema: z.ZodType<MuJoCoAssetBinding> = z.lazy(() =>
   z
     .object({
-      "asset": ContentObjectRefSchema,
+      "asset": PortableContentObjectRefSchema,
       "effector_site": z.string().min(1),
       "sites": z.record(z.string(), SpatialSiteSchema).optional(),
       "paths": z.record(z.string(), SpatialMusclePathSchema).optional(),

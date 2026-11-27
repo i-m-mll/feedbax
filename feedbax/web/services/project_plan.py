@@ -7,7 +7,6 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from functools import cache
-from hashlib import sha256
 from itertools import chain
 from math import isfinite, prod
 import json
@@ -26,7 +25,7 @@ from feedbax.contracts._request_codec import same_typed_value
 from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetDescriptor
 from feedbax.contracts.effective_success import (
-    RequestObject, Success, read_effective_request, read_success_request, success_content_ref,
+    Success, read_effective_request, read_success_request, success_content_ref,
 )
 from feedbax.contracts.expression_values import Expression
 from feedbax.contracts.figure_document import PLOTLY_FIGURE_ROLE, PlotlyFigurePort
@@ -117,10 +116,9 @@ from feedbax.contracts.request_specs import (
 from feedbax.contracts.trial_clock import StudioSavedFigureMeanRequest
 from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.dataset import Dataset
-from feedbax.persistence.completion import completion_file
 from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.host.plan_history import PlanRowRef, PlanSuccess, plan_run_key, settled_results
-from feedbax.host.job_completion import training_binding_path
+from feedbax.host.job_completion import read_stored_training_binding
 from feedbax.host.light_jobs import dataset_member
 from feedbax.jobs import (
     EVALUATION_SUBJECT_REQUIRED,
@@ -142,7 +140,6 @@ from feedbax.persistence.train_metrics import read_final_train_metrics
 from feedbax.persistence.canonical_evaluate import EvaluationResult, decode_rollout_request
 from feedbax.host.live_evaluate import live_objective_series
 from feedbax.contracts.rollout import CannotRun
-from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
 from feedbax.project_model_selection import trial_document_slots
 from feedbax.tasks.registry import PythonTaskRegistry
 from feedbax.web.services.axis_values import gather_axes
@@ -1681,18 +1678,12 @@ def _definition_change(
     try:
         request = attempt.train_request
         if request is None:
-            relative = training_binding_path(root, attempt.job_id).relative_to(root).as_posix()
-            with completion_file(root, relative) as (stream, _):
-                raw = stream.read()
-            if sha256(raw).hexdigest() != attempt.binding_sha256:
-                raise ValueError("Previous Train binding changed")
-            launch = BoundStudioTrainingJobInput.model_validate_json(raw)
-            if (launch.project_id, launch.request_id, launch.manifest_root) != (
-                settled.project_id, previous.request_id, root,
-            ):
+            if attempt.binding_sha256 is None:
+                raise ValueError("Previous Train lacks a binding digest")
+            binding = read_stored_training_binding(root, attempt.job_id, attempt.binding_sha256)
+            if (binding.project_id, binding.request_id) != (settled.project_id, previous.request_id):
                 raise ValueError("Previous Train binding differs from its saved request")
-            binding = launch.canonical_request
-            request = RequestObject(id=launch.request_id, object=binding.request, documents=binding.documents)
+            request = binding.request
         store = ImmutableArtifactBlobProvider(root)
         old = read_success_request(request, store.get_object)
         if old.id != previous.request_id:
