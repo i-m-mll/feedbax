@@ -66,8 +66,8 @@ export function fetchExecutionTargets(kinds: readonly TargetOption['run_kinds'][
 }
 
 export function quoteSavedRun(project: string, input: StudioSavedMachineQuoteRequest) {
-  return runAnswer(readContract(`${savedTrainRunsPath(project)}/quote`, 'StudioMachineQuote', undefined,
-    { contract: 'StudioSavedMachineQuoteRequest', body: input }));
+  return readContract(`${savedTrainRunsPath(project)}/quote`, 'StudioMachineQuote', undefined,
+    { contract: 'StudioSavedMachineQuoteRequest', body: input });
 }
 
 export function approveSavedRun(project: string, input: StudioMachineApproval) {

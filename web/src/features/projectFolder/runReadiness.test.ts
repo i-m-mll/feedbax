@@ -21,10 +21,15 @@ function chain(...steps: readonly [string, ...Written][]): PlanView {
 
 const machineLabel = (id: string | undefined) => id === undefined ? 'This Mac' : `Machine ${id}`;
 
+/** Chains side by side, unrelated to each other. */
+const apart = (...plans: readonly PlanView[]): PlanView =>
+  ({ steps: plans.flatMap(({ steps }) => steps), edges: plans.flatMap(({ edges }) => edges) });
+
 function readiness(plan: PlanView, targets: readonly string[], rented?: string) {
   const planned = runExpansion(plan, targets.map((id) => ({ stepId: id, runId: `${id}-run` })));
   const read = runReadiness({ planned, rented, quoted: false, machineLabel });
   return {
+    leftOut: read.leftOut.map(({ step }) => step.id),
     start: read.start.map(({ step }) => step.id),
     confirm: read.confirm.map(({ step }) => step.id),
     block: read.block,
@@ -58,24 +63,37 @@ it('asks before starting an upstream Train only', () => {
   expect(readiness(plan, ['evaluate'], 'cloud').confirm).toEqual([]);
 });
 
-// Catches: Run enabled when a run two steps upstream cannot run, or a reason that does not say which step it is.
-it('blocks Run on a Problem upstream with the step and its reason', () => {
-  const plan = chain(['train', 'train', 'cannot', 'cannot_run', { reason: 'Its Model has no Effector.' }],
-    ['evaluate', 'evaluate', 'submit', 'waiting'], ['analyze', 'analyze', 'submit', 'waiting']);
-  const { block, reason } = readiness(plan, ['analyze']);
+const broken = () => chain(['train', 'train', 'cannot', 'cannot_run', { reason: 'Its Model has no Effector.' }],
+  ['evaluate', 'evaluate', 'submit', 'waiting'], ['analyze', 'analyze', 'submit', 'waiting']);
+const sound = () => chain(['other', 'train', 'submit', 'not_run'], ['check', 'evaluate', 'submit', 'not_run']);
+
+// Catches: Run enabled when a run two steps upstream of its only target cannot run, or a reason that does not say
+// which step it is.
+it('blocks Run on a Problem upstream of its only target with the step and its reason', () => {
+  const { block, reason, start } = readiness(broken(), ['analyze']);
+  expect(start).toEqual([]);
   expect(block).toMatchObject({ kind: 'cannot', run: { id: 'train-run' } });
   expect(reason).toContain('Its Model has no Effector.');
   expect(reason).toContain('train step');
 });
 
+// Catches: one broken step stopping an unrelated target, or the broken target's Train asked about or started.
+it('runs an unrelated target beside one held by a Problem upstream', () => {
+  expect(readiness(apart(broken(), sound()), ['analyze', 'check'])).toMatchObject({
+    leftOut: ['train', 'evaluate', 'analyze'], start: ['other', 'check'], confirm: ['other'], block: undefined,
+  });
+});
+
 // Catches: a run on This Mac submitted behind a run live on a rented machine, which it can never wait for.
-it('blocks Run while an upstream run is live on another machine', () => {
-  const plan = chain(['train', 'train', 'live', 'running', { liveTarget: 'cloud' }], ['evaluate', 'evaluate', 'submit', 'not_run']);
-  const local = readiness(plan, ['evaluate']);
-  expect(local.block).toMatchObject({ kind: 'elsewhere' });
+it('leaves out what is downstream of a run live on another machine', () => {
+  const plan = chain(['train', 'train', 'live', 'running', { liveTarget: 'cloud' }], ['evaluate', 'evaluate', 'submit', 'not_run'],
+    ['analyze', 'analyze', 'submit', 'not_run']);
+  const local = readiness(plan, ['analyze']);
+  expect(local).toMatchObject({ leftOut: ['train', 'evaluate', 'analyze'], start: [], block: { kind: 'elsewhere' } });
   expect(local.reason).toContain('train step');
   expect(local.reason).toContain('Machine cloud');
-  expect(readiness(plan, ['evaluate'], 'cloud')).toMatchObject({ start: ['evaluate'], block: undefined });
+  expect(readiness(apart(plan, sound()), ['analyze', 'check'])).toMatchObject({ start: ['other', 'check'], block: undefined });
+  expect(readiness(plan, ['analyze'], 'cloud')).toMatchObject({ leftOut: [], start: ['evaluate', 'analyze'], block: undefined });
 });
 
 // Catches: a quote awaiting approval or an unready machine hidden behind the runs' own states.

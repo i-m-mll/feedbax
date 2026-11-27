@@ -54,7 +54,7 @@ import {
 import { pinnableViews, stepModelSource, usePinnedSubject } from './pinnedSlot';
 import {
   StepReferenceSchema, StudioProjectRenameSchema, type PresentationDocument, type PresentationPosition, type ProjectValueEdit,
-  type FigureLayoutMeta, type StudioActivityJob, type StudioJobSubmission, type StudioMachineQuote, type StudioProjectDocument, type StudioRunRefusal, type StudioProjectWindowMapProblem,
+  type FigureLayoutMeta, type StudioActivityJob, type StudioJobSubmission, type StudioMachineQuote, type StudioProjectDocument, type StudioProjectWindowMapProblem,
   type LoadedModelReference, type StudioSavedTrainKey, type StudioSavedTrainRuns, type StepReference, type SubsetTerms,
   type StudioCheckpointRuleRequest, type JsonValue, type SweepExceptionTerms, type StudioPlanReviewSource, type StudioProjectWindowMapException, type ModelAddress, type PatchValue,
   type StudioClassField, type StudioProjectSnapshot,
@@ -985,11 +985,6 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     actions.refresh();
   }
 
-  function landRunRefusal({ run_keys, reason }: StudioRunRefusal) {
-    const shownReason = reason ?? studioRunStatus('cannot_run');
-    setRefusal({ kind: 'runs', reasons: Object.fromEntries(run_keys.map((key) => [savedRunId(key), shownReason])) });
-  }
-
   /** Run on its targets; `confirmed` are the upstream Trains the user agreed to start. */
   function run(confirmed?: readonly string[]) {
     if (!ready || !shown || !readiness || readiness.block || machineQuote || !machineReady) return;
@@ -1007,9 +1002,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       if (await editor.flush() !== revision) throw new Error('The project changed before the run was submitted.');
       const project = editor.getSnapshot().saved.project_id;
       if (remoteMachine) {
-        const quoted = await quoteSavedRun(project, { revision, run_keys: keys, target: remoteMachine });
-        if (quoted.refused) landRunRefusal(quoted.refusal);
-        else setMachineQuote(quoted.answer);
+        setMachineQuote(await quoteSavedRun(project, { revision, run_keys: keys, target: remoteMachine }));
         return;
       }
       const intent = JSON.stringify([revision, keys, startTrains]);
@@ -1020,10 +1013,11 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       });
       submission.current = undefined;
       if (!result.refused) applySubmission(result.answer);
-      else if (result.refusal.code === 'trains_unconfirmed') {
+      else {
+        // The plan changed between the read and the click: the Service names the Trains to confirm now.
         await refetchPlan();
         setTrainConfirmation(result.refusal.run_keys.map(savedRunId));
-      } else landRunRefusal(result.refusal);
+      }
     }, refuseRuns(runTargets.map(({ runId }) => runId))).then(() => refetchPlan()).finally(() => setRunSending(false));
   }
 

@@ -6,21 +6,25 @@ export interface PlannedRun {
   readonly step: PlanStepView;
   readonly run: PlanRunView;
   readonly target: boolean;
+  /** The IDs of the runs it reads. */
+  readonly producers: readonly string[];
 }
 
 /** What keeps Run from running the runs it targets now. */
 export type RunBlock =
   | { readonly kind: 'approval' }
   | { readonly kind: 'machine'; readonly machine: string }
-  /** A run of the expansion that cannot run; `step` names its step when it is not a target. */
+  /** Nothing to start, as a run left out cannot run; `step` names its step when it is not a target. */
   | { readonly kind: 'cannot'; readonly run: PlanRunView; readonly step?: string }
-  /** A run of the expansion live on a machine other than the Run's. */
+  /** Nothing to start, as a run left out is live on a machine other than the Run's. */
   | { readonly kind: 'elsewhere'; readonly step: string; readonly machine: string }
   /** Nothing to start: the first live target, or none when every target is Done. */
   | { readonly kind: 'settled'; readonly run?: PlanRunView };
 
 export interface RunReadiness {
-  /** The runs Run would start, producers first. */
+  /** The runs that cannot run or are live on another machine, and every run downstream of one, producers first. */
+  readonly leftOut: readonly PlannedRun[];
+  /** The other runs Run would start, producers first. */
   readonly start: readonly PlannedRun[];
   /** The Trains Run would start that are not targets, which the user confirms first. */
   readonly confirm: readonly PlannedRun[];
@@ -40,7 +44,7 @@ export function runExpansion(plan: PlanView, targets: readonly RunAddress[]): Pl
     seen.add(id);
     for (const producer of producers.get(id) ?? []) visit(producer);
     const found = runs.get(id);
-    if (found) ordered.push({ ...found, target: targeted.has(id) });
+    if (found) ordered.push({ ...found, target: targeted.has(id), producers: producers.get(id) ?? [] });
   };
   for (const { runId } of targets) visit(runId);
   return ordered;
@@ -48,7 +52,9 @@ export function runExpansion(plan: PlanView, targets: readonly RunAddress[]): Pl
 
 /**
  * What Run would do with the runs `planned` expands its targets to, on its machine, `rented` when that is not This
- * Mac. Each run is started, joined or kept as the plan's `onRun` says; Run is enabled exactly when nothing blocks it.
+ * Mac. A target runs only with its whole upstream: a run that cannot run or is live on another machine is left out
+ * with everything downstream of it, and the rest is started, joined or kept as the plan's `onRun` says. Run is
+ * enabled exactly when nothing blocks it.
  */
 export function runReadiness({ planned, rented, quoted, unreadyMachine, machineLabel }: {
   readonly planned: readonly PlannedRun[];
@@ -60,18 +66,23 @@ export function runReadiness({ planned, rented, quoted, unreadyMachine, machineL
   /** The name of the machine a run is live on, This Mac's when `id` is undefined. */
   readonly machineLabel: (id: string | undefined) => string;
 }): RunReadiness {
-  const start = planned.filter(({ run }) => run.onRun === 'submit');
+  const cause = ({ run }: PlannedRun) => run.onRun === 'cannot' || run.onRun === 'live' && run.liveTarget !== rented;
+  const left = new Set<string>();
+  for (const entry of planned) {
+    if (cause(entry) || entry.producers.some((id) => left.has(id))) left.add(entry.run.id);
+  }
+  const leftOut = planned.filter(({ run }) => left.has(run.id));
+  const start = planned.filter(({ run }) => !left.has(run.id) && run.onRun === 'submit');
   const confirm = rented ? [] : start.filter(({ step, target }) => step.kind === 'train' && !target);
-  return { start, confirm, block: block() };
+  return { leftOut, start, confirm, block: block() };
 
   function block(): RunBlock | undefined {
     if (quoted) return { kind: 'approval' };
     if (unreadyMachine !== undefined) return { kind: 'machine', machine: unreadyMachine };
-    const cannot = planned.find(({ run }) => run.onRun === 'cannot');
-    if (cannot) return { kind: 'cannot', run: cannot.run, step: cannot.target ? undefined : cannot.step.label };
-    const elsewhere = planned.find(({ run }) => run.onRun === 'live' && run.liveTarget !== rented);
-    if (elsewhere) return { kind: 'elsewhere', step: elsewhere.step.label, machine: machineLabel(elsewhere.run.liveTarget) };
     if (start.length) return undefined;
+    const first = leftOut[0];
+    if (first?.run.onRun === 'cannot') return { kind: 'cannot', run: first.run, step: first.target ? undefined : first.step.label };
+    if (first) return { kind: 'elsewhere', step: first.step.label, machine: machineLabel(first.run.liveTarget) };
     return { kind: 'settled', run: planned.find(({ run, target }) => target && run.onRun === 'live')?.run };
   }
 }
