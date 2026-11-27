@@ -572,9 +572,8 @@ class StudioSavedTrainRunRequest(StudioSavedMachineQuoteRequest):
 
 
 class StudioRunRefusal(StrictModel):
-    code: Literal["cannot_run", "trains_unconfirmed", "other_machine"]
+    code: Literal["trains_unconfirmed"]
     run_keys: list[StudioSavedTrainKey]
-    reason: str | None = None
 
 
 class StudioMachineQuoteRow(StrictModel):
