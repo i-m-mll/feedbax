@@ -1,10 +1,12 @@
-import type { CSSProperties } from 'react';
+import { useState, type CSSProperties, type PointerEvent } from 'react';
+import { flushSync } from 'react-dom';
+import { appTip } from '@window-shell/browser/tooltip';
 import { z } from 'zod';
 import type { StudioActivityJob, StudioJobEvent, StudioTrainMetricHistory, TrainMetricValue } from '@/generated/studioContracts';
 import { useElementSize } from '@/hooks/useElementSize';
 import type { ObjectiveTrack } from './heldOutObjective';
 import { PlotTrack, formatMetric } from './studioPlot';
-import { studioAccessibleName, studioFormat, studioName, studioReason } from './studioVocabulary';
+import { studioAccessibleName, studioFormat, studioMetricSample, studioName, studioReason } from './studioVocabulary';
 
 type Attempt = Pick<StudioActivityJob, 'job_id' | 'continues'>;
 
@@ -26,8 +28,18 @@ export type MetricObservation = {
   elements: (MetricReading | null)[];
 };
 
-/** Everything one metric reported, in the order the run reported it. */
-export type MetricHistory = { name: string; vector: boolean; points: MetricObservation[] };
+/** Everything one metric reported, in the order the run reported it. A metric is its path of keys in the method's metric tree. */
+export type MetricHistory = { path: readonly string[]; vector: boolean; points: MetricObservation[] };
+
+/** An injective text for a metric path, to key histories and plots by. */
+export function metricKey(path: readonly string[]) {
+  return JSON.stringify(path);
+}
+
+/** A metric path as it is shown. Two paths may show alike; nothing looks a metric up by this text. */
+export function metricName(path: readonly string[]) {
+  return path.join('.');
+}
 
 export type MetricStage = {
   label: string;
@@ -56,7 +68,7 @@ const intervalSchema = z.object({
   metrics: z.record(z.unknown()),
 });
 
-type Reading = { name: string; vector: boolean; elements: (MetricReading | null)[] };
+type Reading = { path: readonly string[]; vector: boolean; elements: (MetricReading | null)[] };
 
 function reducedReading(value: unknown): MetricReading | null {
   const reduction = reductionSchema.safeParse(value);
@@ -87,7 +99,7 @@ export function retainedObservations({ start_exclusive, ends, metrics }: StudioT
       readings: metrics.map(({ path, mean, min, max, final }): Reading => {
         const [means, mins, maxes, finals] = [mean[index], min[index], max[index], final].map(elementsOf);
         return {
-          name: path.join('.'),
+          path,
           vector: Array.isArray(final),
           elements: means.map((value, element) => {
             const [low, high, at] = [mins[element], maxes[element], finals[element]];
@@ -103,18 +115,18 @@ export function retainedObservations({ start_exclusive, ends, metrics }: StudioT
   });
 }
 
-/** The metrics of one event, a mapping's entries named by their path, a list read as a vector of its numbers. */
-function metricReadings(metrics: unknown, leaf: (value: unknown) => MetricReading | null, prefix = ''): Reading[] {
+/** The metrics of one event, a mapping's entries by their path, a list read as a vector of its numbers. */
+function metricReadings(metrics: unknown, leaf: (value: unknown) => MetricReading | null, prefix: readonly string[] = []): Reading[] {
   if (!metrics || typeof metrics !== 'object' || Array.isArray(metrics)) return [];
   return Object.entries(metrics).flatMap(([key, value]): Reading[] => {
-    const name = `${prefix}${key}`;
+    const path = [...prefix, key];
     const scalar = leaf(value);
-    if (scalar) return [{ name, vector: false, elements: [scalar] }];
+    if (scalar) return [{ path, vector: false, elements: [scalar] }];
     if (Array.isArray(value)) {
       const elements = (value as unknown[]).flat(Infinity).map(leaf);
-      return elements.some(Boolean) ? [{ name, vector: true, elements }] : [];
+      return elements.some(Boolean) ? [{ path, vector: true, elements }] : [];
     }
-    return metricReadings(value, leaf, `${name}.`);
+    return metricReadings(value, leaf, path);
   });
 }
 
@@ -153,14 +165,15 @@ export function studioRunHistory(
     previous = root.continues;
   }
 
-  const histories = new Map<string, { vector: boolean; points: Map<number, MetricObservation> }>();
+  const histories = new Map<string, { path: readonly string[]; vector: boolean; points: Map<number, MetricObservation> }>();
   const log: string[] = [];
   let trajectory: StudioJobEvent | undefined;
   const depth = (id: string) => lineageDepth.get(id) ?? Infinity;
   const record = (end: number, jobId: string, start: number | undefined, readings: Reading[]) => {
-    for (const { name, vector, elements } of readings) {
-      const history = histories.get(name) ?? { vector, points: new Map() };
-      histories.set(name, history);
+    for (const { path, vector, elements } of readings) {
+      const key = metricKey(path);
+      const history = histories.get(key) ?? { path, vector, points: new Map() };
+      histories.set(key, history);
       const existing = history.points.get(end);
       if (!existing || depth(jobId) <= depth(existing.jobId)) history.points.set(end, { end, jobId, start, elements });
     }
@@ -195,8 +208,8 @@ export function studioRunHistory(
     }
   }
   return {
-    metrics: [...histories].map(([name, { vector, points }]): MetricHistory => ({
-      name, vector, points: [...points.values()].sort((first, second) => first.end - second.end),
+    metrics: [...histories.values()].map(({ path, vector, points }): MetricHistory => ({
+      path, vector, points: [...points.values()].sort((first, second) => first.end - second.end),
     })),
     stageStart: root.continues ? undefined : startByAttempt.get(root.job_id),
     attemptStarts,
@@ -222,24 +235,29 @@ type PlotLine = { element?: number; samples: PlotSample[] };
 
 /** One plot per metric the series report, in the order they report them, and one of the held-out objectives. */
 export function MetricPlots({ series, objectives = [] }: { series: MetricSeries[]; objectives?: ObjectiveTrack[] }) {
-  const histories = new Map<string, boolean>();
+  const histories = new Map<string, { path: readonly string[]; vector: boolean }>();
   for (const { stages } of series) {
-    for (const { metrics } of stages) for (const { name, vector } of metrics) histories.set(name, histories.get(name) || vector);
+    for (const { metrics } of stages) {
+      for (const { path, vector } of metrics) {
+        const key = metricKey(path);
+        histories.set(key, { path, vector: histories.get(key)?.vector || vector });
+      }
+    }
   }
   const [primary] = series;
   const chained = series.some(({ stages }) => stages.length > 1);
   const plots = [...histories];
-  const stagesOf = (name: string | null) => series.map(({ result, stages }) => ({
-    result: name === null ? undefined : result,
+  const stagesOf = (key: string | null) => series.map(({ result, stages }) => ({
+    result: key === null ? undefined : result,
     stages: stages.map(({ metrics, ...stage }) => ({
-      stage, points: name === null ? [] : metrics.find((metric) => metric.name === name)?.points ?? [],
+      stage, points: key === null ? [] : metrics.find(({ path }) => metricKey(path) === key)?.points ?? [],
     })),
   }));
   return (
     <div className="min-w-0 space-y-3">
-      {plots.map(([name, vector]) => (
-        <MetricPlot key={name} metric={name} vector={vector}
-          objectives={[]} series={stagesOf(name)} />
+      {plots.map(([key, { path, vector }]) => (
+        <MetricPlot key={key} metric={metricName(path)} vector={vector}
+          objectives={[]} series={stagesOf(key)} />
       ))}
       {objectives.length > 0 && <MetricPlot
         vector={false} objectives={objectives} series={stagesOf(null)} />}
@@ -343,6 +361,15 @@ function MetricPlot({ metric, vector, series, objectives }: {
   const xTicks = [...new Set([0, Math.round(endUpdate / 3), Math.round(endUpdate * 2 / 3), endUpdate])];
   const color = (element: number | undefined) => element === undefined
     ? { className: 'text-shell-foreground' } : { className: 'studio-hue', style: elementHue(element) };
+  const describe = ({ update, end, start, reading: { interval, value }, stage }: PlotSample, element: number | undefined) => {
+    const { count, min, max } = interval ?? { count: 1, min: value, max: value };
+    const first = start ?? end - 1;
+    return {
+      metric: metric ?? '', element, start: stage.offset + first + 1, end: update, count,
+      min: formatMetric(min), max: formatMetric(max),
+      step: chained ? { label: stage.label, start: first + 1, end } : undefined,
+    };
+  };
   return (
     <section ref={ref} aria-label={metric === undefined ? studioName('heldOutObjective') : studioAccessibleName('metric', metric)} className="min-w-0 space-y-1">
       <div className="flex justify-between gap-2 text-xs font-medium">
@@ -389,32 +416,19 @@ function MetricPlot({ metric, vector, series, objectives }: {
                     points={[...samples.map(({ update, band, reading }) => `${x(update)},${y(band?.max ?? reading.value)}`),
                       ...[...samples].reverse().map(({ update, band, reading }) => `${x(update)},${y(band?.min ?? reading.value)}`)].join(' ')} />
                 )}
-                {samples.map(({ update, end, start, reading: { interval, value }, stage, jobId }) => {
-                  if (!interval && !result && !chained) return null;
-                  const { count, min, max } = interval ?? { count: 1, min: value, max: value };
-                  const first = start ?? end - 1;
-                  return (
-                    <line key={update} data-attempt={jobId} data-update={result && update} data-value={result && value}
-                      x1={x(update)} x2={x(update)} y1={y(min)} y2={y(max)}
-                      className="opacity-50" stroke="currentColor"
-                      strokeDasharray={dashed ? '4 3' : undefined} vectorEffect="non-scaling-stroke">
-                      <title>{[
-                        element !== undefined && `${metric}[${element}]`,
-                        studioFormat('metricInterval', {
-                          start: stage.offset + first + 1, end: update, count,
-                          min: formatMetric(min), max: formatMetric(max),
-                        }),
-                        chained && studioFormat('metricStepSample', { step: stage.label, start: first + 1, end }),
-                      ].filter(Boolean).join(' · ')}</title>
-                    </line>
-                  );
-                })}
+                {intervalPaths(samples.filter(({ reading }) => reading.interval || result || chained), x, y).map(([attempt, d]) => (
+                  <path key={attempt} data-attempt={attempt} d={d} fill="none"
+                    className="opacity-50" stroke="currentColor"
+                    strokeDasharray={dashed ? '4 3' : undefined} vectorEffect="non-scaling-stroke" />
+                ))}
                 <PlotTrack points={samples.map(({ update, reading }) => [x(update), y(reading.value)])} dashed={dashed}
                   {...color(element)} />
               </g>
             ))}
           </g>
         ))}
+        {samples.length > 0 && <PointedInterval area={{ left, right, top, bottom, width: plotWidth, height: plotHeight }}
+          tracks={tracks} x={x} y={y} color={color} describe={describe} />}
         {objectives.map(({ id, label, segments }, index) => (
           <g key={id} role="group" aria-label={studioAccessibleName('objective', label)} className="studio-hue" style={objectiveHue(index)}>
             {segments.filter((segment) => segment.length > 1).map((segment) => (
@@ -458,6 +472,73 @@ function MetricPlot({ metric, vector, series, objectives }: {
         </ul>}
       </div>}
     </section>
+  );
+}
+
+/** The min-to-max marks of one line's samples, one path per attempt. */
+function intervalPaths(samples: PlotSample[], x: (update: number) => number, y: (value: number) => number) {
+  const paths = new Map<string, string>();
+  for (const { jobId, update, reading: { interval, value } } of samples) {
+    paths.set(jobId, `${paths.get(jobId) ?? ''}M${x(update)},${y(interval?.min ?? value)}V${y(interval?.max ?? value)}`);
+  }
+  return [...paths];
+}
+
+type PlotTrackLines = { jobId?: string; lines: PlotLine[] };
+type Pointed = { sample: PlotSample; element: number | undefined };
+
+/**
+ * The sample nearest the pointer over a plot, drawn as one mark and described by the app's tooltip: nearest update
+ * first, then the line whose mean is nearest.
+ */
+function PointedInterval({ area, tracks, x, y, color, describe }: {
+  area: { left: number; right: number; top: number; bottom: number; width: number; height: number };
+  tracks: PlotTrackLines[];
+  x: (update: number) => number;
+  y: (value: number) => number;
+  color: (element: number | undefined) => { className: string; style?: CSSProperties };
+  describe: (sample: PlotSample, element: number | undefined) => Parameters<typeof studioMetricSample>[0];
+}) {
+  const [pointed, setPointed] = useState<Pointed | null>(null);
+  const point = (event: PointerEvent<SVGRectElement>) => {
+    const box = event.currentTarget.ownerSVGElement!.getBoundingClientRect();
+    const px = (event.clientX - box.left) * (box.width ? area.width / box.width : 1);
+    const py = (event.clientY - box.top) * (box.height ? area.height / box.height : 1);
+    let nearest: (Pointed & { dx: number; dy: number }) | null = null;
+    for (const { lines } of tracks) {
+      for (const { element, samples } of lines) {
+        for (const sample of samples) {
+          const dx = Math.abs(x(sample.update) - px);
+          const dy = Math.abs(y(sample.reading.value) - py);
+          if (!nearest || dx < nearest.dx || (dx === nearest.dx && dy < nearest.dy)) nearest = { sample, element, dx, dy };
+        }
+      }
+    }
+    setPointed(nearest && { sample: nearest.sample, element: nearest.element });
+  };
+  return (
+    <>
+      <rect x={area.left} y={area.top} width={area.right - area.left} height={area.bottom - area.top}
+        fill="none" pointerEvents="all" {...appTip(pointed ? studioMetricSample(describe(pointed.sample, pointed.element)) : undefined)}
+        onPointerOver={(event) => flushSync(() => point(event))} onPointerMove={point}
+        onPointerLeave={() => setPointed(null)} />
+      {pointed && <PointedMark pointed={pointed} x={x} y={y} color={color} />}
+    </>
+  );
+}
+
+function PointedMark({ pointed: { sample: { jobId, update, reading: { interval, value } }, element }, x, y, color }: {
+  pointed: Pointed;
+  x: (update: number) => number;
+  y: (value: number) => number;
+  color: (element: number | undefined) => { className: string; style?: CSSProperties };
+}) {
+  return (
+    <g data-attempt={jobId} data-update={update} data-value={value} pointerEvents="none" {...color(element)}>
+      <line x1={x(update)} x2={x(update)} y1={y(interval?.min ?? value)} y2={y(interval?.max ?? value)}
+        stroke="currentColor" vectorEffect="non-scaling-stroke" />
+      <circle cx={x(update)} cy={y(value)} r={2.5} fill="currentColor" />
+    </g>
   );
 }
 

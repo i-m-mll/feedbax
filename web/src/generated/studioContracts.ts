@@ -28,9 +28,17 @@ const jsonObject = z.record(jsonString, jsonValueSchema);
 const invalidJsonValue = z.never({ invalid_type_error: 'Expected a JSON value' });
 export type ParamValue = JsonPrimitive | unknown[] | Record<string, unknown>;
 export type TrainMetricValue = number | null | TrainMetricValue[];
-const trainMetricValueSchema: z.ZodType<TrainMetricValue> = z.lazy(
-  () => z.union([jsonNumber, jsonNull, z.array(trainMetricValueSchema)]),
-);
+function isTrainMetricValue(value: unknown): value is TrainMetricValue {
+  return value === null || (typeof value === 'number' ? Number.isFinite(value)
+    : Array.isArray(value) && value.every(isTrainMetricValue));
+}
+class TrainMetricValueSchema extends z.ZodType<TrainMetricValue> {
+  _parse(input: z.ParseInput): z.ParseReturnType<TrainMetricValue> {
+    return isTrainMetricValue(input.data) ? z.OK(input.data) : trainMetricValueRefusal._parse(input);
+  }
+}
+const trainMetricValueSchema: z.ZodType<TrainMetricValue> = new TrainMetricValueSchema({});
+const trainMetricValueRefusal: z.ZodType<TrainMetricValue> = z.union([jsonNumber, jsonNull, z.array(trainMetricValueSchema)]);
 
 export interface KeepOpen {
   kind?: "keep-open";

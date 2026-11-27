@@ -1,6 +1,8 @@
 import { expect, test } from './fixtures/studio';
 import { type Locator } from '@playwright/test';
 import { fixture, mapStep, openResultsSlot, seedManagedProject } from './fixtures/canonicalTrain';
+import { pointedIntervals } from './fixtures/metricPlot';
+import { formatMetric } from '../../src/components/activity/studioPlot';
 import type { StudioJobEventHistory, StudioJobSubmission, StudioTrainMetricHistory } from '../../src/generated/studioContracts';
 
 /** The update under each vertex of a plotted curve, read from the x-axis labels the vertex sits over. */
@@ -55,9 +57,14 @@ test('a completed Train plots one point per update it retained', { tag: '@round'
   await expect.poll(() => plottedUpdates(loss)).toEqual([1, 2, 3]);
 
   await results.getByRole('button', { name: 'Current Result', exact: true }).click();
-  const current = loss.locator(`[data-result-attempt="${jobId}"] line[data-update][data-value]`);
-  await expect.poll(() => current.evaluateAll((points) => points.map((point) =>
-    [Number(point.getAttribute('data-update')), Number(point.getAttribute('data-value'))])))
-    .toEqual(ends.map((end, index) => [end, trainLoss.mean[index]]));
+  const current = loss.locator(`[data-result-attempt="${jobId}"]`);
+  await expect(current.locator(`path[data-attempt="${jobId}"]`)).toBeAttached();
+  const pointed = await pointedIntervals(loss, current);
+  expect(pointed.map(({ attempt, update, value }) => [attempt, update, value]))
+    .toEqual(ends.map((end, index) => [jobId, end, trainLoss.mean[index]]));
+  pointed.forEach(({ text }, index) => {
+    const [min, max] = [trainLoss.min[index], trainLoss.max[index]].map((value) => formatMetric(value as number));
+    expect(text).toContain(`Updates ${index + 1}–${ends[index]} (1 samples), ${min}–${max}`);
+  });
   await expect.poll(() => plottedUpdates(loss)).toEqual([1, 2, 3]);
 });
