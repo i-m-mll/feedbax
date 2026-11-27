@@ -84,6 +84,14 @@ def _derive_many(
     return jax.vmap(derive_one)(values)
 
 
+def derive_named_keys(
+    key: PRNGKeyArray | None, scope: tuple[str, ...], names: tuple[str, ...],
+) -> PRNGKeyArray:
+    """Derive one stream per name using a single mapped fold over the static scope words."""
+    words = jnp.asarray([_scope_words((*scope, name), False) for name in names], dtype=jnp.uint32)
+    return _derive_many(_fold_scope, key, words)
+
+
 def step_key(key: PRNGKeyArray, t: int | jax.Array) -> PRNGKeyArray:
     return derive_key(key, "step", index=t)
 
@@ -126,8 +134,7 @@ def validation_trial_keys(key: PRNGKeyArray, count: int, *, ids: tuple[str, ...]
     if ids:
         if len(ids) != count:
             raise ValueError("Validation trial IDs must match the number of rows")
-        words = jnp.asarray([_scope_words(("task", "validation", id_), False) for id_ in ids], dtype=jnp.uint32)
-        return _derive_many(_fold_scope, key, words)
+        return derive_named_keys(key, ("task", "validation"), ids)
     return _derive_many(
         lambda root, index: derive_key(root, "task", "validation", index=index),
         key,
@@ -142,10 +149,7 @@ def keyed_nodes(
     names = tuple(execution_order)
     if not names:
         return iter(())
-    words = jnp.asarray(
-        [_scope_words(("occurrence", name), False) for name in names], dtype=jnp.uint32
-    )
-    keys = _derive_many(_fold_scope, key, words)
+    keys = derive_named_keys(key, ("occurrence",), names)
     return zip(names, keys, strict=True)
 
 

@@ -445,10 +445,11 @@ class DocumentTask:
         rows = tuple(self.validation_rows[i] for i in indices)
         return self._sample_rows(rows, parameters, key, trial_keys)
 
-    def _sample_rows(self, rows, parameters, key, trial_keys) -> Trial:
+    def _sample_rows(self, rows, parameters, key, trial_keys) -> Trial | PendingTrial:
         if not rows[0].variables and not rows[0].epoch_steps:
             return map_trial_samples(lambda trial_key: self.sample(parameters, key, trial_key), trial_keys, trial_keys)
-        batch = jax.tree.map(lambda *samples: jnp.stack(samples), *rows)
+        # Pack authored constants on the host so the trace sees one array per field.
+        batch = jax.tree.map(lambda *samples: np.stack(samples), *rows)
         return map_trial_samples(
             lambda item: self.sample(item[0]._replace(fields=parameters.fields), key, item[1]),
             (batch, trial_keys), trial_keys,

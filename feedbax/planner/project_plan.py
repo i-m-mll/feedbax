@@ -1358,6 +1358,7 @@ def _producer_model_definition(
 
 def _refused_difference(
     model: _EvaluationModel, trained: ModelDocument, components: ComponentRegistry, functions,
+    source_graph: GraphSpec | None,
 ) -> ModelAddress | None:
     """Address the first of an Evaluate Model document's differences that the trained model refuses on its own."""
     from feedbax.compiler.model_attachment import lower_evaluate_attachments
@@ -1365,7 +1366,10 @@ def _refused_difference(
     for at, difference in model.differences.items():
         try:
             evaluated = _model_with_stored_differences(trained, {at: difference}, components)
-            lower_evaluate_attachments(trained, evaluated, None, components, (), functions=functions)
+            lower_evaluate_attachments(
+                trained.with_keyed_root_ports(), evaluated.with_keyed_root_ports(), None,
+                components, (), functions=functions, source_graph=source_graph,
+            )
         except ValueError:
             return ModelAddress.at_stored_path(json_pointer_parts(at))
     return None
@@ -3901,31 +3905,33 @@ class _Compiler:
                 raw, task, stored_task, step_seconds=model.step_seconds,
             )
             payload = payload | {"params": raw}
-            condition_origins = {}
-            if fields or differences or effective_model != model:
-                payload, attached = self.evaluate_model_variation(
-                    key, payload, model, effective_model, differences, task, documents.get,
-                )
-                condition_origins = attached.condition_origins
-                raw = payload["params"]
             settings = authored_rollout_settings(raw)
             runtime_model = complete_model_fields(model, components).with_keyed_root_ports()
             paired = pair_trial_source(
                 runtime_model, task, components, functions,
                 python_tasks=tasks, input_bindings=settings.input_bindings, keyed_root_ports=True,
             )
+            source_graph = None if isinstance(paired, tuple) else paired.lowered.graph
+            condition_origins = {}
+            if fields or differences or effective_model != model:
+                payload, attached = self.evaluate_model_variation(
+                    key, payload, model, effective_model, differences, task, documents.get, source_graph=source_graph,
+                )
+                condition_origins = attached.condition_origins
+                raw = payload["params"]
+                settings = authored_rollout_settings(raw)
             unpaired = paired if isinstance(paired, tuple) else paired.problems
             refusals = _trial_problems(_authored_family_problems(unpaired, task=stored_task), model, initial=True)
             effective_task = task
             conditions = evaluation_conditions(task, tasks)
             if not unpaired:
-                assert not isinstance(paired, tuple)
+                assert source_graph is not None
                 variant = resolve_evaluation_variant(
-                    paired.lowered.graph, task, settings.variation, components=components,
+                    source_graph, task, settings.variation, components=components,
                 )
                 if task_origins:
                     variant = _restore_evaluation_task_origins(variant, task_origins)
-                if variant.task != task or variant.graph != paired.lowered.graph:
+                if variant.task != task or variant.graph != source_graph:
                     paired = pair_trial_source(
                         runtime_model, variant.task, components, functions,
                         python_tasks=tasks, input_bindings=settings.input_bindings, graph_override=variant.graph,
@@ -4239,7 +4245,7 @@ class _Compiler:
     def evaluate_model_variation(
         self, key: RunKey, payload: Payload, source: ModelDocument, evaluated: ModelDocument,
         differences: tuple[ModelDifference, ...], task: TaskDocument | PythonTaskSelection,
-        read: Callable[[str], Document | None],
+        read: Callable[[str], Document | None], *, source_graph: GraphSpec | None,
     ) -> tuple[Payload, LoweredEvaluateAttachments]:
         """Lower an Evaluate's authored Model and Set fields to qualified rollout edits."""
         from feedbax.compiler.model_attachment import lower_evaluate_attachments, lower_model_difference_values
@@ -4261,6 +4267,7 @@ class _Compiler:
             source.with_keyed_root_ports(), evaluated.with_keyed_root_ports(), None,
             components, lower_model_difference_values(evaluated, components, differences),
             functions=self.functions or _builtin_expression_registry(),
+            source_graph=source_graph,
             trained_task=task if isinstance(task, TaskDocument) else None,
             evaluated_task=chosen_task if isinstance(chosen_task, TaskDocument) else None,
             sets=(fields, read) if fields else None,
@@ -4321,10 +4328,13 @@ class _Compiler:
             try:
                 stripped, attached = self.evaluate_model_variation(
                     key, stripped, model_source.model, evaluated, differences, source_task, read,
+                    source_graph=model_source.evaluation_graph,
                 )
             except ValueError as error:
                 if model is not None and not isinstance(error, (ModelCompilationProblem, SetFieldProblem)):
-                    address = _refused_difference(model, model_source.model, components, self.functions)
+                    address = _refused_difference(
+                        model, model_source.model, components, self.functions, model_source.evaluation_graph,
+                    )
                 raise
             variation = authored_rollout_settings(stripped.get("params")).variation
             if not attached.edits and variation == params.variation:
