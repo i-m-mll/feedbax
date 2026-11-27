@@ -105,7 +105,6 @@ class ResolvedRollout:
 @dataclass(frozen=True)
 class PreparedRollout:
     paired: PreparedTrialExecution
-    source_pair: PreparedTrialExecution
     variant: EvaluationVariant
     graph: Graph
     layout: RawStateLayout
@@ -350,7 +349,7 @@ def _prepared_rollout(
     except StateLayoutError as error:
         raise CannotRun(error.path, str(error)) from error
     return PreparedRollout(
-        paired, resolved.source_pair, variant, graph, layout, resolved.scorer, slot, member,
+        paired, variant, graph, layout, resolved.scorer, slot, member,
         None if objective is None else rollout_objective_sha256(objective),
         paired is not resolved.source_pair, replicas,
     )
