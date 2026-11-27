@@ -3,7 +3,7 @@
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 
-from feedbax.builtins.mechanics.linear_state_space import LinearStateSpace
+from feedbax.builtins.mechanics.linear_state_space import LinearStateSpacePlant
 from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.model_address import ComponentPortAddress, FieldElement, ModelAddress, PortElement
 from feedbax.contracts.model_document import GraphInterior, LeafComponent, ModelDocument
@@ -32,7 +32,7 @@ def linear_state_point(
     overrides: Mapping[str, object],
 ) -> LinearStatePoint | None:
     owner = registry.owner_class(component.type, component.revision)
-    if owner is None or not issubclass(owner, LinearStateSpace):
+    if owner is None or not issubclass(owner, LinearStateSpacePlant):
         return None
     resolved = registry.resolve_component_spec(component.type, component.fields, revision=component.revision)
     scope = tuple(part for name in path[:-1] for part in ("subgraphs", name))

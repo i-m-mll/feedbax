@@ -12,7 +12,7 @@ import numpy as np
 from pydantic import JsonValue
 
 from feedbax.application.stored_regions import compose_document
-from feedbax.builtins.mechanics.linear_state_space import LinearStateSpace
+from feedbax.builtins.mechanics.linear_state_space import LinearStateSpacePlant
 from feedbax.compiler.acausal_compiler import compile_acausal_authoring_report
 from feedbax.compiler.linear_state_geometry import LinearStatePoint, linear_state_point
 from feedbax.compiler.model_anchors import geometry_address, portable_model_anchors
@@ -110,7 +110,7 @@ def _prepare_linear_state_geometry(
 ) -> MechanismPose:
     resolved = registry.resolve_component_spec(component.type, component.fields, revision=component.revision)
     owner_type = resolved.meta.owner_class
-    assert owner_type is not None and issubclass(owner_type, LinearStateSpace)
+    assert owner_type is not None and issubclass(owner_type, LinearStateSpacePlant)
     owner = owner_type(**resolved.params)
     rest = owner.state_view(init_state_from_component(owner)).vector[point.span]
     if rest.shape != (2,):

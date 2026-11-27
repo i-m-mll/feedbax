@@ -333,6 +333,7 @@ def test_loaded_linear_state_replay_poses_and_averages_retained_replicates(
         "step_seconds": "10 ms", "ports": {},
         "interior": {"components": {"plant": {
             "kind": "leaf", "label": "Point mass", "type": "feedbax.LinearStateSpace",
+            "revision": 3,
             "fields": {"pos_slice": [0, 2], "initial_state": [99, 3, 5, -99]},
         }}},
     }
