@@ -219,7 +219,7 @@ def _read_baseline(path: Path) -> tuple[PlanRequests, tuple[str, ...] | None]:
     from feedbax.application.composition import load_application
 
     try:
-        return load_plan_requests(path.read_bytes(), load_application().bundle.training_methods)
+        return load_plan_requests(path.read_bytes(), load_application().bundle)
     except (ValueError, RecursionError) as error:
         raise ProjectReadError(path, str(error)) from error
 

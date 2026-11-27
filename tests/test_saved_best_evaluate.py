@@ -49,7 +49,7 @@ def test_best_plan_identity_changes_with_candidates_and_refuses_unsupported_rule
     before = compile_project(Project.model_validate(raw))
     assert not before.diagnostics
     plan_requests = PlanRequests.from_plan(before)
-    decoded, _ = load_plan_requests(dump_plan_requests(plan_requests, None), load_application().bundle.training_methods)
+    decoded, _ = load_plan_requests(dump_plan_requests(plan_requests, None), load_application().bundle)
     assert decoded == plan_requests
     leaf = raw["steps"]["train"]["sweep"]["axes"]["rate"]["values"]
     edit = "settings.optimizer.learning_rate.value"

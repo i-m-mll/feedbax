@@ -300,7 +300,7 @@ def test_document_learning_rate_sweep_projects_only_after_expansion(authored, pr
     assert len(plan.requests) == len(plan.runs) == 3
     assert len(prepared_trials) == 1
     reviewed = PlanRequests.from_plan(plan)
-    restored, _ = load_plan_requests(dump_plan_requests(reviewed, None), load_application().bundle.training_methods)
+    restored, _ = load_plan_requests(dump_plan_requests(reviewed, None), load_application().bundle)
     assert restored.requests == reviewed.requests
     assert restored.documents == reviewed.documents
 
