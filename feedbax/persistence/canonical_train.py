@@ -31,7 +31,8 @@ if TYPE_CHECKING:
     from feedbax.execution.trial_resolution import ResolvedTrialExecution
     from feedbax.persistence.train_job import TrainJobEntry
     from feedbax.application.bundle import ApplicationRegistryBundle
-    from feedbax.training.methods import RegisteredTrainingMethod, TrainingInputDriver
+    from feedbax.contracts.trial_bindings import TrainingInputDriver
+    from feedbax.training.methods import RegisteredTrainingMethod
     from pydantic import BaseModel
 
 
