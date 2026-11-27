@@ -104,7 +104,7 @@ def _backend(scope, tmp_path, app: str) -> tuple[Backend, int]:
 
 def _serving_pid(port: int) -> int | None:
     try:
-        with urlopen(f"http://127.0.0.1:{port}/api/health", timeout=1) as response:
+        with urlopen(f"http://127.0.0.1:{port}/api/health", timeout=HANG_SECONDS) as response:
             return int(response.read())
     except (URLError, OSError):
         return None
