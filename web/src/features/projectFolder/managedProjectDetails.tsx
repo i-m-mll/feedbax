@@ -66,6 +66,8 @@ interface DetailInputs {
   readonly focus: RunAddress | null;
   readonly activeView?: string;
   readonly step?: PlanStepView;
+  /** The plan's steps, among which the steps that edit a Model are found. */
+  readonly planSteps: readonly PlanStepView[];
   readonly evaluation?: StudioSavedEvaluationRow;
   /** What the clock gives the Scene to draw. */
   readonly sceneTrial: SceneTrial;
@@ -330,7 +332,9 @@ export function useManagedProjectDetails(input: DetailInputs): Record<DetailName
   const topologyApplies = !!saved.presentation && !outside && (input.valueEditing ||
     canEdit && producesModel(input.step?.kind) &&
     !!graphScope && !graphScope.localVariant && graphScope.lit.size === graphScope.users.size);
+  const editors = stored ? input.planSteps.filter((item) => producesModel(item.kind) && modelDocumentId(item.documentIds) === stored.id) : [];
   const storedView = useStoredModelView({
+    readOnly: editors.some((item) => item.id === stepId) ? undefined : { editedIn: editors[0]?.label },
     model: activeView === 'model' ? stored : undefined, editor, saved, elements: input.elements,
     active: activeView === 'model',
     selectedSweepValues: input.selectedSweepValues,
