@@ -6,9 +6,9 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 import unicodedata
-from typing import Any, Literal, Protocol
+from typing import Annotated, Any, Literal, Protocol
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, RootModel, field_validator, model_validator
 
 from feedbax.contracts.base import ArtifactRef, StrictModel
 
@@ -21,8 +21,6 @@ CONTENT_OBJECT_REF_SCHEMA_ID = "feedbax.spec.content_object_ref"
 CONTENT_OBJECT_REF_SCHEMA_VERSION = "feedbax.spec.content_object_ref.v1"
 CONTENT_TREE_SCHEMA_ID = "feedbax.spec.content_tree"
 CONTENT_TREE_SCHEMA_VERSION = "feedbax.spec.content_tree.v1"
-CONTENT_TREE_REF_SCHEMA_ID = "feedbax.spec.content_tree_ref"
-CONTENT_TREE_REF_SCHEMA_VERSION = "feedbax.spec.content_tree_ref.v1"
 CONTENT_MANIFEST_REF_SCHEMA_ID = "feedbax.spec.content_manifest_ref"
 CONTENT_MANIFEST_REF_SCHEMA_VERSION = "feedbax.spec.content_manifest_ref.v1"
 CONTENT_BINDING_SCHEMA_ID = "feedbax.spec.content_binding"
@@ -84,20 +82,47 @@ def _canonical_content_path(value: str) -> str:
     return canonical
 
 
-class ContentObjectRef(StrictModel):
+_ObjectDigest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+_ObjectSize = Annotated[int, Field(ge=0, strict=True)]
+
+
+class ContentObjectRef(RootModel[tuple[_ObjectDigest, _ObjectSize]]):
     """Role-free reference to one exact immutable byte object."""
+
+    @property
+    def sha256(self) -> str:
+        return self.root[0]
+
+    @property
+    def size_bytes(self) -> int:
+        return self.root[1]
+
+    @property
+    def object_id(self) -> str:
+        return CONTENT_OBJECT_REF_PREFIX + self.sha256
+
+
+class PortableContentObjectRef(StrictModel):
+    """Named asset reference carried in authored and portable MuJoCo graphs."""
 
     schema_id: Literal[CONTENT_OBJECT_REF_SCHEMA_ID] = CONTENT_OBJECT_REF_SCHEMA_ID
     schema_version: Literal[CONTENT_OBJECT_REF_SCHEMA_VERSION] = CONTENT_OBJECT_REF_SCHEMA_VERSION
     object_id: str = Field(pattern=r"^content-object://sha256/[0-9a-f]{64}$")
-    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    sha256: _ObjectDigest
     size_bytes: int = Field(ge=0)
 
     @model_validator(mode="after")
-    def _validate_identity(self) -> "ContentObjectRef":
+    def _validate_identity(self) -> "PortableContentObjectRef":
         if self.object_id != f"{CONTENT_OBJECT_REF_PREFIX}{self.sha256}":
             raise ValueError("content object id does not match its SHA-256")
         return self
+
+    def lower(self) -> ContentObjectRef:
+        return ContentObjectRef((self.sha256, self.size_bytes))
+
+    @classmethod
+    def from_ref(cls, ref: ContentObjectRef) -> "PortableContentObjectRef":
+        return cls(object_id=ref.object_id, sha256=ref.sha256, size_bytes=ref.size_bytes)
 
 
 class ContentTreeFile(StrictModel):
@@ -167,16 +192,11 @@ class ContentTree(StrictModel):
 class ContentTreeRef(StrictModel):
     """Pinned identity of one canonical content-tree descriptor."""
 
-    schema_id: Literal[CONTENT_TREE_REF_SCHEMA_ID] = CONTENT_TREE_REF_SCHEMA_ID
-    schema_version: Literal[CONTENT_TREE_REF_SCHEMA_VERSION] = CONTENT_TREE_REF_SCHEMA_VERSION
-    tree_id: str = Field(pattern=r"^content-tree://sha256/[0-9a-f]{64}$")
     descriptor: ContentObjectRef
 
-    @model_validator(mode="after")
-    def _validate_identity(self) -> "ContentTreeRef":
-        if self.tree_id != f"{CONTENT_TREE_REF_PREFIX}{self.descriptor.sha256}":
-            raise ValueError("content tree id does not match its descriptor SHA-256")
-        return self
+    @property
+    def tree_id(self) -> str:
+        return CONTENT_TREE_REF_PREFIX + self.descriptor.sha256
 
 
 class ContentManifestRef(StrictModel):
@@ -524,8 +544,6 @@ __all__ = [
     "CONTENT_OBJECT_REF_SCHEMA_ID",
     "CONTENT_OBJECT_REF_SCHEMA_VERSION",
     "CONTENT_TREE_REF_PREFIX",
-    "CONTENT_TREE_REF_SCHEMA_ID",
-    "CONTENT_TREE_REF_SCHEMA_VERSION",
     "CONTENT_TREE_SCHEMA_ID",
     "CONTENT_TREE_SCHEMA_VERSION",
     "IMMUTABLE_ARTIFACT_BLOB_PROVIDER_KIND",
@@ -550,6 +568,7 @@ __all__ = [
     "ContentRetentionTarget",
     "ContentRootRecord",
     "ContentObjectRef",
+    "PortableContentObjectRef",
     "ContentTree",
     "ContentTreeFile",
     "ContentTreeRef",

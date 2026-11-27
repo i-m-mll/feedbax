@@ -16,7 +16,7 @@ from pydantic import (
     model_validator,
 )
 
-from feedbax.contracts.artifact_custody import CONTENT_OBJECT_REF_PREFIX, ContentObjectRef
+from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes, validate_canonical_json_v2
 from feedbax.contracts.request_refs import ContentRef, ReferenceValue, Sha256
@@ -177,8 +177,4 @@ class DatasetProductRef(ReferenceValue):
     @property
     def object_ref(self) -> ContentObjectRef:
         """The custody reference derived from the portable content identity."""
-        return ContentObjectRef(
-            object_id=f"{CONTENT_OBJECT_REF_PREFIX}{self.content.sha256}",
-            sha256=self.content.sha256,
-            size_bytes=self.content.size,
-        )
+        return ContentObjectRef((self.content.sha256, self.content.size))

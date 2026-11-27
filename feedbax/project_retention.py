@@ -8,7 +8,7 @@ from pathlib import Path
 from feedbax.application.stored_regions import compose_document
 from feedbax.compiler.model_assets import model_asset_refs
 from feedbax.contracts.acausal import ACAUSAL_GRAPH_SCHEMA_ID, AcausalGraphSpec
-from feedbax.contracts.artifact_custody import CONTENT_OBJECT_REF_PREFIX, ContentObjectRef, ContentRetentionTarget
+from feedbax.contracts.artifact_custody import ContentObjectRef, ContentRetentionTarget
 from feedbax.contracts.effective_success import TerminalTrainSubject
 from feedbax.contracts.graph import GRAPH_SPEC_SCHEMA_ID, GraphSpec
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
@@ -144,8 +144,8 @@ def _checkpoint_files(root: Path, checkpoint: PublishedTrainingCheckpoint) -> di
     if pointer.completed_updates != checkpoint.completed_updates:
         raise ValueError("checkpoint coordinate differs from the retained job")
     sizes = {}
-    for relative, ref in method_checkpoint_files(expected, pointer, include_extra=True).items():
-        path = expected / relative
+    store = ImmutableArtifactBlobProvider(root)
+    for path, ref in method_checkpoint_files(expected, pointer, include_extra=True, model_store=store).items():
         with completion_file(root, path.relative_to(root).as_posix()) as (_, size):
             if size != ref.size_bytes:
                 raise ValueError(f"checkpoint file size differs: {path.relative_to(root)}")
@@ -155,11 +155,7 @@ def _checkpoint_files(root: Path, checkpoint: PublishedTrainingCheckpoint) -> di
 
 def _receipt_objects(completion: Mapping) -> tuple[ContentObjectRef, ...]:
     return tuple(
-        ContentObjectRef(
-            object_id=CONTENT_OBJECT_REF_PREFIX + file["sha256"],
-            sha256=file["sha256"],
-            size_bytes=file["size_bytes"],
-        )
+        ContentObjectRef((file["sha256"], file["size_bytes"]))
         for file in completion["files"]
         if file["path"] == content_object_relative_path(file["sha256"]).as_posix()
     )

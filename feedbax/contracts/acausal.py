@@ -12,7 +12,7 @@ from feedbax.contracts.array_values import (
     _parse_array_value_payload,
 )
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.artifact_custody import ContentObjectRef
+from feedbax.contracts.artifact_custody import PortableContentObjectRef
 from feedbax.contracts.base import StrictModel
 
 if TYPE_CHECKING:
@@ -135,7 +135,7 @@ class SpatialMusclePath(StrictModel):
 class MuJoCoAssetBinding(StrictModel):
     """A self-contained MJCF asset and graph-owned, named overlays."""
 
-    asset: ContentObjectRef
+    asset: PortableContentObjectRef
     effector_site: str = Field(min_length=1)
     sites: dict[str, SpatialSite] = Field(default_factory=dict)
     paths: dict[str, SpatialMusclePath] = Field(default_factory=dict)

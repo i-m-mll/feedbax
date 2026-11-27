@@ -401,7 +401,7 @@ class HostClient:
         self._call("record_put", key=key, value=value)
 
     def mirror_collected_train(
-        self, job: Job, *, state: str, receipt: JsonObject | None, progress: JsonObject | None, delivery: int,
+        self, job: Job, *, state: str, receipt: Json, progress: JsonObject | None, delivery: int,
         submitted_at_ms: int, ended_at_ms: int,
     ) -> None:
         self._call(
@@ -411,12 +411,12 @@ class HostClient:
         )
 
     def mirror_collected_evaluate(
-        self, job: Job, *, receipt: Mapping[str, Any],
+        self, job: Job, *, receipt: Json,
         progress: Mapping[str, Any] | None, delivery: int,
         submitted_at_ms: int, ended_at_ms: int,
     ) -> None:
         self._call(
-            "mirror_collected_evaluate", job=asdict(job), receipt=dict(receipt),
+            "mirror_collected_evaluate", job=asdict(job), receipt=receipt,
             progress=None if progress is None else dict(progress), delivery=delivery,
             submitted_at_ms=submitted_at_ms, ended_at_ms=ended_at_ms,
         )

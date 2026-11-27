@@ -228,7 +228,10 @@ def test_saved_evaluates_use_their_own_trials_and_the_placing_trains_weights(hos
     (train,) = admit("train")
     evaluations = admit("baseline", "own-force")
     published = PublishedTrainingCheckpoint.model_validate(finished(train)["completion"]["checkpoint"])
-    slot = read_method_checkpoint(published.checkpoint_root, published.pointer, components=registry.components).model
+    slot = read_method_checkpoint(
+        published.checkpoint_root, published.pointer, components=registry.components,
+        model_store=ImmutableArtifactBlobProvider(snapshot.store_path),
+    ).model
     assert slot is not None
     bank_model, bank_task, _ = lower_trial_sets(
         model, task, {"evaluation-force": TrialSetField.model_validate(placement)}, {"bank": bank}.get,

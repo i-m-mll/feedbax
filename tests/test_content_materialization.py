@@ -82,7 +82,7 @@ def test_content_aliases_reject_conflicting_descriptor_size(
     bindings = list(bindings)
     binding = bindings[invalid_alias]
     descriptor = binding.tree.descriptor.model_copy(
-        update={"size_bytes": binding.tree.descriptor.size_bytes + 1}
+        update={"root": (binding.tree.descriptor.sha256, binding.tree.descriptor.size_bytes + 1)},
     )
     bindings[invalid_alias] = binding.model_copy(
         update={"tree": binding.tree.model_copy(update={"descriptor": descriptor})}
