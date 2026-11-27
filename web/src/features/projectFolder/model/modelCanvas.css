@@ -32,7 +32,7 @@
 .studio-model-port-type { margin-inline: 4px; font-size: 10px; color: var(--text-muted); opacity: 0; }
 .studio-model-surface[data-port-types] .studio-model-port-type,
 .studio-model-port:hover > .studio-model-port-type, .studio-model-port:focus-within > .studio-model-port-type { opacity: 1; }
-.studio-model-port-term { opacity: 0; vertical-align: baseline; }
+.studio-model-port-term { opacity: 0; vertical-align: baseline; margin-block: -0.5em; }
 .studio-model-port:hover > .studio-model-port-term, .studio-model-port:focus-within > .studio-model-port-term { opacity: 1; }
 .react-flow__edge[data-preview="kept"] .studio-model-wire { stroke: var(--text-primary, currentColor); stroke-dasharray: 6 3; }
 .react-flow__edge[data-preview="displaced"] .studio-model-wire { opacity: .35; }
