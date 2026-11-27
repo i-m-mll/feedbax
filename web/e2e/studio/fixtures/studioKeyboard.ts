@@ -135,6 +135,24 @@ export function createdFiles(request: Request): NamedFileCreation[] {
   return (request.postDataJSON() as StudioProjectCreateFiles).files;
 }
 
+/** The requests by which Studio writes a project's edits and their Undo and Redo. */
+const projectWrites = [['PATCH', ''], ['POST', '/history/replay'], ['POST', '/model/edit'], ['POST', '/model/undo']] as const;
+
+/**
+ * Runs `action` and waits for the project write it makes, so that a read of the project after it, at a revision and
+ * then by that revision, sees the write and is not refused as stale.
+ */
+export async function written(page: Page, projectPath: string, action: () => Promise<unknown>) {
+  const write = page.waitForResponse((response) => {
+    const method = response.request().method();
+    const { pathname } = new URL(response.url());
+    return projectWrites.some(([writeMethod, route]) => method === writeMethod && pathname === projectPath + route);
+  });
+  await action();
+  const response = await write;
+  expect(response.ok(), await response.text()).toBe(true);
+}
+
 export async function readSaved(request: APIRequestContext, projectPath: string) {
   const response = await request.get(projectPath);
   expect(response.ok(), await response.text()).toBe(true);

@@ -4,6 +4,7 @@ import type {
 } from '../../src/generated/studioContracts';
 import { enter, mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
 import { submittedFor } from './fixtures/stored';
+import { written } from './fixtures/studioKeyboard';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -42,15 +43,7 @@ test('saves and runs managed optimizer and attachment sweeps', { tag: '@round' }
     }
     return values;
   };
-  /** Acts, then waits for the project write the action makes, so the next read sees it. */
-  const saving = async (action: () => Promise<unknown>) => {
-    const written = page.waitForResponse((response) =>
-      response.request().method() === 'PATCH' && new URL(response.url()).pathname === projectPath);
-    await action();
-    const response = await written;
-    expect(response.ok(), await response.text()).toBe(true);
-  };
-  await saving(() => enter(rate, 'geomspace(0.001, 0.004, 2)'));
+  await written(page, projectPath, () => enter(rate, 'geomspace(0.001, 0.004, 2)'));
   expect((await swept())['learning-rate']).toEqual([0.001, 0.004]);
 
   const model = page.getByRole('tabpanel', { name: 'Model', exact: true });
@@ -72,7 +65,7 @@ test('saves and runs managed optimizer and attachment sweeps', { tag: '@round' }
   await inspector.getByRole('button', { name: 'Factor kind: Value', exact: true }).click();
   await page.getByRole('menuitemradio', { name: 'Sweep', exact: true }).click();
   const factorEdit = fieldResponse(true);
-  await saving(() => enter(factor, 'linspace(0.5, 1, 2)'));
+  await written(page, projectPath, () => enter(factor, 'linspace(0.5, 1, 2)'));
   const prepared = await factorEdit;
   expect(prepared.ok(), await prepared.text()).toBe(true);
   expect((await prepared.json()).problems ?? []).toEqual([]);

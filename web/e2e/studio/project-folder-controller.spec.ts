@@ -366,7 +366,8 @@ test('M2 managed New authors a Train with named trial documents', { tag: '@slow'
   });
   await page.evaluate(async (file) => {
     const { editor } = (window as typeof window & Probe).folderEditor;
-    await editor.createFiles('New Model', [file as NamedFileCreation], editor.getSnapshot().saved.revision);
+    // The refused creation reads the project again; its revision is the saved one once that read has landed.
+    await editor.createFiles('New Model', [file as NamedFileCreation], await editor.flush());
   }, inPage(model));
   await page.unroute(routePath);
   const saved = await page.evaluate(async ([file, inline]) => {
