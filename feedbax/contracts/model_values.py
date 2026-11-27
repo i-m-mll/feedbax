@@ -69,6 +69,7 @@ class ModelFacts:
     checkpointable: bool = True
     physical_checkpoint: Callable[[ComponentSpec, AcausalGraphSpec], bool] | None = None
     configuration_slots: tuple[str, ...] = ()
+    """Runtime StateIndex attributes outside the owner's declared Model state. None means absent."""
     fixed_configuration_flag: str | None = None
     optional_state_flag: str | None = None
     trial_parameters: tuple[TrialParameter, ...] = ()

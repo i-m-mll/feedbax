@@ -99,7 +99,9 @@ def _bind_owner(
     slots = jax.tree.leaves(component, is_leaf=lambda item: isinstance(item, StateIndex))
     indices = [slot for slot in slots if isinstance(slot, StateIndex)]
     for slot_name in owner.configuration_slots:
-        configured = getattr(component, slot_name, None)
+        configured = getattr(component, slot_name, ...)
+        if configured is None:
+            continue
         if not any(slot is configured for slot in indices):
             raise StateLayoutError(path, "runtime configuration slots differ from the owner declaration")
         indices = [slot for slot in indices if slot is not configured]
