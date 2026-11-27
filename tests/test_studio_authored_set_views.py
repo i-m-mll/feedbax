@@ -154,25 +154,38 @@ def test_set_variables_carry_the_label_of_their_authored_entry(campaign, step, r
 
 
 @pytest.mark.parametrize("campaign", ["evaluate-sets"], indirect=True)
-def test_editing_an_evaluate_set_variable_writes_its_set_entry(campaign):
+@pytest.mark.parametrize("store", ["set_entry", "selected_readers"])
+def test_editing_an_evaluate_set_variable_respects_the_chosen_readers(campaign, store):
     view = _post("authoring/trials", "kick-check", campaign)
     local = next(variable for variable in view["variables"] if (
         (origin := variable.get("set_entry")) is not None
         and origin["step"] == "kick-check" and origin["entry"] == "pulse"
     ))
-    edited = _post("authoring/trials", "kick-check", campaign, change={
+    change = {
         "kind": "expression", "path": f"/task/variables/{local['id']}/value",
         "edit": {"kind": "text", "text": "0.7 * sign * axis"},
-    })
-    (file,) = edited["files"]
-    assert file["address"] == {"kind": "document", "id": "command-kicks"}
+    }
+    prepared = _post("authoring/trials", "kick-check", campaign, change=change)
+    assert not prepared["files"] and not prepared["created"]
+    choices = {choice["kind"]: choice for choice in prepared["store_choices"]}
+    assert {kind: {run["step"] for run in choice["runs"]} for kind, choice in choices.items()} == {
+        "set_entry": {"train", "kick-check"}, "selected_readers": {"kick-check"},
+    }
+    edited = _post("authoring/trials", "kick-check", campaign, change=change, store_choice=choices[store]["id"])
     client, revision, *_rest, entries = campaign
-    response = client.patch("/api/projects/hold-campaign", json={"revision": revision, "files": edited["files"]})
+    response = client.patch("/api/projects/hold-campaign", json={
+        "revision": revision, "files": edited["files"], "created": edited["created"],
+    })
     assert response.status_code == 200, response.text
-    saved = client.app.state.project_folders.read("hold-campaign").project.documents["command-kicks"].payload
+    project = client.app.state.project_folders.read("hold-campaign").project
+    source = project.steps["kick-check"].set_fields["kick-bank"].axis.set
+    changed = compose_document(project.documents.get, source).payload
     expected = deepcopy(entries)
     expected["pulse"]["task_variables"]["kick"]["value"] = "0.7 * sign * axis"
-    assert saved["entries"] == expected
+    assert changed["entries"] == expected
+    train_source = project.steps["train"].set_fields["kicks"].axis.set
+    train = compose_document(project.documents.get, train_source).payload
+    assert train["entries"] == (expected if store == "set_entry" else entries)
 
 
 def _campaign_with_listed_bank():

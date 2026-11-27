@@ -635,6 +635,8 @@ class SelectedRunDefinition:
     input_documents: Mapping[str, RootDocument] = field(default_factory=dict)
     pinned_model: ModelDocument | None = None
     task_additions: tuple[TaskAdditions, ...] = ()
+    subject_model: ModelDocument | None = None
+    """The upstream row's unplaced Model with authored labels, for projecting Evaluate."""
 
 
 @dataclass(frozen=True)
@@ -4689,6 +4691,13 @@ class _Compiler:
             return None
         definition = self.project_definition(template, key, row, inputs)
         if definition is not None:
+            subjects = inputs.get("subject", ())
+            if (
+                self.steps[key.variant, key.step].kind == "evaluate" and len(subjects) == 1
+                and (producer := subjects[0].producer) is not None
+                and (source := self.model_sources.get(producer)) is not None
+            ):
+                definition = replace(definition, subject_model=source.model)
             self.selected_definitions[key] = (
                 replace(definition, payload=deepcopy(definition.payload))
                 if self.previous is not None else definition

@@ -44,7 +44,7 @@ from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCo
 from feedbax.contracts.project_sweep import SetAxis
 from feedbax.contracts.set_document import SetEntry, read_set
 from feedbax.planner.project_plan import (
-    EVALUATION_MODEL, EVALUATION_TASK, PlannedRow, PlannedRun, RunKey, resolve_authored_evaluation_task,
+    EVALUATION_MODEL, EVALUATION_TASK, PlannedRow, PlannedRun, ProjectPlan, RunKey, resolve_authored_evaluation_task,
 )
 from feedbax.project_members import generated_name
 from feedbax.project_model_selection import selected_model, stored_trial_task_slot, trial_document_slots
@@ -839,7 +839,7 @@ def _initial_trial_documents(plan, key, definition, bundle, *, first: bool, obje
     )
 
 
-def _product_documents(plan, key, objective):
+def _product_documents(plan, key, objective, *, authored_model: ModelDocument | None = None):
     subject = plan.row(key)
     raw = plan.requests.get(subject.request_id) if isinstance(subject, PlannedRun) else None
     if raw is None:
@@ -850,8 +850,11 @@ def _product_documents(plan, key, objective):
     if not isinstance(request, (DocumentTrainingRequestSpec, SynthesisRequestSpec)):
         raise ProjectFolderInvalid("The selected Evaluate has no managed model-producing subject.")
     documents = request.trial_documents.product_documents()
-    if objective is not None:
-        documents = documents.model_copy(update={"objective": objective})
+    if authored_model is not None or objective is not None:
+        documents = documents.model_copy(update={
+            "model": authored_model if authored_model is not None else documents.model,
+            "objective": objective if objective is not None else documents.objective,
+        })
     if subject.train is not None:
         documents = _with_task(documents, _with_authored_task_details(documents.task_source, subject.train.task))
     return documents
@@ -860,7 +863,7 @@ def _product_documents(plan, key, objective):
 def _evaluate_documents(plan, key, definition, bundle, *, first: bool, objective):
     upstream = evaluate_subject(definition)
     if upstream:
-        documents = _product_documents(plan, upstream[0], objective)
+        documents = _product_documents(plan, upstream[0], objective, authored_model=definition.subject_model if first else None)
     elif "subject" in definition.input_documents:
         documents = _initial_trial_documents(plan, key, definition, bundle, first=first, objective=objective)
     else:
@@ -1097,7 +1100,7 @@ def _authored_evaluate_documents(plan, key, definition, bundle, objective):
         documents = _initial_trial_documents(plan, key, definition, bundle, first=True, objective=objective)
         stored_task = stored_trial_task_slot(definition.input_documents["task"].payload)
     else:
-        documents = _product_documents(plan, upstream[0], objective)
+        documents = _product_documents(plan, upstream[0], objective, authored_model=definition.subject_model)
         stored_task = _stored_task_view(plan, definition, documents.task_source, include_variation=False)
         own, _ = trial_document_slots(definition.payload)
         model = documents.model
@@ -1937,12 +1940,23 @@ def _changed_runs(before, after, reached) -> frozenset[RunKey]:
     """Run identities whose own resolved definition or sweep coordinates change."""
     authored = edited_authored_rows(before, after)
 
+    def placement(plan: ProjectPlan, row: PlannedRow):
+        if (
+            row.kind == "evaluate" and isinstance(row, PlannedRun) and row.key in authored
+            and plan.variant_projects[row.key.variant].steps[row.key.step].set_fields
+        ):
+            # The rollout parameters contain this row's placements. Its subject also changes when the producer is edited.
+            spec = decode_request(plan.requests[row.request_id], plan.documents.__getitem__).spec
+            assert isinstance(spec, EvaluationRequestSpec)
+            return spec.params
+        return None
+
     def values(plan):
         return {
             row.key: (
                 (definition.payload, definition.input_documents, definition.task_additions, _trial_member_orders(definition))
                 if (definition := plan.selected_definitions.get(row.key)) is not None else None,
-                row.document_ids, row.coordinates, row.train,
+                row.document_ids, row.coordinates, row.train, placement(plan, row),
             )
             for row in plan.rows if row.kind in {"train", "evaluate", "synthesize"}
             and (row.key in authored or row.key.step in reached)
