@@ -1,5 +1,6 @@
 import { holdsMissing, plainText, type ShownText } from '@/components/ui/ShownText';
-import type { ReactNode } from 'react';
+import { useId, type ReactNode } from 'react';
+import { FieldRow } from '@/components/ui/FieldRow';
 import { studioAccessibleName, studioName } from '@/components/activity/studioVocabulary';
 import { timeText, useTimeUnit } from '@/components/timeline/timeText';
 import { epochBoundaries, type Percentiles, type SignalAggregate, type SignalSteps, type TrialShown } from './trialSample';
@@ -52,10 +53,22 @@ function Presence({ share }: { share: readonly number[] }) {
   </svg>;
 }
 
+/** The inspector's field of a plot: its label above, and the plot centred beneath it between gutters of equal width. */
+function PlotField({ children }: { children: ReactNode }) {
+  const label = useId();
+  return <FieldRow label={studioName('plot')} labelId={label}>
+    <section aria-labelledby={label} className="grid gap-1">{children}</section>
+  </FieldRow>;
+}
+
+/** The gutters beside a plot: the right one holds its range, the left one balances it. */
+const gutters = 'mx-9';
+
 function Frame({ label, low, high, boundaries, steps, children }: {
   label: ShownText; low: number; high: number; boundaries: readonly number[]; steps: number; children: ReactNode;
 }) {
-  return <div className="grid grid-cols-[minmax(0,1fr)_2.5rem] gap-x-1 text-xs tabular-nums text-shell-muted">
+  return <div className="grid grid-cols-[2rem_minmax(0,1fr)_2rem] gap-x-1 text-xs tabular-nums text-shell-muted">
+    <span aria-hidden="true" />
     <svg role="img" aria-label={studioAccessibleName('plot', plainText(label))} aria-invalid={holdsMissing(label) || undefined} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none"
       className="h-16 w-full text-shell-foreground">
       {boundaries.map((step) => <line key={step} x1={step * width / steps} x2={step * width / steps} y1={0} y2={height}
@@ -69,7 +82,7 @@ function Frame({ label, low, high, boundaries, steps, children }: {
 /** The legend of a signal's components, by line style. */
 function Legend({ count }: { count: number }) {
   if (count < 2) return null;
-  return <div className="flex gap-3 text-xs text-shell-muted">
+  return <div className="flex justify-center gap-3 text-xs text-shell-muted">
     {components.slice(0, count).map((name, index) => <span key={name} className="flex items-center gap-1">
       <svg aria-hidden="true" viewBox="0 0 12 2" className="h-0.5 w-3 text-shell-foreground">
         <line x1={0} x2={12} y1={1} y2={1} stroke="currentColor" strokeWidth={2} strokeDasharray={dashes[index]} />
@@ -85,17 +98,17 @@ export function TrialTrace({ label, steps, boundaries, duration, step }: {
   const count = steps.find((value) => value)?.length ?? 1;
   const { low, high } = range(steps.flatMap((value) => value ?? []));
   const y = (value: number) => height - (value - low) / (high - low) * height;
-  return <div className="grid gap-1">
+  return <PlotField>
     <Frame label={label} low={low} high={high} boundaries={boundaries} steps={steps.length}>
       {Array.from({ length: count }, (_, component) => <path key={component} d={path(steps.map((value) => value?.[component] ?? null), y)}
         fill="none" stroke="currentColor" strokeWidth={1.5} strokeDasharray={dashes[component]} vectorEffect="non-scaling-stroke" />)}
     </Frame>
-    <div className="mr-11 grid gap-1">
+    <div className={`${gutters} grid gap-1`}>
       <Presence share={steps.map((value) => value ? 1 : 0)} />
       <Axis duration={duration} step={step} />
     </div>
     <Legend count={count} />
-  </div>;
+  </PlotField>;
 }
 
 /** A signal over a batch: each component's median with its 25–75 and 5–95 percentile bands; presence heavy where every trial has it. */
@@ -107,7 +120,7 @@ export function BatchTrace({ label, aggregate, boundaries, duration, step }: {
   const { low, high } = range(percentiles?.flatMap((step) => step?.flatMap((value) => [value[0], value[4]]) ?? []) ?? []);
   const y = (value: number) => height - (value - low) / (high - low) * height;
   const at = (component: number, quantile: number) => percentiles!.map((step) => step?.[component][quantile] ?? null);
-  return <div className="grid gap-1">
+  return <PlotField>
     {count > 0 && <Frame label={label} low={low} high={high} boundaries={boundaries} steps={aggregate.presence.length}>
       {Array.from({ length: count }, (_, component) => <g key={component}>
         <path d={band(at(component, 0), at(component, 4), y)} fill="currentColor" fillOpacity={0.08} />
@@ -116,12 +129,12 @@ export function BatchTrace({ label, aggregate, boundaries, duration, step }: {
           strokeDasharray={dashes[component]} vectorEffect="non-scaling-stroke" />
       </g>)}
     </Frame>}
-    <div className="mr-11 grid gap-1">
+    <div className={`${gutters} grid gap-1`}>
       <Presence share={aggregate.presence} />
       <Axis duration={duration} step={step} />
     </div>
     <Legend count={count} />
-  </div>;
+  </PlotField>;
 }
 
 function Axis({ duration, step }: { duration: number; step?: number }) {

@@ -98,7 +98,7 @@ const sourceId = (source: Source) => JSON.stringify('input' in source ? [source.
  * operation's output; a Model or Task role to one of the steps or documents that fit it, which declares an input
  * reading it. Picking fills a role from an element on the canvas.
  */
-export function AnalyzeElementInputs({ document, element, roles, inputs, declarations, outputs, sources: fitting, readers, picking, refusal,
+export function AnalyzeElementInputs({ document, element, roles, inputs, declarations, inputName, outputs, sources: fitting, readers, picking, refusal,
   onWire, onDeclare }: {
   document: string;
   element: string;
@@ -107,6 +107,8 @@ export function AnalyzeElementInputs({ document, element, roles, inputs, declara
   sources: Readonly<Record<string, readonly Source[]>>;
   inputs: Readonly<Record<string, Source>>;
   declarations: Readonly<Record<string, Declaration>>;
+  /** A declared input's name, by what the step binds it to. */
+  inputName: (input: string) => string;
   /** Each other operation's shown name and dataset products. */
   outputs: readonly { element: string; name: string; products: readonly string[] }[];
   readers?: RoleReaders;
@@ -123,7 +125,7 @@ export function AnalyzeElementInputs({ document, element, roles, inputs, declara
     const offered = (choice: ReferenceChoice) => kind !== 'dataset' || fits.has(choice.id);
     const read = (input: string) => kind === 'dataset' ? undefined : readers?.read(input);
     const documentInputs = Object.entries(declarations).filter(([input, declaration]) => declaration.kind === kind && !read(input))
-      .map(([input]): ReferenceChoice => ({ id: sourceId({ input }), label: input, pick: named(input) })).filter(offered);
+      .map(([input]): ReferenceChoice => ({ id: sourceId({ input }), label: inputName(input), pick: named(input) })).filter(offered);
     const products = kind !== 'dataset' ? [] : outputs.filter((output) => output.element !== element)
       .flatMap(({ element: source, name: shown, products }) => products
         .map((product): ReferenceChoice => ({ id: sourceId({ element: source, product }), label: outputName(shown, product) }))
@@ -144,7 +146,7 @@ export function AnalyzeElementInputs({ document, element, roles, inputs, declara
           ...documentInputs.length || kind === 'dataset' ? [{ label: studioName('inputs'), choices: documentInputs }] : [],
           ...kind === 'dataset' ? [{ label: studioName('operations'), choices: products }] : readable,
         ]}
-        value={wired ? ('input' in wired && read(wired.input)) || choices.get(sourceId(wired)) || { id: sourceId(wired), label: 'input' in wired ? wired.input
+        value={wired ? ('input' in wired && read(wired.input)) || choices.get(sourceId(wired)) || { id: sourceId(wired), label: 'input' in wired ? inputName(wired.input)
           : outputName(outputs.find((output) => output.element === wired.element)?.name ?? wired.element, wired.product) } : null}
         onChoose={onWire && ((choice) => {
           const source = sources.get(choice.id);

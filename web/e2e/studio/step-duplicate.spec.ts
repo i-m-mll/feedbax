@@ -2,6 +2,7 @@ import { expect, test, jobTimeout } from './fixtures/studio';
 import type { Page } from '@playwright/test';
 import type { StudioJobSubmission, StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
+import { documentKeys, stepKeys, storedStep } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -41,10 +42,10 @@ test('a duplicated Train step reads its source\'s results until it differs, and 
   const before = await saved();
 
   await command('Duplicate Step Train');
-  await expect.poll(async () => Object.keys((await saved()).project.steps ?? {}).sort()).toEqual(['baseline', 'train', 'train-2']);
+  await expect.poll(async () => stepKeys(await saved()).sort()).toEqual(['baseline', 'train', 'train-2']);
   const duplicated = await saved();
-  expect(duplicated.project.steps!['train-2']).toEqual({ ...before.project.steps!.train, label: 'Train 2' });
-  expect(Object.keys(duplicated.project.documents ?? {}).sort()).toEqual(Object.keys(before.project.documents ?? {}).sort());
+  expect(storedStep(duplicated, 'train-2')).toEqual({ ...storedStep(before, 'train'), label: 'Train 2' });
+  expect(documentKeys(duplicated).sort()).toEqual(documentKeys(before).sort());
   const read = await rows();
   expect(read['train-2'].request_id).toBe(read.train.request_id);
   expect(read['train-2'].status).toBe('succeeded');
@@ -53,14 +54,14 @@ test('a duplicated Train step reads its source\'s results until it differs, and 
   await expect(runs(page).getByText('Done', { exact: true })).toBeVisible();
 
   await command('Undo');
-  await expect.poll(async () => Object.keys((await saved()).project.steps ?? {}).sort()).toEqual(['baseline', 'train']);
+  await expect.poll(async () => stepKeys(await saved()).sort()).toEqual(['baseline', 'train']);
   const restored = await saved();
   expect(restored.project).toEqual(before.project);
   expect(restored.presentation).toEqual(before.presentation);
 
   await mapStep(page, 'train').click();
   await command('Duplicate Step Train');
-  await expect.poll(async () => Object.keys((await saved()).project.steps ?? {}).sort()).toEqual(['baseline', 'train', 'train-2']);
+  await expect.poll(async () => stepKeys(await saved()).sort()).toEqual(['baseline', 'train', 'train-2']);
   const edited = await request.patch(projectPath, { data: {
     revision: (await saved()).revision, address: { kind: 'step', id: 'train-2' },
     patches: [{ op: 'replace', path: '/base/inline/training_config/n_batches', value: 3 }],

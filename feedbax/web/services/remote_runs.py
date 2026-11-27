@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 import logging
@@ -11,7 +11,6 @@ from threading import Lock
 from time import monotonic, time_ns
 from uuid import UUID, uuid4
 
-from packaging.utils import canonicalize_name
 
 from feedbax.contracts.artifact_custody import StoreTransferProgress
 from feedbax.contracts.execution_target import (
@@ -23,13 +22,9 @@ from feedbax.contracts.jobs import (
     StudioMachineQuote, StudioMachineQuoteRow, StudioRemoteSession, StudioSavedMachineQuoteRequest, StudioVenueCursor,
     StudioVenueStream,
 )
-from feedbax.contracts.request_identity import decode_request
-from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
-from feedbax.orchestration.project_packages import ProjectPackagePin
+from feedbax.orchestration.project_lock import ProjectLock
 from feedbax.orchestration.repo_snapshot import RepoSnapshotError
 from feedbax.planner.project_plan import PlannedRun, RunKey
-from feedbax.plugins.declarations import DistributionSource
-from feedbax.training.methods import TrainingMethodRegistry
 from feedbax.host import HostError
 from feedbax.host.protocol import JsonObject
 from feedbax.jobs import JobConflict, JobNotFound, JobService
@@ -41,6 +36,7 @@ from feedbax.orchestration.session_jobs import (
 )
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.orchestration.venue_history import VenueHistory
+from feedbax.project_environment import running_environment
 from feedbax.project_folder import ProjectFolder, ProjectFolderInvalid, SettledProjectPlan
 
 
@@ -60,39 +56,20 @@ class StudioVenue:
     jobs: Callable[[SessionDriver, UUID], SessionJobs]
     authorization_seconds: int
     review_quote: Callable[[SessionRequest], StudioVenueQuote]
-    pin_project_package: Callable[[DistributionSource], ProjectPackagePin] | None = None
+    seal_project: Callable[[Path], ProjectLock] | None = None
 
 
-def _project_packages(
-    reviewed: SettledProjectPlan, runs: Mapping[RunKey, PlannedRun], keys: tuple[RunKey, ...],
-    methods: TrainingMethodRegistry, venue: StudioVenue,
-) -> tuple[ProjectPackagePin, ...]:
-    plan = reviewed.plan
-    pending, visited = list(reversed(keys)), set()
-    pinned: dict[str, ProjectPackagePin] = {}
-    while pending:
-        key = pending.pop()
-        if key in visited or key not in runs:
-            continue
-        visited.add(key)
-        row = runs[key]
-        pending.extend(source for binding in row.inputs.values() for source in binding.sources)
-        if row.kind != "train":
-            continue
-        spec = decode_request(plan.requests[row.request_id], plan.documents.__getitem__).spec
-        assert isinstance(spec, DocumentTrainingRequestSpec)
-        source = methods.resolve(spec.method).source
-        name = canonicalize_name(source.distribution)
-        if name == "feedbax" or name in pinned:
-            continue
-        prefix = f"Train {key.step!r}, method {spec.method!r}, package {source.distribution!r}"
-        if venue.pin_project_package is None:
-            raise JobConflict(f"{prefix}: this machine does not support project packages.")
-        try:
-            pinned[name] = venue.pin_project_package(source)
-        except (OSError, RepoSnapshotError, ValueError) as error:
-            raise JobConflict(f"{prefix}: {error}") from error
-    return tuple(pinned[name] for name in sorted(pinned))
+def _project_lock(venue: StudioVenue) -> ProjectLock | None:
+    """The uv project this Studio plans in, sealed for the venue; None in Studio's own runtime."""
+    root = running_environment()
+    if root is None:
+        return None
+    if venue.seal_project is None:
+        raise JobConflict(f"This machine cannot run the environment of {root / 'pyproject.toml'}.")
+    try:
+        return venue.seal_project(root)
+    except (OSError, RepoSnapshotError, ValueError) as error:
+        raise JobConflict(str(error)) from error
 
 
 @dataclass(frozen=True)
@@ -190,7 +167,7 @@ class StudioRemoteRuns:
             self._provider_response(outage.request)
 
     def quote(
-        self, reviewed: SettledProjectPlan, body: StudioSavedMachineQuoteRequest, *, methods: TrainingMethodRegistry,
+        self, reviewed: SettledProjectPlan, body: StudioSavedMachineQuoteRequest,
     ) -> StudioMachineQuote:
         if body.target == LOCAL_TARGET_ID:
             raise JobConflict("This Mac does not need approval.")
@@ -204,9 +181,8 @@ class StudioRemoteRuns:
             raise JobConflict("This machine cannot run the selection.")
         profile = self.registry.require_session(body.target)
         venue = self._venues[profile.driver]
-        packages = _project_packages(reviewed, runs, keys, methods, venue)
         request = self.registry.session_request(
-            profile.id, session_id=uuid4(), environment=venue.environment, project_packages=packages,
+            profile.id, session_id=uuid4(), environment=venue.environment, project=_project_lock(venue),
         )
         try:
             offer = venue.review_quote(request)

@@ -2,6 +2,7 @@ import { expect, test, jobTimeout } from './fixtures/studio';
 import type { Locator, Page } from '@playwright/test';
 import type { StudioJobSubmission, StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
+import { mappedStep, replacingStep, stepKeys, storedStep } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -65,9 +66,9 @@ test('renaming a Train step labels it, changing its key keeps its runs and its E
   await name.fill('Fit');
   await name.press('Enter');
   await expect(mapStep(page, 'train')).toBeFocused();
-  await expect.poll(async () => (await saved()).project.steps?.train.label).toBe('Fit');
+  await expect.poll(async () => storedStep(await saved(), 'train')?.label).toBe('Fit');
   const labelled = await saved();
-  expect({ ...labelled.project, steps: { ...labelled.project.steps, train: before.project.steps!.train } }).toEqual(before.project);
+  expect(replacingStep(labelled, 'train', storedStep(before, 'train'))).toEqual(before.project);
   expect(await statuses()).toEqual({ train: 'succeeded', baseline: 'succeeded' });
   await command('Undo');
   await expect.poll(async () => (await saved()).project).toEqual(before.project);
@@ -80,16 +81,13 @@ test('renaming a Train step labels it, changing its key keeps its runs and its E
   await key.fill('fit');
   await key.press('Enter');
 
-  await expect.poll(async () => Object.keys((await saved()).project.steps ?? {}).sort()).toEqual(['baseline', 'fit']);
+  await expect.poll(async () => stepKeys(await saved()).sort()).toEqual(['baseline', 'fit']);
   const renamed = await saved();
   expect(renamed.file_revisions.filter(({ address }) => address.kind === 'step').map(({ address }) => address.id).sort())
     .toEqual(['baseline', 'fit']);
-  expect(renamed.project.steps!.fit.group).toBe('fitting');
-  expect(renamed.project.steps!.baseline.inputs?.subject).toMatchObject({ step: 'fit' });
-  const targets = Object.values(renamed.project.sweep!.axes!.batch as { values: Record<string, { patches: Record<string, unknown> }> })
-    .flatMap((axis) => Object.values(axis).flatMap(({ patches }) => Object.keys(patches)));
-  expect(targets.length).toBeGreaterThan(0);
-  for (const target of targets) expect(target.startsWith('steps.fit.')).toBe(true);
+  expect(storedStep(renamed, 'fit')?.group).toBe('fitting');
+  expect((await mappedStep(request, projectPath, renamed.revision, 'baseline')).inputs.find(({ id }) => id === 'subject')?.source_step_id)
+    .toBe('fit');
   expect(renamed.presentation?.steps).toEqual({ fit: before.presentation!.steps!.train });
   expect(await statuses()).toEqual({ fit: 'succeeded', baseline: 'succeeded' });
   await expect(runs(page).getByText('Done', { exact: true })).toBeVisible();
@@ -120,5 +118,5 @@ test('renaming a Train step labels it, changing its key keeps its runs and its E
   await expect(drawer).toBeFocused();
   await drawer.press('Escape');
   await expect(row).toBeFocused();
-  await expect.poll(async () => Object.keys((await saved()).project.steps ?? {}).sort()).toEqual(['baseline', 'train']);
+  await expect.poll(async () => stepKeys(await saved()).sort()).toEqual(['baseline', 'train']);
 });

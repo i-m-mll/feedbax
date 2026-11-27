@@ -12,6 +12,7 @@ import {
   Table, TableCell, TableFieldCell, TableHeaderCell, TableHeaderRow, TableRow, TableRowHeader, type TableColumn,
 } from '@/components/ui/Table';
 import { TreeChoice } from '@/components/ui/TreeChoice';
+import { primaryText } from '@/components/ui/styles';
 import { changeTip, ValueField } from '@/components/values/ValueField';
 import type { StudioCommand } from '@/features/projectWindow/studioCommands';
 import type {
@@ -270,7 +271,7 @@ function UnstartedRow({ value, drawn }: { value: UnstartedValue; drawn: boolean 
     {drawn && <TableCell />}
     <TableCell>
       <span className="flex min-w-0 items-center">
-        <span className="min-w-0 flex-1 truncate">{value.name}</span>
+        <span className={primaryText}>{value.name}</span>
         <FieldProblem reason={refusal ?? value.reason} />
       </span>
     </TableCell>

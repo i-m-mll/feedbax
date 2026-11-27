@@ -1,12 +1,11 @@
 import { expect, test } from './fixtures/studio';
 import type { APIRequestContext, Page } from '@playwright/test';
-import type { StudioProjectSnapshot } from '../../src/generated/studioContracts';
+import { objectiveDocumentSchemaId, type StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { enter, fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
-import { rootPayload } from './fixtures/rootPayload';
+import { payloadOf } from './fixtures/stored';
+import { trialView } from './fixtures/trialFields';
 
 test.use({ viewport: { width: 1440, height: 900 } });
-
-interface Term { measure: unknown; weight: unknown; label?: string }
 
 /** The ordinary Train project open on its Objective view, whose one term penalises a quantity's squared size. */
 async function open(page: Page, request: APIRequestContext) {
@@ -17,11 +16,13 @@ async function open(page: Page, request: APIRequestContext) {
   await page.getByRole('tab', { name: 'Objective', exact: true }).click();
   const terms = async () => {
     const saved = await (await request.get(projectPath)).json() as StudioProjectSnapshot;
-    return Object.values((rootPayload(saved.project.documents?.['simple-reaches-objective']) as unknown as { terms: Record<string, Term> }).terms);
+    return Object.values(payloadOf(saved, 'simple-reaches-objective', objectiveDocumentSchemaId).terms ?? {});
   };
+  /** Whether the Service applies each term, in order. */
+  const enabled = async () => Object.values((await trialView(request, snapshot.project_id)).objective_term_values).map((term) => term.enabled);
   const table = page.locator('[data-slot="primary"]').getByRole('table', { name: 'Objective Terms', exact: true });
   const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  return { table, inspector, terms };
+  return { table, inspector, terms, enabled };
 }
 
 // Catches a penalty swap that retypes or loses the operand, adds an argument, or touches another field of the term;
@@ -103,9 +104,9 @@ test('Add Term at the foot of the Term column adds a row with its Measure focuse
 // off, an unnamed term whose Term cell is blank, and an Inspector whose fields move to put the clicked one first.
 test('with the Inspector open, an unnamed term shows its name and its Enabled check turns it off', async ({ page, request }) => {
   await page.setViewportSize({ width: 1024, height: 760 });
-  const { table, inspector, terms } = await open(page, request);
+  const { table, inspector, terms, enabled } = await open(page, request);
   const [before] = await terms();
-  expect(before.label).toBeUndefined();
+  expect(before!.label).toBeUndefined();
   await expect(table.getByRole('textbox', { name: 'Rename Term 1', exact: true })).toHaveAttribute('placeholder', 'Term 1');
   await table.getByRole('textbox', { name: 'Measure', exact: true }).click();
   const labels = () => inspector.locator('.value-field, [role="group"]').evaluateAll((fields) =>
@@ -118,7 +119,7 @@ test('with the Inspector open, an unnamed term shows its name and its Enabled ch
   const shown = (await check.boundingBox())!;
   expect(shown.x + shown.width).toBeLessThanOrEqual(box.x + box.width);
   await check.click();
-  await expect.poll(async () => ((await terms())[0] as Term & { enabled?: boolean }).enabled).toBe(false);
+  await expect.poll(enabled).toEqual([false]);
   expect(await labels()).toEqual(order);
 });
 

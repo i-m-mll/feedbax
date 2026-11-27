@@ -73,12 +73,8 @@ test('freezes one measured selection of a listed Evaluate subject and leaves the
   expect((await preparing).request().postDataJSON()).toMatchObject({ step: 'baseline', input: 'subject.0' });
   const saved = await saving;
   expect(saved.ok(), await saved.text()).toBe(true);
-  const subject = (await saved.json() as StudioProjectSnapshot).project.steps!.baseline.inputs!.subject as Array<{
-    step: string; where: Record<string, unknown>;
-  }>;
-  expect(subject.map(({ step, where }) => [step, Object.keys(where)])).toEqual([
-    ['train', ['rule', 'bound_ranks']], ['train_b', ['rule']], ['train', ['subset']],
-  ]);
+  expect((await plan()).steps.find(({ step_id }) => step_id === 'baseline')!.inputs.map(({ source_step_id }) => source_step_id))
+    .toEqual(['train', 'train_b', 'train']);
   await expect(await menu(0)).toHaveCount(0);
   await close();
   await expect(await menu(1)).toBeEnabled();

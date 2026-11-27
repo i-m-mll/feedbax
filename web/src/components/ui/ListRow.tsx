@@ -1,7 +1,8 @@
 import clsx from 'clsx';
 import { ChevronRight } from 'lucide-react';
 import { forwardRef, type CSSProperties, type HTMLAttributes, type ReactNode } from 'react';
-import { focusRing, glyph } from './styles';
+import { SecondaryText, secondaryTip } from './RowText';
+import { focusRing, glyph, primaryText } from './styles';
 
 export interface ListRowProps extends Omit<HTMLAttributes<HTMLDivElement>, 'children'> {
   name: ReactNode;
@@ -10,6 +11,9 @@ export interface ListRowProps extends Omit<HTMLAttributes<HTMLDivElement>, 'chil
   expanded?: boolean | null;
   onExpandedChange?: (expanded: boolean, deep: boolean) => void;
   glyph?: ReactNode;
+  /** Secondary text after the name: cut before the name is, and the row's tip once cut. */
+  detail?: ReactNode;
+  /** Marks and controls at the row's end, never cut. */
   trailing?: ReactNode;
   selected?: boolean;
   holdsSelection?: boolean;
@@ -17,7 +21,7 @@ export interface ListRowProps extends Omit<HTMLAttributes<HTMLDivElement>, 'chil
 }
 
 export const ListRow = forwardRef<HTMLDivElement, ListRowProps>(function ListRow(
-  { name, depth = 0, expanded, onExpandedChange, glyph: icon, trailing, selected, holdsSelection, disabled, className, style, ...props }, ref,
+  { name, depth = 0, expanded, onExpandedChange, glyph: icon, detail, trailing, selected, holdsSelection, disabled, className, style, ...props }, ref,
 ) {
   const indent = `calc(var(--space-1) + ${depth} * 1.25em)`;
   return (
@@ -40,6 +44,7 @@ export const ListRow = forwardRef<HTMLDivElement, ListRowProps>(function ListRow
         focusRing, glyph, className,
       )}
       style={{ paddingInlineStart: indent, '--row-indent': indent, ...style } as CSSProperties}
+      {...detail ? secondaryTip : undefined}
       {...props}
     >
       {expanded === undefined ? null : <span
@@ -51,7 +56,8 @@ export const ListRow = forwardRef<HTMLDivElement, ListRowProps>(function ListRow
         {expanded === null ? null : <ChevronRight />}
       </span>}
       {icon ? <span className="flex text-shell-muted">{icon}</span> : null}
-      <span className="min-w-0 flex-1 truncate">{name}</span>
+      <span className={primaryText}>{name}</span>
+      {detail ? <SecondaryText className="text-sm">{detail}</SecondaryText> : null}
       {trailing ? <span className="flex shrink-0 items-center gap-1 text-sm text-shell-muted">{trailing}</span> : null}
     </div>
   );

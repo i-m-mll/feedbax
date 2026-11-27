@@ -33,6 +33,7 @@ uv run --no-project --with packaging==26.3 python desktop/package.py bundle \
   --output .desktop-build/candidate --build-number 1 --fixture-name <name> \
   --numerical-manifest "$STUDIO_NUMERICAL_MANIFEST" --runpod-uv "$STUDIO_RUNPOD_UV" \
   --signing-identity "$STUDIO_SIGNING_IDENTITY"
+STUDIO_UNPACK_DIR="$(mktemp -d)"
 ditto -x -k .desktop-build/candidate/Feedbax-Studio-macos-arm64.zip "$STUDIO_UNPACK_DIR"
 mv "$STUDIO_UNPACK_DIR/Feedbax Studio.app" "$STUDIO_UNPACK_DIR/Feedbax Studio"
 "$STUDIO_UNPACK_DIR/Feedbax Studio/Contents/MacOS/feedbax-studio" install \
@@ -46,7 +47,7 @@ Passing `-` as the signing identity requests ad-hoc signing for a fixture. Publi
 
 ## Building and installing
 
-The native phase uses Cargo's normal target reuse; the first compile took 158 seconds with two jobs. Bundle assembly checks the recorded native inputs and launcher digest, then runs Tauri's bundle phase without recompilation, and took 75 seconds. Every bundle uses the locked `mjx` extra; the numerical manifest attests the exact filenames and SHA-256 values of the four MJX wheels, and bundle assembly requires them to match the lock closure. The release directory contains the signed ZIP and a receipt binding it to the source commit, native payload, wheel closure and signing identity.
+The native phase uses Cargo's normal target reuse. A cold compile in a new worktree took 42 seconds on 14 cores and exceeded 55 seconds under load; the phase's default timeout is 180 seconds. Bundle assembly checks the recorded native inputs and launcher digest, then runs Tauri's bundle phase without recompilation, and took 75 seconds. Every bundle uses the locked `mjx` extra; the numerical manifest attests the exact filenames and SHA-256 values of the four MJX wheels, and bundle assembly requires them to match the lock closure. The release directory contains the signed ZIP and a receipt binding it to the source commit, native payload, wheel closure and signing identity.
 
 `install` derives its destination from the release: `~/Applications/Feedbax Studio.app` for `org.feedbax.studio` and `~/.feedbax-fixtures/<name>/Feedbax Studio.app` for a fixture. It verifies the archive and signed app, registers the background item and waits for the installed service's exact release identity. With `--jobs defer`, an open Studio window or active jobs prevent replacement. Select `--jobs checkpoint` to request a cooperative stop or `--jobs force` to terminate active work explicitly.
 

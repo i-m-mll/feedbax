@@ -19,14 +19,11 @@ function Trace({ view, signal, shown }: { view: TaskDocumentView; signal: string
   const name = referentName(view.signals.find(({ id }) => id === signal), signal);
   if (!shown) return null;
   switch (shown.kind) {
-    case 'one': return <section aria-label={studioName('plot')} className="grid gap-1">
-      <TrialTrace label={name} steps={signalSteps(shown.record, signal)} boundaries={epochBoundaries(shown.record)} duration={view.duration} step={view.stepSeconds} />
-    </section>;
+    case 'one': return <TrialTrace label={name} steps={signalSteps(shown.record, signal)} boundaries={epochBoundaries(shown.record)}
+      duration={view.duration} step={view.stepSeconds} />;
     case 'all': {
       const aggregate = signalAggregate(shown.aggregate, signal);
-      return aggregate ? <section aria-label={studioName('plot')} className="grid gap-1">
-        <BatchTrace label={name} aggregate={aggregate} boundaries={[]} duration={view.duration} step={view.stepSeconds} />
-      </section> : null;
+      return aggregate ? <BatchTrace label={name} aggregate={aggregate} boundaries={[]} duration={view.duration} step={view.stepSeconds} /> : null;
     }
   }
 }

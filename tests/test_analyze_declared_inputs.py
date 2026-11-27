@@ -1,12 +1,16 @@
 """Choose an Analyze operation's Model or Task from what fits, which declares the input in its Analysis document."""
 
 import pytest
+from fastapi.testclient import TestClient
 
 from feedbax.contracts.project import Project
 from feedbax.contracts.studio_analyze import StudioAnalyzeDeclare
 from feedbax.planner.project_plan import RunKey, compile_project
 from feedbax.web.services.analyze_authoring import analyze_edit
+from feedbax.web.app import create_app
+from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.trial_scope import preview_stored
+from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_managed_dynamics_operations import _dynamics_project
 from tests.test_project_analyze_plan import _operations
 
@@ -65,3 +69,23 @@ def test_a_task_role_given_a_trained_model_is_refused():
     operations = _operations()
     with pytest.raises(ValueError):
         _declare(_undeclared(), operations, "roots", "task", {"step": "train"})
+
+
+def test_each_declared_input_is_named_by_what_it_reads(tmp_path):
+    project = _dynamics_project()
+    project["steps"]["train"]["label"] = "Trained net"
+    project["steps"]["rollout"]["label"] = "Swept rollout"
+    project["documents"]["simple-reaches-task"]["label"] = "Reaches task"
+    project["documents"]["dynamics-analysis"]["payload"]["inputs"]["spare"] = {"kind": "model"}
+    folders = ProjectFolderService(tmp_path / "projects")
+    _save_project(folders, "dynamics", Project.model_validate(project))
+    with TestClient(create_app(projects_dir=folders.root, automatic_run="off")) as client:
+        response = client.post("/api/projects/dynamics/authoring/analyze", json={
+            "revision": folders.read("dynamics").revision, "key": {"variant": "default", "step": "analyze", "row": "default"},
+        })
+    assert response.status_code == 200, response.text
+    names = response.json()["input_names"]
+    assert {key: names[key] for key in ("states", "model", "task")} == {
+        "states": "Swept rollout", "model": "Trained net", "task": "Reaches task",
+    }
+    assert names["spare"] not in {"spare", ""}

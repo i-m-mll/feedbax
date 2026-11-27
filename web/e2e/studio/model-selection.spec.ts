@@ -1,14 +1,16 @@
 import { expect, test } from './fixtures/studio';
 import type { Page } from '@playwright/test';
-import type { StoredModelDocument as ModelDocument, ModelEditResponse } from '../../src/generated/studioContracts';
+import { modelDocumentSchemaId, type ModelEditResponse } from '../../src/generated/studioContracts';
 import { fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
+import { modelSelectionDelayedFeedback, modelSelectionScaledDecode } from './fixtures/seeds/modelSelection';
+import { thaw, payloadOf as seedPayload, type Seed } from './fixtures/seeds/registry';
+import { payloadOf } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
-async function openModel(page: Page, request: Parameters<typeof seedManagedProject>[0], change?: (model: ModelDocument) => void) {
-  const files = await fixture('ordinary-files', '2');
-  const saved = files.find((file: { id: string }) => file.id === 'point-mass').document.payload as ModelDocument;
-  change?.(saved);
+async function openModel(page: Page, request: Parameters<typeof seedManagedProject>[0], seeded?: Promise<readonly Seed[]>) {
+  const files = await (seeded ?? fixture('ordinary-files', '2'));
+  const saved = seedPayload(thaw(files), 'point-mass', modelDocumentSchemaId);
   const { snapshot, projectPath } = await seedManagedProject(request, files);
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -45,7 +47,7 @@ test('a Shift-drag box selects the cards it covers', async ({ page, request }) =
 
 type Applied = Extract<ModelEditResponse['result'], { status: 'applied' }>;
 const components = (result: ModelEditResponse['result']) =>
-  Object.keys(((result as Applied).snapshot.project.documents!['point-mass'] as unknown as { payload: ModelDocument }).payload.interior.components ?? {}).sort();
+  Object.keys(payloadOf((result as Applied).snapshot, 'point-mass', modelDocumentSchemaId).interior.components ?? {}).sort();
 
 test('Delete removes the wired cards Duplicate just made', async ({ page, request }) => {
   const { model, errors, edit, saved } = await openModel(page, request);
@@ -86,9 +88,7 @@ test('Duplicate selects the cards it made', async ({ page, request }) => {
  * attachment is drawn where no card hides it (catches a wire label drawn under a card).
  */
 test('an attachment dragged onto another wire is drawn there before it is dropped', async ({ page, request }) => {
-  const { model, errors, edit } = await openModel(page, request, (document) => {
-    document.interior.wires!.decode.attachments = { gain: { kind: 'intervention', operation: 'scale', operands: { factor: { kind: 'value', value: 2 } } } };
-  });
+  const { model, errors, edit } = await openModel(page, request, modelSelectionScaledDecode());
   const attachment = model.getByRole('button', { name: 'Attachment Scale', exact: true });
   const path = model.locator('.react-flow__edge[data-id="target"] path.react-flow__edge-path');
   const target = (await path.boundingBox())!;
@@ -145,18 +145,7 @@ function dashStart(model: ReturnType<Page['locator']>, wire: string) {
  * elsewhere, a round delay mark, and dashing left on the wire the delay left).
  */
 test('a delay is a square where its wire turns dashed, and drags to another wire of its loop', async ({ page, request }) => {
-  const { model, errors, edit } = await openModel(page, request, (document) => {
-    const { components, wires } = document.interior;
-    for (const [id, field] of [['cell', 'hidden_size'], ['readout', 'input_size']] as const) {
-      const leaf = components![id];
-      if (leaf.kind === 'leaf') leaf.fields = { ...leaf.fields, [field]: 2 };
-    }
-    wires!.feedback = {
-      source: { owner: 'component', component: 'readout', port: 'output' },
-      target: { owner: 'component', component: 'cell', port: 'hidden' },
-      attachments: { lag: { kind: 'delay', delay: '5 st' } },
-    };
-  });
+  const { model, errors, edit } = await openModel(page, request, modelSelectionDelayedFeedback());
   const delay = model.getByRole('button', { name: 'Attachment Delay', exact: true });
   const centre = async () => {
     const box = (await delay.boundingBox())!;

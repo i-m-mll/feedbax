@@ -18,6 +18,8 @@ import type { ModelAddress, ModelPosition } from '@/generated/studioContracts';
 import { commandAttributes, type StudioCommand } from '@/features/projectWindow/studioCommands';
 import { Button, IconButton } from '@/components/ui/Button';
 import { Card as SurfaceCard, CardHead } from '@/components/ui/Card';
+import { SecondaryText, secondaryTip } from '@/components/ui/RowText';
+import { primaryText } from '@/components/ui/styles';
 import { CarryChip, carry, carryKind, useCarryTarget, type CarryKind } from '@/components/ui/carry';
 import type { Point } from '@/components/ui/pointerPress';
 import type { LibraryItem } from '@/features/projectWindow/LibraryList';
@@ -161,8 +163,8 @@ const Card = memo(function Card({ id, data }: NodeProps<ModelCard>) {
     data-ghost={data.ghost || undefined}
     data-holds-selection={data.holdsSelection} data-boundary={data.address.element.kind === 'inputs' || data.address.element.kind === 'outputs'}
     aria-labelledby={nameId}>
-    <CardHead as="header" className="studio-model-card-header">
-      <strong id={nameId} className={data.renaming ? 'sr-only' : undefined}>{data.name}</strong>
+    <CardHead as="header" className="studio-model-card-header" {...data.headline ? secondaryTip : undefined}>
+      <strong id={nameId} className={data.renaming ? 'sr-only' : primaryText}>{data.name}</strong>
       {data.renaming && <form className="nodrag min-w-0 flex-1" onSubmit={(event) => {
         event.preventDefault();
         const name = input.current?.value.trim();
@@ -173,7 +175,7 @@ const Card = memo(function Card({ id, data }: NodeProps<ModelCard>) {
             if (event.key === 'Escape') { event.stopPropagation(); data.endRename?.(); }
           }} />
       </form>}
-      {data.headline && <span>{data.headline}</span>}
+      {data.headline && <SecondaryText>{data.headline}</SecondaryText>}
       {data.problem && <FieldProblem reason={data.problem} />}
       {data.change && <ChangeMark className="nodrag nopan" {...data.change} />}
     </CardHead>

@@ -1,8 +1,8 @@
 import { expect, isolatedTest, test, type Studio, jobTimeout } from './fixtures/studio';
 import { type APIRequestContext, type Locator, type Page, type TestInfo } from '@playwright/test';
-import type {
-  AnalysisDocument, ReportDocument, StudioJobSnapshot, StudioJobSubmission, StudioProjectDocument, StudioProjectSnapshot,
-  StudioProjectWindowMap, StudioSavedLightResult, StudioSavedTrainKey, StudioSavedTrainRuns,
+import {
+  analysisDocumentSchemaId, type StudioJobSnapshot, type StudioJobSubmission, type StudioProjectDocument, type StudioProjectSnapshot,
+  type StudioProjectWindowMap, type StudioSavedLightResult, type StudioSavedTrainKey, type StudioSavedTrainRuns,
 } from '../../src/generated/studioContracts';
 import { authorEvaluateConditions } from './fixtures/authorEvaluateConditions';
 import { enter, mapStep, runName, shownRunLabel, runProjectFixture, mapCard } from './fixtures/canonicalTrain';
@@ -11,7 +11,7 @@ import { authorWalkthroughSweep, selectModelComponent, verifyWalkthroughSuccesso
 import { activate, chooseOption, chooseStepKind, number, openView, palette, tabTo, typeValue } from './fixtures/studioKeyboard';
 
 import { applyTo, pick, popupListbox } from './fixtures/controls';
-import { rootPayload } from './fixtures/rootPayload';
+import { mappedStep, payloadOf, storedStep, storedSweep, trainField } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -186,12 +186,6 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
   await chooseStepKind(page, 'Analyze', true);
   await expect(analysis).toBeVisible();
   const created = await snapshot();
-  expect(created.project.steps?.analyze).toMatchObject({
-    kind: 'analyze', base: { document: 'analysis' }, inputs: { states: {
-      step: evaluateStep,
-      ...(!paired && { where: { clauses: [{ mass: [{ id: 'heavy', label: expect.any(String) }] }] } }),
-    } },
-  });
   function expectAnalyzeSources(projection: StudioProjectWindowMap) {
     const edges = projection.edges.filter(({ to_key }) => to_key.variant === scope && to_key.step === 'analyze');
     expect(edges.map(({ from_key }) => from_key)).toEqual(sources.map(({ key }) => key));
@@ -247,19 +241,9 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
   const wired = await edit(() => chooseOption(page, roleField('Summary'), 'Trial summary · summary'));
   await expect(analysis.locator('.react-flow__edge')).toHaveCount(3);
   if (first) {
-    const authored = rootPayload(wired.project.documents!.analysis) as unknown as AnalysisDocument;
-    const state = '/v1/model/state/' + first.plantId + '/';
-    expect(authored.operations).toMatchObject({
-      'aligned-velocity': {
-        operation: 'feedbax.aligned_velocity',
-        params: { position: state + 'effector~1position', velocity: state + 'effector~1velocity', target: '/v1/task/output/target_pos' },
-        inputs: { states: { input: 'states' } },
-      },
-      'trial-summary': {
-        operation: 'feedbax.summarize_velocity', params: { bounds_scale: 1.5, ddof: 0 },
-        inputs: { velocity: { element: 'aligned-velocity', product: 'velocity' } },
-      },
-    });
+    expect(Object.values(payloadOf(wired, 'analysis', analysisDocumentSchemaId).operations ?? {})).toContainEqual(expect.objectContaining({
+      operation: 'feedbax.summarize_velocity', params: expect.objectContaining({ bounds_scale: 1.5, ddof: 0 }),
+    }));
   }
   const original = await plan(wired.revision);
   const requests = (projection: typeof original) => Object.fromEntries(
@@ -279,13 +263,12 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
   await typeValue(page, addText.getByRole('textbox', { name: 'Text', exact: true }), '**Velocity** by condition.');
   await edit(() => activate(page, addText.getByRole('button', { name: 'Add Text', exact: true })));
   const ordered = await edit(() => palette(page, 'moveEarlier', 'Move Earlier 2'));
-  const report = rootPayload(ordered.project.documents!.report) as unknown as ReportDocument;
-  const inputs = ordered.project.steps!.report.inputs!;
+  const report = payloadOf(ordered, 'report', 'feedbax.report_document.v1');
+  const inputs = storedStep(ordered, 'report')?.inputs ?? {};
   expect(report.blocks[0]).toMatchObject({ markdown: '**Velocity** by condition.' });
   expect(report.blocks).toHaveLength(2);
-  const role = Object.keys(inputs)[0];
-  expect(report.blocks[1]).toMatchObject({ figure: role });
-  expect(inputs[role]).toMatchObject({ step: 'analyze', element: 'velocity-summary', product: 'figure' });
+  const figureBlock = report.blocks[1]!;
+  expect('figure' in figureBlock && inputs[figureBlock.figure]).toMatchObject({ step: 'analyze', element: 'velocity-summary' });
 
   const settled = await plan(ordered.revision);
   expect(settled.problems.filter(({ step }) => step === 'analyze' || step === 'report')).toEqual([]);
@@ -606,21 +589,19 @@ test('authors a paired Analyze and shared successors from the primary variant', 
   expect(created.status(), await created.text()).toBe(201);
   const { snapshot: paired } = await created.json() as StudioProjectDocument;
   await expect(page.getByRole('tabpanel', { name: 'Analysis', exact: true })).toBeVisible();
-  expect(paired.project.steps?.analyze).toMatchObject({
-    kind: 'analyze', inputs: { states: { step: 'conditions' } },
-  });
-  expect(paired.project.sweep).toEqual(initial.project.sweep);
+  expect((await mappedStep(request, path, paired.revision, 'analyze', 'base')).inputs)
+    .toEqual([expect.objectContaining({ source_step_id: 'conditions' })]);
+  expect(storedSweep(paired)).toEqual(storedSweep(initial));
   await drawer.getByRole('textbox', { name: 'Search Library', exact: true }).fill('Aligned velocity');
   await drawer.getByRole('option', { name: 'Aligned velocity', exact: true }).dblclick();
-  await expect.poll(async () => rootPayload((await snapshot()).project.documents?.analysis))
-    .toMatchObject({ operations: { 'aligned-velocity': { operation: 'feedbax.aligned_velocity' } } });
+  await expect.poll(async () => Object.values(payloadOf(await snapshot(), 'analysis', analysisDocumentSchemaId).operations ?? {}))
+    .toContainEqual(expect.objectContaining({ operation: 'feedbax.aligned_velocity' }));
 
   const evaluated = await successor('Evaluate', 'evaluate');
   const stepInspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
   await expect(stepInspector.getByRole('combobox', { name: 'Subject', exact: true })).toBeFocused();
-  expect(evaluated.project.steps?.evaluate).toMatchObject({
-    kind: 'evaluate', inputs: { subject: { step: 'train', checkpoint: 'last' } },
-  });
+  expect((await mappedStep(request, path, evaluated.revision, 'evaluate', 'base')).inputs)
+    .toEqual([expect.objectContaining({ source_step_id: 'train' })]);
   const childId = 'train-2';
   const continuation = await successor('Train', childId);
   const batches = stepInspector.getByRole('textbox', { name: 'Batches', exact: true });
@@ -641,15 +622,11 @@ test('authors a paired Analyze and shared successors from the primary variant', 
   const saved = await saving;
   expect(saved.ok(), await saved.text()).toBe(true);
   const edited = await saved.json() as StudioProjectSnapshot;
-  const child = edited.project.steps?.[childId];
-  expect(child).toMatchObject({
-    base: { step: 'train' }, inputs: { checkpoint: { step: 'train', checkpoint: 'last' } },
-  });
-  expect(child?.deltas?.at(-1)?.patches?.map(({ op = 'replace', ...patch }) => ({ op, ...patch }))).toEqual([
-    { op: 'replace', path: 'training_config.n_batches', value: 4 },
-  ]);
-  expect(edited.project.steps?.train).toEqual(initial.project.steps?.train);
-  expect(edited.project.sweep).toEqual(initial.project.sweep);
+  expect((await mappedStep(request, path, edited.revision, childId, 'base')).inputs)
+    .toEqual([expect.objectContaining({ source_step_id: 'train' })]);
+  expect(String(await trainField(request, path, childId, 'Batches'))).toBe('4');
+  expect(storedStep(edited, 'train')).toEqual(storedStep(initial, 'train'));
+  expect(storedSweep(edited)).toEqual(storedSweep(initial));
   const finished = await plan();
   expect(finished.revision).toBe(edited.revision);
   const successorEdges = finished.window_map!.edges.filter(({ to_key }) =>

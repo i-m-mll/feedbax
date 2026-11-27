@@ -292,12 +292,14 @@ test('alerts once in the bottom bar while the event stream is refused and catche
 test('one window holds the event stream for all and hands it on when it closes', { tag: '@slow' }, async ({ context, page, request, baseURL }) => {
   if (!baseURL) throw new Error('The real Studio origin is required');
   await context.addInitScript(() => {
-    const Shared = window.SharedWorker;
-    Object.assign(window, { sharedWorkersStarted: 0 });
-    window.SharedWorker = function (...args: ConstructorParameters<typeof SharedWorker>) {
-      Object.assign(window, { sharedWorkersStarted: (window as unknown as { sharedWorkersStarted: number }).sharedWorkersStarted + 1 });
-      return new Shared(...args);
-    } as unknown as typeof SharedWorker;
+    const counted = window as Window & { sharedWorkersStarted?: number };
+    counted.sharedWorkersStarted = 0;
+    window.SharedWorker = class extends window.SharedWorker {
+      constructor(...args: ConstructorParameters<typeof SharedWorker>) {
+        super(...args);
+        counted.sharedWorkersStarted! += 1;
+      }
+    };
   });
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
   const observer = await observeJobStreams(baseURL);
@@ -324,7 +326,7 @@ test('one window holds the event stream for all and hands it on when it closes',
     } });
     expect(admission.status(), await admission.text()).toBe(202);
     await expect(second.locator('[data-map-step="train"] [data-status-mark="succeeded"]')).toBeVisible({ timeout: jobTimeout });
-    expect(await second.evaluate(() => (window as unknown as { sharedWorkersStarted: number }).sharedWorkersStarted)).toBe(0);
+    expect(await second.evaluate(() => (window as Window & { sharedWorkersStarted?: number }).sharedWorkersStarted)).toBe(0);
   } finally {
     await second.close();
     await observer.close();

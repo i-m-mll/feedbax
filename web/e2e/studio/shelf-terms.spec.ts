@@ -1,27 +1,14 @@
 import { expect, test } from './fixtures/studio';
-import { fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
+import { mapStep, seedManagedProject } from './fixtures/canonicalTrain';
+import { shelfTermsFour } from './fixtures/seeds/shelfTerms';
 
 test.use({ viewport: { width: 1440, height: 900 } });
-
-const target = 'sqnorm(target_pos)';
-const squared = { base: 'real', dimensions: { length: 2 } };
-const epochs = (...ids: string[]) => ({ spans: ids.map((epoch) => ({ kind: 'epoch', epoch })) });
 
 // Catches a term's bar that disagrees with where training applies it (drawn over its whole window, ignoring that the
 // target is absent before the cue), a term that applies nowhere losing its row, a term that does not compile looking
 // like one that applies nowhere, and a term row whose selection does not reach the Objective view or the Inspector.
 test('each term that is on has a row on the shelf, barred where it applies, and selects the term', async ({ page, request }) => {
-  const files = await fixture('delayed-reaches-files') as { document?: { payload: Record<string, any> } }[];
-  for (const file of files) {
-    const payload = file.document?.payload;
-    if (payload?.terms) Object.assign(payload.terms, {
-      reach: { label: 'reach', measure: target, measure_type: squared, window: epochs('move', 'hold') },
-      held: { label: 'held', measure: target, measure_type: squared, window: epochs('hold') },
-      off: { label: 'off', measure: target, measure_type: squared, enabled: false },
-      untyped: { label: 'untyped', measure: target, window: epochs('move') },
-    });
-  }
-  const { snapshot } = await seedManagedProject(request, files);
+  const { snapshot } = await seedManagedProject(request, await shelfTermsFour());
   const clock = page.locator('footer.studio-window-bottom').getByRole('group', { name: 'Clock', exact: true });
   const picker = clock.getByRole('button', { name: /^Trial / });
   const shelf = page.getByRole('region', { name: 'Shelf', exact: true });

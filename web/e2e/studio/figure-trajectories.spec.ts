@@ -1,11 +1,11 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
 import type { Locator, Page } from '@playwright/test';
-import type {
-  AnalysisDocument, StoredFigureDocument, StudioProjectDocument, StudioProjectSnapshot,
+import {
+  analysisDocumentSchemaId, type StoredFigureDocument, type StudioProjectDocument, type StudioProjectSnapshot,
 } from '../../src/generated/studioContracts';
 import { enter, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { pick } from './fixtures/controls';
-import { rootPayload } from './fixtures/rootPayload';
+import { payloadOf } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -34,8 +34,11 @@ test('authors coloured hand paths and 3D hidden-state trajectories in the figure
     await expect(page.getByText('Edited', { exact: true })).toBeHidden();
     return await response.json() as StudioProjectSnapshot;
   }
-  const figureOf = (saved: StudioProjectSnapshot, document: string, view: string) =>
-    (rootPayload(saved.project.documents?.[document]) as unknown as AnalysisDocument).views![view]!.figure as StoredFigureDocument;
+  const figureOf = (saved: StudioProjectSnapshot, document: string, view: string): StoredFigureDocument => {
+    const figure = payloadOf(saved, document, analysisDocumentSchemaId).views?.[view]?.figure;
+    if (!figure || !('layers' in figure)) throw new Error(`The Analysis ${document} has no inline figure ${view}`);
+    return figure;
+  };
   async function run(step: string) {
     await mapStep(page, step).click();
     await tab(page, 'Runs').click();
@@ -81,7 +84,7 @@ test('authors coloured hand paths and 3D hidden-state trajectories in the figure
     color_scales: { scale: { kind: 'continuous', palette: 'cividis', title: 'Mass (kg)' } },
     layers: {
       trajectory: {
-        mark: 'trajectory', group: ['member', 'condition', 'trial'],
+        mark: 'trajectory',
         encode: {
           x: { variable: position, select: { xy: 'x' } },
           y: { variable: position, select: { xy: 'y' } },

@@ -180,7 +180,7 @@ export function textField({ id, label, text, kinds, write, reason, span, changed
     } : undefined,
     parts: until ? [
       part('condition', 'Condition', until[1], ['link', 'formula']),
-      part('limit', 'Limit', until[2], ['value']),
+      part('limit', 'At Most', until[2], ['value']),
     ] : undefined,
     finest, names: scope, functions, commit,
   };

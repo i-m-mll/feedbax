@@ -1,6 +1,7 @@
 import { expect, test } from './fixtures/studio';
 import type { Locator } from '@playwright/test';
 import { captureStudioWindow, chooseSweepValue, fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
+import { managedContinuations, sweptManagedTrain } from './fixtures/seeds/pipelineMap';
 import { palette } from './fixtures/studioKeyboard';
 
 test.use({ viewport: { width: 1440, height: 900 } });
@@ -12,11 +13,9 @@ async function box(locator: Locator) {
 }
 
 test('the map card draws one sweep in a line, its head as glyph and name, and the add control outside its border', async ({ page, request }, info) => {
-  const [model, task, objective, train, successor] = await fixture('managed-files');
-  train.step.sweep = { axes: { 'batch-size': { values: Object.fromEntries([2, 4, 8, 16].map((size) => [
-    `b${size}`, { label: String(size), patches: { 'training_config.batch_size': { value: size } } },
-  ])) } } };
-  const { snapshot } = await seedManagedProject(request, [model, task, objective, train, successor]);
+  const { snapshot } = await seedManagedProject(request, await sweptManagedTrain([
+    { key: 'batch-size', path: 'training_config.batch_size', values: [2, 4, 8, 16] },
+  ]));
   await page.goto(`/?project=${snapshot.project_id}`);
   expect(await page.evaluate(() => document.documentElement.dataset.card)).toBe('ring');
 
@@ -65,9 +64,7 @@ test('the map card draws one sweep in a line, its head as glyph and name, and th
 });
 
 test('the map drawer keeps New Step in view, aligned with its rows, while its list scrolls', async ({ page, request }, info) => {
-  const [model, task, objective, train, successor] = await fixture('managed-files');
-  const extra = Array.from({ length: 12 }, (_, index) => ({ ...train, id: `other-${index}`, step: { ...train.step, label: `Continuation ${index + 1}` } }));
-  const { snapshot } = await seedManagedProject(request, [model, task, objective, train, successor, ...extra]);
+  const { snapshot } = await seedManagedProject(request, await managedContinuations(12));
   await page.setViewportSize({ width: 1440, height: 640 });
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
@@ -88,15 +85,10 @@ test('the map drawer keeps New Step in view, aligned with its rows, while its li
 });
 
 test('choosing one value of a sweep selects and boxes only its row or column', async ({ page, request }) => {
-  const [model, task, objective, train, successor] = await fixture('managed-files');
-  const axis = (path: string, values: number[]) => ({ values: Object.fromEntries(values.map((value) => [
-    `v${value}`, { label: String(value), patches: { [path]: { value } } },
-  ])) });
-  train.step.sweep = { axes: {
-    'batch-size': axis('training_config.batch_size', [2, 4, 8]),
-    'n-batches': axis('training_config.n_batches', [10, 20, 30]),
-  } };
-  const { snapshot } = await seedManagedProject(request, [model, task, objective, train, successor]);
+  const { snapshot } = await seedManagedProject(request, await sweptManagedTrain([
+    { key: 'batch-size', path: 'training_config.batch_size', values: [2, 4, 8] },
+    { key: 'n-batches', path: 'training_config.n_batches', values: [10, 20, 30] },
+  ]));
   await page.goto(`/?project=${snapshot.project_id}`);
   const card = page.locator('[data-map-step="train"]');
   await mapStep(page, 'train').click();
@@ -121,8 +113,7 @@ test('choosing one value of a sweep selects and boxes only its row or column', a
 });
 
 test('a card draws New Step and Add Sweep only while hovered, focused or selected, without changing its size', async ({ page, request }) => {
-  const [model, task, objective, train, successor] = await fixture('managed-files');
-  const { snapshot } = await seedManagedProject(request, [model, task, objective, train, successor]);
+  const { snapshot } = await seedManagedProject(request, await fixture('managed-files'));
   await page.goto(`/?project=${snapshot.project_id}`);
 
   const card = page.locator('[data-map-step="train"]');
