@@ -20,7 +20,7 @@ def seed_invalid_b1(home: str, project_id: str):
     return seeded
 
 
-ACTIONS = {"seed-invalid-b1": HomeSeed(seed_invalid_b1)}
+ACTIONS = {"seed-invalid-b1": HomeSeed(seed_invalid_b1, damage="Adam's B1 holds text")}
 
 
 if __name__ == "__main__":
