@@ -48,7 +48,7 @@ from feedbax.contracts.jobs import (
     StudioProjectWindowMapElement,
     StudioProjectWindowMapRequest,
     StudioProjectWindowMapException,
-    StudioProjectWindowMapFigure,
+    StudioProjectWindowMapFigure, StudioProjectWindowMapVariant,
     StudioProjectWindowMapInput,
     StudioDefinitionChange,
     StudioProjectWindowMapProblem,
@@ -508,7 +508,10 @@ class ProjectPlanRead:
             *(problem for problem in self.evaluation_problems if includes(problem.variant)),
         ]
         return StudioProjectWindowMap(
-            variants=[variant for variant in plan.variants if includes(variant)],
+            variants=[
+                StudioProjectWindowMapVariant(id=variant, label=plan.variant_labels[variant])
+                for variant in plan.variants if includes(variant)
+            ],
             steps=[
                 StudioProjectWindowMapStep(
                     variant=variant, step_id=step_id, label=step.label,

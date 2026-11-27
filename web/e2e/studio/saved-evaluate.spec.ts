@@ -67,7 +67,7 @@ test('authors Evaluate conditions from one authenticated Train checkpoint', { ta
   };
   const variants = page.getByRole('combobox', { name: 'Variant', exact: true });
   await page.goto('/?project=' + encodeURIComponent(project), { waitUntil: 'domcontentloaded', timeout: jobTimeout });
-  await expect(variants).toHaveText('base');
+  await expect(variants).toHaveText('Baseline');
   const initial = await snapshot();
   expect(stepKeys(initial)).toEqual(['train']);
   await chooseStep(page, 'train');
@@ -129,7 +129,7 @@ test('authors Evaluate conditions from one authenticated Train checkpoint', { ta
   expect(complete.rows.find(({ key }) => key.variant === 'base')).toEqual(trained);
 
   await page.reload({ waitUntil: 'domcontentloaded', timeout: jobTimeout });
-  await expect(variants).toHaveText('base');
+  await expect(variants).toHaveText('Baseline');
   await chooseStep(page, stepId);
   await expect(plans(page).getByText('Done', { exact: true })).toHaveCount(2);
   expect(storedStep(await snapshot(), stepId)).toEqual(step);
@@ -688,7 +688,7 @@ test('edits the checkpoint rule in the selected authored variant', async ({ page
   const before = await plan(initial.revision);
   await page.goto(`/?project=${project}`);
   await chooseStep(page, 'evaluate');
-  await pick(page.getByRole('combobox', { name: 'Variant', exact: true }), 'comparison');
+  await pick(page.getByRole('combobox', { name: 'Variant', exact: true }), 'Comparison');
   const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
   await reveal(page, 'Inspector');
   const kind = inspector.getByRole('combobox', { name: 'Checkpoint', exact: true });
@@ -715,7 +715,7 @@ test('edits the checkpoint rule in the selected authored variant', async ({ page
   expect(revised.rows.map(({ request_id }) => request_id)).toEqual(before.rows.map(({ request_id }) => request_id));
   await expect(kind).toHaveText('Every');
   await expect(inspector.getByRole('textbox', { name: 'From', exact: true })).toHaveValue('3');
-  await pick(page.getByRole('combobox', { name: 'Variant', exact: true }), 'base');
+  await pick(page.getByRole('combobox', { name: 'Variant', exact: true }), 'Baseline');
   await expect(kind).toHaveText('Last');
 });
 

@@ -38,7 +38,7 @@ test('splits an Analyze card into three and merges it back, recomputing nothing'
   async function settled() {
     const { revision } = await snapshot();
     const map = await windowMap();
-    const scope = map.variants[0];
+    const scope = map.variants[0].id;
     return {
       requests: JSON.parse(await runProjectFixture(module, 'requests', home, project, revision)),
       statuses: [...new Set([
@@ -111,7 +111,7 @@ test('splits an Analyze card into three and merges it back, recomputing nothing'
       from_key: expect.objectContaining({ step: from }), to_key: expect.objectContaining({ step: to }),
     }));
   }
-  const cut = three.map.steps.find(({ step_id, variant }) => step_id === last && variant === three.map.variants[0])!.inputs;
+  const cut = three.map.steps.find(({ step_id, variant }) => step_id === last && variant === three.map.variants[0].id)!.inputs;
   expect(cut.map(({ id, source_step_id }) => ({ id, source_step_id }))).toEqual([{ id: 'summary', source_step_id: middle }]);
   // The input bound across cards reads as the source card's operation output.
   await mapStep(page, last).click();

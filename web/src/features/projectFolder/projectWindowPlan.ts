@@ -104,7 +104,7 @@ export function storedClauses(clauses: readonly AxisSelectionClause[]): AxisSele
 }
 
 export function planVariants(saved: StudioSavedTrainRuns | undefined) {
-  return saved?.window_map?.variants ?? [...new Set(saved?.rows.map(({ key }) => key.variant))];
+  return saved?.window_map?.variants.map(({ id }) => id) ?? [...new Set(saved?.rows.map(({ key }) => key.variant))];
 }
 
 export function bestRankGroups(subset: StudioProjectWindowMapSubset | null | undefined): readonly StudioBestRankGroup[] {

@@ -5303,7 +5303,7 @@ export type StudioProjectSnapshot = {
 };
 
 export type StudioProjectWindowMap = {
-  "variants": Array<string>;
+  "variants": Array<StudioProjectWindowMapVariant>;
   "steps": Array<StudioProjectWindowMapStep>;
   "rows": Array<StudioProjectWindowMapRow>;
   "edges": Array<StudioProjectWindowMapEdge>;
@@ -5452,6 +5452,11 @@ export type StudioProjectWindowMapSubset = {
   "members"?: Array<StudioSavedTrainKey> | null;
   "ranks"?: Array<string>;
   "rank_groups"?: Array<StudioBestRankGroup>;
+};
+
+export type StudioProjectWindowMapVariant = {
+  "id": string;
+  "label": string;
 };
 
 export type StudioRelatePoint = {
@@ -14835,7 +14840,7 @@ export const StudioProjectSnapshotSchema: z.ZodType<StudioProjectSnapshot> = z.l
 
 export const StudioProjectWindowMapSchema: z.ZodType<StudioProjectWindowMap> = z.lazy(() =>
   z.object({
-    "variants": z.array(z.string()),
+    "variants": z.array(StudioProjectWindowMapVariantSchema),
     "steps": z.array(StudioProjectWindowMapStepSchema),
     "rows": z.array(StudioProjectWindowMapRowSchema),
     "edges": z.array(StudioProjectWindowMapEdgeSchema),
@@ -15014,6 +15019,13 @@ export const StudioProjectWindowMapSubsetSchema: z.ZodType<StudioProjectWindowMa
     "rank_groups": z.array(StudioBestRankGroupSchema).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectWindowMapSubset>;
+
+export const StudioProjectWindowMapVariantSchema: z.ZodType<StudioProjectWindowMapVariant> = z.lazy(() =>
+  z.object({
+    "id": z.string(),
+    "label": z.string().min(1),
+  }).strict()
+) as unknown as z.ZodType<StudioProjectWindowMapVariant>;
 
 export const StudioRelatePointSchema: z.ZodType<StudioRelatePoint> = z.lazy(() =>
   z.object({

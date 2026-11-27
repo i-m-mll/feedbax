@@ -139,7 +139,7 @@ export function useManagedAnalyze({
         review: await readStudioAnalyze(saved.project_id, { revision: saved.revision, key: key! }, signal),
       };
     },
-    enabled: !!document && !!key && key.variant === projection?.window_map?.variants[0],
+    enabled: !!document && !!key && key.variant === projection?.window_map?.variants[0]?.id,
     placeholderData: keepPreviousData,
     staleTime: 30_000,
   });

@@ -246,7 +246,7 @@ test('persists an attachment in the selected project variant', { tag: '@slow' },
   const { snapshot, projectPath, configuration } = await seedManagedProject(request, []);
   await runProjectFixture('web.e2e.studio.fixtures.stored_model', studio.home, configuration.project, 'variant');
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
-  await pick(page.getByRole('combobox', { name: 'Variant', exact: true }), 'treated');
+  await pick(page.getByRole('combobox', { name: 'Variant', exact: true }), 'Treated');
   await mapStep(page, 'baseline').click();
   await page.getByRole('tab', { name: 'Model', exact: true }).click();
   const model = page.getByRole('tabpanel', { name: 'Model', exact: true });
@@ -267,7 +267,7 @@ test('persists an attachment in the selected project variant', { tag: '@slow' },
   expect(result.status, result.status === 'refused' ? result.problem.detail : '').toBe('applied');
   await expect(model.getByRole('button', { name: 'Attachment Scale', exact: true })).toBeVisible();
   await page.reload();
-  await pick(page.getByRole('combobox', { name: 'Variant', exact: true }), 'treated');
+  await pick(page.getByRole('combobox', { name: 'Variant', exact: true }), 'Treated');
   await mapStep(page, 'baseline').click();
   await page.getByRole('tab', { name: 'Model', exact: true }).click();
   await expect(model.getByRole('button', { name: 'Attachment Scale', exact: true })).toBeVisible();
