@@ -5,18 +5,16 @@ import { approveSavedRun, fetchExecutionTargets, fetchSavedTrainRuns, quoteSaved
 import { isRefusal, isServiceFailure, isUnanswered, landsOnGesture } from '@/api/request';
 import { isStudioDefect, shownError } from '@/api/shownErrors';
 import {
-  authoringCatalogQuery, prepareCheckpointRuleEdit, prepareSubsetToRows, prepareTrainStart, useAuthoringCatalog,
+  prepareCheckpointRuleEdit, prepareSubsetToRows, prepareTrainStart, useAuthoringCatalog,
 } from '@/api/studioAuthoring';
 import { StudioRegion, studioRegionIssue, type StudioRegionState } from '@/components/activity/StudioRegion';
 import {
-  studioAccessibleName, studioCountOf, studioFormat, studioName, studioPlaceIsDocument, studioProblemName, studioReason, studioRunReason, studioRunStatus, studioStep,
+  studioAccessibleName, studioCountOf, studioFormat, studioName, studioPlaceIsDocument, studioProblemName, studioReason, studioRunStatus, studioStep,
 } from '@/components/activity/studioVocabulary';
 import { HeaderActivity } from '@/components/layout/HeaderActivity';
 import {
   StudioPipelineMap, StudioPipelineMapDrawer, type MapStepRename, type PipelineMapStepSource,
 } from '@/components/pipeline/StudioPipelineMap';
-import { keyUnavailable } from './projectMemberName';
-import { KeyField } from '@/components/ui/KeyField';
 import { canvasViewportCommands, type CanvasViewport } from '@/components/canvas/StudioCanvas';
 import { useStepInsertMenu, type StepInsertion } from '@/components/pipeline/StepInsertMenu';
 import { InspectorRow, StudioRunControls, StudioRuns, StudioStepInspector, type RunMention } from '@/components/pipeline/StudioRuns';
@@ -80,15 +78,16 @@ import {
 import { createCheckpointTrain } from './createCheckpointTrain';
 import { analyzeInput, createAnalyze, createReport, isReportFigureSource, type ReportFigureSource } from './createManagedStep';
 import { createSynthesize, createTrain } from './createModelStep';
+import { runBlock, runBlockReason } from './runReadiness';
 import { trainingDocumentId } from './trainingDocument';
 import {
   authoredTrialDomain, checkpointLabel, createEvaluation, editableCheckpointRule, storedCheckpointRule, evaluateSubject, evaluateSubjectEdits, exactCheckpoint,
-  managedTrialDomain, ordinaryEvaluation, selectionCheckpoints, type CheckpointRange, type EditableCheckpointRule, type EvaluateSubject,
+  managedTrialDomain, evaluationSubjects, authoredTrialSet, selectionCheckpoints, type CheckpointRange, type EditableCheckpointRule, type EvaluateSubject,
   type SelectionCheckpoint, type StoppedEvaluationSubject,
 } from './evaluateAuthoring';
 import { bindProjectEditor } from './openProjectEditor';
 import type { ProjectEditController } from './projectEditController';
-import { axisProblems, bestRankGroups, projectWindowPlan, planVariants, savedRunId, stepSourceRows, unvalued } from './projectWindowPlan';
+import { axisProblems, bestRankGroups, projectWindowPlan, planVariants, savedRunId, stepSourceRows, unvalued, withAuthoredSteps } from './projectWindowPlan';
 import { placeField, placeMember, placeView, removeGraphVariation, type Reveal } from './projectWindowProblems';
 import { settledWindowSelection, useProjectWindowSelection } from './projectWindowSelection';
 import { planWithRefusal, problemKey, type GestureFailures, type Refusal } from './refusals';
@@ -107,10 +106,10 @@ import { saveFile } from '@/components/ui/chooseFile';
 import { filesRemoval, RunRemovalContext, useRunRemovalDialog } from './runRemoval';
 import { AskStoreContext, askStoreWith, sendWithStore } from './storeChoice';
 import {
-  jsonPointerPath, StudioStepField, StudioTrainAuthoringForm, SweepFieldItems, useTrainClassFields, useTrainFieldLabels,
+  jsonPointerPath, prefetchStepForm, StudioStepField, StudioTrainAuthoringForm, SweepFieldItems, useTrainClassFields, useTrainFieldLabels,
 } from './StudioTrainAuthoringForm';
 import {
-  TrialSweepItems, TrialObjectiveInspector, measureAnchor, TrialObjectiveTable, type TrialRuns, TrialTaskForm, TrialTaskInspector, TrialTaskOutline, useTrialAuthoring,
+  TrialSweepItems, TrialObjectiveInspector, measureAnchor, TrialObjectiveTable, type TrialRuns, TrialTaskForm, TrialTaskInspector, TrialTaskOutline, prefetchTrialAuthoring, useTrialAuthoring,
   type TrialChangeScope,
 } from './StudioTrialAuthoring';
 import { inGrid, TrialGridInspector } from './task/trialGrid';
@@ -274,8 +273,6 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const [adding, setAdding] = useState<{ kind: PlanStepView['kind']; after?: string; revision: string }>();
   const busy = edits > 0;
   const [renamingStep, setRenamingStep] = useState<MapStepRename['editing']>(null);
-  /** The step whose key the inspector is editing. */
-  const [keyingStep, setKeyingStep] = useState<string>();
   const [stepFocus, setStepFocus] = useState<MapStepRename['focus']>(null);
   const [panel, setPanel] = useState<WindowPanel | null>(null);
   useEffect(() => {
@@ -308,6 +305,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const [reportChoices, setReportChoices] = useState<{ revision: string; figures: ReportFigureSource[] }>();
   const [sweepStep, setSweepStep] = useState<string>();
   const submission = useRef<{ intent: string; token: string }>();
+  const [runSending, setRunSending] = useState(false);
   const { shown } = plans;
   /** The plan shown is of an earlier revision while the shown revision's plan is read, which its regions mark. */
   const planPending = !!shown && !plans.current;
@@ -325,8 +323,29 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const primaryVariant = variant !== null && variant === variants[0];
   /** Whether a command of the primary variant applies: until a plan names the variants it may, and a gesture waits. */
   const variantApplies = shown ? primaryVariant : true;
-  const plan = useMemo(() => withMethodLabels(projectWindowPlan(plans.project, plans.names, shown, variant, validity.checking),
-    plans.project, authoringCatalog), [plans.project, plans.names, shown, variant, validity.checking, authoringCatalog]);
+  const prefetched = useRef<string>();
+  useEffect(() => {
+    // Each step's inspector reads are made once the variant's first plan is read, so selecting a step draws at once;
+    // after an edit, a step draws its newest read until its own arrives.
+    const rows = plans.current ? shown?.window_map?.rows : undefined;
+    const at = `${saved.project_id}/${variant}`;
+    if (!rows || prefetched.current === at) return;
+    prefetched.current = at;
+    for (const [stepId, authored] of Object.entries(saved.project.steps ?? {})) {
+      const row = rows.find(({ key }) => key.step === stepId && key.variant === variant);
+      if (!row) continue;
+      if (primaryVariant && ownDefinition(saved.project, stepId, true) !== null || authored.kind === 'train') {
+        prefetchStepForm(queries, editor, stepId, row.key);
+      }
+      if (['train', 'synthesize', 'evaluate'].includes(authored.kind) && row.resolved !== false) {
+        prefetchTrialAuthoring(queries, saved.project_id, saved.revision, row.key);
+      }
+    }
+  }, [plans.current, shown, saved, variant, primaryVariant, queries, editor]);
+  const plan = useMemo(() => {
+    const read = projectWindowPlan(plans.project, plans.names, shown, variant, validity.checking);
+    return withMethodLabels(plans.current ? read : withAuthoredSteps(read, saved.project), plans.project, authoringCatalog);
+  }, [plans.project, plans.names, plans.current, saved.project, shown, variant, validity.checking, authoringCatalog]);
   const shownPlan = useMemo(() => planWithRefusal(planWithRefusal(plan, readRefusal), refusal), [plan, readRefusal, refusal]);
   const activityResultState = useMemo<ActivityResultState>(() => {
     const states = new Map(plan.steps.flatMap(({ runs }) => runs.flatMap(({ state, results }) =>
@@ -636,11 +655,6 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     profile.id === remoteMachine && availability.state === 'ready');
   /** Whether the chosen machine's catalog is still being read, which leaves the workspace unsettled. */
   const machinePending = !!remoteMachine && machineCatalog.isFetching;
-  const evaluationAuthoring = wholeStep && authored && ordinaryEvaluation(authored);
-  const evaluationSources = evaluationAuthoring ? evaluationAuthoring.subjects.flatMap((selection) => {
-    const source = plan.steps.find(({ id }) => id === selection.reference.step);
-    return source ? [{ ...selection, source }] : [];
-  }) : undefined;
   const mapInputs = authoredMap?.steps.find(({ step_id, variant: id }) => step_id === step?.id && id === variant)?.inputs;
   const subject = mapInputs?.find(({ id }) => id === 'subject');
   const boundByRank = new Map(authoredMap?.evaluations?.flatMap(({ key, bound_subject }) =>
@@ -653,11 +667,18 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       return snapshots.every(Boolean) && new Set(snapshots).size === 1;
     }) ? groups.flatMap(({ ranks }) => ranks.map((key) => boundByRank.get(key)!.consumer_job_id)) : undefined;
   }
-  const evaluationEditor = evaluationAuthoring && evaluationSources && evaluationSources.length === evaluationAuthoring.subjects.length
-    ? {
-      authored: evaluationAuthoring, subjects: evaluationSources,
-      domain: managedTrialDomain(shown, step?.runs ?? []) ?? authoredTrialDomain(evaluationAuthoring.trialSet),
-    } : undefined;
+  /** The editors of the step's own definition the Service says apply to it. */
+  const editors = wholeStep && authored ? authoredMap?.steps.find(({ step_id, variant: id }) => step_id === step?.id && id === variant)?.editors ?? [] : [];
+  const selections = authored?.kind === 'evaluate' ? evaluationSubjects(authored) : [];
+  const evaluationSources = selections.flatMap((selection) => {
+    const source = plan.steps.find(({ id }) => id === selection.reference.step);
+    return source ? [{ ...selection, source }] : [];
+  });
+  const subjectRuns = editors.includes('subject_runs') && evaluationSources.length === selections.length ? evaluationSources : undefined;
+  const trialSet = editors.includes('trials') ? authoredTrialSet(authored!) : undefined;
+  const trialsEditor = trialSet && {
+    rule: trialSet, domain: managedTrialDomain(shown, step?.runs ?? []) ?? authoredTrialDomain(trialSet),
+  };
   const checkpointVariant = variant && saved.project.sweep?.rows?.[variant] ? variant : undefined;
   const evaluated = authored?.kind === 'evaluate' && !authored.deltas?.length ? authored : undefined;
   const subjectReferences = stepSelections(evaluated?.inputs?.subject);
@@ -820,7 +841,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       { kind: 'structure', changes: [{ op: 'set_variable_marker', id: variable, marker }] })),
   } : undefined, [trial.commit, taskDocument]);
   const detailInputs = {
-    editor, step, stepId: step?.id ?? null, focus: state.focus, selection: state.selection, relate, marking,
+    editor, step, planSteps: plan.steps, stepId: step?.id ?? null, focus: state.focus, selection: state.selection, relate, marking,
     variantId: variant, evaluation: selectedEvaluation, sceneTrial: trialClock.scene, checkpoints: evaluationReplay.checkpoints,
     namedRun, documentScopes, planCurrent: plans.current, elements, trial: trial.view, valueEditing: !!selectedValue, evaluateScope: evaluateScope || undefined, stored, modelProblems, selectedSweepValues, confirmRunRemoval: runRemoval.confirm, askStore,
     drawerSections,
@@ -968,6 +989,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     if (!ready || !shown || !runnableRows.length || machineQuote || !machineReady) return;
     const keys = runnableRows.map(({ key }) => key);
     const { revision } = shown;
+    setRunSending(true);
+    // Run is acknowledged until the plan read after the submission shows what it did.
     void perform(async () => {
       if (await editor.flush() !== revision) throw new Error('The project changed before the run was submitted.');
       const project = editor.getSnapshot().saved.project_id;
@@ -983,7 +1006,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       });
       submission.current = undefined;
       applySubmission(result);
-    }, refuseRuns(keys.map(savedRunId)));
+    }, refuseRuns(keys.map(savedRunId))).then(() => refetchPlan()).finally(() => setRunSending(false));
   }
 
   function approveMachine() {
@@ -1204,12 +1227,16 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
 
   function openStepMenu(kinds: StepInsertion, after?: string) {
     const revision = saved.revision;
-    insertMenu.open(Object.fromEntries(Object.entries(kinds).map(([kind, create]) =>
-      [kind, () => {
-        if (latestRevision.current !== revision) return;
-        setAdding({ kind: kind as PlanStepView['kind'], after, revision });
-        create();
-      }])));
+    const adds = (kind: string) => {
+      if (latestRevision.current !== revision) return false;
+      setAdding({ kind: kind as PlanStepView['kind'], after, revision });
+      return true;
+    };
+    const { synthesize, ...rest } = kinds;
+    insertMenu.open({
+      ...Object.fromEntries(Object.entries(rest).map(([kind, create]) => [kind, () => { if (adds(kind)) create(); }])),
+      ...synthesize && { synthesize: (method: string) => { if (adds('synthesize')) synthesize(method); } },
+    });
   }
 
   const shownRow = shownResult.row;
@@ -1305,11 +1332,11 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
         return {
           problems: inputProblems('subject', index),
           runs: <>
-            {input && inputDetail(input, !!evaluationEditor)}
-            {evaluationEditor && selectionRuns('subject', index, reference,
+            {input && inputDetail(input, !!subjectRuns)}
+            {subjectRuns && selectionRuns('subject', index, reference,
               (terms) => {
                 const where = authoredSubset(terms);
-                const path = evaluationEditor.subjects[index].where;
+                const path = subjectRuns[index].where;
                 const edit = onCurrentPlan('editEvaluation');
                 if (where) edit(`subset.${index}`, studioName('runs'), {
                   op: reference.where !== undefined ? 'replace' : 'add', path, value: where,
@@ -1415,8 +1442,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   }
 
   function editEvaluation(field: Exclude<StepField, 'input' | 'checkpoint'>, name: string, patch: ProjectValueEdit) {
-    if (!step || !evaluationEditor || !applies) return;
-    const dependencies = [...new Set(evaluationEditor.subjects.map(({ source }) => source.id))]
+    if (!step || !applies) return;
+    const dependencies = [...new Set(evaluationSources.map(({ source }) => source.id))]
       .map((id) => ({ kind: 'step' as const, id }));
     const files = [{ address: { kind: 'step' as const, id: step.id }, patches: [patch] }];
     void perform(async (current) => {
@@ -1631,8 +1658,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
           const id = await createTrain(editor, revision);
           commandScope.selectCreatedStep(id, 'model');
         }),
-        synthesize: () => void perform(async () => {
-          const id = await createSynthesize(editor, revision, await queries.ensureQueryData(authoringCatalogQuery));
+        synthesize: (method) => void perform(async () => {
+          const id = await createSynthesize(editor, revision, method);
           commandScope.selectCreatedStep(id, 'model');
         }),
       }, enabled: applies };
@@ -1734,14 +1761,6 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     focus: stepFocus,
     focused: () => setStepFocus(null),
   } : undefined;
-  const changeStepKey = documentEditable ? (from: string, key: string) => {
-    void perform(async () => {
-      await editor.memberCommand(studioAccessibleName('changeKey', labelOf(saved.project.steps, from)),
-        { kind: 'change_key', family: 'steps', member: from, key }, editor.getSnapshot().saved);
-      selection.renameStep(from, key);
-    }, (reason) => ({ kind: 'key', step: from, reason }));
-    return true;
-  } : undefined;
   const duplicateStep = documentEditable ? (from: string) => {
     void perform(async () => {
       const { member } = await editor.memberCommand(studioAccessibleName('duplicateStep', labelOf(saved.project.steps, from)),
@@ -1784,11 +1803,6 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     bindStudioCommand('renameStep', rename.start, {
       subject: target.label, instance: JSON.stringify([target.id, rename.surface]), enabled: !outside,
     }),
-    bindStudioCommand('changeKey', () => {
-      selection.select(selectStep(state, target.id));
-      if (windowState.mode === 'map') setWindowState((current) => showProjectWindowView(current, 'runs', focusSlot));
-      setKeyingStep(target.id);
-    }, { subject: target.label, instance: target.id, enabled: !outside }),
     bindStudioCommand('duplicateStep', () => duplicateStep?.(target.id), { subject: target.label, instance: target.id, enabled: !outside }),
     ...mergeCommand(target),
   ];
@@ -1805,10 +1819,12 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       await editor.flush();
     }, refuseStep(target));
   }
-  const mapPlan = useMemo(() => adding ? { ...shownPlan, steps: [...shownPlan.steps, {
-    id: addingStepId, label: studioStep(adding.kind).name, kind: adding.kind, sweeps: [], runs: [], statusCounts: {},
-    inputs: adding.after ? [{ id: 'source', label: 'source', sourceStepId: adding.after }] : [], adding: true,
-  }] } : shownPlan, [adding, shownPlan]);
+  // Once the saved revision holds the new step, the step is drawn from its document instead of the placeholder.
+  const placeholder = adding?.revision === saved.revision ? adding : undefined;
+  const mapPlan = useMemo(() => placeholder ? { ...shownPlan, steps: [...shownPlan.steps, {
+    id: addingStepId, label: studioStep(placeholder.kind).name, kind: placeholder.kind, sweeps: [], runs: [], statusCounts: {},
+    inputs: placeholder.after ? [{ id: 'source', label: 'source', sourceStepId: placeholder.after }] : [], adding: true,
+  }] } : shownPlan, [placeholder, shownPlan]);
   const mapProps = {
     connect: applies ? {
       accepts: (source: string, target: string) => !!connection(saved.project.steps, source, target),
@@ -1830,8 +1846,17 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const activity = bindStudioCommand('activity', () => setPanel((current) => current?.kind === 'activity' ? null : { kind: 'activity' }));
   const problemCommand = bindStudioCommand('problems', () => openProjectProblems());
   const retryCommand = bindStudioCommand('retry', retry);
+  const block = applies && shown && !planPending ? runBlock({
+    targets: plan.steps.flatMap((item) => selectedRuns(item, runTarget)),
+    runnable: runnableRows.length,
+    quoted: !!machineQuote,
+    unreadyMachine: remoteMachine && !machinePending && !machineReady
+      ? machineCatalog.data?.targets.find(({ profile }) => profile.id === remoteMachine)?.profile.label ?? studioName('machine')
+      : undefined,
+  }) : undefined;
   const runCommand = bindStudioCommand('run', run, {
     enabled: applies && !machineQuote && (machinePending || Boolean(machineReady)) && (planPending || runnableRows.length > 0),
+    reason: block && runBlockReason(block),
     name: selectedJobs.length === 1 && selectedJobs[0].target?.kind === 'session' && selectedJobs[0].status === 'failed'
       ? 'rerun' : 'run',
   });
@@ -2151,7 +2176,6 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
               onSelectionChange: mapProps.onSelectionChange };
             const pivot = pivotCommand(slot);
             const pivotActive = pivotSlots[slot] === step.id;
-            const run = state.focus?.stepId === step.id ? step.runs.find(({ id }) => id === state.focus?.runId) : undefined;
             const exceptions = stepExceptions(step.id).map((exception) => {
               const where = exception.rule.where;
               const editable = !where?.rows && shown && variant;
@@ -2170,20 +2194,15 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
             const ownFieldProps = authoring && { ...authoring, run: namedRun, runPending: !shown && !plans.error,
               fieldRows: detailInputs.fieldRows, fieldAxes: detailInputs.fieldAxes };
             const ownFields = ownFieldProps && <StudioTrainAuthoringForm {...ownFieldProps}
-              omitted={evaluationEditor?.authored.trialSet.kind === 'sample' ? [trialCount] : undefined} />;
+              omitted={trialsEditor?.rule.kind === 'sample' ? [trialCount] : undefined} />;
             return {
               header: <StudioRunControls commands={runCommands}
                 machine={studioRunMachineControl({ catalog: machineCatalog.data, value: requestedMachine,
                   disabled: machineCatalog.isPending || !connected,
                   onChange: (value) => setMachines((current) => ({ ...current, [step.id]: value })) })}
-                pivotCommand={pivot} pivotActive={pivotActive} reason={run && studioRunReason(run)}
+                pivotCommand={pivot} pivotActive={pivotActive} sending={runSending}
                 combination={sets.combination(step.id)} />,
               inspector: <StudioStepInspector plan={plan} step={step} state={state} onReveal={revealRunMention} stepMenu={stepCommands}
-                stepKey={<KeyField value={step.id} name={step.label} editing={keyingStep === step.id}
-                  onEditingChange={(editing) => setKeyingStep(editing ? step.id : undefined)}
-                  onCommit={(key) => changeStepKey?.(step.id, key)}
-                  unavailable={(key) => keyUnavailable(key, (key) => key in (saved.project.steps ?? {}))}
-                  refusal={refusal?.kind === 'key' && refusal.step === step.id ? refusal.reason : undefined} />}
                 onChooseStep={(stepId) => selection.select(selectStep(state, stepId))}
                 revealed={fieldReveal?.view === 'runs'
                   ? { name: fieldReveal.name, place: fieldReveal.place, detail: fieldReveal.reason, problem: fieldReveal.problem } : undefined}
@@ -2191,7 +2210,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                 detail={selectedEvaluation?.checkpoint_series
                   ? <StudioEvaluationAttemptDetails evaluation={selectedEvaluation} stepName={stepLabel}
                     onShowStep={(stepId) => selection.select(selectStep(state, stepId))} /> : undefined}
-                fields={(authoring || inputEditor || evaluationEditor || authored?.kind === 'synthesize') &&
+                fields={(authoring || inputEditor || trialsEditor || authored?.kind === 'synthesize') &&
                   <FocusedFields request={slot === focusSlot && fieldFocus?.step === step.id ? fieldFocus : undefined}
                     onFocused={() => setFieldFocus(undefined)}>
                     {authored?.kind === 'train' && ownFields}
@@ -2200,8 +2219,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                     {inputEditor}
                     {subjectDocuments && <SubjectDocuments subject={subjectDocuments} project={saved.project} documents={namedDocuments}
                       onChoose={applies && wholeStep ? onCurrentPlan('chooseSubjectDocument') : undefined} />}
-                    {evaluationEditor && trial.view && <TrialsEditor key={step.id} initial={evaluationEditor.authored.trialSet}
-                      domain={evaluationEditor.domain} disabled={!applies} refusal={refusedAt('trials')}
+                    {trialsEditor && trial.view && <TrialsEditor key={step.id} initial={trialsEditor.rule}
+                      domain={trialsEditor.domain} disabled={!applies} refusal={refusedAt('trials')}
                       count={ownFieldProps && <StudioStepField {...ownFieldProps} anchor={trialCount} label={studioName('count')} />}
                       onSave={(rule) => onCurrentPlan('editEvaluation')('trials', studioName('trials'),
                         { op: 'replace', path: '/base/inline/params/trial_set', value: rule })} />}

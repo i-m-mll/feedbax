@@ -1,9 +1,8 @@
 import { studioName } from '@/components/activity/studioVocabulary';
 import {
-  firstTrainTask, type Document, type JsonValue, type StudioAuthoringCatalog, type StudioProjectCreateFile,
+  firstTrainTask, type Document, type JsonValue, type StudioProjectCreateFile,
   type StudioProjectSnapshot,
 } from '@/generated/studioContracts';
-import { catalogEntries } from '@/api/studioAuthoring';
 import { ProjectEditConflictError, type ProjectEditController } from './projectEditController';
 import { blankDocuments, namedDocument, type UnnamedDocument } from './useProjectDocuments';
 import { trainingDocumentKeys } from './trainingDocument';
@@ -76,9 +75,8 @@ export async function createTrain(editor: ProjectEditController, reviewedRevisio
  * Create a Synthesize step on the project's Model, Task and Objective, creating those that are missing, by the first
  * synthesis method the catalog registers.
  */
-export async function createSynthesize(editor: ProjectEditController, reviewedRevision: string, catalog: StudioAuthoringCatalog) {
-  const method = catalogEntries(catalog, 'synthesis_methods')[0]?.key;
-  if (!method) throw new Error('No synthesis method is registered.');
+/** A Synthesize step that determines its model by `method`, a registered synthesis method's key. */
+export async function createSynthesize(editor: ProjectEditController, reviewedRevision: string, method: string) {
   const saved = reviewed(editor, reviewedRevision);
   const files: StudioProjectCreateFile['file'][] = [];
   const trial = await trialDocuments(saved, documentBinder(editor, saved, files));

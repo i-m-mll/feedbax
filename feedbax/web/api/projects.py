@@ -484,7 +484,11 @@ def put_project_presentation(
 
 @router.get("")
 def list_projects(request: Request, response: Response) -> StudioProjectList:
-    return _project_response(response, request.app.state.project_folders.list_projects)
+    launcher = request.app.state.launcher
+    opened = launcher.folders() if launcher is not None else None
+    return _project_response(response, lambda: request.app.state.project_folders.list_projects(
+        opened.folders if opened is not None else (), open_folder=opened is not None and opened.dialog,
+    ))
 
 
 @router.post("", status_code=201, response_model_exclude_unset=True)

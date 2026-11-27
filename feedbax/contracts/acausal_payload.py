@@ -14,6 +14,7 @@ class SourcePayload:
     """Ordered scalar fields in a causal payload delivered to one acausal source."""
 
     slots: tuple[str, ...]
+    label: str
     vector: bool = False
     width: int | None = None
 
@@ -40,16 +41,16 @@ class SourcePayload:
         from feedbax.contracts.component import PortType
 
         return (
-            PortType(dtype="vector", shape=list(self.shape), kind="signal")
+            PortType(label=self.label, dtype="vector", shape=list(self.shape), kind="signal")
             if self.shape
-            else signal_port_type()
+            else signal_port_type(self.label)
         )
 
 
-FORCE_PAYLOAD = SourcePayload(("force",))
-TORQUE_PAYLOAD = SourcePayload(("torque",))
-PRESCRIBED_MOTION_PAYLOAD = SourcePayload(("pos", "vel"))
-ACTIVATION_PAYLOAD = SourcePayload(("activation",))
+FORCE_PAYLOAD = SourcePayload(("force",), "Force")
+TORQUE_PAYLOAD = SourcePayload(("torque",), "Torque")
+PRESCRIBED_MOTION_PAYLOAD = SourcePayload(("pos", "vel"), "Prescribed motion")
+ACTIVATION_PAYLOAD = SourcePayload(("activation",), "Activation")
 MUSCLE_EXCITATION_PAYLOAD = SourcePayload(
     (
         "shoulder_flexor",
@@ -58,5 +59,6 @@ MUSCLE_EXCITATION_PAYLOAD = SourcePayload(
         "elbow_extensor",
         "biarticular_flexor",
         "biarticular_extensor",
-    )
+    ),
+    "Muscle excitation",
 )

@@ -13,16 +13,16 @@ class _ScalarMechanics:
     effort: str
     inertia_key: str
 
-    def port(self, name: str) -> AcausalPort:
+    def port(self, name: str, label: str) -> AcausalPort:
         return AcausalPort(
-            name=name,
+            name=name, label=label,
             domain=self.domain,
             across_vars=(self.coordinate, self.velocity),
             through_var=self.effort,
         )
 
     def one_port(self, element: AcausalElement, role: str) -> None:
-        element.ports["flange"] = self.port("flange")
+        element.ports["flange"] = self.port("flange", "Flange")
         element.element_type = role
 
     def sensor(self, element: AcausalElement, slot: str) -> None:
@@ -46,8 +46,8 @@ class _ScalarMechanics:
     def coupling(
         self, element: AcausalElement, parameter: str, value: float, slot: str,
     ) -> None:
-        for name in ("flange_a", "flange_b"):
-            element.ports[name] = self.port(name)
+        for name, label in (("flange_a", "Flange A"), ("flange_b", "Flange B")):
+            element.ports[name] = self.port(name, label)
         key = f"{element.name}.{parameter}"
         element.params[key] = value
         across_a = f"{element.name}.flange_a.{slot}"

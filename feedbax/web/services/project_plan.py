@@ -30,9 +30,9 @@ from feedbax.contracts.effective_success import (
 )
 from feedbax.contracts.expression_values import Expression
 from feedbax.contracts.figure_document import PLOTLY_FIGURE_ROLE, PlotlyFigurePort
+from feedbax.contracts.studio_figure import FigureTaskNames
 from feedbax.contracts.model_address import FieldElement
 from feedbax.contracts.objective_document import ObjectiveDocument
-from feedbax.contracts.operation import DatasetPort
 from feedbax.contracts.intent_diff import first_request_change
 from feedbax.contracts.jobs import (
     StudioActivityJob,
@@ -54,6 +54,7 @@ from feedbax.contracts.jobs import (
     StudioProjectWindowMapProblem,
     StudioProjectWindowMapRow,
     StudioProjectWindowMapStep,
+    StudioStepEditor,
     StudioProjectWindowMapSubset,
     StudioEvaluationCheckpointSeries,
     StudioEvaluationObjectiveSeries,
@@ -71,6 +72,8 @@ from feedbax.contracts.jobs import (
     StudioSavedTrainRuns,
     StudioTrialName,
 )
+from feedbax.contracts.project import InlineBase, Step
+from feedbax.contracts.rollout import ROLLOUT_TYPE
 from feedbax.contracts.project_inputs import (
     BatchCheckpoint, BoundRank, InputBinding, SelectedAxisValue, StepReference, SubsetTerms,
     producer_member_key, subset_to_rows,
@@ -90,13 +93,14 @@ from feedbax.planner.project_plan import (
     RunProblem,
     authored_request_change, common_train_metrics, planned_input_groups,
 )
+from feedbax.planner.figure_names import figure_task_names
 from feedbax.planner.project_plan_io import run_key
 from feedbax.planner.trial_names import TrialNameParts, numbered_trial_parts
 from feedbax.contracts.project_resolution import ProjectDiagnostic
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.result_address import parse_labels
 from feedbax.contracts.project_sweep import (
-    CheckpointRuleAxis, SetAxis, authored_sweep_axis_name, axis_coordinates, model_field_target, sweep_value_name,
+    Axis, CheckpointRuleAxis, GeneratedAxis, InputAxis, NamedAxis, SetAxis, authored_sweep_axis_name, axis_coordinates, model_field_target, sweep_value_name,
 )
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.run_rule import (
@@ -517,6 +521,9 @@ class ProjectPlanRead:
                     status_counts=dict(counts[variant, step_id]),
                     axes=axes(variant, step_id),
                     rule_metrics=sorted(rule_metrics[variant, step_id]),
+                    editors=step_editors(
+                        project.steps.get(step_id) if (project := plan.variant_projects.get(variant)) else None,
+                    ),
                 )
                 for (variant, step_id), step in plan.steps.items() if includes(variant)
             ],
@@ -649,6 +656,55 @@ def plan_request_address(key: RunKey | ElementKey) -> PlanRequestAddressFields:
     return address
 
 
+_TRIAL_SET_KINDS = {"every_condition": None, "conditions": "ids", "sample": "count"}
+
+
+def _own_field(path: str) -> bool:
+    """Whether a sweep path is one of an Evaluate's own fields: its Model's by address, its Task's, its Seed and
+    its sampled Trials."""
+    return path.startswith(("{", "trial_documents.")) or path in {"params.seed", "params.trial_set.count"}
+
+
+def _own_field_axis(axis: Axis) -> bool:
+    paths = (
+        [axis.path] if isinstance(axis, GeneratedAxis)
+        else [path for value in axis.values.values() if value is not None for path in value.patches]
+        if isinstance(axis, NamedAxis) else []
+    )
+    return bool(paths) and all(_own_field(path) for path in paths)
+
+
+def step_editors(step: Step | None) -> list[StudioStepEditor]:
+    """The editors of an Evaluate step's own definition that Studio draws: the Trials rule of an inline rollout,
+    and each subject selection's runs when its subjects are swept selections of steps."""
+    if step is None or step.kind != "evaluate" or step.deltas:
+        return []
+    editors: list[StudioStepEditor] = []
+    payload = step.base.inline if isinstance(step.base, InlineBase) else None
+    params = payload.get("params") if isinstance(payload, dict) and payload.get("evaluation_type") == ROLLOUT_TYPE else None
+    rule = params.get("trial_set") if isinstance(params, dict) and "trials" not in params else None
+    if isinstance(rule, dict) and (kind := rule.get("kind")) in _TRIAL_SET_KINDS:
+        member = _TRIAL_SET_KINDS[kind]
+        value = rule.get(member) if member is not None else None
+        if member is None or member == "count" and isinstance(value, int) or (
+            member == "ids" and isinstance(value, list) and all(isinstance(item, str) for item in value)
+        ):
+            editors.append("trials")
+    subject = step.inputs.get("subject")
+    selections = [subject] if isinstance(subject, StepReference) else subject if isinstance(subject, list) else []
+    sweep = step.sweep
+    axes = [axis for axis in sweep.axes.values() if axis is not None] if sweep is not None else []
+    subject_axis = sweep.axes.get("subject") if sweep is not None else None
+    if (
+        selections and all(reference.variants is None for reference in selections)
+        and isinstance(subject_axis, InputAxis) and subject_axis.input == "subject"
+        and sweep is not None and not sweep.rows and sweep.combination is None
+        and all(isinstance(axis, (InputAxis, CheckpointRuleAxis)) or _own_field_axis(axis) for axis in axes)
+    ):
+        editors.append("subject_runs")
+    return editors
+
+
 def _step_references(
     role: str, binding: InputBinding | None,
 ) -> Iterator[tuple[str, StepReference]]:
@@ -682,21 +738,13 @@ def _analysis_status(
     return PlanStatusRow(key, label, JobStatus.SUCCEEDED, None)
 
 
-def _figure_task_labels(
-    view: ProjectPlanRead, store: ImmutableArtifactBlobProvider, receipt: Success, spec: RenderRequestSpec, content: bytes,
-) -> bytes:
-    from feedbax.web.services.figure_labels import project_figure_task_labels
-
-    evaluations: dict[tuple[str, str], list[DatasetPort]] = defaultdict(list)
-    for run in view.settled.plan.runs:
-        row = view.evaluations.get(run.key)
-        result = row.result if row is not None else None
-        if (
-            result is not None and result.request_id is not None
-            and isinstance(run, PlannedRun) and run.dataset_port is not None
-        ):
-            evaluations[result.job_id, result.request_id].append(run.dataset_port)
-    return project_figure_task_labels(content, spec.document, receipt.inputs, store, evaluations)
+def _saved_figure_names(view: ProjectPlanRead, receipt: Success) -> dict[str, FigureTaskNames]:
+    plan = view.settled.plan
+    return figure_task_names(plan, (
+        element for key, element in plan.elements.items()
+        if element.request_id == receipt.request.id and (history := view.light.get(key)) is not None
+        and any(result is not None and result.job_id == receipt.attempt for result in (history.result, history.previous))
+    ))
 
 
 class ProjectPlanService:
@@ -776,7 +824,9 @@ class ProjectPlanService:
             request = read_effective_request(receipt, store.get_object)
             if not isinstance(request.spec, RenderRequestSpec):
                 raise ValueError("Expected a saved figure request.")
-            labelled = _figure_task_labels(view, store, receipt, request.spec, store.get_object(content))
+            from feedbax.plot.figure_labels import project_figure_task_labels
+
+            labelled = project_figure_task_labels(store.get_object(content), request.spec.document, _saved_figure_names(view, receipt))
             return SavedLightProduct(labelled, "application/json")
         except (OSError, TypeError, ValueError, KeyError) as error:
             raise JobConflict("The saved product could not be authenticated.") from error
@@ -824,9 +874,10 @@ class ProjectPlanService:
         view, store, receipt = self._saved_light_receipt(project, body.revision, body.job_id, PLOTLY_FIGURE_ROLE)
         try:
             request = read_effective_request(receipt, store.get_object)
-            content = render_saved_figure(store, request, receipt.inputs, mean=body.mean)
-            assert isinstance(request.spec, RenderRequestSpec)
-            return SavedLightProduct(_figure_task_labels(view, store, receipt, request.spec, content), "application/json")
+            content = render_saved_figure(
+                store, request, receipt.inputs, mean=body.mean, task_names=_saved_figure_names(view, receipt),
+            )
+            return SavedLightProduct(content, "application/json")
         except CannotRun as error:
             raise ProjectFolderInvalid(str(error)) from error
         except (OSError, TypeError, ValueError, KeyError) as error:

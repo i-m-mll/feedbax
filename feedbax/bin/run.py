@@ -24,20 +24,54 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _enter_project_environment(root: Path, args: argparse.Namespace, output: CommandOutput) -> int | None:
+    """Continue in the environment of the uv project around ``root``, replacing this process to get there.
+
+    Returns the exit code of a refusal: an environment that cannot be made, or that holds another Feedbax.
+    """
+    import shutil
+
+    from feedbax.host.source import host_source
+    from feedbax.project_environment import (
+        ENVIRONMENT_VARIABLE, EnvironmentFailure, StudioRuntime, environment_root, project_environment,
+        running_environment,
+    )
+
+    folder = environment_root(root.resolve())
+    if folder is None or running_environment() == folder:
+        return None
+    environment = project_environment(root, uv=shutil.which("uv"), feedbax=host_source())
+    if isinstance(environment, EnvironmentFailure):
+        declaration = str(environment.root / "pyproject.toml")
+        output.error(f"environment_{environment.fault}", str(environment), path=declaration, address=declaration)
+        return 2
+    assert not isinstance(environment, StudioRuntime)
+    argv = [
+        "run", str(args.project_dir), *args.runs, *(("--label", args.label) if args.label is not None else ()),
+        *(("--json",) if args.json else ()),
+    ]
+    interpreter = str(environment.interpreter)
+    os.execve(
+        interpreter, [interpreter, "-B", "-m", "feedbax.cli", *argv],
+        os.environ | {ENVIRONMENT_VARIABLE: str(environment.root)},
+    )
+
+
 def run_saved_project(args: argparse.Namespace, output: CommandOutput) -> int:
     from feedbax.bin.project_plan import write_diagnostics
     from feedbax.contracts.jobs import StudioSubmissionActor
     from feedbax.contracts.project_io import ProjectReadError, locate_text_project, project_declaration_name
     from feedbax.planner.project_plan import PlannedAnalyzeRun, PlannedRun
     from feedbax.contracts.result_address import ResultAddress, row_names, selects
-    from feedbax.host import HostClient, HostError
+    from feedbax.host import HostClient, HostError, require_matching_host
     from feedbax.jobs import JobConflict, JobService
     from feedbax.plugins.bootstrap import BootstrapError
-    from feedbax.project_environment import EnvironmentFailure, project_runtime
     from feedbax.project_folder import ProjectFolder, ProjectFolderInvalid, ProjectFolderLocation
 
     try:
         root, declaration = locate_text_project(args.project_dir)
+        if (refused := _enter_project_environment(root, args, output)) is not None:
+            return refused
         location = ProjectFolderLocation.selected(root)
         registries = load_application().bundle
         folders = ProjectFolder(
@@ -76,12 +110,9 @@ def run_saved_project(args: argparse.Namespace, output: CommandOutput) -> int:
                 )
                 return 2
             selected.update(dict.fromkeys(matches))
-        runtime = project_runtime(root)
-        if isinstance(runtime, EnvironmentFailure):
-            declaration_path = str(runtime.root / "pyproject.toml")
-            output.error("environment_unavailable", str(runtime), path=declaration_path, address=declaration_path)
-            return 2
-        jobs = JobService(HostClient(), registries, runtime=runtime)
+        host = HostClient(interpreter=Path(sys.executable))
+        require_matching_host(host)
+        jobs = JobService(host, registries)
         submission = jobs.admit_plan(
             folders, reviewed, run_keys=tuple(selected),
             token=uuid4().hex, actor=StudioSubmissionActor(client="cli", label=args.label),

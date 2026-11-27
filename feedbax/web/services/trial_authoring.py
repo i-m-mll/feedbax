@@ -17,7 +17,7 @@ from feedbax.contracts.expression_storage import (
     StoredExpression, StoredTime, lower_expression, rename_expression_references, stored_expression_value, stored_reference, stored_set_reference,
 )
 from feedbax.contracts.expression_values import (
-    TIME, Level, LiteralValue, Problem, ProblemCode, ScopedValue, SequenceValue, Site, SweepList, SweepSample, TextSpan,
+    Level, LiteralValue, Problem, ProblemCode, ScopedValue, SequenceValue, Site, SweepList, SweepSample, TextSpan,
     UnresolvedValue, SetVariableOrigin, ValueBase, ValueType,
 )
 from feedbax.tasks.document import TrialSource, zero
@@ -94,7 +94,7 @@ from feedbax.web.services.authored_scope import edited_authored_rows, preview_pl
 from feedbax.web.services.evaluate_sources import (
     _document_changes, _read_changed_model, authored_pinned_model, evaluate_subject, evaluate_value_source,
 )
-from feedbax.web.services.pinned_model_labels import pinned_port_labels
+from feedbax.web.services.pinned_model_labels import pinned_model_labels
 from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService
 from feedbax.web.services.set_authoring import prepare_set_entry_task, set_entry_member_count, trial_set_fields
 from feedbax.web.services.trial_expression_menus import TrialExpressionField
@@ -113,12 +113,17 @@ from feedbax.web.services.trial_scope import (
 )
 
 
+_FAMILY_RULE_FIELDS = (("over",), ("combination",), ("label",), ("member_label",))
+
+
 @dataclass(frozen=True)
 class _InitialTrialDocuments:
     model: ModelDocument
     task_source: TaskDocument | PythonTaskSelection | StoredTaskDocument
     objective: ObjectiveDocument | None
     input_bindings: dict[str, str | None]
+    draft_additions: tuple[TaskAdditions, ...] = ()
+    """What a draft Task gains for the view once it is projected: its Set entries' variables."""
 
     @property
     def task(self) -> TaskDocument | None:
@@ -131,6 +136,8 @@ class _DraftTrialDocuments:
     task_source: StoredTaskDocument
     objective: ObjectiveDocument | None
     input_bindings: dict[str, str | None]
+    draft_additions: tuple[TaskAdditions, ...] = ()
+    """What the draft Task gains for the view once it is projected: its Set entries' variables."""
     task = None
 
 
@@ -173,7 +180,10 @@ def _project(
 
     task = documents.task_source
     if isinstance(task, StoredTaskDocument):
-        return _project_task_drafts(documents, task, show_objective)
+        return _project_task_drafts(
+            documents, bundle, task, show_objective=show_objective, graph_override=graph_override,
+            objective_use=objective_use,
+        )
     fields = {}
     if isinstance(task, PythonTaskSelection):
         resolved = resolve_python_task_instance(task, bundle.python_tasks)
@@ -253,33 +263,42 @@ def _project(
     )
 
 
-def _project_task_drafts(documents, task: StoredTaskDocument, show_objective: bool) -> _Projection:
-    """Keep authored Task fields visible while their draft has no executable form."""
-    variables = tuple(ScopedValue(id=key, name=value.label, type=value.type, level=Level.TRIAL)
-                      for key, value in task.variables.items())
-    signals = tuple(ScopedValue(id=key, name=value.label, type=value.type, level=Level.STEP)
-                    for key, value in task.signals.items())
-    epochs = tuple(StudioTrialEpoch(id=key, name=epoch.label, steps=None) for key, epoch in task.epochs.items())
-    time = ValueType(base=ValueBase.REAL, dimensions=TIME)
-    length = Site(expected=time, finest=Level.TRIAL, names=variables)
-    names = (*_declared_output_names(documents.model), *variables, *signals, *(
-        ScopedValue(id=key, name=key, type=time, level=Level.STEP) for key in ("time", "t")
-    ))
-    condition = Site(expected=ValueType(base=ValueBase.BOOLEAN), finest=Level.STEP, names=names)
-    fields = _unpaired_objective_sites(documents, signals, variables=variables) if show_objective and documents.objective else {}
+def _project_task_drafts(documents, bundle, task: StoredTaskDocument, **options) -> _Projection:
+    """Keep every authored Task field visible while a draft in it has no executable form: the Task's other fields are
+    projected as they are, with each draft replaced by a stand-in that lowers and whose own Problems are not shown."""
     problems = []
+    drafts = {}
     for key, epoch in task.epochs.items():
         if isinstance(epoch.end, StoredUntil) and isinstance(epoch.end.limit, UnresolvedValue):
-            path = ("task", "epochs", key, "end")
-            fields.update({(*path, "limit"): length, (*path, "length"): length, (*path, "condition"): condition})
-            problems.append(Problem(code=ProblemCode.MISSING_LIMIT, path=(*path, "limit"),
+            path = ("epochs", key, "end", "limit")
+            drafts[path] = epoch.end.model_copy(update={"limit": _STAND_IN_LIMIT})
+            problems.append(Problem(code=ProblemCode.MISSING_LIMIT, path=("task", *path),
                                     reason="An Until limit needs a literal time in seconds or steps."))
+    stand_in = task.model_copy(update={"epochs": {
+        key: epoch.model_copy(update={"end": drafts.get(("epochs", key, "end", "limit"), epoch.end)})
+        for key, epoch in task.epochs.items()
+    }})
     try:
-        task.lower(first=True)
+        lowered = stand_in.lower(first=True)
     except StoredTaskDraftError as error:
-        if error.path[:1] == ("validation_trials",) and error.path[2:3] not in (("over",), ("combination",), ("label",)):
+        assert error.path[:1] == ("validation_trials",), error
+        drafts[("validation_trials",)] = {}
+        if error.path[2:3] not in _FAMILY_RULE_FIELDS:
             problems.append(Problem(code=ProblemCode.STRUCTURE, path=error.path, reason=str(error)))
-    return _Projection(None, variables, signals, epochs, fields, tuple(problems), stored_task=task)
+        lowered = stand_in.model_copy(update={"validation_trials": {}}).lower(first=True)
+    projected = _project(_with_task(documents, add_to_task(lowered, documents.draft_additions)), bundle, **options)
+    shown = tuple(
+        problem for problem in projected.problems
+        if not any(problem.path[:len(draft)] == draft or problem.path[1:len(draft) + 1] == draft for draft in drafts)
+    )
+    added = {variable.id: StoredVariable.from_lowered(variable)
+             for additions in documents.draft_additions for variable in additions.task_variables}
+    return _Projection(
+        None, projected.variables, projected.signals,
+        tuple(epoch.model_copy(update={"steps": None}) for epoch in projected.epochs),
+        projected.fields, (*shown, *problems), resets=projected.resets,
+        stored_task=task.model_copy(update={"variables": task.variables | added}) if added else task,
+    )
 
 
 def _declared_output_names(model: ModelDocument) -> tuple[ScopedValue, ...]:
@@ -454,6 +473,7 @@ def _one_expression(text, site, functions, path):
 
 _STORED_EXPRESSION = TypeAdapter(StoredExpression)
 _STORED_TIME = TypeAdapter(StoredTime)
+_STAND_IN_LIMIT = _STORED_TIME.validate_python("1 st")
 
 
 def _set_spellings(names):
@@ -795,8 +815,7 @@ def _initial_trial_documents(plan, key, definition, bundle, *, first: bool, obje
             project = plan.variant_projects[key.variant]
             name = definition.document_ids.get(EVALUATION_MODEL, navigation.document)
             if name in project.documents and not navigation.unresolved and navigation.pointer is None:
-                authored = authored_pinned_model(project, name, selected_model(definition, name))
-                model = model.model_copy(update={"ports": pinned_port_labels(model.ports, authored.ports)})
+                model = pinned_model_labels(model, authored_pinned_model(project, name, selected_model(definition, name)))
     else:
         model = StoredModelDocument.model_validate(subject.payload).lower(bundle.components)
     task = definition.input_documents["task"]
@@ -820,25 +839,28 @@ def _initial_trial_documents(plan, key, definition, bundle, *, first: bool, obje
     )
 
 
+def _product_documents(plan, key, objective):
+    subject = plan.row(key)
+    raw = plan.requests.get(subject.request_id) if isinstance(subject, PlannedRun) else None
+    if raw is None:
+        raise _lowering_refusal(plan, key) or ProjectFolderInvalid(
+            "The selected Evaluate has no planned model-producing subject."
+        )
+    request = decode_request(raw, plan.documents.__getitem__).spec
+    if not isinstance(request, (DocumentTrainingRequestSpec, SynthesisRequestSpec)):
+        raise ProjectFolderInvalid("The selected Evaluate has no managed model-producing subject.")
+    documents = request.trial_documents.product_documents()
+    if objective is not None:
+        documents = documents.model_copy(update={"objective": objective})
+    if subject.train is not None:
+        documents = _with_task(documents, _with_authored_task_details(documents.task_source, subject.train.task))
+    return documents
+
+
 def _evaluate_documents(plan, key, definition, bundle, *, first: bool, objective):
     upstream = evaluate_subject(definition)
-    authored = None
     if upstream:
-        subject = next((row for row in plan.runs if row.key == upstream[0]), None)
-        raw = plan.requests.get(subject.request_id) if subject else None
-        if raw is None:
-            raise (subject and _lowering_refusal(plan, subject.key)) or ProjectFolderInvalid(
-                "The selected Evaluate has no planned model-producing subject."
-            )
-        request = decode_request(raw, plan.documents.__getitem__).spec
-        if not isinstance(request, (DocumentTrainingRequestSpec, SynthesisRequestSpec)):
-            raise ProjectFolderInvalid("The selected Evaluate has no managed model-producing subject.")
-        documents = request.trial_documents
-        if objective is not None:
-            documents = documents.model_copy(update={"objective": objective})
-        if subject.train is not None and isinstance(subject.train.task, TaskDocument):
-            authored = subject.train
-            documents = documents.model_copy(update={"task": authored.task, "input_bindings": authored.input_bindings})
+        documents = _product_documents(plan, upstream[0], objective)
     elif "subject" in definition.input_documents:
         documents = _initial_trial_documents(plan, key, definition, bundle, first=first, objective=objective)
     else:
@@ -1063,25 +1085,10 @@ def _planned_family_problems(plan, key, families, preview):
         if (path, reason) not in held:
             found.append(Problem(code=ProblemCode.STRUCTURE, path=path, reason=reason, span=span))
             held.add((path, reason))
-        if path[3:4] in (("over",), ("combination",), ("label",)):
+        if path[3:4] in _FAMILY_RULE_FIELDS:
             family = pointer(path[:3])
             families.families[family] = families.families[family].model_copy(update={"member_count": None})
     return tuple(found)
-
-
-def _has_trial_sets(plan, key) -> bool:
-    return bool(plan.variant_projects[key.variant].steps[key.step].set_fields)
-
-
-def read_trial_view_plan(folders, project_id, revision, key):
-    """Include the authored producer row when an Evaluate's view crosses a trial Set."""
-    settled = folders.read_plan(project_id, revision=revision, source_runs=(key,))
-    plan = settled.plan
-    if (subject := evaluate_subject(plan.selected_definitions.get(key))) is not None:
-        producer = subject[0]
-        if _has_trial_sets(plan, key) or _has_trial_sets(plan, producer):
-            return folders.read_plan(project_id, revision=revision, source_runs=(key, producer))
-    return settled
 
 
 def _authored_evaluate_documents(plan, key, definition, bundle, objective):
@@ -1090,17 +1097,14 @@ def _authored_evaluate_documents(plan, key, definition, bundle, objective):
         documents = _initial_trial_documents(plan, key, definition, bundle, first=True, objective=objective)
         stored_task = stored_trial_task_slot(definition.input_documents["task"].payload)
     else:
-        producer = upstream[0]
-        producer_definition = _definition(plan, producer)
-        documents = _authored_producer_documents(
-            plan.steps[producer.variant, producer.step].kind, producer_definition, bundle, first=True, objective=objective,
-        )
-        slots, prefix = trial_document_slots(producer_definition.payload)
-        stored_task = stored_trial_task_slot(slots.get("python_task") or slots.get("task"))
+        documents = _product_documents(plan, upstream[0], objective)
+        stored_task = _stored_task_view(plan, definition, documents.task_source, include_variation=False)
         own, _ = trial_document_slots(definition.payload)
         model = documents.model
         if (content := own.get("model")) is not None:
-            producer_model = producer_definition.document_ids.get(f"payload.{prefix}model")
+            producer = plan.row(upstream[0])
+            assert producer is not None
+            producer_model = producer.document_ids.get(EVALUATION_MODEL)
             model_name = definition.document_ids.get("payload.trial_documents.model")
             project = plan.variant_projects[key.variant]
             changed = _document_changes(project, producer_model, model_name, content)
@@ -1131,24 +1135,29 @@ def _authored_evaluate_documents(plan, key, definition, bundle, objective):
 
 
 def _trial_set_task(documents, origins):
-    """Add one authored representative's variables for editor field inference."""
-    if not isinstance(task := documents.task_source, TaskDocument):
+    """Add one authored representative's variables for editor field inference; a draft Task gains them when it is
+    projected."""
+    if not isinstance(task := documents.task_source, TaskDocument | StoredTaskDocument):
         return documents
-    variables = []
-    for id, item in origins.items():
-        if item.preview is None:
-            continue
-        source = item.preview.value
-        refs = {key: scoped_set_member_id(item.origin.axis, item.generated, key) for key in source.task_variables}
-        variable = source.task_variables[item.origin.variable].lower(id)
-        variables.append(variable.model_copy(update={
-            "name": id,
-            "value": rename_expression_references(variable.value, refs),
-            "count": rename_expression_references(variable.count, refs) if variable.count is not None else None,
-        }))
+    variables = [_set_entry_variable(id, item) for id, item in origins.items() if item.preview is not None]
     if not variables:
         return documents
-    return _with_task(documents, add_to_task(task, (TaskAdditions(task_variables=tuple(variables)),)))
+    additions = (TaskAdditions(task_variables=tuple(variables)),)
+    if isinstance(task, StoredTaskDocument):
+        return replace(documents, draft_additions=additions)
+    return _with_task(documents, add_to_task(task, additions))
+
+
+def _set_entry_variable(id: str, item: _SetVariableView) -> Variable:
+    """The variable ``id`` of a Set entry's authored representative, reading its entry's other variables by their ids."""
+    source = item.preview.value
+    refs = {key: scoped_set_member_id(item.origin.axis, item.generated, key) for key in source.task_variables}
+    variable = source.task_variables[item.origin.variable].lower(id)
+    return variable.model_copy(update={
+        "name": id,
+        "value": rename_expression_references(variable.value, refs),
+        "count": rename_expression_references(variable.count, refs) if variable.count is not None else None,
+    })
 
 
 def _pairing(plan, key, bundle, *, definition=None, first: bool = True):
@@ -1161,9 +1170,7 @@ def _pairing(plan, key, bundle, *, definition=None, first: bool = True):
     )
     step = plan.steps[key.variant, key.step]
     upstream = evaluate_subject(definition) if step.kind == "evaluate" else None
-    uses_trial_sets = first and (
-        _has_trial_sets(plan, key) or upstream is not None and _has_trial_sets(plan, upstream[0])
-    )
+    uses_trial_sets = first and plan.variant_projects[key.variant].steps[key.step].set_fields
     if uses_trial_sets:
         if step.kind == "evaluate":
             documents, stored_task, task_origins = _authored_evaluate_documents(plan, key, definition, bundle, objective)
@@ -1179,6 +1186,8 @@ def _pairing(plan, key, bundle, *, definition=None, first: bool = True):
             stored_task = StoredTaskDocument.from_lowered(
                 documents.task_source, validation_trials=stored_task.validation_trials,
             )
+        elif isinstance(documents.task_source, StoredTaskDocument):
+            stored_task = projected.stored_task
         projected = replace(projected, stored_task=stored_task, set_condition_variables=condition_variables)
         graph = None
     else:
@@ -1314,9 +1323,9 @@ def read_run_trial_sample(
     plan = folders.read_plan(project, revision=revision, source_runs=(key,)).plan
     definition = _definition(plan, key)
     run = plan.row(key)
-    if isinstance(run, PlannedRun) and run.kind == "train":
+    if isinstance(run, PlannedRun) and run.kind in {"train", "synthesize"}:
         spec = decode_request(plan.requests[run.request_id], plan.documents.__getitem__).spec
-        if isinstance(spec, DocumentTrainingRequestSpec):
+        if isinstance(spec, (DocumentTrainingRequestSpec, SynthesisRequestSpec)):
             documents = spec.trial_documents
             if run.train is not None and run.train.task is not None:
                 documents = _with_task(documents, run.train.task)
@@ -1330,7 +1339,9 @@ def read_run_trial_sample(
     return documents, graph
 
 
-def _set_variables(project: Project, key: RunKey, row: PlannedRow | None) -> Iterator[tuple[str, _SetVariableView]]:
+def _set_variables(
+    project: Project, key: RunKey, row: PlannedRow | None, *, include_placements: bool = True,
+) -> Iterator[tuple[str, _SetVariableView]]:
     """Find each visible variable's authored Set entry, retaining its runtime key."""
     if row is None:
         return
@@ -1338,7 +1349,8 @@ def _set_variables(project: Project, key: RunKey, row: PlannedRow | None) -> Ite
     sweep = template.sweep if not isinstance(template, ProjectDiagnostic) else None
     arms = [(axis, read.set, row.axis_keys[axis]) for axis, read in (sweep.axes.items() if sweep is not None else ())
             if isinstance(read, SetAxis) and axis in row.axis_keys]
-    arms.extend((axis, field.axis.set, None) for axis, field in project.steps[key.step].set_fields.items())
+    if include_placements:
+        arms.extend((axis, field.axis.set, None) for axis, field in project.steps[key.step].set_fields.items())
     for axis, name, selected in arms:
         try:
             entries = read_set(project.documents.get, name).entries
@@ -1370,7 +1382,9 @@ def _set_origins(plan, key, definition, task_origins) -> dict[str, _SetVariableV
         sources.insert(0, subject[0])
     return {
         id: item for source in sources
-        for id, item in _set_variables(plan.variant_projects[source.variant], source, plan.row(source))
+        for id, item in _set_variables(
+            plan.variant_projects[source.variant], source, plan.row(source), include_placements=source == key,
+        )
     }
 
 
@@ -2092,7 +2106,7 @@ def trial_authoring(
 ) -> StudioTrialAuthoring:
     key = RunKey(body.run.variant, body.run.step, body.run.row)
     snapshot = folders.read(project_id, revision=body.revision)
-    settled = read_trial_view_plan(folders, project_id, snapshot.revision, key)
+    settled = folders.read_plan(project_id, revision=snapshot.revision, source_runs=(key,))
     plan = settled.plan
     step = plan.steps.get((key.variant, key.step))
     if step is None or step.kind not in ("train", "evaluate", "synthesize"):
@@ -2231,23 +2245,27 @@ def trial_authoring(
             return authored.expression
         document = _field_document(documents, path[0])
         if (path[:2] == ("task", "variables") and len(path) == 4 and path[3] in ("value", "count")
-                and (entry := projected.set_variables.get(path[2])) is not None and entry.source.over is not None):
-            value = getattr(entry.source.task_variables[entry.origin.variable], path[3])
-            return lower_expression(value) if value is not None else None
+                and (entry := projected.set_variables.get(path[2])) is not None):
+            if entry.source.over is not None:
+                value = getattr(entry.source.task_variables[entry.origin.variable], path[3])
+                return lower_expression(value) if value is not None else None
+            if isinstance(task, StoredTaskDocument) and entry.preview is not None:
+                return getattr(_set_entry_variable(path[2], entry), path[3])
         if path[0] == "objective" and stored_objective is not None:
             found = site_expression(stored_objective, tuple(map(str, path[1:])))
             return lower_expression(found) if found is not None else None
-        if document is None and path[0] == "task" and isinstance(task, StoredTaskDocument):
-            found = site_expression(task, tuple(map(str, path[1:])))
-            return lower_expression(found) if found is not None else None
-        if document is None:
-            return None
         raw_path = tuple(map(str, path[1:]))
-        if _epoch_end_field(path, "limit"):
-            stored_limit = at(document, raw_path)
-            if isinstance(stored_limit, TimeValue):
-                return LiteralValue(value=stored_limit.value, unit=stored_limit.unit)
-        found = site_expression(document, raw_path)
+        if document is None:
+            if path[0] != "task" or not isinstance(task, StoredTaskDocument):
+                return None
+            stored = site_expression(task, raw_path)
+            found = lower_expression(stored) if stored is not None else None
+        else:
+            if _epoch_end_field(path, "limit"):
+                stored_limit = at(document, raw_path)
+                if isinstance(stored_limit, TimeValue):
+                    return LiteralValue(value=stored_limit.value, unit=stored_limit.unit)
+            found = site_expression(document, raw_path)
         if found is None and path[0] == "task" and path[1] == "signals" and path[3:] == ("absent",):
             signal = authored_signals[path[2]]
             return zero(signal.type.base, signal.type.shape)

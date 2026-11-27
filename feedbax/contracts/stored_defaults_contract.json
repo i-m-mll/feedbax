@@ -1643,6 +1643,7 @@
   "feedbax.contracts.set_document.SetEntry": {
     "over": null,
     "combination": "cross",
+    "member_label": null,
     "task_variables": {},
     "task_links": {},
     "differences": {}
@@ -1781,6 +1782,7 @@
     "params": {}
   },
   "feedbax.contracts.task_document.Rest": {},
+  "feedbax.contracts.task_document.SetEntryRef": {},
   "feedbax.contracts.task_document.SetVariableChoices": {},
   "feedbax.contracts.task_document.StoredCell": {},
   "feedbax.contracts.task_document.StoredEpoch": {},
@@ -1791,7 +1793,8 @@
   "feedbax.contracts.task_document.StoredSignal": {
     "absent": null,
     "window": null,
-    "intervention": null
+    "intervention": null,
+    "set_entry": null
   },
   "feedbax.contracts.task_document.StoredTaskDocument": {
     "repeats": {},
@@ -1803,6 +1806,7 @@
   "feedbax.contracts.task_document.StoredValidationTrial": {
     "over": null,
     "combination": "cross",
+    "member_label": null,
     "variables": {},
     "epoch_steps": {}
   },

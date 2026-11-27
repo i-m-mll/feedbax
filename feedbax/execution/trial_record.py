@@ -12,6 +12,8 @@ from feedbax.contracts.trial_record import (
     TaskEpochShare, TaskSignalAggregate, TaskTimelineCue, TaskVariableRange, TrialAggregate, TrialRecord,
     TrialTerm, TrialTermAggregate,
 )
+from feedbax.contracts.model_address import ModelAddress
+from feedbax.contracts.task_document import SetInterventionKey
 if TYPE_CHECKING:
     from feedbax.contracts.task_document import TaskDocument
     from feedbax.tasks.document import Trial
@@ -21,13 +23,12 @@ _PERCENTILES = (5, 25, 50, 75, 95)
 
 
 def trial_record(
-    trial: Trial, *, id: str, epoch_ids: Sequence[str], epoch_labels: Mapping[str, str],
+    trial: Trial, *, id: str, epoch_ids: Sequence[str],
     terms: dict[str, TrialTerm],
     document: TaskDocument | None = None,
 ) -> TrialRecord:
     timeline = [
-        TaskTimelineCue(epoch=epoch, label=epoch_labels.get(epoch, epoch),
-                        start=int(start), end=int(end), outcome=int(outcome))
+        TaskTimelineCue(epoch=epoch, start=int(start), end=int(end), outcome=int(outcome))
         for epoch, start, end, outcome in zip(epoch_ids, *trial.epochs, strict=True)
     ]
     return TrialRecord(
@@ -49,9 +50,11 @@ def intervention_windows(inputs: Mapping[str, object], document: TaskDocument | 
         for signal in document.signals:
             if signal.intervention is None or signal.id not in inputs:
                 continue
-            address = signal.intervention
+            key = signal.intervention if signal.set_entry is None else SetInterventionKey(
+                address=ModelAddress.from_text(signal.intervention), **signal.set_entry.model_dump(),
+            ).to_text()
             active = np.asarray(inputs[signal.id], dtype=bool)
-            windows[address] = active | windows.get(address, False)
+            windows[key] = active | windows.get(key, False)
     return windows
 
 
@@ -100,11 +103,10 @@ def aggregate_trials(trials: Sequence[TrialRecord], n_steps: int) -> TrialAggreg
     steps = np.arange(n_steps)
     epochs = []
     for cues in zip(*(trial.timeline for trial in trials), strict=True):
-        first = cues[0]
         starts = np.asarray([cue.start for cue in cues])[:, None]
         ends = np.asarray([cue.end for cue in cues])[:, None]
         inside = (steps >= starts) & (steps < ends)
-        epochs.append(TaskEpochShare(epoch=first.epoch, label=first.label, share=inside.mean(axis=0).tolist()))
+        epochs.append(TaskEpochShare(epoch=cues[0].epoch, share=inside.mean(axis=0).tolist()))
     interventions = dict.fromkeys(address for trial in trials for address in trial.intervention_windows)
     inactive = np.zeros(n_steps, dtype=bool)
     return TrialAggregate(

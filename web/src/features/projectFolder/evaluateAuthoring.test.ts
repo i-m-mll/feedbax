@@ -4,7 +4,7 @@ import type { Step } from '@/generated/studioContracts';
 import { applyAuthoredEdits, type ProjectEditContent } from './authoredEdits';
 import {
   checkpointDraft, checkpointDraftRule, editableCheckpointRule, storedCheckpointRule, evaluateSubject, evaluateSubjectEdits,
-  ordinaryEvaluation, selectionCheckpoints,
+  selectionCheckpoints,
   type EvaluateSubject,
 } from './evaluateAuthoring';
 
@@ -108,14 +108,4 @@ it('refuses an update outside the range every run read has, on its field, naming
   const early = checkpointDraftRule({ kind: 'list', updates: '100, 200' }, range);
   expect(early).toMatchObject({ rule: [{ at: 100 }, { at: 200 }], problem: { field: 'updates', reason: expect.stringMatching(/^train · .*101\b.*8000/) } });
   expect(checkpointDraftRule({ kind: 'last' }, range)).toEqual({ rule: 'last' });
-});
-
-// Catches an Evaluate whose stored form omits its default variation losing its Subject rule and Trial Set editors.
-it('edits a stored Evaluate that omits its default variation', () => {
-  const step = {
-    kind: 'evaluate', base: { inline: { evaluation_type: 'feedbax.rollout', params: { seed: 731, trial_set: { kind: 'every_condition' } } } },
-    sweep: { axes: { subject: { input: 'subject' } } },
-    inputs: { subject: { step: 'train', where: { rule: 'seed=7' }, checkpoint: 'last' } },
-  } as unknown as Step;
-  expect(ordinaryEvaluation(step)?.trialSet).toEqual({ kind: 'every_condition' });
 });

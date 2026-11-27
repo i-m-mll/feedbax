@@ -682,9 +682,13 @@ def test_place_registered_template_as_an_editable_composite(tmp_path, name, hidd
     assert component.interior.components["vf"].kind == "leaf"
     assert [port.id for port in component.ports.inputs] == ["obs", "obs_prev", "h_prev"]
     assert [port.id for port in component.ports.outputs] == ["h_new", "action"]
+    assert len({port.name for port in component.ports.inputs}) == 3
+    assert len({port.name for port in component.ports.outputs}) == 2
 
     registry = load_application().bundle.components
-    interior_model = ModelDocument(step_seconds=model.step_seconds, ports=component.ports, interior=component.interior)
+    interior_model = ModelDocument(
+        step_seconds=model.step_seconds, ports=component.ports, interior=component.interior,
+    ).with_keyed_root_ports()
     lowered = lower_model_document(interior_model, registry).graph
     prototypes = {bound: jax.ShapeDtypeStruct((1,), jnp.float32) for bound in lowered.input_bindings.values()}
     graph = compile_graph(GraphDocument(graph=lowered), registry, prototypes).graph
@@ -712,7 +716,7 @@ def test_template_zero_carry_preserves_a_recurrent_controller_rollout():
     original = registry.get(name).template_graph
     assert isinstance(original, GraphSpec)
     placed = instantiate_model_template(name, registry, 0.01)
-    model = ModelDocument(step_seconds=0.01, ports=placed.ports, interior=placed.interior)
+    model = ModelDocument(step_seconds=0.01, ports=placed.ports, interior=placed.interior).with_keyed_root_ports()
     restored = lower_model_document(model, registry).graph
     key = jax.random.key(19)
     inputs = {"input": jnp.arange(15, dtype=jnp.float32).reshape((5, 3)) / 10,

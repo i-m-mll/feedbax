@@ -72,7 +72,7 @@ class PID(Component):
 
     component_history = History(Change(2, migrate=lambda params: {"integral_limit": 1000.0, **params}))
     ports: ClassVar[Ports] = Ports(
-        inputs={"error": PortType(dtype="vector")}, outputs={"output": PortType(dtype="vector")}
+        inputs={"error": PortType(label="Error", dtype="vector")}, outputs={"output": PortType(label="Output", dtype="vector")}
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         output_prototype_fn=partial(_control_output_prototype, port="error"),
@@ -166,7 +166,7 @@ class PIDDiscrete(Component):
 
     component_history = History(Change(2, migrate=lambda params: {"output_limit": 1000.0, **params}))
     ports: ClassVar[Ports] = Ports(
-        inputs={"error": PortType(dtype="vector")}, outputs={"output": PortType(dtype="vector")}
+        inputs={"error": PortType(label="Error", dtype="vector")}, outputs={"output": PortType(label="Output", dtype="vector")}
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         output_prototype_fn=partial(_control_output_prototype, port="error"),

@@ -279,13 +279,13 @@ class AffineValueComposer(Component):
 
     ports: ClassVar[Ports] = Ports(
         inputs={
-            "base": PortType(dtype="vector"),
-            "state": PortType(dtype="vector"),
-            "target": PortType(dtype="vector"),
-            "gain": PortType(dtype="array"),
-            "bias": PortType(dtype="vector"),
+            "base": PortType(label="Base", dtype="vector"),
+            "state": PortType(label="State", dtype="vector"),
+            "target": PortType(label="Target", dtype="vector"),
+            "gain": PortType(label="Gain", dtype="array"),
+            "bias": PortType(label="Bias", dtype="vector"),
         },
-        outputs={"value": PortType(dtype="vector")},
+        outputs={"value": PortType(label="Value", dtype="vector")},
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         output_prototype_fn=affine_composer_output_prototype

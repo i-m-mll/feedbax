@@ -8,14 +8,16 @@ from typing import Annotated, Literal
 from pydantic import Field, JsonValue, model_validator
 
 from feedbax.contracts.base import StrictModel
+from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.expression_sequence import structural_integer
 from feedbax.contracts.expression_storage import (
     EXPRESSION_MEMBER_RESERVED_KEYS, StoredExpression, StoredTime, lower_expression, store_expression,
 )
+from feedbax.contracts.expression_units import UNITS
 from feedbax.contracts.expression_values import (
     ANGLE, LENGTH, TIME, Expression, LiteralValue, UnresolvedValue, ValueBase, ValueRecord, ValueType,
 )
-from feedbax.contracts.member_family import ExpandedFamilyMember, FamilyProblem, StoredFamilyMember, expand_members
+from feedbax.contracts.member_family import ExpandedFamilyMember, FamilyProblem, StoredNamedFamilyMember, expand_members
 from feedbax.contracts.model_address import ModelAddress
 
 from feedbax.contracts.stored_members import (
@@ -26,11 +28,29 @@ from feedbax.contracts.stored_members import (
     keyed_members,
     project_member,
 )
-from feedbax.contracts.time_units import TimeValue
+from feedbax.contracts.time_units import TimeValue, length_steps, literal_time
 from feedbax.contracts.window import StoredWindow, Window
 
 TASK_DOCUMENT_SCHEMA_ID = "feedbax.spec.task_document"
 STORED_TASK_DOCUMENT_SCHEMA_ID = "feedbax.spec.task_document.v2"
+
+
+class SetEntryRef(ValueRecord):
+    """A Set entry a step's trials read: the axis that places its Set, and the entry's authored key."""
+
+    axis: str
+    entry: str
+
+
+class SetInterventionKey(StrictModel):
+    """A Set entry's intervention as a trial record names it: where it acts, and the entry by its axis and authored key."""
+
+    address: ModelAddress
+    axis: str
+    entry: str
+
+    def to_text(self) -> str:
+        return canonical_json_v2_bytes(self.model_dump(mode="json")).decode("utf-8")
 
 
 class SetVariableChoices(ValueRecord):
@@ -138,6 +158,25 @@ type End = Annotated[Length | Rest | Until, Field(discriminator="kind")]
 type StoredEnd = Annotated[StoredLength | Rest | StoredUntil, Field(discriminator="kind")]
 
 
+def _paired_epoch_end(end: End, step_seconds: float) -> End:
+    match end:
+        case Length(length=LiteralValue(unit=unit, value=value) as length) if (
+            unit in UNITS and unit != "st" and UNITS[unit].dimensions == TIME and type(value) is not bool
+        ):
+            time, field = literal_time(length), "length"
+        case Until(limit=TimeValue(unit="s") as limit):
+            time, field = limit, "limit"
+        case _:
+            return end
+    try:
+        steps = length_steps(time, step_seconds)
+    except ValueError:
+        # The compiler reports the invalid length against the authored field.
+        return end
+    value = LiteralValue(value=steps, unit="st") if field == "length" else TimeValue(value=steps, unit="st")
+    return end.model_copy(update={field: value})
+
+
 class StoredTaskDraftError(ValueError):
     """A saved Task field whose draft value has no executable representation."""
 
@@ -231,6 +270,8 @@ class _SignalFields[CellsT, ExpressionT, WindowT, AddressT](ValueRecord):
     window: WindowT | None = Field(default=None, exclude_if=lambda value: value is None)
     intervention: AddressT | None = Field(default=None, exclude_if=lambda value: value is None)
     """The canonical Model address of the intervention this generated signal gates."""
+    set_entry: SetEntryRef | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The Set entry whose intervention this generated signal gates, where a Set entry's does."""
 
 
 class Signal(_SignalFields[tuple[Cell, ...], Expression, Window, str], _NamedTaskMember):
@@ -309,8 +350,7 @@ class ValidationTrialV2(ValueRecord):
 ValidationTrial = ValidationTrialV2
 
 
-class StoredValidationTrial(StoredFamilyMember):
-    label: str = Field(min_length=1)
+class StoredValidationTrial(StoredNamedFamilyMember):
     variables: dict[StoredMemberKey, StoredExpression] = Field(default_factory=dict)
     epoch_steps: dict[StoredMemberKey, StoredExpression] = Field(default_factory=dict)
 
@@ -410,9 +450,22 @@ class TaskDocument(ValueRecord):
             for field, group in (("variables", self.variables), ("epochs", self.epochs), ("signals", self.signals))
         })
 
-    def for_execution(self) -> "TaskDocument":
+    def with_paired_epoch_steps(self, step_seconds: float | UnresolvedValue | None) -> "TaskDocument":
+        """Write fixed epoch ends on the paired Model's sampled clock."""
+        if step_seconds is None or isinstance(step_seconds, UnresolvedValue):
+            return self
+        epochs = tuple(
+            epoch if (end := _paired_epoch_end(epoch.end, step_seconds)) is epoch.end
+            else epoch.model_copy(update={"end": end})
+            for epoch in self.epochs
+        )
+        if all(new is old for new, old in zip(epochs, self.epochs, strict=True)):
+            return self
+        return self.model_copy(update={"epochs": epochs})
+
+    def for_execution(self, *, step_seconds: float | UnresolvedValue | None = None) -> "TaskDocument":
         """Project a Task onto the fields and stable names used in scientific requests."""
-        return self.without_markers().with_member_keys_as_names()
+        return self.without_markers().with_member_keys_as_names().with_paired_epoch_steps(step_seconds)
 
     @property
     def condition_ids(self) -> tuple[str, ...]:

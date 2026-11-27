@@ -432,7 +432,7 @@ class Gain(Component):
     model_facts = ModelFacts(values=(ModelValue("gain", "gain", "source"),))
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"input": PortType(dtype="any")}, outputs={"output": PortType(dtype="any")}
+        inputs={"input": PortType(label="Input", dtype="any")}, outputs={"output": PortType(label="Output", dtype="any")}
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         instantaneous=True,
@@ -463,13 +463,13 @@ class Input(Component):
     config: ClassVar[type[BaseModel]] = _InputConfig
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"input": PortType(dtype="any")},
+        inputs={"input": PortType(label="Input", dtype="any")},
         outputs={},
         dynamic=DynamicPortPolicy(
             count_mode="names",
             fixed_input_ports=("input",),
             output_name_params=("output_port",),
-            dynamic_port_type=PortType(dtype="any"),
+            dynamic_port_type=PortType(label="Output", dtype="any"),
         ),
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
@@ -493,12 +493,12 @@ class Sum(Component):
 
     ports: ClassVar[Ports] = Ports(
         inputs={
-            "a": PortType(dtype="any"),
-            "b": PortType(dtype="any"),
-            "c": PortType(dtype="any"),
-            "d": PortType(dtype="any"),
+            "a": PortType(label="Operand A", dtype="any"),
+            "b": PortType(label="Operand B", dtype="any"),
+            "c": PortType(label="Operand C", dtype="any"),
+            "d": PortType(label="Operand D", dtype="any"),
         },
-        outputs={"output": PortType(dtype="any")},
+        outputs={"output": PortType(label="Output", dtype="any")},
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         instantaneous=True,
@@ -519,8 +519,8 @@ class Subtract(Component):
     model_facts = ModelFacts()
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"a": PortType(dtype="any"), "b": PortType(dtype="any")},
-        outputs={"out": PortType(dtype="any")},
+        inputs={"a": PortType(label="Operand A", dtype="any"), "b": PortType(label="Operand B", dtype="any")},
+        outputs={"out": PortType(label="Output", dtype="any")},
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         instantaneous=True,
@@ -538,8 +538,8 @@ class Multiply(Component):
     model_facts = ModelFacts()
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"a": PortType(dtype="any"), "b": PortType(dtype="any")},
-        outputs={"output": PortType(dtype="any")},
+        inputs={"a": PortType(label="Operand A", dtype="any"), "b": PortType(label="Operand B", dtype="any")},
+        outputs={"output": PortType(label="Output", dtype="any")},
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         instantaneous=True,
@@ -564,7 +564,7 @@ class Reshape(Component):
     config: ClassVar[type[BaseModel]] = _ReshapeConfig
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"input": PortType(dtype="vector")}, outputs={"output": PortType(dtype="array")}
+        inputs={"input": PortType(label="Input", dtype="vector")}, outputs={"output": PortType(label="Output", dtype="array")}
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         instantaneous=True,
@@ -587,8 +587,8 @@ class MatMul(Component):
     """Matrix multiply inputs ``a`` and ``b``."""
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"a": PortType(dtype="array"), "b": PortType(dtype="array")},
-        outputs={"out": PortType(dtype="array")},
+        inputs={"a": PortType(label="Operand A", dtype="array"), "b": PortType(label="Operand B", dtype="array")},
+        outputs={"out": PortType(label="Output", dtype="array")},
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         instantaneous=True,
@@ -617,7 +617,7 @@ class Scale(Component):
     config: ClassVar[type[BaseModel]] = _ScaleConfig
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"input": PortType(dtype="any")}, outputs={"output": PortType(dtype="any")}
+        inputs={"input": PortType(label="Input", dtype="any")}, outputs={"output": PortType(label="Output", dtype="any")}
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         instantaneous=True,
@@ -645,7 +645,7 @@ class Sigmoid(Component):
     """Apply a logistic sigmoid elementwise."""
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"input": PortType(dtype="any")}, outputs={"output": PortType(dtype="any")}
+        inputs={"input": PortType(label="Input", dtype="any")}, outputs={"output": PortType(label="Output", dtype="any")}
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         instantaneous=True,
@@ -668,7 +668,7 @@ class CallableActivation(GraphNode):
     """Apply one named activation elementwise without introducing parameters."""
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"input": PortType(dtype="any")}, outputs={"output": PortType(dtype="any")}
+        inputs={"input": PortType(label="Input", dtype="any")}, outputs={"output": PortType(label="Output", dtype="any")}
     )
 
     input_ports: ClassVar = tuple(ports.inputs)
@@ -749,12 +749,12 @@ class ElementwiseAffineModulator(Component):
 
     ports: ClassVar[Ports] = Ports(
         inputs={
-            "signal": PortType(dtype="vector"),
-            "modulator": PortType(dtype="vector"),
-            "scale": PortType(dtype="vector"),
-            "bias": PortType(dtype="vector"),
+            "signal": PortType(label="Signal", dtype="vector"),
+            "modulator": PortType(label="Modulator", dtype="vector"),
+            "scale": PortType(label="Scale", dtype="vector"),
+            "bias": PortType(label="Bias", dtype="vector"),
         },
-        outputs={"output": PortType(dtype="vector")},
+        outputs={"output": PortType(label="Output", dtype="vector")},
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         output_prototype_fn=elementwise_affine_output_prototype
@@ -819,7 +819,7 @@ class Saturation(Component):
     model_facts = ModelFacts()
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"input": PortType(dtype="any")}, outputs={"output": PortType(dtype="any")}
+        inputs={"input": PortType(label="Input", dtype="any")}, outputs={"output": PortType(label="Output", dtype="any")}
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         instantaneous=True,
@@ -843,8 +843,12 @@ class Clamp(Component):
 
     model_facts = ModelFacts()
     ports: ClassVar[Ports] = Ports(
-        inputs={port: PortType(dtype="any") for port in ("input", "low", "high")},
-        outputs={"output": PortType(dtype="any")},
+        inputs={
+            "input": PortType(label="Input", dtype="any"),
+            "low": PortType(label="Lower bound", dtype="any"),
+            "high": PortType(label="Upper bound", dtype="any"),
+        },
+        outputs={"output": PortType(label="Output", dtype="any")},
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         instantaneous=True,
@@ -861,7 +865,7 @@ class Constant(Component):
 
     model_facts = ModelFacts()
 
-    ports: ClassVar[Ports] = Ports(inputs={}, outputs={"output": PortType(dtype="any")})
+    ports: ClassVar[Ports] = Ports(inputs={}, outputs={"output": PortType(label="Output", dtype="any")})
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         output_prototype_fn=source_value_output_prototype
     )
@@ -890,7 +894,7 @@ class Ravel(Component):
     model_facts = ModelFacts()
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"input": PortType(dtype="any")}, outputs={"output": PortType(dtype="vector")}
+        inputs={"input": PortType(label="Input", dtype="any")}, outputs={"output": PortType(label="Output", dtype="vector")}
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         instantaneous=True,
@@ -935,7 +939,7 @@ class Ramp(_StepSource, Component):
 
     config: ClassVar[type[BaseModel]] = _RampConfig
 
-    ports: ClassVar[Ports] = Ports(inputs={}, outputs={"output": PortType(dtype="any")})
+    ports: ClassVar[Ports] = Ports(inputs={}, outputs={"output": PortType(label="Output", dtype="any")})
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         output_prototype_fn=step_source_output_prototype
     )
@@ -975,7 +979,7 @@ class Sine(_StepSource, Component):
 
     config: ClassVar[type[BaseModel]] = _SineConfig
 
-    ports: ClassVar[Ports] = Ports(inputs={}, outputs={"output": PortType(dtype="any")})
+    ports: ClassVar[Ports] = Ports(inputs={}, outputs={"output": PortType(label="Output", dtype="any")})
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         output_prototype_fn=step_source_output_prototype
     )
@@ -1026,7 +1030,7 @@ class Pulse(_StepSource, Component):
 
     config: ClassVar[type[BaseModel]] = _PulseConfig
 
-    ports: ClassVar[Ports] = Ports(inputs={}, outputs={"output": PortType(dtype="any")})
+    ports: ClassVar[Ports] = Ports(inputs={}, outputs={"output": PortType(label="Output", dtype="any")})
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         output_prototype_fn=step_source_output_prototype
     )
@@ -1080,7 +1084,7 @@ class Noise(Component):
 
     config: ClassVar[type[BaseModel]] = _NoiseConfig
 
-    ports: ClassVar[Ports] = Ports(inputs={}, outputs={"output": PortType(dtype="any")})
+    ports: ClassVar[Ports] = Ports(inputs={}, outputs={"output": PortType(label="Output", dtype="any")})
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         output_prototype_fn=noise_output_prototype
     )
@@ -1108,8 +1112,8 @@ class Spring(Component):
     """Linear spring: F = k * displacement."""
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"displacement": PortType(dtype="vector")},
-        outputs={"force": PortType(dtype="vector")},
+        inputs={"displacement": PortType(label="Displacement", dtype="vector")},
+        outputs={"force": PortType(label="Force", dtype="vector")},
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         instantaneous=True,
@@ -1130,7 +1134,7 @@ class Damper(Component):
     """Viscous damper: F = b * velocity."""
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"velocity": PortType(dtype="vector")}, outputs={"force": PortType(dtype="vector")}
+        inputs={"velocity": PortType(label="Velocity", dtype="vector")}, outputs={"force": PortType(label="Force", dtype="vector")}
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         instantaneous=True,
@@ -1163,8 +1167,8 @@ class DelayLine(Component):
     config: ClassVar[type[BaseModel]] = _DelayLineConfig
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"input": PortType(dtype="any")},
-        outputs={"output": PortType(dtype="any")},
+        inputs={"input": PortType(label="Input", dtype="any")},
+        outputs={"output": PortType(label="Output", dtype="any")},
         output_leaves={("output",): PassedSignal(("input",), "type")},
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
@@ -1229,7 +1233,7 @@ class LinearLayer(GraphNode):
     """Linear layer."""
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"input": PortType(dtype="vector")}, outputs={"output": PortType(dtype="vector")},
+        inputs={"input": PortType(label="Input", dtype="vector")}, outputs={"output": PortType(label="Output", dtype="vector")},
         required_inputs=("input",),
     )
 
@@ -1342,7 +1346,7 @@ class MLP(Component):
     config: ClassVar[type[BaseModel]] = _MLPConfig
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"input": PortType(dtype="vector")}, outputs={"output": PortType(dtype="vector")}
+        inputs={"input": PortType(label="Input", dtype="vector")}, outputs={"output": PortType(label="Output", dtype="vector")}
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         instantaneous=True,
@@ -1446,8 +1450,8 @@ class GRU(Component):
     config: ClassVar[type[BaseModel]] = _GRUConfig
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"input": PortType(dtype="vector"), "hidden": PortType(dtype="vector")},
-        outputs={"output": PortType(dtype="vector"), "hidden": PortType(dtype="vector")},
+        inputs={"input": PortType(label="Input", dtype="vector"), "hidden": PortType(label="Hidden state", dtype="vector")},
+        outputs={"output": PortType(label="Output", dtype="vector"), "hidden": PortType(label="Hidden state", dtype="vector")},
         required_inputs=("input",),
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
@@ -1533,14 +1537,14 @@ class LSTM(Component):
 
     ports: ClassVar[Ports] = Ports(
         inputs={
-            "input": PortType(dtype="vector"),
-            "hidden": PortType(dtype="vector"),
-            "cell": PortType(dtype="vector"),
+            "input": PortType(label="Input", dtype="vector"),
+            "hidden": PortType(label="Hidden state", dtype="vector"),
+            "cell": PortType(label="Cell state", dtype="vector"),
         },
         outputs={
-            "output": PortType(dtype="vector"),
-            "hidden": PortType(dtype="vector"),
-            "cell": PortType(dtype="vector"),
+            "output": PortType(label="Output", dtype="vector"),
+            "hidden": PortType(label="Hidden state", dtype="vector"),
+            "cell": PortType(label="Cell state", dtype="vector"),
         },
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
@@ -1617,14 +1621,14 @@ class Concatenate(Component):
 
     ports: ClassVar[Ports] = Ports(
         inputs={},
-        outputs={"output": PortType(dtype="vector")},
+        outputs={"output": PortType(label="Output", dtype="vector")},
         dynamic=DynamicPortPolicy(
             count_param="n_inputs",
             count_mode="integer",
             direction="input",
             fixed_output_ports=("output",),
             generated_name_template="in_{index}",
-            dynamic_port_type=PortType(dtype="vector"),
+            dynamic_port_type=PortType(label="Input", dtype="vector"),
             auto_resize_minimum=2,
             concatenate_to_output="output",
         ),
@@ -1685,7 +1689,7 @@ class Split(Component):
     config: ClassVar[type[BaseModel]] = _SplitConfig
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"input": PortType(dtype="vector")},
+        inputs={"input": PortType(label="Input", dtype="vector")},
         outputs={},
         dynamic=DynamicPortPolicy(
             count_param="sizes",
@@ -1693,7 +1697,7 @@ class Split(Component):
             direction="output",
             fixed_input_ports=("input",),
             generated_name_template="out_{index}",
-            dynamic_port_type=PortType(dtype="vector"),
+            dynamic_port_type=PortType(label="Output", dtype="vector"),
         ),
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
@@ -1752,11 +1756,11 @@ class Switch(Component):
 
     ports: ClassVar[Ports] = Ports(
         inputs={
-            "condition": PortType(dtype="any"),
-            "true_input": PortType(dtype="any"),
-            "false_input": PortType(dtype="any"),
+            "condition": PortType(label="Condition", dtype="any"),
+            "true_input": PortType(label="Input when true", dtype="any"),
+            "false_input": PortType(label="Input when false", dtype="any"),
         },
-        outputs={"output": PortType(dtype="any")},
+        outputs={"output": PortType(label="Output", dtype="any")},
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         instantaneous=True,
@@ -1803,7 +1807,7 @@ class DeadZone(Component):
     config: ClassVar[type[BaseModel]] = _DeadZoneConfig
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"input": PortType(dtype="any")}, outputs={"output": PortType(dtype="any")}
+        inputs={"input": PortType(label="Input", dtype="any")}, outputs={"output": PortType(label="Output", dtype="any")}
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         instantaneous=True,
@@ -1869,7 +1873,7 @@ class RateLimiter(Component):
     config: ClassVar[type[BaseModel]] = _RateLimiterConfig
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"input": PortType(dtype="vector")}, outputs={"output": PortType(dtype="vector")}
+        inputs={"input": PortType(label="Input", dtype="vector")}, outputs={"output": PortType(label="Output", dtype="vector")}
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         output_prototype_fn=stateful_vector_output_prototype

@@ -71,7 +71,7 @@ def test_normalization_materializes_external_dynamic_ports_from_explicit_registr
     class VariableOutputs(Component):
         sizes: list[int]
         ports: ClassVar = Ports(
-            inputs={"input": PortType(dtype="vector")},
+            inputs={"input": PortType(label="Input", dtype="vector")},
             outputs={},
             dynamic=DynamicPortPolicy.model_validate({
                 "count_param": "sizes",
@@ -79,7 +79,7 @@ def test_normalization_materializes_external_dynamic_ports_from_explicit_registr
                 "direction": "output",
                 "fixed_input_ports": ["input"],
                 "generated_name_template": "result_{index}",
-                "dynamic_port_type": {"dtype": "vector"},
+                "dynamic_port_type": {"label": "Result", "dtype": "vector"},
             }),
         )
 

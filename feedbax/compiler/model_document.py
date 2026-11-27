@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import ShapeDtypeStruct
 
-from feedbax.builtins.mechanics.linear_state_space import LinearStateSpace, linear_state_space_output_prototype
+from feedbax.builtins.mechanics.linear_state_space import LinearStateSpacePlant, linear_state_space_output_prototype
 from feedbax.component_registry import ComponentRegistry
 from feedbax.component_registry.declarations import DeclaredComponent, split_lowering_metadata
 from feedbax.compiler.resolution import GraphParameterResolution, resolve_graph_parameters
@@ -299,7 +299,7 @@ class _Lower:
                 size = definition.params.model.model_fields["hidden_size"].default
             shape = shape_of((size,))
             units = "1"
-        if end.port == "state" and definition is not None and issubclass(definition.params.runtime_type, LinearStateSpace):
+        if end.port == "state" and definition is not None and issubclass(definition.params.runtime_type, LinearStateSpacePlant):
             prototype = linear_state_space_output_prototype(definition.params.default_params | component.fields, {})["state"]
             return _Signal(prototype.shape, prototype.dtype.name, "1")
         if isinstance(interior, PhysicalInterior) and interior.physical_domain == "planar_multibody":

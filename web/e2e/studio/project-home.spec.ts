@@ -1,4 +1,7 @@
-import { expect, test } from './fixtures/studio';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { expect, folderChoice, test } from './fixtures/studio';
+import { runPython } from './fixtures/python';
 import type { StudioProjectList } from '../../src/generated/studioContracts';
 import { runProjectFixture } from './fixtures/canonicalTrain';
 
@@ -66,12 +69,49 @@ test('an example makes a named copy that opens, and Delete removes a filtered ro
   expect((await listed()).some(({ name }) => name === 'reach_copy')).toBe(false);
 });
 
-test('Open Folder is offered only by the desktop start window, and asks it for the picker', async ({ page }) => {
-  await page.goto('/');
+// Catches a browser-served Studio with no Open Folder, a cancelled dialog read as a failure, a folder opened by copy or
+// missing from the list, and Remove from List deleting the folder or leaving its row.
+test('Open Folder opens a chosen folder in place and lists it until it is removed from the list', async ({ page, request, studio }) => {
+  const listed = async () => (await (await request.get('/api/projects')).json() as StudioProjectList).projects;
   const start = page.getByRole('dialog', { name: 'Studio', exact: true });
-  await expect(start.getByRole('button', { name: 'Examples', exact: true })).toBeVisible();
-  await expect(start.getByRole('button', { name: 'Open Folder', exact: true })).toHaveCount(0);
+  const openFolder = start.getByRole('button', { name: 'Open Folder', exact: true });
+  const opening = () => page.waitForResponse((response) => response.url().endsWith('/api/projects/open-folder'));
+  await rm(folderChoice(studio.home), { force: true });
+  await page.goto('/');
+  const cancelled = opening();
+  await openFolder.click();
+  expect((await cancelled).status()).toBe(204);
+  await expect(openFolder).toBeEnabled();
+  await expect(start.getByRole('alert')).toHaveCount(0);
 
+  const plain = join(studio.home, 'elsewhere', 'plain');
+  await mkdir(plain, { recursive: true });
+  await writeFile(folderChoice(studio.home), plain);
+  await openFolder.click();
+  await expect(start.getByRole('alert')).toBeVisible();
+
+  const folder = join(studio.home, 'elsewhere', 'opened_here');
+  await runPython({ path: 'web/e2e/studio/fixtures/folder_project.py' }, ['seed', folder]);
+  await writeFile(folderChoice(studio.home), folder);
+  await openFolder.click();
+  await expect(page.getByRole('tree', { name: 'Steps', exact: true })).toBeVisible();
+  const opened = (await listed()).find((project) => project.folder.endsWith('/elsewhere/opened_here'))!;
+  expect(new URL(page.url()).searchParams.get('project')).toBe(opened.project_id);
+
+  await page.goto('/');
+  const table = start.getByRole('table', { name: 'Projects', exact: true });
+  const row = table.getByRole('row', { name: /opened_here/ });
+  await row.hover();
+  await row.getByRole('button', { name: 'Project opened_here', exact: true }).click();
+  await expect(page.getByRole('menuitem', { name: 'Delete' })).toHaveCount(0);
+  await page.getByRole('menuitem', { name: 'Remove from List', exact: true }).click();
+  await expect(row).toHaveCount(0);
+  expect((await listed()).some(({ project_id }) => project_id === opened.project_id)).toBe(false);
+  expect(JSON.parse(await runPython({ path: 'web/e2e/studio/fixtures/folder_project.py' }, ['read', folder])).batch)
+    .toBeGreaterThan(0);
+});
+
+test('The desktop start window\'s own host chooses the folder', async ({ page }) => {
   await page.addInitScript(() => {
     const counted = window as Window & { picked?: number };
     Object.defineProperty(window, '__FEEDBAX_STUDIO_START__', {
@@ -79,7 +119,7 @@ test('Open Folder is offered only by the desktop start window, and asks it for t
     });
     counted.picked = 0;
   });
-  await page.reload();
-  await start.getByRole('button', { name: 'Open Folder', exact: true }).click();
+  await page.goto('/');
+  await page.getByRole('dialog', { name: 'Studio', exact: true }).getByRole('button', { name: 'Open Folder', exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as Window & { picked?: number }).picked)).toBe(1);
 });

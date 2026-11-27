@@ -441,6 +441,7 @@ from feedbax.contracts.studio_project import (
     StudioProjectDocument,
     StudioProjectExamples,
     StudioProjectList,
+    StudioOpenedFolder,
     StudioProjectNew,
     StudioProjectPlanChanged,
     StudioProjectPatch,
@@ -466,8 +467,8 @@ from feedbax.contracts.training_document import TrainingDocument
 from feedbax.contracts.request_specs import DocumentTrainingConfig, SynthesisRequestSpec, TrainContinuation, TrialDocuments
 from feedbax.contracts.synthesis import SynthesisStepPayload
 from feedbax.contracts.task_document import (
-    BLANK_STORED_TASK, BLANK_TASK, STORED_TASK_DOCUMENT_SCHEMA_ID, PythonTaskSelection, StoredTaskDocument,
-    TaskDocument,
+    BLANK_STORED_TASK, BLANK_TASK, STORED_TASK_DOCUMENT_SCHEMA_ID, PythonTaskSelection, SetInterventionKey,
+    StoredTaskDocument, TaskDocument,
 )
 from feedbax.contracts.studio_trials import (
     StudioRelatePoint, StudioRelatePort, StudioTrialAuthoring, StudioTrialAuthoringRequest,
@@ -554,6 +555,7 @@ AUTHORED_CONTRACT_MODELS = (
     StoredModelDocument,
     SetDocument,
     SetEntry,
+    SetInterventionKey,
     PythonTaskSelection,
     ObjectiveDocument,
     Window,
@@ -617,6 +619,7 @@ AUTHORED_CONTRACT_MODELS = (
     StudioProjectDocument,
     StudioProjectExamples,
     StudioProjectList,
+    StudioOpenedFolder,
     StudioProjectNew,
     StudioProjectPlanChanged,
     StudioProjectWindowMap,
@@ -1544,9 +1547,9 @@ def generate() -> str:
         f"{authored_types}\n\n"
         f"export const acausalReportDefaults = {json.dumps(acausal_report_defaults, indent=2)};\n\n"
         f"export const blankTask = {json.dumps(BLANK_TASK.model_dump(mode='json'), indent=2)};\n"
-        f"export const blankStoredModel = {json.dumps(stored_project_value(blank_stored_model), indent=2)};\n"
-        f"export const blankStoredTask = {json.dumps(stored_project_value(BLANK_STORED_TASK), indent=2)};\n"
-        f"export const blankStoredObjective = {json.dumps(stored_project_value(blank_stored_objective), indent=2)};\n\n"
+        f"export const blankStoredModel = {json.dumps(stored_project_value(blank_stored_model), indent=2)} as const satisfies StoredModelDocument;\n"
+        f"export const blankStoredTask = {json.dumps(stored_project_value(BLANK_STORED_TASK), indent=2)} as const satisfies StoredTaskDocument;\n"
+        f"export const blankStoredObjective = {json.dumps(stored_project_value(blank_stored_objective), indent=2)} as const satisfies StoredObjectiveDocument;\n\n"
         f"export const modelDocumentSchemaId = {json.dumps(STORED_MODEL_DOCUMENT_SCHEMA_ID)};\n"
         f"export const taskDocumentSchemaId = {json.dumps(STORED_TASK_DOCUMENT_SCHEMA_ID)};\n"
         f"export const objectiveDocumentSchemaId = {json.dumps(STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID)};\n"

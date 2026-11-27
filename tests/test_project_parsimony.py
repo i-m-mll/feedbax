@@ -2,19 +2,26 @@
 
 from collections.abc import Callable, Mapping
 from copy import deepcopy
+from dataclasses import replace
 from functools import partial, reduce
 import json
 from operator import getitem
 from pathlib import Path
-from typing import get_args
+from typing import Annotated, get_args
 
-from pydantic import ValidationError
+import jax.numpy as jnp
+import numpy as np
+from fastapi.testclient import TestClient
+from pydantic import Field, ValidationError
 import pytest
 
+from feedbax.application import stored_regions
+from feedbax.application.composition import load_application
 from feedbax.application.project_parsimony import authored_key_paths, project_file_meaning, without_authored_key
 from feedbax.application.project_writer import dump_text_project, stored_defaults_manifest, write_project_file
 from feedbax.application.stored_regions import StoredRegionRegistries, compose_document
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
+from feedbax.contracts.base import StrictModel
 from feedbax.contracts.canonical_json import CanonicalJsonError, canonical_json_v2_bytes
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
 from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID, StoredFigureDocument
@@ -32,12 +39,23 @@ from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCo
 from feedbax.contracts.project_storage import (
     stored_document_models, stored_keyed_collection, stored_project_value,
 )
+from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.rollout import ROLLOUT_TYPE
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
+from feedbax.contracts.studio_authoring import StudioAuthoringChange, StudioAuthoringSequence
 from feedbax.contracts.studio_project import PresentationDocument
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID
-from feedbax.planner.project_plan import project_variants
+from feedbax.contracts.train_settings import normalize_train_method
+from feedbax.examples import load_shipped_projects
+from feedbax.planner.project_plan import compile_project, project_variants
+from feedbax.plugins.declarations import DistributionSource, callable_declaration
+from feedbax.runtime.graph import Graph
+from feedbax.studio.authoring import project_train_fields
+from feedbax.studio.selection import StoredEdit, TrainSelection
+from feedbax.training.method_runtime import initialize_method
+from feedbax.training.methods import TrainingMethodRegistry, TrainingState, training_method
+from feedbax.web import app as studio_app
 from tests.support.python_task import REACHING_TASK, reaching_python_task  # noqa: F401
 
 _SHA = "d" * 64
@@ -185,6 +203,148 @@ def _verify_essential_keys(files, root, observe, expected):
             assert changed != expected, f"{relative} repeats a default at {path}"
 
 
+class _PriceSettings(StrictModel):
+    knots: list[Annotated[float, Field(gt=0.0)]] = Field(min_length=2)
+    ratio: float = Field(default=0.5, gt=0.0, title="Target ratio")
+
+
+class _SequenceSettings(StrictModel):
+    prices: _PriceSettings
+
+
+def _sequence_start(settings: _SequenceSettings, graph, _key):
+    return TrainingState(graph, jnp.dot(jnp.asarray(settings.prices.knots), jnp.array([1, 4, 2])))
+
+
+@training_method(settings=_SequenceSettings, init=_sequence_start, label="Sequence witness")
+def _sequence_update(state, _context):
+    return state, {}
+
+
+@pytest.fixture
+def sequence_method(monkeypatch):
+    registry = TrainingMethodRegistry()
+    key = "sequence_fixture.update"
+    registry.register_declaration(
+        _sequence_update, callable_declaration(_sequence_update),
+        key=key, source=DistributionSource("sequence_fixture", "sequence-fixture", "0.0.1"),
+    )
+    app = load_application()
+    registered = replace(app, bundle=replace(app.bundle, training_methods=registry))
+
+    async def supply_application():
+        return registered
+
+    monkeypatch.setattr(stored_regions, "load_application", lambda: registered)
+    monkeypatch.setattr(studio_app, "compose_application", supply_application)
+    return key, registry
+
+
+@pytest.mark.parametrize("placement", ["step", "document"])
+def test_train_settings_rule_stays_compact_and_round_trips(tmp_path, sequence_method, placement):
+    key, _ = sequence_method
+
+    def saved(count):
+        text = f"geomspace(0.02, 1, {count})"
+        payload = {"method": key, "settings": {"prices": {"knots": text, "ratio": 0.5}}}
+        if placement == "document":
+            document = RootDocument(schema="feedbax.spec.training_document", label="Sequence settings",
+                                    payload=payload | {"training_config": {"batch_size": 1}})
+            project = Project(documents={"training": document})
+            path, fields = "documents/training.json", ("payload", "settings", "prices")
+        else:
+            step = Step.model_validate({"label": "Train", "kind": "train", "base": {"inline": (
+                _STEP_FIXTURES["train"] | payload
+            )}})
+            project = Project(steps={"train": step})
+            path, fields = "steps/train.json", ("base", "inline", "settings", "prices")
+        files = _verify_parsimony(tmp_path, project)
+        assert reduce(getitem, fields, json.loads(files[path])) == {"knots": text}
+        return len(files[path])
+
+    assert saved(1000) - saved(10) == 2
+
+
+def _sequence_project(key, knots):
+    project = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
+    train = project["steps"]["simple-reaches"]
+    project["steps"] = {"train": train}
+    train["base"]["inline"].update(method=key, settings={"prices": {"knots": knots}})
+    return Project.model_validate(project)
+
+
+def test_train_sequence_rule_runs_as_the_same_typed_values_as_a_list(sequence_method):
+    key, registry = sequence_method
+    spelling = "geomspace(0.25, 1, 3)"
+    with_rule = _sequence_project(key, spelling)
+    writes = []
+
+    def store(patches):
+        writes.extend(patches)
+        return StoredEdit([])
+
+    projection = project_train_fields(
+        with_rule, "train", registry, StudioAuthoringChange(field="/settings/prices/knots", value="1..3"),
+        TrainSelection((), None, None, False, store),
+    )
+    field = next(field for field in projection.fields if field.id == "/settings/prices/knots")
+    assert isinstance(field.control, StudioAuthoringSequence)
+    assert field.value == spelling
+    edit, = writes
+    assert (edit.path, edit.value) == ("settings.prices.knots", "1..3")
+
+    ruled = compile_project(with_rule, training_methods=registry)
+    listed = compile_project(_sequence_project(key, [0.25, 0.5, 1.0]), training_methods=registry)
+    assert not ruled.diagnostics and not listed.diagnostics
+    run, = ruled.runs
+    assert run.request_id == listed.runs[0].request_id
+    spec = decode_request(ruled.requests[run.request_id], ruled.documents.__getitem__).spec
+    _, method, settings = normalize_train_method(spec, registry)
+    initialized = initialize_method(method, settings, models=(Graph(nodes={}),), seed=0, replica_ids=("0",))
+    np.testing.assert_array_equal(initialized.extra, [4.25])
+
+
+def test_train_refuses_invalid_rule_and_scalar_edits_and_locates_seeded_values(tmp_path, monkeypatch, host, sequence_method):
+    key, _ = sequence_method
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    root = tmp_path / "sequence-fixture"
+    project = _sequence_project(key, "geomspace(0.25, 1, 3)")
+    config = ProjectConfiguration(project="sequence-fixture", store="results")
+    for relative, data in dump_text_project(project, config).items():
+        file = root / relative
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(data)
+    step = root / "steps/train.json"
+    original = step.read_bytes()
+    route = "/api/projects/sequence-fixture"
+    with TestClient(studio_app.create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        snapshot = client.get(route).json()
+        revision = snapshot["revision"]
+        for field, invalid in (("knots", "linspace(-1, 1, 3)"), ("ratio", -1)):
+            refused = client.post(f"{route}/authoring/train/train", json={
+                "revision": revision,
+                "change": {"field": f"/settings/prices/{field}", "value": invalid},
+            })
+            assert refused.status_code == 422, refused.text
+            assert "files" not in refused.json()
+            reason = refused.json()["detail"]
+            assert reason and f"prices.{field}" not in reason
+            assert step.read_bytes() == original
+
+        for field, invalid in (("knots", "linspace(-1, 1, 3)"), ("ratio", -1)):
+            seeded = json.loads(original)
+            seeded["base"]["inline"]["settings"]["prices"][field] = invalid
+            step.write_text(json.dumps(seeded))
+            seeded_revision = client.get(route).json()["revision"]
+            response = client.get(f"{route}/train-runs", params={"revision": seeded_revision, "window_map": True})
+            assert response.status_code == 200, response.text
+            plan = response.json()["window_map"]
+            assert not plan["requests"]
+            problem, = (problem for problem in plan["problems"] if problem["step"] == "train")
+            assert problem["place"]["part"] == "method"
+            assert problem["place"]["setting"] == f"prices.{field}"
+
+
 @pytest.mark.usefixtures("reaching_python_task")
 @pytest.mark.parametrize("schema", sorted(stored_document_models()))
 def test_each_registered_document_has_a_parsimonious_file(tmp_path, schema):
@@ -210,13 +370,13 @@ def test_each_inline_step_has_a_parsimonious_file(tmp_path, kind):
         "label": "Sample", "type": {"base": "real"}, "value": None,
     }}}, ("variables", "sample", "value"), "choice({rule})", id="sequence-expression"),
     pytest.param(STORED_TASK_DOCUMENT_SCHEMA_ID, _TASK | {"validation_trials": {"reach": {
-        "label": "Reach {k}", "over": {"k": None},
+        "label": "Reach", "over": {"k": None},
     }}}, ("validation_trials", "reach", "over", "k"), "{rule}", id="trial-family"),
     pytest.param(STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID, {"id": "score", "terms": {"effort": {
         "label": "Effort", "measure": "k", "over": {"k": None},
     }}}, ("terms", "effort", "over", "k"), "{rule}", id="objective-family"),
     pytest.param(SET_DOCUMENT_SCHEMA_ID, {"entries": {"shift": {
-        "label": "Shift {k}", "over": {"k": None},
+        "label": "Shift", "over": {"k": None},
     }}}, ("entries", "shift", "over", "k"), "{rule}", id="set-family"),
 ])
 def test_rule_storage_grows_only_with_count_digits(tmp_path, schema, payload, path, expression, sequence):
