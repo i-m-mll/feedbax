@@ -21,12 +21,7 @@ from feedbax.contracts.effective_success import (
 )
 from feedbax.contracts.jobs import JobReceipt
 from feedbax.contracts.live_evaluate import BoundLiveEvaluationPoint, ScoredEvaluationPoint
-from feedbax.contracts.manifest import (
-    EvaluationRunManifest,
-    EvaluationRunSpec,
-    SpecPayload,
-    normalize_manifest_spec_payloads,
-)
+from feedbax.contracts.manifest import EvaluationRunManifest
 from feedbax.contracts.model_checkpoint import SemanticModelEncoding
 from feedbax.contracts.loaded_model import ImportedModelSource, decode_imported_model_document
 from feedbax.contracts.model_input import CheckpointModelSource, InitialModelSource, SynthesizedModelSource, read_document_input
@@ -52,7 +47,6 @@ from feedbax.persistence.evaluation_subject import read_terminal_train_subject, 
 from feedbax.application.composition import load_application
 from feedbax.host.model_input import ImportedModelWeights, prepare_model_task, reconstruct_model
 from feedbax.persistence.canonical_evaluate import (
-    ROLLOUT_TYPE,
     ROLLOUT_JAX_BACKEND,
     ROLLOUT_JAX_ENABLE_X64,
     STATES_MEDIA_TYPE,
@@ -768,7 +762,7 @@ def main(argv: Sequence[str]) -> int:
         store = ImmutableArtifactBlobProvider(request.manifest_root)
         computation = EvaluationComputation(store)
         record_computation(computation.snapshot)
-        spec, params, subject = decode_rollout_request(
+        _, params, subject = decode_rollout_request(
             request.request_id, store.get_object(request.canonical_request.request)
         )
         if subject != request.canonical_request.subject:
@@ -829,25 +823,21 @@ def main(argv: Sequence[str]) -> int:
             if result is None or stop.exists():
                 return events.result(_Result("stopped"))
             dataset, summary, effective = result
-            effective_metadata = {
-                "effective_binding": effective.model_dump(mode="json"),
-                "effective_binding_sha256": effective.digest(),
-            } if effective is not None else {}
+            effective_metadata = {}
             if is_series:
                 effective_metadata["placement"] = "live" if "live_evaluation_points" in binding else "ordinary"
             events.phase("finalizing")
-            projection = EvaluationRunSpec(
-                evaluation_type=ROLLOUT_TYPE, training_run_ids=[parent.id for parent in train],
-                inputs=provenance.parents, params=spec.params,
-            )
             with store._exclusive_lock():
                 ref = publish_dataset(store, dataset)
+                resolved = (
+                    store.store_object(canonical_json_v2_bytes(effective.model_dump(mode="json")))
+                    if effective is not None else None
+                )
                 manifest = EvaluationRunManifest(
                     id=evaluation_manifest_id(job_id),
                     status="completed",
-                    evaluation_spec=SpecPayload(
-                        kind="EvaluationRunSpec", inline=projection.model_dump(mode="json"),
-                    ),
+                    request=request.canonical_request.request,
+                    resolved_binding=resolved,
                     input_training_runs=train,
                     loaded_model=loaded_model,
                     model_origin=model_origin,
@@ -861,15 +851,10 @@ def main(argv: Sequence[str]) -> int:
                         ),
                     ],
                     summary_metrics=summary,
-                    metadata={
-                        "request_id": request.request_id,
-                        "canonical_request": request.canonical_request.request.model_dump(mode="json"),
-                        **effective_metadata,
-                    },
+                    metadata=effective_metadata,
                 )
-                normalized = normalize_manifest_spec_payloads(manifest)
                 manifest_ref = store.bind_manifest(
-                    manifest.kind, manifest.id, normalized.model_dump_json(exclude_none=True).encode(),
+                    manifest.kind, manifest.id, manifest.model_dump_json(exclude_none=True).encode(),
                 )
                 store.register_root(ContentRootRecord(
                     root_id=manifest.id,
@@ -877,6 +862,7 @@ def main(argv: Sequence[str]) -> int:
                     targets=(
                         ContentRetentionTarget(ref_kind="manifest", manifest=manifest_ref),
                         ContentRetentionTarget(ref_kind="object", object=ref.object_ref),
+                        *((ContentRetentionTarget(ref_kind="object", object=resolved),) if resolved is not None else ()),
                     ),
                 ))
         receipt = JobReceipt(manifest_id=manifest.id, manifest_sha256=manifest_ref.object.sha256)

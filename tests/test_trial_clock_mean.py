@@ -334,13 +334,12 @@ def test_stacked_figure_matches_the_bound_member_with_repeated_trial_ids(unequal
 def test_loaded_linear_state_replay_poses_and_averages_retained_replicates(
     tmp_path, unequal_epochs, saved_evaluation, monkeypatch,
 ):
-    from types import SimpleNamespace
-
     from feedbax.component_registry import ComponentRegistry
     from feedbax.contracts.artifact_custody import ContentTree, ContentTreeFile
     from feedbax.contracts.loaded_model import ImportedModelSource, encode_imported_model_document
     from feedbax.contracts.model_input import encode_document_input
     from feedbax.contracts.project import Project
+    from feedbax.contracts.rollout import RolloutParameters
     from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.studio.scene_geometry import prepare_scene_geometry
@@ -362,12 +361,12 @@ def test_loaded_linear_state_replay_poses_and_averages_retained_replicates(
         kind="imported", model=model_pin, weights=tree, encoding={"descriptor_sha256": "a" * 64},
     ))
     assert store.store_object(raw).sha256 == ref.sha256
-    manifest = SimpleNamespace(evaluation_spec=SimpleNamespace(inline={
-        "evaluation_type": "feedbax.rollout", "params": {"seed": 0, "trials": list(_TRIALS), "variation": [
+    params = RolloutParameters.model_validate(
+        {"seed": 0, "trials": list(_TRIALS), "variation": [
             {"path": "graph.nodes.plant.params.pos_slice", "op": "replace", "value": [1, 3]},
         ]},
-    }))
-    monkeypatch.setattr(saved_evaluation, "_verified_manifest", lambda _: (manifest, ref))
+    )
+    monkeypatch.setattr(saved_evaluation, "_verified_manifest", lambda _: (None, params, ref))
     descriptor = unequal_epochs.descriptor
     vector = "/v1/model/state/plant/vector"
     samples = unequal_epochs.data(_POSITION)

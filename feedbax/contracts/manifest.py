@@ -45,12 +45,13 @@ from feedbax.contracts.base import (
     authenticated_manifest_ref_metadata as authenticated_manifest_ref_metadata,
 )
 from feedbax.contracts.strict_json import strict_json_loads
+from feedbax.contracts.artifact_custody import ContentObjectRef
 
 SCHEMA_VERSION = "feedbax.manifest.v1"
 PROVIDER_VERSION = "feedbax-provider.v1"
 TRAINING_RUN_MATRIX_DELTA_SPEC_SCHEMA_ID = "feedbax.spec.training_run_matrix_delta"
 TRAINING_RUN_MATRIX_DELTA_SPEC_SCHEMA_VERSION = "feedbax.spec.training_run_matrix_delta.v1"
-EVALUATION_RUN_MANIFEST_SCHEMA_VERSION = "feedbax.manifest.evaluation_run.v2"
+EVALUATION_RUN_MANIFEST_SCHEMA_VERSION = "feedbax.manifest.evaluation_run.v3"
 TRAINING_RUN_CERTIFICATION_SCHEMA_ID = "feedbax.manifest.training_run_certification"
 TRAINING_RUN_CERTIFICATION_SCHEMA_VERSION = "feedbax.manifest.training_run_certification.v1"
 TRAINING_RUN_CERTIFICATION_REJECTED_VERSIONS = ("feedbax.manifest.training_run_certification.v0",)
@@ -381,8 +382,9 @@ class EvaluationRunSpec(StrictModel):
 
 class EvaluationRunManifest(BaseManifest):
     kind: Literal["EvaluationRunManifest"] = "EvaluationRunManifest"
-    schema_version: Literal["feedbax.manifest.evaluation_run.v2"] = EVALUATION_RUN_MANIFEST_SCHEMA_VERSION
-    evaluation_spec: SpecPayload
+    schema_version: Literal["feedbax.manifest.evaluation_run.v3"] = EVALUATION_RUN_MANIFEST_SCHEMA_VERSION
+    request: ContentObjectRef
+    resolved_binding: ContentObjectRef | None = Field(default=None, exclude_if=lambda value: value is None)
     input_training_runs: list[ParentRef] = Field(default_factory=list)
     loaded_model: ImportedModelProvenance | None = Field(default=None, exclude_if=lambda value: value is None)
     model_origin: ModelOrigin | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -578,7 +580,6 @@ SPEC_PAYLOAD_FIELDS_BY_MANIFEST_KIND: dict[str, tuple[str, ...]] = {
         "task_spec",
         "task_binding_spec",
     ),
-    "EvaluationRunManifest": ("evaluation_spec",),
     "CheckpointSelectionManifest": ("selection_spec",),
 }
 

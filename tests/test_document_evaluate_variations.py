@@ -21,7 +21,7 @@ from feedbax.contracts.objective_document import ObjectiveTerm, StoredObjectiveD
 from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.request_identity import decode_request
-from feedbax.contracts.rollout import ResolvedRolloutBinding, RolloutParameters
+from feedbax.contracts.rollout import RolloutParameters
 from feedbax.contracts.semantic_values import semantic_key
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.contracts.task_document import Cell, Signal, StoredTaskDocument
@@ -30,6 +30,8 @@ from feedbax.builtins.mechanics.muscles.thelen_muscle import RigidTendonHillMusc
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.contracts.rollout import CannotRun
 from feedbax.host.method_checkpoint import read_method_checkpoint
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.canonical_evaluate import read_resolved_evaluation
 from feedbax.training.evaluation_variant import resolve_evaluation_variant, validate_evaluation_source
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import read_settled_project_plan
@@ -508,9 +510,9 @@ def test_saved_curl_addition_binds_resolved_inputs_and_refuses_learned_edit(host
         (edge,) = settled(item.job_id)["edges"]
         assert edge["binding"]["terminal"]["receipt"] == train_outcome["store_success"]
         result = jobs.read_evaluation_result(project=snapshot.project_id, store=snapshot.store_path, job_id=item.job_id)
-        metadata = result._manifest().metadata
-        binding = ResolvedRolloutBinding.model_validate(metadata["effective_binding"])
-        assert binding.digest() == metadata["effective_binding_sha256"]
+        manifest = result._manifest()
+        binding = read_resolved_evaluation(ImmutableArtifactBlobProvider(snapshot.store_path), manifest)
+        assert binding is not None
         assert binding.seed == 731 and binding.trial_policy == "paired"
         (member,) = binding.members
         assert member.model_tree == slot.tree.descriptor.sha256 and member.coordinate == 2
