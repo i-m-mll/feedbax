@@ -151,16 +151,21 @@ def evaluation_subject_objects(
                 claim.receipt, checkpoint.transaction, checkpoint.train_binding,
                 claim.producer.object, *claim.producer.documents,
             )
+            raw = store.get_object(claim.receipt)
+            ranked = rank_train_metric(store, raw, JobReceipt(
+                manifest_id=training_run_manifest_id(claim.attempt), manifest_sha256=claim.receipt.sha256,
+            ), claim.attempt, reference.metric)
+            scores.append(ranked.value)
+            refs += ranked.references
             if visitors is not None:
                 for ref in refs:
                     visitors.object(ref)
-            raw = store.get_object(claim.receipt)
-            scores.append(rank_train_metric(raw, JobReceipt(
-                manifest_id=training_run_manifest_id(claim.attempt), manifest_sha256=claim.receipt.sha256,
-            ), claim.attempt, reference.metric))
             transaction, spec = read_retained_checkpoint(store, checkpoint, claim.producer)
             receipt = _verify_terminal(store, claim.receipt, checkpoint, spec.target_total)
-            if transaction.clock.completed_updates != spec.target_total:
+            if (
+                transaction.clock.completed_updates != spec.target_total
+                or transaction.metrics_prefix != ranked.references[0]
+            ):
                 raise ValueError("Best score is detached from its admitted Train execution")
             if receipt.inherited_terminal_checkpoint is not None:
                 resume = StoredTrainBinding.model_validate_json(store.get_object(checkpoint.train_binding)).resume

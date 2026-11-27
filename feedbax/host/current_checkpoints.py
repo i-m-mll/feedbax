@@ -255,10 +255,10 @@ class CurrentCheckpoints:
                 raise _SelectionUnavailable(f"{request} lacks current authenticated evidence for {rule.metric!r}")
             ref = claim.receipt
             scores[request] = rank_train_metric(
-                self.view.store.get_object(ref),
+                self.view.store, self.view.store.get_object(ref),
                 JobReceipt(manifest_id=training_run_manifest_id(claim.attempt), manifest_sha256=ref.sha256),
                 claim.attempt, rule.metric,
-            )
+            ).value
             manifest, _ = read_retained_checkpoint(self.view.store, claim.checkpoint, claim.producer)
             product = model_product(manifest)
             verify_success_content(self.view.store, product)

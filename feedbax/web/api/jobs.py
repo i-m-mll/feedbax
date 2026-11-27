@@ -7,6 +7,8 @@ from time import monotonic
 from typing import Annotated
 from uuid import UUID
 
+import orjson
+
 from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
@@ -351,9 +353,10 @@ def train_metric_history(
     project: Annotated[str, Query(min_length=1)],
     intervals: Annotated[int, Query(ge=1, le=MAX_TRAIN_METRIC_INTERVALS)],
     request: Request,
-) -> StudioTrainMetricHistory:
+) -> Response:
     try:
-        return _jobs(request).read_train_metric_history(project=project, job_id=job_id, intervals=intervals)
+        history = _jobs(request).read_train_metric_history(project=project, job_id=job_id, intervals=intervals)
+        return Response(orjson.dumps(history, option=orjson.OPT_SERIALIZE_NUMPY), media_type="application/json")
     except JobNotFound as exc:
         raise HTTPException(404, detail="No completed Train metric history for this attempt.") from exc
     except JobConflict as exc:
