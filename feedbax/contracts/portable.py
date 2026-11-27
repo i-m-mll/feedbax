@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field as dataclass_field
+from dataclasses import dataclass, field as dataclass_field, replace
 from copy import copy
 from functools import lru_cache
 from types import UnionType
@@ -457,6 +457,9 @@ class ComponentOwner:
 class GraphTemplate(ComponentOwner, ABC):
     """Expand one canonical typed configuration into an editable graph."""
 
+    input_port_labels: ClassVar[Mapping[str, str]] = {}
+    output_port_labels: ClassVar[Mapping[str, str]] = {}
+
     @classmethod
     @abstractmethod
     def expand(cls, config):
@@ -469,7 +472,21 @@ class GraphTemplate(ComponentOwner, ABC):
 
     @classmethod
     def port_contract(cls, *, registry=None) -> Ports:
-        return graph_port_contract(cls.expand(configuration_model(cls)()), registry=registry)
+        ports = graph_port_contract(cls.expand(configuration_model(cls)()), registry=registry)
+
+        def labelled(
+            declarations: Mapping[str, PortType], labels: Mapping[str, str],
+        ) -> dict[str, PortType]:
+            return dict(declarations) | {
+                name: PortType.model_validate(declarations[name].model_dump() | {"label": label})
+                for name, label in labels.items()
+            }
+
+        return replace(
+            ports,
+            inputs=labelled(ports.inputs, cls.input_port_labels),
+            outputs=labelled(ports.outputs, cls.output_port_labels),
+        )
 
 
 def graph_port_contract(graph, *, registry=None) -> Ports:

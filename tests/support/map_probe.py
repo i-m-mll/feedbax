@@ -22,41 +22,41 @@ class WholeParameters(AlignedVelocityParameters):
 
 @operation(settings=AlignedVelocityParameters, label="Align each")
 def align_each(
-    states: Annotated[Dataset, DatasetInputPort(**_STATES.model_dump(), takes="one")],
+    states: Annotated[Dataset, _STATES.model_copy(update={"takes": "one"})],
     params: AlignedVelocityParameters,
-) -> Annotated[Dataset, DatasetOutput("velocity", _VELOCITY)]:
+) -> Annotated[Dataset, DatasetOutput("velocity", _VELOCITY, label="Aligned velocity")]:
     return aligned_velocity(states, params)
 
 
 @operation(settings=WholeParameters, label="Align over")
 def align_over(
-    states: Annotated[Dataset, DatasetInputPort(**_STATES.model_dump(), takes=WholeDimensions(parameter="whole"))],
+    states: Annotated[Dataset, _STATES.model_copy(update={"takes": WholeDimensions(parameter="whole")})],
     params: WholeParameters,
-) -> Annotated[Dataset, DatasetOutput("velocity", _VELOCITY)]:
+) -> Annotated[Dataset, DatasetOutput("velocity", _VELOCITY, label="Aligned velocity")]:
     return aligned_velocity(states, AlignedVelocityParameters.model_validate(params.model_dump(exclude={"whole"})))
 
 
 @operation(settings=VelocitySummaryParameters, label="Summarize each")
 def summarize_each(
-    velocity: Annotated[Dataset, DatasetInputPort(**_VELOCITY.model_dump(), takes="one")],
+    velocity: Annotated[Dataset, DatasetInputPort(label="Velocity", **_VELOCITY.model_dump(), takes="one")],
     params: VelocitySummaryParameters,
-) -> Annotated[Dataset, DatasetOutput("summary", _SUMMARY)]:
+) -> Annotated[Dataset, DatasetOutput("summary", _SUMMARY, label="Velocity summary")]:
     return summarize_velocity(velocity, params)
 
 
 @operation(settings=VelocitySummaryParameters, label="Pair")
 def pair(
-    left: Annotated[Dataset, DatasetInputPort(**_STATES.model_dump(exclude={"selected_variables"}))],
-    right: Annotated[Dataset, DatasetInputPort(**_VELOCITY.model_dump())],
+    left: Annotated[Dataset, _STATES.model_copy(update={"label": "Left", "selected_variables": {}})],
+    right: Annotated[Dataset, DatasetInputPort(label="Right", **_VELOCITY.model_dump())],
     params: VelocitySummaryParameters,
-) -> Annotated[Dataset, DatasetOutput("summary", _SUMMARY)]:
+) -> Annotated[Dataset, DatasetOutput("summary", _SUMMARY, label="Velocity summary")]:
     return summarize_velocity(right, params)
 
 
 @operation(settings=VelocitySummaryParameters, label="Pair by left")
 def pair_left(
-    left: Annotated[Dataset, DatasetInputPort(**_STATES.model_dump(exclude={"selected_variables"}))],
-    right: Annotated[Dataset, DatasetInputPort(**_VELOCITY.model_dump())],
+    left: Annotated[Dataset, _STATES.model_copy(update={"label": "Left", "selected_variables": {}})],
+    right: Annotated[Dataset, DatasetInputPort(label="Right", **_VELOCITY.model_dump())],
     params: VelocitySummaryParameters,
-) -> Annotated[Dataset, DatasetOutput("summary", _SUMMARY, carries="left")]:
+) -> Annotated[Dataset, DatasetOutput("summary", _SUMMARY, label="Velocity summary", carries="left")]:
     return summarize_velocity(right, params)

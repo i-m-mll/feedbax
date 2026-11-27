@@ -9,7 +9,7 @@ from feedbax.contracts.base import StrictModel
 from feedbax.contracts.dataset import DimensionSize, Name
 from feedbax.contracts.figure_document import ContinuousPalette, OrdinalPalette, StoredFigureDocument, StoredFigureLayer
 from feedbax.contracts.jobs import StudioProjectWindowMapProblem, StudioSavedTrainKey
-from feedbax.contracts.operation import DatasetPort, OperationDefinition
+from feedbax.contracts.operation import DatasetOutputPort, DatasetPort, OperationDefinition
 from feedbax.contracts.project import DocumentEdit, Pointer, Sha256
 from feedbax.contracts.project_inputs import DocumentInputReference, NonemptyText, ProjectName, StepReference
 from feedbax.contracts.stored_members import StoredMemberKey
@@ -100,7 +100,7 @@ class StudioAnalyzeAuthoring(StrictModel):
     operations: list[OperationDefinition]
     states: DatasetPort | None
     """The port of the step's ``states`` input, including the coordinates of its member stack."""
-    operation_outputs: dict[ProjectName, dict[ProjectName, DatasetPort]] = Field(default_factory=dict)
+    operation_outputs: dict[ProjectName, dict[ProjectName, DatasetOutputPort]] = Field(default_factory=dict)
     """The ports of the run's operation outputs, by element and product, including carried or mapped stack coordinates."""
     sources: dict[ProjectName, dict[ProjectName, list[DatasetSource]]]
     """Compatible inputs and outputs of plannable operations, by receiving element and role."""

@@ -6,7 +6,7 @@ from feedbax.analysis.operations import DatasetOutput, operation
 from feedbax.contracts.component import PortType
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.figure_document import FigureDocument, FigurePanel, LineEncodings, LineLayer
-from feedbax.contracts.operation import DatasetPort
+from feedbax.contracts.operation import DatasetInputPort
 from feedbax.contracts.portable import ComponentOptions, Ports
 from feedbax.dataset import Dataset, Variable
 from feedbax.plot.templates import figure_template
@@ -57,13 +57,13 @@ def ExternalMethod(state, ctx):
     return state, {}
 
 
-_PORT = DatasetPort(schema_ids=("fixture.series.v1",), variables={"value": FieldDescriptor(dims=("step",))})
+_PORT = DatasetInputPort(label="Series", schema_ids=("fixture.series.v1",), variables={"value": FieldDescriptor(dims=("step",))})
 
 
 @operation(settings=Settings, renamed_from=("entry_point_provider.offset_series",))
 def shift_series(
     source: Annotated[Dataset, _PORT], params: Settings,
-) -> Annotated[Dataset, DatasetOutput("shifted", _PORT)]:
+) -> Annotated[Dataset, DatasetOutput("shifted", _PORT, label="Shifted series")]:
     return Dataset.from_arrays(
         {"value": Variable(source.data("value") + sum(params.increments), ("step",))},
         schema_id="fixture.series.v1",

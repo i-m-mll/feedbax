@@ -952,7 +952,7 @@ def register_builtins(registry: FunctionRegistry) -> None:
             result_dimensions=lambda _: DIMENSIONLESS,
             label=label,
         )
-    for name, label, operator in (("neg", "Negate", "negative"), ("pos", "Positive sign", "positive"), ("abs", "Absolute value", "abs")):
+    for name, label, operator in (("neg", "Negate", "negative"), ("pos", "Unary plus", "positive"), ("abs", "Absolute value", "abs")):
         add(
             name,
             "x",
@@ -971,7 +971,7 @@ def register_builtins(registry: FunctionRegistry) -> None:
         _choose,
         argument_context=partial(_operand_context, start=1),
         result_dimensions=partial(_known_result, start=1),
-        label="Conditional choice",
+        label="Conditional",
     )
     add("vector", "values…", (1, None), _vector, _stack, label="Vector")
     add(
@@ -1160,10 +1160,10 @@ def register_builtins(registry: FunctionRegistry) -> None:
          _loguniform_density),
         ("normal", "Normal", (("mean", "Mean"), ("sd", "SD")), partial(_elementwise, base=_REAL), _normal_density),
         ("bernoulli", "Bernoulli", (("probability", "Probability"),), _bernoulli, None),
-        ("choice", "Choice", (), _choice, None),
+        ("choice", "Random choice", (), _choice, None),
         ("truncexp", "Truncated exponential", (("mean", "Mean"), ("low", "Low"), ("high", "High")),
          partial(_elementwise, base=_REAL), _truncexp_density),
-        ("uniform_region", "Uniform region", (("centre", "Centre"), ("radius", "Radius")), _region, None),
+        ("uniform_region", "Uniform over a region", (("centre", "Centre"), ("radius", "Radius")), _region, None),
     ):
         add(
             family,
