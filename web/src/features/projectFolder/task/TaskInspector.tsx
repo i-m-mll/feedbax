@@ -1,9 +1,10 @@
 import { referentName } from '@/components/ui/ShownText';
 import type { ReactNode } from 'react';
-import { studioName, studioUnit, studioValueType } from '@/components/activity/studioVocabulary';
+import { studioName, studioValueType } from '@/components/activity/studioVocabulary';
 import { FieldRow } from '@/components/ui/FieldRow';
 import { Inspector } from '@/components/ui/Inspector';
 import { ValueField } from '@/components/values/ValueField';
+import { timeText, useTimeUnit } from '@/components/timeline/timeText';
 import { BatchTrace, TrialTrace } from './SignalTrace';
 import { LevelMark, variableType } from './TaskVariables';
 import type { TaskDocumentView, TaskSelection, TaskVariable } from './taskModel';
@@ -13,18 +14,16 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
   return <FieldRow label={label}><span className="flex h-control items-center tabular-nums text-shell-muted">{children}</span></FieldRow>;
 }
 
-const round = (value: number) => Number(value.toPrecision(3));
-
 /** A signal's trace over the shown trial or trials, with one trial's epoch boundaries. */
 function Trace({ view, signal, shown }: { view: TaskDocumentView; signal: string; shown?: TrialShown }) {
   const name = referentName(view.signals.find(({ id }) => id === signal), signal);
   if (!shown) return null;
   switch (shown.kind) {
     case 'one': return <TrialTrace label={name} steps={signalSteps(shown.record, signal)} boundaries={epochBoundaries(shown.record)}
-      duration={view.duration} />;
+      duration={view.duration} step={view.stepSeconds} />;
     case 'all': {
       const aggregate = signalAggregate(shown.aggregate, signal);
-      return aggregate ? <BatchTrace label={name} aggregate={aggregate} boundaries={[]} duration={view.duration} /> : null;
+      return aggregate ? <BatchTrace label={name} aggregate={aggregate} boundaries={[]} duration={view.duration} step={view.stepSeconds} /> : null;
     }
   }
 }
@@ -41,6 +40,7 @@ export function VariableInspector({ variable, children }: { variable: TaskVariab
 
 /** The Inspector for what is selected in the Task view: its fields with their parts, and, with a trial shown, what it drew. */
 export function TaskInspector({ view, selected, shown }: { view: TaskDocumentView; selected?: TaskSelection; shown?: TrialShown }) {
+  const unit = useTimeUnit();
   if (!selected) return null;
   const drawn = drawnVariables(shown);
   switch (selected.kind) {
@@ -55,9 +55,7 @@ export function TaskInspector({ view, selected, shown }: { view: TaskDocumentVie
       const epoch = view.epochs.find(({ id }) => id === selected.id);
       if (!epoch) return null;
       const { least, nominal, greatest } = epoch.bounds;
-      const steps = view.stepSeconds;
-      const span = (value: number) => steps ? `${round(value)} ${studioUnit('second')} · ${Math.round(value / steps)} ${studioUnit('steps')}`
-        : `${round(value)} ${studioUnit('second')}`;
+      const span = (value: number) => timeText(value, view.stepSeconds, unit);
       return <Inspector name={<span className="font-mono">{epoch.name}</span>} type={studioName(selected.kind === 'end' ? 'end' : 'epoch')}>
         <ValueField model={epoch.end} />
         {epoch.bounds.ends !== 'length' && !epoch.end.reason && <Fact label={studioName('length')}>

@@ -58,6 +58,7 @@ import {
   type Attachment, type Component, type LibraryEntry, type PhysicalInterior, type Port,
 } from './modelGraph';
 import { compactLayoutKey, modelLayout } from './modelLayout';
+import { timeText, useTimeUnit, type TimeUnit } from '@/components/timeline/timeText';
 import { choosePick, clearSelection, selectElement, useModelSelection, type ElementSelectionStore } from '@/features/projectWindow/elementSelection';
 import { Drawer, DrawerSection, focusInspectorField, type DrawerSections } from '@/features/projectWindow/DrawerForms';
 import { LibraryList, type LibraryItem } from '@/features/projectWindow/LibraryList';
@@ -166,11 +167,11 @@ function positionAt(index: number): ModelPosition {
   return { x: 245 + 235 * (index % 4), y: 38 + 160 * Math.floor(index / 4) };
 }
 
-/** An attachment's mark: a Delay's step count as the service pairs it, empty when it pairs to none. */
-function attachmentMark(item: Attachment, steps: number | null | undefined) {
+/** An attachment's mark: a Delay's time, of the steps the service pairs it with, empty when it pairs to none. */
+function attachmentMark(item: Attachment, steps: number | null | undefined, step: number | null | undefined, unit: TimeUnit) {
   if (item.kind === 'hold') return '⊓';
   if (item.kind !== 'delay') return item.kind === 'probe' ? '⌖' : '◇';
-  return steps == null ? '' : String(steps);
+  return steps == null || step == null ? '' : timeText(steps * step, step, unit);
 }
 
 function attachmentName(item: Attachment) {
@@ -290,6 +291,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   /** The runs whose Model the view shows: a review of a connection reviews that Model. */
   const shownSelection = evaluate ? { run: evaluate.run, evaluate_scope: evaluate.scope }
     : { ...(projectionRun ? { run: projectionRun } : {}), ...valueRuns };
+  const timeUnit = useTimeUnit();
   const projection = useQuery({
     queryKey: ['model-projection', saved.project_id, projectionBody],
     ...projectRead(editor, saved.revision, (signal) => readModelProjection(saved.project_id, projectionBody!, signal)),
@@ -1257,7 +1259,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     const ghost = ghostKeys.has(key);
     const displacedAttachments = displaced.get(key);
     const attached = (list: readonly Attachment[], removedHere: boolean) => list.map((item) => ({
-      id: item.id, label: attachmentName(item), mark: attachmentMark(item, projection.data?.delay_steps?.[addressKey(attachmentAddress(address, item.id))]),
+      id: item.id, label: attachmentName(item), mark: attachmentMark(item, projection.data?.delay_steps?.[addressKey(attachmentAddress(address, item.id))], projection.data?.step_seconds, timeUnit),
       description: item.kind === 'delay' && item.delay !== undefined ? `${item.delay} · ${wireLabel}`
         : item.kind === 'intervention' ? `${windowDescription(item, epochs)} · ${wireLabel}` : wireLabel,
       delay: item.kind === 'delay', select: () => select(attachmentAddress(address, item.id)),
@@ -1493,7 +1495,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     const byKey = new Map(rows.map((row) => [addressKey(attachmentAddress(row.owner, row.item.id)), row]));
     const nodes: TreeNode[] = [...byKey].map(([id, { owner, item, port }]) => ({
       id, name: attachmentName(item) + (isAuthored(attachmentAddress(owner, item.id)) ? ' ◇' : ''),
-      detail: port, trailing: <span>{attachmentMark(item, projection.data?.delay_steps?.[addressKey(attachmentAddress(owner, item.id))])}</span>,
+      detail: port, trailing: <span>{attachmentMark(item, projection.data?.delay_steps?.[addressKey(attachmentAddress(owner, item.id))], projection.data?.step_seconds, timeUnit)}</span>,
     }));
     return <Tree aria-label={studioName('attachment')} nodes={nodes} selected={selectionKeys.filter((key) => byKey.has(key))}
       onSelectedChange={(ids) => {

@@ -311,9 +311,9 @@ export function TrialTaskInspector({ view, commit, selected, shown }: {
     const period = view.period_seconds;
     return value ? <Inspector name={humanizeLabel(value.name)} type={value.type.shape?.join(' × ') || value.type.base}>
       {period != null && record && steps
-        && <TrialTrace label={value.name} steps={steps} duration={steps.length * period} boundaries={epochBoundaries(record)} />}
+        && <TrialTrace label={value.name} steps={steps} duration={steps.length * period} step={period} boundaries={epochBoundaries(record)} />}
       {period != null && aggregate
-        && <BatchTrace label={value.name} aggregate={aggregate} duration={aggregate.presence.length * period} boundaries={[]} />}
+        && <BatchTrace label={value.name} aggregate={aggregate} duration={aggregate.presence.length * period} step={period} boundaries={[]} />}
     </Inspector> : null;
   }
   if (kind === 'epoch') {

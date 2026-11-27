@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
@@ -117,6 +118,32 @@ def running_environment() -> Path | None:
     """The uv project whose environment this process was started in, as the Studio launcher named it."""
     named = os.environ.get(ENVIRONMENT_VARIABLE)
     return Path(named) if named else None
+
+
+@dataclass(frozen=True)
+class WorkerRuntime:
+    """What a Job's worker runs in: the interpreter its launch names and the uv project that environment is."""
+
+    interpreter: Path
+    """A path that lasts as long as the environment, never a resolved or temporary one."""
+    environment_root: Path | None
+    """The uv project whose lock governs the environment; None for Studio's own runtime."""
+
+    @classmethod
+    def running(cls) -> WorkerRuntime:
+        """This process's environment, for a process its launcher started in the environment its jobs run in."""
+        return cls(Path(sys.executable), running_environment())
+
+
+def project_runtime(folder: Path) -> WorkerRuntime | EnvironmentFailure:
+    """The runtime of the project in ``folder``, whatever environment the asking process runs in."""
+    match project_environment(folder):
+        case UvProject(root=root, interpreter=interpreter):
+            return WorkerRuntime(interpreter, root)
+        case StudioRuntime():
+            return WorkerRuntime(Path(sys.executable), None)
+        case EnvironmentFailure() as failure:
+            return failure
 
 
 def editable_source(distribution: str) -> Path | None:

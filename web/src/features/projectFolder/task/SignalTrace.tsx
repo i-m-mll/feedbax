@@ -1,7 +1,8 @@
 import { holdsMissing, plainText, type ShownText } from '@/components/ui/ShownText';
 import { useId, type ReactNode } from 'react';
 import { FieldRow } from '@/components/ui/FieldRow';
-import { studioAccessibleName, studioName, studioUnit } from '@/components/activity/studioVocabulary';
+import { studioAccessibleName, studioName } from '@/components/activity/studioVocabulary';
+import { timeText, useTimeUnit } from '@/components/timeline/timeText';
 import { epochBoundaries, type Percentiles, type SignalAggregate, type SignalSteps, type TrialShown } from './trialSample';
 
 const width = 240;
@@ -91,8 +92,8 @@ function Legend({ count }: { count: number }) {
 }
 
 /** A signal's trace over one sampled trial; absent steps are drawn as absent, not as zero. */
-export function TrialTrace({ label, steps, boundaries, duration }: {
-  label: ShownText; steps: SignalSteps; boundaries: readonly number[]; duration: number;
+export function TrialTrace({ label, steps, boundaries, duration, step }: {
+  label: ShownText; steps: SignalSteps; boundaries: readonly number[]; duration: number; step?: number;
 }) {
   const count = steps.find((value) => value)?.length ?? 1;
   const { low, high } = range(steps.flatMap((value) => value ?? []));
@@ -104,15 +105,15 @@ export function TrialTrace({ label, steps, boundaries, duration }: {
     </Frame>
     <div className={`${gutters} grid gap-1`}>
       <Presence share={steps.map((value) => value ? 1 : 0)} />
-      <Axis duration={duration} />
+      <Axis duration={duration} step={step} />
     </div>
     <Legend count={count} />
   </PlotField>;
 }
 
 /** A signal over a batch: each component's median with its 25–75 and 5–95 percentile bands; presence heavy where every trial has it. */
-export function BatchTrace({ label, aggregate, boundaries, duration }: {
-  label: ShownText; aggregate: SignalAggregate; boundaries: readonly number[]; duration: number;
+export function BatchTrace({ label, aggregate, boundaries, duration, step }: {
+  label: ShownText; aggregate: SignalAggregate; boundaries: readonly number[]; duration: number; step?: number;
 }) {
   const percentiles = aggregate.percentiles;
   const count = percentiles?.find((value) => value)?.length ?? 0;
@@ -130,15 +131,16 @@ export function BatchTrace({ label, aggregate, boundaries, duration }: {
     </Frame>}
     <div className={`${gutters} grid gap-1`}>
       <Presence share={aggregate.presence} />
-      <Axis duration={duration} />
+      <Axis duration={duration} step={step} />
     </div>
     <Legend count={count} />
   </PlotField>;
 }
 
-function Axis({ duration }: { duration: number }) {
+function Axis({ duration, step }: { duration: number; step?: number }) {
+  const unit = useTimeUnit();
   return <div className="flex justify-between text-xs tabular-nums text-shell-muted" aria-hidden="true">
-    <span>{0}</span><span>{duration} {studioUnit('second')}</span>
+    <span>{timeText(0, step, unit, { bare: true })}</span><span>{timeText(duration, step, unit)}</span>
   </div>;
 }
 
@@ -155,13 +157,13 @@ export function TermTrace({ label, term, shown, stepSeconds }: {
       const values = recorded?.values;
       if (!recorded || !values) return null;
       const steps = values.map((value, step) => recorded.steps[step] ? [value] : null);
-      return <TrialTrace label={label} steps={steps} duration={steps.length * stepSeconds} boundaries={epochBoundaries(shown.record)} />;
+      return <TrialTrace label={label} steps={steps} duration={steps.length * stepSeconds} step={stepSeconds} boundaries={epochBoundaries(shown.record)} />;
     }
     case 'all': {
       const recorded = shown.aggregate.terms?.[term];
       const percentiles = recorded?.percentiles;
       if (!recorded || !percentiles) return null;
-      return <BatchTrace label={label} duration={recorded.steps.length * stepSeconds} boundaries={[]} aggregate={{
+      return <BatchTrace label={label} duration={recorded.steps.length * stepSeconds} step={stepSeconds} boundaries={[]} aggregate={{
         presence: recorded.steps, percentiles: percentiles.map((step) => step && [step]) as (Percentiles[] | null)[],
       }} />;
     }
