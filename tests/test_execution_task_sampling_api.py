@@ -1,10 +1,16 @@
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import sys
+
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
 from feedbax.examples import load_shipped_projects
+from feedbax.host.io import JAX_CACHE_ENV
 from feedbax.web.app import create_app
 from tests.support.trial_replay import trial_rows
 from tests.test_document_task_parity import _model_payload, _pair_model, example
@@ -60,6 +66,58 @@ def test_sample_task_trials_returns_the_authored_trial(client, expression_functi
     assert list(trial["inits"].values()) == [trial["variables"]["start"]]
     assert trial["timeline"][0]["start"] == 0
     assert trial["timeline"][-1]["end"] == result["n_steps"]
+
+
+_SAMPLE_WITH_MONITORING = """
+from collections import Counter
+import json
+import sys
+
+import jax.monitoring
+from fastapi.testclient import TestClient
+
+from feedbax.web.serve import studio_app
+
+backend = "/jax/core/compile/backend_compile_duration"
+load = "/jax/compilation_cache/cache_retrieval_time_sec"
+events = Counter()
+
+def record(name, _seconds, **_):
+    events[name] += 1
+
+jax.monitoring.register_event_duration_secs_listener(record)
+payload = json.load(sys.stdin)
+with TestClient(studio_app()) as studio:
+    def draw(seed):
+        events.clear()
+        response = studio.post("/api/execution/task-trials/sample", json=payload | {"seed": seed})
+        response.raise_for_status()
+        trial = response.json()["drawn"]["trials"][0]
+        # JAX times both compilation and cache retrieval under the backend event.
+        return trial["variables"]["start"], events[backend] - events[load]
+
+    first, cold_compiles = draw(17)
+    next_start, warm_compiles = draw(41)
+    assert first != next_start, (first, next_start)
+    assert cold_compiles > 0 and warm_compiles == 0, (cold_compiles, warm_compiles, events)
+"""
+
+
+def test_served_previews_reuse_executables_across_seeds(tmp_path, expression_functions):
+    """A new seed must draw different samples without repeating slow backend compilations."""
+    cache = tmp_path / "cache"
+    env = os.environ | {
+        "FEEDBAX_WEB_DATA": str(tmp_path / "web"),
+        "FEEDBAX_HOST_ROOT": str(tmp_path / "host"),
+        JAX_CACHE_ENV: str(cache),
+    }
+    result = subprocess.run(
+        [sys.executable, "-c", _SAMPLE_WITH_MONITORING],
+        input=json.dumps(authored_preview("delayed", expression_functions)),
+        env=env, capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert any(cache.glob("*-cache"))
 
 
 # Catches an aggregate that counts every trial as in an epoch whose end is drawn (or none), and percentiles taken over
