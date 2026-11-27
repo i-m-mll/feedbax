@@ -6058,12 +6058,18 @@ export type TrialDocuments = {
   "objective": ObjectiveDocument;
   "input_bindings"?: Record<string, string | null>;
   "python_task"?: PythonTaskSelection | null;
+  "unplaced"?: UnplacedTrialDocuments | null;
 };
 
 export type TrialSetField = {
   "axis": SetAxis;
   "sampling": SetTrialSampling;
   "condition"?: StoredExpression | null;
+};
+
+export type UnplacedTrialDocuments = {
+  "model": ModelDocument;
+  "task": TaskDocument;
 };
 
 export type UnresolvedValue = {
@@ -15765,6 +15771,7 @@ export const TrialDocumentsSchema: z.ZodType<TrialDocuments> = z.lazy(() =>
     "objective": ObjectiveDocumentSchema,
     "input_bindings": z.record(z.string(), z.union([z.string(), z.null()])).optional(),
     "python_task": z.union([PythonTaskSelectionSchema, z.null()]).optional(),
+    "unplaced": z.union([UnplacedTrialDocumentsSchema, z.null()]).optional(),
   }).strict().superRefine((value, ctx) => { if ((value.task == null) === (value.python_task == null)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Select one Task document or registered Python task." }); })
 ) as unknown as z.ZodType<TrialDocuments>;
 
@@ -15775,6 +15782,13 @@ export const TrialSetFieldSchema: z.ZodType<TrialSetField> = z.lazy(() =>
     "condition": z.union([StoredExpressionSchema, z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<TrialSetField>;
+
+export const UnplacedTrialDocumentsSchema: z.ZodType<UnplacedTrialDocuments> = z.lazy(() =>
+  z.object({
+    "model": ModelDocumentSchema,
+    "task": TaskDocumentSchema,
+  }).strict()
+) as unknown as z.ZodType<UnplacedTrialDocuments>;
 
 export const UnresolvedValueSchema: z.ZodType<UnresolvedValue> = z.lazy(() =>
   z.object({
