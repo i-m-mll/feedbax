@@ -16,7 +16,7 @@ from tests.test_document_train_pair import authored_documents, document_project
 
 def _shift_entry(last):
     return {
-        "label": "Shift {n}", "over": {"n": f"0..{last}"},
+        "label": "Shift", "over": {"n": f"0..{last}"},
         "task_variables": {"amount": {"label": "Amplitude", "type": {"base": "real"}, "value": "n + 1"}},
     }
 
@@ -40,7 +40,8 @@ def test_set_family_size_depends_on_the_rule_digits_and_first_read_stays_small()
 def test_family_combines_in_order_and_addresses_a_collision_at_the_stored_member():
     family = SetEntry.model_validate({
         **_shift_entry(1),
-        "label": "Shift {n} {{toward}} {side}",
+        "label": "Shift toward each side",
+        "member_label": "Shift {n} {{toward}} {side}",
         "over": {"n": "-1..0", "side": {"left": {"value": -1, "label": "Left"}, "right": 1}},
         "combination": "zip",
     })
@@ -53,6 +54,17 @@ def test_family_combines_in_order_and_addresses_a_collision_at_the_stored_member
     assert (error.value.source_key, error.value.path, error.value.coordinates) == (
         "shift", ("over",), {"n": "0", "side": "right"},
     )
+
+
+def test_family_name_keeps_braces_and_template_errors_point_to_the_member_template():
+    family = SetEntry.model_validate(_shift_entry(1) | {"label": "Shift {n}"})
+    names = {member.key: member.value.label for member in expand_members({"shift": family})}
+    assert names == {"shift-0": "Shift {n} 0", "shift-1": "Shift {n} 1"}
+
+    bad = family.model_copy(update={"member_label": "Shift {unknown}"})
+    with pytest.raises(FamilyProblem, match="No family index 'unknown'") as error:
+        tuple(expand_members({"shift": bad}))
+    assert (error.value.source_key, error.value.path) == ("shift", ("member_label",))
 
 
 def _decoded(raw):
@@ -68,7 +80,7 @@ def test_evaluate_selects_a_validation_family_after_crossing_a_listed_set_family
     raw = document_project(authored_documents(), evaluation=True)
     task = raw["documents"]["task"]["payload"]
     original = deepcopy(next(iter(task["validation_trials"].values())))
-    task["validation_trials"] = {"reach": original | {"label": "Reach {k}", "over": {"k": "0..2"}}}
+    task["validation_trials"] = {"reach": original | {"label": "Reach", "over": {"k": "0..2"}}}
     raw["documents"]["bank"] = {
         "label": "Loads", "schema": SET_DOCUMENT_SCHEMA_ID,
         "payload": {"entries": {"shift": _shift_entry(1)}},
