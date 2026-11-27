@@ -7,8 +7,8 @@ function processId(text: string, owner: string): number {
 }
 
 export async function hostPid(home: string): Promise<number> {
-  // The ping starts a Host when none answers, which must not become a child of the worker's
-  // shared fixture runner.
+  // The ping starts a Host when none answers, under this Feedbax, as Studio's backend would; it must not become a child
+  // of the worker's shared fixture runner.
   const stdout = await runPythonProcess({ code: `
 from pathlib import Path
 import sys
@@ -16,7 +16,7 @@ from feedbax.desktop.release import AppPaths
 from feedbax.host import HostClient
 
 paths = AppPaths.resolve(instance_root=Path(sys.argv[1]))
-print(HostClient(paths.host).ping()["pid"])
+print(HostClient(paths.host, interpreter=Path(sys.executable)).ping()["pid"])
 ` }, [home]);
   return processId(stdout, 'host');
 }
