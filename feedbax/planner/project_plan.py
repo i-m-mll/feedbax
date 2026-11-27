@@ -660,7 +660,7 @@ class SourceSnapshot:
     project: Project
     variant_sites: dict[str, bool]
     sweeps: dict[tuple[str, str], SourceSweep]
-    training_methods: TrainingMethodRegistry | None = field(default=None, repr=False, compare=False)
+    training_methods: TrainingMethodRegistry = field(repr=False, compare=False)
     stored_regions: StoredRegionResolver | None = field(default=None, repr=False, compare=False)
 
 
@@ -675,11 +675,10 @@ class PlanSourceIndex:
         readers = BaseReaders(
             external=self.externals.get, figure_external=self.externals.get, stored_regions=self.snapshot.stored_regions,
         )
-        project = self.snapshot.project
-        methods = self.snapshot.training_methods
-        if methods is None and any(step.kind == "train" for step in project.steps.values()):
-            methods = load_application().bundle.training_methods
-        return _Compiler(project, readers, (), python_tasks=application_python_tasks(), training_methods=methods)
+        return _Compiler(
+            self.snapshot.project, readers, (), python_tasks=application_python_tasks(),
+            training_methods=self.snapshot.training_methods,
+        )
 
     def variant_project(self, variant: str) -> Project:
         """The saved authored project after applying the named variant."""
@@ -1447,7 +1446,7 @@ def _model_field_title(model: ModelDocument, address: ModelAddress, components: 
 
 def _integer_train_site(
     path: str, payload: Payload, python_tasks: PythonTaskRegistry,
-    training_methods: TrainingMethodRegistry | None,
+    training_methods: TrainingMethodRegistry,
 ) -> bool:
     from feedbax.tasks.registry import python_task_parameter_site
 
@@ -1457,7 +1456,7 @@ def _integer_train_site(
         return site.expected.base is ValueBase.INTEGER and not site.expected.shape
     segments = path.split(".")
     annotation = DocumentTrainingRequestSpec
-    if segments[0] == "settings" and training_methods is not None and isinstance(payload.get("method"), str):
+    if segments[0] == "settings" and isinstance(payload.get("method"), str):
         try:
             annotation = training_methods.resolve(payload["method"]).settings_model
         except KeyError:
@@ -1913,10 +1912,10 @@ def _encode_row(
     prepare_trial: Callable[..., _TrainPreparation | tuple[Problem, ...]],
     document_ids: Mapping[str, str],
     python_tasks: PythonTaskRegistry,
+    training_methods: TrainingMethodRegistry,
     model_source: _ModelSource | None = None,
     prepared_train: _PreparedTrainRow | None = None,
     remember_train: Callable[[_PreparedTrainRow], None] | None = None,
-    training_methods: TrainingMethodRegistry | None = None,
     previous: _LoweredRow | None = None,
     document_pointers: Mapping[str, str] = MappingProxyType({}),
     checkpoint_source: _TrainedSource | None = None,
@@ -1965,7 +1964,7 @@ def _encode_row(
             payload = payload | {"trial_documents": authored}
             method_key = payload.get("method")
             registered_method = None
-            if training_methods is not None and isinstance(method_key, str):
+            if isinstance(method_key, str):
                 try:
                     registered_method = training_methods.resolve(method_key)
                 except UnknownDeclaration:
@@ -2066,8 +2065,6 @@ def _encode_row(
                     raise ValueError("/inputs/checkpoint: a Synthesize model supports only initialize_from.")
                 if spec.training_config.replicates != 1:
                     raise ValueError("/training_config/replicates: A Synthesize model contains one replica.")
-            if training_methods is None:
-                raise ValueError("Train requires the installed method catalog.")
             try:
                 training_methods.resolve(spec.method)
             except UnknownDeclaration as error:
@@ -2343,7 +2340,7 @@ class _Compiler:
         functions: FunctionRegistry | None = None,
         *,
         python_tasks: PythonTaskRegistry,
-        training_methods: TrainingMethodRegistry | None = None,
+        training_methods: TrainingMethodRegistry,
         figure_templates: FigureTemplateRegistry | None = None,
         synthesis_methods: SynthesisMethodRegistry | None = None,
         capture_sources: bool = False,
@@ -2891,7 +2888,7 @@ class _Compiler:
                         return "Seed"
                     if kind == "train" and parts[0] == "training_config":
                         return setting_field_title(DocumentTrainingConfig.model_json_schema(), parts[1:], None)
-                    if kind == "train" and parts[0] == "settings" and self.training_methods is not None:
+                    if kind == "train" and parts[0] == "settings":
                         resolved = resolved_definition()
                         method = resolved.payload.get("method") if isinstance(resolved, ResolvedStep) else None
                         if isinstance(method, str):
@@ -3260,7 +3257,6 @@ class _Compiler:
             assert isinstance(reference, ProductRef)
             terminal = self.terminal_sources[reference.request_id]
             documents = terminal.train.trial_documents.product_documents()
-            assert self.training_methods is not None
             _, method, settings = normalize_train_method(terminal.train, self.training_methods)
             preparation = self.prepare_train_trial(documents, verify_objective=False, input_driver=method.input_driver(settings))
             if isinstance(preparation, tuple):
@@ -3472,9 +3468,9 @@ class _Compiler:
             lowered = _encode_row(
                 key, kind, payload, bound_inputs, lowering_stamp,
                 self.work.request_documents, self.prepare_train_trial, document_ids,
-                self.python_tasks, model_source=authored_model, document_pointers=document_pointers,
+                self.python_tasks, self.training_methods, model_source=authored_model, document_pointers=document_pointers,
                 prepared_train=prepared_train, remember_train=remember_train,
-                training_methods=self.training_methods, previous=previous,
+                previous=previous,
                 checkpoint_source=checkpoint_source, components=self.components or _builtin_model_registry(),
                 synthesis_methods=self.synthesis_methods, placed=placed,
             )
@@ -4001,7 +3997,7 @@ class _Compiler:
             inputs = {role: _plan_document_content(value, objects, components=self.components) for role, value in sources.items()}
             narrowed = _encode_row(
                 key, "evaluate", payload, inputs, None, self.work.request_documents,
-                self.prepare_train_trial, document_ids, self.python_tasks,
+                self.prepare_train_trial, document_ids, self.python_tasks, self.training_methods,
             )
             problems = (*refusals, *narrowed.problems) if narrowed.request is not None else narrowed.problems
             return replace(
@@ -5743,7 +5739,7 @@ def project_variants(
         return {DEFAULT_SWEEP_ROW: project}
     if python_tasks is None:
         python_tasks = application_python_tasks()
-    if training_methods is None and any(step.kind == "train" for step in project.steps.values()):
+    if training_methods is None:
         training_methods = load_application().bundle.training_methods
     compiler = _Compiler(
         project, BaseReaders(), (), components=components, functions=functions,
@@ -5771,8 +5767,7 @@ def compile_project(
     """Plan static requests and value sources with the supplied declaration registries."""
     if python_tasks is None:
         python_tasks = application_python_tasks()
-    if training_methods is None and any(step.kind == "train" for step in project.steps.values()):
-
+    if training_methods is None:
         training_methods = load_application().bundle.training_methods
     if synthesis_methods is None and any(step.kind == "synthesize" for step in project.steps.values()):
         synthesis_methods = load_application().bundle.synthesis_methods

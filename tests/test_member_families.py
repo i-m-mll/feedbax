@@ -71,7 +71,7 @@ def _decoded(raw):
     plan = compile_project(Project.model_validate(raw))
     assert not plan.diagnostics, plan.diagnostics
     assert all(not row.problems for row in plan.rows), plan.rows
-    return {
+    return plan, {
         run.key.step: decode_request(plan.requests[run.request_id], plan.documents.__getitem__).spec for run in plan.runs
     }
 
@@ -90,17 +90,21 @@ def test_evaluate_selects_a_validation_family_after_crossing_a_listed_set_family
     params = raw["steps"]["baseline"]["base"]["inline"]["params"]
     params["trial_set"] = {"kind": "conditions", "ids": ["reach"]}
     params["variation"] = [{"op": "replace", "path": "task.epochs.hold.end.length", "value": "6 st"}]
-    specs = _decoded(raw)
+    plan, specs = _decoded(raw)
     expected = [f"reach-{k}--case=shift-{n}" for k in range(3) for n in range(2)]
     assert list(specs["train"].trial_documents.task.condition_ids) == expected
-    assert specs["baseline"].params["trials"] == expected
+    assert specs["baseline"].params["trial_set"] == {"kind": "conditions", "ids": ["reach"]}
+    (check,) = (run for run in plan.runs if run.key.step == "baseline")
+    assert check.evaluation_trials == tuple(expected)
 
     params["variation"].append({
         "op": "replace", "path": "task.validation_trials.reach.over.k", "value": "0..1",
     })
-    narrower = _decoded(raw)
+    plan, narrower = _decoded(raw)
     assert list(narrower["train"].trial_documents.task.condition_ids) == expected
-    assert narrower["baseline"].params["trials"] == expected[:4]
+    assert narrower["baseline"].params["trial_set"] == {"kind": "conditions", "ids": ["reach"]}
+    (check,) = (run for run in plan.runs if run.key.step == "baseline")
+    assert check.evaluation_trials == tuple(expected[:4])
 
 
 def test_set_family_row_retains_its_authored_entry_when_it_only_adds_task_variables():
@@ -125,7 +129,8 @@ def test_set_weight_defaults_to_the_family_and_can_name_one_generated_value():
     raw["steps"]["train"]["set_fields"] = {"case": {"axis": {"set": "bank"}, "sampling": {
         "kind": "weighted", "weights": {"shift": 3, "shift-1": 5},
     }}}
-    task = _decoded(raw)["train"].trial_documents.task
+    _, specs = _decoded(raw)
+    task = specs["train"].trial_documents.task
     selection = next(variable for variable in task.variables if variable.id == "case")
     assert isinstance(selection.value, DrawValue)
     assert selection.value.weights == (1, 3, 5)
