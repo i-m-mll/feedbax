@@ -98,6 +98,30 @@ export async function windowMap(request: APIRequestContext, projectPath: string,
   return map;
 }
 
+/**
+ * The project's window map at its current revision. An edit that lands between reading the revision and the read makes
+ * the Service refuse the stale revision; the read is then made at the revision it names.
+ */
+export async function currentWindowMap(request: APIRequestContext, projectPath: string): Promise<StudioProjectWindowMap> {
+  const saved = await request.get(projectPath);
+  expect(saved.ok(), await saved.text()).toBe(true);
+  let { revision } = await saved.json() as StudioProjectSnapshot;
+  for (;;) {
+    const response = await request.get(`${projectPath}/train-runs`, { params: { revision, window_map: 'true' } });
+    if (response.status() === 409) {
+      const { detail } = await response.json() as { detail: { current?: string } };
+      if (detail.current && detail.current !== revision) {
+        revision = detail.current;
+        continue;
+      }
+    }
+    expect(response.ok(), await response.text()).toBe(true);
+    const { window_map: map } = await response.json() as StudioSavedTrainRuns;
+    if (!map) throw new Error(`The plan at ${revision} has no window map`);
+    return map;
+  }
+}
+
 /** Step `step` of the default variant as the window map gives it: its inputs, documents and axes. */
 export async function mappedStep(
   request: APIRequestContext, projectPath: string, revision: string, step: string, variant = 'default',
