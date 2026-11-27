@@ -88,7 +88,7 @@ def _project(schema: dict[str, Any], path: str) -> _Projection:
                 "z.object({\n" + "\n".join(validators) + "\n}).strict()",
             )
 
-        check("type", "patternProperties", "propertyNames", "additionalProperties", "minProperties")
+        check("type", "patternProperties", "propertyNames", "additionalProperties", "minProperties", "maxProperties")
         names = schema.get("propertyNames", {"type": "string"})
         values = schema.get("additionalProperties", True)
         if "patternProperties" in schema:
@@ -103,6 +103,9 @@ def _project(schema: dict[str, Any], path: str) -> _Projection:
         if "minProperties" in schema:
             least = schema["minProperties"]
             record += f".refine((entries) => Object.keys(entries).length >= {least}, {{ message: 'expected at least {least} entries' }})"
+        if "maxProperties" in schema:
+            most = schema["maxProperties"]
+            record += f".refine((entries) => Object.keys(entries).length <= {most}, {{ message: 'expected at most {most} entries' }})"
         return _Projection(f"Record<string, {value.typescript}>", record)
 
     if kind == "array":
