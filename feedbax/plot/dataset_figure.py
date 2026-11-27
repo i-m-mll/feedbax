@@ -14,6 +14,7 @@ import plotly.graph_objects as go
 from plotly.colors import qualitative
 from pydantic import JsonValue
 
+from feedbax.analysis.dataset_selection import DatasetViewSource, Label, Positions, replicate_names, select_positions
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import FieldDescriptor, TrialFigureTime
 from feedbax.contracts.figure_document import (
@@ -43,7 +44,6 @@ from feedbax.execution.trial_clock import (
     AlignedSeries, TrialClockRecord, align_trials, aligned_sample_times, common_span, summarize_series, trial_origin,
 )
 from feedbax.plot.colors import color_add_alpha
-from feedbax.plot.dataset_selection import DatasetViewSource, Label, Positions, replicate_names, select_positions
 from feedbax.plot.figure_colors import ColorSample, ResolvedColorScale, resolve_color_scale
 from feedbax.plot.figure_grid import AxisReference, FigureTrace, assemble_figure_grid
 from feedbax.plot.figure_trial_clock import FigureRecordedDataset, FigureTrialSource
