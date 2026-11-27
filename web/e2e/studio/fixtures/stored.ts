@@ -127,8 +127,8 @@ export function memberNames(snapshot: Pick<StudioProjectSnapshot, 'project' | 'c
   }
   function analysisLayers(payload: unknown) {
     const { views } = payload as AnalysisDocument;
-    for (const { figure } of Object.values(views ?? {})) {
-      if ('layers' in figure) for (const key of Object.keys(figure.layers)) layerNames.add(key);
+    for (const view of Object.values(views ?? {})) {
+      if ('figure' in view && 'layers' in view.figure) for (const key of Object.keys(view.figure.layers)) layerNames.add(key);
     }
   }
 

@@ -35,7 +35,8 @@ test('authors coloured hand paths and 3D hidden-state trajectories in the figure
     return await response.json() as StudioProjectSnapshot;
   }
   const figureOf = (saved: StudioProjectSnapshot, document: string, view: string): StoredFigureDocument => {
-    const figure = payloadOf(saved, document, analysisDocumentSchemaId).views?.[view]?.figure;
+    const element = payloadOf(saved, document, analysisDocumentSchemaId).views?.[view];
+    const figure = element && 'figure' in element ? element.figure : undefined;
     if (!figure || !('layers' in figure)) throw new Error(`The Analysis ${document} has no inline figure ${view}`);
     return figure;
   };
