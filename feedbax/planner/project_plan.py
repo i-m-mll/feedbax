@@ -1016,7 +1016,7 @@ def _identified(
 ) -> tuple[_Members, dict[tuple[str, LabelName], str]]:
     """Give each step-valued label value an ID that digests the references of the members sharing it.
 
-    The ID names no step, so Change Key and Rename leave every request alone, while members from one step still
+    The ID names no step, so a new step key or label leaves every request alone, while members from one step still
     share one value. Two values whose members are the same requests, such as a step and its duplicate, are told
     apart by their order. A ``labelled`` role's members carry the IDs as labels, ahead of their other labels.
     """

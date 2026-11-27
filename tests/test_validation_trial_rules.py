@@ -7,6 +7,7 @@ import pytest
 from feedbax.compiler.model_document import ResolvedModelInterface
 from feedbax.contracts.expression_registry import FunctionRegistry
 from feedbax.contracts.task_document import StoredTaskDocument, StoredTaskDraftError, ValidationTrial
+from feedbax.execution.trial_execution import sample_evaluation_trials
 from feedbax.expression_builtins import register_builtins
 from feedbax.tasks.document import DocumentTask, TaskParameters, compile_task
 
@@ -55,6 +56,13 @@ def test_listed_trial_draws_follow_ids_and_distinguish_epoch_lengths():
     reversed_validation = reversed_program.validation(TaskParameters(), keys)
     np.testing.assert_array_equal(reversed_validation.variables["drawn"], validation.variables["drawn"][::-1])
     np.testing.assert_array_equal(reversed_validation.epochs.ends, validation.epochs.ends[::-1])
+
+    evaluated, _ = sample_evaluation_trials(program, TaskParameters(), key=keys, trial_ids=("early", "late"))
+    selected, _ = sample_evaluation_trials(reversed_program, TaskParameters(), key=keys, trial_ids=("late",))
+    assert evaluated.variables["drawn"][0] != evaluated.variables["drawn"][1]
+    np.testing.assert_array_equal(evaluated.epochs.ends[:, 0], [1, 3])
+    np.testing.assert_array_equal(selected.variables["drawn"], evaluated.variables["drawn"][1:])
+    np.testing.assert_array_equal(selected.epochs.ends[:, 0], [3])
 
 
 def test_empty_trial_member_retains_its_key_but_the_default_is_sampled():

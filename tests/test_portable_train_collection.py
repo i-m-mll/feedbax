@@ -3,6 +3,7 @@
 from contextlib import ExitStack
 import os
 from pathlib import Path
+import sys
 import shutil
 import signal
 
@@ -38,7 +39,7 @@ host = host_fixture
 def test_collect_train_and_resume_a_stopped_successor_after_venue_removal(host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     registries = new_application_registry_bundle()
-    venue = HostClient(tmp_path / "venue-host")
+    venue = HostClient(tmp_path / "venue-host", interpreter=Path(sys.executable))
     folders = ProjectFolderService(tmp_path / "projects")
     reviewed, prefix, child = _saved_chain(folders)
     project = reviewed.project_id
