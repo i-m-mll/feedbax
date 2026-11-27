@@ -388,7 +388,7 @@ class StudioProjectWindowMapAxis(StrictModel):
     values: list[StudioProjectWindowMapAxisValue]
 
 
-StudioStepEditor = Literal["trials", "subject_runs"]
+StudioStepEditor = Literal["trials", "subject_runs", "objective"]
 """An editor Studio draws for a step: its Trials rule, or each subject selection's runs."""
 
 

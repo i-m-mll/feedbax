@@ -3434,7 +3434,7 @@ export type InputRole = {
   "required": boolean;
   "gathers": boolean;
   "producers": Array<InputProducer>;
-  "documents": Array<"model" | "task" | "loaded_model">;
+  "documents": Array<"model" | "task" | "objective" | "loaded_model">;
   "checkpoint_sets": boolean;
 };
 
@@ -5450,7 +5450,7 @@ export type StudioProjectWindowMapStep = {
   "status_counts": Record<string, number>;
   "axes"?: Array<StudioProjectWindowMapAxis>;
   "rule_metrics"?: Array<string>;
-  "editors"?: Array<"trials" | "subject_runs">;
+  "editors"?: Array<"trials" | "subject_runs" | "objective">;
 };
 
 export type StudioProjectWindowMapSubset = {
@@ -12357,7 +12357,7 @@ export const InputRoleSchema: z.ZodType<InputRole> = z.lazy(() =>
     "required": z.boolean(),
     "gathers": z.boolean(),
     "producers": z.array(InputProducerSchema),
-    "documents": z.array(z.union([z.literal("model"), z.literal("task"), z.literal("loaded_model")])),
+    "documents": z.array(z.union([z.literal("model"), z.literal("task"), z.literal("objective"), z.literal("loaded_model")])),
     "checkpoint_sets": z.boolean(),
   }).strict()
 ) as unknown as z.ZodType<InputRole>;
@@ -15057,7 +15057,7 @@ export const StudioProjectWindowMapStepSchema: z.ZodType<StudioProjectWindowMapS
     "status_counts": z.record(z.string(), z.number().int().safe()),
     "axes": z.array(StudioProjectWindowMapAxisSchema).optional(),
     "rule_metrics": z.array(z.string()).optional(),
-    "editors": z.array(z.union([z.literal("trials"), z.literal("subject_runs")])).optional(),
+    "editors": z.array(z.union([z.literal("trials"), z.literal("subject_runs"), z.literal("objective")])).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectWindowMapStep>;
 

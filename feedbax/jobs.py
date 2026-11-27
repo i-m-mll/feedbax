@@ -1008,9 +1008,8 @@ class JobService(PlanJobReader):
         from feedbax.persistence.effective_success import store_document_inputs
 
         root = store.root
-        if isinstance(subject, ContentRef):
-            decoded = decode_request(raw, documents.__getitem__)
-            store_document_inputs(store, decoded.inputs, documents.__getitem__)
+        decoded = decode_request(raw, documents.__getitem__)
+        store_document_inputs(store, decoded.inputs, documents.__getitem__)
         payload = BoundEvaluationJobInput(
             project_id=project,
             request_id=request_id,

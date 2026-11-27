@@ -36,7 +36,7 @@ class InputRole(StrictModel):
     required: bool
     gathers: bool
     producers: list[InputProducer]
-    documents: list[Literal["model", "task", "loaded_model"]]
+    documents: list[Literal["model", "task", "objective", "loaded_model"]]
     checkpoint_sets: bool
 
 
