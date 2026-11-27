@@ -3,7 +3,6 @@ import { useId } from 'react';
 import { studioName } from '@/components/activity/studioVocabulary';
 import { FieldRow } from '@/components/ui/FieldRow';
 import { ReferenceField, type ReferenceChoice, type ReferenceGroup } from '@/components/values/ReferenceField';
-import { humanizeLabel } from '@/components/values/humanizeLabel';
 import { outputName } from '@/features/pipeline/planView';
 import type { ElementSelectionStore } from '@/features/projectWindow/elementSelection';
 import type {
@@ -102,7 +101,7 @@ export function AnalyzeElementInputs({ document, element, roles, inputs, declara
   onWire, onDeclare }: {
   document: string;
   element: string;
-  roles: readonly { name: string; kind: RoleKind }[];
+  roles: readonly { name: string; label: string; kind: RoleKind }[];
   /** The sources that fit each dataset role, as the service reviews a wire: a dataset role offers only these. */
   sources: Readonly<Record<string, readonly Source[]>>;
   inputs: Readonly<Record<string, Source>>;
@@ -110,7 +109,7 @@ export function AnalyzeElementInputs({ document, element, roles, inputs, declara
   /** A declared input's name, by what the step binds it to. */
   inputName: (input: string) => string;
   /** Each other operation's shown name and dataset products. */
-  outputs: readonly { element: string; name: string; products: readonly string[] }[];
+  outputs: readonly { element: string; name: string; products: readonly { product: string; label: string }[] }[];
   readers?: RoleReaders;
   picking: ElementSelectionStore;
   /** Why a role's last wiring was refused. */
@@ -120,7 +119,11 @@ export function AnalyzeElementInputs({ document, element, roles, inputs, declara
 }) {
   const labelId = useId();
   const named = (id: string) => ({ kind: 'element', address: { document, element: { kind: 'named', id } } }) as const;
-  return <>{roles.map(({ name, kind }) => {
+  const wiredOutput = ({ element: source, product }: OperationDataset) => {
+    const shown = outputs.find((output) => output.element === source);
+    return outputName(shown?.name ?? source, shown?.products.find((item) => item.product === product)?.label ?? product);
+  };
+  return <>{roles.map(({ name, label, kind }) => {
     const fits = new Set((fitting[name] ?? []).map(sourceId));
     const offered = (choice: ReferenceChoice) => kind !== 'dataset' || fits.has(choice.id);
     const read = (input: string) => kind === 'dataset' ? undefined : readers?.read(input);
@@ -128,7 +131,7 @@ export function AnalyzeElementInputs({ document, element, roles, inputs, declara
       .map(([input]): ReferenceChoice => ({ id: sourceId({ input }), label: inputName(input), pick: named(input) })).filter(offered);
     const products = kind !== 'dataset' ? [] : outputs.filter((output) => output.element !== element)
       .flatMap(({ element: source, name: shown, products }) => products
-        .map((product): ReferenceChoice => ({ id: sourceId({ element: source, product }), label: outputName(shown, product) }))
+        .map(({ product, label: productLabel }): ReferenceChoice => ({ id: sourceId({ element: source, product }), label: outputName(shown, productLabel) }))
         .filter(offered).map((choice, index) => index === 0 ? { ...choice, pick: named(source) } : choice));
     const readable = kind === 'dataset' ? [] : readers?.groups(kind) ?? [];
     const choices = new Map([...documentInputs, ...products].map((choice) => [choice.id, choice]));
@@ -136,9 +139,8 @@ export function AnalyzeElementInputs({ document, element, roles, inputs, declara
     const sources = new Map<string, Source>([
       ...Object.keys(declarations).map((input): [string, Source] => [sourceId({ input }), { input }]),
       ...outputs.flatMap(({ element: source, products }) =>
-        products.map((product): [string, Source] => [sourceId({ element: source, product }), { element: source, product }])),
+        products.map(({ product }): [string, Source] => [sourceId({ element: source, product }), { element: source, product }])),
     ]);
-    const label = humanizeLabel(name);
     const refused = refusal?.(name);
     return <FieldRow key={name} label={label} labelId={`${labelId}-${name}`}>
       <ReferenceField label={label} aria-labelledby={`${labelId}-${name}`} picking={picking} problem={refused}
@@ -147,7 +149,7 @@ export function AnalyzeElementInputs({ document, element, roles, inputs, declara
           ...kind === 'dataset' ? [{ label: studioName('operations'), choices: products }] : readable,
         ]}
         value={wired ? ('input' in wired && read(wired.input)) || choices.get(sourceId(wired)) || { id: sourceId(wired), label: 'input' in wired ? inputName(wired.input)
-          : outputName(outputs.find((output) => output.element === wired.element)?.name ?? wired.element, wired.product) } : null}
+          : wiredOutput(wired) } : null}
         onChoose={onWire && ((choice) => {
           const source = sources.get(choice.id);
           if (source) return onWire(name, source);

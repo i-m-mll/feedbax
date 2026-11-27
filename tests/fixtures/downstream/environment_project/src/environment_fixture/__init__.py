@@ -9,7 +9,7 @@ from feedbax.dataset import Dataset
 @operation(settings=TrialSpeedParameters)
 def speed(
     states: Annotated[Dataset, _SPEED_STATES], params: TrialSpeedParameters,
-) -> Annotated[Dataset, DatasetOutput("speed", _SPEED)]:
+) -> Annotated[Dataset, DatasetOutput("speed", _SPEED, label="Trial speed")]:
     return trial_speed(states, params)
 
 

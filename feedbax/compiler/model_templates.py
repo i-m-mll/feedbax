@@ -10,13 +10,14 @@ from feedbax.component_registry import ComponentRegistry
 from feedbax.component_registry.declarations import DeclaredComponent
 from feedbax.contracts.acausal import EquationsDomain
 from feedbax.contracts.acausal_interface import is_acausal_type
-from feedbax.contracts.component import ComponentDefinition
+from feedbax.contracts.component import ComponentDefinition, PortTypeSpec
 from feedbax.contracts.graph import GraphSpec, WireSpec
 from feedbax.contracts.model_address import ComponentPortEnd, InputBoundaryEnd, OutputBoundaryEnd
 from feedbax.contracts.model_document import (
     CompositeComponent, DelayAttachment, GraphInterior, LeafComponent, ModelDocument, ModelPorts, ModelTime,
     ModelWire, SignalInput, SignalOutput, SignalType,
 )
+from feedbax.contracts.portable import graph_port_contract
 
 
 def instantiate_model_template(name: str, registry: ComponentRegistry, period: float) -> CompositeComponent:
@@ -57,14 +58,19 @@ def _template_component(
         if declaration.name == "feedbax.AcausalSystem":
             raise ValueError("Equations templates require an authored physical domain")
         raise ValueError(f"{declaration.name} does not declare a causal graph template")
-    return _composite(declaration.name.rsplit(".", 1)[-1], graph, registry, period)
+    return _composite(
+        declaration.name.rsplit(".", 1)[-1], graph, registry, period, port_types=declaration.port_types,
+    )
 
 
 def _component_end(node: str, port: str) -> ComponentPortEnd:
     return ComponentPortEnd(owner="component", component=node, port=port)
 
 
-def _composite(name: str, graph: GraphSpec, registry: ComponentRegistry, period: float | None) -> CompositeComponent:
+def _composite(
+    name: str, graph: GraphSpec, registry: ComponentRegistry, period: float | None,
+    *, port_types: PortTypeSpec | None = None,
+) -> CompositeComponent:
     if period is not None and graph.step_seconds not in (None, period):
         raise ValueError(f"The template {name} requires its own step length")
     unsupported = [
@@ -133,11 +139,17 @@ def _composite(name: str, graph: GraphSpec, registry: ComponentRegistry, period:
         wires[key] = ModelWire(source=_component_end(node, source), target=OutputBoundaryEnd(owner="outputs", port=port))
     if len(wires) != len(graph.wires) + len(graph.input_bindings) + len(graph.output_bindings):
         raise ValueError(f"The template {name} repeats a wire")
+    if port_types is None:
+        port_types = graph_port_contract(graph, registry=registry).types
     component = CompositeComponent(
         kind="composite", name=name,
         ports=ModelPorts(
-            inputs=tuple(SignalInput(id=port, name=port, type=SignalType()) for port in graph.input_ports),
-            outputs=tuple(SignalOutput(id=port, name=port, type=SignalType()) for port in graph.output_ports),
+            inputs=tuple(
+                SignalInput(id=port, name=port_types.inputs[port].label, type=SignalType()) for port in graph.input_ports
+            ),
+            outputs=tuple(
+                SignalOutput(id=port, name=port_types.outputs[port].label, type=SignalType()) for port in graph.output_ports
+            ),
         ),
         interior=GraphInterior(components=components, wires=wires),
     )

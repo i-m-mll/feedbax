@@ -9,7 +9,7 @@ import { ValueField } from './ValueField';
 
 afterEach(cleanup);
 
-const penalty = (id: string): StudioFieldFunction => ({ id, signature: `${id}(x)`, display_class: 'penalty', min_args: 1, max_args: 1 });
+const penalty = ([id, label]: [string, string]): StudioFieldFunction => ({ id, label, signature: `${id}(x)`, display_class: 'penalty', min_args: 1, max_args: 1 });
 
 /** A Measure `sqnorm(x)` whose root menu the service sends when `release` is called. */
 function measure() {
@@ -19,7 +19,7 @@ function measure() {
   const model: FieldModel = {
     id: 'measure', label: 'Measure', type: { kind: 'string' }, kind: 'formula', kinds: [], text: 'sqnorm(x)',
     structure: { value: { kind: 'call', function: 'sqnorm', args: [{ kind: 'name', reference: 'x' }] }, arguments: ['x'] },
-    names: [], functions: ['sqnorm', 'huber', 'l1'].map(penalty),
+    names: [], functions: ([['sqnorm', 'Squared norm'], ['huber', 'Huber'], ['l1', 'L1']] as [string, string][]).map(penalty),
     menus: {
       kind: 'served', key: ['view'],
       read: (part) => { asked.push(part); return new Promise((resolve) => { release = resolve; }); },
@@ -38,9 +38,9 @@ test("a Formula's function menu is read when it opens and offers only the curren
   expect(asked).toEqual([]);
   await userEvent.click(menu);
   await waitFor(() => expect(asked).toEqual([[]]));
-  expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(['sqnorm']);
+  expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(['Squared norm']);
   release({ path: [], functions: ['sqnorm', 'huber'], names: [] });
-  await waitFor(() => expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(['sqnorm', 'huber']));
-  await userEvent.click(screen.getByRole('option', { name: 'huber' }));
+  await waitFor(() => expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(['Squared norm', 'Huber']));
+  await userEvent.click(screen.getByRole('option', { name: 'Huber' }));
   await waitFor(() => expect(edits).toEqual([{ kind: 'text', text: 'huber(x)' }]));
 });

@@ -114,7 +114,7 @@ class AcausalSystem(DAEComponent[AcausalSystemState], ComponentOwner):
             "key",
         ),
     )
-    ports = Ports({"input": PortType(dtype="vector")}, {"state": PortType(dtype="state")})
+    ports = Ports({"input": PortType(label="Input", dtype="vector")}, {"state": PortType(label="State", dtype="state")})
 
     @classmethod
     def from_config(cls, config, **context):
@@ -187,7 +187,7 @@ class AcausalSystem(DAEComponent[AcausalSystemState], ComponentOwner):
             if slot == len(slots):
                 slots.append(variable.rsplit(".", 1)[-1])
         element_payloads = {
-            name: elements[name].source_payload or SourcePayload(tuple(slots))
+            name: elements[name].source_payload or SourcePayload(tuple(slots), "Source input")
             for name, slots in element_slots.items()
         }
         if input_bindings is None:

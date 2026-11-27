@@ -50,6 +50,7 @@ _EMPTY_BOUNDARY_PORT = "__new_port__"
 class Port:
     type: SignalType | str | None
     reads_state_only: bool = False
+    label: str | None = None
 
 
 def conserving_port_type(port: Port, domain: str | None) -> str | None:

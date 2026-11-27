@@ -14,6 +14,11 @@ class FigureTraceMeta(StrictModel):
     group: dict[str, FigureGroupValue]
 
 
+class FigureTaskNames(StrictModel):
+    axes: dict[str, str]
+    variables: dict[str, str]
+
+
 class FigurePanelMeta(StrictModel):
     x_axis: str
     y_axis: str

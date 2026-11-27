@@ -17,6 +17,7 @@ from feedbax.compiler.graph import (
 )
 from feedbax.compiler.model_document import (
     LoweredModelDocument, ModelCompilationProblem, ResolvedModelInterface, lower_model_document, model_input_prototypes,
+    model_input_relay,
 )
 from feedbax.compiler.model_document import declared_model_input_prototypes as declared_model_input_prototypes
 from feedbax.compiler.model_reset import ModelResetField
@@ -114,6 +115,36 @@ def evaluation_conditions(task: TaskDocument | PythonTaskSelection, registry: Py
     return template.condition_ids
 
 
+def _pair_root_defaults(source: GraphSpec, paired: GraphSpec, model: ModelDocument) -> GraphSpec:
+    bindings = dict(source.input_bindings)
+    nodes = dict(source.nodes)
+    changed = False
+    for port in model.ports.inputs:
+        if port.default is None:
+            continue
+        before = bindings.get(port.name)
+        after = paired.input_bindings.get(port.name)
+        if before == after:
+            continue
+        relay = model_input_relay(port.id)
+        existing = nodes.get(relay)
+        expected_type = "feedbax.Constant" if before is None else "feedbax.Input"
+        if existing is None or existing.type != expected_type or (before or after) != (relay, "input"):
+            continue
+        nodes[relay] = paired.nodes[relay]
+        if after is None:
+            del bindings[port.name]
+        else:
+            bindings[port.name] = after
+        changed = True
+    if not changed:
+        return source
+    public = {port.name for port in model.ports.inputs if not is_trial_binding(port.name)}
+    order = [name for name in paired.input_ports if name in public and name in bindings]
+    order.extend(name for name in source.input_ports if name not in public)
+    return source.model_copy(update={"nodes": nodes, "input_ports": order, "input_bindings": bindings})
+
+
 def pair_trial_source(
     model: ModelDocument,
     task: TaskDocument | PythonTaskSelection,
@@ -172,13 +203,15 @@ def pair_trial_source(
     try:
         lowered = lower_model_document(model, components, supplied_inputs=supplied)
         if graph_override is not None:
+            graph_override = _pair_root_defaults(graph_override, lowered.graph, model)
+
             def public(bindings):
                 return {name: slot for name, slot in bindings.items() if not is_trial_binding(name)}
 
             if public(graph_override.input_bindings) != public(lowered.graph.input_bindings):
                 return (Problem(
                     code=ProblemCode.STRUCTURE, path=("model", "inputs"),
-                    reason="The selected task changes which optional inputs use the trained model's defaults.",
+                    reason="The selected Task's public input bindings differ from the source Model's.",
                 ),)
             generated = tuple(name for name in graph_override.input_ports if is_trial_binding(name))
             if missing := next((name for name in generated if name not in signal_types), None):

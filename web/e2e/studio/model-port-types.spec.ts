@@ -98,8 +98,8 @@ test("a struct port's + offers its fields, relates the one chosen, and marks the
   await expect(port.locator('.studio-model-port-type')).toHaveText('State');
   await expect(port.locator('.studio-model-port-mark[data-added]')).toHaveCount(0);
   await port.hover();
-  await port.getByRole('button', { name: 'Add Term effector', exact: true }).click();
-  await page.getByRole('menu', { name: 'Add Term effector' }).getByRole('menuitem', { name: 'effector.pos', exact: true }).click();
+  await port.getByRole('button', { name: /^Add Term / }).click();
+  await page.getByRole('menu', { name: /^Add Term / }).getByRole('menuitem', { name: /\.pos$/ }).click();
   const response = await related;
   expect(response.ok(), await response.text()).toBe(true);
   const { change } = response.request().postDataJSON() as StudioTrialAuthoringRequest;

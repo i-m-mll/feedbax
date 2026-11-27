@@ -19,7 +19,7 @@ from feedbax.contracts.model_values import model_owner_problem
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_refs import ConditionalProduct, ContentRef, LastMember, ProductRef, is_synthesized_model_product
-from feedbax.contracts.request_specs import DocumentTrainingRequestSpec, SynthesisRequestSpec
+from feedbax.contracts.request_specs import DocumentTrainingRequestSpec, TrialDocuments
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.contracts.train_settings import normalize_train_method
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -134,11 +134,10 @@ def _decode_train(
 
 
 def _resolve_trial(
-    request: DocumentTrainingRequestSpec | SynthesisRequestSpec, registries: ApplicationRegistryBundle,
+    documents: TrialDocuments, registries: ApplicationRegistryBundle,
 ) -> ResolvedTrialExecution:
     from feedbax.execution.trial_resolution import resolve_trial_execution
 
-    documents = request.trial_documents
     paired = resolve_trial_execution(
         documents.model, documents.task_source,
         registries.components, registries.expression_functions,
@@ -174,7 +173,7 @@ def bind_canonical_train(
     spec, _, _ = normalize_train_method(request, registries.training_methods)
     if spec != request:
         raise ValueError("Train request must carry the resolved method key and normalized settings.")
-    _resolve_trial(spec, registries)
+    _resolve_trial(spec.trial_documents, registries)
     model_receipt = None
     if model is not None:
         from feedbax.persistence.effective_success import SuccessView
@@ -275,4 +274,4 @@ def resolve_training_request_binding(
         launch.spec.model_dump(mode="json")
     ):
         raise ValueError("Installed Train method key or settings differ from the bound request.")
-    return VerifiedTrainBinding(files, _resolve_trial(expected, registries), method, settings)
+    return VerifiedTrainBinding(files, _resolve_trial(expected.trial_documents, registries), method, settings)

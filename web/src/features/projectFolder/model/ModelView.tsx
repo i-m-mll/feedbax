@@ -54,7 +54,7 @@ import { WindowEditor } from '../WindowEditor';
 import { windowEpochs } from '../StudioTrialAuthoring';
 import {
   addressKey, isTemplate, libraryEntries, newEquations, at, attachmentAddress, boundaryPorts, componentPorts, endKey, fieldAddress, graphKind, modelPath,
-  holds, modelRegistry, portId, portTypeLabel, shortName, storedAttachment, wireEnd, withRemoved, chainItems,
+  holds, modelRegistry, portId, portTypeLabel, registeredPorts, shortName, storedAttachment, wireEnd, withRemoved, chainItems,
   type Attachment, type Component, type LibraryEntry, type PhysicalInterior, type Port,
 } from './modelGraph';
 import { compactLayoutKey, modelLayout } from './modelLayout';
@@ -595,7 +595,9 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     id, name, group, glyph: <Box />,
     refusal: definition.placement_reason ?? undefined,
     about: equations ? { description: '', inputs: [], outputs: [], parameters: [] } : {
-      description: definition.description, inputs: definition.input_ports ?? [], outputs: definition.output_ports ?? [],
+      description: definition.description,
+      inputs: registeredPorts(definition, 'inputs').map(({ label }) => label),
+      outputs: registeredPorts(definition, 'outputs').map(({ label }) => label),
       parameters: (definition.param_schema ?? []).map(({ name }) => name),
     },
   })), [entries]);
@@ -928,10 +930,11 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     const { definition, equations } = entry;
     if (equations) return newEquations({ ...entry, equations });
     if (!isTemplate(definition)) return leaf(definition);
-    const ports = (names: readonly string[] | undefined) => Object.fromEntries((names ?? []).map((name) => [name, { label: name, type: {} }]));
+    const ports = (direction: 'inputs' | 'outputs') => Object.fromEntries(registeredPorts(definition, direction)
+      .map(({ port, label }) => [port, { label, type: {} }]));
     return {
       kind: 'composite', label: shortName(definition.name), interior: { components: {}, wires: {} },
-      ports: { inputs: ports(definition.input_ports), outputs: ports(definition.output_ports) },
+      ports: { inputs: ports('inputs'), outputs: ports('outputs') },
     };
   }
   function leaf(definition: ComponentDefinition) {

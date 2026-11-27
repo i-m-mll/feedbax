@@ -321,12 +321,14 @@ class ModelAttachmentDefaults(StrictModel):
 
 class ModelPortProjection(StrictModel):
     address: ModelAddress
+    label: str
     type: SignalType
     readers: tuple[str, ...] = ()
 
 
 class ModelPhysicalPortProjection(StrictModel):
     address: ModelAddress
+    label: str
     type: PhysicalPortType
 
 
