@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE, ImportedModelSource, decode_imported_model_document
@@ -78,7 +79,11 @@ def run_operation(
             (model_member,) = bindings[role]
 
     model = None
+    pair = None
+    prepared = operation.value.prepared_task
     if model_member is not None:
+        from feedbax.execution.trial_resolution import PreparedTrialExecution
+        from feedbax.objectives.document import ObjectiveUse
         from feedbax.persistence.model_input import model_product_source
         from feedbax.host.model_input import ImportedModelWeights, prepare_model_task, reconstruct_model
 
@@ -101,14 +106,20 @@ def run_operation(
             model = reconstruct_model(source, registry=registry, artifacts=artifacts)
         else:
             input_bindings = producer_documents.bindings_for_same_task(paired_task) if producer_documents is not None else None
+            objective = (
+                producer_documents.objective
+                if producer_documents is not None and prepared is not None and prepared[1] is PreparedTrialExecution
+                else None
+            )
             paired = prepare_model_task(
                 source, paired_task, registry=registry, artifacts=artifacts, input_bindings=input_bindings,
+                objective=objective, objective_use=ObjectiveUse.INHERITED,
             )
             if isinstance(paired, tuple):
                 raise ValueError(paired[0].reason)
-            model = paired.model
-            if (role := operation.value.prepared_task_role) is not None:
-                arguments[role] = paired.paired.execution
+            model, pair = paired.model, paired.paired
+            if prepared is not None and prepared[1] is not PreparedTrialExecution:
+                arguments[prepared[0]] = pair.execution
         if isinstance(model, tuple):
             raise ValueError(model[0].reason)
 
@@ -147,6 +158,9 @@ def run_operation(
             verify_dataset(dataset, port, parameters)
             inputs[role] = dataset
         if model is not None:
-            inputs[model_role] = model.graphs[position]
+            graph = model.graphs[position]
+            inputs[model_role] = graph
+            if pair is not None and prepared is not None and prepared[1] is PreparedTrialExecution:
+                inputs[prepared[0]] = replace(pair, executable=replace(pair.executable, graph=graph))
         results.append(execute(inputs))
     return stack_replicates(ids, results)

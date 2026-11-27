@@ -38,8 +38,8 @@ from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.execution.trial_resolution import declared_model_input_prototypes
 from feedbax.host.model_checkpoint import (
-    ModelCheckpointError, ModelSlotFitLayout, ModelSlotPrecision, SemanticModelSlot, effective_model_graph,
-    imported_array_dtype_fits,
+    ArchiveSlotPrecision, ModelCheckpointError, ModelSlotFitLayout, SemanticModelSlot, effective_model_graph,
+    model_array_dtype_fits,
 )
 from feedbax.persistence.array_container import ArrayContainerError, DecodedArrayContainer, decode_array_container
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -331,7 +331,7 @@ def _compile_fit_model(
 def _fit_problems(
     fitted: _CompiledArchiveFit | list[ModelFitProblem], weights: ModelTree | SemanticModelSlot,
     decoded: Sequence[DecodedArrayContainer], supplied: bytes, components: ComponentRegistry,
-    *, precision: ModelSlotPrecision,
+    *, precision: ArchiveSlotPrecision,
 ) -> list[ModelFitProblem]:
     if isinstance(fitted, list):
         return fitted
@@ -354,7 +354,7 @@ def _fit_problems(
         if expected is not None and saved is not None:
             shape, dtype = expected
             if saved.shape == shape and (
-                saved.dtype == dtype or precision == "imported" and imported_array_dtype_fits(saved.dtype, dtype)
+                saved.dtype == dtype or precision == "imported" and model_array_dtype_fits(saved.dtype, dtype)
             ):
                 continue
         problems.append(ModelGraphFitProblem(
