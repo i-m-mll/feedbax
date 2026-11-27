@@ -11,8 +11,8 @@ const opacity = (element: Locator) => element.evaluate((node) => Number(getCompu
 const primaryModel = (page: Page) => page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: 'Model', exact: true });
 
 // Catches a wire or port listed among the components (or a composite's interior split out of its row), a delay's start
-// value drawn as a second wire while nothing selects it or across its stub when selected, and port types drawn on every
-// port with no way to show them.
+// value drawn as a second wire while nothing selects it, across its stub when selected, or as a line beside the wire that
+// already runs from it (or with neither stub nor line), and port types drawn on every port with no way to show them.
 test('the Outline groups the root graph, a start value is a stub until selected, and types show on hover or by Types', async ({ page, request }) => {
   const { snapshot } = await seedManagedProject(request, await modelViewDelayStart());
   const model = primaryModel(page);
@@ -32,15 +32,20 @@ test('the Outline groups the root graph, a start value is a stub until selected,
   expect(kinds.flat()).toEqual(expect.arrayContaining(['component', 'wire']));
 
   const line = model.locator('.react-flow__edge [data-delay-start]');
+  const driveLine = model.locator('.react-flow__edge[data-id="drive"] [data-delay-start]');
   const stub = model.locator('.studio-model-delay-start');
-  await expect(stub).toHaveCount(1);
+  await expect(stub).toHaveCount(2);
   await expect(line).toHaveCount(0);
+  // The delays are drawn in the document's wire order: `decode`'s, which reads its own source, then `drive`'s.
+  await stub.last().locator('..').getByRole('button').click();
+  await expect(driveLine).toHaveCount(1);
+  await expect(stub).toHaveCount(1);
   await stub.locator('..').getByRole('button').click();
-  await expect(line).toHaveCount(1);
-  await expect(stub).toHaveCount(0);
+  await expect(stub).toHaveCount(2);
+  await expect(line).toHaveCount(0);
   await model.locator('.react-flow__pane').click({ position: { x: 8, y: 8 } });
   await expect(line).toHaveCount(0);
-  await expect(stub).toHaveCount(1);
+  await expect(stub).toHaveCount(2);
 
   const port = model.locator('[data-id="plant"] [data-handleid="output:effector"]').locator('..');
   const other = model.locator('[data-id="@inputs"] .studio-model-port').first();

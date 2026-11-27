@@ -634,31 +634,34 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   }
   const collapsed = !!layout.collapsed(graph);
   const objects = Object.entries(interior?.components ?? {});
-  /** The graph's arrangement over its cards as measured; none until every card of the graph is measured. */
+  /**
+   * The graph's arrangement over its drawn cards as measured, ghosts included, so that selecting a value that removes a
+   * component moves nothing; none until every card of the graph is measured.
+   */
   const arranged = useMemo(() => {
-    const ids = [inputCard, ...Object.keys(interior?.components ?? {}), outputCard];
+    const ids = [inputCard, ...Object.keys(drawnInterior?.components ?? {}), outputCard];
     if (!ids.every((id) => measured.has(id))) return undefined;
     const wires = [
-      ...Object.values(interior?.wires ?? {}).map(({ source, target, attachments }) => ({
+      ...Object.values(drawnInterior?.wires ?? {}).map(({ source, target, attachments }) => ({
         source: idFor(source), target: idFor(target), physical: false,
         delayed: chainItems(attachments).some(({ kind }) => kind === 'delay'),
       })),
-      ...Object.values((interior as Partial<PhysicalInterior> | undefined)?.connections ?? {})
+      ...Object.values((drawnInterior as Partial<PhysicalInterior> | undefined)?.connections ?? {})
         .map(({ a, b }) => ({ source: idFor(a), target: idFor(b), physical: true, delayed: false })),
     ];
     return arrange(ids.map((id) => ({ id, ...measured.get(id)! })), wires, inputCard, outputCard);
-  }, [interior, measured]);
+  }, [drawnInterior, measured]);
   const cardAddress = (id: string) => at(graph, id === inputCard ? { kind: 'inputs' } : id === outputCard ? { kind: 'outputs' } : { kind: 'component', id });
   /** A graph that stores no card's position is shown arranged, flips included, until an edit on it stores that. */
-  const unplaced = !!interior && [inputCard, outputCard, ...Object.keys(interior.components ?? {})]
+  const unplaced = !!drawnInterior && [inputCard, outputCard, ...Object.keys(drawnInterior.components ?? {})]
     .every((id) => !layout.position(cardAddress(id)));
   const arrangedAt = (id: string) => {
     const at = arranged?.get(id);
     return at && { x: at.x, y: at.y };
   };
-  const placements = (shown: NonNullable<typeof arranged>) => [...shown].map(([id, { x, y, flipped }]) => ({
-    address: cardAddress(id), position: { x, y }, flipped,
-  }));
+  /** The arrangement an edit stores: a ghost is not in the graph the edit changes, so it stores none. */
+  const placements = (shown: NonNullable<typeof arranged>) => [...shown].filter(([id]) => !isGhost(cardAddress(id)))
+    .map(([id, { x, y, flipped }]) => ({ address: cardAddress(id), position: { x, y }, flipped }));
   /**
    * The Outputs card's place when none is stored: right of the grid columns the components without stored places fill.
    * Added and moved components store theirs, so it does not move as components are added. Ghosts count, so it does
@@ -1216,14 +1219,14 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
           enter();
         } }),
       },
-      position: held?.get(key) ?? ((unplaced && !ghost && arrangedAt(id)) || cardPosition(address, () => ghost && wasAt ? wasAt : definition ? positionAt(index)
+      position: held?.get(key) ?? ((unplaced && arrangedAt(id)) || cardPosition(address, () => ghost && wasAt ? wasAt : definition ? positionAt(index)
         : id === inputCard ? { x: 18, y: 38 } : outputsAt)),
       selected: !!definition && selectedIds.has(key),
       hidden: !!definition && awaitingText(address) && !landed.current.has(key),
       draggable: !ghost && editTopology && !locked && !pick,
       selectable: !!definition && !pick,
       data: {
-        address, name, headline, ports, collapsed: !!definition && collapsed, flipped: unplaced && !ghost ? arranged?.get(id)?.flipped : awaitingText(address) ? landed.current.get(key)?.flipped : layout.flipped(address),
+        address, name, headline, ports, collapsed: !!definition && collapsed, flipped: unplaced ? arranged?.get(id)?.flipped : awaitingText(address) ? landed.current.get(key)?.flipped : layout.flipped(address),
         locked: ghost || locked || !editTopology, physicalConnections: !!physical, stacked: definition?.kind === 'composite',
         ghost, change: definition && changeMark(address), portChanges: portChanges.get(id),
         selected: !!definition && selectedIds.has(key),
@@ -1317,7 +1320,10 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
       initial: item.kind === 'delay' && item.initial_source?.kind === 'wire' && item.initial_source.source
         ? {
           card: idFor(item.initial_source.source), handle: `output:${item.initial_source.source.port}`,
-          name: plainText(endLabel(item.initial_source.source, ' · ')), drawn: selectedIds.has(addressKey(attachmentAddress(address, item.id))),
+          name: plainText(endLabel(item.initial_source.source, ' · ')),
+          // An Initial that reads the wire's own source needs no line: the wire already runs from it.
+          drawn: selectedIds.has(addressKey(attachmentAddress(address, item.id)))
+            && (idFor(item.initial_source.source) !== source || item.initial_source.source.port !== from.port),
         } : undefined,
       drag: !removedHere && !ghost && model && editTopology && !locked ? { document: model.id, address: attachmentAddress(address, item.id) } : undefined,
       ghost: removedHere || ghost || !!displacedAttachments?.has(addressKey(attachmentAddress(address, item.id))),

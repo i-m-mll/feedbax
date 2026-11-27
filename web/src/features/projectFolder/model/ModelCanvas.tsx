@@ -85,7 +85,7 @@ export type ModelEdgeData = {
     id: string; label: string; description: string; mark: string; delay: boolean; select(): void; drag?: ModelLocation;
     /**
      * The output whose signal a delay's Initial reads at the trial's start: its card and handle, and its name, which a stub
-     * under the delay's square shows. While the delay is selected the line from the output is drawn in the stub's place.
+     * under the delay's square shows whenever the line from the output is not `drawn`.
      */
     initial?: { card: string; handle: string; name: string; drawn: boolean };
     ghost?: boolean; change?: ChangeMarkProps;
@@ -306,7 +306,7 @@ function waypointRoute(start: ModelPosition, exit: number, end: ModelPosition, e
   return points.filter((point, index) => index === 0 || point.x !== points[index - 1].x || point.y !== points[index - 1].y);
 }
 
-const Wire = memo(function Wire({ id, data, source, sourceHandleId, sourceX, sourceY, targetX, targetY,
+const Wire = memo(function Wire({ id, data, sourceX, sourceY, targetX, targetY,
   sourcePosition, targetPosition, markerEnd, type }: EdgeProps<ModelEdge>) {
   const { screenToFlowPosition } = useReactFlow();
   const [moving, setMoving] = useState<{ index: number; point: ModelPosition }>();
@@ -332,9 +332,7 @@ const Wire = memo(function Wire({ id, data, source, sourceHandleId, sourceX, sou
     }))));
   }, [labelled, path, labelX, labelY, cards]);
   const mid = place?.point ?? { x: labelX, y: labelY };
-  const read = data?.attachments?.find((item) => item.initial?.drawn)?.initial;
-  /** A Delay whose Initial reads the wire's own source needs no line of its own: the wire already runs from it. */
-  const initial = read && (read.card !== source || read.handle !== sourceHandleId) ? read : undefined;
+  const initial = data?.attachments?.find((item) => item.initial?.drawn)?.initial;
   const initialFrom = useStore((state) => {
     const node = initial && state.nodeLookup.get(initial.card);
     const handle = node?.internals.handleBounds?.source?.find((bounds) => bounds.id === initial!.handle);
