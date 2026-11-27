@@ -33,12 +33,8 @@ _PEAK_SUMMARY_SCHEMA = "feedbax.analysis.peak_velocity_summary.v1"
 _VELOCITY_FIELDS = ("parallel_velocity", "lateral_velocity")
 
 
-def _coordinate(name: str, *, units: str | None = None) -> FieldDescriptor:
-    return FieldDescriptor(dims=(name,), units=units)
-
-
-_STATE_COORDS = {name: _coordinate(name) for name in _MEMBER_AXES}
-_STATE_COORDS["state_time"] = rollout_coordinates(None)["state_time"]
+_STATE_COORDS = {**rollout_coordinates("checkpoint")}
+_STATE_COORDS = {name: _STATE_COORDS[name] for name in (*_MEMBER_AXES, "state_time")}
 _RECORDED_VELOCITY = FieldDescriptor(dims=(*_STATE_AXES, "xy"), units="m/s", frame="world")
 _STATES = DatasetPort(
     schema_ids=(RAW_STATES_SCHEMA, STATES_SCHEMA),
@@ -58,7 +54,7 @@ _VELOCITY = DatasetPort(
     schema_ids=(_VELOCITY_SCHEMA,),
     optional_dimensions=_OPTIONAL_AXES,
     variables={
-        name: FieldDescriptor(dims=_STATE_AXES, units="m/s", frame=_REACH_FRAME)
+        name: FieldDescriptor(dims=_STATE_AXES, dtype="float", units="m/s", frame=_REACH_FRAME)
         for name in _VELOCITY_FIELDS
     },
     coordinates=_STATE_COORDS,
@@ -72,7 +68,7 @@ _SPEED_STATES = DatasetPort(
 _SPEED = DatasetPort(
     schema_ids=(_SPEED_SCHEMA,),
     optional_dimensions=_OPTIONAL_AXES,
-    variables={"speed": FieldDescriptor(dims=_STATE_AXES, units="m/s", frame="world")},
+    variables={"speed": FieldDescriptor(dims=_STATE_AXES, dtype="float", units="m/s", frame="world")},
     coordinates=_STATE_COORDS,
 )
 
@@ -85,12 +81,12 @@ def _summary_port(
         optional_dimensions=_OPTIONAL_AXES,
         variables={
             **{
-                name: FieldDescriptor(dims=dims, units="m/s", frame=_REACH_FRAME)
+                name: FieldDescriptor(dims=dims, dtype="float", units="m/s", frame=_REACH_FRAME)
                 for name in ("mean", "standard_deviation", "lower", "upper")
             },
-            "count": FieldDescriptor(dims=dims, units="1"),
+            "count": FieldDescriptor(dims=dims, dtype="int", units="1"),
             **({
-                "peak_time": FieldDescriptor(dims=dims, units="s", trial_time=_STATE_COORDS["state_time"].trial_time),
+                "peak_time": FieldDescriptor(dims=dims, dtype="float", units="s", trial_time=_STATE_COORDS["state_time"].trial_time),
             } if peak_time else {}),
         },
         coordinates={name: _STATE_COORDS[name] for name in dims},

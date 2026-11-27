@@ -13,10 +13,12 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from feedbax.host.operation_runtime import run_operation
+from feedbax.analysis.table_document import render_table
 from feedbax.contracts.artifact_custody import ContentRootRecord
+from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetProductRef
 from feedbax.contracts.effective_success import Bindings, BoundMember, Product, Products, success_content_ref
-from feedbax.contracts.figure_document import PLOTLY_MEDIA_TYPE
+from feedbax.contracts.figure_document import PLOTLY_MEDIA_TYPE, FigureDocument
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE
 from feedbax.contracts.operation import DatasetPort
 from feedbax.contracts.request_identity import DecodedRequest
@@ -31,6 +33,7 @@ from feedbax.contracts.request_specs import (
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.studio_figure import FigureRun
 from feedbax.contracts.trial_clock import TrialMeanOptions, TrialMeanSelection
+from feedbax.contracts.table_document import TABLE_MEDIA_TYPE, TableDocument
 from feedbax.dataset import Dataset
 from feedbax.contracts.member_stack import labelled_members
 from feedbax.dataset_sweep import dataset_entries, stack_dataset_members
@@ -167,7 +170,7 @@ def render_saved_figure(
 ) -> bytes:
     """Draw directly from exact bound datasets, with no publication or job submission."""
     spec = request.spec
-    if not isinstance(spec, RenderRequestSpec):
+    if not isinstance(spec, RenderRequestSpec) or not isinstance(spec.document, FigureDocument):
         raise ValueError("Expected a saved figure request.")
     with ExitStack() as stack:
         datasets = _dataset_inputs(store, request, bindings, stack)
@@ -264,16 +267,24 @@ def _compute(
             name=role, content=content, descriptor={"descriptor_sha256": ref.descriptor_sha256}
         )
     if isinstance(spec, RenderRequestSpec):
-        raw = render_saved_figure(store, request, bindings)
+        if isinstance(spec.document, TableDocument):
+            with ExitStack() as stack:
+                datasets = _dataset_inputs(store, request, bindings, stack)
+                table = render_table(spec.document, datasets[spec.document.dataset], names=spec.names)
+            raw = canonical_json_v2_bytes(table.model_dump(mode="json"))
+            media_type = TABLE_MEDIA_TYPE
+        else:
+            raw = render_saved_figure(store, request, bindings)
+            media_type = PLOTLY_MEDIA_TYPE
         with store._exclusive_lock():
             ref = store.store_object(raw)
             content = ContentRef(
-                sha256=ref.sha256, size=ref.size_bytes, media_type=PLOTLY_MEDIA_TYPE
+                sha256=ref.sha256, size=ref.size_bytes, media_type=media_type
             )
             _retain_staged_object(store, content, attempt)
         return Product(name=role, content=content)
     if isinstance(spec, ReportRequestSpec):
-        documents, members = report_artifacts(spec, bindings)
+        documents, members = report_artifacts(store, spec, bindings)
         with store._exclusive_lock():
             members.update({path: store.store_object(raw) for path, raw in documents.items()})
             tree, _ = store.publish_rooted_tree(

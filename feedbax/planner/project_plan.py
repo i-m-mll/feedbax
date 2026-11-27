@@ -133,7 +133,8 @@ from feedbax.contracts.project_sweep import (
 from feedbax.contracts.project_sources import (
     ExpressionSources, ValueSource, changed_sources, patch_source, place_source, pointer, source_at, source_shape,
 )
-from feedbax.contracts.report_document import ReportDocument
+from feedbax.contracts.report_document import ReportDocument, ReportFigure, ReportTable
+from feedbax.contracts.table_document import TABLE_ROLE, TableDocument, TablePort
 from feedbax.contracts.set_document import SetProblem, document_subject_model, model_slot, resolve_set_axes, trial_model_path
 from feedbax.contracts.request_identity import EncodedRequest, RequestDocumentMemo
 from feedbax.contracts.request_refs import (
@@ -537,7 +538,7 @@ class PlannedElement:
     kind: Literal["analyze", "render"]
     request_id: RequestId
     inputs: Mapping[str, tuple[PlannedInput, ...]]
-    outputs: Mapping[str, DatasetPort | PlotlyFigurePort]
+    outputs: Mapping[str, DatasetPort | PlotlyFigurePort | TablePort]
     names: LabelNames = field(default_factory=dict)
     """What the step-valued label values of this request and of the operations it reads name."""
     mapped: Mapping[str, MemberLabel] = field(default_factory=dict)
@@ -1971,16 +1972,24 @@ def _encode_row(
     try:
         if kind == "report":
             document = ReportDocument.model_validate(payload)
-            expected = set(document.figure_roles)
+            expected = document.product_roles
             invalid = [
                 (ResolutionCode.INVALID_PAYLOAD, "payload.blocks", "The report has no blocks."),
             ] if not document.blocks else []
             invalid += [
-                (ResolutionCode.BAD_REFERENCE, f"inputs.{role}", "required figure input is missing")
-                for role in sorted(expected - inputs.keys())
+                (ResolutionCode.BAD_REFERENCE, f"inputs.{role}", f"required {expected[role]} input is missing")
+                for role in sorted(expected.keys() - inputs.keys())
             ] + [
-                (ResolutionCode.BAD_REFERENCE, f"inputs.{role}", "unknown Report figure role")
-                for role in sorted(inputs.keys() - expected)
+                (ResolutionCode.BAD_REFERENCE, f"inputs.{role}", "unknown Report view role")
+                for role in sorted(inputs.keys() - expected.keys())
+            ] + [
+                (ResolutionCode.BAD_REFERENCE, f"payload.blocks.{index}.{role}", f"Choose a {role} for this block.")
+                for index, block in enumerate(document.blocks)
+                if isinstance(block, (ReportFigure, ReportTable))
+                and (role := "figure" if isinstance(block, ReportFigure) else "table")
+                and (binding := inputs.get(getattr(block, role))) is not None
+                and isinstance(reference := binding.member.reference, ProductRef)
+                and reference.role != role
             ]
             if invalid:
                 return _LoweredRow(
@@ -4729,11 +4738,35 @@ class _Compiler:
     def compile_report_step(
         self, variant: str, name: str, template: StepComposition, active: tuple[tuple[str, str], ...],
     ) -> tuple[PlannedRun, ...]:
+        document = self.variants[variant].steps[name].base
+        document_id = document.document if isinstance(document, DocumentReference) else None
+        try:
+            authored = template.bind(self.variants[variant]).authored_payload()
+            report = ReportDocument.model_validate(authored)
+        except ValidationError as error:
+            self.diagnostics.extend(
+                ProjectDiagnostic(
+                    ResolutionCode.INVALID_PAYLOAD, ".".join(map(str, ("payload", *item["loc"]))),
+                    item["msg"], name, variant=variant, document=document_id,
+                )
+                for item in error.errors(include_url=False, include_input=False)
+            )
+            return ()
+        roles = report.product_roles
+        table_blocks = {block.table: index for index, block in enumerate(report.blocks) if isinstance(block, ReportTable)}
         selected = {}
         for name_of_role in sorted(template.inputs):
-            role = _Role(name_of_role, True, "analyze", PLOTLY_FIGURE_ROLE)
+            if name_of_role not in roles:
+                self.diagnostics.append(ProjectDiagnostic(
+                    ResolutionCode.BAD_REFERENCE, f"inputs.{name_of_role}", "unknown Report view role",
+                    name, variant=variant, document=document_id,
+                ))
+                return ()
+            role = _Role(name_of_role, True, "analyze", roles[name_of_role])
             result = self.select_input(variant, name, template, role, active)
             if isinstance(result, ProjectDiagnostic):
+                if name_of_role in table_blocks:
+                    result = replace(result, path=f"payload.blocks.{table_blocks[name_of_role]}.table", document=document_id)
                 self.diagnostics.append(replace(result, variant=variant))
                 return ()
             members, _, subsets = result
@@ -4766,7 +4799,7 @@ class _Compiler:
                 else:
                     self.diagnostics.append(ProjectDiagnostic(
                         ResolutionCode.BAD_REFERENCE, f"inputs.{role}",
-                        f"figure role requires one row; candidates are {', '.join(candidates) or 'none'}",
+                        f"{roles[role]} role requires one row; candidates are {', '.join(candidates) or 'none'}",
                         name, row=row.id, variant=variant,
                     ))
                     break
@@ -5476,7 +5509,9 @@ class _Compiler:
                 )
             requests: tuple[tuple[RequestId, PlannedElement | None], ...] = ()
             if isinstance(run, PlannedAnalyzeRun) and (elements := run.requests(reference.element or "")):
-                port = DatasetPort if role.operation_outputs else PlotlyFigurePort
+                port = DatasetPort if role.operation_outputs else {PLOTLY_FIGURE_ROLE: PlotlyFigurePort, TABLE_ROLE: TablePort}[
+                    role.product_role
+                ]
                 if not all(isinstance(element.outputs.get(role.product_role), port) for element in elements):
                     address = f"{run.key.variant}/{run.key.step}/{run.key.row}/{reference.element}"
                     return ProjectDiagnostic(
@@ -5817,14 +5852,16 @@ def _authored_request_change(
     if relative == ("analysis_type",):
         relative = ("operation",)
     elif new.kind == "render" and relative[:1] == ("document",):
-        relative = ("figure", *relative[1:])
-        if len(relative) > 2 and relative[1] in {"layout", "layers"} and relative[2].isdigit():
-            assert isinstance(old.spec, RenderRequestSpec) and isinstance(new.spec, RenderRequestSpec)
+        assert isinstance(old.spec, RenderRequestSpec) and isinstance(new.spec, RenderRequestSpec)
+        view = "table" if isinstance(new.spec.document, TableDocument) else "figure"
+        relative = (view, *relative[1:])
+        if view == "figure" and len(relative) > 2 and relative[1] in {"layout", "layers"} and relative[2].isdigit():
             index = int(relative[2])
             names = {
                 members[index].name
                 for spec in (old.spec, new.spec)
-                if index < len(members := getattr(spec.document, relative[1]))
+                if isinstance(spec.document, FigureDocument)
+                and index < len(members := getattr(spec.document, relative[1]))
             }
             # Two different names at one index are a change to the collection's order or membership.
             relative = (*relative[:2], names.pop(), *relative[3:]) if len(names) == 1 else relative[:2]
