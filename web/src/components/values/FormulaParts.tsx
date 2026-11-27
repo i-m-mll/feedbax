@@ -36,7 +36,7 @@ export function CallParts({ model, call, offered, kind, menu }: {
   const parts: FieldModel[] = [
     {
       ...base, ...menu, id: model.id + '.function', label: studioName('function'), text: null, value: call.function,
-      type: { kind: 'choice', options: offered.map(({ id, label }) => ({ value: id, label: label ?? id })) },
+      type: { kind: 'choice', options: offered.map(({ id, label }) => ({ value: id, label })) },
       commit: commit && ((edit: FieldEdit) => {
         const chosen = edit.kind === 'set' && offered.find(({ id }) => id === edit.value);
         return chosen && chosen.id !== call.function ? write(withFunction(call, chosen)) : Promise.resolve(undefined);
