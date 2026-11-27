@@ -12,32 +12,40 @@ export async function pointedIntervals(plot: Locator, series: Locator = plot): P
   const mark = plot.locator('g[data-update]');
   const area = plot.locator('rect[pointer-events="all"]');
   const tooltip = page.getByRole('tooltip');
+  const line = series.locator('polyline').first();
   await plot.scrollIntoViewIfNeeded();
-  const vertices = await series.locator('polyline').first().evaluate((line: SVGPolylineElement) => {
-    const screen = line.getScreenCTM()!;
-    return Array.from({ length: line.points.numberOfItems }, (_, index) => {
-      const { x, y } = line.points.getItem(index).matrixTransform(screen);
-      return { x, y };
-    });
-  });
+  // A scroll's event arrives on the next frame and closes the tooltip; let it pass before pointing.
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const count = await line.evaluate((curve: SVGPolylineElement) => curve.points.numberOfItems);
+  const outside = (await plot.boundingBox())!;
+  await page.mouse.move(outside.x - 4, outside.y - 4);
   const pointed: PointedInterval[] = [];
-  for (const vertex of vertices) {
-    await page.mouse.move(vertex.x, vertex.y);
-    await expect.poll(() => plot.evaluate((svg, vertex) => {
-      const circle = svg.querySelector<SVGCircleElement>('g[data-update] circle');
-      if (!circle) return Infinity;
-      const center = new DOMPoint(circle.cx.baseVal.value, circle.cy.baseVal.value).matrixTransform(circle.getScreenCTM()!);
-      return Math.hypot(center.x - vertex.x, center.y - vertex.y);
-    }, vertex)).toBeLessThan(0.5);
-    const text = await area.getAttribute('data-app-tip');
-    await expect(tooltip).toHaveText(text!);
+  for (let index = 0; index < count; index += 1) {
+    // The vertex is read again on each try, so a plot that moves while it settles is still pointed where it is drawn.
+    await expect.poll(async () => {
+      const vertex = await line.evaluate((curve: SVGPolylineElement, at) => {
+        const { x, y } = curve.points.getItem(at).matrixTransform(curve.getScreenCTM()!);
+        return { x, y };
+      }, index);
+      // A still pointer sends no event, so each try arrives from beside the vertex.
+      await page.mouse.move(vertex.x, vertex.y + 1);
+      await page.mouse.move(vertex.x, vertex.y);
+      return plot.evaluate((svg, { x, y }) => {
+        const circle = svg.querySelector<SVGCircleElement>('g[data-update] circle');
+        if (!circle) return Infinity;
+        const center = new DOMPoint(circle.cx.baseVal.value, circle.cy.baseVal.value).matrixTransform(circle.getScreenCTM()!);
+        return Math.hypot(center.x - x, center.y - y);
+      }, { x: vertex.x, y: vertex.y });
+    }).toBeLessThan(0.5);
+    const text = (await area.getAttribute('data-app-tip'))!;
+    await expect(tooltip).toHaveText(text);
     pointed.push({
       attempt: (await mark.getAttribute('data-attempt'))!,
       update: Number(await mark.getAttribute('data-update')),
       value: Number(await mark.getAttribute('data-value')),
-      text: text!,
+      text,
     });
   }
-  await page.mouse.move(0, 0);
+  await page.mouse.move(outside.x - 4, outside.y - 4);
   return pointed;
 }
