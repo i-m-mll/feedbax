@@ -2,7 +2,7 @@ import { expect, test } from './fixtures/studio';
 import { mapStep, seedManagedProject, sweepLabel } from './fixtures/canonicalTrain';
 import { setFieldLoads } from './fixtures/seeds/setField';
 import { mappedStep, storedStep } from './fixtures/stored';
-import { readSaved } from './fixtures/studioKeyboard';
+import { readSaved, written } from './fixtures/studioKeyboard';
 import { trialField } from './fixtures/trialFields';
 
 test.use({ viewport: { width: 1440, height: 900 } });
@@ -57,11 +57,11 @@ test('To Field moves a Set into the run as a variable of the Task, its weights a
 
   await row.hover();
   await row.getByRole('button', { name: 'Variable Loads', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'To Sweep', exact: true }).click();
+  await written(page, projectPath, () => page.getByRole('menuitem', { name: 'To Sweep', exact: true }).click());
   await expect(marks).toHaveCount(3);
   await expect(row).toHaveCount(0);
-  await expect.poll(async () => (await mappedStep(request, projectPath, (await readSaved(request, projectPath)).revision, 'train'))
-    .axes?.map(({ id }) => id)).toEqual(['load']);
+  const { revision } = await readSaved(request, projectPath);
+  expect((await mappedStep(request, projectPath, revision, 'train')).axes?.map(({ id }) => id)).toEqual(['load']);
 });
 
 // Catches a Set placed in the trials with no field for its condition, a condition field that does not complete from
