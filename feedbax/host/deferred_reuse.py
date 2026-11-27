@@ -63,7 +63,6 @@ class DeferredAdmissions:
         try:
             pending = _RESERVATION.validate_python(value)
             projection = AdmissionProjection.model_validate(observation)
-            ref = ContentObjectRef.model_validate(pending.receipt)
             seconds = timedelta(seconds=pending.quick_seconds).total_seconds()
             if (
                 not job["launch"].get("project_root") or job["launch"]["warm_entrypoint"] not in MANAGED_ENTRYPOINTS
@@ -83,7 +82,7 @@ class DeferredAdmissions:
         self.db.execute(
             """INSERT INTO deferred_reuses(job, attempt, receipt, policy, quick_seconds, projection)
                VALUES (?, ?, ?, ?, ?, ?)""",
-            (row["id"], pending.attempt, ref.model_dump_json(), pending.policy, seconds, projection_id),
+            (row["id"], pending.attempt, pending.receipt.model_dump_json(), pending.policy, seconds, projection_id),
         )
 
     @staticmethod

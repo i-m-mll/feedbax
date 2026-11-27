@@ -3,6 +3,10 @@
 from dataclasses import dataclass, field
 from typing import Literal, NotRequired, TypedDict
 
+from pydantic import TypeAdapter
+
+from feedbax.contracts.artifact_custody import ContentObjectRef
+
 type Json = None | bool | int | float | str | list[Json] | dict[str, Json]
 type JsonObject = dict[str, Json]
 type Slot = Literal["compute", "light"]
@@ -111,14 +115,14 @@ class Job:
 
 @dataclass(frozen=True, slots=True)
 class TerminalReuse:
-    receipt: JsonObject
+    receipt: ContentObjectRef
     anchor: str | None
 
 
 @dataclass(frozen=True, slots=True)
 class DeferredReuse:
     attempt: str
-    receipt: JsonObject
+    receipt: ContentObjectRef
     policy: ReusePolicy
     quick_seconds: float
 
@@ -133,6 +137,12 @@ class AdmissionItem:
     terminal_reuse: TerminalReuse | None = None
     deferred_reuse: DeferredReuse | None = None
     force_execution: bool = False
+
+    def to_payload(self) -> JsonObject:
+        return _ADMISSION_ITEM.dump_python(self, mode="json")
+
+
+_ADMISSION_ITEM = TypeAdapter(AdmissionItem)
 
 
 class AdmissionResult(TypedDict):
@@ -172,7 +182,7 @@ class JobsSnapshot(TypedDict):
     jobs: list[JsonObject]
     records: NotRequired[dict[str, JsonObject]]
     attempt_addresses: NotRequired[dict[str, list[str]]]
-    terminal_train_receipts: NotRequired[dict[str, JsonObject]]
+    terminal_train_receipts: NotRequired[dict[str, ContentObjectRef]]
     checkpoint_differences: NotRequired[dict[str, JsonObject]]
     checkpoint_producers: NotRequired[dict[str, str]]
     finished_checkpoints: NotRequired[dict[str, list[int]]]

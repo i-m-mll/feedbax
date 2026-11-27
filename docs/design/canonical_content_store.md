@@ -15,7 +15,8 @@ binding name, root kind, or execution role.
 
 | Concept | Current schema | Prior-version rule |
 |---|---|---|
-| Exact object reference | `feedbax.spec.content_object_ref.v1` | v0 and unknown reject |
+| Exact object reference | `[sha256, size_bytes]` | Object-shaped references reject |
+| Portable authored asset reference | `feedbax.spec.content_object_ref.v1` | v0 and unknown reject |
 | Role-free tree descriptor | `feedbax.spec.content_tree.v1` | v0 and unknown reject |
 | Pinned tree reference | `feedbax.spec.content_tree_ref.v1` | v0 and unknown reject |
 | Manifest kind/ID reference | `feedbax.spec.content_manifest_ref.v1` | v0 and unknown reject |
@@ -23,9 +24,9 @@ binding name, root kind, or execution role.
 | Migration receipt | `feedbax.spec.content_migration_receipt.v1` | v0 and unknown reject |
 | Manifest packet | `feedbax.spec.manifest_packet.v2` | packet v1 migrates offline; runtime rejects it |
 | Retention root | `feedbax.spec.content_root_record.v1` | v0 and unknown reject |
-| Explicit lease | `feedbax.spec.content_lease_record.v1` | v0 and unknown reject |
+| Explicit lease | `feedbax.spec.content_lease_record.v2` | Records written before compact references reject |
 | Scientific/owner hold | `feedbax.spec.content_hold_record.v1` | v0 and unknown reject |
-| Retention index | `feedbax.spec.content_retention_index.v1` | v0 and unknown reject |
+| Retention index | `feedbax.spec.content_retention_index.v2` | Records written before compact references reject |
 | GC receipt | `feedbax.spec.content_gc_receipt.v1` | v0 and unknown reject |
 
 Tree identity is the SHA-256 of canonical `feedbax.spec.content_tree.v1` descriptor
