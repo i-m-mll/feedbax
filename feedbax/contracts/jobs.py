@@ -505,10 +505,16 @@ class StudioPlanReviewEntry(StudioPlanRequest):
     after_source: StudioPlanReviewSource | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+class StudioFigureRole(StrictModel):
+    id: str
+    name: NonemptyText
+
+
 class StudioProjectWindowMapFigure(StrictModel):
     key: StudioSavedTrainKey
     name: str
-    data: list[str]
+    data: list[StudioFigureRole]
+    """The figure's data roles in order, each with the name Studio shows for it."""
     caption: str | None
 
 

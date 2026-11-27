@@ -4696,6 +4696,7 @@ export type StudioAnalyzeAuthoring = {
   "variable_names"?: Record<string, string>;
   "figure": StoredFigureDocument;
   "figure_values": Record<string, StudioAnalyzeFigureValues>;
+  "figure_roles"?: Record<string, Record<string, string>>;
   "created_layer"?: StoredMemberKey | null;
   "changed"?: Array<Pointer>;
   "files"?: Array<StudioProjectFilePatch>;
@@ -5050,6 +5051,11 @@ export type StudioFigureLayerValues = {
   "fill_alpha"?: number | null;
 };
 
+export type StudioFigureRole = {
+  "id": string;
+  "name": string;
+};
+
 export type StudioInputPlace = {
   "part": "input";
   "role": string;
@@ -5360,7 +5366,7 @@ export type StudioProjectWindowMapException = {
 export type StudioProjectWindowMapFigure = {
   "key": StudioSavedTrainKey;
   "name": string;
-  "data": Array<string>;
+  "data": Array<StudioFigureRole>;
   "caption": string | null;
 };
 
@@ -14043,6 +14049,7 @@ export const StudioAnalyzeAuthoringSchema: z.ZodType<StudioAnalyzeAuthoring> = z
     "variable_names": z.record(z.string(), z.string()).optional(),
     "figure": StoredFigureDocumentSchema,
     "figure_values": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioAnalyzeFigureValuesSchema),
+    "figure_roles": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(NameSchema, z.string().min(1))).optional(),
     "created_layer": z.union([StoredMemberKeySchema, z.null()]).optional(),
     "changed": z.array(PointerSchema).optional(),
     "files": z.array(StudioProjectFilePatchSchema).optional(),
@@ -14502,6 +14509,13 @@ export const StudioFigureLayerValuesSchema: z.ZodType<StudioFigureLayerValues> =
   }).strict()
 ) as unknown as z.ZodType<StudioFigureLayerValues>;
 
+export const StudioFigureRoleSchema: z.ZodType<StudioFigureRole> = z.lazy(() =>
+  z.object({
+    "id": z.string(),
+    "name": z.string().min(1),
+  }).strict()
+) as unknown as z.ZodType<StudioFigureRole>;
+
 export const StudioInputPlaceSchema: z.ZodType<StudioInputPlace> = z.lazy(() =>
   z.object({
     "part": z.literal("input"),
@@ -14911,7 +14925,7 @@ export const StudioProjectWindowMapFigureSchema: z.ZodType<StudioProjectWindowMa
   z.object({
     "key": StudioSavedTrainKeySchema,
     "name": z.string(),
-    "data": z.array(z.string()),
+    "data": z.array(StudioFigureRoleSchema),
     "caption": z.union([z.string(), z.null()]),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectWindowMapFigure>;

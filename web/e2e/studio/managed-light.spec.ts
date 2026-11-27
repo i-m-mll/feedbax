@@ -238,7 +238,7 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
 
   await place('Velocity Summary');
   await selectElement('Velocity Summary');
-  const wired = await edit(() => chooseOption(page, roleField('Summary'), 'Trial summary · Velocity summary'));
+  const wired = await edit(() => chooseOption(page, roleField('Data'), 'Trial summary · Velocity summary'));
   await expect(analysis.locator('.react-flow__edge')).toHaveCount(3);
   if (first) {
     expect(Object.values(payloadOf(wired, 'analysis', analysisDocumentSchemaId).operations ?? {})).toContainEqual(expect.objectContaining({
