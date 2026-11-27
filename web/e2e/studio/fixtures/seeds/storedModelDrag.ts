@@ -1,6 +1,5 @@
 import {
   blankStoredTask, modelDocumentSchemaId, objectiveDocumentSchemaId, taskDocumentSchemaId, type StoredModelDocument,
-  type StoredTaskDocument,
 } from '../../../../src/generated/studioContracts';
 import { rootDocument, seed } from './registry';
 
@@ -30,7 +29,7 @@ function chainedSums(cards: number): StoredModelDocument {
 export const storedModelDragChain = seed<[cards: number]>('stored-model-drag-chain', {
   files: (_, cards) => [
     rootDocument('model', modelDocumentSchemaId, 'Model', chainedSums(cards)),
-    rootDocument('task', taskDocumentSchemaId, 'Task', blankStoredTask as StoredTaskDocument),
+    rootDocument('task', taskDocumentSchemaId, 'Task', blankStoredTask),
     rootDocument('objective', objectiveDocumentSchemaId, 'Objective', { id: 'objective' }),
     { kind: 'step', id: 'train', step: { kind: 'train', label: 'Train', base: { inline: { trial_documents: {
       model: { document: 'model' }, task: { document: 'task' }, objective: { document: 'objective' },

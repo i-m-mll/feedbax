@@ -6309,7 +6309,7 @@ export const blankStoredModel = {
   "step_seconds": "0.01 s",
   "ports": {},
   "interior": {}
-};
+} as const satisfies StoredModelDocument;
 export const blankStoredTask = {
   "id": "task",
   "variables": {},
@@ -6323,10 +6323,10 @@ export const blankStoredTask = {
     }
   },
   "signals": {}
-};
+} as const satisfies StoredTaskDocument;
 export const blankStoredObjective = {
   "id": "objective"
-};
+} as const satisfies StoredObjectiveDocument;
 
 export const modelDocumentSchemaId = "feedbax.spec.model.v2";
 export const taskDocumentSchemaId = "feedbax.spec.task_document.v2";
