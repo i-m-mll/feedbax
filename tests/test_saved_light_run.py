@@ -17,7 +17,7 @@ from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.code_validity import SourcePath
 from feedbax.contracts.figure_document import StoredFigureDocument
 from feedbax.contracts.project import Project
-from feedbax.contracts.receipt_validity import FileDifference, ReceiptValidity
+from feedbax.contracts.receipt_validity import CheckConditions, EnvironmentDifference, FileDifference, ReceiptValidity
 from feedbax.planner.project_plan import ElementKey, RunKey, compile_project
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.studio_figure import FigureProduct
@@ -261,6 +261,69 @@ def _saved_light_definition(*, paired=False):
         "/v1/task/output/target_pos"
     )
     return project
+
+
+def test_saved_run_can_be_admitted_while_a_receipt_check_is_live(host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    host.policy(light=1)
+    titles = {"previous": "Previous report", "next": "Next report"}
+    project = Project.model_validate({
+        "documents": {
+            step: {"schema": "feedbax.report_document.v1", "label": title,
+                   "payload": {"title": title, "blocks": [{"markdown": title}]}}
+            for step, title in titles.items()
+        },
+        "steps": {step: {"kind": "report", "label": title, "base": {"document": step}} for step, title in titles.items()},
+    })
+    _save_project(ProjectFolderService(tmp_path), "reports", project)
+    app = create_app(projects_dir=tmp_path, quick_duration=timedelta(0))
+    with TestClient(app) as client:
+        url = "/api/projects/reports"
+        snapshot = client.get(url).json()
+        project_id, revision = snapshot["project_id"], snapshot["revision"]
+
+        def run(step):
+            response = client.post(f"{url}/train-runs", json={
+                "revision": revision, "token": token(step),
+                "run_keys": [{"variant": "default", "step": step, "row": "default"}],
+            })
+            assert response.status_code == 202, response.text
+            item, = response.json()["items"]
+            assert item["disposition"] == "admitted", item
+            return item["job_id"]
+
+        previous = run("previous")
+        wait_until(lambda: job_row(host, previous, "succeeded"))
+        inspect = ProjectValidity.inspect
+
+        def changed_environment(observer, view, published, **kwargs):
+            observation = inspect(observer, view, published, **kwargs)
+            if published.receipt.attempt != previous:
+                return observation
+            return replace(observation, decision=ReceiptValidity(
+                receipt=published.ref, state="unchecked", checks=("environment",),
+            ), conditions=CheckConditions(code=(), environment=(
+                EnvironmentDifference(distribution="fixture", before="1", after="2"),
+            )))
+
+        monkeypatch.setattr(ProjectValidity, "inspect", changed_environment)
+        release = tmp_path / "release-light"
+        gate = run_job("light-gate", held_until_released(release), project=project_id, slot="light")
+        admit(host, token("light-gate"), gate)
+        try:
+            wait_until(lambda: job_row(host, gate.id, "running"))
+            first = client.get(f"{url}/train-runs", params={"revision": revision})
+            assert first.status_code == 200, first.text
+            check, = (job for job in host.jobs(project=project_id) if "validity_check" in job["data"])
+            assert check["state"] == "queued"
+
+            refreshed = client.get(f"{url}/train-runs", params={"revision": revision})
+            assert refreshed.status_code == 200, refreshed.text
+            assert job_row(host, check["id"], "queued") is not None
+            assert job_row(host, run("next"), "queued") is not None
+            assert [job["id"] for job in host.jobs(project=project_id) if "validity_check" in job["data"]] == [check["id"]]
+        finally:
+            release.touch()
 
 
 def test_saved_operation_products_can_be_read_without_a_figure(host, tmp_path, monkeypatch):

@@ -20,8 +20,6 @@ from feedbax.contracts.artifact_custody import (
     CONTENT_LEASE_RECORD_SCHEMA_VERSION_V1,
     CONTENT_MANIFEST_REF_SCHEMA_ID,
     CONTENT_MANIFEST_REF_SCHEMA_VERSION,
-    CONTENT_OBJECT_REF_SCHEMA_ID,
-    CONTENT_OBJECT_REF_SCHEMA_VERSION,
     CONTENT_RETENTION_INDEX_SCHEMA_ID,
     CONTENT_RETENTION_INDEX_SCHEMA_VERSION,
     CONTENT_RETENTION_INDEX_SCHEMA_VERSION_V1,
@@ -1086,12 +1084,7 @@ def _register_default_spec_families(registry: SpecSchemaRegistry) -> None:
                 emitted_by=(emitter,),
                 consumed_by=("canonical content-store retention and manual GC",),
                 description=description,
-                stance=(
-                    "migrate"
-                    if kind in {"ContentLeaseRecord", "ContentRetentionIndex"}
-                    else "reject"
-                ),
-                supported_old_versions=(
+                rejected_old_versions=(f"{schema_id}.v0",) + (
                     (CONTENT_LEASE_RECORD_SCHEMA_VERSION_V1,)
                     if kind == "ContentLeaseRecord"
                     else (
@@ -1100,7 +1093,6 @@ def _register_default_spec_families(registry: SpecSchemaRegistry) -> None:
                         else ()
                     )
                 ),
-                rejected_old_versions=(f"{schema_id}.v0",),
                 required_tests=(
                     "tests/test_content_retention.py",
                     "tests/test_structured_spec_migrations.py",
@@ -1233,12 +1225,6 @@ def _register_default_spec_families(registry: SpecSchemaRegistry) -> None:
                 ),
             )
             for kind, schema_id, schema_version, description in (
-                (
-                    "ContentObjectRef",
-                    CONTENT_OBJECT_REF_SCHEMA_ID,
-                    CONTENT_OBJECT_REF_SCHEMA_VERSION,
-                    "Role-free exact-byte object reference in the canonical store.",
-                ),
                 (
                     "ContentTree",
                     CONTENT_TREE_SCHEMA_ID,
@@ -1780,46 +1766,8 @@ def _parameter_free_acknowledgement_v2(payload: Mapping[str, Any]) -> dict[str, 
     return migrated
 
 
-def _migrate_content_lease_record_v1(payload: dict[str, Any]) -> dict[str, Any]:
-    """Preserve historical leases as explicit-release safety barriers."""
-    migrated = deepcopy(payload)
-    migrated["schema_version"] = CONTENT_LEASE_RECORD_SCHEMA_VERSION
-    migrated["expiry_disposition"] = "block"
-    return migrated
-
-
-def _migrate_content_retention_index_v1(payload: dict[str, Any]) -> dict[str, Any]:
-    """Preserve v1 retention state while typing every nested lease expiry."""
-    migrated = deepcopy(payload)
-    migrated["schema_version"] = CONTENT_RETENTION_INDEX_SCHEMA_VERSION
-    migrated["leases"] = [
-        _migrate_content_lease_record_v1(lease) for lease in migrated.get("leases", [])
-    ]
-    return migrated
-
-
 default_spec_registry = SpecSchemaRegistry()
 _register_default_spec_families(default_spec_registry)
-default_spec_registry.register_migration(
-    "ContentLeaseRecord",
-    SchemaMigration(
-        source_version=CONTENT_LEASE_RECORD_SCHEMA_VERSION_V1,
-        target_version=CONTENT_LEASE_RECORD_SCHEMA_VERSION,
-        migration_id="content-lease-record-v1-to-v2-expiry-disposition",
-        migrate=_migrate_content_lease_record_v1,
-        description="Preserve historical lease expiry as an explicit-release safety barrier.",
-    ),
-)
-default_spec_registry.register_migration(
-    "ContentRetentionIndex",
-    SchemaMigration(
-        source_version=CONTENT_RETENTION_INDEX_SCHEMA_VERSION_V1,
-        target_version=CONTENT_RETENTION_INDEX_SCHEMA_VERSION,
-        migration_id="content-retention-index-v1-to-v2-expiry-disposition",
-        migrate=_migrate_content_retention_index_v1,
-        description="Type nested lease expiry without changing historical retention meaning.",
-    ),
-)
 default_spec_registry.register_migration(
     "RepresentationSpec",
     SchemaMigration(
