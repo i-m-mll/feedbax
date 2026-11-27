@@ -1,5 +1,5 @@
 import { expect, test } from './fixtures/studio';
-import { addFromLibrary, edited, newModel } from './fixtures/newModel';
+import { addFromLibrary, edited, newModel, wireRoute } from './fixtures/newModel';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -136,17 +136,25 @@ test('a Library template dropped on a wire is inserted into it', async ({ page }
   });
   const wires = model.locator('.react-flow__edge');
   await expect(wires).toHaveCount(1);
+  // Leave a clear stretch of wire between the cards so its midpoint is free to receive the drag.
+  const header = (await linear.locator('header').boundingBox())!;
+  await edited(page, async () => {
+    await page.mouse.move(header.x + 20, header.y + header.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(header.x + 20, header.y + header.height / 2 + 160, { steps: 8 });
+    await page.mouse.up();
+  });
   const drawer = page.getByRole('complementary', { name: 'Details Drawer', exact: true });
   await drawer.getByRole('textbox', { name: 'Search Library', exact: true }).fill('CDEStandard');
   const template = drawer.getByRole('listbox', { name: 'Templates', exact: true }).getByRole('option', { name: 'CDEStandard', exact: true });
-  const saved = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith('/model/edit'));
   // While it is dragged over the wire, the card is drawn where it will land, with the wire drawn into and out of it.
-  const box = (await wires.first().locator('path.react-flow__edge-path').boundingBox())!;
   await template.hover();
+  const [, middle] = await wireRoute(wires.first());
   await page.mouse.down();
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 6 });
+  await page.mouse.move(middle.x, middle.y, { steps: 6 });
   await expect(model.locator('.studio-model-card[data-stacked="true"]')).toHaveCount(1);
   await expect(model.locator('.react-flow__edge.studio-carried')).toHaveCount(2);
+  const saved = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith('/model/edit'));
   await page.mouse.up();
   const response = await saved;
   expect(response.request().postDataJSON().command.operation).toMatchObject({
