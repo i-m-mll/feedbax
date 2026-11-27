@@ -12,7 +12,9 @@ from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.project import json_pointer_parts
 from feedbax.contracts.request_specs import SynthesisRequestSpec
 from feedbax.execution.trial_resolution import resolve_trial_execution
-from feedbax.host.model_checkpoint import ModelCheckpointError, ModelParameterLayout, SemanticModelWriter
+from feedbax.host.model_checkpoint import (
+    ModelCheckpointError, ModelParameterLayout, SemanticModelWriter, effective_model_graph,
+)
 from feedbax.runtime._graph_key_schedule import model_initialization_key
 from feedbax.synthesis import ParameterSlot, SynthesisProblem
 
@@ -55,19 +57,33 @@ def synthesize_model(
         raise ValueError(f"Use the canonical synthesis method key {method.key!r} in a managed request.")
     settings = method.declaration.settings_model.model_validate(spec.settings)
     documents = spec.trial_documents
-    trial = resolve_trial_execution(
-        documents.model, documents.task_source, registry.components, registry.expression_functions,
-        python_tasks=registry.python_tasks, objective=documents.objective, input_bindings=documents.input_bindings,
-    )
-    if isinstance(trial, tuple):
-        return trial
-    prepared = trial.realize(initialization_key=model_initialization_key(0, "0"), artifact_provider=artifacts)
+
+    def prepare(documents):
+        trial = resolve_trial_execution(
+            documents.model, documents.task_source, registry.components, registry.expression_functions,
+            python_tasks=registry.python_tasks, objective=documents.objective, input_bindings=documents.input_bindings,
+        )
+        if isinstance(trial, tuple):
+            return trial
+        return trial.realize(initialization_key=model_initialization_key(0, "0"), artifact_provider=artifacts)
+
+    prepared = prepare(documents)
     if isinstance(prepared, tuple):
         return prepared
     assert prepared.objective is not None
     template = prepared.executable.graph
     try:
         layout = ModelParameterLayout.from_model(prepared.lowered, template)
+        writer = SemanticModelWriter(layout.graph, artifacts)
+        if documents.unplaced is not None:
+            product = prepare(documents.product_documents())
+            if isinstance(product, tuple):
+                return product
+            product_template = product.executable.graph
+            writer = writer.with_product_template(
+                effective_model_graph(product.lowered.graph, product_template),
+                product_template, components=registry.components,
+            )
         target_path = spec.target.stored_path()
         if uncovered := tuple(
             _slot_problem(address, "No model source provides this parameter outside the Synthesize target.")
@@ -92,8 +108,6 @@ def synthesize_model(
         for name, dataset in result.datasets.items():
             verify_dataset(dataset, outputs[name], settings)
         model = layout.apply(result.parameters)
-        return PreparedSynthesis(
-            SemanticModelWriter(layout.graph, artifacts), model, template, result.datasets, method.source,
-        )
+        return PreparedSynthesis(writer, model, template, result.datasets, method.source)
     except ModelCheckpointError as error:
         return (Problem(code=ProblemCode.STRUCTURE, path=json_pointer_parts(error.path), reason=str(error)),)

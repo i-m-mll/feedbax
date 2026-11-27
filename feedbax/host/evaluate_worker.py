@@ -105,6 +105,7 @@ class ResolvedRollout:
 @dataclass(frozen=True)
 class PreparedRollout:
     paired: PreparedTrialExecution
+    source_pair: PreparedTrialExecution
     variant: EvaluationVariant
     graph: Graph
     layout: RawStateLayout
@@ -237,6 +238,7 @@ def _prepare_model_rollout(
     documents: TrialDocuments, params: RolloutParameters, slot: SemanticModelSlot, coordinate: int,
     *, seed: int, registry: ApplicationRegistryBundle,
 ) -> PreparedRollout:
+    documents = documents.product_documents()
     initial = InitialModelSource(document=documents.model, seed=seed)
     return _prepare_weighted_rollout(
         initial, documents.task_source, documents.objective, documents.input_bindings,
@@ -348,7 +350,7 @@ def _prepared_rollout(
     except StateLayoutError as error:
         raise CannotRun(error.path, str(error)) from error
     return PreparedRollout(
-        paired, variant, graph, layout, resolved.scorer, slot, member,
+        paired, resolved.source_pair, variant, graph, layout, resolved.scorer, slot, member,
         None if objective is None else rollout_objective_sha256(objective),
         paired is not resolved.source_pair, replicas,
     )
@@ -375,6 +377,7 @@ def _prepare_synthesized_rollout(
 ) -> PreparedRollout:
     from feedbax.host.model_checkpoint import SemanticModelSlot
 
+    documents = documents.product_documents()
     slot = SemanticModelSlot.open_store(store, source.tree, source.encoding, components=registry.components)
     return _prepare_weighted_rollout(
         source.initial, documents.task_source, documents.objective, documents.input_bindings, params, slot,

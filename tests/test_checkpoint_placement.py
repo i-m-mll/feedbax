@@ -1,23 +1,31 @@
 """Trial Set placements affect the producer's trials and never travel in its weights."""
 
 import equinox as eqx
+import jax
 import jax.numpy as jnp
 
+from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.application.composition import application_python_tasks
 from feedbax.component_registry import ComponentRegistry
+from feedbax.compiler.checkpoint_fit import Misfit, checkpoint_projection
 from feedbax.compiler.set_fields import lower_trial_sets
 from feedbax.contracts.project import RootDocument
 from feedbax.contracts.project_sweep import TrialSetField
+from feedbax.contracts.request_specs import SynthesisRequestSpec
+from feedbax.contracts.rollout import RolloutParameters
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.stored_model import StoredModelDocument
+from feedbax.contracts.training import TrialDocuments, UnplacedTrialDocuments
 from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
+from feedbax.host.evaluate_worker import _prepare_model_rollout
 from feedbax.host.model_checkpoint import ModelRestoreTarget, SemanticModelSlot, SemanticModelWriter
+from feedbax.host.synthesis import PreparedSynthesis, synthesize_model
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.runtime._graph_key_schedule import model_initialization_key
 from tests.test_document_train_pair import authored_documents, document_project
 
 
-def curl_placement():
+def _curl_trial_documents():
     authored = authored_documents()
     functions, _, task, objective = authored
     components = ComponentRegistry()
@@ -53,19 +61,28 @@ def curl_placement():
         assert isinstance(paired, PreparedTrialExecution), paired
         return paired.executable
 
-    return components, prepare(model, task), prepare(placed_model, placed_task)
+    documents = TrialDocuments(
+        model=placed_model, task=placed_task, objective=objective, input_bindings={"task-input": "target_pos"},
+        unplaced=UnplacedTrialDocuments(model=model, task=task),
+    )
+    return components, documents, prepare
+
+
+def curl_placement():
+    components, documents, prepare = _curl_trial_documents()
+    product = documents.product_documents()
+    return components, documents, prepare(product.model, product.task), prepare(documents.model, documents.task)
 
 
 def test_curl_placement_publishes_the_ordinary_product_and_can_resume_exactly(tmp_path):
-    components, product, placed = curl_placement()
+    components, documents, product, placed = curl_placement()
     store = ImmutableArtifactBlobProvider(tmp_path)
+
+    def kernel(model):
+        return model.get_node(("wrapper", "controller", "cell")).cell.weight_ih
 
     def publish(writer, template, root):
         graph = template.graph
-
-        def kernel(model):
-            return model.get_node(("wrapper", "controller", "cell")).cell.weight_ih
-
         result = eqx.tree_at(kernel, graph, jnp.full_like(kernel(graph), 0.125))
         checkpoint = writer.publish_to(
             store, (result,), templates=(graph,), replica_ids=("0",), root_id=root, root_kind="logical-ref",
@@ -82,3 +99,53 @@ def test_curl_placement_publishes_the_ordinary_product_and_can_resume_exactly(tm
     slot = SemanticModelSlot.open_store(store, projected.tree, projected.encoding, components=components)
     resumed = slot.restore(product.graph, target=ModelRestoreTarget(placed.resolved.graph, placed.graph, {}))
     assert eqx.tree_equal(resumed, trained)
+
+    product_cohort = documents.product_documents().task.condition_ids
+    evaluated = _prepare_model_rollout(
+        documents, RolloutParameters(trials=product_cohort[:1], seed=8), slot, 1,
+        seed=3, registry=new_application_registry_bundle(),
+    )
+    assert evaluated.paired.execution.task.condition_ids == product_cohort
+    assert "curl" not in evaluated.graph.nodes
+    assert jnp.array_equal(kernel(evaluated.graph), kernel(trained))
+
+
+def test_placement_admission_refuses_a_new_learned_owner_or_a_changed_shared_owner():
+    components, _, product, placed = curl_placement()
+    product, placed = product.resolved.graph, placed.resolved.graph
+    reader = product.subgraphs["wrapper"].subgraphs["controller"].nodes["readout"]
+    with_added = placed.model_copy(update={"nodes": placed.nodes | {"new-readout": reader}})
+    refusal = checkpoint_projection(with_added, product, components)
+    assert isinstance(refusal, Misfit)
+    assert refusal.path == ("new-readout",)
+    assert "checkpoint value" in refusal.reason
+
+    plant = placed.nodes["plant"]
+    changed = plant.model_copy(update={"params": plant.params | {"mass": 3.25}})
+    with_changed = placed.model_copy(update={"nodes": placed.nodes | {"plant": changed}})
+    refusal = checkpoint_projection(with_changed, product, components)
+    assert isinstance(refusal, Misfit)
+    assert refusal.path == ("plant",)
+    assert "also in the published Model" in refusal.reason
+
+
+def test_synthesis_with_curl_publishes_the_same_product_as_unplaced_synthesis(tmp_path):
+    _, documents, _ = _curl_trial_documents()
+    registry = new_application_registry_bundle()
+    store = ImmutableArtifactBlobProvider(tmp_path)
+
+    def publish(trial_documents, root):
+        result = synthesize_model(
+            SynthesisRequestSpec(
+                trial_documents=trial_documents, method="feedbax.constant_parameters", settings={"value": 0.125},
+            ), registry=registry, artifacts=store,
+        )
+        assert isinstance(result, PreparedSynthesis), result
+        return result.writer.publish_to(
+            store, (result.model,), templates=(result.template,), replica_ids=("0",), root_id=root, root_kind="logical-ref",
+        )
+
+    with jax.enable_x64(True):
+        ordinary = publish(documents.product_documents(), "ordinary")
+        projected = publish(documents, "placed")
+    assert projected == ordinary

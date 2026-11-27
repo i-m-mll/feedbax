@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from feedbax.compiler.graph import realize_graph
 from feedbax.contracts.artifact_custody import ContentRetentionTarget, ContentRootRecord
 from feedbax.contracts.live_evaluate import (
     LIVE_EVALUATE_POINT, FailedEvaluationPoint, LiveEvaluationPoint, ScoredEvaluationPoint, live_point_root_id,
@@ -20,10 +21,12 @@ from feedbax.persistence.dataset import publish_dataset
 from feedbax.persistence.canonical_evaluate import BoundEvaluationJobInput, decode_rollout_request
 from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
 from feedbax.host.method_checkpoint import read_method_checkpoint
+from feedbax.host.model_checkpoint import ModelRestoreTarget
 from feedbax.host.evaluate_computation import EvaluationComputation, RolloutExecutables
 from feedbax.host.evaluate_worker import _prepare_model_rollout, _rollouts
 from feedbax.host.training_worker import _Events, _error
 from feedbax.persistence.evidence import release_staged_evidence, stage_evidence
+from feedbax.runtime._graph_key_schedule import model_initialization_key
 from feedbax.validity.recording import (
     execution_dependencies, inherit_execution_dependencies, nested_execution, numerical_work, record_computation,
     snapshot_execution,
@@ -64,6 +67,9 @@ def live_evaluation_callback(
     prepared = None
     dependencies = None
     kernel = None
+    product_templates = None
+    placement = launch.spec.trial_documents.unplaced
+    seed = launch.spec.seed or 0
 
     def score(checkpoint: PublishedTrainingCheckpoint, models: tuple[Graph, ...]) -> None:
         if checkpoint.completed_updates not in coordinates or stopped():
@@ -83,7 +89,7 @@ def live_evaluation_callback(
         return train_stop.exists() or evaluation_stop.exists()
 
     def evaluate_point(checkpoint, models):
-        nonlocal prepared, dependencies, kernel
+        nonlocal prepared, dependencies, kernel, product_templates
         with numerical_work():
             slot = read_method_checkpoint(
                 checkpoint.checkpoint_root, checkpoint.pointer, components=registry.components,
@@ -92,7 +98,7 @@ def live_evaluation_callback(
             with numerical_work():
                 initial = _prepare_model_rollout(
                     launch.spec.trial_documents, params, slot, checkpoint.completed_updates,
-                    seed=launch.spec.seed or 0, registry=registry,
+                    seed=seed, registry=registry,
                 )
                 scoring_kernel = initial.scorer.kernel(capture_state=initial.layout.capture)
         else:
@@ -100,6 +106,30 @@ def live_evaluation_callback(
                 raise ValueError("Live Evaluate model layout changed after preparation.")
             inherit_execution_dependencies(dependencies)
             initial, scoring_kernel = prepared, kernel
+        if placement is not None:
+            if prepared is None:
+                models = tuple(graph for _, graph in initial.replicas) if initial.replicas else (initial.graph,)
+            else:
+                with numerical_work():
+                    if product_templates is None:
+                        def realize(resolution, replica):
+                            return realize_graph(
+                                resolution, initialization_key=model_initialization_key(seed, replica),
+                                artifact_provider=slot.provider,
+                            ).graph
+
+                        sources = tuple(realize(initial.source_pair.resolution, replica) for replica in slot.replica_ids)
+                        targets = None
+                        if initial.varied:
+                            targets = tuple(
+                                ModelRestoreTarget(
+                                    initial.paired.resolution.graph, realize(initial.paired.resolution, replica),
+                                    initial.variant.source_overrides,
+                                ) for replica in slot.replica_ids
+                            )
+                        product_templates = sources, targets
+                    sources, targets = product_templates
+                    models = slot.restore_all(sources, targets=targets)
         member = initial.member.model_copy(update={
             "coordinate": checkpoint.completed_updates, "model_tree": slot.tree.descriptor.sha256,
         })
