@@ -114,6 +114,8 @@ class StudioAnalyzeAuthoring(StrictModel):
     figure: StoredFigureDocument
     figure_values: dict[ProjectName, StudioAnalyzeFigureValues]
     """Layer names, span styles, and color scales of the Analysis document's inline views."""
+    figure_roles: dict[ProjectName, dict[Name, NonemptyText]] = Field(default_factory=dict)
+    """Each view's data roles, in the figure's order, with the name Studio shows for each."""
     created_layer: StoredMemberKey | None = Field(default=None, exclude_if=lambda key: key is None)
     changed: list[Pointer] = Field(default_factory=list)
     """The pointers at which the document's composed content differs from its base's."""

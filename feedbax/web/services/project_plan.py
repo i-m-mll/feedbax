@@ -47,7 +47,7 @@ from feedbax.contracts.jobs import (
     StudioProjectWindowMapElement,
     StudioProjectWindowMapRequest,
     StudioProjectWindowMapException,
-    StudioProjectWindowMapFigure,
+    StudioFigureRole, StudioProjectWindowMapFigure, StudioProjectWindowMapVariant,
     StudioProjectWindowMapInput,
     StudioDefinitionChange,
     StudioProjectWindowMapProblem,
@@ -144,6 +144,7 @@ from feedbax.project_model_selection import trial_document_slots
 from feedbax.tasks.registry import PythonTaskRegistry
 from feedbax.web.services.axis_values import gather_axes
 from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService, SettledProjectPlan
+from feedbax.project_members import figure_role_names
 
 
 @dataclass(frozen=True)
@@ -506,7 +507,10 @@ class ProjectPlanRead:
             *(problem for problem in self.evaluation_problems if includes(problem.variant)),
         ]
         return StudioProjectWindowMap(
-            variants=[variant for variant in plan.variants if includes(variant)],
+            variants=[
+                StudioProjectWindowMapVariant(id=variant, label=plan.variant_labels[variant])
+                for variant in plan.variants if includes(variant)
+            ],
             steps=[
                 StudioProjectWindowMapStep(
                     variant=variant, step_id=step_id, label=step.label,
@@ -599,7 +603,8 @@ class ProjectPlanRead:
             analysis_figures=[
                 StudioProjectWindowMapFigure(
                     key=StudioSavedTrainKey.model_validate(row.key, from_attributes=True),
-                    name=name, data=list(figure.data), caption=figure.caption,
+                    name=name, caption=figure.caption,
+                    data=[StudioFigureRole(id=role, name=label) for role, label in figure_role_names(figure.data).items()],
                 )
                 for row in plan.rows if includes(row.key.variant) and isinstance(row, PlannedAnalyzeRun)
                 for name, figure in row.figures.items()

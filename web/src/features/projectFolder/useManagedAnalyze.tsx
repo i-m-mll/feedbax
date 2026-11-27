@@ -139,7 +139,7 @@ export function useManagedAnalyze({
         review: await readStudioAnalyze(saved.project_id, { revision: saved.revision, key: key! }, signal),
       };
     },
-    enabled: !!document && !!key && key.variant === projection?.window_map?.variants[0],
+    enabled: !!document && !!key && key.variant === projection?.window_map?.variants[0]?.id,
     placeholderData: keepPreviousData,
     staleTime: 30_000,
   });
@@ -175,14 +175,15 @@ export function useManagedAnalyze({
   const selectedFigure = selected && figure ? figureDefinition(selected, figure.figure) : undefined;
   const definition = operation && definitions.get(operation.operation);
   const declarations = analysis?.inputs ?? {};
-  const roles = selectedFigure ? selectedFigure.data.map((name) => ({ name, label: humanizeLabel(name), kind: 'dataset' as const }))
+  const figureRoles = (element: string) => catalog?.figure_roles?.[element] ?? {};
+  const roles = figure ? Object.entries(selected ? figureRoles(selected) : {}).map(([name, label]) => ({ name, label, kind: 'dataset' as const }))
     : Object.entries(definition?.inputs ?? {}).map(([name, port]) => ({ name, label: port.label, kind: port.kind ?? 'dataset' }));
   const products = (operation: string) => Object.entries(definitions.get(operation)?.outputs ?? {})
     .map(([product, port]) => ({ product, label: port.label }));
-  /** The name of `element`'s input `role`: an operation's as its definition registers it. */
+  /** The name of `element`'s input `role`, as the Service gives it: an operation's registered port label, a figure's role name. */
   function roleLabel(element: string, role: string) {
     const reader = operations[element];
-    return reader ? definitions.get(reader.operation)?.inputs[role]?.label : humanizeLabel(role);
+    return reader ? definitions.get(reader.operation)?.inputs[role]?.label : figureRoles(element)[role];
   }
   const outputs = Object.entries(operations).map(([name, value]) => ({
     element: name, name: value.label, products: products(value.operation),
@@ -471,7 +472,7 @@ export function useManagedAnalyze({
   const authoredFigure = figure && 'data' in figure.figure ? figure.figure : undefined;
   const figureValues = selected ? catalog?.figure_values[selected] : undefined;
   const layers = selected && authoredFigure && figureValues && <FigureLayers key={JSON.stringify([scope, selected])}
-    figure={authoredFigure} values={figureValues} fields={roleFields} refusal={roleRefusal(selected, layersPlace)}
+    figure={authoredFigure} values={figureValues} roles={figureRoles(selected)} fields={roleFields} refusal={roleRefusal(selected, layersPlace)}
     edit={canEdit ? (label, edits) => void perform(
       (current) => save(current, label, atFigure(['views', selected, 'figure'], edits)), canEdit, [selected, layersPlace],
     ) : undefined}

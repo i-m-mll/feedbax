@@ -194,7 +194,7 @@ function leafPorts(id: string, component: StoredLeafComponent, definition: Compo
         if (!Array.isArray(value)) return [];
         return (value as unknown[]).filter((name): name is string => typeof name === 'string');
       }))].filter((name) => !fixed.includes(name));
-      ports = [...fixed.map(registered), ...named.map((port) => ({ port, type: types?.[port] ?? { ...policy.dynamic_port_type, label: port } }))];
+      ports = [...fixed.map(registered), ...named.map((port) => ({ port, type: types?.[port] ?? policy.dynamic_port_type }))];
     } else if (policy?.direction === direction && policy.count_param && policy.generated_name_template) {
       const value = component.port_counts?.[policy.count_param] ?? fields[policy.count_param];
       const count = Array.isArray(value) ? value.length : typeof value === 'number' ? value : policy.minimum_count ?? 0;

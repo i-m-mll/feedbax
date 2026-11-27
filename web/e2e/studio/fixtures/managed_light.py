@@ -20,7 +20,7 @@ def seed(project: str, root: Path, *, variants: bool = False) -> None:
     raw = _evaluation_project()
     raw["steps"] = {name: raw["steps"][name] for name in ("train", "conditions")}
     if variants:
-        raw["sweep"] = {"rows": {"base": {}, "compare": {"from": "base"}}}
+        raw["sweep"] = {"rows": {"base": {"label": "Baseline"}, "compare": {"from": "base", "label": "Comparison"}}}
     for name, data in dump_text_project(
         Project.model_validate(raw), ProjectConfiguration(project=project, store="results"),
     ).items():
