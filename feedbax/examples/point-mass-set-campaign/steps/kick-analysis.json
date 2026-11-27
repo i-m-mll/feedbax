@@ -1,0 +1,6 @@
+{
+  "kind": "analyze",
+  "label": "Kick analysis",
+  "base": {"document": "kick-analysis"},
+  "inputs": {"states": {"step": "kick-check"}}
+}

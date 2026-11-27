@@ -7,5 +7,6 @@
       "params": {"seed": 1, "trial_set": {"kind": "every_condition"}}
     }
   },
+  "sweep": {"axes": {"kick": {"label": "Kick", "set": "command-kicks"}}},
   "inputs": {"subject": {"step": "train", "checkpoint": "last"}}
 }

@@ -1,0 +1,6 @@
+{
+  "kind": "report",
+  "label": "Kick report",
+  "base": {"document": "kick-report"},
+  "inputs": {"peaks": {"step": "kick-analysis", "element": "peak-by-kick", "product": "table"}}
+}
