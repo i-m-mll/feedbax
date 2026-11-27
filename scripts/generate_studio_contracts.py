@@ -1483,9 +1483,14 @@ def model_type_hints(model: type[BaseModel]) -> dict[str, Any]:
 def model_dependencies(model: type[BaseModel]) -> tuple[type[BaseModel], ...]:
     """Return Pydantic models referenced by a generated model's fields."""
     dependencies: list[type[BaseModel]] = []
+    visited: dict[int, Any] = {}
 
     def collect(annotation: Any) -> None:
         annotation = _alias_value(_wire_annotation(annotation))
+        # A recursive alias such as TrainMetricValue names itself; each annotation is read once.
+        if id(annotation) in visited:
+            return
+        visited[id(annotation)] = annotation
         if isinstance(annotation, type) and issubclass(annotation, BaseModel):
             if annotation is not model and annotation not in dependencies:
                 dependencies.append(annotation)
