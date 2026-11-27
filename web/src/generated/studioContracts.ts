@@ -2440,7 +2440,6 @@ export interface TrialRecord {
   intervention_windows?: Record<string, boolean[]>;
   states?: Record<string, TrialStateTrack>;
   configurations?: Record<string, JsonValue>;
-  observations?: Record<string, JsonValue>;
 }
 
 export interface TrialStateTrack {
@@ -10897,7 +10896,6 @@ export const TrialRecordSchema: z.ZodType<TrialRecord> = z.lazy(() =>
       "intervention_windows": z.record(z.string(), z.array(z.boolean())).optional(),
       "states": z.record(z.string(), TrialStateTrackSchema).optional(),
       "configurations": z.record(z.string(), jsonValueSchema).optional(),
-      "observations": z.record(z.string(), jsonValueSchema).optional(),
     })
     .strict()
 ) as unknown as z.ZodType<TrialRecord>;

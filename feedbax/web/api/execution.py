@@ -22,10 +22,10 @@ from feedbax.contracts.request_refs import Sha256
 from feedbax.contracts.rollout import trial_indices
 from feedbax.contracts.studio_refinements import validate_cross_field_refinements
 from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
-from feedbax.contracts.trial_record import TrialDisplay, TrialRecords, TrialTerm, TrialUnavailable
+from feedbax.contracts.trial_record import TrialDisplay, TrialTerm, TrialUnavailable
 from feedbax.execution.trial_execution import sample_evaluation_trials, sample_trial
 from feedbax.execution.trial_places import TrialPlacePlan, bind_trial_places, project_term_places
-from feedbax.execution.trial_record import aggregate_trials, trial_record, trial_weight_values
+from feedbax.execution.trial_record import aggregate_trials, shared_trial_records, trial_record, trial_weight_values
 from feedbax.execution.trial_resolution import preview_trial_source, resolve_trial_execution
 from feedbax.objectives.document import ObjectiveExecutor, ObjectiveUse, compile_objective
 from feedbax.runtime._graph_key_schedule import map_trial_samples, model_initialization_key, sample_training_trials
@@ -250,5 +250,5 @@ def _sample_trials(
         )
         for index, id in enumerate(ids)
     ]
-    drawn = aggregate_trials(trials, task.n_steps) if aggregate else TrialRecords(kind="trials", trials=trials)
+    drawn = aggregate_trials(trials, task.n_steps) if aggregate else shared_trial_records(trials)
     return TaskTrialSampleResponse(task=task_id, seed=seed, count=count, n_steps=task.n_steps, drawn=drawn)

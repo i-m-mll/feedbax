@@ -582,7 +582,7 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(host, tm
             with monkeypatch.context() as patch:
                 patch.setattr(client.app.state.job_service, "read_plan_attempts", refuse_project_wide_read)
                 return expect(client.post(f"{path}/evaluate-replay", json={
-                    "revision": revision, "job_id": job_id, "key": key(step), "trial": _TRIALS[0],
+                    "revision": revision, "job_id": job_id, "key": key(step), "show": {"kind": "trial", "id": _TRIALS[0]},
                 }), code)
 
         original_snapshot = expect(client.get(path))

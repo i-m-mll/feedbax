@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.support.trial_replay import trial_rows
 from feedbax.application.composition import load_application
 from feedbax.contracts.expression_values import LENGTH, CallValue, LiteralValue, NameValue, ValueBase, ValueType
 from feedbax.contracts.model_address import ModelAddress
@@ -126,7 +127,7 @@ def test_recorded_relation_uses_the_drawn_anchor_and_computed_point(project, tmp
         "nominal": True,
     })
     assert preview.is_success, preview.text
-    preview_terms = preview.json()["drawn"]["trials"][0]["terms"]
+    preview_terms = trial_rows(preview.json()["drawn"])[0]["terms"]
     assert preview_terms["relative-0"]["relations"] == [{
         "first": {"kind": "anchor", "address": anchor["address"]},
         "second": {"kind": "variable", "id": "target"},

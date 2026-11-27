@@ -8,6 +8,7 @@ from textwrap import dedent
 import numpy as np
 import pytest
 
+from feedbax.contracts.jobs import ReplayTrial
 from feedbax.contracts.artifact_custody import ArtifactBlobIntegrityError, ContentObjectRef
 from feedbax.contracts.effective_success import success_content_ref
 from feedbax.contracts.model_checkpoint import model_replica_array_path
@@ -25,6 +26,7 @@ from feedbax.persistence.store_sync import sync_store
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.persistence.canonical_evaluate import states_ref
 from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.trial_replay import trial_rows
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.support.host import admit, held_until_released, job_row, restart, run_job, token, wait_until
 from tests.test_saved_update_series import definition
@@ -291,12 +293,12 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(host, tmp_pa
             np.testing.assert_array_equal(dataset.data(position, (0, 0, 1)), expected)
             assert reads == [(position, (0, 0, 1))]
         reads.clear()
-        replayed = original.replay(trial)
+        replayed = original.replay(ReplayTrial(kind="trial", id=trial))
         assert ("checkpoint", ()) in reads and ("state_time", ()) in reads
         assert (position, (0, 0, 1)) in reads
         assert all(index == (0, 0, 1) for name, index in reads if name not in {"checkpoint", "state_time"})
         assert replayed.state_time == expected_axis
-        assert replayed.drawn.trials[0].states[replayed.position].samples == expected.tolist()
+        assert trial_rows(replayed.drawn)[0]["states"][replayed.position]["samples"] == expected.tolist()
 
     path = store.object_path(states_binding.object_ref)
     raw = path.read_bytes()
