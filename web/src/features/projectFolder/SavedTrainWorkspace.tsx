@@ -312,8 +312,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   /** The plan shown is of an earlier revision while the shown revision's plan is read, which its regions mark. */
   const planPending = !!shown && !plans.current;
   useEffect(() => {
-    if (adding && edits === 0 && (plans.current || saved.revision !== adding.revision)) setAdding(undefined);
-  }, [adding, edits, plans.current, saved.revision]);
+    if (adding && edits === 0 && plans.current) setAdding(undefined);
+  }, [adding, edits, plans.current]);
   const refetchPlan = plans.refetch;
   const refreshProjection = useCallback(() => refetchPlan(), [refetchPlan]);
   const validity = useResultValidity({
@@ -1825,10 +1825,12 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       await editor.flush();
     }, refuseStep(target));
   }
-  const mapPlan = useMemo(() => adding ? { ...shownPlan, steps: [...shownPlan.steps, {
-    id: addingStepId, label: studioStep(adding.kind).name, kind: adding.kind, sweeps: [], runs: [], statusCounts: {},
-    inputs: adding.after ? [{ id: 'source', label: 'source', sourceStepId: adding.after }] : [], adding: true,
-  }] } : shownPlan, [adding, shownPlan]);
+  // Once the saved revision holds the new step, the step is drawn from its document instead of the placeholder.
+  const placeholder = adding?.revision === saved.revision ? adding : undefined;
+  const mapPlan = useMemo(() => placeholder ? { ...shownPlan, steps: [...shownPlan.steps, {
+    id: addingStepId, label: studioStep(placeholder.kind).name, kind: placeholder.kind, sweeps: [], runs: [], statusCounts: {},
+    inputs: placeholder.after ? [{ id: 'source', label: 'source', sourceStepId: placeholder.after }] : [], adding: true,
+  }] } : shownPlan, [placeholder, shownPlan]);
   const mapProps = {
     connect: applies ? {
       accepts: (source: string, target: string) => !!connection(saved.project.steps, source, target),
