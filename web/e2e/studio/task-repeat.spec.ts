@@ -1,32 +1,19 @@
 import { expect, test } from './fixtures/studio';
-import type { StudioProjectSnapshot, StoredTaskDocument as TaskDocument } from '../../src/generated/studioContracts';
-import { enter, fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
+import { taskDocumentSchemaId } from '../../src/generated/studioContracts';
+import { enter, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
+import { taskRepeatFixedEpochs } from './fixtures/seeds/taskRepeat';
+import { payloadOf } from './fixtures/stored';
+import { readSaved } from './fixtures/studioKeyboard';
 import { trialField } from './fixtures/trialFields';
 
 test.use({ viewport: { width: 1440, height: 900 } });
-
-type File = { kind: string; id: string; document?: { payload: TaskDocument } };
-
-/** The delayed-reaches files with `hold` and `cue` of fixed lengths, so that three repetitions fit the trial. */
-async function files() {
-  const all = await fixture('delayed-reaches-files') as File[];
-  const task = all.find(({ id }) => id === 'delayed-reaches-task')!.document!.payload;
-  const fixed = (steps: number) => ({ kind: 'length', length: `${steps} st`, max_steps: steps }) as const;
-  task.epochs.hold.end = fixed(5);
-  task.epochs.cue.end = fixed(10);
-  delete task.validation_trials;
-  return all;
-}
 
 // Catches a Repeat that writes no bracket over the selected columns or none of count 2, a bracket count that does not
 // reach the nominal shelf as one instance per repetition, an Item whose Each Repeat does not write the repetition's
 // read `[i]`, and a Repeat crossing another that is refused, or stored without a row and a mark of its own.
 test('Repeat brackets the selected columns, its count repeats them on the shelf, and Each Repeat reads the repetition', { tag: '@slow' }, async ({ page, request }) => {
-  const { snapshot, projectPath } = await seedManagedProject(request, await files());
-  const task = async () => {
-    const { project } = (await (await request.get(projectPath)).json()) as StudioProjectSnapshot;
-    return (project.documents?.['delayed-reaches-task'] as unknown as { payload: TaskDocument }).payload;
-  };
+  const { snapshot, projectPath } = await seedManagedProject(request, await taskRepeatFixedEpochs());
+  const task = async () => payloadOf(await readSaved(request, projectPath), 'delayed-reaches-task', taskDocumentSchemaId);
   const primary = page.locator('[data-slot="primary"]');
   const grid = primary.getByRole('table', { name: 'Epochs', exact: true });
   const header = (name: string) => grid.locator('th[data-epoch]').filter({ has: page.getByRole('textbox', { name: `Rename ${name}`, exact: true }) });
@@ -60,7 +47,8 @@ test('Repeat brackets the selected columns, its count repeats them on the shelf,
 
   const variables = primary.getByRole('table', { name: 'Variables', exact: true });
   const target = variables.getByRole('row').filter({ has: page.getByRole('textbox', { name: 'Rename target', exact: true }) });
-  await target.hover();
+  // The row's controls show on hover, focus-within or selection; focus holds them where a pointer can leave.
+  await target.getByRole('textbox', { name: 'Rename target', exact: true }).focus();
   await target.getByRole('button', { name: 'Variable target', exact: true }).click();
   await page.getByRole('menuitemcheckbox', { name: 'List', exact: true }).click();
   await expect(page.getByRole('menu', { name: 'Variable target', exact: true })).toHaveCount(0);

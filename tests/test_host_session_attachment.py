@@ -42,7 +42,7 @@ def attached(root: Path, access: SessionAccess | None = None) -> HostClient:
         argv = [sys.executable, "-m", "feedbax.host", "--root", str(root), "attach"]
         return argv if start_host else [*argv, "--no-start"]
 
-    return HostClient(root, attachment=StdioAttachment(command), session=access)
+    return HostClient(root, interpreter=None, attachment=StdioAttachment(command), session=access)
 
 
 def expect_code(code: str, call, /, *args, **kwargs):
@@ -76,7 +76,7 @@ def test_real_attachments_share_host_and_adoption_fences_old_controller(tmp_path
     current = old
     try:
         assert attached(root, old_access).ping() == old_ping
-        expect_code("session_fenced", HostClient(root).record_put, "direct", {})
+        expect_code("session_fenced", HostClient(root, interpreter=None).record_put, "direct", {})
         expect_code("session_fenced", unscoped.record_put, "unscoped", {})
         expect_code("session_fenced", unscoped.session_epoch, SESSION, OPERATOR, INITIAL)
         expect_code("session_not_closing", unscoped.recover_session_close, SESSION, OPERATOR, ADOPTION)
@@ -140,9 +140,7 @@ def test_close_requires_exact_acknowledgements_and_retains_evidence(tmp_path, mo
 
         try:
             digest = "a" * 64
-            ref = ContentObjectRef(
-                object_id=f"content-object://sha256/{digest}", sha256=digest, size_bytes=1,
-            ).model_dump(mode="json")
+            ref = ContentObjectRef((digest, 1)).model_dump(mode="json")
             job = held_job(tmp_path / "release")
             await call("admit", token="seed", items=[asdict(AdmissionItem("key", job))], record={})
             row = host.store.get(job.id)

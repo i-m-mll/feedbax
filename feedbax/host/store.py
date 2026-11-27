@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Literal, NamedTuple
 from uuid import uuid4
 
+from pydantic import TypeAdapter
+
 from feedbax.checkpoint_coordinates import finite_coordinates
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import (
@@ -31,11 +33,15 @@ from feedbax.persistence.completion import CompletionFileError, train_source_slo
 from feedbax.host.deferred_reuse import DEFERRED_REUSE_SCHEMA, DeferredAdmissions
 from feedbax.host.plan_history import advance_plan, plan_ref_key
 from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, TRAINING_ENTRYPOINT, TERMINAL_STATES, HostError, can_resume_attempt
+from feedbax.host.records import TerminalReuse
 from feedbax.persistence.store_damage import inspect_without_recording
 
 
 class StorePublicationPending(Exception):
     """The accepted worker terminal event can be retried without recomputing."""
+
+
+_TERMINAL_REUSE = TypeAdapter(TerminalReuse)
 
 
 _STUDIO_CONTINUATION = """EXISTS (
@@ -414,7 +420,8 @@ class Store:
             synthesized = ContentObjectRef.model_validate(binding["model_receipt"]) if "model_receipt" in binding else None
             inputs = bind_train_inputs(view, request, self._train_predecessor(row, payload), synthesized=synthesized)
         from feedbax.contracts.manifest import TrainingRunManifest, canonical_manifest_path, load_manifest_bytes
-        from feedbax.host.job_completion import _read_exact, training_metric_file
+        from feedbax.host.job_completion import _read_exact
+        from feedbax.persistence.train_metrics import manifest_metric_history
 
         receipt = outcome["receipt"]
         root = Path(payload["manifest_root"])
@@ -425,18 +432,16 @@ class Store:
             or manifest.status != "cancelled" or manifest.completed_batches != stopped.completed_updates
         ):
             raise ValueError("Stop receipt differs from its accepted Train boundary")
-        metric_file = training_metric_file(root, row["id"], manifest)
-        with view.store._exclusive_lock():
-            metrics = None if metric_file is None else view.store._store_file(
-                root / metric_file["path"], sha256=metric_file["sha256"], size_bytes=metric_file["size_bytes"],
-            )
-            return publish_train_job(view.store, TrainJobEntry(
-                attempt=row["id"], request=request, inputs=inputs, checkpoints=checkpoints, metrics=metrics,
-            ))
+        history = manifest_metric_history(manifest)
+        if (history[0] if history is not None else None) != checkpoints[-1].metrics_prefix:
+            raise ValueError("Stop receipt metrics differ from the accepted checkpoint prefix")
+        return publish_train_job(view.store, TrainJobEntry(
+            attempt=row["id"], request=request, inputs=inputs, checkpoints=checkpoints,
+        ))
 
 
     def mirror_collected_train(
-        self, job: dict, state: str, receipt: dict | None, progress: dict | None, delivery: int,
+        self, job: dict, state: str, receipt: list[str | int] | None, progress: dict | None, delivery: int,
         submitted_at_ms: int, ended_at_ms: int,
     ) -> None:
         """Acknowledge terminal Train custody only after it is committed to this Host."""
@@ -484,7 +489,7 @@ class Store:
         )
 
     def mirror_collected_evaluate(
-        self, job: dict, receipt: dict, progress: dict | None, delivery: int,
+        self, job: dict, receipt: list[str | int], progress: dict | None, delivery: int,
         submitted_at_ms: int, ended_at_ms: int,
     ) -> None:
         """Record the terminal attempt only after its exact Store receipt is admitted locally."""
@@ -609,7 +614,10 @@ class Store:
         )
         return {
             "outcome": "succeeded",
-            "receipt": {"manifest_id": row["id"], "manifest_sha256": ref["sha256"]},
+            "receipt": {
+                "manifest_id": row["id"],
+                "manifest_sha256": ContentObjectRef.model_validate(ref).sha256,
+            },
             "store_success": ref,
         }
 
@@ -679,9 +687,7 @@ class Store:
         return SuccessView(ImmutableArtifactBlobProvider(root))
 
     @staticmethod
-    def _light_receipt(view, source: sqlite3.Row) -> dict:
-        from feedbax.contracts.artifact_custody import ContentObjectRef
-
+    def _light_receipt(view, source: sqlite3.Row) -> list[str | int]:
         if source["state"] != "succeeded":
             raise ValueError("The exact light producer did not succeed.")
         outcome = json.loads(source["outcome"])
@@ -1179,21 +1185,21 @@ class Store:
                     raise HostError("admission_changed", difference.detail)
         self._require_admission_current(row, cursor)
 
-    def _recheck_terminal_reuse(self, row: sqlite3.Row, root: str, expected: dict) -> None:
+    def _recheck_terminal_reuse(self, row: sqlite3.Row, root: str, value: dict) -> None:
         from feedbax.contracts.effective_success import EvaluationSubjectValue
         from feedbax.persistence.effective_success import terminal_train_subject
 
         try:
+            expected = _TERMINAL_REUSE.validate_python(value)
             view = self._success_view(root)
             attempt = view.read_attempt(row["id"])
             if attempt is None:
                 raise ValueError("The reused Evaluate receipt is unavailable.")
             (bound,) = attempt.receipt.inputs["subject"]
             source = bound.evaluation_subject
-            receipt = ContentObjectRef.model_validate(expected["receipt"])
             if source is None or source.terminal_receipt is None:
                 raise ValueError("The reused Evaluate does not bind a terminal Train product.")
-            if (anchor := expected["anchor"]) is None:
+            if (anchor := expected.anchor) is None:
                 pin = terminal_train_subject(view.store, source.producer.id)
             else:
                 producer = self.get(anchor)
@@ -1204,7 +1210,7 @@ class Store:
                 ):
                     raise ValueError("The reused Evaluate names a different Train lineage.")
                 pin = self._terminal_train_for_anchor(anchor)
-            if pin is None or pin.receipt != receipt:
+            if pin is None or pin.receipt != expected.receipt:
                 raise ValueError("The terminal Train receipt changed during admission.")
             if not EvaluationSubjectValue.model_validate(bound.descriptor).matches_terminal_model(pin.model.content):
                 raise ValueError("The reused Evaluate binds a different Train model.")
@@ -1251,7 +1257,7 @@ class Store:
                    WHERE j.project=? AND j.state='succeeded'
                    AND j.request IN (SELECT value FROM json_each(?))
                    AND json_extract(j.data, '$.manifest_root')=?
-                   AND json_type(j.outcome, '$.store_success')='object'
+                   AND json_type(j.outcome, '$.store_success')='array'
                    AND json_extract(j.outcome, '$.completion.request_id')=j.request
                    AND json_extract(j.outcome, '$.completion.project_id')=j.project
                    AND json_extract(j.outcome, '$.completion.producer_job_id')=j.id

@@ -5,9 +5,18 @@ from copy import deepcopy
 import pytest
 from fastapi.testclient import TestClient
 
+from feedbax.application.composition import load_application
+from feedbax.contracts.artifact_custody import ContentObjectRef
+from feedbax.contracts.effective_success import Product, TerminalTrainSubject
 from feedbax.contracts.model_address import ModelAddress
+from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE
+from feedbax.contracts.model_occurrence import graph_leaf_specs
 from feedbax.contracts.project import Project
-from feedbax.contracts.project_resolution import compose_document
+from feedbax.contracts.project_resolution import BaseReaders, TerminalTrainSource, compose_document
+from feedbax.contracts.project_sweep import model_field_path
+from feedbax.contracts.request_identity import decode_request
+from feedbax.contracts.request_refs import ContentRef
+from feedbax.planner.project_plan import compile_project
 from feedbax.web.app import create_app
 from tests.test_canonical_evaluate_admission import _save_project
 from web.e2e.studio.fixtures.canonical_train import hold_campaign_files, successor_file
@@ -24,6 +33,10 @@ def campaign(tmp_path, request):
         placement = swept.pop("set_fields")["kicks"]
         swept["sweep"] = {"axes": {"kicks": placement["axis"]}}
         steps["swept"] = swept
+    if getattr(request, "param", None) == "evaluate-sets":
+        steps["kick-check"]["set_fields"] = {
+            "kick-bank": {"axis": {"set": "command-kicks"}, "sampling": {"kind": "listed"}},
+        }
     project = Project.model_validate({"documents": documents, "steps": steps})
     app = create_app(projects_dir=tmp_path)
     folders = app.state.project_folders
@@ -96,7 +109,8 @@ def test_task_and_model_project_the_authored_model_members(campaign, step):
 
 @pytest.mark.parametrize(("step", "row", "local_axis", "origins", "campaign"), [
     ("train", "default", "kicks", {"kicks": ("train", ("drift", "pulse"))}, None),
-    ("kick-check", "default", None, {"kicks": ("train", ("drift", "pulse"))}, None),
+    ("kick-check", "default", None, {}, None),
+    ("kick-check", "default", "kick-bank", {"kick-bank": ("kick-check", ("drift", "pulse"))}, "evaluate-sets"),
     ("swept", "kicks=pulse-x-minus", None, {"kicks": ("swept", ("pulse",))}, "swept"),
 ], indirect=["campaign"])
 def test_set_variables_carry_the_label_of_their_authored_entry(campaign, step, row, local_axis, origins):
@@ -139,51 +153,171 @@ def test_set_variables_carry_the_label_of_their_authored_entry(campaign, step, r
                 )}
 
 
-def test_editing_an_inherited_set_variable_writes_the_set_entry(campaign):
+@pytest.mark.parametrize("campaign", ["evaluate-sets"], indirect=True)
+@pytest.mark.parametrize("store", ["set_entry", "selected_readers"])
+def test_editing_an_evaluate_set_variable_respects_the_chosen_readers(campaign, store):
     view = _post("authoring/trials", "kick-check", campaign)
-    inherited = next(variable for variable in view["variables"] if (
+    local = next(variable for variable in view["variables"] if (
         (origin := variable.get("set_entry")) is not None
-        and origin["step"] == "train" and origin["entry"] == "pulse"
+        and origin["step"] == "kick-check" and origin["entry"] == "pulse"
     ))
-    edited = _post("authoring/trials", "kick-check", campaign, change={
-        "kind": "expression", "path": f"/task/variables/{inherited['id']}/value",
+    change = {
+        "kind": "expression", "path": f"/task/variables/{local['id']}/value",
         "edit": {"kind": "text", "text": "0.7 * sign * axis"},
-    })
-    (file,) = edited["files"]
-    assert file["address"] == {"kind": "document", "id": "command-kicks"}
+    }
+    prepared = _post("authoring/trials", "kick-check", campaign, change=change)
+    assert not prepared["files"] and not prepared["created"]
+    choices = {choice["kind"]: choice for choice in prepared["store_choices"]}
+    assert {kind: {run["step"] for run in choice["runs"]} for kind, choice in choices.items()} == {
+        "set_entry": {"train", "kick-check"}, "selected_readers": {"kick-check"},
+    }
+    edited = _post("authoring/trials", "kick-check", campaign, change=change, store_choice=choices[store]["id"])
     client, revision, *_rest, entries = campaign
-    response = client.patch("/api/projects/hold-campaign", json={"revision": revision, "files": edited["files"]})
+    response = client.patch("/api/projects/hold-campaign", json={
+        "revision": revision, "files": edited["files"], "created": edited["created"],
+    })
     assert response.status_code == 200, response.text
-    saved = client.app.state.project_folders.read("hold-campaign").project.documents["command-kicks"].payload
+    project = client.app.state.project_folders.read("hold-campaign").project
+    source = project.steps["kick-check"].set_fields["kick-bank"].axis.set
+    changed = compose_document(project.documents.get, source).payload
     expected = deepcopy(entries)
     expected["pulse"]["task_variables"]["kick"]["value"] = "0.7 * sign * axis"
-    assert saved["entries"] == expected
+    assert changed["entries"] == expected
+    train_source = project.steps["train"].set_fields["kicks"].axis.set
+    train = compose_document(project.documents.get, train_source).payload
+    assert train["entries"] == (expected if store == "set_entry" else entries)
 
 
-@pytest.mark.parametrize("continued", [False, True], ids=["direct", "through-train-checkpoint"])
-def test_evaluate_refuses_own_trial_set_when_subject_train_placed_one(tmp_path, continued):
+def _campaign_with_listed_bank():
     files = hold_campaign_files()
     documents = {file["id"]: file["document"] for file in files if file["kind"] == "document"}
     steps = {file["id"]: file["step"] for file in files if file["kind"] == "step"}
-    evaluate = steps["kick-check"]
-    evaluate["set_fields"] = {"kick-bank": {"axis": {"set": "command-kicks"}, "sampling": {"kind": "listed"}}}
+    steps["kick-check"]["set_fields"] = {
+        "kick-bank": {"axis": {"set": "command-kicks"}, "sampling": {"kind": "listed"}},
+    }
+    return documents, steps
+
+
+def _compile_campaign(documents, steps, *, readers=BaseReaders()):
+    bundle = load_application().bundle
+    return compile_project(
+        Project.model_validate({"documents": documents, "steps": steps}),
+        readers=readers, components=bundle.components, functions=bundle.expression_functions,
+    )
+
+
+def _campaign_request(plan, step):
+    (run,) = (run for run in plan.runs if run.key.step == step)
+    return decode_request(plan.requests[run.request_id], plan.documents.__getitem__).spec
+
+
+@pytest.mark.parametrize("continued", [False, True], ids=["direct", "through-train-checkpoint"])
+def test_evaluate_applies_its_own_trial_set_over_a_placing_train(continued):
+    documents, steps = _campaign_with_listed_bank()
     if continued:
         file = successor_file()
         steps[file["id"]] = file["step"]
-        evaluate["inputs"]["subject"]["step"] = file["id"]
+        steps["kick-check"]["inputs"]["subject"]["step"] = file["id"]
 
-    app = create_app(projects_dir=tmp_path)
-    folders = app.state.project_folders
-    _save_project(folders, "hold-campaign", Project.model_validate({"documents": documents, "steps": steps}))
-    settled = folders.read_plan("hold-campaign", revision=None)
-    assert {row.key.step for row in settled.plan.runs} == ({"train", "successor"} if continued else {"train"})
-    url = "/api/projects/hold-campaign/train-runs"
-    with TestClient(app) as client:
-        response = client.get(url, params={"revision": settled.revision, "window_map": True})
-        assert response.status_code == 200, response.text
-        window = response.json()["window_map"]
-        [problem] = [item for item in window["problems"] if item["step"] == "kick-check"]
-        assert problem["path"] == "/set_fields"
-        assert problem["detail"] == "Kicked training places Command kicks on its trials, so Kick check cannot place a Set of its own."
-        [row] = [item for item in window["rows"] if item["key"]["step"] == "kick-check"]
-        assert row["status"] == "cannot_run"
+    plan = _compile_campaign(documents, steps)
+    assert not plan.diagnostics, plan.diagnostics
+    assert not any(row.problems for row in plan.rows), [(row.key, row.problems) for row in plan.rows]
+    assert {run.key.step for run in plan.runs} == set(steps)
+    trained = _campaign_request(plan, "train").trial_documents
+    product = trained.product_documents()
+    assert set(trained.input_bindings) == set(product.input_bindings)
+    assert "kicks" in {variable.id for variable in trained.task.variables}
+    assert "kicks" not in {variable.id for variable in product.task.variables}
+    assert trained.model != product.model
+    if continued:
+        successor = _campaign_request(plan, "successor").trial_documents
+        assert successor.model == product.model
+        assert successor.task == product.task
+        assert successor.unplaced is None
+
+    evaluated = _campaign_request(plan, "kick-check")
+    assert evaluated.params["trial_set"] == {"kind": "every_condition"}
+    (check,) = (run for run in plan.runs if run.key.step == "kick-check")
+    trials = check.evaluation_trials
+    base_ids = product.task.condition_ids
+    assert {trial.partition("--")[0] for trial in trials} == set(base_ids)
+    assert len(trials) > len(base_ids)
+    assert all(trial.partition("--")[2].startswith("kick-bank=") for trial in trials)
+
+
+def test_stored_placing_train_supplies_the_same_evaluate_variation_and_trials():
+    documents, steps = _campaign_with_listed_bank()
+    planned = _compile_campaign(documents, steps)
+    assert not planned.diagnostics, planned.diagnostics
+    (train,) = (run for run in planned.runs if run.key.step == "train")
+    digest = "a" * 64
+    subject = TerminalTrainSubject(
+        receipt=ContentObjectRef((digest, 1)),
+        model=Product(name="model", content=ContentRef(
+            sha256=digest, size=1, media_type=MODEL_TREE_MEDIA_TYPE, tree=True,
+        )),
+    )
+    stored_source = TerminalTrainSource(train.request_id, subject, _campaign_request(planned, "train"))
+    check = steps["kick-check"]
+    check["inputs"]["subject"] = {"run": train.request_id}
+    stored = _compile_campaign(
+        documents, {"kick-check": check},
+        readers=BaseReaders(terminal_train={train.request_id: stored_source}.get),
+    )
+    assert not stored.diagnostics, stored.diagnostics
+    (run,) = stored.runs
+    assert not run.problems, run.problems
+    assert run.inputs["subject"].terminal == subject
+    request = _campaign_request(stored, "kick-check")
+    assert request.params["trial_set"] == {"kind": "every_condition"}
+    assert request == _campaign_request(planned, "kick-check")
+    (same_project_check,) = (run for run in planned.runs if run.key.step == "kick-check")
+    assert run.evaluation_trials == same_project_check.evaluation_trials
+
+
+def test_evaluate_reads_each_placing_train_sweep_models_mass(monkeypatch):
+    from feedbax.training import evaluation_variant
+
+    documents, steps = _campaign_with_listed_bank()
+    mass = ModelAddress.at_stored_path(("interior", "components", "plant", "fields", "mass"))
+    steps["train"]["sweep"] = {"axes": {"mass": {
+        "path": model_field_path(mass), "range": {"start": 3, "stop": 5, "count": 2},
+    }}}
+    steps["kick-check"]["sweep"] = {"axes": {"model": {"input": "subject"}}}
+    graph_masses = []
+    resolve = evaluation_variant.resolve_evaluation_variant
+
+    def observe(graph, *args, **kwargs):
+        (plant,) = (node for path, node in graph_leaf_specs(graph) if path[-1] == "plant")
+        graph_masses.append(plant.params["mass"])
+        return resolve(graph, *args, **kwargs)
+
+    monkeypatch.setattr(evaluation_variant, "resolve_evaluation_variant", observe)
+    plan = _compile_campaign(documents, steps)
+    assert not plan.diagnostics, plan.diagnostics
+    assert not any(row.problems for row in plan.rows), [(row.key, row.problems) for row in plan.rows]
+    assert [run.key.step for run in plan.runs].count("kick-check") == 2
+    assert set(graph_masses) == {3, 5}
+
+
+def test_plan_places_a_checkpoint_projection_refusal_on_the_set_fields(monkeypatch):
+    from feedbax.compiler import set_fields
+
+    documents, steps = _campaign_with_listed_bank()
+    lower = set_fields.lower_trial_sets
+
+    def change_common_owner(*args, **kwargs):
+        model, task, origins = lower(*args, **kwargs)
+        components = model.interior.components
+        plant = components["plant"]
+        changed = plant.model_copy(update={"fields": plant.fields | {"mass": 8}})
+        interior = model.interior.model_copy(update={"components": components | {"plant": changed}})
+        return model.model_copy(update={"interior": interior}), task, origins
+
+    monkeypatch.setattr(set_fields, "lower_trial_sets", change_common_owner)
+    plan = _compile_campaign(documents, steps)
+    (train,) = (row for row in plan.rows if row.key.step == "train")
+    (problem,) = train.problems
+    assert problem.path == "/set_fields"
+    assert problem.detail == "The trial Set changes an owner that is also in the published Model."
+    assert problem.model_address == ModelAddress.at_stored_path(("interior", "components", "plant"))

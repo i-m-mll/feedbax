@@ -2,7 +2,9 @@ import { expect, test, jobTimeout } from './fixtures/studio';
 import type { Locator, Page } from '@playwright/test';
 import type { StudioJobSubmission, StudioProjectSnapshot, StudioSavedTrainRuns, StudioTrialReplayResponse, TrialMean } from '../../src/generated/studioContracts';
 import { fixture, mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
+import { sceneTrialBatch } from './fixtures/seeds/sceneTrial';
 import { alignMean, pick, showTrials, trialPicker, trialPopup } from './fixtures/controls';
+import { taskMemberLabels } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -10,13 +12,6 @@ const footer = (page: Page) => page.locator('[data-studio-focus-region="bottom"]
 const scene = (page: Page) => page.getByRole('tabpanel', { name: 'Scene', exact: true });
 const element = (page: Page, name: string) => scene(page).getByRole('button', { name: `Select ${name}`, exact: true });
 const tab = (page: Page, name: string) => page.getByRole('tablist', { name: 'Details' }).getByRole('tab', { name, exact: true });
-
-/** A Train step's files with its batch size set, which bounds how many samples the clock draws. */
-async function trainFiles(batchSize: number, ...scenario: string[]) {
-  const files = await fixture(...scenario) as { kind: string; step?: { base: { inline: { training_config: Record<string, unknown> } } } }[];
-  files.find(({ kind }) => kind === 'step')!.step!.base.inline.training_config.batch_size = batchSize;
-  return files;
-}
 
 async function openScene(page: Page, projectId: string, step: string) {
   await page.goto(`/?project=${projectId}`);
@@ -35,7 +30,7 @@ const shown = (mark: Locator) => mark.locator('[data-scene-shown]').evaluate((dr
 // mechanism not posed by the trial's initial values (the point mass apart from the linked start), the start and goal
 // drawn alike, and hollow marks that are not one per sample of the picker's count.
 test('with nothing run, the Scene draws the nominal trial\'s start and goal and each sample hollow', async ({ page, request }) => {
-  const { snapshot } = await seedManagedProject(request, await trainFiles(8, 'ordinary-files', '2'));
+  const { snapshot } = await seedManagedProject(request, await sceneTrialBatch(8));
   await openScene(page, snapshot.project_id, 'train');
   await expect(trialPicker(page)).toHaveText('nominal');
   const start = element(page, 'start');
@@ -90,6 +85,13 @@ async function doneEvaluationScene(page: Page, home: string, seed: string, scena
   await plans.getByRole('button', { name: /^\d+ Baseline$/ }).click();
   await tab(page, 'Scene').click();
   return projectId;
+}
+
+/** The labels project `projectId`'s Task documents give their `members`, by key. */
+async function taskLabels(page: Page, projectId: string, members: 'epochs' | 'variables') {
+  const response = await page.request.get(`/api/projects/${encodeURIComponent(projectId)}`);
+  expect(response.ok(), await response.text()).toBe(true);
+  return taskMemberLabels(await response.json() as StudioProjectSnapshot, members);
 }
 
 // Catches a recorded trial drawn at its initial pose rather than at the playhead's recorded state, a recorded pose
@@ -189,7 +191,9 @@ const meanPathCount = (mean: TrialMean) => mean.conditions
 // Align that Escape leaves open, an Align control left on the bar, a clock that overflows the bottom bar of a narrow
 // window, and an Evaluate bar whose buttons share the scrubber's line.
 test('Mean by condition aligned to an epoch draws one mean path with its spread per condition, on time from that epoch', { tag: '@round' }, async ({ page, studio }) => {
-  await doneEvaluationScene(page, studio.home, 'seed-mean-conditions', 'scene-mean');
+  const projectId = await doneEvaluationScene(page, studio.home, 'seed-mean-conditions', 'scene-mean');
+  const epochLabels = await taskLabels(page, projectId, 'epochs');
+  const variableLabels = await taskLabels(page, projectId, 'variables');
   const clock = footer(page).getByRole('group', { name: 'Clock', exact: true });
   await footer(page).getByRole('button', { name: 'Shelf', exact: true }).click();
   const shelf = page.getByRole('region', { name: 'Shelf', exact: true });
@@ -203,7 +207,7 @@ test('Mean by condition aligned to an epoch draws one mean path with its spread 
   const options = first.mean_options!;
   const epoch = options.align.at(-1)!;
   const aligned = meanReply(page, epoch.id);
-  await alignMean(page, epoch.label);
+  await alignMean(page, epochLabels.get(epoch.id)!);
   const { reply } = await aligned;
   const mean = reply.mean!;
   expect(mean.conditions.length).toBeGreaterThan(1);
@@ -215,7 +219,7 @@ test('Mean by condition aligned to an epoch draws one mean path with its spread 
   expect(start).toBeLessThan(0);
   await expect(footer(page).getByRole('slider', { name: 'Playback Position' })).toHaveAttribute('min', String(start));
   const epochs = shelf.getByRole('group', { name: 'Epochs', exact: true });
-  await expect(epochs.getByRole('button', { name: epoch.label, exact: true })).toHaveAttribute('data-start', '0');
+  await expect(epochs.getByRole('button', { name: epochLabels.get(epoch.id)!, exact: true })).toHaveAttribute('data-start', '0');
   await expect.poll(() => rows.evaluateAll((groups) => groups.map((group) => group.getAttribute('aria-label')))).toEqual(oneTrialRows);
   for (const name of oneTrialRows.slice(1)) await expect(shelf.getByRole('group', { name: name!, exact: true }).locator('[data-share]')).not.toHaveCount(0);
 
@@ -235,7 +239,7 @@ test('Mean by condition aligned to an epoch draws one mean path with its spread 
     (response.request().postDataJSON() as { mean?: { by?: string[] } }).mean?.by?.length === 0);
   const byMenu = trialPopup(page).getByRole('group', { name: 'By', exact: true });
   await trialPicker(page).click();
-  for (const { label } of options.by) await byMenu.getByRole('checkbox', { name: label, exact: true }).click();
+  for (const { id } of options.by) await byMenu.getByRole('checkbox', { name: variableLabels.get(id)!, exact: true }).click();
   const pooledMean = (await (await pooled).json() as StudioTrialReplayResponse).mean!;
   expect(pooledMean.conditions).toHaveLength(1);
   await expect(scene(page).locator('[data-scene-mean]')).toHaveCount(meanPathCount(pooledMean));
@@ -257,7 +261,8 @@ test('Mean by condition aligned to an epoch draws one mean path with its spread 
 // that closes, or that Escape leaves open, while the figure is drawn again, a clock whose span is not the figure's
 // aligned data, and a hover label whose text is hard to read on its box.
 test('under Mean a figure draws the Service\'s Mean rendering for the clock\'s By and Align', { tag: '@round' }, async ({ page, studio }) => {
-  await doneEvaluationScene(page, studio.home, 'seed-mean-figure', 'figure-mean', ['analyze']);
+  const projectId = await doneEvaluationScene(page, studio.home, 'seed-mean-figure', 'figure-mean', ['analyze']);
+  const epochLabels = await taskLabels(page, projectId, 'epochs');
   await footer(page).getByRole('button', { name: 'Shelf', exact: true }).click();
   const shelf = page.getByRole('region', { name: 'Shelf', exact: true });
   const rows = shelf.locator('[data-shelf-rows] > [role="group"]');
@@ -268,7 +273,7 @@ test('under Mean a figure draws the Service\'s Mean rendering for the clock\'s B
   await showTrials(page, 'Mean');
   const epoch = (await opened).reply.mean_options!.align.at(-1)!;
   const aligned = meanReply(page, epoch.id);
-  await alignMean(page, epoch.label);
+  await alignMean(page, epochLabels.get(epoch.id)!);
   await aligned;
 
   const meanFigure = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith('/figures/mean'));
@@ -304,7 +309,9 @@ test('under Mean a figure draws the Service\'s Mean rendering for the clock\'s B
 
   const plot = figures.locator('.js-plotly-plot');
   const centre = await plot.evaluate((node) => {
-    const { xaxis, yaxis } = (node as unknown as { _fullLayout: Record<'xaxis' | 'yaxis', { _offset: number; _length: number }> })._fullLayout;
+    const layout = (node as Element & { _fullLayout?: Record<'xaxis' | 'yaxis', { _offset: number; _length: number }> })._fullLayout;
+    if (!layout) throw new Error('The plot has no layout');
+    const { xaxis, yaxis } = layout;
     const box = node.getBoundingClientRect();
     return { x: box.left + xaxis._offset + xaxis._length / 2, y: box.top + yaxis._offset + yaxis._length / 2 };
   });

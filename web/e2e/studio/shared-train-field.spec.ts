@@ -1,16 +1,16 @@
 import { expect, test } from './fixtures/studio';
-import type { StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import type { StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { enter, fixture, mapStep, seedManagedProject, mapCard } from './fixtures/canonicalTrain';
 import { pick } from './fixtures/controls';
+import { authoredGradClip, seedsByBatches } from './fixtures/seeds/sharedTrainField';
 import { trainSettings } from './fixtures/serviceViews';
+import { mappedStep, storedStep, trainPlan } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
 test('the inspector edits the saved values for the step and its selected runs, and projects the selected source', { tag: '@slow' }, async ({ page, request }) => {
-  const files = await fixture('ordinary-files', '2');
   // Train offers the settings a project authors, so the project authors Grad Clip to edit it.
-  files.at(-1).step.base.inline.settings.grad_clip = 1;
-  const { snapshot, projectPath } = await seedManagedProject(request, files);
+  const { snapshot, projectPath } = await seedManagedProject(request, await authoredGradClip());
   const card = mapCard(page, 'train');
   const rate = page.getByRole('region', { name: 'Learning Rate field', exact: true });
   const clip = page.getByRole('region', { name: 'Grad Clip field', exact: true });
@@ -23,11 +23,7 @@ test('the inspector edits the saved values for the step and its selected runs, a
     return await response.json() as StudioProjectSnapshot;
   }
   async function plan() {
-    const { revision } = await saved();
-    const response = await request.get(projectPath + '/train-runs?window_map=true&revision=' + revision);
-    if (response.status() === 409) return undefined;
-    expect(response.ok(), await response.text()).toBe(true);
-    const projection = await response.json() as StudioSavedTrainRuns;
+    const projection = await trainPlan(request, projectPath);
     expect(projection.window_map?.problems).toEqual([]);
     return projection;
   }
@@ -52,19 +48,10 @@ test('the inspector edits the saved values for the step and its selected runs, a
   await expect(card.getByRole('button', { name: 'Sweep Learning Rate 5', exact: true })).toBeVisible();
   await enter(rateText, '1e-3, 2e-3, 3e-3');
   await expect(card.getByRole('button', { name: 'Sweep Learning Rate 3', exact: true })).toBeVisible();
-  const before = (await plan())!.rows;
-  const axes = (await saved()).project.steps?.train.sweep?.axes;
-  const initial = axes?.['learning-rate'];
-  expect(initial).toHaveProperty('values');
-  const values = (initial as { values: Record<string, { label?: string; patches: Record<string, { value: number }> }> }).values;
-  expect(Object.values(values).map(({ label }) => label)).toEqual([undefined, undefined, undefined]);
-  for (const entry of Object.values(values)) {
-    const patches = entry.patches;
-    expect(Object.keys(patches)).toEqual(['settings.optimizer.learning_rate.value']);
-  }
+  const before = (await plan()).rows;
   await enter(rateText, '0.001, 0.0025, 0.003');
-  await expect.poll(async () => (await plan())?.rows.filter((row, index) => row.request_id !== before[index].request_id).length).toBe(1);
-  const after = (await plan())!.rows;
+  await expect.poll(async () => (await plan()).rows.filter((row, index) => row.request_id !== before[index].request_id).length).toBe(1);
+  const after = (await plan()).rows;
   expect(after.map(({ key }) => key)).toEqual(before.map(({ key }) => key));
 
   await page.getByRole('tab', { name: 'Runs', exact: true }).click();
@@ -81,17 +68,17 @@ test('the inspector edits the saved values for the step and its selected runs, a
   await expect(rateText).toBeVisible();
   // An edit for exactly one sweep value's runs is stored on that value, not as an exception.
   async function storedOnValue() {
-    const sweep = (await saved()).project.steps?.train.sweep;
-    const axis = sweep?.axes?.['learning-rate'] as { values?: Record<string, { patches: Record<string, { value?: unknown }> }> } | undefined;
-    const values = Object.values(axis?.values ?? {});
+    const current = await saved();
+    const axis = storedStep(current, 'train')?.sweep?.axes?.['learning-rate'];
+    const values = axis && 'values' in axis && !Array.isArray(axis.values) ? Object.values(axis.values) : [];
     return {
-      exceptions: Object.keys(sweep?.exceptions ?? {}).length,
-      batches: values.flatMap(({ patches }) => Object.entries(patches)
-        .filter(([path]) => path.endsWith('n_batches')).map(([, patch]) => patch.value)),
+      exceptions: (await mappedStep(request, projectPath, current.revision, 'train')).exceptions?.length ?? 0,
+      batches: values.flatMap((value) => Object.entries(value?.patches ?? {})
+        .filter(([path]) => path.endsWith('n_batches')).map(([, patch]) => patch && 'value' in patch ? patch.value : undefined)),
     };
   }
   await expect.poll(storedOnValue).toEqual({ exceptions: 0, batches: [Number(override)] });
-  const scoped = (await plan())!.rows;
+  const scoped = (await plan()).rows;
   expect(scoped.filter((row, index) => row.request_id !== after[index].request_id)).toHaveLength(1);
   // A draft is saved for the runs it was typed for when the selection moves away from them.
   await batchText.fill('77');
@@ -107,9 +94,9 @@ test('the inspector edits the saved values for the step and its selected runs, a
   await page.keyboard.press('Meta+Z');
   await expect.poll(storedOnValue).toEqual({ exceptions: 0, batches: [Number(override)] });
   await page.keyboard.press('Meta+Z');
-  await expect.poll(async () => (await plan())?.rows.map(({ request_id }) => request_id)).toEqual(after.map(({ request_id }) => request_id));
+  await expect.poll(async () => (await plan()).rows.map(({ request_id }) => request_id)).toEqual(after.map(({ request_id }) => request_id));
   await page.keyboard.press('Meta+Shift+Z');
-  await expect.poll(async () => (await plan())?.rows.map(({ request_id }) => request_id)).toEqual(scoped.map(({ request_id }) => request_id));
+  await expect.poll(async () => (await plan()).rows.map(({ request_id }) => request_id)).toEqual(scoped.map(({ request_id }) => request_id));
   await selectValue.click();
   await expect(batchText).toHaveValue(override);
   await page.getByRole('tabpanel', { name: 'Runs', exact: true }).focus();
@@ -119,7 +106,7 @@ test('the inspector edits the saved values for the step and its selected runs, a
   await mapStep(page, 'train').click();
   await page.getByRole('tab', { name: 'Runs', exact: true }).click();
   await enter(clipText, '0.75');
-  await expect.poll(async () => JSON.stringify((await saved()).project.steps?.train.base)).toContain('"grad_clip":0.75');
+  await expect.poll(async () => (await trainSettings(request, projectPath))?.grad_clip).toBe(0.75);
   await enter(clipText, 'geomspace(0.1, 1, 3)');
   await expect(card.getByRole('button', { name: 'Sweep Grad Clip 3', exact: true })).toBeVisible();
   await expect(clip.getByRole('combobox', { name: 'Spacing', exact: true })).toHaveText('Logarithmic');
@@ -132,13 +119,7 @@ test('the inspector edits the saved values for the step and its selected runs, a
 });
 
 test('two runs of a 4 × 2 sweep take a value as one exception, and removing it restores the rule', async ({ page, request }) => {
-  const [model, task, objective, train] = await fixture('ordinary-files', '2');
-  train.step.base.inline.seed = 0;
-  train.step.sweep = { axes: {
-    seed: { path: 'seed', values: [0, 1, 2, 3] },
-    'n-batches': { path: 'training_config.n_batches', values: [1, 2] },
-  } };
-  const { snapshot } = await seedManagedProject(request, [model, task, objective, train]);
+  const { snapshot } = await seedManagedProject(request, await seedsByBatches());
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
   const seed = page.getByRole('region', { name: 'Seed field', exact: true });

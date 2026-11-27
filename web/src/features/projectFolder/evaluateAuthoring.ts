@@ -1,9 +1,9 @@
 import type { PipelineMapStepSource } from '@/components/pipeline/StudioPipelineMap';
-import { studioFormat, studioReason } from '@/components/activity/studioVocabulary';
+import { studioFormat, studioName, studioReason } from '@/components/activity/studioVocabulary';
 import type { PlanRunView, PlanView } from '@/features/pipeline/planView';
 import {
   BatchCheckpointSchema, StepReferenceSchema, UnresolvedValueSchema, UpdateRuleSchema,
-  type Axis, type BatchCheckpoint, type CheckpointRule, type JsonValue, type ProjectValueEdit, type Step, type StepReference,
+  type BatchCheckpoint, type CheckpointRule, type JsonValue, type ProjectValueEdit, type Step, type StepReference,
   type StoredCheckpointRule, type StudioSavedTrainRuns, type StudioTrialName,
   type SubsetTerms, type UnresolvedValue, type UpdateRule,
 } from '@/generated/studioContracts';
@@ -214,16 +214,6 @@ export function validTrialSet(rule: TrialSet, domain: TrialDomain | undefined): 
     (rule.ids.length > 0 && rule.ids.every((id) => domain.conditions.some((trial) => trial.id === id))));
 }
 
-/** A path of the Evaluate's own fields: its Model's by address, its Task's, its Seed and its sampled Trials. */
-const ownField = (path: string) => path.startsWith('{') || path.startsWith('trial_documents.') ||
-  path === 'params.seed' || path === 'params.trial_set.count';
-
-function ownFieldAxis(axis: Axis) {
-  const paths = 'path' in axis ? (axis.path === undefined ? [] : [axis.path]) : 'values' in axis && !Array.isArray(axis.values)
-    ? Object.values(axis.values).flatMap((value) => Object.keys(value?.patches ?? {})) : [];
-  return paths.length > 0 && paths.every(ownField);
-}
-
 /** A selection of an Evaluate subject that Studio edits: its reference, its restriction, and where that is written. */
 export interface EvaluationSubject {
   readonly reference: StepReference;
@@ -233,38 +223,20 @@ export interface EvaluationSubject {
   readonly where: string;
 }
 
-export function ordinaryEvaluation(step: Step): { subjects: EvaluationSubject[]; trialSet: TrialSet } | undefined {
-  if (step.kind !== 'evaluate' || !('inline' in step.base) || step.deltas?.length) return undefined;
-  const selections = stepSelections(step.inputs?.subject);
-  if (!selections?.length) return undefined;
-  const axes = Object.values(step.sweep?.axes ?? {}).filter((axis) => axis != null);
+/** The selections of an Evaluate step's subject, each with the pointer of its `where`. */
+export function evaluationSubjects(step: Step): EvaluationSubject[] {
   const listed = Array.isArray(step.inputs?.subject);
-  const subjects: EvaluationSubject[] = [];
-  for (const [index, reference] of selections.entries()) {
-    // A selection with no checkpoint reads a Synthesize step's model.
-    if ((reference.checkpoint != null && editableCheckpointRule(reference.checkpoint) === undefined &&
-        !axes.some((axis) => 'checkpoint_rule' in axis)) || reference.variants != null) return undefined;
+  return (stepSelections(step.inputs?.subject) ?? []).map((reference, index) => {
     const where = reference.where ?? {};
-    const terms = 'subset' in where ? undefined : where;
-    subjects.push({ reference, terms, where: listed ? `/inputs/subject/${index}/where` : '/inputs/subject/where' });
-  }
-  const sweep = step.sweep;
-  const axis = sweep?.axes?.subject;
-  if (!axis || !('input' in axis) || axis.input !== 'subject' ||
-      axes.some((axis) => !('input' in axis) && !('checkpoint_rule' in axis) && !ownFieldAxis(axis)) ||
-      sweep?.rows || sweep?.combination) return undefined;
-  const { evaluation_type, params } = step.base.inline;
-  if (evaluation_type !== rollout || !params || typeof params !== 'object' || Array.isArray(params) ||
-      (params.variation !== undefined && (!Array.isArray(params.variation) || params.variation.length)) || 'trials' in params) return undefined;
-  const rule = params.trial_set;
-  if (!rule || typeof rule !== 'object' || Array.isArray(rule)) return undefined;
-  let trialSet: TrialSet;
-  if (rule.kind === 'every_condition') trialSet = { kind: rule.kind };
-  else if (rule.kind === 'conditions' && Array.isArray(rule.ids) && rule.ids.every((id) => typeof id === 'string')) {
-    trialSet = { kind: rule.kind, ids: rule.ids };
-  } else if (rule.kind === 'sample' && typeof rule.count === 'number') trialSet = { kind: rule.kind, count: rule.count };
-  else return undefined;
-  return { subjects, trialSet };
+    return { reference, terms: 'subset' in where ? undefined : where,
+      where: listed ? `/inputs/subject/${index}/where` : '/inputs/subject/where' };
+  });
+}
+
+/** The trial-set rule an inline Evaluate step's base states. */
+export function authoredTrialSet(step: Step): TrialSet | undefined {
+  const params = 'inline' in step.base ? (step.base.inline as { params?: { trial_set?: TrialSet } }).params : undefined;
+  return params?.trial_set;
 }
 
 export async function createEvaluation(
@@ -285,7 +257,7 @@ export async function createEvaluation(
   if (!domain) throw new Error('Choose managed runs that share a trial-set rule.');
   const trialSet: TrialSet = domain.kind === 'fixed' ? { kind: 'every_condition' } : { kind: 'sample', count: 1 };
   const { id, label } = await editor.nameMember({ kind: 'step', step: 'evaluate' }, projection.revision);
-  await editor.createFile({
+  await editor.createFiles(studioName('newStep'), [{
     kind: 'step', id,
     step: {
       kind: 'evaluate', label,
@@ -296,7 +268,7 @@ export async function createEvaluation(
       inputs: { subject: { step: step.id, ...checkpoint, ...(where && { where }) } },
       sweep: { axes: { subject: { input: 'subject' } } },
     },
-  }, projection.revision);
+  }], projection.revision);
   return id;
 }
 
@@ -328,7 +300,7 @@ export function evaluateSubject(step: Step): AuthoredSubject | undefined {
   for (const reads of ['initial_model', 'loaded_model'] as const) {
     const document = source(subject, reads);
     if (document !== undefined) {
-      return { kind: 'document', reads, document, task: source(inputs.task, 'task'), objective: source(inputs.objective, 'objective') };
+      return { kind: 'document', reads, document, task: source(inputs.task, 'task'), objective: statedObjective(step) };
     }
   }
   const selections = stepSelections(subject);
@@ -337,6 +309,20 @@ export function evaluateSubject(step: Step): AuthoredSubject | undefined {
 
 const documentReference = (kind: SubjectDocumentKind | 'task' | 'objective', document: string) =>
   ({ kind, source: { document } }) as const;
+
+/** The Objective document an Evaluate step states, whatever its subject. */
+export function statedObjective(step: Step): string | undefined {
+  const binding = step.inputs?.objective as { kind?: string; source?: { document?: unknown } } | null | undefined;
+  return binding?.kind === 'objective' && typeof binding.source?.document === 'string' ? binding.source.document : undefined;
+}
+
+/** The edits that make an Evaluate step state Objective `document`, or state none and score as its subject's producer does. */
+export function evaluateObjectiveEdits(step: Step, document: string | undefined): ProjectValueEdit[] {
+  const present = 'objective' in (step.inputs ?? {});
+  if (document === undefined) return present ? [{ op: 'remove', path: '/inputs/objective' }] : [];
+  if (statedObjective(step) === document) return [];
+  return [{ op: present ? 'replace' : 'add', path: '/inputs/objective', value: documentReference('objective', document) }];
+}
 
 /**
  * The edits that point an Evaluate step's subject at `next`. A step subject reads its Task and Objective from the

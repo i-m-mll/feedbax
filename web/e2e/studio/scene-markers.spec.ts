@@ -1,7 +1,8 @@
 import { expect, test } from './fixtures/studio';
 import type { StudioProjectDocument, StudioProjectExamples } from '../../src/generated/studioContracts';
 import { mapStep } from './fixtures/canonicalTrain';
-import { testProjectName } from './fixtures/studioKeyboard';
+import { taskVariableMarkers } from './fixtures/stored';
+import { readSaved, testProjectName } from './fixtures/studioKeyboard';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -34,6 +35,9 @@ test('the example\'s start and target draw different markers, and a chosen marke
   await marker('target').click();
   await menu.getByRole('menuitemcheckbox', { name: 'Filled' }).click();
   await expect(drawn('target')).toHaveAttribute('data-scene-shown', 'triangle filled');
+  // Studio draws the marker before it saves it; reopening before the save lands would abort it.
+  await expect.poll(async () => taskVariableMarkers(await readSaved(request, `/api/projects/${snapshot.project_id}`)).get('target'))
+    .toEqual({ shape: 'triangle', filled: true });
 
   await open();
   await expect(drawn('target')).toHaveAttribute('data-scene-shown', 'triangle filled');

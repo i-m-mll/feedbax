@@ -2,7 +2,7 @@
 
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
-from itertools import islice
+from itertools import islice, product
 from math import prod
 from string import Formatter
 from typing import Annotated, Literal
@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, BeforeValidator, Field, PlainSerializer, StringConstraints
 
 from feedbax.contracts.combinations import (
-    DEFAULT_COMBINATION_LIMIT, cross_dimension, select_combinations, zip_dimension, zip_length,
+    DEFAULT_COMBINATION_LIMIT, zip_length,
 )
 from feedbax.contracts.expression_storage import AuthoredExpressionText, EXPRESSION_MEMBER_RESERVED_KEYS, StoredExpression
 from feedbax.contracts.expression_text import parse_sequence_rule, print_stored_expression
@@ -57,6 +57,22 @@ type IndexRule = (
 class StoredFamilyMember(ValueRecord):
     over: Annotated[dict[IndexName, IndexRule], Field(min_length=1)] | None = None
     combination: Literal["cross", "zip"] = "cross"
+
+
+class StoredNamedFamilyMember(StoredFamilyMember):
+    label: str = Field(min_length=1)
+    member_label: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
+    """Optional template for the generated members' names."""
+
+
+@dataclass(frozen=True, slots=True)
+class FamilySelection:
+    key: str
+    source_key: str
+    coordinates: Mapping[str, str]
+    indices: Mapping[str, Expression]
+    coordinate_names: Mapping[str, str]
+    label: str | None
 
 
 @dataclass(frozen=True)
@@ -134,6 +150,16 @@ def _index_values(rule: IndexRule) -> tuple[int, Iterator[_IndexValue]]:
     return len(rule), named_values()
 
 
+def family_coordinate_names(member: StoredFamilyMember, coordinates: Mapping[str, str]) -> dict[str, str]:
+    """Read the authored names of known member coordinates for diagnostics."""
+    assert member.over is not None
+    names = {}
+    for axis, key in coordinates.items():
+        _, values = _index_values(member.over[axis])
+        names[axis] = next(value.label for value in values if value.key == key)
+    return names
+
+
 def _bind(value, bindings: Mapping[str, Expression]):
     if isinstance(value, NameValue):
         return bindings.get(value.reference, value)
@@ -154,17 +180,22 @@ def _bind(value, bindings: Mapping[str, Expression]):
     return value
 
 
-def _label(template: str, selection: Mapping[str, _IndexValue], *, placeholders: bool) -> str:
+def bind_family_expression(value: Expression, bindings: Mapping[str, Expression]) -> Expression:
+    return _bind(value, bindings)
+
+
+def _member_name(template: str, names: Mapping[str, str]) -> str:
     parts = []
     for text, name, spec, conversion in Formatter().parse(template):
         parts.append(text)
         if name is not None:
-            if not placeholders:
-                raise ValueError("An Objective family has one label and takes no placeholders.")
-            if name not in selection or spec or conversion:
+            if name not in names or spec or conversion:
                 raise ValueError(f"No family index {name!r} for the label.")
-            parts.append(selection[name].label)
-    return "".join(parts)
+            parts.append(names[name])
+    label = "".join(parts)
+    if not label.strip():
+        raise ValueError("A family member needs a name.")
+    return label
 
 
 def _family_rules(
@@ -173,6 +204,8 @@ def _family_rules(
     if member.over is None:
         if member.combination != "cross":
             raise FamilyProblem(key, ("combination",), "A combination needs an index rule.")
+        if isinstance(member, StoredNamedFamilyMember) and member.member_label is not None:
+            raise FamilyProblem(key, ("member_label",), "A member name template needs an index rule.")
         return {}, 1
 
     rules = {}
@@ -199,13 +232,14 @@ def family_member_count(key: str, member: StoredFamilyMember) -> int:
     return _family_rules(key, member)[1]
 
 
-def expand_family[Member: StoredFamilyMember](
-    key: str, member: Member, *, first: bool = False, label_placeholders: bool = True, unique_labels: bool = False,
-) -> Iterator[ExpandedFamilyMember[Member]]:
-    """Substitute one ordered family, retaining its authored key and selection in every generated member."""
+def family_selections(
+    key: str, member: StoredFamilyMember, *, first: bool = False, unique_labels: bool = False,
+) -> Iterator[FamilySelection]:
+    """Enumerate a family's addressing and presentation without substituting member bodies."""
     rules, _ = _family_rules(key, member)
+    named = isinstance(member, StoredNamedFamilyMember)
     if not rules:
-        yield ExpandedFamilyMember(key, key, member, {})
+        yield FamilySelection(key, key, {}, {}, {}, member.label if named else None)
         return
 
     choices = {}
@@ -214,42 +248,67 @@ def expand_family[Member: StoredFamilyMember](
             choices[name] = tuple(islice(values, 1) if first else values)
         except ValueError as error:
             raise FamilyProblem(key, ("over", name), str(error)) from error
-    loaded = {name: len(values) for name, values in choices.items()}
-    dimensions = (zip_dimension(loaded),) if member.combination == "zip" else tuple(
-        cross_dimension(name, size) for name, size in loaded.items()
-    )
-
+    selections = zip(*choices.values(), strict=True) if member.combination == "zip" else product(*choices.values())
+    template = member.member_label if isinstance(member, StoredNamedFamilyMember) else None
     labels = set()
-    for selection in select_combinations(dimensions, choices):
-        coordinates = {name: selected.key for name, selected in selection.items()}
-        generated_key = "-".join((key, *coordinates.values()))
-        indices = {name: selected.value for name, selected in selection.items()}
-        coordinate_names = {name: selected.label for name, selected in selection.items()}
-        bound = _bind(member.model_copy(update={"over": None, "combination": "cross"}), indices)
-        if (label := getattr(bound, "label", None)) is not None:
+    for selection in selections:
+        keys = tuple(value.key for value in selection)
+        coordinates = dict(zip(choices, keys, strict=True))
+        indices = {name: selected.value for name, selected in zip(choices, selection, strict=True)}
+        coordinate_names = {name: selected.label for name, selected in zip(choices, selection, strict=True)}
+        label = None
+        if isinstance(member, StoredNamedFamilyMember):
             try:
-                label = _label(label, selection, placeholders=label_placeholders)
+                label = (
+                    " ".join((member.label, *coordinate_names.values()))
+                    if template is None else _member_name(template, coordinate_names)
+                )
                 if unique_labels and label in labels:
                     raise ValueError(f"Several family members have the label {label!r}.")
                 labels.add(label)
             except ValueError as error:
-                raise FamilyProblem(key, ("label",), str(error), coordinate_names) from error
-            bound = bound.model_copy(update={"label": label})
-        yield ExpandedFamilyMember(generated_key, key, bound, coordinates, indices, coordinate_names)
+                field_name = "label" if template is None else "member_label"
+                raise FamilyProblem(key, (field_name,), str(error), coordinate_names) from error
+        yield FamilySelection("-".join((key, *keys)), key, coordinates, indices, coordinate_names, label)
+
+
+def member_selections(
+    members: Mapping[str, StoredFamilyMember], *, first: bool = False, unique_labels: bool = False,
+) -> Iterator[FamilySelection]:
+    keys = set(members)
+    for key, member in members.items():
+        for selection in family_selections(key, member, first=first, unique_labels=unique_labels):
+            if selection.coordinates:
+                if selection.key in keys:
+                    raise FamilyProblem(
+                        key, ("over",), f"Generated member key {selection.key!r} already exists.",
+                        selection.coordinate_names,
+                    )
+                keys.add(selection.key)
+            yield selection
+
+
+def _expand_selection[Member: StoredFamilyMember](member: Member, selection: FamilySelection) -> ExpandedFamilyMember[Member]:
+    bound = member
+    if selection.coordinates:
+        bound = _bind(member.model_copy(update={"over": None, "combination": "cross"}), selection.indices)
+        if selection.label is not None:
+            bound = bound.model_copy(update={"label": selection.label, "member_label": None})
+    return ExpandedFamilyMember(
+        selection.key, selection.source_key, bound, selection.coordinates, selection.indices, selection.coordinate_names,
+    )
+
+
+def expand_family[Member: StoredFamilyMember](
+    key: str, member: Member, *, first: bool = False, unique_labels: bool = False,
+) -> Iterator[ExpandedFamilyMember[Member]]:
+    """Substitute one ordered family, retaining its authored key and selection in every generated member."""
+    for selection in family_selections(key, member, first=first, unique_labels=unique_labels):
+        yield _expand_selection(member, selection)
 
 
 def expand_members[Member: StoredFamilyMember](
-    members: Mapping[str, Member], *, first: bool = False, label_placeholders: bool = True, unique_labels: bool = False,
+    members: Mapping[str, Member], *, first: bool = False, unique_labels: bool = False,
 ) -> Iterator[ExpandedFamilyMember[Member]]:
-    keys = set(members)
-    for key, member in members.items():
-        for generated in expand_family(
-            key, member, first=first, label_placeholders=label_placeholders, unique_labels=unique_labels,
-        ):
-            if generated.coordinates:
-                if generated.key in keys:
-                    raise FamilyProblem(
-                        key, ("over",), f"Generated member key {generated.key!r} already exists.", generated.coordinate_names,
-                    )
-                keys.add(generated.key)
-            yield generated
+    for selection in member_selections(members, first=first, unique_labels=unique_labels):
+        yield _expand_selection(members[selection.source_key], selection)

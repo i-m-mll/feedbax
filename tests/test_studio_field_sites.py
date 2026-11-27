@@ -2,6 +2,7 @@ from copy import deepcopy
 
 from fastapi.testclient import TestClient
 
+from tests.support.launcher import OpenedInPlace
 from feedbax import project_folder
 from feedbax.contracts.project import Project
 from feedbax.application.project_writer import dump_text_project
@@ -9,7 +10,7 @@ from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.planner.project_plan import compile_project
 from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web.app import create_app
-from feedbax.web.services import trial_authoring
+from feedbax.web.services import authored_scope, trial_authoring
 from tests.test_document_train_pair import authored_documents, document_project
 
 
@@ -55,7 +56,7 @@ def test_field_sites_keep_task_response_growth_under_the_per_field_budget(tmp_pa
         folder = tmp_path / f"choice-{count}"
         _project_with_choice(folder, count)
         project = ProjectFolderLocation.selected(folder).project_id
-        app = create_app(projects_dir=tmp_path / f"home-{count}", open_folder=folder, automatic_run="off")
+        app = create_app(projects_dir=tmp_path / f"home-{count}", launcher=OpenedInPlace(folder), automatic_run="off")
         with TestClient(app) as client:
             url = f"/api/projects/{project}"
             revision = app.state.project_folders.read(project).revision
@@ -77,7 +78,11 @@ def test_field_sites_keep_task_response_growth_under_the_per_field_budget(tmp_pa
                 functions = {info["id"]: info for info in task["function_lists"][site["functions"]]}
                 assert functions["loguniform"]["label"] == "Log-uniform"
                 assert functions["truncexp"]["label"] == "Truncated exponential"
-                assert "label" not in functions["add"]
+                assert functions["add"]["label"] == "Add"
+                assert functions["add"]["parameters"] == [
+                    {"name": "x", "label": "Left"}, {"name": "y", "label": "Right"},
+                ]
+                assert functions["choice"]["variadic_parameter"] == {"name": "values", "label": "Value"}
 
                 train = client.post(url + "/authoring/train/train/fields", json=body)
                 assert train.status_code == 200, train.text
@@ -99,7 +104,7 @@ def test_a_warm_task_view_reuses_choices_and_compiles_one_field_edit(tmp_path, m
     folder = tmp_path / "choices"
     _project_with_choice(folder, 16, alternatives=("alternative-a", "alternative-b"))
     project = ProjectFolderLocation.selected(folder).project_id
-    app = create_app(projects_dir=tmp_path / "home", open_folder=folder, automatic_run="off")
+    app = create_app(projects_dir=tmp_path / "home", launcher=OpenedInPlace(folder), automatic_run="off")
 
     compiles = []
     choices = []
@@ -123,7 +128,7 @@ def test_a_warm_task_view_reuses_choices_and_compiles_one_field_edit(tmp_path, m
         return source
 
     monkeypatch.setattr(project_folder, "compile_project", counted_compile)
-    monkeypatch.setattr(trial_authoring, "compile_project", counted_compile)
+    monkeypatch.setattr(authored_scope, "compile_project", counted_compile)
     monkeypatch.setattr(trial_authoring, "_project", counted_project)
     monkeypatch.setattr(trial_authoring, "_sweep_source", counted_sweep_source)
     with TestClient(app) as client:

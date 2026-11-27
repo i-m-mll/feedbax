@@ -4,7 +4,7 @@ import type {
 } from '../../../src/generated/studioContracts';
 import { mapStep } from './canonicalTrain';
 import { applyTo } from './controls';
-import { activate, activateMenuItem, chooseStepKind, number, openView } from './studioKeyboard';
+import { activate, activateMenuItem, chooseStepKind, createdFiles, number, openView } from './studioKeyboard';
 
 /** Create a shared Evaluate from the current Train selection and author its numeric condition axis. */
 export async function authorEvaluateConditions({
@@ -32,13 +32,13 @@ export async function authorEvaluateConditions({
 
   const created = page.waitForResponse((response) => response.request().method() === 'POST' &&
     new URL(response.url()).pathname === projectPath + '/files' &&
-    response.request().postDataJSON()?.file?.step?.kind === 'evaluate');
+    createdFiles(response.request()).some((file) => file.kind === 'step' && file.step.kind === 'evaluate'));
   const card = page.locator(`[data-map-step="${train.step}"]:visible`).first();
   await activate(page, card.locator('button[data-command-id="newStep"]'));
   await chooseStepKind(page, 'Evaluate', true);
   const creation = await created;
   expect(creation.status(), await creation.text()).toBe(201);
-  const stepId: string = creation.request().postDataJSON().file.id;
+  const stepId = createdFiles(creation.request()).find(({ kind }) => kind === 'step')!.id;
   const { snapshot } = await creation.json() as StudioProjectDocument;
   const initialRows = (await plan(snapshot.revision)).window_map!;
   expect(initialRows.edges.filter(({ to_key }) => to_key.step === stepId && to_key.variant === train.variant)
@@ -75,5 +75,5 @@ export async function authorEvaluateConditions({
   expect(rows).toHaveLength(conditions.length);
   expect(projection.edges.filter(({ to_key }) => to_key.step === stepId && to_key.variant === train.variant))
     .toEqual(rows.map(({ key }) => ({ from_key: train, to_key: key })));
-  return { stepId, step: authored.project.steps![stepId], revision: authored.revision, rows };
+  return { stepId, authored, revision: authored.revision, rows };
 }

@@ -14,7 +14,8 @@ from feedbax.contracts.receipt_validity import (
     CheckOutcome, InputDifference, ReceiptValidity, ValidityAssessment, ValidityCheckDelivery, ValidityCheckEvidence,
     ValidityCheckScope,
 )
-from feedbax.host.protocol import AdmissionItem, HostError, Job, Launch, LIVE_STATES, Slot, VALIDITY_CHECK_ENTRYPOINT
+from feedbax.host.protocol import HostError, Job, Launch, LIVE_STATES, Slot, VALIDITY_CHECK_ENTRYPOINT
+from feedbax.host.records import AdmissionItem
 from feedbax.persistence.effective_success import PublicationConflict, SuccessView
 from feedbax.persistence.receipt_validity import record_validity
 from feedbax.validity.project_admission import ObservedReceiptValidity, ProjectValidity

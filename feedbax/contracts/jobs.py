@@ -6,7 +6,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Annotated, Literal
 from uuid import UUID
 
-from pydantic import ConfigDict, Field, FiniteFloat, JsonValue
+from pydantic import ConfigDict, Field, FiniteFloat, JsonValue, model_validator
 
 from feedbax.contracts.artifact_custody import StoreTransferProgress
 from feedbax.contracts.base import StrictModel
@@ -14,16 +14,16 @@ from feedbax.contracts.code_validity import AttemptProvenance
 from feedbax.contracts.execution_target import AttemptTarget, LOCAL_TARGET, LOCAL_TARGET_ID, OpeningObservation, OpeningStep, TargetId
 from feedbax.contracts.expression_values import TextSpan
 from feedbax.contracts.loaded_model import ImportedModelProvenance
-from feedbax.contracts.method_checkpoint import TrainMetricUpdate
 from feedbax.contracts.receipt_validity import ReceiptValidity
 from feedbax.contracts.project import StepKind
 from feedbax.contracts.request_refs import RequestKind
 from feedbax.contracts.model_origin import ModelOrigin, ModelProductKey
-from feedbax.contracts.project_inputs import SelectedAxisValueProblem, StepReference, SubsetTerms
+from feedbax.contracts.project_inputs import NonemptyText, SelectedAxisValueProblem, StepReference, SubsetTerms
 from feedbax.contracts.project_inputs import CheckpointRule
 from feedbax.contracts.project_sources import SourceKind, ValueSource
 from feedbax.contracts.project_sweep import SweepException
 from feedbax.contracts.studio_place import StudioPlace, definition_place, path_parts
+from feedbax.contracts.studio_refinements import validate_cross_field_refinements
 from feedbax.contracts.trial_clock import TrialMeanSelection
 from feedbax.contracts.validation_placement import ValidationPlacement
 
@@ -388,6 +388,10 @@ class StudioProjectWindowMapAxis(StrictModel):
     values: list[StudioProjectWindowMapAxisValue]
 
 
+StudioStepEditor = Literal["trials", "subject_runs", "objective"]
+"""An editor Studio draws for a step: its Trials rule, or each subject selection's runs."""
+
+
 class StudioProjectWindowMapStep(StrictModel):
     variant: str
     step_id: str
@@ -403,6 +407,8 @@ class StudioProjectWindowMapStep(StrictModel):
     """Axes gathered from runs, followed by authored axes with no gathered values."""
     rule_metrics: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     """The metrics the step's finished Train runs report, which a lowest or highest term ranks by."""
+    editors: list[StudioStepEditor] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """The editors of the step's own definition that apply to it as authored."""
 
 
 class StudioProjectWindowMapEdge(StrictModel):
@@ -435,11 +441,13 @@ class StudioProjectWindowMapProblem(StrictModel):
     @classmethod
     def from_diagnostic(cls, diagnostic: ProjectDiagnostic, *, declaration: str) -> StudioProjectWindowMapProblem:
         source = f"steps/{diagnostic.step}.json" if diagnostic.step else declaration
+        # A document that is gone holds no place; its Problem is placed at the slot that names it.
+        held = None if diagnostic.document == diagnostic.missing_subject else diagnostic.document
         return cls(
             code=diagnostic.code, path=diagnostic.path, detail=diagnostic.detail,
             variant=diagnostic.variant, step=diagnostic.step, row=diagnostic.row,
             place=definition_place(
-                path_parts(diagnostic.path), lambda _slot: diagnostic.document,
+                path_parts(diagnostic.path), lambda _slot: held,
                 element=diagnostic.element, element_name=diagnostic.element_name, member=diagnostic.model_address,
                 variation=lambda _name: diagnostic.variation_target,
             ) if diagnostic.step else None,
@@ -497,10 +505,16 @@ class StudioPlanReviewEntry(StudioPlanRequest):
     after_source: StudioPlanReviewSource | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+class StudioFigureRole(StrictModel):
+    id: str
+    name: NonemptyText
+
+
 class StudioProjectWindowMapFigure(StrictModel):
     key: StudioSavedTrainKey
     name: str
-    data: list[str]
+    data: list[StudioFigureRole]
+    """The figure's data roles in order, each with the name Studio shows for it."""
     caption: str | None
 
 
@@ -528,8 +542,13 @@ class StudioProjectWindowMapElement(StrictModel):
     requests: list[StudioProjectWindowMapRequest] = Field(min_length=1)
 
 
+class StudioProjectWindowMapVariant(StrictModel):
+    id: str
+    label: NonemptyText
+
+
 class StudioProjectWindowMap(StrictModel):
-    variants: list[str]
+    variants: list[StudioProjectWindowMapVariant]
     steps: list[StudioProjectWindowMapStep]
     rows: list[StudioProjectWindowMapRow]
     edges: list[StudioProjectWindowMapEdge]
@@ -737,13 +756,30 @@ class StudioJobEventHistory(StrictModel):
     events: list[StudioJobEvent]
 
 
+type TrainMetricValue = int | FiniteFloat | None | list[TrainMetricValue]
+MAX_TRAIN_METRIC_INTERVALS = 1024
+
+
+class StudioTrainMetricSeries(StrictModel):
+    path: list[str] = Field(min_length=1)
+    mean: list[TrainMetricValue]
+    min: list[TrainMetricValue]
+    max: list[TrainMetricValue]
+    final: TrainMetricValue
+
+
 class StudioTrainMetricHistory(StrictModel):
-    """The retained, per-update metrics of a successful Train attempt."""
+    """Checkpoint-bounded intervals of a successful Train attempt's retained metrics."""
 
     job_id: str
     start_exclusive: int = Field(ge=0)
-    """The update before the first retained row, including any resumed prefix."""
-    updates: list[TrainMetricUpdate] = Field(min_length=1)
+    ends: list[int] = Field(min_length=1)
+    metrics: list[StudioTrainMetricSeries]
+
+    @model_validator(mode="after")
+    def _intervals(self) -> StudioTrainMetricHistory:
+        validate_cross_field_refinements("StudioTrainMetricHistory", self)
+        return self
 
 
 class StudioEventWatermark(StrictModel):

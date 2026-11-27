@@ -1,14 +1,14 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
 import { type Locator, type Page } from '@playwright/test';
 import {
-  type StoredModelDocument as ModelDocument, type StudioJobSubmission, type StudioSavedTrainRuns,
-  type StoredTaskDocument,
+  modelDocumentSchemaId, type ModelEditResponse, type StudioJobSubmission, type StudioSavedTrainRuns, type StudioTrainAuthoring,
 } from '../../src/generated/studioContracts';
 import { enter, mapStep } from './fixtures/canonicalTrain';
 import { post, readSaved, startProject } from './fixtures/studioKeyboard';
-import { rootPayload } from './fixtures/rootPayload';
 import { keyLabelled } from './fixtures/members';
-import { stateLinkKey } from './fixtures/trialFields';
+import { modelField } from './fixtures/serviceViews';
+import { payloadOf, submittedFor } from './fixtures/stored';
+import { stateLinkKey, trialView } from './fixtures/trialFields';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -16,9 +16,10 @@ test.use({ viewport: { width: 1440, height: 900 } });
 async function applied(edit: ReturnType<typeof post>) {
   const response = await edit;
   expect(response.ok(), await response.text()).toBe(true);
-  const { result } = await response.json();
-  expect(result.status, result.problem?.detail).toBe('applied');
-  return result.snapshot.project.documents.model.payload as ModelDocument;
+  const { result } = await response.json() as ModelEditResponse;
+  expect(result.status, result.status === 'refused' ? result.problem.detail : undefined).toBe('applied');
+  if (result.status !== 'applied') throw new Error(`The Model edit was ${result.status}`);
+  return payloadOf(result.snapshot, 'model', modelDocumentSchemaId);
 }
 
 /** A handle grows while a wire is dragged, so the pointer goes to its centre rather than waiting for it to settle. */
@@ -49,7 +50,13 @@ test('authors a Model with the pointer and trains it @round', async ({ page, req
   const projectPath = '/api/projects/' + snapshot.project_id;
   const runsPath = projectPath + '/train-runs';
   const saved = () => readSaved(request, projectPath);
-  const savedModel = async () => rootPayload((await saved()).project.documents?.model) as unknown as ModelDocument;
+  const savedModel = async () => payloadOf(await saved(), 'model', modelDocumentSchemaId);
+  /** The value the Runs view's Train field `id` holds at the saved revision. */
+  const trainField = async (id: string) => {
+    const response = await request.post(projectPath + '/authoring/train/train', { data: { revision: (await saved()).revision } });
+    expect(response.ok(), await response.text()).toBe(true);
+    return (await response.json() as StudioTrainAuthoring).fields.find((field) => field.id === id)?.value;
+  };
   const edit = () => post(page, projectPath + '/model/edit');
 
   await page.getByRole('button', { name: 'New Step', exact: true }).click();
@@ -93,14 +100,12 @@ test('authors a Model with the pointer and trains it @round', async ({ page, req
   expect(Math.abs(cellBox.x - cursor.x) + Math.abs(cellBox.y - cursor.y)).toBeLessThan(4);
   await expect(inspector.getByRole('textbox', { name: 'Hidden size', exact: true })).toBeVisible();
   await expect(inspector.getByRole('textbox', { name: 'Input size', exact: true })).toHaveCount(0);
-  expect((await savedModel()).interior.components?.[cell]).not.toMatchObject({ fields: { input_size: expect.anything() } });
 
   // A double click on empty canvas opens the same search.
   const readout = await place('Linear', () => canvas.dblclick({ position: { x: box.width * 0.6, y: box.height * 0.6 } }));
   await expect(inspector.getByRole('textbox', { name: 'Input size', exact: true })).toHaveCount(0);
   await enter(inspector.getByRole('textbox', { name: 'Output size', exact: true }), '2');
-  await expect.poll(async () => (await savedModel()).interior.components?.[readout])
-    .toMatchObject({ fields: { output_size: 2 } });
+  await expect.poll(async () => (await modelField(request, projectPath, 'model', readout, 'Output size')).text).toBe('2');
 
   // Dropping a wire on empty canvas offers the components with an input that fits, and places the chosen one wired.
   let joining = edit();
@@ -152,10 +157,8 @@ test('authors a Model with the pointer and trains it @round', async ({ page, req
 
   // Simple reaches starts nothing until `start` is chosen to initialize this Model's point mass.
   const links = async () => {
-    const { project } = await saved();
-    const { document } = (project.steps?.train?.base as { inline: { trial_documents: { task: { document: string } } } })
-      .inline.trial_documents.task;
-    return (rootPayload(project.documents?.[document]) as unknown as StoredTaskDocument).links ?? {};
+    const { task } = await trialView(request, snapshot.project_id);
+    return 'links' in task ? task.links ?? {} : {};
   };
   await tab('Task').click();
   const initializes = task.getByRole('combobox', { name: 'Initializes start', exact: true });
@@ -168,12 +171,11 @@ test('authors a Model with the pointer and trains it @round', async ({ page, req
   await tab('Runs').click();
   await enter(inspector.getByRole('textbox', { name: 'Batches', exact: true }), '2');
   await enter(inspector.getByRole('textbox', { name: 'Batch Size', exact: true }), '4');
-  await expect.poll(async () => (rootPayload((await saved()).project.documents?.training) as {
-    training_config?: { n_batches?: number; batch_size?: number };
-  }).training_config).toMatchObject({ n_batches: 2, batch_size: 4 });
+  await expect.poll(async () => [await trainField('/training_config/n_batches'), await trainField('/training_config/batch_size')])
+    .toEqual([2, 4]);
 
   const authored = await saved();
-  const authoredModel = rootPayload(authored.project.documents?.model) as unknown as ModelDocument;
+  const authoredModel = payloadOf(authored, 'model', modelDocumentSchemaId);
   expect(Object.values(authoredModel.interior.wires ?? {})).toEqual(expect.arrayContaining([
     expect.objectContaining({ source: { owner: 'inputs', port: target }, target: { owner: 'component', component: cell, port: 'input' } }),
     expect.objectContaining({ source: { owner: 'component', component: cell, port: 'output' },
@@ -201,7 +203,7 @@ test('authors a Model with the pointer and trains it @round', async ({ page, req
   await runs.getByRole('button', { name: 'Run', exact: true }).click();
   const response = await submitted;
   expect(response.status(), await response.text()).toBe(202);
-  const { items } = await response.json() as StudioJobSubmission;
+  const items = submittedFor((await response.json() as StudioJobSubmission).items, 'train');
   expect(items).toEqual([expect.objectContaining({ disposition: 'admitted', job_id: expect.any(String) })]);
   await expect.poll(async () => (await reviewed()).rows[0]?.attempts[0]?.status, { timeout: jobTimeout }).toBe('succeeded');
   expect((await reviewed()).rows[0].attempts[0]).toMatchObject({

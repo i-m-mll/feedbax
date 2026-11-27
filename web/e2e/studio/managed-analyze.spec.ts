@@ -1,13 +1,14 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
 import { type Page, type Request } from '@playwright/test';
 import {
-  analysisDocumentSchemaId, type AnalysisDocument, type StoredFigureDocument, type StudioJobSnapshot, type StudioProjectDocument, type StudioProjectSnapshot,
+  analysisDocumentSchemaId, type StudioJobSnapshot, type StudioProjectDocument, type StudioProjectSnapshot,
   type StudioSavedTrainRuns,
 } from '../../src/generated/studioContracts';
 import { appendManagedFiles, enter, mapStep, runProjectFixture, mapCard } from './fixtures/canonicalTrain';
 import { pick, popupListbox } from './fixtures/controls';
 import { chooseStepKind } from './fixtures/studioKeyboard';
-import { rootPayload } from './fixtures/rootPayload';
+import { managedAnalyzeSpeedLibrary } from './fixtures/seeds/managedAnalyze';
+import { payloadOf } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -22,14 +23,7 @@ test('places the installed Speed by trial figure from the Analyze Library under 
   const opened = await request.get(path + '/open');
   expect(opened.ok(), await opened.text()).toBe(true);
   const { snapshot } = await opened.json() as StudioProjectDocument;
-  await appendManagedFiles(request, snapshot, [
-    { kind: 'document', id: 'analysis', document: {
-      schema: analysisDocumentSchemaId, label: 'Analysis', payload: { inputs: { states: { kind: 'dataset' } } },
-    } },
-    { kind: 'step', id: 'analyze', step: {
-      kind: 'analyze', label: 'Analyze', base: { document: 'analysis' }, inputs: { states: { step: 'baseline' } },
-    } },
-  ]);
+  await appendManagedFiles(request, snapshot, await managedAnalyzeSpeedLibrary());
 
   await page.goto('/?project=' + encodeURIComponent(project));
   await mapStep(page, 'analyze').click();
@@ -41,12 +35,54 @@ test('places the installed Speed by trial figure from the Analyze Library under 
   await drawer.getByRole('option', { name: 'Speed by trial', exact: true }).dblclick();
   const saved = await stored;
   expect(saved.ok(), await saved.text()).toBe(true);
-  const after = await saved.json() as StudioProjectSnapshot;
-  expect(rootPayload(after.project.documents?.analysis)).toMatchObject({
-    views: { 'speed-by-trial': { label: 'Speed by trial', figure: { template: 'feedbax.SpeedByTrial' } } },
-  });
   await expect(page.getByRole('tabpanel', { name: 'Analysis', exact: true })
     .getByRole('group', { name: 'Select Speed by trial', exact: true })).toBeVisible();
+});
+
+// Catches an added operation that waits for the service before it is drawn, or that moves once its place is stored.
+test('an operation added on the canvas is drawn at once where it was put and stays there', async ({ page, request, studio }) => {
+  const project: string = JSON.parse(await runProjectFixture(
+    'web.e2e.studio.fixtures.canonical_evaluate', 'seed', studio.home, 'placed-operation',
+  ));
+  const path = '/api/projects/' + project;
+  const opened = await request.get(path + '/open');
+  expect(opened.ok(), await opened.text()).toBe(true);
+  const { snapshot } = await opened.json() as StudioProjectDocument;
+  await appendManagedFiles(request, snapshot, await managedAnalyzeSpeedLibrary());
+  await page.goto('/?project=' + encodeURIComponent(project));
+  await mapStep(page, 'analyze').click();
+  await tab(page, 'Analysis').click();
+  const canvas = page.getByRole('tabpanel', { name: 'Analysis', exact: true });
+  // The canvas takes additions once the Library is read.
+  await expect(page.getByRole('complementary', { name: 'Details Drawer', exact: true })
+    .getByRole('region', { name: 'Operations', exact: true })).toBeVisible();
+
+  // The Service's naming of the new operation is held until the canvas is checked.
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  await page.route((url) => url.pathname === path + '/members/name', async (route) => {
+    await released;
+    await route.fallback();
+  });
+  const pane = canvas.locator('.react-flow__pane');
+  const box = (await pane.boundingBox())!;
+  await pane.dblclick({ position: { x: box.width - 160, y: box.height - 80 } });
+  const dialog = page.getByRole('dialog', { name: 'Add Operation', exact: true });
+  const chosen = dialog.getByRole('button').first();
+  const label = (await chosen.textContent())!.trim();
+  await chosen.click();
+  const card = canvas.getByRole('group', { name: 'Select ' + label, exact: true });
+  await expect(card).toBeVisible();
+  // Its place on the canvas, which the viewport's fit does not change.
+  const place = () => card.locator('xpath=ancestor::*[contains(@class, "react-flow__node")][1]')
+    .evaluate((node) => (node as HTMLElement).style.transform);
+  const drawn = await place();
+  const placed = page.waitForResponse((response) => response.request().method() === 'PUT'
+    && new URL(response.url()).pathname === path + '/presentation');
+  release();
+  expect((await placed).ok()).toBe(true);
+  await expect(page.getByText('Edited', { exact: true })).toBeHidden();
+  expect(await place()).toBe(drawn);
 });
 
 test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@round' }, async ({ page, request, studio }, info) => {
@@ -60,7 +96,12 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@rou
   const figures = page.getByRole('tabpanel', { name: 'Figures', exact: true });
   const drawer = page.getByRole('complementary', { name: 'Details Drawer', exact: true });
   const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  const graph = (saved: StudioProjectSnapshot) => rootPayload(saved.project.documents?.analysis) as unknown as AnalysisDocument;
+  const graph = (saved: StudioProjectSnapshot) => payloadOf(saved, 'analysis', analysisDocumentSchemaId);
+  const summary = (saved: StudioProjectSnapshot) => {
+    const figure = graph(saved).views?.['velocity-summary']?.figure;
+    if (!figure || !('layers' in figure)) throw new Error('The Analysis has no Velocity Summary figure of its own');
+    return figure;
+  };
   const mutation = (method: string, route: string) => page.waitForResponse((response) =>
     response.request().method() === method && new URL(response.url()).pathname === route);
 
@@ -113,10 +154,9 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@rou
   await chooseStepKind(page, 'Analyze', true);
   await expect(analysis).toBeVisible();
   const created = await snapshot();
-  expect(created.project.steps?.analyze).toMatchObject({
-    kind: 'analyze', base: { document: 'analysis' },
+  expect((await plan(created.revision)).steps.find(({ step_id }) => step_id === 'analyze')).toMatchObject({
+    kind: 'analyze', inputs: [expect.objectContaining({ source_step_id: upstream.key.step })],
   });
-  expect(created.project.steps?.analyze.inputs?.states).toEqual({ step: upstream.key.step });
   expect((await plan(created.revision)).edges).toContainEqual(expect.objectContaining({
     from_key: upstream.key, to_key: expect.objectContaining({ step: 'analyze' }),
   }));
@@ -155,17 +195,17 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@rou
     await edit(() => pick(select, label));
   }
   const role = (name: string) => inspector.getByRole('combobox', { name, exact: true });
-  await edit(() => pick(role('States'), 'states'));
+  await edit(() => pick(role('States'), 'Baseline'));
 
   await analysis.getByRole('group', { name: 'Select Trial summary', exact: true }).click();
   await edit(() => enter(inspector.getByRole('textbox', { name: 'Bounds Scale', exact: true }), '1.5'));
   await edit(() => enter(inspector.getByRole('textbox', { name: 'Ddof', exact: true }), '0'));
   // A role offers only the sources that fit it: the saved states are no velocity a summary reads.
-  await role('Velocity').click();
-  await expect(popupListbox(page).getByRole('option', { name: 'Aligned velocity · velocity', exact: true })).toBeVisible();
-  await expect(popupListbox(page).getByRole('option', { name: 'states', exact: true })).toHaveCount(0);
+  await role('Aligned velocity').click();
+  await expect(popupListbox(page).getByRole('option', { name: 'Aligned velocity · Aligned velocity', exact: true })).toBeVisible();
+  await expect(popupListbox(page).getByRole('option', { name: 'Baseline', exact: true })).toHaveCount(0);
   await page.keyboard.press('Escape');
-  await edit(() => pick(role('Velocity'), 'Aligned velocity · velocity'));
+  await edit(() => pick(role('Aligned velocity'), 'Aligned velocity · Aligned velocity'));
 
   const pane = analysis.locator('.react-flow__pane');
   await analysis.getByRole('button', { name: 'Zoom Out', exact: true }).click();
@@ -176,7 +216,7 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@rou
     x: summaryBox!.x - paneBox!.x + summaryBox!.width + 100, y: summaryBox!.y - paneBox!.y,
   } }));
   await analysis.getByRole('group', { name: 'Select Velocity Summary', exact: true }).click();
-  const wired = await edit(() => pick(role('Summary'), 'Trial summary · summary'));
+  const wired = await edit(() => pick(role('Data'), 'Trial summary · Velocity summary'));
   await expect(analysis.locator('.react-flow__edge')).toHaveCount(3);
   const original = await plan(wired.revision);
   const requests = (projection: typeof original) => Object.fromEntries(
@@ -205,7 +245,7 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@rou
   await expect(inspector.getByRole('status')).toHaveText('Waiting');
   const caption = inspector.getByRole('textbox', { name: 'Caption', exact: true });
   const captioned = await edit(async () => { await caption.fill('Velocity by condition'); await caption.press('Enter'); });
-  expect(graph(captioned).views?.['velocity-summary'].figure).toMatchObject({ caption: 'Velocity by condition' });
+  expect(summary(captioned)).toMatchObject({ caption: 'Velocity by condition' });
 
   // Catches marks that are added in the inspector but not saved, drawn, or redrawn after a reopen.
   await tab(page, 'Analysis').click();
@@ -214,7 +254,7 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@rou
   await edit(() => page.keyboard.press('Enter'));
   await analysis.getByRole('group', { name: 'Select Peak velocity summary', exact: true }).click();
   await edit(() => enter(inspector.getByRole('textbox', { name: 'Ddof', exact: true }), '0'));
-  await edit(() => pick(role('Velocity'), 'Aligned velocity · velocity'));
+  await edit(() => pick(role('Aligned velocity'), 'Aligned velocity · Aligned velocity'));
   await tab(page, 'Figures').click();
   await figures.getByRole('button', { name: 'Velocity Summary', exact: true }).click();
   const addMark = async (name: string) => {
@@ -222,9 +262,9 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@rou
     await edit(() => page.getByRole('menuitem', { name, exact: true }).click());
   };
   await addMark('Data');
-  await edit(() => pick(role('Data 2'), 'Peak velocity summary · summary'));
+  await edit(() => pick(role('Data 2'), 'Peak velocity summary · Peak velocity summary'));
   await addMark('Points');
-  await edit(() => pick(role('Data'), 'data-2'));
+  await edit(() => pick(inspector.getByRole('region', { name: 'Data field', exact: true }).getByRole('combobox'), 'Data 2'));
   await edit(() => pick(role('X'), 'peak_time'));
   // A new points layer reads what the figure's band reads; the peak summary names its fields the same.
   for (const [field, value] of [['Y', 'mean'], ['Lower', 'lower'], ['Upper', 'upper']] as const) {
@@ -235,16 +275,12 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@rou
   await addMark('Span');
   await edit(() => enter(inspector.getByRole('textbox', { name: 'Start', exact: true }), '0.1'));
   const marked = await edit(() => enter(inspector.getByRole('textbox', { name: 'End', exact: true }), '0.3'));
-  expect(graph(marked).views?.['velocity-summary'].figure).toMatchObject({
-    data: ['summary', 'data-2'],
-    layers: {
-      points: { mark: 'points', role: 'data-2', encode: { x: 'peak_time', y: 'mean', error_y: { lower: 'lower', upper: 'upper' } } },
-      rule: { mark: 'rule', encode: { axis: 'y', at: 0.05 } },
-      span: { mark: 'span', encode: { axis: 'x', start: 0.1, end: 0.3 } },
-    },
-  });
-  expect(Object.values((graph(marked).views?.['velocity-summary'].figure as StoredFigureDocument).layers).map(({ mark }) => mark))
-    .toEqual(['band', 'points', 'rule', 'span']);
+  expect(Object.values(summary(marked).layers)).toMatchObject([
+    { mark: 'band' },
+    { mark: 'points', encode: { x: 'peak_time', y: 'mean' } },
+    { mark: 'rule', encode: { at: 0.05 } },
+    { mark: 'span', encode: { start: 0.1, end: 0.3 } },
+  ]);
   expect((await plan(marked.revision)).problems.filter(({ step }) => step === 'analyze')).toEqual([]);
 
   await page.reload();

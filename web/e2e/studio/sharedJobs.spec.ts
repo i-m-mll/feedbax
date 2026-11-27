@@ -19,7 +19,7 @@ from feedbax.desktop.release import AppPaths
 from feedbax.host import HostClient
 
 paths = AppPaths.resolve(instance_root=Path(sys.argv[1]))
-host = HostClient(paths.host)
+host = HostClient(paths.host, interpreter=None)
 ${command}
 ` }, [home, ...args]);
   return stdout.trim();
@@ -102,7 +102,7 @@ test('shares live Jobs across windows and observes the four-slot queue', { tag: 
     }
     await row(second, first).getByRole('button', { name: runName(rowLabel(first)) }).click();
     await openResultsSlot(second);
-    await expect(second.getByRole('img', { name: 'Metric train_loss', exact: true }).locator('line title').first()).toBeAttached();
+    await expect(second.getByRole('img', { name: 'Metric train_loss', exact: true }).locator('path[data-attempt]').first()).toBeAttached();
 
     await page.reload();
     const activity = page.getByRole('region', { name: 'Activity', exact: true });
@@ -292,12 +292,14 @@ test('alerts once in the bottom bar while the event stream is refused and catche
 test('one window holds the event stream for all and hands it on when it closes', { tag: '@slow' }, async ({ context, page, request, baseURL }) => {
   if (!baseURL) throw new Error('The real Studio origin is required');
   await context.addInitScript(() => {
-    const Shared = window.SharedWorker;
-    Object.assign(window, { sharedWorkersStarted: 0 });
-    window.SharedWorker = function (...args: ConstructorParameters<typeof SharedWorker>) {
-      Object.assign(window, { sharedWorkersStarted: (window as unknown as { sharedWorkersStarted: number }).sharedWorkersStarted + 1 });
-      return new Shared(...args);
-    } as unknown as typeof SharedWorker;
+    const counted = window as Window & { sharedWorkersStarted?: number };
+    counted.sharedWorkersStarted = 0;
+    window.SharedWorker = class extends window.SharedWorker {
+      constructor(...args: ConstructorParameters<typeof SharedWorker>) {
+        super(...args);
+        counted.sharedWorkersStarted! += 1;
+      }
+    };
   });
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
   const observer = await observeJobStreams(baseURL);
@@ -324,7 +326,7 @@ test('one window holds the event stream for all and hands it on when it closes',
     } });
     expect(admission.status(), await admission.text()).toBe(202);
     await expect(second.locator('[data-map-step="train"] [data-status-mark="succeeded"]')).toBeVisible({ timeout: jobTimeout });
-    expect(await second.evaluate(() => (window as unknown as { sharedWorkersStarted: number }).sharedWorkersStarted)).toBe(0);
+    expect(await second.evaluate(() => (window as Window & { sharedWorkersStarted?: number }).sharedWorkersStarted)).toBe(0);
   } finally {
     await second.close();
     await observer.close();
@@ -352,7 +354,7 @@ test('names an unreadable run only in its own project window', { tag: '@slow' },
   try {
     await Promise.all([open(page, unreadable), open(second, readable)]);
     await hostCommand(studio.home, `
-from feedbax.host.protocol import AdmissionItem, Job, Launch
+from feedbax.host import AdmissionItem, Job, Launch
 data = {"run_key": "malformed", "stage_id": "train", "scenario_id": "default", "label": "Malformed result", "coordinates": {}}
 job = Job("malformed-result", sys.argv[2], "train:malformed", Launch((sys.executable, "-c", "pass")), data=data)
 host.admit("malformed-result", [AdmissionItem(job.id, job)], record={})

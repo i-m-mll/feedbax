@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { newestRead } from '@/api/queryClient';
 import { isRefusal } from '@/api/request';
 import { shownError } from '@/api/shownErrors';
 import { StudioRegion, studioReadState } from '@/components/activity/StudioRegion';
@@ -16,7 +17,7 @@ import { humanizeLabel } from '@/components/values/humanizeLabel';
 import { FieldChange, ValueField } from '@/components/values/ValueField';
 import { pointer } from '@/components/values/adapters/jsonSchema';
 import { fromFieldView, type ProjectedEdit } from '@/components/values/adapters/fieldView';
-import { rawField } from '@/components/values/adapters/raw';
+import { rawField, rawText } from '@/components/values/adapters/raw';
 import type { PlanStepView } from '@/features/pipeline/planView';
 import { selectedRuns, type PipelineSelection } from '@/features/pipeline/selection';
 import type {
@@ -54,6 +55,8 @@ interface Props {
   readonly onRefused?: (reason: string | undefined) => void;
   /** The anchors of fields another editor draws with `StudioStepField`, which the form leaves out. */
   readonly omitted?: readonly string[];
+  /** The reasons of the plan's Problems placed on the step's fields, by the anchor of the field each names. */
+  readonly reasons?: ReadonlyMap<string, string>;
 }
 
 const settingsPrefix = '/settings';
@@ -98,16 +101,42 @@ function runSelection(
   };
 }
 
+/** The read of a step's definition for the runs `scope` names. */
+const trainAuthoringQuery = (
+  editor: ProjectEditController, projectId: string, stepId: string, revision: string, scope: RunSelection,
+) => ({
+  queryKey: ['train-authoring', projectId, stepId, revision, scope],
+  ...projectRead(editor, revision, (signal) => readStudioTrainAuthoring(projectId, stepId, { revision, ...scope }, signal)),
+});
+
+/** The read of a step's numeric fields for the runs `body` names. */
+const trainFieldsQuery = (
+  editor: ProjectEditController, projectId: string, stepId: string | undefined, body: TrainFieldRequest,
+) => ({
+  queryKey: ['train-fields', projectId, stepId, body],
+  ...projectRead(editor, body.revision, (signal) => projectTrainFields(projectId, stepId!, body, signal)),
+});
+
+/** Reads the definition and fields the form shows when the whole step is selected, its `run` named. */
+export function prefetchStepForm(
+  queries: QueryClient, editor: ProjectEditController, stepId: string, run: StudioSavedTrainKey,
+) {
+  const { project_id: projectId, revision } = editor.getSnapshot().saved;
+  const scope = runSelection(run);
+  void queries.prefetchQuery(trainAuthoringQuery(editor, projectId, stepId, revision, scope));
+  void queries.prefetchQuery(trainFieldsQuery(editor, projectId, stepId, { revision, ...scope }));
+}
+
 function useTrainFieldsQuery(
   editor: ProjectEditController, stepId: string | undefined, selection: RunSelection = {}, runPending = false,
 ) {
   const { project_id: projectId, revision } = useSyncExternalStore(editor.subscribe, editor.getSnapshot).saved;
   const body = { revision, ...selection };
+  const queries = useQueryClient();
   return { body, fields: useQuery({
-    queryKey: ['train-fields', projectId, stepId, body],
-    ...projectRead(editor, revision, (signal) => projectTrainFields(projectId, stepId!, body, signal)),
+    ...trainFieldsQuery(editor, projectId, stepId, body),
     enabled: stepId !== undefined && !runPending,
-    placeholderData: (previous, query) => query?.queryKey[1] === projectId && query.queryKey[2] === stepId ? previous : undefined,
+    placeholderData: () => newestRead<Awaited<ReturnType<typeof projectTrainFields>>>(queries, ['train-fields', projectId, stepId]),
   }) };
 }
 
@@ -201,15 +230,27 @@ export function SweepFieldItems({ editor, stepId, onChoose }: {
     <SweepTargetItem key={target.label} target={target} onChoose={onChoose} />)}</>;
 }
 
-function choiceField(field: StudioAuthoringField, commit?: (value: JsonValue) => Promise<string | undefined>, changed?: ChangeMark): FieldModel {
-  return {
-    ...rawField({
-      id: field.id, label: field.label, value: field.value, changed,
-      type: field.control?.kind === 'choice' ? { kind: 'choice', options: field.control.options } : { kind: 'readOnly' },
-      change: field.control ? commit : undefined,
-    }),
-    anchor: field.id,
-  };
+/** A list of numbers as typed, bracketed or not; any other text is a sequence rule's, which the service reads. */
+export function sequenceValue(text: string): JsonValue {
+  const trimmed = text.trim();
+  const items = trimmed.replace(/^\[(.*)\]$/s, '$1').split(',').map((item) => item.trim());
+  const numbers = items.map(Number);
+  return items.every((item, index) => item && Number.isFinite(numbers[index])) ? numbers : trimmed;
+}
+
+const sequenceText = (value: JsonValue) => Array.isArray(value) ? `[${value.join(', ')}]` : rawText(value);
+
+/** A field of the step's definition, drawn by its control: a choice, a sequence typed as a list or a rule, or read-only. */
+function authoringField(field: StudioAuthoringField, commit?: (value: JsonValue) => Promise<string | undefined>, changed?: ChangeMark): FieldModel {
+  const { control } = field;
+  const change = control ? commit : undefined;
+  const model = rawField({
+    id: field.id, label: field.label, value: field.value, changed,
+    type: control?.kind === 'choice' ? { kind: 'choice', options: control.options }
+      : control?.kind === 'sequence' ? { kind: 'string' } : { kind: 'readOnly' },
+    change: control?.kind === 'sequence' && change ? (text) => change(sequenceValue(String(text))) : change,
+  });
+  return { ...model, text: sequenceText(field.value), anchor: field.id };
 }
 
 /**
@@ -231,11 +272,11 @@ function useTrainForm(props: Props) {
   const [methodReason, setMethodReason] = useState<string>();
   const scope = runSelection(props.run, props.fieldRows, props.fieldAxes, props.chosen, props.step);
   const shows = (id: string) => !props.trainingDocument || inTrainingDocument(id);
+  const queries = useQueryClient();
   const definition = useQuery({
-    queryKey: ['train-authoring', projectId, stepId, revision, scope],
-    ...projectRead(editor, revision, (signal) => readStudioTrainAuthoring(projectId, stepId, { revision, ...scope }, signal)),
+    ...trainAuthoringQuery(editor, projectId, stepId, revision, scope),
     enabled: !props.runPending,
-    placeholderData: (previous) => previous?.project_id === projectId && previous.step_id === stepId ? previous : undefined,
+    placeholderData: () => newestRead<Awaited<ReturnType<typeof readStudioTrainAuthoring>>>(queries, ['train-authoring', projectId, stepId]),
   });
   const catalog = useAuthoringCatalog();
   const confirmRemoval = useRunRemoval();
@@ -302,7 +343,10 @@ function useTrainForm(props: Props) {
   const method = catalog.data?.registries.training_methods?.entries
     .find((entry) => 'key' in entry && entry.key === methodField?.value);
   const settingsSchema = method && 'settings_schema' in method ? method.settings_schema : undefined;
-  const choices = definedFields.filter(({ id, control }) => id !== '/method' && id !== settingsPrefix && control?.kind !== 'number' && shows(id));
+  // The settings form draws the fields below `/settings` by the method's schema.
+  const choices = definedFields.filter(({ id, control }) =>
+    id !== '/method' && id !== settingsPrefix && !id.startsWith(settingsPrefix + '/') && control?.kind !== 'number' && shows(id));
+  const sequences = new Map(definedFields.filter(({ control }) => control?.kind === 'sequence').map((field) => [field.id, field]));
   const steps = projected.filter(({ id }) => !id.startsWith(settingsPrefix + '/') && shows(id));
   const byPath = new Map(projected.map((field) => [field.id, field]));
   const editable = !!shown && !outside;
@@ -344,18 +388,27 @@ function useTrainForm(props: Props) {
     } };
   }
 
+  /** `model` with the reason of the plan's Problem placed on it. */
+  const placed = (model: FieldModel): FieldModel => ({ ...model, reason: model.reason ?? props.reasons?.get(model.anchor!) });
   const fields: FieldModel[] = [
-    ...choices.map((field) => choiceField(field,
-      editable ? (value) => apply({ change: { field: field.id, value } }, field.label) : undefined, changedAt(field.id))),
-    ...steps.map(fieldModel),
+    ...choices.map((field) => placed(authoringField(field,
+      editable ? (value) => apply({ change: { field: field.id, value } }, field.label) : undefined, changedAt(field.id)))),
+    ...steps.map((field) => placed(fieldModel(field))),
     ...settingsSchema && shown?.settings ? settingsFields({
       schema: settingsSchema, value: shown.settings,
       anchor: (path) => settingsPrefix + pointer(path),
       mixed: (path) => isMixed(settingsPrefix + pointer(path)),
+      reason: (path) => props.reasons?.get(settingsPrefix + pointer(path)),
       changed: (path) => changedAt(settingsPrefix + pointer(path)),
       projected: (path) => {
-        const field = byPath.get(settingsPrefix + pointer(path));
-        return field && fieldModel(field);
+        const at = settingsPrefix + pointer(path);
+        const field = byPath.get(at);
+        if (field) return fieldModel(field);
+        const sequence = sequences.get(at);
+        if (!sequence) return undefined;
+        const model = authoringField(sequence,
+          editable ? (value) => apply({ change: { field: at, value } }, sequence.label) : undefined, changedAt(at));
+        return isMixed(at) ? { ...model, value: undefined, text: null } : model;
       },
       write: editable ? (path, value) => apply({ change: { field: settingsPrefix + pointer(path), value } }, humanizeLabel(path.at(-1) ?? '')) : undefined,
       choose: editable ? (path, key) => apply({ change: { field: settingsPrefix + pointer(path), value: key } }, humanizeLabel(path.at(-1) ?? '')) : undefined,
@@ -387,7 +440,7 @@ export function StudioTrainAuthoringForm(props: Props) {
       })}>
       <section aria-label={studioName('definition')} className="grid gap-1">
         {methodField && <div data-field={methodField.id} className="contents"><FieldRow label={methodField.label} labelId={methodLabel}
-          below={methodReason && <p role="alert">{methodReason}</p>}>
+          below={(methodReason ?? props.reasons?.get('/method')) && <p role="alert">{methodReason ?? props.reasons?.get('/method')}</p>}>
           <CatalogPicker aria-labelledby={methodLabel} aria-describedby={methodChange ? methodChangeId : undefined} className="w-full" entries={methods}
             trailing={methodChange && <FieldChange change={methodChange} id={methodChangeId}
               onReset={() => { void methodChange!.reset!().then((refusal) => setMethodReason(reasonOf(refusal))); }} />}

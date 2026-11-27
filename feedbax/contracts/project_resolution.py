@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from copy import deepcopy
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from enum import StrEnum
 from functools import cached_property, partial
 from typing import TYPE_CHECKING, Any, cast
@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, cast
 from pydantic import JsonValue, ValidationError
 from pydantic_core import to_json, to_jsonable_python
 
-from feedbax.contracts.base import sha256_bytes
+from feedbax.contracts.base import sha256_bytes, validation_failures
 from feedbax.contracts.expression_values import TextSpan
 from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID, is_figure_document_pin
 from feedbax.contracts.model_document import ModelDocument
@@ -262,6 +262,9 @@ class ResolvedImportedModel:
     replica_ids: tuple[str, ...]
 
 
+_NOT_AN_INPUT = {"input": False}
+
+
 @dataclass(frozen=True)
 class BaseReaders:
     """Read exact historical payloads and external bytes from caller-owned sources.
@@ -274,13 +277,21 @@ class BaseReaders:
     Step bases and named Analyze figures use separate read-only authorities.
     """
 
-    run: Callable[[str], Payload | None] | None = None
+    run: Callable[[str], Payload | None] | None = field(default=None, metadata=_NOT_AN_INPUT)
     external: Callable[[str], bytes | None] | None = None
-    row: Callable[[ResolvedStep, str], SelectedRow | None] | None = None
+    row: Callable[[ResolvedStep, str], SelectedRow | None] | None = field(default=None, metadata=_NOT_AN_INPUT)
     figure_external: Callable[[str], bytes | None] | None = None
     terminal_train: Callable[[str], TerminalTrainSource | None] | None = None
     imported_model: Callable[[LoadedModelRead], ResolvedImportedModel] | None = None
-    stored_regions: StoredRegionResolver | None = None
+    stored_regions: StoredRegionResolver | None = field(default=None, metadata=_NOT_AN_INPUT)
+
+    def inputs(self) -> dict[str, Callable[[Any], Any]]:
+        """The readers of what a compile reads from outside the project, by field: every reader but those marked
+        as selecting rows (``run``, ``row``) or declaring regions (``stored_regions``, part of a compile's authority)."""
+        return {
+            item.name: reader for item in fields(self)
+            if item.metadata.get("input", True) and (reader := getattr(self, item.name)) is not None
+        }
 
 
 def _at_sweep_origin(problem: ProjectDiagnostic, source: ValueSource) -> ProjectDiagnostic:
@@ -502,14 +513,37 @@ def composed_document_sources(project: Project, name: str, variant_sources: Any 
     return _Documents(project, variant_sources=variant_sources).shape(name)
 
 
+_SLOT_NAMES = {
+    "model": "Model", "task": "Task", "python_task": "Task", "objective": "Objective", "training": "Training",
+    "subset": "Subset", "set": "Set",
+}
+_INPUT_NAMES = {"loaded_model": "Loaded Model", "initial_model": "Model", "task": "Task", "objective": "Objective"}
+
+
+def missing_document_detail(use: str) -> str:
+    """What a Problem says of a document that is gone, named by what it was used as: it has no label to name it by."""
+    return f"The {use} is missing."
+
+
+def missing_slot_detail(role: str) -> str:
+    """What a Problem says of a step's ``role`` slot that names no document."""
+    return missing_document_detail(_SLOT_NAMES.get(role, "document"))
+
+
+def _slot_use(path: str) -> str:
+    return _SLOT_NAMES.get(path.rsplit(".", 1)[-1], "document")
+
+
 def compose_document(
     read_document: Callable[[str], Document | None], name: str, *, regions: StoredRegionResolver | None = None,
+    use: str = "document",
 ) -> RootDocument | ProjectDiagnostic:
-    """The document ``name`` as a root document holding its composed payload."""
+    """The document ``name`` as a root document holding its composed payload; ``use`` names what a missing one was."""
     document = read_document(name)
     if document is None:
         return ProjectDiagnostic(
-            ResolutionCode.MISSING_DOCUMENT, "document", name, document=name, missing_subject=name,
+            ResolutionCode.MISSING_DOCUMENT, "document", missing_document_detail(use), document=name,
+            missing_subject=name,
         )
     if isinstance(document, RootDocument):
         return document
@@ -554,7 +588,7 @@ class _Documents:
 
     def display_name(self, name: str) -> str:
         document = self.read_document(name)
-        return document.label if document is not None else f"missing document {name!r}"
+        return document.label if document is not None else "a missing document"
 
     def payload(self, name: str, document: Document, path: str, active: tuple[str, ...] = ()) -> JsonValue:
         """The document's payload composed with its base chain."""
@@ -573,9 +607,10 @@ class _Documents:
             )
 
         base_name = document.base.document
+        missing_base = f"The base of {document.label} is missing."
         if document.base.unresolved:
             raise problem(
-                ResolutionCode.MISSING_DOCUMENT, "base.document", base_name, missing_subject=base_name,
+                ResolutionCode.MISSING_DOCUMENT, "base.document", missing_base, missing_subject=base_name,
             )
         if base_name in (*active, name):
             chain = " -> ".join(self.display_name(item) for item in (*active, name, base_name))
@@ -583,7 +618,7 @@ class _Documents:
         base = self.read_document(base_name)
         if base is None:
             raise problem(
-                ResolutionCode.MISSING_DOCUMENT, "base.document", base_name, missing_subject=base_name,
+                ResolutionCode.MISSING_DOCUMENT, "base.document", missing_base, missing_subject=base_name,
             )
         label = base.label
         if base.schema_id != document.schema_id:
@@ -632,13 +667,15 @@ class _Documents:
                 self.shapes[name] = shape
         return self.shapes[name]
 
-    def select(self, reference: DocumentReference, path: str) -> Any:
+    def select(self, reference: DocumentReference, path: str, use: str | None = None) -> Any:
+        """The payload ``reference`` selects at ``path``; ``use`` names what the document is used as, where the path
+        does not."""
         document = None if reference.unresolved else self.read_document(reference.document)
         if document is None:
             raise _Problem(
                 ResolutionCode.MISSING_DOCUMENT,
                 path,
-                reference.document,
+                missing_document_detail(use or _slot_use(path)),
                 step=self.step,
                 document=reference.document,
                 missing_subject=reference.document,
@@ -1411,7 +1448,7 @@ class _Resolver:
             reference = value.source
             path = f"inputs.{role}"
             try:
-                selected = documents.select(reference, path)
+                selected = documents.select(reference, path, _INPUT_NAMES[value.kind])
                 document = self.project.documents[reference.document]
                 input_documents[role] = RootDocument(schema=document.schema_id, label=document.label, payload=selected)
             except _Problem as error:
@@ -1643,12 +1680,9 @@ def validate_project_documents(
             if isinstance(error, ValidationError):
                 failures.extend(
                     ProjectDiagnostic(
-                        ResolutionCode.INVALID_DOCUMENT,
-                        ".".join(("payload", *map(str, item["loc"]))),
-                        item["msg"],
-                        document=name,
+                        ResolutionCode.INVALID_DOCUMENT, failure.path("payload"), failure.message, document=name,
                     )
-                    for item in error.errors()
+                    for failure in validation_failures(error)
                 )
             else:
                 failures.append(

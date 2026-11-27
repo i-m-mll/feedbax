@@ -189,7 +189,7 @@ def test_plan_reads_an_incomplete_named_train_at_each_settled_revision(tmp_path)
         {"kind": "step", "id": "train", "step": {"label": "Step", "kind": "train", "base": {"inline": {}}}},
     ):
         response = client.post(
-            f"{url}/files", json={"revision": snapshot["revision"], "file": entry}
+            f"{url}/files", json={"revision": snapshot["revision"], "files": [entry]}
         )
         assert response.status_code == 201, response.text
         snapshot = response.json()["snapshot"]
@@ -269,10 +269,10 @@ def test_train_authoring_keeps_composed_steps_and_incompatible_documents_intact(
             f"{_URL}/files",
             json={
                 "revision": snapshot["revision"],
-                "file": {
+                "files": [{
                     "kind": "step", "id": "train",
                     "step": {"label": "Step", "kind": "train", "base": {"inline": {}}},
-                },
+                }],
             },
         )
         assert response.status_code == 201, response.text
@@ -489,8 +489,9 @@ def test_each_required_setting_of_a_method_saves_alone_and_the_plan_names_the_on
 
     assert edit("/method", "probe.adversarial") == {"learning_rate", "limit"}
     assert edit("/settings/limit", 0.5) == {"learning_rate"}
-    with pytest.raises(ValueError, match="learning_rate: Input should be greater than 0"):
+    with pytest.raises(ValueError) as refused:
         edit("/settings/learning_rate", -1.0)
+    assert "learning_rate" not in str(refused.value)
     assert edit("/settings/learning_rate", 0.01) == set()
     assert raw["steps"]["train"]["base"]["inline"]["settings"] == {"limit": 0.5, "learning_rate": 0.01}
 
@@ -932,11 +933,12 @@ def test_incremental_plan_matches_fresh_compilation_and_skips_unchanged_work(tmp
     snapshot = _read(client)
 
     def check(*keys):
-        work.clear()
+        """Read the plan; the work counted is the read's and that of the edit since the last read."""
         plan = _read_plan(client, root, snapshot, *keys)
         observed = work.copy()
         fresh = compile_project(load_text_project(root).project, source_runs=keys)
         assert plan == fresh
+        work.clear()
         return plan, observed
 
     def patch(value, *, name="fit", path):
@@ -971,7 +973,8 @@ def test_incremental_plan_matches_fresh_compilation_and_skips_unchanged_work(tmp
 
     snapshot = patch(7, path=f"{prefix}/patches/seed/value")
     edited, counts = check(first)
-    assert counts["encode_request"] == 2 and counts["compose_step"] == 2
+    # The compile that follows the write composes the two edited steps; the read composes fit again with its sources.
+    assert counts["encode_request"] == 2 and counts["compose_step"] == 3
     before_ids = {run.key: run.request_id for run in cold.runs}
     assert {run.key for run in edited.runs if run.request_id != before_ids[run.key]} == {first, follow}
 
@@ -1082,7 +1085,7 @@ def test_new_projects_are_durable_openable_and_distinct(tmp_path):
 def test_list_projects_reads_authored_folders_without_opening_or_creating_them(tmp_path):
     projects = tmp_path / "projects"
     client = TestClient(create_app(projects_dir=projects))
-    assert client.get("/api/projects").json() == {"projects": []}
+    assert client.get("/api/projects").json()["projects"] == []
     assert not projects.exists()
 
     folder = projects / "original-folder-name"
@@ -1119,7 +1122,7 @@ def test_list_projects_reads_authored_folders_without_opening_or_creating_them(t
     assert opened.status_code == 200, opened.text
     response = client.post(f"{url}/files", json={
         "revision": opened.json()["snapshot"]["revision"],
-        "file": {"kind": "step", "id": "train", "step": {"label": "Step", "kind": "train", "base": {"inline": {}}}},
+        "files": [{"kind": "step", "id": "train", "step": {"label": "Step", "kind": "train", "base": {"inline": {}}}}],
     })
     assert response.status_code == 201, response.text
     edited, = client.get("/api/projects").json()["projects"]
@@ -1150,7 +1153,7 @@ def test_delete_project_requires_the_listed_home_identity(tmp_path):
         assert deleted.content == b""
         assert deleted.headers["Cache-Control"] == "no-store"
         assert client.delete(url).status_code == 404
-        assert client.get("/api/projects").json() == {"projects": []}
+        assert client.get("/api/projects").json()["projects"] == []
         assert set(root.iterdir()) == {root / "alias"}
         assert load_text_project(external).configuration.project == "keep"
 
@@ -1254,7 +1257,7 @@ def test_create_named_file_uses_project_cas_and_never_replaces_an_entry(tmp_path
     project_id = created["project_id"]
     url = f"/api/projects/{project_id}/files"
     train = {"kind": "step", "id": "train", "step": {"label": "Step", "kind": "train", "base": {"inline": {}}}}
-    response = client.post(url, json={"revision": created["revision"], "file": train})
+    response = client.post(url, json={"revision": created["revision"], "files": [train]})
     assert response.status_code == 201, response.text
     step_revision = response.json()["snapshot"]
     root = projects / document["configuration"]["project"]
@@ -1265,16 +1268,16 @@ def test_create_named_file_uses_project_cas_and_never_replaces_an_entry(tmp_path
         "label": "Document",
         "schema": STORED_TASK_DOCUMENT_SCHEMA_ID, "payload": BLANK_STORED_TASK.model_dump(mode="json"),
     }}
-    rejected = client.post(url, json={"revision": created["revision"], "file": task})
+    rejected = client.post(url, json={"revision": created["revision"], "files": [task]})
     assert rejected.status_code == 409
     assert rejected.json()["detail"]["current"] == step_revision["revision"]
     assert not (root / "documents/task.json").exists()
 
-    response = client.post(url, json={"revision": step_revision["revision"], "file": task})
+    response = client.post(url, json={"revision": step_revision["revision"], "files": [task]})
     assert response.status_code == 201, response.text
     document = response.json()
     assert document["snapshot"]["presentation_revision"] == created["presentation_revision"]
-    duplicate = client.post(url, json={"revision": document["snapshot"]["revision"], "file": train})
+    duplicate = client.post(url, json={"revision": document["snapshot"]["revision"], "files": [train]})
     assert duplicate.status_code == 409
     assert duplicate.json()["detail"]["code"] == "authored_file_exists"
     assert json.loads(step_file.read_bytes()) == train["step"]
@@ -1698,7 +1701,7 @@ class _Training:
         body = response.json()
         assert not body.get("problems") and not body.get("refusal"), body
         for file in body.get("created", []):
-            created = self.client.post(f"{_URL}/files", json={"revision": self.revision, "file": file})
+            created = self.client.post(f"{_URL}/files", json={"revision": self.revision, "files": [file]})
             assert created.status_code == 201, created.text
         if body["files"]:
             saved = self.client.patch(_URL, json={"revision": self.revision, "files": body["files"]})
@@ -1732,9 +1735,9 @@ class _Training:
 
     def choose(self, step, document):
         row = min(row.key.row for row in self.plan().rows if row.key.step == step)
-        return self.client.post(f"{_URL}/authoring/trials", json={
+        return self.client.post(f"{_URL}/authoring/documents/choose", json={
             "revision": self.revision, "run": {"variant": "default", "step": step, "row": row},
-            "change": {"kind": "select_document", "role": "training", "document": document},
+            "role": "training", "document": document,
         })
 
 
@@ -1964,9 +1967,9 @@ def test_a_sweep_on_a_training_document_step_is_the_step_s_own(tmp_path):
                                                              "peak_value": 0.01, "warmup_steps": 1}
         for name, payload in (("training-2", load_text_project(root).project.documents["training"].payload),
                               ("training-3", lacking)):
-            created = client.post(f"{_URL}/files", json={"revision": train.revision, "file": {
+            created = client.post(f"{_URL}/files", json={"revision": train.revision, "files": [{
                 "kind": "document", "id": name, "document": {"label": "Document", "schema": "feedbax.spec.training_document", "payload": payload},
-            }})
+            }]})
             assert created.status_code == 201, created.text
         changed = train.choose("train", "training-3")
         assert changed.status_code == 200, changed.text
@@ -2098,9 +2101,9 @@ def test_choosing_a_document_and_then_the_one_it_replaced_leaves_the_step_as_it_
     with client:
         train = _Training(client, root)
         payload = load_text_project(root).project.documents["training"].payload
-        created = client.post(f"{_URL}/files", json={"revision": train.revision, "file": {
+        created = client.post(f"{_URL}/files", json={"revision": train.revision, "files": [{
             "kind": "document", "id": "training-2", "document": {"label": "Document", "schema": "feedbax.spec.training_document", "payload": payload},
-        }})
+        }]})
         assert created.status_code == 201, created.text
         file = root / "steps" / "train-2.json"
         stored = file.read_bytes()

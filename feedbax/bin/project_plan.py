@@ -216,8 +216,10 @@ def _write_review(
 
 
 def _read_baseline(path: Path) -> tuple[PlanRequests, tuple[str, ...] | None]:
+    from feedbax.application.composition import load_application
+
     try:
-        return load_plan_requests(path.read_bytes())
+        return load_plan_requests(path.read_bytes(), load_application().bundle)
     except (ValueError, RecursionError) as error:
         raise ProjectReadError(path, str(error)) from error
 
@@ -409,7 +411,7 @@ def run_status(args: argparse.Namespace, output: CommandOutput) -> int:
         settled = SettledProjectPlan.from_text(location, text, plan)
         view = read_settled_project_plan(
             settled,
-            PlanJobReader(HostClient(), registries=load_application().bundle),
+            PlanJobReader(HostClient(interpreter=None), registries=load_application().bundle),
         )
     except HostError as error:
         output.failure(

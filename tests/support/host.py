@@ -71,7 +71,7 @@ _tests = itertools.count()
 
 
 def _client(root: Path) -> HostClient:
-    client = HostClient(root)
+    client = HostClient(root, interpreter=None)
     client.prohibit_start()
     return client
 
@@ -85,9 +85,9 @@ def _answering(root: Path) -> int | None:
         return None
 
 
-def _recorded_launch(root: Path, env: Mapping[str, str] | None = None) -> subprocess.Popen:
+def _recorded_launch(root: Path, interpreter: Path, env: Mapping[str, str] | None = None) -> subprocess.Popen:
     _client_starts.append(root.resolve())
-    return _launch_host(root, env)
+    return _launch_host(root, interpreter, env)
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -96,7 +96,7 @@ def pytest_configure(config: pytest.Config) -> None:
 
 
 def _launch(root: Path, env: Mapping[str, str]) -> _Started:
-    process = _launch_host(root, env)
+    process = _launch_host(root, Path(sys.executable), env)
     log_path = root / "host.log"
     deadline = time.monotonic() + HANG_SECONDS
     while (pid := _answering(root)) is None:
@@ -386,7 +386,7 @@ def private_hosts(tmp_path) -> Iterator[Path]:
 @pytest.fixture
 def private_host(private_hosts) -> Iterator[HostClient]:
     """A Host of the test's own under `private_hosts`, started with the environment of the moment."""
-    client = HostClient(private_hosts / "host")
+    client = HostClient(private_hosts / "host", interpreter=Path(sys.executable))
     client.ping()
     with _following(client.root, ""):
         yield client

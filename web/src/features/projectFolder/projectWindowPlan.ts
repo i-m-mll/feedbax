@@ -1,11 +1,11 @@
 import { studioFormat, studioName, studioOpeningStage, studioOpeningStep, type StudioResultState } from '@/components/activity/studioVocabulary';
 import { statusCounted } from '@/components/ui/StatusMark';
 import {
-  runResultState, type PlanResultView, type PlanRunView, type PlanStepView, type PlanSweepValueView, type PlanSweepView, type PlanView,
+  runResultState, type PlanEvaluationRecord, type PlanResultView, type PlanRunView, type PlanStepView, type PlanSweepValueView, type PlanSweepView, type PlanView,
 } from '@/features/pipeline/planView';
 import type {
   AxisSelectionClause, Project, SelectedAxisValue, StudioProjectWindowMapAxis, StudioProjectWindowMapProblem, StudioProjectWindowMapRow, StudioSavedLightResult,
-  StudioBestRankGroup, StudioBoundBestSubject, StudioProjectWindowMapSubset, StudioSavedTrainRuns,
+  StudioBestRankGroup, StudioBoundBestSubject, StudioProjectWindowMapSubset, StudioSavedEvaluationResult, StudioSavedTrainRuns,
   SubsetTerms,
 } from '@/generated/studioContracts';
 import { labelOf, nameIn, variantNames, type VariantNames } from './memberLabels';
@@ -104,7 +104,7 @@ export function storedClauses(clauses: readonly AxisSelectionClause[]): AxisSele
 }
 
 export function planVariants(saved: StudioSavedTrainRuns | undefined) {
-  return saved?.window_map?.variants ?? [...new Set(saved?.rows.map(({ key }) => key.variant))];
+  return saved?.window_map?.variants.map(({ id }) => id) ?? [...new Set(saved?.rows.map(({ key }) => key.variant))];
 }
 
 export function bestRankGroups(subset: StudioProjectWindowMapSubset | null | undefined): readonly StudioBestRankGroup[] {
@@ -128,6 +128,15 @@ function subsetTerms(terms: SubsetTerms): string[] {
 
 function savedResult(result: { request_id: string; job_id: string; validity?: PlanResultView['validity'] | null } | null | undefined) {
   return result?.validity ? [{ requestId: result.request_id, jobId: result.job_id, validity: result.validity }] : [];
+}
+
+function evaluationRecord(result: StudioSavedEvaluationResult | null | undefined): PlanEvaluationRecord | undefined {
+  if (!result) return undefined;
+  const { trials, replicates, provenance, size_bytes } = result;
+  return {
+    trials: trials?.length, replicates: replicates ?? undefined, sizeBytes: size_bytes,
+    span: provenance ? { startMs: Date.parse(provenance.started_at), endMs: Date.parse(provenance.ended_at) } : undefined,
+  };
 }
 
 const noChecks: ReadonlySet<string> = new Set();
@@ -401,7 +410,7 @@ export function projectWindowPlan(
       openingErrors: openingErrors.length ? openingErrors : undefined,
       progress: training?.attempts.at(-1)?.progress ?? undefined,
       collectionProgress: row.collection_progress ?? undefined,
-      sizeBytes: (evaluation?.result ?? evaluation?.previous)?.size_bytes,
+      record: evaluationRecord(evaluation?.result ?? evaluation?.previous),
     });
   }
   const source = map
@@ -480,4 +489,22 @@ function resultCounts(counts: Readonly<Record<string, number>>, runs: readonly P
   }
   return Object.fromEntries(Object.entries(folded).filter(([state, count]) =>
     count > 0 && statusCounted(state as StudioResultState)));
+}
+
+/**
+ * `plan`, read from an earlier revision, with the steps of `project`, the saved revision: a step the plan does not
+ * hold yet is drawn from its document, without runs, and a step the revision removed is not drawn.
+ */
+export function withAuthoredSteps(plan: PlanView, project: Project): PlanView {
+  const authored = project.steps ?? {};
+  const planned = new Set(plan.steps.map(({ id }) => id));
+  const added = Object.entries(authored).filter(([id]) => !planned.has(id)).map(([id, step]): PlanStepView => ({
+    id, label: labelOf(authored, id), kind: step.kind, group: step.group, inputs: [], sweeps: [], runs: [], statusCounts: {},
+  }));
+  if (!added.length && plan.steps.every(({ id }) => id in authored)) return plan;
+  const kept = plan.steps.filter(({ id }) => id in authored);
+  return {
+    steps: [...kept, ...added].sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true })),
+    edges: plan.edges.filter(({ from, to }) => from.stepId in authored && to.stepId in authored),
+  };
 }

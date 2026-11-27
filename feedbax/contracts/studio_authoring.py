@@ -36,7 +36,7 @@ class InputRole(StrictModel):
     required: bool
     gathers: bool
     producers: list[InputProducer]
-    documents: list[Literal["model", "task", "loaded_model"]]
+    documents: list[Literal["model", "task", "objective", "loaded_model"]]
     checkpoint_sets: bool
 
 
@@ -110,6 +110,8 @@ class StudioAuthoringCatalog(StrictModel):
     analyze_inputs: dict[str, InputRole]
     """The input an Analyze document's declaration of each kind gives its step."""
     tasks: StudioTaskCatalog
+    rules: str | None = None
+    """The origin of the rules process, which draws a Task's structure changes; None when Studio started none."""
 
 
 class StudioAuthoringOption(StrictModel):
@@ -129,6 +131,10 @@ class StudioAuthoringNumber(StrictModel):
     step: int | None = None
 
 
+class StudioAuthoringSequence(StrictModel):
+    kind: Literal["sequence"]
+
+
 class StudioAuthoringSource(StrictModel):
     kind: Literal["document", "step", "variant"]
     name: str
@@ -138,10 +144,13 @@ class StudioAuthoringSource(StrictModel):
 class StudioAuthoringField(StrictModel):
     id: str
     label: str
-    value: str | int | float | None
+    value: str | int | float | list[int | float] | None
     source: StudioAuthoringSource | None
     control: (
-        Annotated[StudioAuthoringChoice | StudioAuthoringNumber, Field(discriminator="kind")] | None
+        Annotated[
+            StudioAuthoringChoice | StudioAuthoringNumber | StudioAuthoringSequence,
+            Field(discriminator="kind"),
+        ] | None
     )
 
 

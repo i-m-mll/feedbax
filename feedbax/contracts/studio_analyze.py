@@ -9,9 +9,9 @@ from feedbax.contracts.base import StrictModel
 from feedbax.contracts.dataset import DimensionSize, Name
 from feedbax.contracts.figure_document import ContinuousPalette, OrdinalPalette, StoredFigureDocument, StoredFigureLayer
 from feedbax.contracts.jobs import StudioProjectWindowMapProblem, StudioSavedTrainKey
-from feedbax.contracts.operation import DatasetPort, OperationDefinition
+from feedbax.contracts.operation import DatasetOutputPort, DatasetPort, OperationDefinition
 from feedbax.contracts.project import DocumentEdit, Pointer, Sha256
-from feedbax.contracts.project_inputs import NonemptyText, ProjectName
+from feedbax.contracts.project_inputs import DocumentInputReference, NonemptyText, ProjectName, StepReference
 from feedbax.contracts.stored_members import StoredMemberKey
 from feedbax.contracts.studio_project import CreateNamedDocument, StudioProjectFilePatch
 
@@ -23,6 +23,16 @@ class StudioAnalyzeWire(StrictModel):
     element: ProjectName
     role: ProjectName
     source: DatasetSource
+
+
+class StudioAnalyzeDeclare(StrictModel):
+    """Wire ``role`` of the operation ``element`` to an input of the document that the chosen steps bind to
+    ``binding``, declaring the input when none of the role's kind is bound to it."""
+
+    kind: Literal["declare"]
+    element: ProjectName
+    role: ProjectName
+    binding: StepReference | DocumentInputReference
 
 
 class StudioAnalyzeEdit(StrictModel):
@@ -55,7 +65,7 @@ class StudioAnalyzeAddFigureLayer(StrictModel):
 
 
 type StudioAnalyzeChange = Annotated[
-    StudioAnalyzeWire | StudioAnalyzeEdit | StudioAnalyzeRemove | StudioAnalyzeReset | StudioAnalyzeAddFigureLayer,
+    StudioAnalyzeWire | StudioAnalyzeDeclare | StudioAnalyzeEdit | StudioAnalyzeRemove | StudioAnalyzeReset | StudioAnalyzeAddFigureLayer,
     Field(discriminator="kind"),
 ]
 
@@ -90,10 +100,12 @@ class StudioAnalyzeAuthoring(StrictModel):
     operations: list[OperationDefinition]
     states: DatasetPort | None
     """The port of the step's ``states`` input, including the coordinates of its member stack."""
-    operation_outputs: dict[ProjectName, dict[ProjectName, DatasetPort]] = Field(default_factory=dict)
+    operation_outputs: dict[ProjectName, dict[ProjectName, DatasetOutputPort]] = Field(default_factory=dict)
     """The ports of the run's operation outputs, by element and product, including carried or mapped stack coordinates."""
     sources: dict[ProjectName, dict[ProjectName, list[DatasetSource]]]
     """Compatible inputs and outputs of plannable operations, by receiving element and role."""
+    input_names: dict[ProjectName, NonemptyText] = Field(default_factory=dict)
+    """Each declared input's name: what the step binds it to, or its kind while it is unbound."""
     variables: dict[str, dict[str, list[str]]]
     """Each operation's parameter choices: the matching variables of a dataset selector, and the bound label
     dimensions of a parameter that lists the dimensions a port takes whole."""
@@ -102,6 +114,8 @@ class StudioAnalyzeAuthoring(StrictModel):
     figure: StoredFigureDocument
     figure_values: dict[ProjectName, StudioAnalyzeFigureValues]
     """Layer names, span styles, and color scales of the Analysis document's inline views."""
+    figure_roles: dict[ProjectName, dict[Name, NonemptyText]] = Field(default_factory=dict)
+    """Each view's data roles, in the figure's order, with the name Studio shows for each."""
     created_layer: StoredMemberKey | None = Field(default=None, exclude_if=lambda key: key is None)
     changed: list[Pointer] = Field(default_factory=list)
     """The pointers at which the document's composed content differs from its base's."""

@@ -34,6 +34,8 @@ interface TrialClockInputs {
   readonly setWindowState: Dispatch<SetStateAction<ProjectWindowState>>;
   readonly projectId: string;
   readonly revision: string;
+  /** Whether the plan of `revision` is read, so that `run` is one of its runs; a read of the run waits for it. */
+  readonly planned: boolean;
   /** The selected step's Trial authoring, whose task the clock samples. */
   readonly view: TrialView | undefined;
   /** The task document the view reads, whose elements the shelf's rows select. */
@@ -159,7 +161,7 @@ const frames = (steps: number, stepSeconds: number) => Array.from({ length: step
  * the time; with the bottom bar's clock group and the shelf on that time.
  */
 export function useTrialClock({
-  windowState, setWindowState, projectId, revision, view, taskDocument, objectiveDocument, run, stored, evaluation, sceneVisible,
+  windowState, setWindowState, projectId, revision, planned, view, taskDocument, objectiveDocument, run, stored, evaluation, sceneVisible,
   shelfView, elements, playhead,
 }: TrialClockInputs) {
   const clock = windowState.clock ?? defaultTrialClock;
@@ -179,7 +181,7 @@ export function useTrialClock({
   const averaging = pick?.showing.kind === 'mean';
   const mean = averaging ? replay.mean : undefined;
   const recordedTrial = replay.read.kind === 'read' ? replay.read : undefined;
-  const { shown, query, possible, picked, reading } = useShown(pick, clock, offer, run && { projectId, revision, run }, replay, sceneVisible);
+  const { shown, query, possible, picked, reading } = useShown(pick, clock, offer, run && { projectId, revision, run, planned }, replay, sceneVisible);
   const components = useQuery({ ...componentsQuery, enabled: !!stored }).data;
   const registry = useMemo(() => components && modelRegistry(components), [components]);
   const drawn = view && taskDocument
@@ -195,12 +197,13 @@ export function useTrialClock({
   const rows = pick && (drawn && step != null ? rowsOf(drawn, pick, shown, step, mean) : shown && []);
   const epochs = rows?.find((row) => row.kind === 'segments');
   const timeline: ClockTimeline = replayTimeline
-    ? { ...replayTimeline, bands: [] }
+    ? { ...replayTimeline, bands: [], step: step ?? undefined }
     : {
       start: 0,
       duration: drawn?.duration ?? 0,
       frameTimes: view?.n_steps && period != null ? frames(view.n_steps, period) : [],
       bands: epochs?.kind === 'segments' ? epochs.segments : [],
+      step: period ?? undefined,
     };
   /** The playhead is kept across trials of one time axis, so it is brought within the shown trial's time. */
   const time = timeline.duration > 0 ? Math.min(Math.max(heldTime, timeline.start), timeline.start + timeline.duration) : heldTime;
@@ -259,7 +262,7 @@ export function useTrialClock({
       timeline={timeline} time={time} onTimeChange={setTime} axis={axis} shelfOpen={open}
       onShelfChange={(next) => shelfView && change({ ...clock, shelf: { ...clock.shelf, [shelfView]: next } })} />,
     shelf: pick && open && timeline.duration > 0 && (rows
-      ? <Shelf rows={rows} start={timeline.start} duration={timeline.duration} stepSeconds={replayTimeline ? undefined : period ?? undefined} time={time}
+      ? <Shelf rows={rows} start={timeline.start} duration={timeline.duration} stepSeconds={timeline.step} time={time}
         onTimeChange={setTime} axis={axis} selected={selected} onSelect={(address) => selectElement(elements, address)}
         unavailable={unavailable || undefined}
         trailing={trails || undefined} />

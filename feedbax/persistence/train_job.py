@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from pydantic import Field, model_validator
 
 from feedbax.contracts.artifact_custody import (
-    CONTENT_OBJECT_REF_PREFIX, ContentBinding, ContentObjectRef, ContentTreeRef, StoreTransferProgress,
+    ContentBinding, ContentObjectRef, ContentTreeRef, StoreTransferProgress,
 )
 from feedbax.contracts.base import StrictModel, sha256_bytes
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
@@ -36,7 +36,6 @@ class TrainJobEntry(StrictModel):
     request: RequestObject
     inputs: Bindings
     checkpoints: tuple[TrainJobCheckpoint, ...] = Field(min_length=1)
-    metrics: ContentObjectRef | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def exact_attempt(self) -> TrainJobEntry:
@@ -60,9 +59,7 @@ class TrainJobEntry(StrictModel):
         """The exact binding object named by the committed job ref."""
         raw = self._canonical_bytes()
         digest = sha256_bytes(raw)
-        return ContentObjectRef(
-            object_id=CONTENT_OBJECT_REF_PREFIX + digest, sha256=digest, size_bytes=len(raw),
-        )
+        return ContentObjectRef((digest, len(raw)))
 
     def _canonical_bytes(self) -> bytes:
         return canonical_json_v2_bytes(self.model_dump(mode="json"))
@@ -89,8 +86,7 @@ def _closure(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, entry:
                *(ReceiptRoot(receipt=origin) for origin in _origins(entry)),
                *(checkpoint.content.tree for checkpoint in entry.checkpoints),
                *(checkpoint.validity for checkpoint in entry.checkpoints if checkpoint.validity is not None),
-               *history.references,
-               *((entry.metrics,) if entry.metrics is not None else ())),
+               *history.references),
         include_ancestry=True,
     )
 
@@ -98,8 +94,6 @@ def _closure(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, entry:
 def _verify_entry(store: ImmutableArtifactBlobProvider, entry: TrainJobEntry) -> None:
     SuccessView(store).verify_bindings(entry.request, entry.inputs)
     _verify_checkpoints(store, entry)
-    if entry.metrics is not None:
-        store.verify_object(entry.metrics)
 
 
 def _verify_checkpoints(store: ImmutableArtifactBlobProvider, entry: TrainJobEntry) -> None:
@@ -126,7 +120,7 @@ def _verify_checkpoints(store: ImmutableArtifactBlobProvider, entry: TrainJobEnt
             for ref in tree_objects(store, checkpoint.validity):
                 store.verify_object(ref)
     for _, node in history.chunks:
-        store.verify_object(node.rows)
+        store.verify_object(node.container)
 
 
 def publish_train_job(store: ImmutableArtifactBlobProvider, entry: TrainJobEntry) -> ContentObjectRef:

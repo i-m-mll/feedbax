@@ -716,7 +716,7 @@ def test_trial_expression_edits_and_removes_a_saved_set_condition(tmp_path):
         view, field = author("load")
         assert not view["sites"][field["site"]]["parts"]
         menu = client.post(f"{BASE}/authoring/trials/expression-menu", json={
-            "revision": view["revision"], "run": run, "expression_context": view["expression_context"],
+            "revision": view["revision"], "run": run, "view": view["view"],
             "field": field["path"], "part": ["args", 0],
         })
         assert menu.status_code == 200, menu.text

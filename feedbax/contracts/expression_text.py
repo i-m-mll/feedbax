@@ -465,7 +465,7 @@ def parse_stored_expression(value: Scalar | str) -> ParsedField[Expression] | tu
 
 
 def parse_sequence_rule(text: str) -> ParsedField[SequenceValue] | tuple[Problem, ...]:
-    """Parse the one sequence at a family's index, with key-spelled names."""
+    """Parse one authored sequence rule, with names as stable reference spellings."""
     if len(text) > 8192:
         return (Problem(code=ProblemCode.PARSE, reason="An expression can have at most 8,192 characters."),)
     parsed = _parse_text(text, _Reader(None, None, stored=True), sequence=True)

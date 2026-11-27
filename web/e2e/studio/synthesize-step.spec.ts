@@ -1,8 +1,9 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
+import { windowMap, submittedFor } from './fixtures/stored';
 import type { Page } from '@playwright/test';
 import type { StudioJobSubmission, StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
-import { chooseStepKind } from './fixtures/studioKeyboard';
+import { chooseStepKind, createdFiles, post } from './fixtures/studioKeyboard';
 import { pick, reveal } from './fixtures/controls';
 
 test.use({ viewport: { width: 1440, height: 900 } });
@@ -10,19 +11,15 @@ test.use({ viewport: { width: 1440, height: 900 } });
 const tab = (page: Page, name: string) =>
   page.getByRole('tablist', { name: 'Details' }).getByRole('tab', { name, exact: true });
 
-// Catches: a Synthesize step that New cannot make, or that is authored in a form the Service does not read, so its
-// Method and settings are lost.
+// Catches: a Synthesize step that New cannot make from a chosen method, or that is authored in a form the Service
+// does not read, so its Method and settings are lost.
 test('New makes a Synthesize step whose Method and settings are edited in its inspector', async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, []);
-  const saved = async () => (await (await request.get(projectPath)).json() as StudioProjectSnapshot).project.steps?.synthesize;
   await page.goto(`/?project=${snapshot.project_id}`);
   await page.getByRole('button', { name: 'New Step', exact: true }).click();
   await chooseStepKind(page, 'Synthesize');
-  await expect(page.locator('[data-map-step="synthesize"]')).toContainText('Constant parameters');
-  expect(await saved()).toMatchObject({ kind: 'synthesize', base: { inline: {
-    model: { document: expect.any(String) }, task: { document: expect.any(String) },
-    objective: { document: expect.any(String) }, method: 'feedbax.constant_parameters',
-  } } });
+  await page.locator('[data-step-choice="feedbax.constant_parameters"]').click();
+  await expect(page.locator('[data-map-step="synthesize"] [data-map-detail]')).toBeVisible();
 
   await mapStep(page, 'synthesize').click();
   await tab(page, 'Runs').click();
@@ -30,9 +27,15 @@ test('New makes a Synthesize step whose Method and settings are edited in its in
   const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
   await expect(inspector.getByRole('combobox', { name: 'Method', exact: true })).toHaveValue('Constant parameters');
   const value = inspector.getByRole('textbox', { name: 'Value', exact: true });
+  const saving = page.waitForResponse((response) => response.request().method() === 'PATCH' && new URL(response.url()).pathname === projectPath);
   await value.fill('2');
   await value.press('Enter');
-  await expect.poll(async () => (await saved())?.base).toMatchObject({ inline: { settings: { value: 2 } } });
+  expect((await saving).ok()).toBe(true);
+  await page.reload();
+  await mapStep(page, 'synthesize').click();
+  await tab(page, 'Runs').click();
+  await reveal(page, 'Inspector');
+  await expect(inspector.getByRole('textbox', { name: 'Value', exact: true })).toHaveValue('2');
 });
 
 // Catches: a synthesized model an Evaluate or a Train start cannot read, or one read as a Train checkpoint, so the
@@ -42,7 +45,13 @@ test('a Synthesize step on the shipped Model is run, read by an Evaluate made fr
   const projectPath = `/api/projects/${project}`;
   const runsPath = `${projectPath}/train-runs`;
   const saved = async () => await (await request.get(projectPath)).json() as StudioProjectSnapshot;
-  const step = async (id: string) => (await saved()).project.steps?.[id];
+  /** Step `id` as the window map gives it at the current revision. */
+  const mapped = async (id: string) => {
+    const found = (await windowMap(request, projectPath)).steps.find(({ step_id, variant }) => step_id === id && variant === 'default');
+    if (!found) throw new Error(`The window map has no step ${id}`);
+    return found;
+  };
+  const sources = async (id: string) => (await mapped(id)).inputs.map(({ source_step_id }) => source_step_id);
   async function status(id: string) {
     const { revision } = await saved();
     const response = await request.get(`${runsPath}?window_map=true&revision=${revision}`);
@@ -58,7 +67,7 @@ test('a Synthesize step on the shipped Model is run, read by an Evaluate made fr
     await page.getByRole('button', { name: 'Run', exact: true }).click();
     const response = await admission;
     expect(response.status(), await response.text()).toBe(202);
-    expect((await response.json() as StudioJobSubmission).items[0]?.disposition).toBe('admitted');
+    expect(submittedFor((await response.json() as StudioJobSubmission).items, id).map(({ disposition }) => disposition)).toEqual(['admitted']);
     await expect.poll(() => status(id), { timeout: jobTimeout }).toBe('succeeded');
   }
   const header = page.locator('[data-slot="primary"]').getByRole('tabpanel').locator('.studio-window-slot__header');
@@ -70,6 +79,7 @@ test('a Synthesize step on the shipped Model is run, read by an Evaluate made fr
   await expect(train).toHaveAttribute('aria-pressed', 'false');
   await page.getByRole('button', { name: 'New Step', exact: true }).click();
   await chooseStepKind(page, 'Synthesize');
+  await page.locator('[data-step-choice="feedbax.constant_parameters"]').click();
   await expect(mapStep(page, 'synthesize')).toBeVisible();
   await mapStep(page, 'synthesize').click();
   await tab(page, 'Model').click();
@@ -79,17 +89,19 @@ test('a Synthesize step on the shipped Model is run, read by an Evaluate made fr
     await picker(label).click();
     await page.getByRole('menuitemradio', { name: /^Simple reaches/ }).click();
   }
-  await expect.poll(async () => (await step('synthesize'))?.base).toMatchObject({ inline: {
-    model: { document: 'point-mass' }, task: { document: 'simple-reaches-task' },
-    objective: { document: 'simple-reaches-objective' },
-  } });
+  await expect.poll(async () => Object.values((await mapped('synthesize')).document_ids).sort())
+    .toEqual(['point-mass', 'simple-reaches-objective', 'simple-reaches-task']);
   await run('synthesize');
 
   await mapStep(page, 'synthesize').click();
+  const creating = post(page, `${projectPath}/files`);
   await page.getByRole('button', { name: 'New Step', exact: true }).click();
   await chooseStepKind(page, 'Evaluate');
-  await expect.poll(async () => (await step('evaluate'))?.inputs).toEqual({ subject: { step: 'synthesize' } });
-  await run('evaluate');
+  const created = await creating;
+  expect(created.status(), await created.text()).toBe(201);
+  const evaluate = createdFiles(created.request()).find(({ kind }) => kind === 'step')!.id;
+  await expect.poll(() => sources(evaluate)).toEqual(['synthesize']);
+  await run(evaluate);
   await tab(page, 'Results').click();
   const results = page.locator('[data-slot="primary"]').getByRole('tabpanel');
   await expect(results.getByText('Synthesized', { exact: true })).toBeVisible();
@@ -100,6 +112,6 @@ test('a Synthesize step on the shipped Model is run, read by an Evaluate made fr
   await tab(page, 'Runs').click();
   await pick(page.getByRole('complementary', { name: 'Inspector', exact: true })
     .getByRole('combobox', { name: 'Start', exact: true }), 'Synthesize');
-  await expect.poll(async () => JSON.stringify(await step('simple-reaches'))).toContain('"step":"synthesize"');
+  await expect.poll(() => sources('simple-reaches')).toContain('synthesize');
   await run('simple-reaches');
 });

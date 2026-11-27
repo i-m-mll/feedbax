@@ -16,6 +16,7 @@ import jax.numpy as jnp
 import mujoco
 import numpy as np
 
+from feedbax.contracts.artifact_custody import PortableContentObjectRef
 from feedbax.compiler import GraphCompilationError, GraphDocument, compile_graph
 from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.acausal import AcausalGraphSpec
@@ -141,7 +142,7 @@ def spatial_interior(provider, dt):
             "solver": {"solver_type": "euler", "dt": dt},
             "nodes": ports(),
             "mujoco_asset": {
-                "asset": asset.model_dump(),
+                "asset": PortableContentObjectRef.from_ref(asset).model_dump(),
                 "effector_site": "insertion",
                 "paths": {
                     "compliant": {

@@ -31,9 +31,12 @@ const tables: FieldSites = {
   },
   function_lists: {
     rules: [
-      { id: 'linspace', signature: 'linspace(first, last, count)', display_class: 'sweep_rule', min_args: 3, max_args: 3 },
-      { id: 'geomspace', signature: 'geomspace(first, last, count)', display_class: 'sweep_rule', min_args: 3, max_args: 3 },
-      { id: 'sample', signature: 'sample(draw, count)', display_class: 'sweep_rule', min_args: 2, max_args: 2 },
+      { id: 'linspace', label: 'Evenly spaced', signature: 'linspace(first, last, count)', display_class: 'sweep_rule', min_args: 3, max_args: 3,
+        parameters: [{ name: 'first', label: 'First' }, { name: 'last', label: 'Last' }, { name: 'count', label: 'Count' }] },
+      { id: 'geomspace', label: 'Geometrically spaced', signature: 'geomspace(first, last, count)', display_class: 'sweep_rule', min_args: 3, max_args: 3,
+        parameters: [{ name: 'first', label: 'First' }, { name: 'last', label: 'Last' }, { name: 'count', label: 'Count' }] },
+      { id: 'sample', label: 'Sample', signature: 'sample(draw, count)', display_class: 'sweep_rule', min_args: 2, max_args: 2,
+        parameters: [{ name: 'draw', label: 'Draw' }, { name: 'count', label: 'Count' }] },
     ],
     draws: [
       { id: 'uniform', signature: 'uniform(low, high)', label: 'Uniform', display_class: 'draw', min_args: 2, max_args: 2,

@@ -1,32 +1,12 @@
 import { expect, test } from './fixtures/studio';
 import { type APIRequestContext, type CDPSession, type Locator, type Page } from '@playwright/test';
-import { blankStoredTask, modelDocumentSchemaId, objectiveDocumentSchemaId, taskDocumentSchemaId, type StoredModelDocument as ModelDocument, type ModelEditResponse, type ModelFieldResponse, type StudioJobSubmission, type StudioProjectSnapshot, type StudioSavedTrainRuns, type StudioTrialReplayResponse } from '../../src/generated/studioContracts';
+import { type ModelEditResponse, type ModelFieldResponse, type StudioJobSubmission, type StudioProjectSnapshot, type StudioSavedTrainRuns, type StudioTrialReplayResponse } from '../../src/generated/studioContracts';
 import { summarizeStudioTrace } from './fixtures/studioTrace';
 import { fixture, mapStep, runName, shownRunLabel, runProjectFixture, seedManagedProject, mapCard } from './fixtures/canonicalTrain';
 import { pickRecordedTrial } from './fixtures/controls';
+import { profileProject } from './fixtures/seeds/responsiveness';
 
 test.use({ viewport: { width: 1440, height: 900 } });
-
-function modelFixture(cards: number): ModelDocument {
-  const components: NonNullable<ModelDocument['interior']['components']> = {};
-  const wires: NonNullable<ModelDocument['interior']['wires']> = {};
-  for (let index = 0; index < cards; index++) {
-    const component = `sum-${index}`;
-    components[component] = { kind: 'leaf', label: `Signal aggregation ${index + 1}`, type: 'feedbax.Sum' };
-    for (const [offset, port] of ['a', 'b', 'c'].entries()) {
-      const previous = index - offset - 1;
-      wires[`wire-${index}-${port}`] = {
-        source: previous < 0 ? { owner: 'inputs', port: 'target' }
-          : { owner: 'component', component: `sum-${previous}`, port: 'output' },
-        target: { owner: 'component', component, port },
-      };
-    }
-  }
-  return {
-    step_seconds: '0.01 s', ports: { inputs: { target: { label: 'reach_target', type: {} } } },
-    interior: { components, wires },
-  };
-}
 
 type Samples = { callbacks: number[]; updates: number[]; longTasks: { duration: number; startTime: number }[] };
 type SampleWindow = Window & {
@@ -409,23 +389,7 @@ async function measureReplay(page: Page, request: APIRequestContext, context: CD
 
 test('measures mounted Model, Runs and Scene responsiveness @responsiveness', async ({ page, request, browser, studio }, info) => {
   test.setTimeout(100_000);
-  const files = await fixture('ordinary-files', '2');
-  const modelFile = files.find((file: { document?: { schema: string } }) => file.document?.schema === modelDocumentSchemaId);
-  const stepFile = files.find((file: { kind: string }) => file.kind === 'step');
-  const trial = stepFile.step.base.inline.trial_documents;
-  trial.task = { document: 'profile-task' };
-  trial.objective = { document: 'profile-objective' };
-  modelFile.document.payload = modelFixture(100);
-  const { snapshot, projectPath } = await seedManagedProject(request, [
-    modelFile,
-    { kind: 'document', id: 'profile-task', document: {
-      schema: taskDocumentSchemaId, label: 'Profile Task', payload: blankStoredTask,
-    } },
-    { kind: 'document', id: 'profile-objective', document: {
-      schema: objectiveDocumentSchemaId, label: 'Profile Objective', payload: { id: 'profile-objective' },
-    } },
-    stepFile,
-  ]);
+  const { snapshot, projectPath } = await seedManagedProject(request, await profileProject(100));
   await page.goto('/?project=' + encodeURIComponent(snapshot.project_id));
   await mapStep(page, 'train').click();
   await page.getByRole('tab', { name: 'Model', exact: true }).click();
@@ -439,7 +403,7 @@ test('measures mounted Model, Runs and Scene responsiveness @responsiveness', as
   await browser.startTracing(undefined, { path: trace, categories: ['blink.user_timing', 'devtools.timeline', 'disabled-by-default-devtools.timeline.frame', 'cc', 'viz', 'toplevel'] });
   let fieldResult: Awaited<ReturnType<typeof measureField>>;
   try {
-    fieldResult = await measureField(page, context, projectPath, modelFile.id);
+    fieldResult = await measureField(page, context, projectPath, 'point-mass');
     const field = fieldResult;
     await info.attach('mounted-model-field', { body: JSON.stringify(field), contentType: 'application/json' });
     const drag = await measureDrag(page, model, context, projectPath);

@@ -670,6 +670,7 @@ def test_real_studio_worker_resume_binds_completion_after_daemon_restart(
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.persistence.effective_success import SuccessView
     from feedbax.persistence.method_checkpoint import LATEST_NAME, retain_checkpoint_evidence
+    from feedbax.persistence.train_metrics import metric_segments, read_metric_prefix, train_metrics_ref
     from feedbax.persistence.checkpoint_errors import CheckpointCustodyError
     from feedbax.training.method_runtime import TrainingLoop
     from feedbax.host.training_worker import check_train
@@ -702,7 +703,7 @@ def pause_first_update(self, state, *, completed, count):
 TrainingLoop.run_block = pause_first_update
 """)
 
-    service = JobService(HostClient(host.root), new_application_registry_bundle())
+    service = JobService(HostClient(host.root, interpreter=None), new_application_registry_bundle())
     monkeypatch.setattr(
         service,
         "_training_worker",
@@ -736,10 +737,12 @@ TrainingLoop.run_block = pause_first_update
     wrapper = project_root / "metric_wrapper.py"
     wrapper_code = """from feedbax.persistence.train_metrics import MetricDelta
 
+import numpy as np
+
 original = MetricDelta.write
 
-def add_metric(self, update, metrics):
-    return original(self, update, {**metrics, "wrapper": 1})
+def add_metric(self, start, end, metrics, *, replicas):
+    return original(self, start, end, {**metrics, "wrapper": np.full((end - start, replicas), 1)}, replicas=replicas)
 
 MetricDelta.write = add_metric
 """
@@ -832,9 +835,11 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
     assert provider.read_ref(staged_name) is not None
     release_checkpoint_evidence(provider, producer)
     assert provider.read_ref(f"checkpoints/{producer}/{pointer.transaction_id}") == durable
-    # Recovery uses the checkpoint's immutable prefix even if the old local log has later bytes.
-    with (producer_root / "metrics.jsonl").open("a") as stream:
-        stream.write('{"update":2,"metrics":{"wrapper":999}}\n')
+    from feedbax.persistence.train_job import read_train_job
+
+    stopped_store_entry = read_train_job(provider, producer)
+    stopped_prefix = stopped_store_entry.recovery.metrics_prefix
+    assert stopped_prefix is not None
     assert job_row(host, consumer.id)["state"] == "queued"
     assert _bound_edge(host) is None
     cursor = host.jobs_snapshot()["cursor"]
@@ -866,10 +871,12 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
     reference = ContentObjectRef.model_validate(finished["outcome"]["store_success"])
     receipt = SuccessView(store).read_receipt(reference)
     trace = receipt.trace
-    from feedbax.contracts.effective_success import success_content_ref
-
-    metric_rows = store.get_object(success_content_ref(receipt.products["metrics"][0].content)).splitlines()
-    assert [(row["update"], row["metrics"]["wrapper"]) for row in map(json.loads, metric_rows)] == [(1, 1), (2, 1)]
+    history = read_metric_prefix(store, train_metrics_ref(receipt), completed=2, origin=0)
+    assert history.chunks[0][0] == stopped_prefix
+    assert [segment[("wrapper",)].tolist() for segment in metric_segments(store, history)] == [[1], [1]]
+    history_response = client.get(f"/api/jobs/{continued}/training-metrics", params={"project": project, "intervals": 256})
+    assert history_response.status_code == 200, history_response.text
+    assert history_response.json()["ends"] == [1, 2]
     (previous,) = trace.prefixes
     assert read_execution_evidence(store, previous).trace.computation.completed_steps == 1
     assert trace.computation.completed_steps == 1
@@ -887,7 +894,7 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
     from feedbax.validity.admission import decide_validity, observe_differences
     from feedbax.validity.source import SourceCatalog
 
-    wrapper.write_text(wrapper_code.replace('"wrapper": 1', '"wrapper": 2'))
+    wrapper.write_text(wrapper_code.replace('replicas), 1)', 'replicas), 2)'))
     project_trace = trace.model_copy(update={
         "sources": tuple(source for source in trace.sources if source.path.scope == "project"),
         "indeterminate": tuple(path for path in trace.indeterminate if path.scope == "project"),
@@ -987,11 +994,11 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
                             f"/api/projects/{folder}/files",
                             json={
                                 "revision": revision,
-                                "file": {
+                                "files": [{
                                     "kind": "step",
                                     "id": "observe",
                                     "step": {"label": "Step", "kind": "train", "base": {"inline": {}}},
-                                },
+                                }],
                             },
                         )
                         assert edit.status_code == 201, edit.text
@@ -1058,7 +1065,7 @@ def test_resumed_consumer_inherits_its_pinned_completion(host, tmp_path, complet
 
 def test_sigterm_ends_the_host_without_waiting_for_a_warm_or_a_long_poll(tmp_path, private_hosts):
     (tmp_path / "slow_import.py").write_text(HELD_UNTIL_STOPPED + "def main(*args, **kwargs):\n    return 0\n")
-    client = HostClient(private_hosts / "host")
+    client = HostClient(private_hosts / "host", interpreter=Path(sys.executable))
     pid = client.ping()["pid"]
     client.warm(Launch((sys.executable,), cwd=str(tmp_path), warm_entrypoint="slow_import:main", payload={}))
     profiles = client.root / "workers"
@@ -1079,7 +1086,7 @@ def test_sigterm_ends_the_host_without_waiting_for_a_warm_or_a_long_poll(tmp_pat
     def waiting():
         # A reply would mean the Host served the poll to its end before exiting.
         with pytest.raises(HostError) as ended:
-            HostClient(client.root).events(after=0, wait=30)
+            HostClient(client.root, interpreter=Path(sys.executable)).events(after=0, wait=30)
         assert ended.value.code == "disconnected"
 
     def connections():
@@ -1113,19 +1120,19 @@ def _started_with_a_live_job(client, tmp_path):
 
 def test_shutdown_ends_the_host_with_its_live_jobs_and_workers(tmp_path, private_hosts):
     root = private_hosts / "host"
-    with owned_host(root) as client:
+    with owned_host(root, Path(sys.executable)) as client:
         job, processes = _started_with_a_live_job(client, tmp_path)
         assert client.shutdown("defer") == {"status": "deferred", "jobs": [job.id], "foreign": False}
         assert job_row(client, job.id, "running")
     assert not any(psutil.pid_exists(pid) for pid in processes)
-    assert HostClient(root).shutdown() == {"status": "absent"}
-    assert job_row(HostClient(root), job.id)["outcome"]["error"]["code"] == "service_stopped"
+    assert HostClient(root, interpreter=Path(sys.executable)).shutdown() == {"status": "absent"}
+    assert job_row(HostClient(root, interpreter=Path(sys.executable)), job.id)["outcome"]["error"]["code"] == "service_stopped"
 
 
 def test_shutdown_raises_for_a_host_that_does_not_answer(tmp_path):
     import socket
 
-    client = HostClient(tmp_path / "root")
+    client = HostClient(tmp_path / "root", interpreter=Path(sys.executable))
     assert client.shutdown() == {"status": "absent"}
     # A process listening at the Host's address that closes each connection unanswered.
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
@@ -1135,7 +1142,7 @@ def test_shutdown_raises_for_a_host_that_does_not_answer(tmp_path):
             with ThreadPoolExecutor(1) as pool:
                 pool.submit(lambda: listener.accept()[0].close())
                 with pytest.raises(HostError) as unanswered:
-                    HostClient(client.root).shutdown()
+                    HostClient(client.root, interpreter=Path(sys.executable)).shutdown()
         finally:
             client.address.unlink()
     assert unanswered.value.code == "disconnected"
@@ -1149,7 +1156,7 @@ def test_shutdown_of_a_host_already_exiting_waits_for_it_to_exit(tmp_path):
 
     root = tmp_path / "root"
     root.mkdir(mode=0o700)
-    client = HostClient(root)
+    client = HostClient(root, interpreter=Path(sys.executable))
     released = threading.Event()
     with (root / "host.lock").open("a") as lock, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -1175,7 +1182,7 @@ def test_a_host_exits_with_its_owner_and_ends_its_workers(tmp_path, private_host
     owner = subprocess.Popen([sys.executable, "-c", HELD_UNTIL_STOPPED])
     try:
         monkeypatch.setenv(OWNER_ENV, str(owner.pid))
-        _, processes = _started_with_a_live_job(HostClient(private_hosts / "host"), tmp_path)
+        _, processes = _started_with_a_live_job(HostClient(private_hosts / "host", interpreter=Path(sys.executable)), tmp_path)
     finally:
         owner.kill()
         owner.wait()
@@ -1184,7 +1191,7 @@ def test_a_host_exits_with_its_owner_and_ends_its_workers(tmp_path, private_host
 
 @pytest.mark.parametrize("removal", ["rename", "delete"])
 def test_a_host_whose_root_is_removed_exits_with_its_workers(tmp_path, private_hosts, removal):
-    client = HostClient(private_hosts / "host")
+    client = HostClient(private_hosts / "host", interpreter=Path(sys.executable))
     _, processes = _started_with_a_live_job(client, tmp_path)
     if removal == "rename":
         # As pytest removes a temporary directory: rename it aside, then delete it.

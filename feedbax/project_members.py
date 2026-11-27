@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from copy import deepcopy
 from itertools import count
 import json
@@ -14,15 +14,14 @@ from pydantic import JsonValue
 
 from feedbax.application.stored_regions import compose_document, project_holders
 from feedbax.contracts.project import (
-    DOCUMENT, Document, LoadedModelDocument, Project, RootDocument, Step, base_chain, diff, json_pointer_parts, member_name,
+    Document, Project, Step, diff, member_name,
 )
 from feedbax.contracts.project_inputs import DocumentReference, NamedSubset, StepReference
 from feedbax.contracts.project_resolution import ProjectDiagnostic
-from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.result_address import (
-    ANALYSIS_SCHEMA, ELEMENT_FAMILIES, ElementHolders, family_documents, payload_elements,
+    ANALYSIS_SCHEMA, ELEMENT_FAMILIES, ElementHolders, payload_elements,
 )
-from feedbax.contracts.studio_project import KeyedFamily, MemberFamily, StudioMemberName
+from feedbax.contracts.studio_project import MemberFamily, StudioMemberName
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
@@ -42,6 +41,16 @@ def generated_name(base: str, taken: Callable[[str], bool], separator: str = "-"
         name, number = f"{base}{separator}{number}", number + 1
     return name
 
+
+
+def figure_role_names(roles: Iterable[str]) -> dict[str, str]:
+    """The name Studio shows for each of a figure's data roles: "Data", "Data 2", ... in the figure's order."""
+    names: dict[str, str] = {}
+    taken = set()
+    for role in roles:
+        names[role] = name = generated_name("Data", taken.__contains__, separator=" ")
+        taken.add(name)
+    return names
 
 _DOCUMENT_NAMES = {
     STORED_MODEL_DOCUMENT_SCHEMA_ID: ("model", "Model"),
@@ -209,79 +218,39 @@ def preserve_dangling_member(
     return _member_references(project, family, key, None)
 
 
-def _rekey(mapping: dict[str, _Json], old: str, new: str) -> dict[str, _Json]:
-    return {new if key == old else key: item for key, item in mapping.items()}
+def label_member(
+    project: dict[str, JsonValue], family: Literal["documents", "steps", "elements"], member: str, label: str,
+    *, document: str | None = None,
+) -> dict[str, JsonValue]:
+    """Return the project with the document's, step's, or ``document``'s operation's or figure's, label set.
 
-
-def preserve_loaded_archive_paths(
-    documents: Mapping[str, Document], renamed: dict[str, _Json], old: str, new: str,
-) -> None:
-    """Preserve the effective archive of the rekeyed Load and its based documents."""
-    def read(name: str) -> Document | None:
-        return DOCUMENT.validate_python(renamed[name]) if name in renamed else None
-
-    family = [(name, base_chain(documents, name)) for name, document in documents.items()
-              if document.schema_id == LOADED_MODEL_SCHEMA_ID]
-    for name, chain in sorted(family, key=lambda item: len(item[1])):
-        if old not in chain:
-            continue
-        target = new if name == old else name
-        before, after = compose_document(documents.get, name), compose_document(read, target)
-        if not isinstance(before, RootDocument) or not isinstance(after, RootDocument):
-            continue
-        archive = LoadedModelDocument.model_validate(before.payload).archive_path(name)
-        if archive == LoadedModelDocument.model_validate(after.payload).archive_path(target):
-            continue
-        entry = renamed[target]
-        if "payload" in entry:
-            entry["payload"]["archive"] = archive
-        else:
-            entry.setdefault("differences", {})["/archive"] = {"value": archive}
-
-
-def _rename_document(
-    project: dict[str, JsonValue], presentation: dict[str, JsonValue], old: str, new: str,
-) -> tuple[dict[str, JsonValue], dict[str, JsonValue]]:
-    renamed = _member_references(project, "documents", old, new)
-    renamed["documents"] = _rekey(renamed["documents"], old, new)
-    shown = dict(presentation)
-    if "documents" in shown:
-        shown["documents"] = _rekey(shown["documents"], old, new)
-    if "steps" in shown:
-        shown["steps"] = {
-            name: {**step, "model_positions": _rekey(step["model_positions"], old, new)}
-            if "model_positions" in step else step
-            for name, step in shown["steps"].items()
-        }
-    return renamed, shown
-
-
-def _rename_step(
-    project: dict[str, JsonValue], presentation: dict[str, JsonValue], old: str, new: str,
-) -> tuple[dict[str, JsonValue], dict[str, JsonValue]]:
-    renamed = _member_references(project, "steps", old, new)
-    renamed["steps"] = _rekey(renamed["steps"], old, new)
-    shown = dict(presentation)
-    if "steps" in shown:
-        shown["steps"] = _rekey(shown["steps"], old, new)
-    return renamed, shown
-
-
-def change_key(
-    project: dict[str, JsonValue], presentation: dict[str, JsonValue],
-    family: MemberFamily, old: str, new: str,
-) -> tuple[dict[str, JsonValue], dict[str, JsonValue]]:
-    """Return the project and presentation with the document or step keyed ``new`` and its references rewritten.
-
-    A document is referred to by the project's `DocumentReference`s, the `base` of the
-    documents based on it, and `documents.<name>...` sweep targets. Model
-    addresses are relative to their document and carry no name, and Model difference batches are named by their
-    author. A step is referred to by `StepBase.step`, `StepReference.step` in other
-    steps' inputs, and `steps.<name>...` targets in the project's and steps' sweeps. A step's group membership is its own `group`
-    field, so it moves with the step. The presentation is keyed by member name.
+    A based document holds an element's label as a difference from its base, and holds none when the base has the
+    same label. A document's own label is not composed from its base.
     """
-    rename = _rename_document if family == "documents" else _rename_step
-    return rename(preserve_dangling_member(project, family, new), presentation, old, new)
+    if family in ("documents", "steps"):
+        entry = project[family][member] | {"label": label}
+        return {**project, family: {**project[family], member: entry}}
+    assert document is not None
+    typed = Project.model_validate(project)
+    composed = compose_document(typed.documents.get, document)
+    if isinstance(composed, ProjectDiagnostic):
+        raise ValueError(f"{member_name(typed.documents, document)} cannot be composed: {composed.detail}")
+    payload = deepcopy(composed.payload)
+    section = next((name for name in ELEMENT_FAMILIES if member in payload.get(name, {})), None)
+    if section is None:
+        raise KeyError(member)
+    payload[section][member]["label"] = label
+    entry = project["documents"][document]
+    if "payload" in entry:
+        entry = {**entry, "payload": payload}
+    else:
+        base = compose_document(typed.documents.get, entry["base"]["document"])
+        if isinstance(base, ProjectDiagnostic):
+            raise ValueError(f"{member_name(typed.documents, document)}'s base cannot be composed: {base.detail}")
+        entry = {**entry, "differences": {
+            path: change.model_dump(mode="json") for path, change in diff(base.payload, payload).items()
+        }}
+    return {**project, "documents": {**project["documents"], document: entry}}
 
 
 def _wires_renamed(value: _Json, old: str, new: str | None) -> _Json:
@@ -319,28 +288,6 @@ def _analysis_value_renamed(parts: tuple[str, ...], value: _Json, old: str, new:
     return _wires_renamed(_wires_renamed(value, new, None), old, new)
 
 
-def _analysis_pointer_renamed(path: str, old: str, new: str) -> str:
-    parts = json_pointer_parts(path)
-    if len(parts) >= 2 and parts[0] in ELEMENT_FAMILIES and parts[1] == old:
-        return pointer((parts[0], new, *parts[2:]))
-    return path
-
-
-def _renamed_prefixes(prefixes: list[str], old: str, new: str) -> _Rename:
-    """Rewrite a dotted target `<prefix>.<family>.<old>...` for each prefix (empty for a step's own payload)."""
-    renames = [
-        _renamed_prefix(f"{prefix}{family}", old, new)
-        for prefix in prefixes for family in ELEMENT_FAMILIES
-    ]
-
-    def rename(path: str) -> str:
-        for each in renames:
-            path = each(path)
-        return path
-
-    return rename
-
-
 def _reads(steps: dict[str, _Json], name: str, documents: frozenset[str]) -> bool:
     """Whether step ``name``'s base chain reaches one of ``documents``."""
     seen = set()
@@ -353,150 +300,6 @@ def _reads(steps: dict[str, _Json], name: str, documents: frozenset[str]) -> boo
             return True
         name = base.get("step")
     return False
-
-
-def _change_element_key(
-    project: dict[str, JsonValue], presentation: dict[str, JsonValue], document: str, old: str, new: str,
-) -> tuple[dict[str, JsonValue], dict[str, JsonValue]]:
-    typed = Project.model_validate(project)
-    family = frozenset(
-        name for name in family_documents(typed.documents, document)
-        if typed.documents[name].schema_id == ANALYSIS_SCHEMA
-    )
-    holders = project_holders(typed)
-    documents = dict(project["documents"])
-    for name in family:
-        entry = dict(documents[name])
-        if "payload" in entry:
-            entry["payload"] = _analysis_value_renamed((), entry["payload"], old, new)
-        else:
-            entry["differences"] = {
-                _analysis_pointer_renamed(path, old, new): {**change, "value": _analysis_value_renamed(
-                    json_pointer_parts(path), change["value"], old, new,
-                )} if "value" in change else change
-                for path, change in entry.get("differences", {}).items()
-            }
-        documents[name] = entry
-    steps = dict(project.get("steps", {}))
-    readers = sorted(name for name in steps if _reads(steps, name, family))
-
-    def references(value: _Json) -> _Json:
-        if isinstance(value, dict):
-            if not value.get("unresolved") and "product" in value and "step" in value:
-                if value.get("element") == new:
-                    return {**value, "unresolved": True}
-                if value.get("element") == old:
-                    card = holders.card_of(value["step"], old)
-                    if card in readers:
-                        return {**value, "step": card, "element": new}
-            return {key: references(item) for key, item in value.items()}
-        if isinstance(value, list):
-            return [references(item) for item in value]
-        return value
-
-    def retarget(prefixes: list[str]) -> _Rename:
-        hold = _renamed_prefixes(prefixes, new, f"?{new}")
-        rename = _renamed_prefixes(prefixes, old, new)
-        return lambda path: rename(hold(path))
-
-    own = retarget([""])
-    for name, step in steps.items():
-        step = {**step, "inputs": references(step["inputs"])} if "inputs" in step else dict(step)
-        if name in readers:
-            if "sweep" in step:
-                step["sweep"] = _renamed_sweep(step["sweep"], own)
-            if "requires" in step:
-                step["requires"] = [own(path) for path in step["requires"]]
-            if "deltas" in step:
-                step["deltas"] = [{
-                    **delta,
-                    "patches": [{**patch, "path": own(patch["path"])} for patch in delta.get("patches", [])],
-                    **({"acknowledges_ancestor_paths": [own(path) for path in delta["acknowledges_ancestor_paths"]]}
-                       if "acknowledges_ancestor_paths" in delta else {}),
-                } for delta in step["deltas"]]
-        steps[name] = step
-    renamed = {**project, "documents": documents, "steps": steps}
-    if "sweep" in renamed:
-        prefixes = [f"steps.{name}." for name in readers] + [f"documents.{name}." for name in sorted(family)]
-        renamed["sweep"] = _renamed_sweep(references(renamed["sweep"]), retarget(prefixes))
-    shown = dict(presentation)
-    if "documents" in shown:
-        shown["documents"] = {
-            name: _element_presentation(entry, old, new) if name in family else entry
-            for name, entry in shown["documents"].items()
-        }
-    return renamed, shown
-
-
-def _element_presentation(entry: dict[str, _Json], old: str, new: str) -> dict[str, _Json]:
-    entry = dict(entry)
-    for section in ("positions", "flipped", "collapsed"):
-        if section in entry:
-            entry[section] = _rekey(entry[section], old, new)
-    if "waypoints" in entry:
-        entry["waypoints"] = {_waypoint_renamed(key, old, new): item for key, item in entry["waypoints"].items()}
-    return entry
-
-
-def _waypoint_renamed(key: str, old: str, new: str) -> str:
-    """A waypoint is keyed by its edge, the JSON array `[target, role]`."""
-    try:
-        target, role = json.loads(key)
-    except (ValueError, TypeError):
-        return key
-    return json.dumps([new, role], separators=(",", ":")) if target == old else key
-
-
-def change_member_key(
-    project: dict[str, JsonValue], presentation: dict[str, JsonValue],
-    family: KeyedFamily, old: str, new: str, *, document: str | None = None,
-) -> tuple[dict[str, JsonValue], dict[str, JsonValue]]:
-    """Return the project and presentation with the member keyed ``new`` and every reference to it rewritten.
-
-    An operation's or figure's key is held by the family of Analysis documents ``document`` belongs to: its wires
-    there, the references that resolve to a card reading that family (which are rewritten to that card), the cards'
-    sweep, delta and requirement targets under `operations.<key>` or `views.<key>`, the project sweep's
-    `steps.<card>...` and `documents.<document>...` targets, and the documents' presentation.
-    """
-    if family == "elements":
-        assert document is not None
-        return _change_element_key(project, presentation, document, old, new)
-    return change_key(project, presentation, family, old, new)
-
-
-def label_member(
-    project: dict[str, JsonValue], family: Literal["documents", "steps", "elements"], member: str, label: str,
-    *, document: str | None = None,
-) -> dict[str, JsonValue]:
-    """Return the project with the document's, step's, or ``document``'s operation's or figure's, label set.
-
-    A based document holds an element's label as a difference from its base, and holds none when the base has the
-    same label. A document's own label is not composed from its base.
-    """
-    if family in ("documents", "steps"):
-        entry = project[family][member] | {"label": label}
-        return {**project, family: {**project[family], member: entry}}
-    assert document is not None
-    typed = Project.model_validate(project)
-    composed = compose_document(typed.documents.get, document)
-    if isinstance(composed, ProjectDiagnostic):
-        raise ValueError(f"{member_name(typed.documents, document)} cannot be composed: {composed.detail}")
-    payload = deepcopy(composed.payload)
-    section = next((name for name in ELEMENT_FAMILIES if member in payload.get(name, {})), None)
-    if section is None:
-        raise KeyError(member)
-    payload[section][member]["label"] = label
-    entry = project["documents"][document]
-    if "payload" in entry:
-        entry = {**entry, "payload": payload}
-    else:
-        base = compose_document(typed.documents.get, entry["base"]["document"])
-        if isinstance(base, ProjectDiagnostic):
-            raise ValueError(f"{member_name(typed.documents, document)}'s base cannot be composed: {base.detail}")
-        entry = {**entry, "differences": {
-            path: change.model_dump(mode="json") for path, change in diff(base.payload, payload).items()
-        }}
-    return {**project, "documents": {**project["documents"], document: entry}}
 
 
 def fresh_element_keys(payload: dict[str, JsonValue], taken: set[str]) -> dict[str, JsonValue]:

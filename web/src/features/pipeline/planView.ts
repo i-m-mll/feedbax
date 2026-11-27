@@ -1,4 +1,4 @@
-import type { StudioResultState, StudioRunStatusId } from "@/components/activity/studioVocabulary";
+import type { StudioNameId, StudioResultState, StudioRunStatusId } from "@/components/activity/studioVocabulary";
 import type {
   ReceiptValidity, StepKind, StudioActivityJob, StudioDefinitionChange, StudioProjectWindowMapProblem, StudioSavedTrainChange,
 } from "@/generated/studioContracts";
@@ -55,8 +55,18 @@ export interface PlanRunView {
   readonly progress?: NonNullable<StudioActivityJob["progress"]>;
   readonly collectionProgress?: NonNullable<StudioActivityJob["collection_progress"]>;
   readonly etaSeconds?: number;
-  readonly sizeBytes?: number;
+  /** What an Evaluate run's retained result records. */
+  readonly record?: PlanEvaluationRecord;
   readonly variant?: string;
+}
+
+/** What an Evaluate result records of the attempt that made it. */
+export interface PlanEvaluationRecord {
+  readonly trials?: number;
+  readonly replicates?: number;
+  /** When the attempt started and ended, in milliseconds since the epoch. */
+  readonly span?: { readonly startMs: number; readonly endMs: number };
+  readonly sizeBytes: number;
 }
 
 export interface PlanInputView {
@@ -82,8 +92,8 @@ export interface PlanStepView {
   /** The step's name, as the project snapshot names it. */
   readonly label: string;
   readonly kind: StepKind;
-  /** The label of the method a Synthesize step determines its model by. */
-  readonly method?: string;
+  /** The one fact a card draws under its name, such as the method a Synthesize step determines its model by. */
+  readonly detail?: { readonly name: StudioNameId; readonly value: string };
   readonly group?: string | null;
   readonly sweeps: readonly PlanSweepView[];
   readonly runs: readonly PlanRunView[];

@@ -1,12 +1,17 @@
 import { expect, test } from './fixtures/studio';
-import type { StudioProjectSnapshot } from '../../src/generated/studioContracts';
+import type { APIRequestContext } from '@playwright/test';
+import { taskDocumentSchemaId } from '../../src/generated/studioContracts';
 import { enter, fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
+import { documentKeys, payloadOf, storedDocument } from './fixtures/stored';
+import { readSaved } from './fixtures/studioKeyboard';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
-interface Task {
-  epochs: Record<string, { label: string }>;
-  signals: Record<string, { cells: Record<string, { first_epoch: string; last_epoch: string }> }>;
+/** The Task made from the Delayed reaches example, once the project holds it. */
+async function delayedReaches(request: APIRequestContext, projectPath: string) {
+  const saved = await readSaved(request, projectPath);
+  const key = documentKeys(saved).find((item) => storedDocument(saved, item)?.label === 'Delayed reaches');
+  return key === undefined ? undefined : payloadOf(saved, key, taskDocumentSchemaId);
 }
 
 // Catches a Merge that writes more than one cell or loses the span on reload, an absent cell drawn the same as a cell
@@ -14,10 +19,7 @@ interface Task {
 // that squashes its columns or scrolls its signal names away once five columns do not fit.
 test('the epochs grid merges cells, draws an absent cell apart from a zero, reorders columns and scrolls with its names held', { tag: '@slow' }, async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
-  const task = async () => {
-    const { project } = (await (await request.get(projectPath)).json()) as StudioProjectSnapshot;
-    return (project.documents?.['delayed-reaches'] as { payload: Task } | undefined)?.payload;
-  };
+  const task = () => delayedReaches(request, projectPath);
   const primary = page.locator('[data-slot="primary"]');
   const grid = primary.getByRole('tabpanel').getByRole('table', { name: 'Epochs', exact: true });
   const row = (name: string) => grid.getByRole('row').filter({ has: page.getByRole('textbox', { name: `Rename ${name}`, exact: true }) });
@@ -94,6 +96,78 @@ test('the epochs grid merges cells, draws an absent cell apart from a zero, reor
   expect((await name.boundingBox())!.x).toBe(before);
 });
 
+// Catches a structure change the grid waits on the service's compile to draw (each change below is drawn while its
+// store is held), and a refused change that stays drawn once the service refuses it.
+test('structure changes are drawn before the service answers and a refused one is undone', async ({ page, request }) => {
+  const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
+  const spans = async () => Object.values((await delayedReaches(request, projectPath))?.signals.target_pos?.cells ?? {})
+    .map(({ first_epoch, last_epoch }) => [first_epoch, last_epoch]);
+  const primary = page.locator('[data-slot="primary"]');
+  const grid = primary.getByRole('tabpanel').getByRole('table', { name: 'Epochs', exact: true });
+  const cells = (name: string) => grid.getByRole('row')
+    .filter({ has: page.getByRole('textbox', { name: `Rename ${name}`, exact: true }) }).locator('td[data-cell]');
+  const header = (name: string) => grid.locator('th[data-epoch]').filter({ has: page.getByRole('textbox', { name: `Rename ${name}`, exact: true }) });
+
+  await page.goto(`/?project=${snapshot.project_id}`);
+  await mapStep(page, 'train').click();
+  await page.getByRole('tab', { name: 'Task', exact: true }).click();
+  await primary.locator('.studio-window-slot__header').getByRole('button', { name: /^Task Document / }).click();
+  await page.getByRole('menu', { name: 'Task Document', exact: true }).getByRole('menuitem', { name: 'New', exact: true }).click();
+  await page.getByRole('menuitem', { name: /delayed/i }).click();
+  await page.keyboard.press('Escape');
+  await expect(cells('target position')).toHaveCount(2);
+
+  // Each structure change's store is held until the grid is checked; a rename is then refused.
+  let release: (() => void) | undefined;
+  await page.route((url) => url.pathname === `${projectPath}/authoring/trials`, async (route) => {
+    const change = (route.request().postDataJSON() as { change?: { kind: string; changes: { op: string }[] } }).change;
+    if (change?.kind !== 'structure') return route.fallback();
+    await new Promise<void>((resolve) => { release = resolve; });
+    release = undefined;
+    if (change.changes[0].op === 'rename') return route.fulfill({ status: 422, json: { detail: 'Refused.' } });
+    return route.fallback();
+  });
+  const answer = async () => {
+    await expect.poll(() => release !== undefined).toBe(true);
+    release!();
+  };
+
+  await cells('target position').nth(0).getByRole('textbox', { name: /^Absent/ }).click();
+  await page.keyboard.type('start');
+  await page.keyboard.press('Enter');
+  await expect(cells('target position').nth(0).getByRole('textbox', { name: /^Absent/ })).toHaveCount(0);
+  await answer();
+  await expect.poll(spans).toEqual([['hold', 'hold'], ['cue', 'move']]);
+
+  await cells('target position').nth(0).click();
+  await cells('target position').nth(1).click({ modifiers: ['Shift'], position: { x: 4, y: 4 } });
+  await page.getByRole('button', { name: 'Cells target position', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Merge', exact: true }).click();
+  await expect(cells('target position')).toHaveCount(1);
+  await expect(cells('target position')).toHaveAttribute('colspan', '3');
+  await answer();
+  await expect.poll(spans).toEqual([['hold', 'move']]);
+
+  await cells('target position').nth(0).click({ position: { x: 4, y: 4 } });
+  await page.getByRole('button', { name: 'Cells target position', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Split', exact: true }).click();
+  await expect(cells('target position').nth(0)).not.toHaveAttribute('colspan', '3');
+  await answer();
+  await expect.poll(spans).toEqual([['hold', 'hold']]);
+
+  await grid.getByRole('button', { name: 'Add Epoch', exact: true }).click();
+  await enter(grid.getByRole('textbox', { name: 'Add Epoch', exact: true }), 'settle');
+  await expect(header('settle')).toBeVisible();
+  await answer();
+  await expect.poll(async () => Object.keys((await delayedReaches(request, projectPath))?.epochs ?? {}).length).toBe(4);
+
+  await enter(grid.getByRole('textbox', { name: 'Rename target position', exact: true }), 'aim');
+  await expect(cells('aim')).toHaveCount(4);
+  await answer();
+  await expect(cells('target position')).toHaveCount(4);
+  await expect(cells('aim')).toHaveCount(0);
+});
+
 // Catches a New that acts before the authoring catalog is read instead of opening with Blank alone, or whose menu does
 // not gain the examples once the catalog arrives, a New from an example that shows the file's key instead of the
 // example's label, an absent cell that takes no caret (so only the Inspector could fill it), typed text that is dropped
@@ -101,9 +175,9 @@ test('the epochs grid merges cells, draws an absent cell apart from a zero, reor
 // absent.
 test('a Task from an example shows its label, and typing into an absent cell makes it present', { tag: '@slow' }, async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
-  const saved = async () => ((await (await request.get(projectPath)).json()) as StudioProjectSnapshot).project;
-  const spans = async () => Object.values(((await saved()).documents?.['delayed-reaches'] as { payload: Task } | undefined)?.payload
-    .signals.target_pos?.cells ?? {}).map(({ first_epoch, last_epoch }) => [first_epoch, last_epoch]);
+  const saved = () => readSaved(request, projectPath);
+  const spans = async () => Object.values((await delayedReaches(request, projectPath))?.signals.target_pos?.cells ?? {})
+    .map(({ first_epoch, last_epoch }) => [first_epoch, last_epoch]);
   const primary = page.locator('[data-slot="primary"]');
   const picker = primary.locator('.studio-window-slot__header').getByRole('button', { name: /^Task Document / });
   const grid = primary.getByRole('tabpanel').getByRole('table', { name: 'Epochs', exact: true });
@@ -117,7 +191,7 @@ test('a Task from an example shows its label, and typing into an absent cell mak
   let readCatalog!: () => void;
   const catalogHeld = new Promise<void>((resolve) => { readCatalog = resolve; });
   await page.route('**/api/projects/authoring/catalog', async (route) => { await catalogHeld; await route.fallback(); });
-  const documents = async () => Object.keys((await saved()).documents ?? {}).sort();
+  const documents = async () => documentKeys(await saved()).sort();
   const before = await documents();
 
   await page.goto(`/?project=${snapshot.project_id}`);
@@ -138,7 +212,7 @@ test('a Task from an example shows its label, and typing into an absent cell mak
   await expect(rename).toHaveValue('Delayed reaches');
   await page.keyboard.press('Escape');
   await expect(picker).toHaveText('Delayed reaches');
-  expect((await saved()).documents?.['delayed-reaches']?.label).toBe('Delayed reaches');
+  expect(await delayedReaches(request, projectPath)).toBeDefined();
   await picker.click();
   await expect(menu.getByRole('menuitemradio')).toHaveText(['Delayed reaches', 'Simple reaches']);
   await page.keyboard.press('Escape');

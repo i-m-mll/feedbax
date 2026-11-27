@@ -6,7 +6,6 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import cached_property
-from itertools import product
 
 from pydantic import JsonValue
 
@@ -33,13 +32,12 @@ from feedbax.contracts.model_document import (
 from feedbax.contracts.project_storage import apply_document_differences
 from feedbax.contracts.project import Document, SetDocumentValue, json_pointer_parts
 from feedbax.contracts.project_sweep import (
-    DEFAULT_SWEEP_ROW, CooccurringSetTrials, ListedSetTrials, SetTrialSampling, TrialSetField,
+    CooccurringSetTrials, ListedSetTrials, SetTrialSampling, TrialSetField,
 )
-from feedbax.contracts.request_refs import axis_values_id
 from feedbax.contracts.set_document import SetEntry, read_set
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument, authored_model_payload
 from feedbax.contracts.task_document import (
-    Cell, Link, SetVariableChoices, Signal, TaskAdditions, TaskDocument, ValidationTrial, Variable, add_to_task,
+    Cell, Link, SetEntryRef, SetVariableChoices, Signal, TaskAdditions, TaskDocument, Variable, add_to_task,
 )
 from feedbax.contracts.window import Window
 
@@ -178,6 +176,8 @@ class _Alternative:
     predicate: Expression
     cooccurring: bool
     wire: ModelWire
+    source: str = ""
+    """The authored entry the alternative's generated entry expands, for a Set entry's."""
 
     def problem(self, reason: str) -> SetFieldProblem:
         return SetFieldProblem(self.axis, self.set_name, self.entry, reason)
@@ -224,6 +224,7 @@ class _Union:
         self.signals.append(Signal(
             id=gate_id, name=gate_id, type=_BOOL, absent=LiteralValue(value=False), window=window,
             intervention=address.to_text() if window is not None and address is not None else None,
+            set_entry=SetEntryRef(axis=alt.axis, entry=alt.source) if window is not None and alt.axis else None,
             cells=(Cell(id=gate_id, first_epoch=first, last_epoch=last, value=alt.predicate),),
         ))
         self.inputs.append(SignalInput(id=gate_id, name=gate_id, type=SignalType(base="bool", shape=())))
@@ -268,7 +269,9 @@ class _Union:
                 raise alt.problem(f"Added wire {id!r} conflicts with another entry.")
             self.wires[id] = wire
 
-    def entry(self, axis: str, placement: TrialSetField, entry: str, predicate: Expression, authored: SetEntry) -> None:
+    def entry(
+        self, axis: str, placement: TrialSetField, entry: str, predicate: Expression, authored: SetEntry, source: str,
+    ) -> None:
         set_name = placement.axis.set
         cooccurring = isinstance(placement.sampling, CooccurringSetTrials)
         try:
@@ -307,10 +310,10 @@ class _Union:
         if after.components.keys() != before.components.keys() or added:
             if not changes:
                 raise SetFieldProblem(axis, set_name, entry, "The added branch has no existing wire it can switch.")
-            exemplar = _Alternative(axis, set_name, entry, predicate, cooccurring, next(iter(changes.values())))
+            exemplar = _Alternative(axis, set_name, entry, predicate, cooccurring, next(iter(changes.values())), source)
             self.added_components(exemplar, variant, added)
         for id, wire in changes.items():
-            alt = _Alternative(axis, set_name, entry, predicate, cooccurring, wire)
+            alt = _Alternative(axis, set_name, entry, predicate, cooccurring, wire, source)
             if before.wires[id].target != wire.target:
                 raise alt.problem(f"Wire {id!r} changes its target, which has no qualified trial switch.")
             self.alternatives[id].append(alt)
@@ -419,7 +422,7 @@ class _Union:
             raise SetFieldProblem(axis, placement.axis.set, None, str(error)) from error
         for entry, gate in zip(by_id, gates, strict=True):
             try:
-                self.entry(axis, placement, entry, gate, entries[entry])
+                self.entry(axis, placement, entry, gate, entries[entry], sources[entry])
             except SetFieldProblem as error:
                 if entry == sources[entry]:
                     raise
@@ -571,9 +574,6 @@ class _Union:
                 "components": self.components, "wires": self.wires, "attachments": self.port_attachments,
             }),
         })
-        cohort = self.task.validation_trials
-        if self.conditions:
-            cohort = cross_set_validation_trials(cohort, self.conditions)
         links = self.links
         for node, (base, selectors) in self.curl_activation.items():
             enabled = selectors[0]
@@ -584,9 +584,9 @@ class _Union:
             links.append(Link(model_field=_curl_address(node), variable=variable.reference))
         task = self.task.model_copy(update={
             "variables": tuple(self.variables), "signals": tuple(self.signals),
-            "validation_trials": cohort, "links": tuple(links),
+            "links": tuple(links),
         })
-        return model, task
+        return model, cross_set_validation_trials(task, self.conditions)
 
 
 def _curl_address(component: str) -> str:
@@ -595,32 +595,11 @@ def _curl_address(component: str) -> str:
     )).to_text()
 
 
-def cross_set_validation_trials(
-    cohort: tuple[ValidationTrial, ...], conditions: Mapping[str, tuple[str, ...]],
-) -> tuple[ValidationTrial, ...]:
-    """Pair fixed trials with the listed entries and retain both coordinates in each ID."""
-    trials = []
-    for row in cohort:
-        for selected in product(*(enumerate(entries, 1) for entries in conditions.values())):
-            choices = dict(zip(conditions, selected, strict=True))
-            coordinate = axis_values_id({axis: entry for axis, (_, entry) in choices.items()})
-            trials.append(ValidationTrial(
-                id=f"{row.id or DEFAULT_SWEEP_ROW}--{coordinate}",
-                variables=row.variables | {axis: LiteralValue(value=index) for axis, (index, _) in choices.items()},
-                epoch_steps=row.epoch_steps,
-            ))
-    return tuple(trials)
-
-
-def listed_set_validation_choices(task: TaskDocument) -> dict[str, tuple[str, ...]]:
-    """Recover listed axes from a prepared Task's fixed selector assignments."""
-    first = task.validation_trials[0]
-    if first.id is None or "=" not in first.id:
-        return {}
-    return {
-        variable.id: tuple(entry for entry in variable.set_choices.entries if entry is not None)
-        for variable in task.variables if variable.set_choices is not None and variable.id in first.variables
-    }
+def cross_set_validation_trials(task: TaskDocument, conditions: Mapping[str, tuple[str, ...]]) -> TaskDocument:
+    """Record the ordered listed selectors once for the entire fixed cohort."""
+    if not conditions:
+        return task
+    return task.model_copy(update={"validation_set_axes": tuple(conditions)})
 
 
 def _has_window(wire: ModelWire) -> bool:

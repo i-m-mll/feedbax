@@ -12,8 +12,8 @@ from feedbax.contracts.jobs import JobStatus
 from feedbax.contracts.project import Project
 from feedbax.contracts.request_identity import decode_request, effective_binding_id
 from feedbax.contracts.request_refs import BatchMember, BatchSetMember, CheckpointCadence
-from feedbax.contracts.rollout import ResolvedRolloutBinding
-from feedbax.host.protocol import AdmissionItem, Job, Launch
+from feedbax.persistence.canonical_evaluate import read_resolved_evaluation
+from feedbax.host import AdmissionItem, Job, Launch
 from feedbax.jobs import JobService
 from feedbax.persistence.array_container import ArrayContainerReader
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -156,9 +156,10 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
         ] == [row["edges"][0]["binding"]]
         result = jobs.read_evaluation_result(project=plan.project_id, store=plan.store_path, job_id=row["id"])
         receipt = result._manifest()
-        effective = ResolvedRolloutBinding.model_validate(receipt.metadata["effective_binding"])
+        effective = read_resolved_evaluation(ImmutableArtifactBlobProvider(plan.store_path), receipt)
+        assert effective is not None
         assert [member.coordinate for member in effective.members] == coordinates
-        assert receipt.metadata["effective_binding_sha256"] == effective.digest()
+        assert "evaluation_spec" not in receipt.model_dump() and "effective_binding" not in receipt.metadata
         effective_bindings.append(effective)
         assert receipt.input_training_runs == []
         assert receipt.provenance.metadata["checkpoint_selection"]["lineage_tip"] == resumed.job_id
@@ -235,11 +236,11 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
     with pytest.raises(ValueError, match="checkpoint differs from its resolved model and coordinate"):
         evaluation_subject_objects(store, fixed, fixed_member, swapped_models)
 
-    first_member, second_member = second.members
-    wrong_trials = first_member.model_copy(update={"trials": first_member.trials[::-1]})
-    wrong_binding = second.model_copy(update={"members": (wrong_trials, second_member)})
+    wrong_binding = second.model_copy(update={"members": tuple(
+        member.model_copy(update={"trials": member.trials[::-1]}) for member in second.members
+    )})
     wrong_value = value.model_copy(update={"resolved": wrong_binding})
-    with pytest.raises(ValueError, match="trial binding differs from its authored parameters"):
+    with pytest.raises(ValueError, match="trial binding differs from its authored selection"):
         evaluation_subject_objects(store, fixed, fixed_member, bound.model_copy(update={
             "descriptor": wrong_value.model_dump(mode="json"),
         }))

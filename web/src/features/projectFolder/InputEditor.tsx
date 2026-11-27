@@ -8,7 +8,9 @@ import { FieldRow } from '@/components/ui/FieldRow';
 import { ReferenceField, type ReferenceChoice, type ReferenceGroup } from '@/components/values/ReferenceField';
 import { outputName, type PlanStepView } from '@/features/pipeline/planView';
 import type { ElementSelectionStore } from '@/features/projectWindow/elementSelection';
-import type { InputBinding, InputRole, StepReference, StudioSavedTrainKey } from '@/generated/studioContracts';
+import type {
+  DocumentInputReference, InputBinding, InputRole, StepReference, StudioSavedTrainKey,
+} from '@/generated/studioContracts';
 import type { AuthoredProject } from './authoredEdits';
 import {
   selectionCheckpoints, storedCheckpointRule, type CheckpointKind, type CheckpointRange, type EditableCheckpointRule, type SelectionCheckpoint,
@@ -29,7 +31,7 @@ export type InputGesture =
   | { kind: 'absent' };
 
 /** The binding by which an input reads the project's document `document` of kind `role`. */
-export function documentBinding(role: DocumentKind, document: string): InputBinding {
+export function documentBinding(role: DocumentKind, document: string): DocumentInputReference {
   const source = { document };
   switch (role) {
     case 'model': return { kind: 'initial_model', source };
@@ -134,7 +136,8 @@ export function InputEditor({ label, role, binding, self, steps, project, docume
     ...role.producers.length ? [stepGroup(producers)] : [],
     ...offered.length ? [{ label: studioName('operations'), choices: offered.map(outputChoice) }] : [],
   ];
-  const documentGroups = role.documents.length ? [documentGroup(project, role.documents)] : [];
+  const documentGroups = role.documents.length ? [documentGroup(project, role.documents)]
+    .map((group) => ({ ...group, choices: group.choices.filter(({ id }) => id !== absent?.id) })) : [];
   const selections = stepSelections(binding);
   const document = documentOf(binding);
   const reads = (choice: ReferenceChoice): Pick<StepReference, 'step' | 'element' | 'product'> | undefined => {

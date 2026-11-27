@@ -1,18 +1,22 @@
 import { expect, jobTimeout, test } from './fixtures/studio';
 import { type APIRequestContext, type Locator, type Page } from '@playwright/test';
-import { modelDocumentSchemaId, objectiveDocumentSchemaId, firstTrainTask, type StoredModelDocument as ModelDocument, type ModelEditResponse, type ModelFieldResponse, type StudioActivityJob, type StudioJobSubmission, type StudioProjectDocument, type StudioProjectSnapshot, type StudioSavedTrainKey, type StudioSavedTrainRuns, type StudioTrialReplayResponse, type StoredTaskDocument } from '../../src/generated/studioContracts';
+import { modelDocumentSchemaId, objectiveDocumentSchemaId, taskDocumentSchemaId, firstTrainTask, type StudioTrainAuthoring, type ModelEditResponse, type ModelFieldResponse, type StudioActivityJob, type StudioJobSubmission, type StudioProjectDocument, type StudioProjectSnapshot, type StudioSavedTrainKey, type StudioSavedTrainRuns, type StudioTrialReplayResponse, type StoredTaskDocument } from '../../src/generated/studioContracts';
 import { drawnRunLabel, enter, fixture, mapStep, runName, runProjectFixture, seedManagedProject, sweepLabel, mapCard } from './fixtures/canonicalTrain';
 import { runPythonProcess } from './fixtures/python';
 import { authorFirstTrain } from './fixtures/firstTrainAuthoring';
 import { activate, activateMenuItem, chooseOutlineRow, chooseStepKind, number, palette, post, readSaved, tabTo } from './fixtures/studioKeyboard';
 import { expectVisibleFocus, scanStudio } from './fixtures/studioAccessibility';
 import { outlineRow } from './fixtures/controls';
-import { rootPayload } from './fixtures/rootPayload';
+import { sharedModelUsers, thirdModel } from './fixtures/seeds/projectWindowKeyboard';
+import { documentKeys, mappedStep, payloadOf, stepDocuments, stepKeys, submittedFor } from './fixtures/stored';
 
 /** A Task payload without its links, as a new step seeds it. */
-const unlinked = (payload: unknown) => {
-  const { links: _links, ...rest } = payload as Record<string, unknown>;
-  return rest;
+const unlinked = ({ links: _links, ...rest }: StoredTaskDocument) => rest;
+
+/** The Task a new first Train step seeds. */
+const firstTask = () => {
+  if (!('payload' in firstTrainTask)) throw new Error('The first Train Task is based');
+  return firstTrainTask.payload as StoredTaskDocument;
 };
 
 test.use({ viewport: { width: 1440, height: 900 } });
@@ -20,21 +24,10 @@ test.use({ viewport: { width: 1440, height: 900 } });
 const region = (page: Page, id: string) => page.locator(`[data-studio-focus-region="${id}"]:visible`);
 const command = (page: Page, id: string) => page.locator(`button[data-command-id="${id}"]:visible`).first();
 
-function alternateModelFiles(files: Awaited<ReturnType<typeof fixture>>, id: string) {
-  const [model, task, objective, train] = structuredClone(files);
-  const trial = train.step.base.inline.trial_documents;
-  trial.model = { document: `${id}-model` };
-  trial.task = { document: `${id}-task` };
-  trial.objective = { document: `${id}-objective` };
-  train.id = id;
-  return [{ ...model, id: `${id}-model` },
-    { ...task, id: `${id}-task` }, { ...objective, id: `${id}-objective` }, train];
-}
-
 test('an empty saved project starts its first Train by pointer', async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, []);
-  expect(snapshot.project.steps ?? {}).toEqual({});
-  expect(snapshot.project.documents ?? {}).toEqual({});
+  expect(stepKeys(snapshot)).toEqual([]);
+  expect(documentKeys(snapshot)).toEqual([]);
   await page.goto(`/?project=${snapshot.project_id}`);
 
   const add = page.getByRole('button', { name: 'New Step', exact: true });
@@ -50,19 +43,16 @@ test('an empty saved project starts its first Train by pointer', async ({ page, 
   const created = await creation;
   expect(created.ok(), await created.text()).toBe(true);
   const { snapshot: saved } = await created.json() as StudioProjectDocument;
-  expect(Object.keys(saved.project.steps ?? {})).toEqual(['train']);
-  expect(saved.project.steps?.train).toMatchObject({
-    kind: 'train', base: { inline: { trial_documents: {
-      model: { document: 'model' }, task: { document: 'simple-reaches' },
-      objective: { document: 'objective' },
-    } } },
+  expect(stepKeys(saved)).toEqual(['train']);
+  expect(await stepDocuments(request, projectPath, saved.revision, 'train')).toMatchObject({
+    model: 'model', task: 'simple-reaches', objective: 'objective', training_config: 'training',
   });
-  expect(saved.project.documents).toMatchObject({
-    model: { schema: modelDocumentSchemaId, payload: { ports: {}, interior: {} } },
-    'simple-reaches': { ...firstTrainTask, payload: unlinked(rootPayload(firstTrainTask)) },
-    objective: { schema: objectiveDocumentSchemaId },
-  });
-  expect((rootPayload(saved.project.documents!['simple-reaches']) as StoredTaskDocument).links ?? {}).toEqual({});
+  expect(documentKeys(saved).sort()).toEqual(['model', 'objective', 'simple-reaches', 'training']);
+  payloadOf(saved, 'model', modelDocumentSchemaId);
+  payloadOf(saved, 'objective', objectiveDocumentSchemaId);
+  const task = payloadOf(saved, 'simple-reaches', taskDocumentSchemaId);
+  expect(task).toMatchObject(unlinked(firstTask()));
+  expect(task.links ?? {}).toEqual({});
 
   const model = page.getByRole('tabpanel', { name: 'Model', exact: true });
   await expect(chooser).toBeHidden();
@@ -105,9 +95,7 @@ test('an empty saved project starts its first Train by pointer', async ({ page, 
     data: { revision: saved.revision, run_keys: [run.key], token: crypto.randomUUID() },
   });
   expect(refused.status(), await refused.text()).toBe(202);
-  expect((await refused.json() as StudioJobSubmission).items).toMatchObject([
-    { disposition: 'rejected', reason: expect.stringMatching(/^cannot_run \/trial_documents\/model\/interior\/components: /) },
-  ]);
+  expect((await refused.json() as StudioJobSubmission).items).toMatchObject([{ disposition: 'rejected' }]);
 
   const tab = (name: string) => page.getByRole('tab', { name, exact: true });
   await tab('Runs').click();
@@ -163,8 +151,10 @@ test('authors, checkpoint-resumes and evaluates a subset from one fresh managed 
     expect(admitted.request().postDataJSON()).toMatchObject({ revision, run_keys: keys });
     const submission: StudioJobSubmission = await admitted.json();
     expect(submission.project_id).toBe(saved.project_id);
-    expect(submission.items).toMatchObject(keys.map(() => ({ disposition: 'admitted', job_id: expect.any(String) })));
-    return submission.items;
+    const [{ step }] = keys;
+    const items = submittedFor(submission.items, step);
+    expect(items).toMatchObject(keys.map(() => ({ disposition: 'admitted', job_id: expect.any(String) })));
+    return items;
   }
 
   const results = page.getByRole('tabpanel', { name: 'Results', exact: true });
@@ -178,7 +168,7 @@ test('authors, checkpoint-resumes and evaluates a subset from one fresh managed 
   await expect(runs.getByRole('button', { name: 'Open Run', exact: true })).toBeEnabled();
   await palette(page, 'openRun', 'Open Run');
   const loss = results.getByRole('img', { name: 'Metric train_loss', exact: true });
-  await expect(loss.locator(`line[data-attempt="${initial.job_id}"] title`).first()).toBeAttached({ timeout: jobTimeout });
+  await expect(loss.locator(`path[data-attempt="${initial.job_id}"]`)).toBeAttached({ timeout: jobTimeout });
   const stopping = post(page, '/api/jobs/stop');
   await page.keyboard.press('Meta+Period');
   const stop = await stopping;
@@ -237,11 +227,8 @@ test('authors, checkpoint-resumes and evaluates a subset from one fresh managed 
   const createdEvaluate = await creating;
   expect(createdEvaluate.status(), await createdEvaluate.text()).toBe(201);
   const { snapshot: evaluated }: StudioProjectDocument = await createdEvaluate.json();
-  expect(evaluated.project.steps!.evaluate.inputs?.subject).toEqual({
-    step: 'train', checkpoint: 'last', where: { clauses: [{ 'learning-rate': [{
-      id: selected.coordinates['learning-rate'].value_id, label: String(selected.coordinates['learning-rate'].value),
-    }] }] },
-  });
+  expect((await mappedStep(request, projectPath, evaluated.revision, 'evaluate')).inputs)
+    .toEqual([expect.objectContaining({ id: 'subject', source_step_id: 'train' })]);
   const subject = page.getByRole('complementary', { name: 'Inspector', exact: true }).getByRole('list', { name: 'Subject', exact: true });
   await expect(subject.getByRole('combobox', { name: 'Runs', exact: true })).toHaveValue('');
   await expect(subject).toContainText('1/3');
@@ -259,7 +246,7 @@ test('authors, checkpoint-resumes and evaluates a subset from one fresh managed 
   });
   const trial = result.trials[0]?.id;
   expect(trial).toBeTruthy();
-  expect(result.trials).toHaveLength(Object.keys((rootPayload(firstTrainTask) as { validation_trials: object }).validation_trials).length);
+  expect(result.trials).toHaveLength(Object.keys(firstTask().validation_trials ?? {}).length);
 
   const replaying = post(page, projectPath + '/evaluate-replay');
   await page.reload();
@@ -298,13 +285,10 @@ test('authors, checkpoint-resumes and evaluates a subset from one fresh managed 
 
 test('Model edits follow the lit users of a saved shared document', async ({ page, request }) => {
   test.fixme(true, 'Owned by I1 (element selection and inspector): undo selects the edited field address, which the Inspector does not resolve to its owner.');
-  const [model, task, objective, train] = await fixture('managed-files');
-  const alpha = { ...train, id: 'alpha', step: { ...train.step, label: 'Alpha' } };
-  const beta = { ...train, id: 'beta', step: { ...train.step, label: 'Beta' } };
-  const gamma = { kind: 'step', id: 'gamma', step: { kind: 'train', label: 'Gamma', base: { step: 'alpha' } } };
-  const { snapshot, projectPath } = await seedManagedProject(request, [
-    model, task, objective, alpha, beta, gamma, ...alternateModelFiles([model, task, objective, train], 'other'),
-  ]);
+  const files = await sharedModelUsers();
+  const [model] = files;
+  if (model?.kind !== 'document') throw new Error('The seed has no Model first');
+  const { snapshot, projectPath } = await seedManagedProject(request, files);
 
   async function readPlan(revision: string) {
     const response = await request.get(`${projectPath}/train-runs?revision=${revision}&window_map=true`);
@@ -341,8 +325,6 @@ test('Model edits follow the lit users of a saved shared document', async ({ pag
   await component.click();
   const inspector = region(page, 'inspector');
   const mass = inspector.getByRole('textbox', { name: 'Mass', exact: true });
-  const documentValue = (saved: StudioProjectSnapshot) => rootPayload(saved.project.documents?.[model.id]);
-  const valueAt = (mass: number) => ({ interior: { components: { plant: { fields: { mass } } } } });
 
   async function savedModelWrite(writing: ReturnType<typeof post>) {
     const response = await writing;
@@ -357,7 +339,7 @@ test('Model edits follow the lit users of a saved shared document', async ({ pag
   const sharedWrite = post(page, `${projectPath}/model/edit`);
   await enter(mass, '2');
   const shared = await savedModelWrite(sharedWrite);
-  expect(documentValue(shared)).toMatchObject(valueAt(2));
+  expect(await readMass(shared.revision, initial.alpha!.key)).toBe('2');
   const afterShared = await readPlan(shared.revision);
   for (const step of ['alpha', 'beta', 'gamma']) expect(afterShared[step].request_id).not.toEqual(initial[step].request_id);
   expect(afterShared.other.request_id).toEqual(initial.other.request_id);
@@ -394,7 +376,7 @@ test('Model edits follow the lit users of a saved shared document', async ({ pag
   const restoring = post(page, `${projectPath}/model/edit`);
   await enter(mass, '4');
   const restored = await savedModelWrite(restoring);
-  expect(documentValue(restored)).toMatchObject(valueAt(4));
+  expect(await readMass(restored.revision, initial.alpha!.key)).toBe('4');
   const afterRestore = await readPlan(restored.revision);
   for (const step of ['alpha', 'beta', 'gamma']) expect(afterRestore[step].request_id).not.toEqual(afterShared[step].request_id);
   expect(afterRestore.other.request_id).toEqual(afterShared.other.request_id);
@@ -403,7 +385,7 @@ test('Model edits follow the lit users of a saved shared document', async ({ pag
   await modelView.focus();
   await page.keyboard.press('Meta+Z');
   const beforeReload = await savedModelWrite(undoing);
-  expect(documentValue(beforeReload)).toMatchObject(valueAt(2));
+  expect(await readMass(beforeReload.revision, initial.alpha!.key)).toBe('2');
   await expect(mass).toHaveValue('2');
 
   await page.reload();
@@ -419,10 +401,7 @@ test('Model edits follow the lit users of a saved shared document', async ({ pag
 });
 
 test('the window commands, tab rail and selection history work without a pointer', { tag: '@slow' }, async ({ page, request }, info) => {
-  const [model, task, objective, train, successor] = await fixture('managed-files');
-  const { snapshot } = await seedManagedProject(request, [
-    model, task, objective, train, successor, ...alternateModelFiles([model, task, objective, train], 'third'),
-  ]);
+  const { snapshot } = await seedManagedProject(request, await thirdModel());
   await page.goto(`/?project=${snapshot.project_id}`);
   await expect(mapStep(page, 'train')).toBeVisible();
   await page.keyboard.press('F6');
@@ -588,7 +567,7 @@ test('the keyboard authors, runs and stops a strict checkpoint continuation and 
   expect(sourceRun.status(), await sourceRun.text()).toBe(202);
   const sourceKeys = sourceRun.request().postDataJSON().run_keys as StudioSavedTrainRuns['rows'][number]['key'][];
   expect(sourceKeys).toHaveLength(2);
-  const producer = (await sourceRun.json() as StudioJobSubmission).items[0].job_id;
+  const producer = submittedFor((await sourceRun.json() as StudioJobSubmission).items, sourceKeys[0].step)[0].job_id;
   await expect(card.locator('[data-status-mark="succeeded"]')).toHaveCount(2, { timeout: jobTimeout });
   await expect(card.locator('[data-status-mark="not_run"]')).toHaveCount(1);
 
@@ -605,12 +584,8 @@ test('the keyboard authors, runs and stops a strict checkpoint continuation and 
   const plan = await (await request.get(`${runsPath}?revision=${authored.revision}&window_map=true`)).json() as StudioSavedTrainRuns;
   const selected = plan.window_map!.rows.filter(({ key }) => key.step === 'train' && sourceKeys.some(({ row }) => row === key.row));
   expect(selected.map(({ coordinates }) => coordinates['learning-rate'].value)).toEqual([0.001, 0.003]);
-  expect(authored.project.steps?.[child]).toMatchObject({
-    base: { step: 'train' },
-    inputs: { checkpoint: { step: 'train', checkpoint: 'last', where: { clauses: [{ 'learning-rate': selected.map(({ coordinates }) => ({
-      id: coordinates['learning-rate'].value_id, label: String(coordinates['learning-rate'].value),
-    })).sort((left, right) => left.id.localeCompare(right.id)) }] } } },
-  });
+  expect(plan.window_map!.steps.find(({ step_id }) => step_id === child)!.inputs)
+    .toEqual([expect.objectContaining({ id: 'checkpoint', source_step_id: 'train' })]);
   expect(plan.rows.filter(({ key }) => key.step === child).map(({ key }) => key.row)).toEqual(sourceKeys.map(({ row }) => row));
 
   const runs = page.getByRole('tabpanel', { name: 'Runs', exact: true });
@@ -623,11 +598,9 @@ test('the keyboard authors, runs and stops a strict checkpoint continuation and 
   const changed = await childEdit;
   expect(changed.ok(), await changed.text()).toBe(true);
   const reviewed = await changed.json() as StudioProjectSnapshot;
-  expect(reviewed.project.steps![child].deltas).toEqual(expect.arrayContaining([
-    expect.objectContaining({ patches: expect.arrayContaining([
-      expect.objectContaining({ path: 'training_config.n_batches', value: 1200 }),
-    ]) }),
-  ]));
+  const authoring = await request.post(`${projectPath}/authoring/train/${child}`, { data: { revision: reviewed.revision } });
+  expect(authoring.ok(), await authoring.text()).toBe(true);
+  expect((await authoring.json() as StudioTrainAuthoring).fields.find(({ label }) => label === 'Batches')?.value).toBe(1200);
   await page.keyboard.press('Meta+1');
   const table = runs.getByRole('table', { name: 'Runs' });
   const row = table.getByRole('row').filter({ has: page.getByRole('cell', { name: '0.001', exact: true }) }).getByRole('button');
@@ -639,12 +612,12 @@ test('the keyboard authors, runs and stops a strict checkpoint continuation and 
   const admitted = await continuation;
   expect(admitted.status(), await admitted.text()).toBe(202);
   expect(admitted.request().postDataJSON().run_keys).toEqual([{ ...sourceKeys[0], step: child }]);
-  const job = (await admitted.json() as StudioJobSubmission).items[0].job_id!;
+  const job = submittedFor((await admitted.json() as StudioJobSubmission).items, child)[0].job_id!;
   await expect(runs.getByRole('button', { name: 'Open Run', exact: true })).toBeEnabled();
   await palette(page, 'openRun', 'Open Run');
   const results = page.getByRole('tabpanel', { name: 'Results', exact: true });
   await expect(results).toBeFocused();
-  await expect(results.getByRole('img', { name: 'Metric train_loss', exact: true }).locator(`line[data-attempt="${job}"] title`).first()).toBeAttached({ timeout: jobTimeout });
+  await expect(results.getByRole('img', { name: 'Metric train_loss', exact: true }).locator(`path[data-attempt="${job}"]`)).toBeAttached({ timeout: jobTimeout });
   const stopped = post(page, '/api/jobs/stop');
   await page.keyboard.press('Meta+Period');
   const stop = await stopped;

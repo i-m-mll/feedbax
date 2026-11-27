@@ -1,0 +1,2 @@
+[feedbax.plugins]
+sequence_method = sequence_method

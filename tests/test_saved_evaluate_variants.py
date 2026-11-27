@@ -128,7 +128,7 @@ def test_two_crossed_wire_insertions_compose_through_saved_plan(tmp_path):
         assert (after.target_node, after.target_port) == (original.target_node, original.target_port)
         scale = variant.graph.nodes[before.target_node]
         assert scale.type == "feedbax.Scale" and scale.params["scale"] == 0.5
-    reader = PlanJobReader(HostClient())
+    reader = PlanJobReader(HostClient(interpreter=None))
     reader.evaluation_parameters(plan, run)
 
 
@@ -182,7 +182,7 @@ def test_encoded_rollout_still_decodes_named_graph_variation():
 
     edits = {"heavy": _patch("graph.nodes.plant.params.mass", 2.0)}
     spec = EvaluationRequestSpec(evaluation_type=ROLLOUT_TYPE, params={
-        "seed": 731, "trial_policy": "paired", "trials": ["alpha"], "variation": edits,
+        "seed": 731, "trial_policy": "paired", "trial_set": {"kind": "conditions", "ids": ["alpha"]}, "variation": edits,
     })
     checkpoint = ProductRef(request_id="train:" + "a" * 64, role="checkpoint", select=LastMember())
     inputs = {"subject": (InputMember(key="default", reference=checkpoint),)}
@@ -354,7 +354,7 @@ def test_python_task_field_patch_respects_existing_variation_order_and_overlap()
     replace_task = _patch("task", selected.model_dump(mode="json"))
     edit_field = _patch("task.params.x", 0.7)
     with pytest.raises(ValueError, match="named edits overlap"):
-        RolloutParameters(seed=0, trial_policy="paired", trials=("0",),
+        RolloutParameters(seed=0, trial_policy="paired", trial_set={"kind": "sample", "count": 1},
                           variation={"select": replace_task, "field": edit_field})
     edits = tuple(OverridePatch.model_validate(patch) for patch in (replace_task, edit_field))
     components = new_application_registry_bundle().components

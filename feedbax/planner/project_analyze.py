@@ -21,6 +21,7 @@ from feedbax.contracts.analysis_document import (
     OperationElement,
     StepInput,
 )
+from feedbax.contracts.base import validation_failures
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.figure_document import (
     STORED_FIGURE_DOCUMENT_SCHEMA_ID,
@@ -411,7 +412,8 @@ class _Lowerer:
                     path, f"Operation {binding.producer_element!r} has no dataset product {reference.role!r}."
                 )
             ports.append(output)
-        if any(port != ports[0] for port in ports[1:]):
+        schema = ports[0].model_dump(exclude={"label"})
+        if any(port.model_dump(exclude={"label"}) != schema for port in ports[1:]):
             raise _ElementIssue(path, "Stacked operation outputs must have one dataset port.")
         entries = self._entries(inputs, path)
         labels = _fields(entries, path)
@@ -785,14 +787,14 @@ def lower_analyze(
         # Each figure validates below so a bad figure leaves its siblings plannable.
         document = AnalysisDocument[JsonValue].model_validate(payload)
     except ValidationError as error:
-        for item in error.errors(include_url=False, include_input=False):
-            location = item["loc"]
+        for failure in validation_failures(error):
+            location = failure.loc
             element = (
                 str(location[1])
                 if len(location) >= 2 and location[0] in ("operations", "views")
                 else None
             )
-            lower.problem(".".join(map(str, ("payload", *location))), item["msg"], element)
+            lower.problem(failure.path("payload"), failure.message, element)
         return lower.planned, lower.encoded, lower.problems, lower.figures, {}, {}
 
     lower.declarations = document.inputs

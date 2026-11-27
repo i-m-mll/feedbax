@@ -1,6 +1,6 @@
 """Exercise pending reuse with a reopened scheduler and exact retained products."""
 
-from dataclasses import asdict, replace
+from dataclasses import replace
 from datetime import UTC, datetime
 from hashlib import sha256
 import json
@@ -19,7 +19,8 @@ from feedbax.contracts.request_identity import encode_request
 from feedbax.contracts.request_refs import ContentRef, InputMember, ProductRef
 from feedbax.contracts.request_specs import AnalysisRequestSpec, RenderRequestSpec, ReportRequestSpec
 from feedbax.dataset import Dataset, Variable
-from feedbax.host.protocol import AdmissionItem, DeferredReuse, Edge, Job, Launch, LIGHT_ENTRYPOINT
+from feedbax.host.protocol import Edge, Job, Launch, LIGHT_ENTRYPOINT
+from feedbax.host.records import AdmissionItem, DeferredReuse
 from feedbax.host.store import Store
 from feedbax.host.light_jobs import AdmittedDeclaration, LightDelivery
 from feedbax.plugins.declarations import DistributionSource
@@ -39,7 +40,7 @@ def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, action):
     definition = OperationDefinition(
         key="fixture.series", owner="fixture", owner_version="1", label="Series", description="Test input",
         param_schema=[], parameter_json_schema={},
-        static_parameters=(), inputs={}, outputs={"series": DatasetOutputPort(schema_ids=(schema,))},
+        static_parameters=(), inputs={}, outputs={"series": DatasetOutputPort(label="Series", schema_ids=(schema,))},
     )
     admitted = AdmittedDeclaration(definition=definition, provider=DistributionSource("fixture", "fixture", "1"))
     series = store_request(blobs, encode_request(AnalysisRequestSpec(analysis_type="fixture.series", params={}), {}))
@@ -112,8 +113,8 @@ def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, action):
 
     old_series, old_plot = job("old-series", series, declaration=admitted), job("old-plot", plot, "old-series")
     store.admit("initial", [
-        asdict(AdmissionItem("series", old_series)),
-        asdict(AdmissionItem("plot", old_plot)),
+        AdmissionItem("series", old_series).to_payload(),
+        AdmissionItem("plot", old_plot).to_payload(),
     ], {})
     upstream = publish(old_series.id, series, series_product, {})
     retained = publish(old_plot.id, plot, figure_product, {series.id: upstream})
@@ -121,11 +122,11 @@ def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, action):
     new_series, new_plot = job("new-series", series, declaration=admitted), job("new-plot", plot, "new-series")
     dependent = job("report", report, new_plot.id)
     items = [
-        asdict(AdmissionItem("series", new_series)),
-        asdict(AdmissionItem("plot", new_plot, deferred_reuse=DeferredReuse(
-            old_plot.id, retained.model_dump(mode="json"), "selected", 2.0,
-        ))),
-        asdict(AdmissionItem("report", dependent)),
+        AdmissionItem("series", new_series).to_payload(),
+        AdmissionItem("plot", new_plot, deferred_reuse=DeferredReuse(
+            old_plot.id, retained, "selected", 2.0,
+        )).to_payload(),
+        AdmissionItem("report", dependent).to_payload(),
     ]
     record = {"project": "project", "deferred_projection": AdmissionProjection.capture(
         {"project": tmp_path}, (), {},
@@ -138,7 +139,7 @@ def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, action):
         store.stop([new_plot.id], "force")
     elif action == "rerun":
         attached = store.admit("force", [
-            asdict(AdmissionItem("plot", replace(new_plot, id="forced-plot"), force_execution=True)),
+            AdmissionItem("plot", replace(new_plot, id="forced-plot"), force_execution=True).to_payload(),
         ], {})
         assert attached["items"][0]["job_id"] == new_plot.id
     elif action == "file_changed":

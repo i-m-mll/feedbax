@@ -311,12 +311,14 @@ class ModelAttachmentDefaults(StrictModel):
 
 class ModelPortProjection(StrictModel):
     address: ModelAddress
+    label: str
     type: SignalType
     readers: tuple[str, ...] = ()
 
 
 class ModelPhysicalPortProjection(StrictModel):
     address: ModelAddress
+    label: str
     type: PhysicalPortType
 
 
@@ -377,6 +379,8 @@ class ModelProjection(StrictModel):
 
     ports: tuple[ModelPortProjection, ...] = ()
     physical_ports: tuple[ModelPhysicalPortProjection, ...] = ()
+    step_seconds: float | None = None
+    """The projected Model's Step, which its times are shown under, when it resolves to a number."""
     delay_steps: dict[str, int | None] = Field(default_factory=dict)
     task_signals: tuple[ModelTaskSignal, ...] = ()
     task_inputs: tuple[ModelTaskInput, ...] = ()

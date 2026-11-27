@@ -1,11 +1,17 @@
 """Check browser seeds with Studio's native file creation and registered writer."""
 
 from dataclasses import dataclass
+from functools import cache
 from importlib import import_module
+import json
 from pathlib import Path
 import re
+import shutil
+import subprocess
+import tempfile
 
 import pytest
+from pydantic import ValidationError
 from fastapi.testclient import TestClient
 
 from feedbax.application.project_writer import dump_text_project
@@ -24,9 +30,12 @@ from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.studio_project import CreateNamedDocument, PresentationDocument, StudioProjectCreateFiles
 from feedbax.desktop.release import AppPaths
+from feedbax.examples import load_shipped_projects
 from feedbax.host import HostClient
+from feedbax.planner.project_plan import compile_project
 from feedbax.web.app import create_app
 from tests.support.browser_seed_actions import FileSeed, FolderSeed, HomeSeed, NonSeed
+from tests.support.hang import HANG_SECONDS
 
 
 _REPO = Path(__file__).resolve().parents[1]
@@ -85,6 +94,21 @@ def _member_bytes(files: dict[str, bytes]) -> dict[str, bytes]:
     return {name: data for name, data in files.items() if name.startswith(("documents/", "steps/"))}
 
 
+def _check_planned_requests(project: Project, *, require_runnable: bool = False) -> None:
+    plan = compile_project(project)
+    if require_runnable:
+        assert plan.requests and not plan.diagnostics, plan.diagnostics
+    # A seed can intentionally leave an unfinished step. Every request that Plan does
+    # produce still has to be readable by routes that sample trials or open results.
+    for request_id, data in plan.requests.items():
+        assert decode_request(data, plan.documents.__getitem__).id == request_id
+
+
+@pytest.mark.parametrize("name", tuple(load_shipped_projects()))
+def test_shipped_example_requests_can_be_read(name):
+    _check_planned_requests(load_shipped_projects()[name], require_runnable=True)
+
+
 def _create_files(root: Path, registries: StoredRegionRegistries, files: object) -> dict[str, bytes]:
     request = StudioProjectCreateFiles.model_validate({"revision": "0" * 64, "files": files})
     documents = {file.id: file.document for file in request.files if isinstance(file, CreateNamedDocument)}
@@ -96,6 +120,7 @@ def _create_files(root: Path, registries: StoredRegionRegistries, files: object)
     )
     reopened = parse_text_project_files(root, written)
     assert written == _write(registries, reopened)
+    _check_planned_requests(reopened.project)
     return _member_bytes(written)
 
 
@@ -138,7 +163,45 @@ def test_browser_python_seed(action, arguments, registries, tmp_path):
         arguments = (*(() if action.fixed_project else (name,)), *arguments)
         action.command(str(home), *arguments)
         root = AppPaths.resolve(instance_root=home).web / "projects" / name
+        if action.damage is not None:
+            with pytest.raises(ValidationError):
+                _write(registries, read_text_project_snapshot(root))
+            return
     _verify_folder(registries, root)
+
+
+def _dump_seeds(*arguments: str) -> object:
+    bun = shutil.which("bun")
+    assert bun, "The seed gate builds the TypeScript seeds with Bun."
+    done = subprocess.run(
+        [bun, "scripts/dump-seeds.ts", *arguments], cwd=_REPO / "web", capture_output=True, text=True, timeout=HANG_SECONDS,
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+@cache
+def _typescript_seed_plan() -> dict:
+    return _dump_seeds("bases")
+
+
+@cache
+def _typescript_seeds() -> dict[str, object]:
+    bases = {}
+    for base in _typescript_seed_plan()["bases"]:
+        action = import_module(base["module"]).ACTIONS[base["action"]]
+        assert isinstance(action, FileSeed), f"{base['module']}:{base['action']} is not a file seed."
+        key = json.dumps([base["module"], base["action"], *base["arguments"]], separators=(",", ":"))
+        bases[key] = json.loads(json.dumps(action.command(*base["arguments"])))
+    with tempfile.NamedTemporaryFile("w", suffix=".json") as given:
+        json.dump(bases, given)
+        given.flush()
+        return _dump_seeds("files", given.name)
+
+
+@pytest.mark.parametrize("name", _typescript_seed_plan()["samples"])
+def test_browser_typescript_seed(name, registries, tmp_path):
+    _create_files(tmp_path, registries, _typescript_seeds()[name])
 
 
 @dataclass(frozen=True)
@@ -191,7 +254,7 @@ def test_browser_evaluate_expression_argument_survives_repair(tmp_path):
         project_id = snapshot["project_id"]
         route = f"/api/projects/{project_id}"
         for file in files():
-            reply = client.post(f"{route}/files", json={"revision": snapshot["revision"], "file": file})
+            reply = client.post(f"{route}/files", json={"revision": snapshot["revision"], "files": [file]})
             assert reply.status_code == 201, reply.text
             snapshot = reply.json()["snapshot"]
 

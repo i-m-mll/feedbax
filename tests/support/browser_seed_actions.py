@@ -25,6 +25,8 @@ class HomeSeed:
     cases: _Cases = ((),)
     fixed_project: str | None = None
     """A command that accepts just a home uses this project name itself."""
+    damage: str | None = None
+    """What the seed writes that Feedbax's writer refuses, as a hand-edited file would; the folder must then be refused."""
 
 
 @dataclass(frozen=True)

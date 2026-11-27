@@ -54,7 +54,7 @@ from feedbax.contracts.acausal import (
     SpatialMusclePath,
     SpatialSite,
 )
-from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
+from feedbax.contracts.artifact_custody import ContentObjectRef, PortableContentObjectRef, StoreTransferProgress
 from feedbax.contracts.execution_target import (
     CloseWhenIdle, ExecutionTargets, HostRuntime, KeepOpen, LocalTarget, LocalTargetProfile, OffTarget, OpeningObservation, ReadyTarget,
     SessionTarget, SessionTargetProfile, TargetOption, TargetRealization, UnreachableTarget,
@@ -173,7 +173,6 @@ from feedbax.contracts.studio_api import (
     TrainingTrajectoryPayload,
 )
 from feedbax.contracts.base import ParentRef
-from feedbax.contracts.method_checkpoint import TrainMetricUpdate
 from feedbax.contracts.receipt_validity import ReceiptValidity, ValidityAcceptance, ValidityAction
 from feedbax.contracts.jobs import (
     JobError,
@@ -186,6 +185,8 @@ from feedbax.contracts.jobs import (
     StudioJobEvent,
     StudioJobEventHistory,
     StudioTrainMetricHistory,
+    StudioTrainMetricSeries,
+    TrainMetricValue,
     StudioJobResumeRequest,
     StudioJobSnapshot,
     StudioUnreadableJob,
@@ -436,11 +437,11 @@ from feedbax.contracts.studio_project import (
     StudioMemberName,
     StudioMemberNameRequest,
     StudioPresentationWrite,
-    StudioProjectCreateFile,
     StudioProjectCreateFiles,
     StudioProjectDocument,
     StudioProjectExamples,
     StudioProjectList,
+    StudioOpenedFolder,
     StudioProjectNew,
     StudioProjectPlanChanged,
     StudioProjectPatch,
@@ -466,12 +467,13 @@ from feedbax.contracts.training_document import TrainingDocument
 from feedbax.contracts.request_specs import DocumentTrainingConfig, SynthesisRequestSpec, TrainContinuation, TrialDocuments
 from feedbax.contracts.synthesis import SynthesisStepPayload
 from feedbax.contracts.task_document import (
-    BLANK_STORED_TASK, BLANK_TASK, STORED_TASK_DOCUMENT_SCHEMA_ID, PythonTaskSelection, StoredTaskDocument,
-    TaskDocument,
+    BLANK_STORED_TASK, BLANK_TASK, STORED_TASK_DOCUMENT_SCHEMA_ID, PythonTaskSelection, SetInterventionKey,
+    StoredTaskDocument, TaskDocument,
 )
 from feedbax.contracts.studio_trials import (
+    StudioDocumentChoice, StudioDocumentChoiceRequest,
     StudioRelatePoint, StudioRelatePort, StudioTrialAuthoring, StudioTrialAuthoringRequest,
-    StudioTrialExpressionMenuRequest, StudioTrialRelate,
+    StudioTrialExpressionMenuRequest, StudioTrialRelate, StudioTrialStructureDraw, StudioTrialStructureRequest,
 )
 from feedbax.contracts.studio_checkpoint_rule import StudioCheckpointRuleEdit, StudioCheckpointRuleRequest
 from feedbax.contracts.studio_subset import (
@@ -498,7 +500,7 @@ JOB_MODELS = (
     StudioEventWatermark,
     StudioJobEvent,
     StudioJobEventHistory,
-    TrainMetricUpdate,
+    StudioTrainMetricSeries,
     StudioTrainMetricHistory,
     StudioJobResumeRequest,
     StudioJobSnapshot,
@@ -554,6 +556,7 @@ AUTHORED_CONTRACT_MODELS = (
     StoredModelDocument,
     SetDocument,
     SetEntry,
+    SetInterventionKey,
     PythonTaskSelection,
     ObjectiveDocument,
     Window,
@@ -570,7 +573,11 @@ AUTHORED_CONTRACT_MODELS = (
     StudioLoadedModelImportResult,
     StudioTrialAuthoring,
     StudioTrialAuthoringRequest,
+    StudioDocumentChoiceRequest,
+    StudioDocumentChoice,
     StudioTrialExpressionMenuRequest,
+    StudioTrialStructureRequest,
+    StudioTrialStructureDraw,
     ExpressionPartSite,
     StudioTrialRelate,
     StudioRelatePoint,
@@ -612,11 +619,11 @@ AUTHORED_CONTRACT_MODELS = (
     StudioMemberName,
     StudioMemberNameRequest,
     StudioPresentationWrite,
-    StudioProjectCreateFile,
     StudioProjectCreateFiles,
     StudioProjectDocument,
     StudioProjectExamples,
     StudioProjectList,
+    StudioOpenedFolder,
     StudioProjectNew,
     StudioProjectPlanChanged,
     StudioProjectWindowMap,
@@ -762,6 +769,7 @@ MODEL_TYPES: list[type[BaseModel]] = [
     RootFinderSpec,
     SolverConfigSpec,
     ContentObjectRef,
+    PortableContentObjectRef,
     SpatialSite,
     SpatialMusclePath,
     MuJoCoAssetBinding,
@@ -1150,6 +1158,8 @@ def ts_type(annotation: Any) -> str:
 
     if annotation is ModelSignalSource:
         return "ModelSignalSource"
+    if annotation is TrainMetricValue:
+        return "TrainMetricValue"
     annotation = _unwrap_annotated(_wire_annotation(annotation))
     if annotation is Any:
         return "unknown"
@@ -1268,6 +1278,8 @@ def zod_schema(
     metadata = _unique_metadata(annotation_metadata + field_metadata)
     if annotation is ModelSignalSource:
         return "ModelSignalSourceSchema"
+    if annotation is TrainMetricValue:
+        return "trainMetricValueSchema"
     annotation = _unwrap_annotated(annotation)
     if annotation is Any:
         return "z.unknown()"
@@ -1342,6 +1354,8 @@ def zod_schema(
 
 
 def emit_interface(model: type[BaseModel]) -> str:
+    if model.__pydantic_root_model__:
+        return f"export type {model.__name__} = {ts_type(model.model_fields['root'].annotation)};"
     hints = model_type_hints(model)
     lines = [f"export interface {model.__name__} {{"]
     for name, field in model.model_fields.items():
@@ -1356,6 +1370,10 @@ def emit_interface(model: type[BaseModel]) -> str:
 
 def emit_schema(model: type[BaseModel]) -> str:
     _validate_model_validator_projection(model)
+    if model.__pydantic_root_model__:
+        field = model.model_fields["root"]
+        schema = zod_schema(field.annotation, field=field, context=model.__name__)
+        return f"export const {model.__name__}Schema: z.ZodType<{model.__name__}> = {schema};"
     hints = model_type_hints(model)
     lines = [
         f"export const {model.__name__}Schema: z.ZodType<{model.__name__}> = z.lazy(() =>",
@@ -1468,9 +1486,14 @@ def model_type_hints(model: type[BaseModel]) -> dict[str, Any]:
 def model_dependencies(model: type[BaseModel]) -> tuple[type[BaseModel], ...]:
     """Return Pydantic models referenced by a generated model's fields."""
     dependencies: list[type[BaseModel]] = []
+    visited: dict[int, Any] = {}
 
     def collect(annotation: Any) -> None:
         annotation = _alias_value(_wire_annotation(annotation))
+        # A recursive alias such as TrainMetricValue names itself; each annotation is read once.
+        if id(annotation) in visited:
+            return
+        visited[id(annotation)] = annotation
         if isinstance(annotation, type) and issubclass(annotation, BaseModel):
             if annotation is not model and annotation not in dependencies:
                 dependencies.append(annotation)
@@ -1500,7 +1523,7 @@ def generate() -> str:
         for model in (
             AcausalGraphSpec,
             ComponentSpec,
-            ContentObjectRef,
+            PortableContentObjectRef,
             GraphMetadata,
             MuJoCoAssetBinding,
             PlanarDynamicsSpec,
@@ -1539,14 +1562,26 @@ def generate() -> str:
         "const jsonArray = z.array(jsonValueSchema);\n"
         "const jsonObject = z.record(jsonString, jsonValueSchema);\n"
         "const invalidJsonValue = z.never({ invalid_type_error: 'Expected a JSON value' });\n"
-        "export type ParamValue = JsonPrimitive | unknown[] | Record<string, unknown>;\n\n"
+        "export type ParamValue = JsonPrimitive | unknown[] | Record<string, unknown>;\n"
+        "export type TrainMetricValue = number | null | TrainMetricValue[];\n"
+        "function isTrainMetricValue(value: unknown): value is TrainMetricValue {\n"
+        "  return value === null || (typeof value === 'number' ? Number.isFinite(value)\n"
+        "    : Array.isArray(value) && value.every(isTrainMetricValue));\n"
+        "}\n"
+        "class TrainMetricValueSchema extends z.ZodType<TrainMetricValue> {\n"
+        "  _parse(input: z.ParseInput): z.ParseReturnType<TrainMetricValue> {\n"
+        "    return isTrainMetricValue(input.data) ? z.OK(input.data) : trainMetricValueRefusal._parse(input);\n"
+        "  }\n"
+        "}\n"
+        "const trainMetricValueSchema: z.ZodType<TrainMetricValue> = new TrainMetricValueSchema({});\n"
+        "const trainMetricValueRefusal: z.ZodType<TrainMetricValue> = z.union([jsonNumber, jsonNull, z.array(trainMetricValueSchema)]);\n\n"
         f"{interfaces}\n\n"
         f"{authored_types}\n\n"
         f"export const acausalReportDefaults = {json.dumps(acausal_report_defaults, indent=2)};\n\n"
         f"export const blankTask = {json.dumps(BLANK_TASK.model_dump(mode='json'), indent=2)};\n"
-        f"export const blankStoredModel = {json.dumps(stored_project_value(blank_stored_model), indent=2)};\n"
-        f"export const blankStoredTask = {json.dumps(stored_project_value(BLANK_STORED_TASK), indent=2)};\n"
-        f"export const blankStoredObjective = {json.dumps(stored_project_value(blank_stored_objective), indent=2)};\n\n"
+        f"export const blankStoredModel = {json.dumps(stored_project_value(blank_stored_model), indent=2)} as const satisfies StoredModelDocument;\n"
+        f"export const blankStoredTask = {json.dumps(stored_project_value(BLANK_STORED_TASK), indent=2)} as const satisfies StoredTaskDocument;\n"
+        f"export const blankStoredObjective = {json.dumps(stored_project_value(blank_stored_objective), indent=2)} as const satisfies StoredObjectiveDocument;\n\n"
         f"export const modelDocumentSchemaId = {json.dumps(STORED_MODEL_DOCUMENT_SCHEMA_ID)};\n"
         f"export const taskDocumentSchemaId = {json.dumps(STORED_TASK_DOCUMENT_SCHEMA_ID)};\n"
         f"export const objectiveDocumentSchemaId = {json.dumps(STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID)};\n"

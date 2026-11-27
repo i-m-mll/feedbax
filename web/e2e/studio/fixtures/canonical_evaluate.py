@@ -93,11 +93,41 @@ def seed(home: str, project_id: str):
     return _seed(home, project_id, _evaluation_project())
 
 
+def seed_stated_objectives(home: str, project_id: str):
+    """The evaluation project with two more Objective documents: `Score`, its effort term weighed twice, and `Unscored`,
+    whose effort term measures an output the Model does not have."""
+    raw = _evaluation_project()
+    score = deepcopy(raw["documents"]["objective"])
+    score["label"] = "Score"
+    score["payload"]["terms"]["effort"]["weight"] = 2
+    unscored = deepcopy(raw["documents"]["objective"])
+    unscored["label"] = "Unscored"
+    unscored["payload"]["terms"]["effort"]["measure"] = "sqnorm(outputs.absent)"
+    raw["documents"].update({"score": score, "unscored": unscored})
+    return _seed(home, project_id, raw)
+
+
 def seed_eight_trials(home: str, project_id: str):
     """The evaluation project with a task of eight validation trials, which the baseline records every one of."""
     raw = _evaluation_project()
     task = raw["documents"]["task"]["payload"]
     task["validation_trials"] = dict(islice(task["validation_trials"].items(), 8))
+    return _seed(home, project_id, raw)
+
+
+def seed_own_trials(home: str, project_id: str):
+    """The evaluation project with an Evaluate `trials` over the Train's checkpoints whose own Task, `Short task`, has the
+    first two of the task's validation trials."""
+    raw = _evaluation_project()
+    task = deepcopy(raw["documents"]["task"])
+    task["label"] = "Short task"
+    task["payload"]["validation_trials"] = dict(islice(task["payload"]["validation_trials"].items(), 2))
+    raw["documents"]["short-task"] = task
+    baseline = raw["steps"]["baseline"]
+    raw["steps"]["trials"] = baseline | {
+        "label": "Trials", "sweep": {"axes": {"subject": {"input": "subject"}}},
+        "base": {"inline": baseline["base"]["inline"] | {"trial_documents": {"task": {"document": "short-task"}}}},
+    }
     return _seed(home, project_id, raw)
 
 
@@ -287,7 +317,7 @@ def seed_series_variants(home: str):
     project = Project.model_validate({
         "documents": {file["id"]: file["document"] for file in documents},
         "steps": {"train": train["step"], "evaluate": evaluation},
-        "sweep": {"rows": {"base": {}, "comparison": {"from": "base"}}},
+        "sweep": {"rows": {"base": {"label": "Baseline"}, "comparison": {"from": "base", "label": "Comparison"}}},
     })
     project_id = "series-variants"
     root = AppPaths.resolve(instance_root=Path(home)).web / "projects" / project_id
@@ -301,7 +331,7 @@ def seed_series_variants(home: str):
 
 
 def train_measures(home: str, project: str, metric: str, *attempts: str):
-    host = HostClient(AppPaths.resolve(instance_root=Path(home)).host)
+    host = HostClient(AppPaths.resolve(instance_root=Path(home)).host, interpreter=None)
     jobs = {job["id"]: job for job in host.jobs_snapshot(project=project, start_host=False)["jobs"]}
     values = {}
     for attempt in attempts:
@@ -318,7 +348,7 @@ def train_measures(home: str, project: str, metric: str, *attempts: str):
 def observe(home: str, project: str, revision: str, trial_index: str):
     paths = AppPaths.resolve(instance_root=Path(home))
     folders = ProjectFolderService(paths.web / "projects")
-    jobs = JobService(HostClient(paths.host), new_application_registry_bundle())
+    jobs = JobService(HostClient(paths.host, interpreter=None), new_application_registry_bundle())
     view = ProjectPlanService(folders, jobs).read(project, revision=revision)
     variable = state_key("plant", "effector/position")
     trial = int(trial_index)
@@ -393,6 +423,8 @@ def observe(home: str, project: str, revision: str, trial_index: str):
 ACTIONS = {
     "seed": HomeSeed(seed),
     "seed-eight-trials": HomeSeed(seed_eight_trials),
+    "seed-stated-objectives": HomeSeed(seed_stated_objectives),
+    "seed-own-trials": HomeSeed(seed_own_trials),
     "seed-sixty-four-trials": HomeSeed(seed_sixty_four_trials),
     "seed-two-replicates": HomeSeed(seed_two_replicates),
     "seed-mean-conditions": HomeSeed(seed_mean_conditions),

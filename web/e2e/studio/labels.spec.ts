@@ -1,23 +1,20 @@
 import { expect, test } from './fixtures/studio';
 import type { Page } from '@playwright/test';
-import type {
-  AnalysisDocument, StudioProjectDocument, StudioProjectSnapshot, StudioSavedTrainRuns,
-} from '../../src/generated/studioContracts';
+import { analysisDocumentSchemaId, type StudioProjectDocument, type StudioProjectSnapshot, type StudioSavedTrainRuns } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
-import { rootPayload } from './fixtures/rootPayload';
+import { payloadOf, stepKeys, storedStep } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
 const tab = (page: Page, name: string) => page.getByRole('tab', { name, exact: true });
 
-test('Rename labels a step, an operation and a figure; Change Key rewrites the Report and dims a held key', async ({ page, request, studio }) => {
+test('Rename labels a step and an operation and changes no key, reference or request', async ({ page, request, studio }) => {
   const module = 'web.e2e.studio.fixtures.managed_report';
   const project = JSON.parse(await runProjectFixture(module, 'seed_labels', studio.home, 'labels'));
   const path = '/api/projects/' + project;
   const analysis = page.getByRole('tabpanel', { name: 'Analysis', exact: true });
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  const graph = (saved: StudioProjectSnapshot) =>
-    rootPayload(saved.project.documents?.['velocity-analysis']) as unknown as AnalysisDocument;
+  const graph = (saved: StudioProjectSnapshot) => payloadOf(saved, 'velocity-analysis', analysisDocumentSchemaId);
+  const reportInputs = (saved: StudioProjectSnapshot) => storedStep(saved, 'report')?.inputs;
 
   async function snapshot() {
     const response = await request.get(path + '/open');
@@ -27,10 +24,10 @@ test('Rename labels a step, an operation and a figure; Change Key rewrites the R
   async function requests(revision: string) {
     return JSON.parse(await runProjectFixture(module, 'requests', studio.home, project, revision));
   }
-  async function reportProblems(revision: string) {
+  async function problems(revision: string) {
     const response = await request.get(path + '/train-runs', { params: { revision, window_map: 'true' } });
     expect(response.ok(), await response.text()).toBe(true);
-    return (await response.json() as StudioSavedTrainRuns).window_map!.problems.filter(({ step }) => step === 'report');
+    return (await response.json() as StudioSavedTrainRuns).window_map!.problems.map(({ code, step }) => ({ code, step }));
   }
   /** Waits for the member command `action` sends and returns the project it leaves. */
   async function member(action: () => Promise<unknown>) {
@@ -49,15 +46,16 @@ test('Rename labels a step, an operation and a figure; Change Key rewrites the R
   await page.goto('/?project=' + encodeURIComponent(project));
   const before = await snapshot();
   const identities = await requests(before.revision);
-  expect(await reportProblems(before.revision)).toEqual([]);
+  const unchanged = await problems(before.revision);
+  expect(unchanged.filter(({ step }) => step === 'report')).toEqual([]);
 
   await mapStep(page, 'analyze').click();
   await mapStep(page, 'analyze').press('F2');
   const stepName = page.locator('[data-map-step="analyze"]').getByRole('textbox', { name: 'Rename Analyze', exact: true });
   const labelled = await member(() => stepName.fill('Velocity').then(() => stepName.press('Enter')));
-  expect(labelled.project.steps?.analyze.label).toBe('Velocity');
-  expect(Object.keys(labelled.project.steps ?? {}).sort()).toEqual(Object.keys(before.project.steps ?? {}).sort());
-  expect(labelled.project.steps?.report.inputs).toEqual(before.project.steps?.report.inputs);
+  expect(storedStep(labelled, 'analyze')?.label).toBe('Velocity');
+  expect(stepKeys(labelled).sort()).toEqual(stepKeys(before).sort());
+  expect(reportInputs(labelled)).toEqual(reportInputs(before));
   expect(await requests(labelled.revision)).toEqual(identities);
   await expect(page.locator('[data-map-step="analyze"]').getByText('Velocity', { exact: true })).toBeVisible();
 
@@ -69,29 +67,7 @@ test('Rename labels a step, an operation and a figure; Change Key rewrites the R
   const operation = await member(() => operationName.fill('Summary').then(() => operationName.press('Enter')));
   expect(graph(operation).operations?.summarize.label).toBe('Summary');
   expect(await requests(operation.revision)).toEqual(identities);
-  expect(operation.project.steps?.report.inputs).toEqual(before.project.steps?.report.inputs);
-  expect(await reportProblems(operation.revision)).toEqual([]);
+  expect(reportInputs(operation)).toEqual(reportInputs(before));
+  expect(await problems(operation.revision)).toEqual(unchanged);
   await expect(analysis.getByRole('group', { name: 'Select Summary', exact: true })).toBeVisible();
-
-  await canvasMenu('Summary', 'Change Key');
-  const operationKey = inspector.getByRole('textbox', { name: 'Change Key Summary', exact: true });
-  await expect(operationKey).toBeFocused();
-  await operationKey.fill('held');
-  await expect(operationKey).toHaveAttribute('aria-invalid', 'true');
-  await operationKey.press('Enter');
-  await expect(operationKey).toBeFocused();
-  await operationKey.press('Escape');
-  expect((await snapshot()).revision).toBe(operation.revision);
-
-  await canvasMenu('Summary', 'Change Key');
-  const rekeyed = await member(() => operationKey.fill('summary').then(() => operationKey.press('Enter')));
-  expect(Object.keys(graph(rekeyed).operations ?? {}).sort()).toEqual(['align', 'summary']);
-  expect(graph(rekeyed).views?.profile.inputs.summary).toEqual({ element: 'summary', product: 'summary' });
-  expect(await reportProblems(rekeyed.revision)).toEqual([]);
-
-  await canvasMenu('Profile', 'Change Key');
-  const figureKey = inspector.getByRole('textbox', { name: 'Change Key Profile', exact: true });
-  const figure = await member(() => figureKey.fill('velocity-profile').then(() => figureKey.press('Enter')));
-  expect(figure.project.steps?.report.inputs?.velocity_summary).toMatchObject({ step: 'analyze', element: 'velocity-profile' });
-  expect(await reportProblems(figure.revision)).toEqual([]);
 });

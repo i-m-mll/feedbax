@@ -10,10 +10,10 @@ import psutil
 import pytest
 
 from feedbax.desktop.release import AppPaths
-from feedbax.host import HostClient, HostError
+from feedbax.host import HostClient, HostError, require_matching_host
+from feedbax.host import client as host_client
 from feedbax.host.io import OWNER_ENV
 from feedbax.host.source import host_source
-from scripts import studio_dev
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import HELD_UNTIL_STOPPED, wait_until
 
@@ -26,16 +26,16 @@ def _free_port() -> int:
         return probe.getsockname()[1]
 
 
-def test_studio_refuses_a_host_with_different_source_bytes(host, monkeypatch):
+def test_a_host_of_different_source_bytes_is_refused(host, monkeypatch):
+    """Caught: a client planning with one Feedbax while a Host of another computes."""
     launched = host.ping()
     assert launched["source"] == host_source()
-    studio_dev.require_matching_host(host)
-    monkeypatch.setattr(studio_dev, "host_source", lambda: {**host_source(), "sha256": "0" * 64})
+    require_matching_host(host)
+    monkeypatch.setattr(host_client, "host_source", lambda: {**host_source(), "sha256": "0" * 64})
 
-    with pytest.raises(SystemExit) as error:
-        studio_dev.require_matching_host(host)
-    assert f"Host PID {launched['pid']}" in str(error.value)
-    assert str(REPO / "feedbax") in str(error.value)
+    with pytest.raises(HostError) as error:
+        require_matching_host(host)
+    assert error.value.code == "source_differs"
     assert host.ping() == launched
 
 
@@ -55,7 +55,7 @@ def test_a_test_launcher_and_its_host_exit_with_the_test_runner(tmp_path):
             cwd=REPO, env=os.environ | {OWNER_ENV: str(runner.pid)}, stdout=log, stderr=log,
         )
     try:
-        host = HostClient(AppPaths.resolve(instance_root=home).host)
+        host = HostClient(AppPaths.resolve(instance_root=home).host, interpreter=None)
         host.prohibit_start()
 
         def answering():

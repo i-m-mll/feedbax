@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from feedbax.compiler.graph import ExecutableGraph, GraphCompilationError, GraphDocument, GraphResolution, realize_graph, resolve_graph
-from feedbax.compiler.model_document import ModelCompilationProblem, lower_model_document
+from feedbax.compiler.model_document import ModelCompilationProblem, lower_model_document, model_input_relay
 from feedbax.execution.trial_resolution import PreparedTrialExecution, declared_model_input_prototypes, resolve_trial_execution
 from feedbax.contracts.expression_values import Problem, ProblemCode
 from feedbax.contracts.model_input import CheckpointModelSource, InitialModelSource, ModelSource, SynthesizedModelSource
@@ -15,6 +15,7 @@ from feedbax.contracts.model_occurrence import graph_leaf_specs
 from feedbax.contracts.model_values import scalar_source_parameters
 from feedbax.contracts.project import json_pointer_parts
 from feedbax.contracts.semantic_values import semantic_key
+from feedbax.contracts.trial_bindings import TrainingInputDriver
 from feedbax.objectives.document import ObjectiveUse
 from feedbax.runtime._graph_key_schedule import model_initialization_key
 from feedbax.host.model_archive import read_fitted_imported_replicas
@@ -119,6 +120,18 @@ def reconstruct_model(
         elif (slot.tree, slot.encoding) != (source.tree, source.encoding):
             raise ModelCheckpointError("/model", "model slot differs from its authenticated source")
         definition = source.initial
+        if isinstance(source, ImportedModelWeights) and template is not None:
+            graph = template.resolved.graph if isinstance(template, ExecutableGraph) else template.graph
+            for port in definition.document.ports.inputs:
+                if port.default is None:
+                    continue
+                relay = model_input_relay(port.id)
+                archived, paired = slot.graph.nodes.get(relay), graph.nodes.get(relay)
+                if archived is not None and paired is not None and archived.type != paired.type:
+                    # Authenticate the original binding before restoring values into the Task's binding.
+                    variant = variant or template
+                    template = None
+                    break
         if template is None:
             graph = slot.graph
             if isinstance(source, ImportedModelWeights):
@@ -186,13 +199,14 @@ def prepare_model_task(
     objective_use: ObjectiveUse = ObjectiveUse.TRAIN,
     input_bindings: Mapping[str, str | None] | None = None,
     graph_override: GraphSpec | None = None,
+    input_driver: TrainingInputDriver | None = None,
 ) -> PreparedModelTask | tuple[Problem, ...]:
     """Pair a source with task-derived prototypes and its optional objective."""
     definition = source if isinstance(source, InitialModelSource) else source.initial
     resolved = resolve_trial_execution(
         definition.document, task, registry.components, registry.expression_functions,
         python_tasks=registry.python_tasks, objective=objective, objective_use=objective_use,
-        input_bindings=input_bindings, graph_override=graph_override,
+        input_bindings=input_bindings, graph_override=graph_override, input_driver=input_driver,
     )
     if isinstance(resolved, tuple):
         return resolved

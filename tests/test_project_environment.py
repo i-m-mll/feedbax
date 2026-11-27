@@ -8,10 +8,11 @@ import sys
 
 from fastapi.testclient import TestClient
 
+from tests.support.launcher import OpenedInPlace
 from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web.app import create_app
 from tests.support.environment_project import (
-    OPERATION, PACKAGE_SOURCE, environment_project, rollout_project, trained_project, write_project,
+    OPERATION, PACKAGE_SOURCE, authored_model_project, environment_project, rollout_project, trained_project, write_project,
 )
 from tests.support.hang import HANG_SECONDS
 
@@ -58,12 +59,28 @@ def test_a_model_component_from_a_package_it_cannot_load_is_the_same_one_problem
     assert {problem["step"] for problem in problems if problem["code"] == "missing_package"} == {"train"}
 
 
+def test_an_authored_model_with_a_component_it_cannot_load_is_the_same_one_problem(host, tmp_path, monkeypatch):
+    """Caught: an Evaluate of an untrained Model reading "unknown leaf type" instead of naming the component's package."""
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    write_project(tmp_path / "projects" / "authored", authored_model_project())
+    with TestClient(create_app(projects_dir=tmp_path / "projects", automatic_run="off")) as client:
+        plan = _window_map(client, "authored")
+    problems = plan["window_map"]["problems"]
+    assert [(problem["code"], problem["package"]) for problem in problems if problem["step"] is None] == [
+        ("package_unavailable", "environment_fixture"),
+    ]
+    assert {problem["code"] for problem in problems if problem["step"] == "rollout"} == {"missing_package"}
+    assert {row["status"] for row in plan["window_map"]["rows"]} == {"cannot_run"}
+
+
 def test_a_project_without_an_environment_is_told_so(host, tmp_path, monkeypatch):
     """Caught: a project outside any uv project is told to install a package, which nothing would ever load."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     folder = write_project(tmp_path / "loose", rollout_project(OPERATION))
     assert not any((directory / "pyproject.toml").exists() for directory in (folder, *folder.parents))
-    with TestClient(create_app(projects_dir=tmp_path / "projects", automatic_run="off", open_folder=folder)) as client:
+    with TestClient(create_app(
+        projects_dir=tmp_path / "projects", automatic_run="off", launcher=OpenedInPlace(folder),
+    )) as client:
         problems = _window_map(client, ProjectFolderLocation.selected(folder).project_id)["window_map"]["problems"]
     (unavailable,) = [problem for problem in problems if problem["code"] == "package_unavailable"]
     assert "pyproject.toml" in unavailable["detail"] and str(folder) in unavailable["detail"]

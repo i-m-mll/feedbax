@@ -1,4 +1,5 @@
 import { expect, test } from './fixtures/studio';
+import { storedMembers } from './fixtures/stored';
 import type { Locator, Page } from '@playwright/test';
 import type { StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
@@ -8,9 +9,9 @@ test.use({ viewport: { width: 1440, height: 900 } });
 
 const menu = (page: Page) => page.getByRole('menu');
 
-/** The step menu lists Rename Step, Change Key and Duplicate Step, with Rename's key at the right. */
+/** The step menu lists Rename Step and Duplicate Step, with Rename's key at the right. */
 async function expectStepMenu(page: Page) {
-  await expect(menu(page).getByRole('menuitem')).toHaveText(['Rename StepF2', 'Change Key', 'Duplicate Step']);
+  await expect(menu(page).getByRole('menuitem')).toHaveText(['Rename StepF2', 'Duplicate Step']);
 }
 
 test('a step\'s context menu opens on its card, its drawer row and its name in Runs, and acts on that step', async ({ page, request, studio }) => {
@@ -20,7 +21,7 @@ test('a step\'s context menu opens on its card, its drawer row and its name in R
   async function steps() {
     const response = await request.get(`/api/projects/${projectId}`);
     expect(response.ok(), await response.text()).toBe(true);
-    return (await response.json() as StudioProjectSnapshot).project.steps ?? {};
+    return storedMembers(await response.json() as StudioProjectSnapshot).steps;
   }
   /** Duplicate Step from the open menu copies `source`. */
   async function duplicates(source: string, label: string) {

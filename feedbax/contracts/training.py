@@ -5,9 +5,9 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping
 from typing import Any
 
-from pydantic import Field, model_validator
+from pydantic import Field, ValidationError, model_validator
 
-from feedbax.contracts.base import StrictModel
+from feedbax.contracts.base import StrictModel, ValidationFailure, validation_failures
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.objective_document import ObjectiveDocument, StoredObjectiveDocument
 from feedbax.contracts.stored_model import ModelParameterModels, StoredModelDocument
@@ -16,12 +16,20 @@ from feedbax.contracts.task_document import PythonTaskSelection, StoredTaskDocum
 from feedbax.contracts.trial_bindings import selected_signal_id
 
 
+class UnplacedTrialDocuments(StrictModel):
+    """The Model and Task before a producer applies its trial Sets."""
+
+    model: ModelDocument
+    task: TaskDocument
+
+
 class TrialDocuments(StrictModel):
     model: ModelDocument
     task: TaskDocument | None
     objective: ObjectiveDocument
     input_bindings: dict[str, str | None] = Field(default_factory=dict)
     python_task: PythonTaskSelection | None = Field(default=None, exclude_if=lambda value: value is None)
+    unplaced: UnplacedTrialDocuments | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="before")
     @classmethod
@@ -36,6 +44,17 @@ class TrialDocuments(StrictModel):
             return self.task
         assert self.python_task is not None
         return self.python_task
+
+    def product_documents(self) -> TrialDocuments:
+        """Return the documents of the producer's published model."""
+        if self.unplaced is None:
+            return self
+        model = self.unplaced.model
+        port_ids = {port.id for port in model.ports.inputs}
+        return self.model_copy(update={
+            "model": model, "task": self.unplaced.task, "unplaced": None,
+            "input_bindings": {name: signal for name, signal in self.input_bindings.items() if name in port_ids},
+        })
 
     def resolved_signal_bindings(
         self, signal_keys: Collection[str], overrides: Mapping[str, str | None] | None = None,
@@ -59,9 +78,12 @@ class TrialDocuments(StrictModel):
                 if bindings[port.id] == default:
                     del bindings[port.id]
         task = self.task.for_execution()
-        if bindings == self.input_bindings and task is self.task:
+        unplaced = self.unplaced
+        if unplaced is not None and (unplaced_task := unplaced.task.for_execution()) is not unplaced.task:
+            unplaced = unplaced.model_copy(update={"task": unplaced_task})
+        if bindings == self.input_bindings and task is self.task and unplaced is self.unplaced:
             return self
-        return self.model_copy(update={"task": task, "input_bindings": bindings})
+        return self.model_copy(update={"task": task, "input_bindings": bindings, "unplaced": unplaced})
 
     def bindings_for_same_task(self, task: TaskDocument | PythonTaskSelection) -> Mapping[str, str | None]:
         """Keep a model producer's input choices when an operation uses its Task."""
@@ -75,7 +97,20 @@ class TrialDocuments(StrictModel):
     @model_validator(mode="after")
     def _one_task(self) -> "TrialDocuments":
         validate_cross_field_refinements("TrialDocuments", self)
+        if self.unplaced is not None and self.task is None:
+            raise ValueError("Trial Set placement requires a Task document.")
         return self
+
+
+class TrialSlotsInvalid(ValueError):
+    """Train slots that are missing, by role, or whose stored documents fail validation, each at its own location."""
+
+    def __init__(self, missing: tuple[str, ...], failures: tuple[ValidationFailure, ...]):
+        self.missing = missing
+        self.failures = failures
+        from feedbax.contracts.project_resolution import missing_slot_detail
+
+        super().__init__(missing_slot_detail(missing[0]) if missing else failures[0].path() + ": " + failures[0].message)
 
 
 def lower_stored_trial_documents(
@@ -85,9 +120,30 @@ def lower_stored_trial_documents(
     """Lower resolved authored Train slots once, before pairing and request encoding."""
     if not isinstance(value, dict):
         raise ValueError("Choose Model, Task and Objective documents for Train.")
-    task = value.get("task")
+    if "unplaced" in value:
+        raise ValueError("Unplaced documents are derived from trial Set placements.")
+    required = ("model", *(() if value.get("python_task") is not None else ("task",)),
+                *(() if objective is not None else ("objective",)))
+    missing = tuple(role for role in required if value.get(role) is None)
+    failures: list[ValidationFailure] = []
+
+    def stored(role, schema):
+        if value.get(role) is None:
+            return None
+        try:
+            return schema.model_validate(value[role])
+        except ValidationError as error:
+            failures.extend(validation_failures(error, role))
+            return None
+
+    model = stored("model", StoredModelDocument)
+    task = stored("task", StoredTaskDocument)
+    stored_objective = None if objective is not None else stored("objective", StoredObjectiveDocument)
+    if missing or failures:
+        raise TrialSlotsInvalid(missing, tuple(failures))
+    assert model is not None
     return TrialDocuments.model_validate(value | {
-        "model": StoredModelDocument.model_validate(value.get("model")).lower(components),
-        "task": StoredTaskDocument.model_validate(task).lower(first=first) if task is not None else None,
-        "objective": objective if objective is not None else StoredObjectiveDocument.model_validate(value.get("objective")).lower(first=first),
+        "model": model.lower(components),
+        "task": task.lower(first=first) if task is not None else None,
+        "objective": objective if objective is not None else stored_objective.lower(first=first),
     })

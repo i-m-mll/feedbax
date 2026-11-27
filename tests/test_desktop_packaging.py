@@ -58,6 +58,14 @@ def test_background_app_owns_no_documents_and_keeps_the_registered_agent(desktop
         seal._verify_background_layout(contents, manifest)
 
 
+def test_build_time_socket_limit_measures_the_fixture_control_socket(desktop_package, tmp_path):
+    from feedbax.desktop.release import AppPaths
+
+    seal = importlib.import_module("seal")
+    root = tmp_path / "fixture"
+    assert AppPaths.resolve(instance_root=root).control / "service.sock" == root / seal.CONTROL_SOCKET
+
+
 @pytest.mark.parametrize("documentation_directory", ["rust", "rustc"])
 def test_rust_notices_resolve_inside_the_toolchain(desktop_package, tmp_path, documentation_directory):
     docs = tmp_path / "share" / "doc"
@@ -117,7 +125,8 @@ def test_bundled_cold_cli_preserves_bundle_contents(desktop_package, tmp_path):
     seal = importlib.import_module("seal")
     with TemporaryDirectory(dir=tmp_path) as scratch:
         root = Path(scratch).resolve()
-        app = root / desktop_package.APP_NAME
+        # Executing a program inside a folder named *.app registers that folder with Launch Services.
+        app = root / Path(desktop_package.APP_NAME).stem
         subprocess.run(["/bin/cp", "-cR", Path(bundle).resolve(strict=True), app], check=True, timeout=HANG_SECONDS)
         contents = app / "Contents"
         python = contents / desktop_package.PYTHON
@@ -142,7 +151,7 @@ def test_bundled_cold_cli_preserves_bundle_contents(desktop_package, tmp_path):
             destination = project / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
-        host = HostClient(root / "host")
+        host = HostClient(root / "host", interpreter=None)
         host.prohibit_start()
         assert not host.root.exists()
         env = {
@@ -184,7 +193,7 @@ def test_app_icon_keeps_a_margin_around_its_tile_and_its_logo(desktop_package, t
     source.write_bytes(desktop_package.desktop_icon_source())
     subprocess.run(
         [*desktop_package.TAURI, "icon", str(source), "--output", str(tmp_path / "icons")],
-        cwd=desktop_package.DESKTOP, check=True, capture_output=True, timeout=60,
+        cwd=desktop_package.DESKTOP, check=True, capture_output=True, timeout=HANG_SECONDS,
     )
     icon = Image.open(tmp_path / "icons" / "icon.png").convert("RGBA")
     size = icon.width

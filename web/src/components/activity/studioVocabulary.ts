@@ -59,6 +59,18 @@ export function studioReplayLabel(update: number) {
   return studioFormat('replayUpdate', { name: studioName('replay'), update });
 }
 
+/** One interval of a plotted metric: its element, its updates, sample count and range, and its step when chained. */
+export function studioMetricSample({ metric, element, start, end, count, min, max, step }: {
+  metric: string; element?: number; start: number; end: number; count: number; min: string; max: string;
+  step?: { label: string; start: number; end: number };
+}) {
+  return [
+    element !== undefined && `${metric}[${element}]`,
+    studioFormat('metricInterval', { start, end, count, min, max }),
+    step && studioFormat('metricStepSample', { step: step.label, start: step.start, end: step.end }),
+  ].filter(Boolean).join(' · ');
+}
+
 /** Where a value an Evaluate step reads comes from, with the label of the step that trains or changes it. */
 export interface EvaluateOrigin {
   readonly kind: StudioEvaluateValueSource['kind'];
@@ -106,6 +118,21 @@ export function studioBytes(count: number) {
   let scale = 0;
   while (scale < byteUnits.length - 1 && Number(count.toPrecision(3)) >= 1000 ** (scale + 1)) scale += 1;
   return `${byteCount.format(count / 1000 ** scale)} ${byteUnits[scale]}`;
+}
+
+const wholeCount = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
+const tenthCount = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+
+/** A length of time: tenths of a second under ten seconds, whole seconds under a minute, then its two largest units. */
+export function studioDuration(seconds: number) {
+  const unit = (count: number, id: 'second' | 'minute' | 'hour') => `${wholeCount.format(count)} ${studioUnit(id)}`;
+  if (seconds < 10) return `${tenthCount.format(seconds)} ${studioUnit('second')}`;
+  const whole = Math.round(seconds);
+  if (whole < 60) return unit(whole, 'second');
+  const [large, small, units] = whole < 3600
+    ? [Math.floor(whole / 60), whole % 60, ['minute', 'second'] as const]
+    : [Math.floor(whole / 3600), Math.floor(whole % 3600 / 60), ['hour', 'minute'] as const];
+  return small ? `${unit(large, units[0])} ${unit(small, units[1])}` : unit(large, units[0]);
 }
 
 export function studioMoney(microusd: number) {

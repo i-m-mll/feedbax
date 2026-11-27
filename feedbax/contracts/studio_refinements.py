@@ -74,6 +74,22 @@ _ONE_TRIAL_SOURCE = CrossFieldRefinement(
 
 
 CROSS_FIELD_REFINEMENTS: dict[str, tuple[CrossFieldRefinement, ...]] = {
+    "StudioTrainMetricHistory": (
+        CrossFieldRefinement(
+            "train-metric-history.ordered-ends",
+            "Train metric intervals must strictly advance the update coordinate",
+            lambda value: any(end <= start for start, end in zip([value.start_exclusive, *value.ends], value.ends)),
+            "value.ends.some((end, i) => end <= (i === 0 ? value.start_exclusive : value.ends[i - 1]))",
+        ),
+        CrossFieldRefinement(
+            "train-metric-history.interval-lengths",
+            "Train metrics must report every interval",
+            lambda value: any(
+                len(values) != len(value.ends) for item in value.metrics for values in (item.mean, item.min, item.max)
+            ),
+            "value.metrics.some(({ mean, min, max }) => [mean, min, max].some((values) => values.length !== value.ends.length))",
+        ),
+    ),
     "SessionTargetProfile": (
         CrossFieldRefinement(
             "target-profile.local-id",
@@ -343,7 +359,7 @@ CROSS_FIELD_REFINEMENTS.update(
                 "Object.values(value.nodes ?? {}).some((node) => Object.values(node.params ?? {}).some(containsArrayValueEnvelope))",
             ),
         ),
-        "ContentObjectRef": (
+        "PortableContentObjectRef": (
             _typescript_refinement(
                 "content-object.identity",
                 "content object id does not match its SHA-256",
@@ -520,6 +536,7 @@ CROSS_FIELD_REFINEMENTS.update(
 
 
 REGISTERED_CONSTRAINT_VALIDATORS: dict[str, frozenset[str]] = {
+    "StudioTrainMetricHistory": frozenset({"_intervals"}),
     "StudioSetFieldEntry": frozenset({"_entry_label"}),
     "SessionTargetProfile": frozenset({"_remote_id"}),
     "SessionTarget": frozenset({"_remote_id"}),
@@ -541,7 +558,7 @@ REGISTERED_CONSTRAINT_VALIDATORS: dict[str, frozenset[str]] = {
     "AcausalConnectionSpec": frozenset({"validate_and_canonicalize"}),
     "TaskTrialSampleRequest": frozenset({"_one_task"}),
     "TrialDocuments": frozenset({"_one_task"}),
-    "ContentObjectRef": frozenset({"_validate_identity"}),
+    "PortableContentObjectRef": frozenset({"_validate_identity"}),
     "AcausalGraphSpec": frozenset(
         {"validate_subgraph_family", "reject_component_param_array_values"}
     ),

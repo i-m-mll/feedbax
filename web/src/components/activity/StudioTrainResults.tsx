@@ -4,7 +4,7 @@ import { fetchSavedEvaluationObjective } from '@/api/jobs';
 import type {
   StudioEvaluationObjectiveSeries, StudioJobEvent, StudioProjectWindowMapRow,
   StudioSavedEvaluationRow, StudioSavedTrainAttempt, StudioSavedTrainKey,
-  StudioSavedTrainResult, StudioSavedTrainRow, TrainMetricUpdate,
+  StudioSavedTrainResult, StudioSavedTrainRow, StudioTrainMetricHistory,
 } from '@/generated/studioContracts';
 import { useStudioJobActions, useStudioJobHistory, useTrainMetricHistories } from '@/hooks/useStudioJobs';
 import { heldOutTracks, type ObjectiveStage } from './heldOutObjective';
@@ -65,7 +65,7 @@ interface ObjectiveRead {
 }
 
 function projectMetrics(
-  lineage: Stage[], events: readonly StudioJobEvent[], retained: ReadonlyMap<string, readonly TrainMetricUpdate[]>,
+  lineage: Stage[], events: readonly StudioJobEvent[], retained: ReadonlyMap<string, StudioTrainMetricHistory | null>,
   stepName: (step: string) => string,
 ): ProjectMetricStage[] | null {
   const stages: ProjectMetricStage[] = [];

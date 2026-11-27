@@ -67,6 +67,12 @@ export type ValueKind = FieldKind | 'until' | 'rest';
 /** The text of an epoch End that is Until: its condition, then its limit. */
 export const untilText = (condition: string, limit: string) => `${condition} ≤ ${limit}`;
 
+/** An Until's text as its condition and its limit, split at its last `≤`; a text without one is all condition. */
+export function untilParts(text: string): readonly [condition: string, limit: string] {
+  const at = text.lastIndexOf('≤');
+  return at < 0 ? [text.trim(), ''] : [text.slice(0, at).trim(), text.slice(at + 1).trim()];
+}
+
 export interface FieldKindOffer {
   readonly kind: ValueKind;
   readonly enabled: boolean;
@@ -296,12 +302,12 @@ export function callOf(model: FieldModel): CallDraft | undefined {
   return { function: value.function, args: model.structure!.arguments ?? [] };
 }
 
-/** The names of a function's positional parameters, from its signature (`x[, delta]`, `start, stop, over=T`). */
-export function parameterNames(info: StudioFieldFunction) {
-  if (info.parameters?.length) return info.parameters.map(({ label }) => label);
-  const inner = info.signature.includes('(') ? info.signature.slice(info.signature.indexOf('(') + 1, info.signature.lastIndexOf(')'))
-    : info.signature;
-  return inner.split(',').map((part) => part.replace(/[[\]]/g, '').trim()).filter((part) => part && !part.includes('='));
+/** The label of argument `index` of a call of `info`: its fixed parameter's, and past those its repeated parameter's. */
+export function parameterLabel(info: StudioFieldFunction, index: number) {
+  const fixed = info.parameters ?? [];
+  const label = index < fixed.length ? fixed[index]!.label : info.variadic_parameter?.label;
+  if (label === undefined) throw new Error(`The registry labels no argument ${index + 1} of ${info.id}`);
+  return label;
 }
 
 /**

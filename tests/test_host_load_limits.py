@@ -3,6 +3,7 @@
 import asyncio
 import os
 import signal
+from pathlib import Path
 import sys
 import threading
 
@@ -32,7 +33,7 @@ def test_client_waits_for_a_host_that_holds_the_lock_before_it_listens(private_h
 
     async def main():
         host = Host(root)
-        ping = asyncio.get_running_loop().run_in_executor(None, HostClient(root).ping)
+        ping = asyncio.get_running_loop().run_in_executor(None, HostClient(root, interpreter=Path(sys.executable)).ping)
         await asyncio.sleep(8)  # real clock: the client still waits after the Host has held its lock for 8 s
         waiting = not ping.done()
         task = asyncio.create_task(host.run())
@@ -59,7 +60,7 @@ def test_client_fails_as_soon_as_its_host_exits_at_start(private_hosts, monkeypa
 
     def ping():
         try:
-            HostClient(root).ping()
+            HostClient(root, interpreter=Path(sys.executable)).ping()
         except HostError as error:
             errors.append(error)
 
@@ -78,7 +79,7 @@ def test_host_admits_a_light_job_with_edges_without_importing_jax(tmp_path, monk
     definition = OperationDefinition(
         key="fixture.series", owner="fixture", owner_version="1", label="Series", description="Test input",
         param_schema=[], parameter_json_schema={},
-        static_parameters=(), inputs={}, outputs={"series": DatasetOutputPort(schema_ids=(schema,))},
+        static_parameters=(), inputs={}, outputs={"series": DatasetOutputPort(label="Series", schema_ids=(schema,))},
     )
     admitted = AdmittedDeclaration(definition=definition, provider=DistributionSource("fixture", "fixture", "1"))
     series = store_request(blobs, encode_request(AnalysisRequestSpec(analysis_type="fixture.series", params={}), {}))
@@ -101,7 +102,7 @@ def test_host_admits_a_light_job_with_edges_without_importing_jax(tmp_path, monk
             data={"manifest_root": str(blobs.root), "run_key": attempt},
         )
 
-    client = HostClient(private_hosts / "host")
+    client = HostClient(private_hosts / "host", interpreter=Path(sys.executable))
     pid = client.ping()["pid"]
     try:
         admitted = client.admit("light", [

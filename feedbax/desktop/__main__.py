@@ -76,7 +76,7 @@ async def _serve_until_stopped(server, app, sockets, stop_requested: asyncio.Eve
         await asyncio.gather(serving, stopping, return_exceptions=True)
 
 
-async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket) -> None:
+async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket, rules: str) -> None:
     from hashlib import sha256
     from importlib.metadata import version
 
@@ -123,11 +123,12 @@ async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket
             "device": backend,
             "distributions": distributions,
         }
+    endpoint = Endpoint.create(studio_socket.getsockname()[1])
     app = create_app(
         desktop_release=release.contents,
         remote_runs=load_remote_runs(paths, release),
+        rules=rules,
     )
-    endpoint = Endpoint.create(studio_socket.getsockname()[1])
     transport = DesktopTransport(app, endpoint)
     class Server(uvicorn.Server):
         def capture_signals(self):
@@ -190,7 +191,7 @@ async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket
 
 def _retire_host(release: Release, paths: AppPaths, disposition: str) -> dict:
     import time
-    host = HostClient(paths.host)
+    host = HostClient(paths.host, interpreter=None)
     deadline = time.monotonic() + (7 if disposition == "interrupt" else 30)
     while True:
         try:
@@ -265,8 +266,12 @@ def main() -> None:
         return
     os.environ["FEEDBAX_DESKTOP_RELEASE_ROOT"] = str(release.contents)
     os.chdir(paths.workspace)
-    with _service_lock(paths.control), bind_studio(paths) as studio_socket:
-        asyncio.run(_serve(release, paths, studio_socket))
+    from feedbax.web.rules import rules_process
+
+    with _service_lock(paths.control), bind_studio(paths) as studio_socket, rules_process(
+        {Endpoint.create(studio_socket.getsockname()[1]).origin},
+    ) as rules:
+        asyncio.run(_serve(release, paths, studio_socket, rules))
 
 
 if __name__ == "__main__":

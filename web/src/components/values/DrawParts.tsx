@@ -1,6 +1,6 @@
 import type { StudioDensity } from '@/generated/studioContracts';
 import { studioFieldLabel, studioName } from '@/components/activity/studioVocabulary';
-import { centred, drawFamilies, drawText, perIsFree, withFamily, type DrawDraft, type FieldModel } from './fieldModel';
+import { centred, drawFamilies, drawText, parameterLabel, perIsFree, withFamily, type DrawDraft, type FieldModel } from './fieldModel';
 import { partDraft, setPartDraft } from './partDrafts';
 import { ValueField } from './ValueField';
 
@@ -23,6 +23,7 @@ export function startDraw(model: FieldModel, centre?: string) {
 export function DrawParts({ model, draw }: { model: FieldModel; draw: DrawDraft }) {
   const families = drawFamilies(model);
   const family = families.find(({ id }) => id === draw.family);
+  if (!family) throw new Error(`The field offers no draw family ${draw.family}`);
   const pending = partDraft(model.id)?.kind === 'draw';
   const commit = model.commit;
   async function write(next: DrawDraft) {
@@ -36,20 +37,17 @@ export function DrawParts({ model, draw }: { model: FieldModel; draw: DrawDraft 
     return failure;
   }
   const base = { names: model.names, functions: model.functions, kinds: [], kind: 'value' } as const;
-  const labels = family?.parameters?.length
-    ? family.parameters.map(({ label }) => label)
-    : draw.args.map((_, index) => String(index + 1));
   const parts: FieldModel[] = [
     {
       ...base, id: model.id + '.family', label: studioName('family'), text: null, value: draw.family,
-      type: { kind: 'choice', options: families.map(({ id, label }) => ({ value: id, label: label ?? id })) },
+      type: { kind: 'choice', options: families.map(({ id, label }) => ({ value: id, label })) },
       commit: commit && ((edit) => {
         const chosen = edit.kind === 'set' && families.find(({ id }) => id === edit.value);
         return chosen && chosen.id !== draw.family ? write(withFamily(model, draw, chosen)) : Promise.resolve(undefined);
       }),
     },
     ...draw.args.map((arg, index): FieldModel => ({
-      ...base, id: `${model.id}.${index}`, label: labels[index], text: arg ?? '', type: { kind: 'number' },
+      ...base, id: `${model.id}.${index}`, label: parameterLabel(family, index), text: arg ?? '', type: { kind: 'number' },
       commit: commit && ((edit) => edit.kind === 'text'
         ? write({ ...draw, args: draw.args.map((value, at) => at === index ? edit.text : value) })
         : Promise.resolve(undefined)),

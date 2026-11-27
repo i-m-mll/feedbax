@@ -1,8 +1,9 @@
 import { expect, test } from './fixtures/studio';
 import type { Page } from '@playwright/test';
-import { analysisDocumentSchemaId, type StudioProjectDocument } from '../../src/generated/studioContracts';
+import type { StudioProjectDocument } from '../../src/generated/studioContracts';
 import { appendManagedFiles, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { trialPicker } from './fixtures/controls';
+import { slotPinAnalyze } from './fixtures/seeds/slotPin';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -19,14 +20,7 @@ test('a Scene pinned on an Evaluate stays beside its Analyze\'s figures and foll
   const opened = await request.get(`/api/projects/${project}/open`);
   expect(opened.ok(), await opened.text()).toBe(true);
   const { snapshot } = await opened.json() as StudioProjectDocument;
-  await appendManagedFiles(request, snapshot, [
-    { kind: 'document', id: 'analysis', document: {
-      schema: analysisDocumentSchemaId, label: 'Analysis', payload: { inputs: { states: { kind: 'dataset' } } },
-    } },
-    { kind: 'step', id: 'analyze', step: {
-      kind: 'analyze', label: 'Analyze', base: { document: 'analysis' }, inputs: { states: { step: 'baseline' } },
-    } },
-  ]);
+  await appendManagedFiles(request, snapshot, await slotPinAnalyze());
 
   await page.goto('/?project=' + encodeURIComponent(project));
   await mapStep(page, 'baseline').click();

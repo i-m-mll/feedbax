@@ -7,6 +7,7 @@ from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
 from feedbax.contracts.checkpoint_projection import ContinuationEncoding, ContinuationOccurrence
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetProductRef
 from feedbax.contracts.effective_success import Product, success_content_ref
+from feedbax.contracts.method_checkpoint import TRAIN_METRIC_HISTORY_MEDIA_TYPE
 from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE, ImportedModelSource
 from feedbax.contracts.model_input import read_document_input
 from feedbax.contracts.model_checkpoint import (
@@ -65,6 +66,16 @@ def success_content_objects(
     content = value.content if isinstance(value, Product) else value
     ref = success_content_ref(content)
     if isinstance(ref, ContentObjectRef):
+        if content.media_type == TRAIN_METRIC_HISTORY_MEDIA_TYPE:
+            from feedbax.persistence.train_metrics import metric_product_prefix, read_metric_prefix
+
+            if not isinstance(value, Product):
+                raise ValueError("Train metric history requires a receipt product")
+            history = read_metric_prefix(store, metric_product_prefix(value))
+            if visitors is not None:
+                for _, node in history.chunks:
+                    visitors.array(node.container, node.descriptor_sha256)
+            return history.references
         if content.media_type == IMPORTED_MODEL_MEDIA_TYPE:
             source = read_document_input(content, store)
             assert isinstance(source, ImportedModelSource)

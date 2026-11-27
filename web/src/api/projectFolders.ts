@@ -14,7 +14,6 @@ import {
   type StudioMemberCommand,
   type StudioMemberNameRequest,
   type StudioPresentationWrite,
-  type StudioProjectCreateFile,
   type StudioProjectCreateFiles,
   type StudioProjectNew,
   type StudioProjectPatch,
@@ -47,7 +46,7 @@ async function readFolder<K extends 'StudioProjectSnapshot' | 'StudioProjectDocu
 
 export async function listProjectFolders(signal?: AbortSignal) {
   try {
-    return parseContract('StudioProjectList', await requestJson(projectsPath, { signal, cache: 'no-store' })).projects;
+    return parseContract('StudioProjectList', await requestJson(projectsPath, { signal, cache: 'no-store' }));
   } catch (error) {
     throw asApiRequestError(error, projectsPath);
   }
@@ -65,6 +64,28 @@ export async function listProjectExamples(signal?: AbortSignal) {
 /** Deletes the project folder of the listed `id`. */
 export async function deleteProjectFolder(id: string, signal?: AbortSignal) {
   const path = projectPath(id);
+  try {
+    await requestResponse(path, { method: 'DELETE', signal });
+  } catch (error) {
+    throw asApiRequestError(error, path);
+  }
+}
+
+/** Show the system's folder dialog; the chosen folder's project window, or undefined when the owner cancelled. */
+export async function openFolderInPlace(signal?: AbortSignal) {
+  const path = `${projectsPath}/open-folder`;
+  try {
+    const response = await requestResponse(path, { method: 'POST', signal });
+    if (response.status === 204) return undefined;
+    return parseContract('StudioOpenedFolder', await response.json()).location;
+  } catch (error) {
+    throw asApiRequestError(error, path);
+  }
+}
+
+/** Stop listing a folder opened in place; the folder is untouched. */
+export async function removeFromList(id: string, signal?: AbortSignal) {
+  const path = `${projectPath(id)}/listing`;
   try {
     await requestResponse(path, { method: 'DELETE', signal });
   } catch (error) {
@@ -93,12 +114,10 @@ export function renameProjectFolder(id: string, body: StudioProjectRename, signa
   });
 }
 
-export function createProjectFile(id: string, body: StudioProjectCreateFile | StudioProjectCreateFiles, signal?: AbortSignal) {
+export function createProjectFiles(id: string, body: StudioProjectCreateFiles, signal?: AbortSignal) {
   const path = `${projectPath(id)}/files`;
-  const data = 'files' in body ? sentBody('StudioProjectCreateFiles', body, path)
-    : sentBody('StudioProjectCreateFile', body, path);
   return readFolder('StudioProjectDocument', id, path, {
-    method: 'POST', body: data, signal,
+    method: 'POST', body: sentBody('StudioProjectCreateFiles', body, path), signal,
   });
 }
 

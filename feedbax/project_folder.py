@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 import fcntl
 from functools import lru_cache, partial
 import os
+from os.path import lexists
 from pathlib import Path
 import re
 from secrets import token_hex
@@ -77,7 +78,8 @@ from feedbax.contracts.project_io import (
     text_project_settings_edit,
 )
 from feedbax.planner.project_plan import (
-    ProjectPlan, ProjectPlanMemo, RunKey, _builtin_model_registry, compile_project, compiler_authority, project_variants,
+    ProjectPlan, ProjectPlanMemo, RunKey, _builtin_model_registry, compile_project, compiler_authority, observing_plan_inputs,
+    project_variants, same_plan_inputs,
 )
 from feedbax.contracts.project_resolution import BaseReaders, ProjectDiagnostic, ResolutionCode
 from feedbax.plugins.declarations import declaration_package
@@ -91,9 +93,9 @@ from feedbax.project_model_assets import (
 )
 from feedbax.persistence.reachability import DEFAULT_SUPERSEDED_DAYS
 from feedbax.project_members import (
-    change_member_key, duplicate_document_name, duplicate_step, fresh_element_keys, generated_name,
+    duplicate_document_name, duplicate_step, fresh_element_keys, generated_name,
     allocate_member_name, label_member, merge_cards, new_document_name, new_step_name,
-    preserve_dangling_member, preserve_loaded_archive_paths, regroup_refused, split_card,
+    preserve_dangling_member, regroup_refused, split_card,
 )
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.examples import ShippedExample
@@ -124,7 +126,6 @@ from feedbax.contracts.studio_project import (
     StudioProjectDocument,
     StudioProjectList,
     StudioProjectListEntry,
-    StudioProjectCreateFile,
     StudioProjectCreateFiles,
     StudioProjectPatch,
     StudioProjectPatchBatch,
@@ -524,6 +525,7 @@ class _SavedCompilation:
 
 
 _SAVED_PLAN_CACHE_SIZE = 4
+_TEXT_CACHE_SIZE = 8
 
 
 class SavedPlanMemo(ProjectPlanMemo):
@@ -533,32 +535,6 @@ class SavedPlanMemo(ProjectPlanMemo):
         super().__init__()
         self.lock = Lock()
         self.saved: OrderedDict[tuple[object, ...], _SavedCompilation] = OrderedDict()
-
-
-def _observe_plan_input[Key, T](reader: Callable[[Key], T], observations: dict[Key, object], name: Key) -> T:
-    try:
-        value = reader(name)
-    except (OSError, ValueError) as error:
-        observations[name] = (type(error), str(error))
-        raise
-    observations[name] = sha256_bytes(value) if isinstance(value, bytes) else value
-    return value
-
-
-def _same_plan_inputs(readers: BaseReaders, expected: dict[str, dict[object, object]]) -> bool:
-    for kind, observed in expected.items():
-        reader = getattr(readers, kind)
-        if reader is None:
-            return False
-        current: dict[object, object] = {}
-        for name in observed:
-            try:
-                _observe_plan_input(reader, current, name)
-            except (OSError, ValueError):
-                pass  # The failed read is also an observation.
-        if observed != current:
-            return False
-    return True
 
 
 def package_problems(plan: ProjectPlan, packages: PackageAvailability, folder: Path) -> ProjectPlan:
@@ -608,17 +584,12 @@ def compile_saved_project(
         ),
         readers.external is not None, readers.figure_external is not None,
     )
-    observations: dict[str, dict[object, object]] = {}
-    observed_readers = {}
-    for kind in ("external", "terminal_train", "imported_model", "figure_external"):
-        if (reader := getattr(readers, kind)) is not None:
-            observations[kind] = {}
-            observed_readers[kind] = partial(_observe_plan_input, reader, observations[kind])
+    observed, observations = observing_plan_inputs(readers)
     memo = memo if memo is not None else SavedPlanMemo()
     reusable = readers.run is None and readers.row is None
     with memo.lock:
         previous = memo.saved.get(stamp) if reusable else None
-        if previous is not None and _same_plan_inputs(readers, previous.observations):
+        if previous is not None and same_plan_inputs(readers, previous.observations):
             memo.saved.move_to_end(stamp)
             settled = replace(previous.plan, plan=previous.plan.plan.detached(), readers=readers)
         else:
@@ -626,7 +597,7 @@ def compile_saved_project(
                 text.project, source_runs=source_runs, memo=memo,
                 operations=operations, components=components, functions=functions, python_tasks=python_tasks,
                 figure_templates=figure_templates, training_methods=training_methods, synthesis_methods=synthesis_methods,
-                readers=replace(readers, **observed_readers),
+                readers=observed,
             )
             settled = SettledProjectPlan(
                 project_id, text.revision, semantic_root, text.configuration, store, plan, readers, text.root,
@@ -1123,7 +1094,9 @@ class ProjectFolder:
             operations=operations, python_tasks=python_tasks, components=components,
         )
         self._load_examples = load_examples
-        self._plan_memo = lru_cache(maxsize=8)(lambda _project_id: SavedPlanMemo())
+        self.plan_memo = lru_cache(maxsize=8)(lambda _project_id: SavedPlanMemo())
+        self._texts: OrderedDict[tuple[Path, tuple[TextFileStamp, ...]], TextProject] = OrderedDict()
+        self._texts_lock = Lock()
         self._known_locations: dict[str, ProjectFolderLocation] = {}
         self._known_locations_lock = Lock()
 
@@ -1182,10 +1155,28 @@ class ProjectFolder:
                 raise ProjectFolderInvalid(str(error)) from error
 
     def _load(self, root: Path, *, declaration: str | None = None) -> TextProject:
+        """Read the folder's authored snapshot, parsing it again only when one of its files changed."""
         try:
-            return read_text_project_snapshot(root, declaration=declaration)
+            try:
+                fingerprint = text_project_fingerprint(root)
+            except OSError as error:
+                raise ProjectReadError(root, str(error)) from error
+            with self._texts_lock:
+                text = self._texts.get((root, fingerprint))
+            if text is None or lexists(root / STUDIO_PATCH_JOURNAL_FILENAME):
+                text = read_text_project_snapshot(root, declaration=declaration)
+                with self._texts_lock:
+                    self._texts[root, fingerprint] = text
+                    while len(self._texts) > _TEXT_CACHE_SIZE:
+                        self._texts.popitem(last=False)
+            elif declaration is not None and text.declaration != declaration:
+                raise ProjectReadError(root / declaration, "not the folder's project declaration")
         except ProjectReadError as error:
             raise ProjectFolderInvalid(str(error)) from error
+        return replace(
+            text, project=text.project.model_copy(deep=True), configuration=text.configuration.model_copy(deep=True),
+            manifest=text.manifest.model_copy(deep=True),
+        )
 
     def _snapshot(self, location: ProjectFolderLocation, text: TextProject) -> StudioProjectSnapshot:
         data, presentation_revision = _read_presentation(text.root)
@@ -1264,33 +1255,43 @@ class ProjectFolder:
     def open(self, project_id: str) -> StudioProjectDocument:
         return self._open_folder(self._folder(project_id))
 
-    def list_projects(self) -> StudioProjectList:
-        """List valid home projects without opening them or recovering pending writes."""
+    def list_projects(self, opened: Iterable[Path] = (), *, open_folder: bool = False) -> StudioProjectList:
+        """List valid home projects, then the valid folders ``opened`` in place, without opening them or recovering
+        pending writes."""
         try:
             children = tuple(self.root.iterdir())
         except FileNotFoundError:
             children = ()
         except OSError as error:
             raise ProjectFolderInvalid(str(error)) from error
-        projects = []
-        for child in children:
-            try:
-                if not child.is_dir(follow_symlinks=False):
-                    continue
-                location = ProjectFolderLocation.selected(child)
-                text = self._load(location.path)
-                stamps = (text_file_stamp(location.path / name, location.path) for name in text.files)
-                modified_ns = max(mtime_ns for _, _, _, _, mtime_ns, _ in stamps)
-                if ProjectFolderLocation.selected(child) != location:
-                    continue
-            except (OSError, ProjectFolderInvalid, ProjectReadError):
-                continue
-            projects.append(StudioProjectListEntry(
-                project_id=location.project_id, name=text.configuration.project,
-                folder=str(location.path), step_count=len(text.project.steps),
-                modified=datetime.fromtimestamp(modified_ns / 1_000_000_000, tz=timezone.utc),
-            ))
-        return StudioProjectList(projects=sorted(projects, key=lambda project: (project.name, project.project_id)))
+        home = (entry for child in children if (entry := self._list_entry(child, "home")) is not None)
+        projects = {entry.project_id: entry for entry in home}
+        for folder in opened:
+            entry = self._list_entry(folder, "opened")
+            if entry is not None:
+                projects.setdefault(entry.project_id, entry)
+        return StudioProjectList(
+            projects=sorted(projects.values(), key=lambda project: (project.name, project.project_id)),
+            open_folder=open_folder,
+        )
+
+    def _list_entry(self, folder: Path, place: Literal["home", "opened"]) -> StudioProjectListEntry | None:
+        try:
+            if not folder.is_dir(follow_symlinks=False):
+                return None
+            location = ProjectFolderLocation.selected(folder)
+            text = self._load(location.path)
+            stamps = (text_file_stamp(location.path / name, location.path) for name in text.files)
+            modified_ns = max(mtime_ns for _, _, _, _, mtime_ns, _ in stamps)
+            if ProjectFolderLocation.selected(folder) != location:
+                return None
+        except (OSError, ProjectFolderInvalid, ProjectReadError):
+            return None
+        return StudioProjectListEntry(
+            project_id=location.project_id, name=text.configuration.project,
+            folder=str(location.path), step_count=len(text.project.steps),
+            modified=datetime.fromtimestamp(modified_ns / 1_000_000_000, tz=timezone.utc), place=place,
+        )
 
     def represented_declaration(self, project_id: str, identity: tuple[int, int]) -> Path:
         location = self._folder(project_id)
@@ -1352,7 +1353,7 @@ class ProjectFolder:
         project_id = location.project_id
         return compile_saved_project(
             text, project_id=project_id, store=text.store_path, readers=self._base_readers(location, text),
-            source_runs=source_runs, memo=self._plan_memo(project_id),
+            source_runs=source_runs, memo=self.plan_memo(project_id),
             operations=self.operations, components=self.components, functions=self.functions,
             python_tasks=self.python_tasks, figure_templates=self.figure_templates, training_methods=self.training_methods,
             synthesis_methods=self.synthesis_methods, packages=self.packages,
@@ -1431,14 +1432,11 @@ class ProjectFolder:
                 text = self._load(root)
             return self._document(folder.location, text)
 
-    def create_file(
-        self, project_id: str, body: StudioProjectCreateFile | StudioProjectCreateFiles,
-    ) -> StudioProjectDocument:
-        files = [body.file] if isinstance(body, StudioProjectCreateFile) else body.files
+    def create_files(self, project_id: str, body: StudioProjectCreateFiles) -> StudioProjectDocument:
         with self._locked_folder(project_id) as folder:
             text = self._load(folder.path)
             check_revision("project", body.revision, text.revision)
-            return self._create_files(folder, text, files)
+            return self._create_files(folder, text, body.files)
 
     def _create_files(
         self, folder: _LockedProjectFolder, text: TextProject, files: Sequence[NamedFileCreation],
@@ -1669,7 +1667,7 @@ class ProjectFolder:
                 for card in (member, *(command.others if command.kind == "merge" else ())):
                     if card not in text.project.steps:
                         raise ProjectFolderNotFound(f"steps/{card}.json")
-            elif command.kind in ("rename", "change_key") and command.family == "elements":
+            elif command.kind == "rename" and command.family == "elements":
                 document = command.document
                 assert document is not None
                 if document not in text.project.documents:
@@ -1710,20 +1708,11 @@ class ProjectFolder:
             elif command.kind == "rename":
                 name = member
                 project = label_member(source, command.family, member, command.label, document=command.document)
-            elif command.kind == "change_key" and command.family == "elements":
-                name = command.key
-                if name in element_keys():
-                    raise ProjectFolderInvalid(f"An operation or figure already holds the key {name}.")
-                project, shown = change_member_key(
-                    source, shown, "elements", member, name, document=command.document,
-                )
             else:
                 family = command.family
                 members = getattr(text.project, family)
                 copy_label = None
-                if command.kind == "change_key":
-                    name = command.key
-                elif family == "documents":
+                if family == "documents":
                     name, copy_label = duplicate_document_name(text.project.documents, member, command.name)
                 else:
                     step = text.project.steps[member]
@@ -1731,26 +1720,21 @@ class ProjectFolder:
                     name, copy_label = command.name or copy.id, copy.label
                 if name in members:
                     raise ProjectFileExists(f"{family}/{name}.json")
-                if command.kind == "change_key":
-                    project, shown = change_member_key(source, shown, family, member, name)
-                    if family == "documents" and members[member].schema_id == LOADED_MODEL_SCHEMA_ID:
-                        preserve_loaded_archive_paths(text.project.documents, project["documents"], member, name)
+                source = preserve_dangling_member(source, family, name)
+                if family == "steps":
+                    assert copy_label is not None
+                    project, shown = duplicate_step(source, shown, member, name, copy_label)
                 else:
-                    source = preserve_dangling_member(source, family, name)
-                    if family == "steps":
-                        assert copy_label is not None
-                        project, shown = duplicate_step(source, shown, member, name, copy_label)
-                    else:
-                        copy = composed(member)
-                        copy["label"] = copy_label
-                        if copy["schema"] == ANALYSIS_SCHEMA:
-                            copy["payload"] = fresh_element_keys(copy["payload"], element_keys())
-                        elif copy["schema"] == LOADED_MODEL_SCHEMA_ID:
-                            loaded = LoadedModelDocument.model_validate(copy["payload"])
-                            copy["payload"]["archive"] = loaded.archive_path(member)
-                        project = {**source, "documents": {**source["documents"], name: copy}}
-                        if member in shown.get("documents", {}):
-                            shown["documents"] = {**shown["documents"], name: shown["documents"][member]}
+                    copy = composed(member)
+                    copy["label"] = copy_label
+                    if copy["schema"] == ANALYSIS_SCHEMA:
+                        copy["payload"] = fresh_element_keys(copy["payload"], element_keys())
+                    elif copy["schema"] == LOADED_MODEL_SCHEMA_ID:
+                        loaded = LoadedModelDocument.model_validate(copy["payload"])
+                        copy["payload"]["archive"] = loaded.archive_path(member)
+                    project = {**source, "documents": {**source["documents"], name: copy}}
+                    if member in shown.get("documents", {}):
+                        shown["documents"] = {**shown["documents"], name: shown["documents"][member]}
             try:
                 validated = Project.model_validate(project)
                 presentation = PresentationDocument.model_validate(shown)

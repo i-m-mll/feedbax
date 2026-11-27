@@ -1,9 +1,11 @@
 import clsx from 'clsx';
 import { Fragment, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
+import { queryOptions, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import {
-  catalogEntries, isExpiredExpressionContext, readStudioTrialAuthoring, readTrialExpressionMenu, useAuthoringCatalog,
+  authoringCatalogQuery, catalogEntries, drawTrialStructure, isExpiredTrialView, readStudioTrialAuthoring, readTrialExpressionMenu,
+  useAuthoringCatalog,
 } from '@/api/studioAuthoring';
+import { newestRead } from '@/api/queryClient';
 import { shownError } from '@/api/shownErrors';
 import {
   studioAccessibleName, studioCountOf, studioDefinitionStatus, studioEvaluateValueSource, studioFormat, studioName, evaluateOrigin, type EvaluateOrigin,
@@ -14,11 +16,10 @@ import { Inspector } from '@/components/ui/Inspector';
 import { Section } from '@/components/ui/Section';
 import { editedElement } from '@/components/ui/ChoiceMenu';
 import { MenuItem } from '@/components/ui/Menu';
-import { Tree, type TreeHandle, type TreeNode } from '@/components/ui/Tree';
 import {
   evaluateChange, reasonOf, type ChangeMark, type ChangeSource, type FieldModel, type FieldRefusal, type PartMenus,
 } from '@/components/values/fieldModel';
-import { Drawer, DrawerSection, focusField, type DrawerSections } from '@/features/projectWindow/DrawerForms';
+import { focusField, type DrawerSections } from '@/features/projectWindow/DrawerForms';
 import {
   Table, TableCell, TableFieldCell, TableHeaderCell, TableHeaderRow, TableRow, TableRowHeader, type TableColumn,
 } from '@/components/ui/Table';
@@ -35,7 +36,7 @@ import { partMenuKey } from '@/components/values/partMenu';
 import { humanizeLabel } from '@/components/values/humanizeLabel';
 import type {
   IndexRule, JsonValue, ProjectValueEdit, StoredObjectiveDocument, StoredObjectiveTerm, StudioObjectiveTerm, StudioSavedTrainKey, StudioTrialAuthoring, StudioTrialAuthoringRequest,
-  StudioEvaluateValueSource, StudioTrialField, TrialTermAggregate,
+  StoredTaskDocument, StudioEvaluateValueSource, StudioTrialField, TaskStructureChange, TrialTermAggregate,
 } from '@/generated/studioContracts';
 import { authoredPointer } from './authoredEdits';
 import { hasMember } from './memberKeys';
@@ -43,7 +44,7 @@ import { addressKey } from './model/modelGraph';
 import { BatchTrace, TermTrace, TrialTrace } from './task/SignalTrace';
 import { epochBoundaries, signalAggregate, signalSteps, type TrialShown } from './task/trialSample';
 import { baseOf } from './documentPayload';
-import type { ProjectEditController } from './projectEditController';
+import { projectRead, type ProjectEditController } from './projectEditController';
 import { filesRemoval, type ConfirmRunRemoval } from './runRemoval';
 import { sendWithStore, type AskStore } from './storeChoice';
 import { SweepTargetItem, type SweepTarget } from './StudioTrainAuthoringForm';
@@ -99,10 +100,19 @@ export function trialField(view: TrialView, projection: StudioTrialField, label:
 }
 
 /** The read of a run's Trial authoring at a revision. */
-const trialAuthoringQuery = (project: string, revision: string, run: StudioSavedTrainKey | undefined) => queryOptions({
+const trialAuthoringQuery = (
+  editor: ProjectEditController, project: string, revision: string, run: StudioSavedTrainKey | undefined,
+) => queryOptions({
   queryKey: ['trial-authoring', project, revision, run] as const,
-  queryFn: ({ signal }) => readStudioTrialAuthoring(project, { revision, run: run! }, signal),
+  ...projectRead(editor, revision, (signal) => readStudioTrialAuthoring(project, { revision, run: run! }, signal)),
 });
+
+/** Reads the Trial authoring of `run` at `revision` before the step is selected. */
+export function prefetchTrialAuthoring(
+  queries: QueryClient, editor: ProjectEditController, project: string, revision: string, run: StudioSavedTrainKey,
+) {
+  void queries.prefetchQuery(trialAuthoringQuery(editor, project, revision, run));
+}
 
 export function useTrialAuthoring(
   editor: ProjectEditController, project: string, revision: string, run: StudioSavedTrainKey | undefined,
@@ -110,13 +120,15 @@ export function useTrialAuthoring(
 ) {
   const queryClient = useQueryClient();
   const query = useQuery({
-    ...trialAuthoringQuery(project, revision, run),
+    ...trialAuthoringQuery(editor, project, revision, run),
     enabled: enabled && !!run,
-    placeholderData: (previous, previousQuery) => previousQuery?.queryKey[1] === project &&
-      JSON.stringify(previousQuery.queryKey[3]) === JSON.stringify(run) ? previous : undefined,
+    placeholderData: () => newestRead<StudioTrialAuthoring>(queryClient, ['trial-authoring', project],
+      (key) => JSON.stringify(key[3]) === JSON.stringify(run)),
   });
   const { project: authored } = useSyncExternalStore(editor.subscribe, editor.getSnapshot).saved;
-  const data = query.data;
+  const drawing = useStructureDraw(query.data);
+  const data = useMemo(() => query.data && drawing.task
+    ? { ...query.data, task: drawing.task } : query.data, [query.data, drawing.task]);
   /** An Evaluate step's documents change the values it reads; another step's differ from their documents' bases. */
   const view: TrialView | undefined = useMemo(() => {
     if (!data || !run) return undefined;
@@ -128,19 +140,19 @@ export function useTrialAuthoring(
     const menuKey = (context: string, field: string) => [project, context, field];
     /** Reads a menu of this view; once the service no longer holds it, reads the view again and asks that one. */
     const menus = (field: string): PartMenus => ({
-      kind: 'served', key: menuKey(data.expression_context, field),
+      kind: 'served', key: menuKey(data.view, field),
       read: async (part, signal) => {
-        const ask = (expression_context: string, signal: AbortSignal) =>
-          readTrialExpressionMenu(project, { revision: data.revision, run, expression_context, field, part }, signal);
+        const ask = (view: string, signal: AbortSignal) =>
+          readTrialExpressionMenu(project, { revision: data.revision, run, view, field, part }, signal);
         try {
-          return await ask(data.expression_context, signal);
+          return await ask(data.view, signal);
         } catch (error) {
-          if (!isExpiredExpressionContext(error)) throw error;
-          const fresh = await queryClient.fetchQuery({ ...trialAuthoringQuery(project, data.revision, run), staleTime: 0 });
+          if (!isExpiredTrialView(error)) throw error;
+          const fresh = await queryClient.fetchQuery({ ...trialAuthoringQuery(editor, project, data.revision, run), staleTime: 0 });
           // The reloaded view's own read of this menu, which its field may already have started, is this one.
           return queryClient.fetchQuery({
-            queryKey: partMenuKey(menuKey(fresh.expression_context, field), part),
-            queryFn: ({ signal: own }) => ask(fresh.expression_context, own), staleTime: Infinity,
+            queryKey: partMenuKey(menuKey(fresh.view, field), part),
+            queryFn: ({ signal: own }) => ask(fresh.view, own), staleTime: Infinity,
           });
         }
       },
@@ -152,6 +164,8 @@ export function useTrialAuthoring(
   /** Stores a change, answering with what the service made of it, or why the write was refused. */
   const send = editable && run && query.data ? (name: string, change: Change, removes?: boolean) => {
     const committedFrom = document.activeElement;
+    const drawn = change.kind === 'structure' ? drawing.send(change.changes) : undefined;
+    let kept = false;
     return editor.command(async (saved) => {
       const request = { revision: saved.revision, run, change, scope: scope(change) };
       // An edit that reaches beyond the selection waits here, holding later commands, until a store is chosen.
@@ -173,10 +187,11 @@ export function useTrialAuthoring(
         const settled = await stored;
         if (settled.status === 'refused') return shownError(settled.error);
         // The commit settles once the view of what it stored is read, so its field never draws the value it replaced.
-        await queryClient.prefetchQuery(trialAuthoringQuery(project, editor.getSnapshot().saved.revision, run));
+        await queryClient.prefetchQuery(trialAuthoringQuery(editor, project, editor.getSnapshot().saved.revision, run));
+        kept = true;
       }
       return result;
-    }).catch(shownError);
+    }).catch(shownError).finally(() => drawn?.settle(kept));
   } : undefined;
   const commit: Commit | undefined = send && (async (name, change, removes) => {
     const answer = await send(name, change, removes);
@@ -192,7 +207,55 @@ export function useTrialAuthoring(
     const answer = await send(studioName('addTerm'), { kind: 'add_objective_term', term });
     return typeof answer === 'string' ? { refused: answer } : answer?.created_term ? { term: answer.created_term } : undefined;
   });
-  return { view, error: query.error, retry: () => { void query.refetch(); }, commit, relate, addTerm };
+  return {
+    view, error: query.error ?? drawing.error, retry: () => { void query.refetch(); drawing.retry(); }, commit, relate, addTerm,
+  };
+}
+
+/**
+ * The task of `shown`, the read on view, once the structure changes sent and not yet settled are stored, as the rules
+ * process draws it from the structure the read answered with; undefined while none is pending, before the first draw
+ * answers, or when the changes are refused. `error` is a draw that failed.
+ */
+function useStructureDraw(shown: StudioTrialAuthoring | undefined) {
+  const queryClient = useQueryClient();
+  const [drawn, setDrawn] = useState<{ task?: StoredTaskDocument; error?: unknown }>({});
+  const pending = useRef<(readonly TaskStructureChange[])[]>([]);
+  const asked = useRef<AbortController>(undefined);
+  const latest = useRef(shown);
+  latest.current = shown;
+  const ask = () => {
+    asked.current?.abort();
+    const structure = latest.current?.structure;
+    const changes = pending.current.flat();
+    if (!changes.length || !structure) {
+      asked.current = undefined;
+      setDrawn({});
+      return;
+    }
+    const controller = new AbortController();
+    asked.current = controller;
+    void queryClient.fetchQuery(authoringCatalogQuery).then(({ rules }) => {
+      if (!rules) throw new Error('Studio started no rules process.');
+      return drawTrialStructure(rules, { structure, changes }, controller.signal);
+    }).then((answer) => {
+      if (asked.current === controller) setDrawn(answer.kind === 'drawn' ? { task: answer.task } : {});
+    }, (error: unknown) => {
+      if (asked.current === controller) setDrawn({ error });
+    });
+  };
+  /** Draws `changes` after those pending; `settle` ends them, and a refused one is drawn away from those that remain. */
+  const send = (changes: readonly TaskStructureChange[]) => {
+    pending.current = [...pending.current, changes];
+    ask();
+    return {
+      settle(kept: boolean) {
+        pending.current = pending.current.filter((each) => each !== changes);
+        if (!pending.current.length || !kept) ask();
+      },
+    };
+  };
+  return { ...drawn, send, retry: ask };
 }
 
 export function TrialTaskForm({ view, commit }: { view: TrialView; commit?: Commit }) {
@@ -311,12 +374,10 @@ export function TrialTaskInspector({ view, commit, selected, shown }: {
     const aggregate = shown?.kind === 'all' && value ? signalAggregate(shown.aggregate, value.id) : undefined;
     const period = view.period_seconds;
     return value ? <Inspector name={humanizeLabel(value.name)} type={value.type.shape?.join(' × ') || value.type.base}>
-      {period != null && record && steps && <section aria-label={studioName('plot')} className="grid gap-1">
-        <TrialTrace label={value.name} steps={steps} duration={steps.length * period} boundaries={epochBoundaries(record)} />
-      </section>}
-      {period != null && aggregate && <section aria-label={studioName('plot')} className="grid gap-1">
-        <BatchTrace label={value.name} aggregate={aggregate} duration={aggregate.presence.length * period} boundaries={[]} />
-      </section>}
+      {period != null && record && steps
+        && <TrialTrace label={value.name} steps={steps} duration={steps.length * period} step={period} boundaries={epochBoundaries(record)} />}
+      {period != null && aggregate
+        && <BatchTrace label={value.name} aggregate={aggregate} duration={aggregate.presence.length * period} step={period} boundaries={[]} />}
     </Inspector> : null;
   }
   if (kind === 'epoch') {
@@ -623,7 +684,7 @@ export function TrialObjectiveTable({ view, commit, addTerm, selected, select, r
     setAdded(answer.term);
   };
   return <Table aria-label={studioName('objectiveTerms')} held={1} heldEnd columns={columns.map((id) => columnWidths[id])}
-    box={{ ref: box, axis: 'both', className: 'h-full min-h-0 [--fade-inset-top:var(--row-height)]' }}
+    box={{ ref: box, axis: 'both', className: 'h-full min-h-0' }}
     moveRow={move}
     addRow={{ label: studioName('addTerm'), disabled: !addTerm || !sources.length, items: sources.map((source) =>
       <MenuItem key={source.id} onClick={() => { void add(source); }}>{humanizeLabel(source.name)}</MenuItem>) }}>
@@ -683,45 +744,6 @@ export function TrialObjectiveTable({ view, commit, addTerm, selected, select, r
   </Table>;
 }
 
-export function TrialObjectiveOutline({ sections, view, commit, selected, select }: {
-  sections: DrawerSections; view: StudioTrialAuthoring; commit?: Commit; selected?: string; select(term: string | null): void;
-}) {
-  const [error, setError] = useState<string>();
-  const tree = useRef<TreeHandle>(null);
-  const terms = view.objective?.terms ?? {};
-  const keys = Object.keys(terms);
-  const save = async (name: string, edit: ProjectValueEdit, removes?: boolean) =>
-    setError(reasonOf(await commit?.(name, { kind: 'objective', edits: [edit] }, removes)));
-  const nodes: TreeNode[] = Object.entries(terms).map(([key, term], index) => ({
-    id: key, name: termName(term, index), muted: term.enabled === false,
-    trailing: term.over && <FamilyCount count={familyFacts(view, 'objective', ['terms', key])?.member_count} />,
-  }));
-  return <Drawer>
-    <DrawerSection sections={sections} id="objective.outline" name={studioName('outline')}>
-      <Tree ref={tree} aria-label={studioName('objectiveTerms')} nodes={nodes} selected={selected ? [selected] : []}
-        onSelectedChange={(ids) => select(ids.at(-1) ?? null)}
-        onRename={commit && ((id, name) => {
-          const term = terms[id];
-          if (!term || !name.trim()) return false;
-          void save(studioAccessibleName('set', studioName('name')), write(termPath(id, 'label'), name.trim(), has(term, 'label')));
-        })}
-        menu={commit && ((node) => {
-          const index = keys.indexOf(node.id);
-          return <>
-            <MenuItem onClick={() => tree.current?.rename(node.id)}>{studioName('rename')}</MenuItem>
-            <MenuItem disabled={index <= 0} onClick={() => {
-              void save(studioName('moveEarlier'), reorderTerms(terms, node.id, index - 1));
-            }}>{studioName('moveEarlier')}</MenuItem>
-            <MenuItem onClick={() => { void save(studioAccessibleName('remove', studioName('term')), { op: 'remove', path: termPath(node.id) }, true); }}>
-              {studioName('remove')}
-            </MenuItem>
-          </>;
-        })} />
-      {error && <p role="alert" className="px-2">{error}</p>}
-    </DrawerSection>
-  </Drawer>;
-}
-
 /**
  * The Inspector of the selected term: a Weight that is a Shape draws its curve in the trial the clock shows, and where
  * what is shown recorded the term's value per step, its plot.
@@ -741,9 +763,7 @@ export function TrialObjectiveInspector({ view, commit, selected, runs, shown }:
   const name = termName(term, Object.keys(terms).indexOf(key));
   const period = view.period_seconds;
   return <Inspector name={name} type={term.label ? studioName('term') : undefined}>
-    {shown && period != null && <section aria-label={studioName('plot')} className="grid gap-1 empty:hidden">
-      <TermTrace label={name} term={key} shown={shown} stepSeconds={period} />
-    </section>}
+    {shown && period != null && <TermTrace label={name} term={key} shown={shown} stepSeconds={period} />}
     {order.map((field) => field === 'window'
       ? <FieldRow key="window" label={studioName('window')} labelId={windowLabel} actions={windowHost.changed && <ChangedMark
         tip={changeTip(windowHost.changed.from)} reset={windowHost.changed.reset && (() => { void windowHost.changed!.reset!(); })} />}>
@@ -769,10 +789,11 @@ export const startAnchor = (address: string) => `task:start:${address}`;
  * The fields of the step's Task and Objective a sweep can start from, as Add Sweep items: the task's variables under
  * Task, and the terms' Weights under Objective. Choosing one goes to its field; the sweep is made by the text it commits.
  */
-export function TrialSweepItems({ project, revision, run, onChoose }: {
-  project: string; revision: string; run?: StudioSavedTrainKey; onChoose(anchor: string, view: 'task' | 'objective'): void;
+export function TrialSweepItems({ editor, project, revision, run, onChoose }: {
+  editor: ProjectEditController; project: string; revision: string; run?: StudioSavedTrainKey;
+  onChoose(anchor: string, view: 'task' | 'objective'): void;
 }) {
-  const { data } = useQuery({ ...trialAuthoringQuery(project, revision, run), enabled: !!run });
+  const { data } = useQuery({ ...trialAuthoringQuery(editor, project, revision, run), enabled: !!run });
   if (!data) return null;
   const sweepable = (path: string) => data.fields.some((field) => field.path === path && field.can_sweep && !field.sweep);
   const variables = 'variables' in data.task ? Object.entries(data.task.variables).filter(([key]) =>

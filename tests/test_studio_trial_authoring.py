@@ -19,7 +19,7 @@ from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID, Stor
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_storage import stored_project_value
 from feedbax.planner.project_plan import ProjectPlanMemo, RunKey, compile_project
-from feedbax.contracts.studio_trials import StudioTrialAuthoring
+from feedbax.contracts.studio_trials import StudioDocumentChoice, StudioTrialAuthoring
 from feedbax.contracts.request_identity import decode_request
 from feedbax.application.composition import application_python_tasks
 from feedbax.examples import load_shipped_projects
@@ -304,6 +304,12 @@ def test_revision_bound_task_and_objective_edits_run_on_host(private_host, tmp_p
             assert response.status_code == 200, response.text
             return StudioTrialAuthoring.model_validate(response.json())
 
+        def choose(revision, document, *, selected=run, scope=None):
+            body = {"run": selected, "revision": revision, "role": "task", "document": document, "scope": scope}
+            response = client.post(f"/api/projects/{project}/authoring/documents/choose", json=body)
+            assert response.status_code == 200, response.text
+            return StudioDocumentChoice.model_validate(response.json())
+
         def save(view):
             response = client.patch(f"/api/projects/{project}", json={
                 "revision": view.revision,
@@ -397,11 +403,9 @@ def test_revision_bound_task_and_objective_edits_run_on_host(private_host, tmp_p
         }
         assert not choices["probe-task"]
         assert any("reach_target" in problem.reason for problem in choices["unbound-task"])
-        incompatible = author(revision, {"kind": "select_document", "role": "task", "document": "unbound-task"},
-                              selected=test_run, scope=scope)
+        incompatible = choose(revision, "unbound-task", selected=test_run, scope=scope)
         assert incompatible.files
-        revision = save(author(revision, {"kind": "select_document", "role": "task", "document": "test-task"},
-                               selected=test_run, scope=scope))
+        revision = save(choose(revision, "test-task", selected=test_run, scope=scope))
         chosen = author(revision, selected=test_run)
         assert chosen.task_document == "test-task"
         assert chosen.task.params["x"] == 0.31
@@ -410,8 +414,7 @@ def test_revision_bound_task_and_objective_edits_run_on_host(private_host, tmp_p
         ]}, selected=test_run, scope=scope))
         assert author(revision, selected=test_run).task.params["x"] == 0.38
         assert folders.read(project).project.documents["test-task"].payload["params"]["x"] == 0.31
-        revision = save(author(revision, {"kind": "select_document", "role": "task", "document": "probe-task"},
-                               selected=test_run, scope=scope))
+        revision = save(choose(revision, "probe-task", selected=test_run, scope=scope))
         probe = author(revision, selected=test_run)
         assert not probe.problems
         assert probe.objective_source.model_dump() == {"kind": "train", "step": "train"}
@@ -730,7 +733,7 @@ def test_scoped_objective_writes_preserve_other_requests(tmp_path, kind):
             assert [(file["id"], file["document"]["base"]) for file in created] == [
                 ("objective-2", {"document": "objective"}),
             ]
-            made = client.post(f"{route}/files", json={"revision": revision, "file": created[0]})
+            made = client.post(f"{route}/files", json={"revision": revision, "files": [created[0]]})
             assert made.status_code == 201, made.text
             revision = folders.read_plan(project, revision=None).revision
         else:
@@ -884,6 +887,53 @@ def test_studio_saves_an_objective_ramp_weighted_by_a_delayed_signal(tmp_path):
         assert field["text"] == text
         stored = folders.read(project).project.documents["objective"].payload["terms"]["effort"]
         assert stored["weight"] == "(t / T) ** 2 * sqnorm(lag(outputs.command, 5))"
+
+
+def test_two_set_entries_at_one_intervention_are_recorded_apart(tmp_path):
+    """Entries that act at the same Model address are named apart, so the shelf can show each entry's window."""
+    from feedbax.contracts.task_document import SetInterventionKey
+    from feedbax.desktop.release import AppPaths
+    from tests.support.managed_train_fixture import managed_train_project
+    from web.e2e.studio.fixtures.canonical_evaluate import _seed
+
+    def pulse(onset):
+        return {
+            "label": "Onset", "task_variables": {"onset": {
+                "label": "Onset", "type": {"base": "real", "dimensions": {"time": 1}}, "value": onset,
+            }},
+            "differences": {"/interior/wires/drive/attachments": {"value": {"pulse": {
+                "kind": "intervention", "operation": "add", "operands": {"value": {"kind": "value", "value": "[0.5, 0]"}},
+                "window": {"spans": [{
+                    "kind": "interval", "start": {"anchor": {"kind": "trial", "edge": "start"}, "offset": "onset"},
+                    "end": {"offset": "5 st"},
+                }]},
+            }}}},
+        }
+
+    raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    raw["documents"]["pulses"] = {"schema": "feedbax.set_document.v2", "label": "Pulses", "payload": {"entries": {
+        "early": pulse("10 st") | {"label": "Early"}, "late": pulse("20 st") | {"label": "Late"},
+    }}}
+    raw["steps"]["train"]["set_fields"] = {"pulse": {
+        "axis": {"set": "pulses"}, "sampling": {"kind": "weighted", "none": 0, "weights": {"early": 1, "late": 1}},
+    }}
+    project = _seed(str(tmp_path), "two-pulses", raw)
+    folders = ProjectFolderService(AppPaths.resolve(instance_root=tmp_path).web / "projects")
+    snapshot = folders.read(project)
+    (row,) = folders.read_plan(project, revision=snapshot.revision).plan.rows
+    body = {
+        "project_id": project, "revision": snapshot.revision, "count": 16, "seed": 0,
+        "run": {"variant": row.key.variant, "step": row.key.step, "row": row.key.row},
+    }
+    with TestClient(create_app(projects_dir=folders.root)) as client:
+        sample = client.post("/api/execution/task-trials/sample", json=body)
+    assert sample.status_code == 200, sample.text
+    onsets = {}
+    for trial in sample.json()["drawn"]["trials"]:
+        (active,) = [key for key, window in trial["intervention_windows"].items() if any(window)]
+        onsets.setdefault(SetInterventionKey.model_validate_json(active).entry, set()).add(
+            trial["intervention_windows"][active].index(True))
+    assert onsets == {"early": {10}, "late": {20}}
 
 
 @pytest.mark.parametrize("weighted", [False, True])
@@ -1142,13 +1192,12 @@ def test_an_evaluate_task_choice_in_a_variant_is_its_row_s_task_reference(tmp_pa
     saved_steps = folders.read("variants").project.steps
     before = folders.read_plan("variants", revision=None)
     with TestClient(create_app(projects_dir=tmp_path)) as client:
-        reply = client.post("/api/projects/variants/authoring/trials", json={
+        reply = client.post("/api/projects/variants/authoring/documents/choose", json={
             "revision": before.revision, "run": {"variant": "treated", "step": "baseline", "row": "default"},
-            "change": {"kind": "select_document", "role": "task", "document": "test-task"},
+            "role": "task", "document": "test-task",
         })
         assert reply.status_code == 200, reply.text
         view = reply.json()
-        assert not view["problems"], view["problems"]
         saved = client.patch("/api/projects/variants", json={"revision": before.revision, "files": view["files"]})
         assert saved.status_code == 200, saved.text
     project = folders.read("variants").project
@@ -1193,7 +1242,7 @@ def test_a_whole_step_task_edit_of_a_plain_evaluate_is_its_own_document(tmp_path
         assert not edited["problems"], edited["problems"]
         (created,) = edited["created"]
         assert client.post("/api/projects/check/files", json={
-            "revision": before.revision, "file": created,
+            "revision": before.revision, "files": [created],
         }).status_code == 201
         saved = client.patch("/api/projects/check", json={"revision": folders.read("check").revision, "files": edited["files"]})
         assert saved.status_code == 200, saved.text
@@ -1272,6 +1321,69 @@ def test_initial_model_evaluate_uses_and_edits_its_own_objective(tmp_path):
         assert response.status_code == 200, response.text
         revision = response.json()["revision"]
         assert author("evaluate")["objective"]["terms"]["effort"]["label"] == "Command effort"
+
+
+@pytest.mark.parametrize("subject", ["train", "synthesize", "best"])
+def test_evaluate_edits_its_own_objective_and_refuses_an_unresolved_term(tmp_path, subject):
+    from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
+    from tests.test_saved_best_evaluate import authored_best
+    from tests.test_synthesis_runtime import synthesis_project
+
+    if subject == "best":
+        raw = authored_best()
+    elif subject == "synthesize":
+        raw = synthesis_project()
+    else:
+        raw = document_project(authored_documents(), evaluation=True)
+    raw["documents"]["check-score"] = {
+        "label": "Check score", "schema": STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID,
+        "payload": {"id": "check-score", "terms": {"specific": {"measure": 2}}},
+    }
+    raw["steps"]["baseline"]["inputs"]["objective"] = {
+        "kind": "objective", "source": {"document": "check-score"},
+    }
+    project = "check"
+    app = create_app(projects_dir=tmp_path)
+    with TestClient(app) as client:
+        folders = app.state.project_folders
+        _save_project(folders, project, Project.model_validate(raw))
+        before = folders.read_plan(project, revision=None)
+        assert not before.plan.diagnostics, before.plan.diagnostics
+        run = next(row for row in before.plan.runs if row.key.step == "baseline")
+        assert not run.problems, run.problems
+        url = f"/api/projects/{project}"
+        body = {
+            "revision": before.revision,
+            "run": {"variant": run.key.variant, "step": run.key.step, "row": run.key.row},
+            "change": {"kind": "objective", "edits": [
+                {"op": "replace", "path": "/terms/specific/measure", "value": 3},
+            ]},
+        }
+        response = client.post(f"{url}/authoring/trials", json=body)
+        assert response.status_code == 200, response.text
+        view = response.json()
+        assert view["objective_source"] == {"kind": "own", "step": "baseline"}
+        assert view["objective_document"] == "check-score"
+        (edit,) = view["files"]
+        assert edit["address"] == {"kind": "document", "id": "check-score"}
+        response = client.patch(url, json={"revision": before.revision, "files": [edit]})
+        assert response.status_code == 200, response.text
+        edited = response.json()
+        changed = folders.read_plan(project, revision=edited["revision"])
+        assert not changed.plan.row(run.key).problems
+        assert changed.plan.row(run.key).request_id != run.request_id
+
+        response = client.patch(url, json={
+            "revision": edited["revision"], "address": edit["address"], "patches": [
+                {"op": "replace", "path": "/payload/terms/specific/measure", "value": "missing_signal"},
+            ],
+        })
+        assert response.status_code == 200, response.text
+        refused = folders.read_plan(project, revision=response.json()["revision"]).plan.row(run.key)
+        assert any(
+            problem.path == "/inputs/objective/terms/specific/measure" and "missing_signal" in problem.detail
+            for problem in refused.problems
+        ), refused.problems
 
 
 @pytest.mark.parametrize(("condition", "boundary", "outcome", "weight"), [
@@ -1418,6 +1530,115 @@ def test_until_authoring_switches_and_refuses_a_limit_that_rounds_to_zero(tmp_pa
         assert_empty_condition(change("length", "rest"), "rest")
 
 
+def test_a_loaded_model_evaluate_keeps_its_model_when_its_task_does_not_lower(tmp_path):
+    """An Until whose limit is not yet a time is a draft refused at its limit, as on a Train, and not the Loaded Model;
+    the Task's other fields read as they did before the draft."""
+    from base64 import b64decode
+
+    from web.e2e.studio.fixtures.canonical_train import (
+        HOLD_CAMPAIGN_LOADED, HOLD_CAMPAIGN_MODEL, hold_campaign_archive, hold_campaign_files, loaded_check_file,
+    )
+
+    files = [*hold_campaign_files(), loaded_check_file()]
+    raw = {kind + "s": {file["id"]: file[kind] for file in files if file["kind"] == kind} for kind in ("document", "step")}
+    project = "loaded-until"
+    url = f"/api/projects/{project}"
+    run = {"variant": "default", "step": "loaded-check", "row": "default"}
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        folders = client.app.state.project_folders
+        _save_project(folders, project, Project.model_validate(raw))
+        response = client.post(f"{url}/loaded-models/import", params={
+            "revision": folders.read(project).revision, "name": HOLD_CAMPAIGN_LOADED, "model": HOLD_CAMPAIGN_MODEL,
+        }, content=b64decode(hold_campaign_archive()), headers={"Content-Type": "application/octet-stream"})
+        assert response.status_code == 201, response.text
+        revision = folders.read(project).revision
+        epoch = next(iter(raw["documents"][raw["steps"]["loaded-check"]["inputs"]["task"]["source"]["document"]]["payload"]["epochs"]))
+        end = f"/task/epochs/{epoch}/end"
+
+        def author(change, store_choice=None):
+            response = client.post(f"{url}/authoring/trials", json={
+                "revision": revision, "run": run, "change": change, "store_choice": store_choice,
+            })
+            assert response.status_code == 200, response.text
+            return StudioTrialAuthoring.model_validate(response.json())
+
+        def until(text):
+            change = {"kind": "expression", "path": f"{end}/length", "edit": {"kind": "text", "text": text}}
+            offered = author(change)
+            own = [choice.id for choice in offered.store_choices or () if choice.steps == [run["step"]]]
+            return author(change, own[0]) if own else offered
+
+        def others(view):
+            return {field.path: field.text for field in view.fields
+                    if field.path.startswith(("/task/variables/", "/task/signals/", "/task/repeats/"))
+                    and "/args/" not in field.path}
+
+        original = author(None)
+        before, before_variables = others(original), list(original.task.variables)
+        draft = until("true ≤ not a time")
+        assert draft.files
+        assert [problem.path for problem in draft.problems] == [("task", "epochs", epoch, "end", "limit")]
+        saved = client.patch(url, json={
+            "revision": revision, "files": [file.model_dump(mode="json") for file in draft.files],
+            "created": [item.model_dump(mode="json", by_alias=True) for item in draft.created],
+        })
+        assert saved.status_code == 200, saved.text
+        revision = saved.json()["revision"]
+        shown = author(None)
+        limit = next(field for field in shown.fields if field.path == f"{end}/limit")
+        assert limit.text == "not a time"
+        assert limit.problems[0].path == ("task", "epochs", epoch, "end", "limit")
+        after = others(shown)
+        assert before and {path: (text, after.get(path)) for path, text in before.items() if after.get(path) != text} == {}
+        assert list(shown.task.variables) == before_variables
+
+
+def test_a_missing_loaded_model_is_named_by_its_use_and_not_its_key(tmp_path):
+    from web.e2e.studio.fixtures.canonical_train import hold_campaign_files, loaded_check_file
+
+    files = [*hold_campaign_files(), loaded_check_file()]
+    raw = {kind + "s": {file["id"]: file[kind] for file in files if file["kind"] == kind} for kind in ("document", "step")}
+    missing = raw["steps"]["loaded-check"]["inputs"]["subject"]["source"]["document"]
+    assert missing not in raw["documents"]
+    folders = ProjectFolderService(tmp_path)
+    _save_project(folders, "gone", Project.model_validate(raw))
+    plan = folders.read_plan("gone", revision=None).plan
+    [problem] = [item for item in plan.diagnostics if (item.step, item.path) == ("loaded-check", "inputs.subject")]
+    assert problem.missing_subject == missing
+    assert missing not in problem.detail
+
+
+def test_a_loaded_model_evaluate_names_its_components_by_their_labels(tmp_path):
+    """Catches an expression over a Loaded Model's component port shown with the component's key."""
+    from base64 import b64decode
+
+    from web.e2e.studio.fixtures.canonical_train import (
+        HOLD_CAMPAIGN_LOADED, HOLD_CAMPAIGN_MODEL, hold_campaign_archive, hold_campaign_files, loaded_check_file,
+    )
+
+    files = [*hold_campaign_files(), loaded_check_file()]
+    raw = {kind + "s": {file["id"]: file[kind] for file in files if file["kind"] == kind} for kind in ("document", "step")}
+    model = raw["documents"][HOLD_CAMPAIGN_MODEL]["payload"]
+    model["interior"]["components"]["readout"]["label"] = "Command readout"
+    objective = raw["documents"][raw["steps"]["loaded-check"]["inputs"]["objective"]["source"]["document"]]["payload"]
+    term = next(iter(objective["terms"]))
+    objective["terms"][term]["measure"] = "sqnorm(out.readout.output)"
+    project = "loaded-labels"
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        folders = client.app.state.project_folders
+        _save_project(folders, project, Project.model_validate(raw))
+        response = client.post(f"/api/projects/{project}/loaded-models/import", params={
+            "revision": folders.read(project).revision, "name": HOLD_CAMPAIGN_LOADED, "model": HOLD_CAMPAIGN_MODEL,
+        }, content=b64decode(hold_campaign_archive()), headers={"Content-Type": "application/octet-stream"})
+        assert response.status_code == 201, response.text
+        shown = client.post(f"/api/projects/{project}/authoring/trials", json={
+            "revision": folders.read(project).revision, "run": {"variant": "default", "step": "loaded-check", "row": "default"},
+        })
+    assert shown.status_code == 200, shown.text
+    measure = next(field for field in shown.json()["fields"] if field["path"] == f"/objective/terms/{term}/measure")
+    assert measure["text"] == 'sqnorm("Command readout.output")'
+
+
 def test_editing_a_draw_bound_replaces_the_authored_expression(tmp_path):
     project = "draw-bound"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
@@ -1452,14 +1673,14 @@ def test_expression_menu_reuses_the_exact_projected_pairing(tmp_path, monkeypatc
     with TestClient(app) as client:
         folders = app.state.project_folders
         prepared_fields = {}
-        remember = folders.trial_expression_menus.remember
+        remember = folders.trial_views.remember
 
-        def record_fields(project, revision, run, fields):
-            token = remember(project, revision, run, fields)
-            prepared_fields[token] = fields[pointer]
+        def record_fields(view, *, read):
+            token = remember(view, read=read)
+            prepared_fields[token] = view.fields[pointer]
             return token
 
-        monkeypatch.setattr(folders.trial_expression_menus, "remember", record_fields)
+        monkeypatch.setattr(folders.trial_views, "remember", record_fields)
         revision = folders.read(project).revision
         request = {"revision": revision, "run": run}
         authored = client.post(url, json=request)
@@ -1473,33 +1694,30 @@ def test_expression_menu_reuses_the_exact_projected_pairing(tmp_path, monkeypatc
         assert edit.status_code == 200, edit.text
         preview = StudioTrialAuthoring.model_validate(edit.json())
         assert preview.files and preview.revision == revision
-        assert preview.expression_context != view.expression_context
+        assert preview.view != view.view
 
         def forbid_plan(*args, **kwargs):
             pytest.fail("Opening an expression menu attempted to prepare another trial pairing.")
 
         monkeypatch.setattr(folders, "read_plan", forbid_plan)
-        field = prepared_fields[view.expression_context]
+        field = prepared_fields[view.view]
         functions = app.state.bootstrap_state.bundle.expression_functions
         expected = project_site(field.site, functions, field.expression).parts
 
         def menu(**updates):
             return client.post(url + "/expression-menu", json=(request | {
-                "expression_context": view.expression_context, "field": pointer, "part": ["args", 0],
+                "view": view.view, "field": pointer, "part": ["args", 0],
             } | updates))
 
         response = menu()
         assert response.status_code == 200, response.text
         assert response.json() == next(part.model_dump(mode="json") for part in expected if part.path == ("args", 0))
-        assert menu(expression_context=preview.expression_context).status_code == 422
+        assert menu(view=preview.view).status_code == 422
         assert menu(part=["args", 999]).status_code == 422
         assert menu(field="/unknown").status_code == 422
         expired = menu(run=run | {"step": "other"})
         assert expired.status_code == 409
-        assert expired.json() == {"detail": {
-            "code": "trial_expression_context_unavailable",
-            "message": "Reload trial authoring before requesting another expression menu.",
-        }}
+        assert expired.json()["detail"]["code"] == "trial_view_unavailable"
         stale = menu(revision="0" * 64)
         assert stale.status_code == 409 and stale.json()["detail"]["current"] == revision
 

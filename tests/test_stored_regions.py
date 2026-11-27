@@ -304,7 +304,7 @@ def test_studio_sweeps_a_train_setting_omitted_at_its_default(tmp_path, settings
         assert all(definition.sources[rate].kind == "sweep_value" for definition in selected.selected_definitions.values())
 
         captured = compile_project(folders.read("fixture").project, capture_sources=True)
-        reviewed, _ = load_plan_requests(dump_plan_requests(PlanRequests.from_plan(captured), ("default",)))
+        reviewed, _ = load_plan_requests(dump_plan_requests(PlanRequests.from_plan(captured), ("default",)), load_application().bundle)
         for row in plan.rows:
             source = reviewed.source_index.source(row.key, tuple(rate[1:].split("/")))
             assert source == selected.selected_definitions[row.key].sources[rate]
@@ -326,10 +326,10 @@ def test_studio_plans_and_resets_a_based_optimizer_whose_adam_default_is_omitted
         snapshot = client.get(route).json()
 
         def create(name, document):
-            reply = client.post(f"{route}/files", json={"revision": snapshot["revision"], "file": {
+            reply = client.post(f"{route}/files", json={"revision": snapshot["revision"], "files": [{
                 "kind": "document", "id": name,
                 "document": {"schema": TRAINING_DOCUMENT_SCHEMA_ID, "label": name, **document},
-            }})
+            }]})
             assert reply.status_code == 201, reply.text
             return reply.json()["snapshot"]
 

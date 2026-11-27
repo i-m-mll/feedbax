@@ -54,20 +54,18 @@ from feedbax.contracts.jobs import (
     StudioSubmissionActor,
     StudioSubmissionItem,
     StudioTrainCheckpointSource,
-    StudioTrainMetricHistory,
     StudioVenueStream,
 )
 from feedbax.contracts.loaded_model import ImportedModelProvenance
 from feedbax.contracts.model_origin import ModelOrigin
 from feedbax.contracts.live_evaluate import LIVE_EVALUATE_POINT, LiveEvaluationObservation
 from feedbax.contracts.manifest import (
-    EvaluationRunManifest,
-    EvaluationRunSpec,
     TrainingRunManifest,
     canonical_manifest_path,
     load_manifest_bytes,
     training_run_manifest_id,
 )
+from feedbax.project_environment import WorkerRuntime
 from feedbax.planner.project_plan import (
     ElementKey, PlannedAnalyzeRun, PlannedElement, PlannedRow, PlannedRun, ProjectPlan, RunKey,
     planned_input_groups,
@@ -85,7 +83,8 @@ from feedbax.contracts.validation_placement import ValidationPlacement
 from feedbax.host import Admission, AdmissionItem, Edge, HostClient, HostError, Job, Launch
 from feedbax.host.live_evaluate import DELEGATION_EVENT
 from feedbax.host.plan_history import AuthoredTrainPlanRef, plan_ref_key, plan_run_key
-from feedbax.host.protocol import EVALUATE_ENTRYPOINT, DeferredReuse, LIGHT_ENTRYPOINT, TRAINING_ENTRYPOINT, JobsSnapshot, ReusePolicy, TerminalReuse, can_resume_attempt
+from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, TRAINING_ENTRYPOINT, ReusePolicy, can_resume_attempt
+from feedbax.host.records import DeferredReuse, JobsSnapshot, TerminalReuse
 from feedbax.orchestration.session import SessionError
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -102,6 +101,7 @@ from feedbax.persistence.canonical_train import (
 if TYPE_CHECKING:
     from feedbax.contracts.artifact_custody import ContentObjectRef
     from feedbax.contracts.effective_success import RequestObject, Success
+    from feedbax.persistence.train_metric_intervals import TrainMetricIntervalHistory
     from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
     from feedbax.validity.project_admission import ObservedReceiptValidity, ProjectValidity
     from feedbax.persistence.store_sync import StoreEndpoint
@@ -514,9 +514,9 @@ class JobService(PlanJobReader):
         submit_session: SessionSubmission | None = None,
         automatic_run: AutomaticRun = DEFAULT_AUTOMATIC_RUN,
         quick_duration: timedelta = QUICK_RECEIPT_DURATION,
-        environment_root: Path | None = None,
+        runtime: WorkerRuntime | None = None,
     ) -> None:
-        """``environment_root`` is the uv project of the environment this process and its workers run in."""
+        """``runtime`` is what workers run in; by default this process's own environment."""
         super().__init__(host, components=registries.components, registries=registries)
         self._automatic_run = automatic_run
         self._quick_duration = quick_duration
@@ -526,15 +526,16 @@ class JobService(PlanJobReader):
         self._live_validation_qualifications = {
             (entry.train_request, entry.evaluate_request): entry for entry in live_validation_qualifications
         }
+        runtime = runtime if runtime is not None else WorkerRuntime.running()
         base_worker = Launch(
-            argv=(sys.executable,),
+            argv=(str(runtime.interpreter),),
             env={
                 key: os.environ[key]
                 for key in ("JAX_PLATFORMS", "JAX_ENABLE_X64", "XLA_FLAGS")
                 if key in os.environ
             },
             cwd=str(Path.cwd()),
-            environment_root=str(environment_root) if environment_root is not None else None,
+            environment_root=str(runtime.environment_root) if runtime.environment_root is not None else None,
             preload=("jax",),
         )
         self._training_worker = replace(
@@ -893,7 +894,9 @@ class JobService(PlanJobReader):
     ) -> AdmissionItem:
         from feedbax.host.light_jobs import AdmittedDeclaration, LightDelivery, validate_light_request
         from feedbax.contracts.model_input import decode_document_input
+        from feedbax.contracts.request_specs import ReportRequestSpec
         from feedbax.persistence.effective_success import store_document_inputs, store_request
+        from feedbax.planner.figure_names import figure_task_names
 
         if isinstance(row, (PlannedRun, PlannedAnalyzeRun)) and row.requires:
             raise ValueError("/requires: unresolved capabilities.")
@@ -937,7 +940,16 @@ class JobService(PlanJobReader):
         if isinstance(node, PlannedElement):
             data["label"] = f"{data['label']} · {node.label or node.key.name}"
         store_document_inputs(store, decoded.inputs, plan.documents.__getitem__)
+        report_figure_names = {}
+        if isinstance(decoded.spec, ReportRequestSpec):
+            elements = plan.elements
+            report_figure_names = {
+                role: figure_task_names(plan, (elements[element],))
+                for role, (binding,) in planned_input_groups(node).items()
+                if (element := binding.element) is not None
+            }
         payload = LightDelivery(
+            report_figure_names=report_figure_names,
             project_id=project, manifest_root=Path(store.root), request=store_request(store, encoded), excluded=excluded,
             declaration=AdmittedDeclaration.of(operation) if operation is not None else None,
         )
@@ -997,9 +1009,8 @@ class JobService(PlanJobReader):
         from feedbax.persistence.effective_success import store_document_inputs
 
         root = store.root
-        if isinstance(subject, ContentRef):
-            decoded = decode_request(raw, documents.__getitem__)
-            store_document_inputs(store, decoded.inputs, documents.__getitem__)
+        decoded = decode_request(raw, documents.__getitem__)
+        store_document_inputs(store, decoded.inputs, documents.__getitem__)
         payload = BoundEvaluationJobInput(
             project_id=project,
             request_id=request_id,
@@ -1028,10 +1039,13 @@ class JobService(PlanJobReader):
             ),
         )
 
-    def read_train_metric_history(self, *, project: str, job_id: str) -> StudioTrainMetricHistory:
+    def read_train_metric_history(
+        self, *, project: str, job_id: str, intervals: int,
+    ) -> TrainMetricIntervalHistory:
         """Read the retained metric product of one successful Train attempt."""
         from feedbax.persistence.effective_success import SuccessView
-        from feedbax.persistence.train_metrics import read_train_metric_updates
+        from feedbax.persistence.train_metric_intervals import metric_interval_history
+        from feedbax.persistence.train_metrics import read_metric_prefix, train_metrics_ref
 
         rows = self.host.jobs_snapshot(job_id=job_id, project=project, start_host=False)["jobs"]
         if not rows:
@@ -1053,10 +1067,15 @@ class JobService(PlanJobReader):
                 raise ValueError("Train metrics differ from the accepted result.")
             if not receipt.products.get("metrics"):
                 raise JobNotFound(job_id)
-            updates = read_train_metric_updates(store, receipt)
+            if receipt.continuation is None:
+                raise ValueError("The exact Train receipt has no final update coordinate")
+            clock = receipt.continuation.clock
+            history = read_metric_prefix(
+                store, train_metrics_ref(receipt), completed=clock.completed_updates, origin=clock.segment_start,
+            )
+            return metric_interval_history(store, history, job_id=job_id, intervals=intervals)
         except (KeyError, OSError, TypeError, ValueError) as exc:
             raise JobConflict("The completed Train metric history is unreadable.") from exc
-        return StudioTrainMetricHistory(job_id=job_id, start_exclusive=updates[0].update - 1, updates=updates)
 
     def read_evaluation_result(self, *, project: str, store: Path, job_id: str) -> EvaluationResult:
         """Locate an authenticated Evaluate result by exact project and attempt."""
@@ -1152,6 +1171,10 @@ class JobService(PlanJobReader):
         result = _verified_evaluation_result(job, view)
         if result is None:
             raise JobConflict("The completed Evaluate receipt cannot be authenticated.")
+        try:
+            _evaluation_replicates(view.store, result.states)
+        except (OSError, ValueError) as error:
+            raise JobConflict(str(error)) from error
         return EvaluationResult(
             view.store.root, job["id"], job["request"], result.receipt, manifest_object=result.manifest_object,
         )
@@ -1188,7 +1211,7 @@ class JobService(PlanJobReader):
         )
 
     def _check_before_run(self, plan: SettledProjectPlan, request: RequestId) -> None:
-        from feedbax.validity.checks import settle_check, wait_for_check
+        from feedbax.host.validity_checks import settle_check, wait_for_check
 
         current = self._result_observation(plan, request)
         if current is None or current[3].decision.state != "unchecked":
@@ -1231,7 +1254,7 @@ class JobService(PlanJobReader):
     def _submit_check(
         self, plan: SettledProjectPlan, result: PublishedSuccess, observation: ObservedReceiptValidity,
     ) -> str:
-        from feedbax.validity.checks import schedule_check
+        from feedbax.host.validity_checks import schedule_check
 
         request_id = result.receipt.request.id
         prior = cast(list[dict[str, Any]], self.host.jobs(
@@ -1272,7 +1295,7 @@ class JobService(PlanJobReader):
             raise JobConflict("The latest successful receipt changed.")
         if judgement is None:
             if observation.decision.checks:
-                from feedbax.validity.checks import settle_check
+                from feedbax.host.validity_checks import settle_check
 
                 check = self._submit_check(plan, published, observation)
                 (row,) = self.host.jobs(project=plan.project_id, job_id=check)
@@ -1299,7 +1322,7 @@ class JobService(PlanJobReader):
         self, folders: SavedProjectPlans, plan: SettledProjectPlan, attempts: PlanJobAttempts,
     ) -> bool:
         from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
-        from feedbax.validity.checks import settle_check
+        from feedbax.host.validity_checks import settle_check
         from feedbax.validity.project_admission import is_quick
 
         view = SuccessView(ImmutableArtifactBlobProvider(plan.store_path))
@@ -1344,8 +1367,9 @@ class JobService(PlanJobReader):
                     needed.append(request)
                 if available > 0 and step.sweep is None and validity is not None and validity.checks:
                     if any(
-                        prior["data"]["validity_check"]["receipt"]["sha256"] == validity.receipt.sha256
-                        and prior["state"] in _LIVE_STATES for prior in attempts.validity_checks
+                        prior["state"] in _LIVE_STATES
+                        and ContentObjectRef.model_validate(prior["data"]["validity_check"]["receipt"]) == validity.receipt
+                        for prior in attempts.validity_checks
                     ):
                         continue
                     if (result := authorized_success(request)) is not None:
@@ -1438,7 +1462,7 @@ class JobService(PlanJobReader):
                 if terminal is not None:
                     _, pin = terminal
                     if pin is not None:
-                        receipt = pin.receipt.model_dump(mode="json")
+                        receipt = pin.receipt
                     else:
                         (edge,) = job.edges
                         anchor = edge.job_id
@@ -1449,7 +1473,7 @@ class JobService(PlanJobReader):
                     reusable = self._reusable(
                         job, history.get(job.request, ()), view=view, observer=observer,
                         attempts=attempts, snapshot=snapshot, policy=policy,
-                        terminal_receipt=ContentObjectRef.model_validate(receipt) if receipt is not None else None,
+                        terminal_receipt=receipt,
                         requires_terminal_receipt=terminal is not None,
                     )
                 if automatic and selected and reusable is None:
@@ -2064,7 +2088,7 @@ class JobService(PlanJobReader):
             ):
                 return None
             if pending:
-                return DeferredReuse(job["id"], ref.model_dump(mode="json"), policy, self._quick_duration.total_seconds())
+                return DeferredReuse(job["id"], ref, policy, self._quick_duration.total_seconds())
             if requires_terminal_receipt and terminal_receipt is None:
                 return None
             old_parents = {edge["job_id"] for edge in job["edges"] if not edge.get("authenticated_completion")}
@@ -2100,7 +2124,14 @@ class JobService(PlanJobReader):
         if _is_light_request(job["request"]) or _is_collected_train(job):
             return _verified_store_result(view, job) is not None
         if job["request"].startswith("evaluate:"):
-            return _verified_evaluation_result(job, view, terminal_receipt=terminal_receipt) is not None
+            result = _verified_evaluation_result(job, view, terminal_receipt=terminal_receipt)
+            if result is None:
+                return False
+            try:
+                _evaluation_replicates(store, result.states)
+            except (OSError, ValueError):
+                return False
+            return True
         return _verified_training_receipt(job, root) is not None
 
     def _activity_rows(
@@ -2439,7 +2470,9 @@ def _collected_train_checkpoint_source(view: SuccessView, result: Success) -> St
 def _verified_evaluation_result(
     job: dict[str, Any], view: SuccessView, *, terminal_receipt: ContentObjectRef | None = None,
 ) -> _VerifiedEvaluation | None:
-    from feedbax.persistence.canonical_evaluate import states_product, states_ref, verify_evaluation_receipt
+    from feedbax.persistence.canonical_evaluate import (
+        read_resolved_evaluation, recorded_rollout_trials, states_product, states_ref, verify_evaluation_receipt,
+    )
 
     try:
         outcome = job.get("outcome") or {}
@@ -2470,7 +2503,7 @@ def _verified_evaluation_result(
             return _verify_stored_evaluation(view.store, success, receipt, manifest_object)
 
         binding, = _pinned_dependencies(job)
-        manifest, subject = verify_evaluation_receipt(
+        manifest, _, subject = verify_evaluation_receipt(
             view.store.root, attempt=job["id"], request_id=job["request"], project=job["project"],
             receipt=receipt, binding=binding, manifest_object=manifest_object,
         )
@@ -2486,7 +2519,7 @@ def _verified_evaluation_result(
             manifest_object=manifest_object,
             checkpoint_sources=_selected_checkpoint_sources(job),
             bound_subject=_best_subject(job),
-            trials=_evaluation_trials(manifest),
+            trials=recorded_rollout_trials(read_resolved_evaluation(view.store, manifest)),
         )
     except (OSError, TypeError, ValueError, KeyError):
         return None
@@ -2498,17 +2531,19 @@ def _verify_stored_evaluation(
     from feedbax.contracts.effective_success import EvaluationSubjectValue
     from feedbax.persistence.evaluation_subject import verify_evaluation_success_evidence
     from feedbax.persistence.canonical_evaluate import (
-        decode_evaluation_manifest, evaluation_checkpoint_coordinates, states_ref,
+        decode_evaluation_manifest, evaluation_checkpoint_coordinates, read_resolved_evaluation,
+        recorded_rollout_trials, states_ref,
     )
 
     verify_evaluation_success_evidence(store, success, verify_bound_closure=False)
-    manifest, subject = decode_evaluation_manifest(
+    manifest, _, subject = decode_evaluation_manifest(
         store, store.get_object(manifest_object), manifest_object, success.attempt, success.request.id, receipt,
     )
+    trials = recorded_rollout_trials(read_resolved_evaluation(store, manifest))
     if isinstance(subject, ContentRef) or is_synthesized_model_product(subject):
         return _VerifiedEvaluation(
             receipt, states_ref(manifest), None, "ordinary", manifest_object,
-            trials=_evaluation_trials(manifest), loaded_model=manifest.loaded_model, model_origin=manifest.model_origin,
+            trials=trials, loaded_model=manifest.loaded_model, model_origin=manifest.model_origin,
         )
     (bound,) = success.inputs["subject"]
     source = bound.evaluation_subject
@@ -2547,23 +2582,21 @@ def _verify_stored_evaluation(
         checkpoint_source=checkpoint_source,
         checkpoint_sources=() if single else checkpoints,
         bound_subject=best,
-        trials=_evaluation_trials(manifest),
+        trials=trials,
     )
 
 
 def _evaluation_replicates(store: ImmutableArtifactBlobProvider, states: DatasetProductRef) -> int | None:
     from feedbax.persistence.dataset import open_stored_dataset
+    from feedbax.persistence.evaluation_trial_records import read_trial_layout
 
     with open_stored_dataset(store, states) as dataset:
+        if "trial" in dataset.descriptor.dimensions:
+            read_trial_layout(dataset.descriptor)
         count = dataset.descriptor.dimensions.get(REPLICATE_DIM)
         if count == 0:
             raise ValueError("The retained Evaluate has no replicate members.")
         return count
-
-
-def _evaluation_trials(manifest: EvaluationRunManifest) -> tuple[str, ...]:
-    spec = EvaluationRunSpec.model_validate(manifest.evaluation_spec.inline)
-    return tuple(RolloutParameters.model_validate(spec.params).trials)
 
 
 def _selected_checkpoint_sources(job: dict[str, Any]) -> tuple[StudioTrainCheckpointSource, ...]:

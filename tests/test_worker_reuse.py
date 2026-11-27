@@ -1,11 +1,19 @@
 """A warm worker serves deliveries one after another until a retirement rule ends it."""
 
+import json
 from pathlib import Path
+import socket
+import subprocess
+import sys
 
 import pytest
 
 from feedbax.host import HostClient, Job
+from feedbax.host.io import receive
+from feedbax.host.launcher import BOOTSTRAP, HOST_FILES
+from feedbax.host.protocol import MAX_RPC_BYTES
 from tests.support import minimal_worker
+from tests.support.hang import HANG_SECONDS
 from tests.support.host import FRESH_WORKERS_ENV, admit, job_row, wait_until
 
 
@@ -14,6 +22,25 @@ def _run(host, control: Path, name: str, **modes) -> dict:
     minimal_worker.release(control, job.id)
     admit(host, name, job)
     return wait_until(lambda: (row := job_row(host, job.id)) and row["state"] not in ("queued", "assigned", "running") and row)
+
+
+def test_host_bootstrap_roles_reach_ready_without_project_dependencies(tmp_path):
+    profile = tmp_path / "profile.json"
+    profile.write_text(json.dumps({"warm_entrypoint": "missing_executor:main", "preload": []}))
+    for role in ("launcher", "worker"):
+        controller, child = socket.socketpair()
+        with controller, child, (tmp_path / "report").open("wb") as report:
+            controller.shutdown(socket.SHUT_WR)
+            report_fds = (report.fileno(),) if role == "worker" else ()
+            descriptors = (child.fileno(), *report_fds)
+            result = subprocess.run(
+                [sys.executable, "-I", "-S", "-c", BOOTSTRAP, str(HOST_FILES), role,
+                 *map(str, descriptors), str(profile)],
+                pass_fds=descriptors, capture_output=True, text=True, timeout=HANG_SECONDS,
+            )
+            assert result.returncode == 0, (role, result.stderr)
+            child.close()
+            assert receive(controller, MAX_RPC_BYTES)["kind"] == "ready", role
 
 
 def test_worker_serves_other_projects_until_it_loads_project_code(reusing_host, tmp_path):
@@ -74,7 +101,7 @@ def test_reused_worker_trains_the_same_checkpoints_as_a_fresh_one(reusing_host, 
     earlier = train(reusing_host, "earlier")
     reused = train(reusing_host, "reused")
     monkeypatch.setenv(FRESH_WORKERS_ENV, "1")
-    fresh = train(HostClient(private_hosts / "fresh"), "fresh")
+    fresh = train(HostClient(private_hosts / "fresh", interpreter=Path(sys.executable)), "fresh")
     assert reused["worker_pid"] == earlier["worker_pid"] and reused["delivery"] == 1
     assert fresh["worker_pid"] != reused["worker_pid"]
     assert blobs("reused") and blobs("reused") == blobs("fresh")

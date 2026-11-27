@@ -1,22 +1,30 @@
 """Authored Task documents and their lowering for execution."""
 
 from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass
 from enum import IntEnum
 from functools import partial
+from itertools import product
 from typing import Annotated, Literal
 
 from pydantic import Field, JsonValue, model_validator
 
 from feedbax.contracts.base import StrictModel
+from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.expression_sequence import structural_integer
 from feedbax.contracts.expression_storage import (
     EXPRESSION_MEMBER_RESERVED_KEYS, StoredExpression, StoredTime, lower_expression, store_expression,
 )
+from feedbax.contracts.expression_units import UNITS
 from feedbax.contracts.expression_values import (
-    ANGLE, LENGTH, TIME, Expression, LiteralValue, UnresolvedValue, ValueBase, ValueRecord, ValueType,
+    ANGLE, LENGTH, TIME, Expression, LiteralValue, Problem, SequenceValue, UnresolvedValue, ValueBase, ValueRecord, ValueType,
 )
-from feedbax.contracts.member_family import ExpandedFamilyMember, FamilyProblem, StoredFamilyMember, expand_members
+from feedbax.contracts.member_family import (
+    ExpandedFamilyMember, FamilyProblem, FamilySelection, IndexName, IndexRule, NamedIndexValue, StoredFamilyMember,
+    StoredNamedFamilyMember, expand_members, member_selections,
+)
 from feedbax.contracts.model_address import ModelAddress
+from feedbax.contracts.request_refs import axis_values_id
 
 from feedbax.contracts.stored_members import (
     StoredAddressedMembers,
@@ -26,11 +34,29 @@ from feedbax.contracts.stored_members import (
     keyed_members,
     project_member,
 )
-from feedbax.contracts.time_units import TimeValue
+from feedbax.contracts.time_units import TimeValue, length_steps, literal_time
 from feedbax.contracts.window import StoredWindow, Window
 
 TASK_DOCUMENT_SCHEMA_ID = "feedbax.spec.task_document"
 STORED_TASK_DOCUMENT_SCHEMA_ID = "feedbax.spec.task_document.v2"
+
+
+class SetEntryRef(ValueRecord):
+    """A Set entry a step's trials read: the axis that places its Set, and the entry's authored key."""
+
+    axis: str
+    entry: str
+
+
+class SetInterventionKey(StrictModel):
+    """A Set entry's intervention as a trial record names it: where it acts, and the entry by its axis and authored key."""
+
+    address: ModelAddress
+    axis: str
+    entry: str
+
+    def to_text(self) -> str:
+        return canonical_json_v2_bytes(self.model_dump(mode="json")).decode("utf-8")
 
 
 class SetVariableChoices(ValueRecord):
@@ -138,6 +164,25 @@ type End = Annotated[Length | Rest | Until, Field(discriminator="kind")]
 type StoredEnd = Annotated[StoredLength | Rest | StoredUntil, Field(discriminator="kind")]
 
 
+def _paired_epoch_end(end: End, step_seconds: float) -> End:
+    match end:
+        case Length(length=LiteralValue(unit=unit, value=value) as length) if (
+            unit in UNITS and unit != "st" and UNITS[unit].dimensions == TIME and type(value) is not bool
+        ):
+            time, field = literal_time(length), "length"
+        case Until(limit=TimeValue(unit="s") as limit):
+            time, field = limit, "limit"
+        case _:
+            return end
+    try:
+        steps = length_steps(time, step_seconds)
+    except ValueError:
+        # The compiler reports the invalid length against the authored field.
+        return end
+    value = LiteralValue(value=steps, unit="st") if field == "length" else TimeValue(value=steps, unit="st")
+    return end.model_copy(update={field: value})
+
+
 class StoredTaskDraftError(ValueError):
     """A saved Task field whose draft value has no executable representation."""
 
@@ -231,6 +276,8 @@ class _SignalFields[CellsT, ExpressionT, WindowT, AddressT](ValueRecord):
     window: WindowT | None = Field(default=None, exclude_if=lambda value: value is None)
     intervention: AddressT | None = Field(default=None, exclude_if=lambda value: value is None)
     """The canonical Model address of the intervention this generated signal gates."""
+    set_entry: SetEntryRef | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The Set entry whose intervention this generated signal gates, where a Set entry's does."""
 
 
 class Signal(_SignalFields[tuple[Cell, ...], Expression, Window, str], _NamedTaskMember):
@@ -300,26 +347,81 @@ class StoredTaskAdditions(StrictModel):
         })
 
 
+type ValidationIndex = SequenceValue | Annotated[tuple[tuple[IndexName, Expression], ...], Field(min_length=1)]
+
+
+def _lower_validation_index(index: IndexRule) -> ValidationIndex:
+    if not isinstance(index, dict):
+        return index
+    return tuple(
+        (key, lower_expression(value.value if isinstance(value, NamedIndexValue) else value))
+        for key, value in index.items()
+    )
+
+
 class ValidationTrialV2(ValueRecord):
     id: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
     variables: dict[str, Expression] = Field(default_factory=dict)
     epoch_steps: dict[str, Annotated[int, Field(strict=True, ge=0)]] = Field(default_factory=dict)
+    epoch_rules: dict[str, Expression] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    over: tuple[tuple[IndexName, ValidationIndex], ...] = Field(default=(), exclude_if=lambda value: not value)
+    combination: Literal["cross", "zip"] = Field(default="cross", exclude_if=lambda value: value == "cross")
+
+    @model_validator(mode="after")
+    def _rule_shape(self) -> "ValidationTrialV2":
+        if self.over:
+            if self.epoch_steps or len({name for name, _ in self.over}) != len(self.over):
+                raise ValueError("A trial family needs distinct indices and states its epoch steps as rules.")
+            if any(isinstance(index, tuple) and len({key for key, _ in index}) != len(index)
+                   for _, index in self.over):
+                raise ValueError("A trial family index needs distinct value IDs.")
+        elif self.epoch_rules or self.combination != "cross":
+            raise ValueError("A combination and epoch rules need family indices.")
+        return self
 
 
 ValidationTrial = ValidationTrialV2
 
 
-class StoredValidationTrial(StoredFamilyMember):
-    label: str = Field(min_length=1)
+@dataclass(frozen=True, slots=True)
+class ValidationTrialMember:
+    id: str | None
+    base_id: str | None
+    rule: ValidationTrial
+    coordinates: Mapping[str, str]
+    indices: Mapping[str, Expression]
+    set_entries: Mapping[str, str]
+
+
+class ValidationTrialProblem(Problem):
+    """A lowered rule's failure with presentation-neutral coordinates for authoring."""
+
+    coordinates: dict[str, str] = Field(exclude=True)
+    expression_reason: str = Field(exclude=True)
+
+
+class StoredValidationTrial(StoredNamedFamilyMember):
     variables: dict[StoredMemberKey, StoredExpression] = Field(default_factory=dict)
     epoch_steps: dict[StoredMemberKey, StoredExpression] = Field(default_factory=dict)
 
     @classmethod
     def from_lowered(cls, trial: ValidationTrial, *, label: str) -> "StoredValidationTrial":
-        return project_member(trial, cls, {
-            "variables": lambda values: {name: store_expression(value) for name, value in values.items()},
-            "epoch_steps": lambda steps: {name: LiteralValue(value=count) for name, count in steps.items()},
-        }, label=label)
+        values = {"label": label}
+        if trial.variables or "variables" in trial.model_fields_set:
+            values["variables"] = {name: store_expression(value) for name, value in trial.variables.items()}
+        if trial.epoch_steps or trial.epoch_rules or "epoch_steps" in trial.model_fields_set:
+            values["epoch_steps"] = {
+                **{name: LiteralValue(value=count) for name, count in trial.epoch_steps.items()},
+                **{name: store_expression(value) for name, value in trial.epoch_rules.items()},
+            }
+        if trial.over:
+            values["over"] = {
+                name: index if isinstance(index, SequenceValue) else {key: store_expression(value) for key, value in index}
+                for name, index in trial.over
+            }
+            if trial.combination != "cross":
+                values["combination"] = trial.combination
+        return cls.model_validate(values)
 
 
 def _validation_rule_error(
@@ -331,20 +433,50 @@ def _validation_rule_error(
     return StoredTaskDraftError(("validation_trials", source, *path), "", reason)
 
 
-def _expand_validation_trials(
-    trials: Mapping[str, StoredValidationTrial], *, first: bool,
-) -> Iterator[ExpandedFamilyMember[StoredValidationTrial]]:
+def _validation_selections(
+    trials: Mapping[str, StoredValidationTrial], *, first: bool = False,
+) -> Iterator[FamilySelection]:
     names = set()
     try:
-        for member in expand_members(trials, first=first):
-            label = member.value.label
+        for selection in member_selections(trials, first=first):
+            label = selection.label
             if label in names:
-                raise FamilyProblem(member.source_key, ("label",), f"Several validation trials have the label {label!r}.",
-                                    member.coordinates)
+                raise FamilyProblem(selection.source_key, ("label",),
+                                    f"Several validation trials have the label {label!r}.", selection.coordinates)
             names.add(label)
-            yield member
+            yield selection
     except FamilyProblem as error:
         raise _validation_rule_error(error.source_key, error.path, str(error), error.coordinates) from error
+
+
+def _first_validation_trials(trials: Mapping[str, StoredValidationTrial]) -> tuple[ValidationTrial, ...]:
+    try:
+        names = set()
+        lowered = []
+        for member in expand_members(trials, first=True):
+            if member.value.label in names:
+                raise FamilyProblem(member.source_key, ("label",),
+                                    f"Several validation trials have the label {member.value.label!r}.", member.coordinates)
+            names.add(member.value.label)
+            lowered.append(_lower_validation_trial(member))
+        return tuple(lowered)
+    except FamilyProblem as error:
+        raise _validation_rule_error(error.source_key, error.path, str(error), error.coordinates) from error
+
+
+def _lower_validation_rules(trials: Mapping[str, StoredValidationTrial]) -> tuple[ValidationTrial, ...]:
+    for _ in _validation_selections(trials):
+        pass
+    return tuple(
+        _lower_validation_trial(ExpandedFamilyMember(key, key, trial, {})) if trial.over is None else
+        project_member(trial, ValidationTrial, {
+            "variables": lambda values: {name: lower_expression(value) for name, value in values.items()},
+            "over": lambda axes: tuple((name, _lower_validation_index(index)) for name, index in axes.items()),
+        }, id=key, epoch_steps={}, epoch_rules={
+            name: lower_expression(value) for name, value in trial.epoch_steps.items()
+        })
+        for key, trial in trials.items()
+    )
 
 
 def _lower_validation_trial(member: ExpandedFamilyMember[StoredValidationTrial]) -> ValidationTrial:
@@ -365,7 +497,7 @@ def _lower_validation_trial(member: ExpandedFamilyMember[StoredValidationTrial])
     return project_member(member.value, ValidationTrial, {
         "variables": lambda values: {name: lower_expression(value) for name, value in values.items()},
         "epoch_steps": epoch_steps,
-    }, id=member.key)
+    }, id=member.key, over=())
 
 
 class TaskDocument(ValueRecord):
@@ -379,12 +511,15 @@ class TaskDocument(ValueRecord):
     validation_trials: tuple[ValidationTrial, ...] = Field(
         default=(ValidationTrial(),), min_length=1
     )
+    validation_set_axes: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def _validation_trial_ids(self) -> "TaskDocument":
+        if len(set(self.validation_set_axes)) != len(self.validation_set_axes):
+            raise ValueError("A listed Set axis may occur once in the validation rule.")
         if self.validation_trials == (ValidationTrial(),):
             return self
-        ids = self.condition_ids
+        ids = tuple(rule.id for rule in self.validation_trials if rule.id is not None)
         if len(ids) != len(self.validation_trials):
             raise ValueError("Only the default empty validation trial may be anonymous.")
         if len(set(ids)) != len(ids):
@@ -410,14 +545,74 @@ class TaskDocument(ValueRecord):
             for field, group in (("variables", self.variables), ("epochs", self.epochs), ("signals", self.signals))
         })
 
-    def for_execution(self) -> "TaskDocument":
+    def with_paired_epoch_steps(self, step_seconds: float | UnresolvedValue | None) -> "TaskDocument":
+        """Write fixed epoch ends on the paired Model's sampled clock."""
+        if step_seconds is None or isinstance(step_seconds, UnresolvedValue):
+            return self
+        epochs = tuple(
+            epoch if (end := _paired_epoch_end(epoch.end, step_seconds)) is epoch.end
+            else epoch.model_copy(update={"end": end})
+            for epoch in self.epochs
+        )
+        if all(new is old for new, old in zip(epochs, self.epochs, strict=True)):
+            return self
+        return self.model_copy(update={"epochs": epochs})
+
+    def for_execution(self, *, step_seconds: float | UnresolvedValue | None = None) -> "TaskDocument":
         """Project a Task onto the fields and stable names used in scientific requests."""
-        return self.without_markers().with_member_keys_as_names()
+        return self.without_markers().with_member_keys_as_names().with_paired_epoch_steps(step_seconds)
+
+
+    def validation_set_choices(self) -> dict[str, tuple[str, ...]]:
+        """The listed axes, in placement order, refer to the existing Task selectors."""
+        if not self.validation_set_axes:
+            return {}
+        selectors = {variable.id: variable.set_choices for variable in self.variables if variable.set_choices is not None}
+        if missing := set(self.validation_set_axes).difference(selectors):
+            raise ValueError(f"Unknown listed Set selectors: {', '.join(sorted(missing))}.")
+        return {axis: tuple(entry for entry in selectors[axis].entries if entry is not None)
+                for axis in self.validation_set_axes}
+
+    def validation_members(self) -> Iterator[ValidationTrialMember]:
+        """Enumerate the cohort without substituting variable and epoch expressions."""
+        from feedbax.contracts.project_sweep import DEFAULT_SWEEP_ROW
+
+        indexed = {rule.id or DEFAULT_SWEEP_ROW: rule for rule in self.validation_trials}
+        families = {
+            key: StoredFamilyMember.model_construct(over={
+                name: index if isinstance(index, SequenceValue) else dict(index) for name, index in rule.over
+            } or None, combination=rule.combination)
+            for key, rule in indexed.items()
+        }
+        axes = self.validation_set_choices()
+        crossings = []
+        for entries in product(*axes.values()):
+            selected = dict(zip(axes, entries, strict=True))
+            crossings.append((axis_values_id(selected), selected))
+        for selection in member_selections(families):
+            rule = indexed[selection.source_key]
+            base = selection.key if rule.id is not None else None
+            for suffix, entries in crossings:
+                trial_id = f"{base or DEFAULT_SWEEP_ROW}--{suffix}" if suffix else base
+                yield ValidationTrialMember(trial_id, base, rule, selection.coordinates, selection.indices, entries)
 
     @property
     def condition_ids(self) -> tuple[str, ...]:
         """List the explicit validation trial IDs in execution order."""
-        return tuple(row.id for row in self.validation_trials if row.id is not None)
+        if not self.validation_set_axes and not any(trial.over for trial in self.validation_trials):
+            return tuple(row.id for row in self.validation_trials if row.id is not None)
+        return tuple(member.id for member in self.validation_members() if member.id is not None)
+
+    def validation_trial_families(self) -> dict[str, tuple[str, ...]]:
+        """Map the family key to all of its members, including listed Set coordinates."""
+        if not any(trial.over for trial in self.validation_trials):
+            return {}
+        families: dict[str, list[str]] = {}
+        for member in self.validation_members():
+            if member.rule.over:
+                assert member.rule.id is not None and member.id is not None
+                families.setdefault(member.rule.id, []).append(member.id)
+        return {key: tuple(ids) for key, ids in families.items()}
 
 
 def _lower_signal(key: str, signal: StoredSignal) -> Signal:
@@ -472,12 +667,16 @@ class StoredTaskDocument(ValueRecord):
         return self
 
     def validation_trial_labels(self) -> dict[str, str]:
-        return {member.key: member.value.label for member in _expand_validation_trials(self.validation_trials, first=False)}
+        labels = {}
+        for selection in _validation_selections(self.validation_trials):
+            assert selection.label is not None
+            labels[selection.key] = selection.label
+        return labels
 
     def validation_trial_families(self) -> dict[str, tuple[str, ...]]:
         """Map each authored family key to its generated trial IDs in execution order."""
         families: dict[str, list[str]] = {}
-        for member in _expand_validation_trials(self.validation_trials, first=False):
+        for member in _validation_selections(self.validation_trials):
             if member.coordinates:
                 families.setdefault(member.source_key, []).append(member.key)
         return {key: tuple(ids) for key, ids in families.items()}
@@ -494,8 +693,8 @@ class StoredTaskDocument(ValueRecord):
                 project_member(repeat, Repeat, {"count": lower_expression}, id=key) for key, repeat in repeats.items()
             ),
             "links": _lower_links,
-            "validation_trials": lambda trials: tuple(
-                _lower_validation_trial(member) for member in _expand_validation_trials(trials, first=first)
+            "validation_trials": lambda trials: (
+                _first_validation_trials(trials) if first else _lower_validation_rules(trials)
             ) or (ValidationTrial(),),
         })
 

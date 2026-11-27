@@ -8,13 +8,13 @@ import type {
   ModelEditRequest,
   ModelEditResponse,
   ModelUndoRequest,
+  NamedFileCreation,
   PresentationDocument,
   StudioMemberCommand,
   StudioMemberCommandResult,
   StudioMemberName,
   StudioMemberNameRequest,
   ProjectValueEdit,
-  StudioProjectCreateFile,
   StudioProjectCreateFiles,
   StudioProjectDocument,
   StudioProjectFilePatch,
@@ -38,14 +38,14 @@ export interface ProjectEditTransport {
   write: (id: string, body: StudioProjectPatch | StudioProjectPatchBatch, signal?: AbortSignal) => Promise<StudioProjectSnapshot>;
   replay: (id: string, body: StudioProjectReplay, signal?: AbortSignal) => Promise<StudioProjectSnapshot>;
   rename: (id: string, body: StudioProjectRename, signal?: AbortSignal) => Promise<StudioProjectDocument>;
-  create: (id: string, body: StudioProjectCreateFile | StudioProjectCreateFiles, signal?: AbortSignal) => Promise<StudioProjectDocument>;
+  create: (id: string, body: StudioProjectCreateFiles, signal?: AbortSignal) => Promise<StudioProjectDocument>;
   memberCommand?: (id: string, body: StudioMemberCommand, signal?: AbortSignal) => Promise<StudioMemberCommandResult>;
   nameMember?: (id: string, body: StudioMemberNameRequest, signal?: AbortSignal) => Promise<StudioMemberName>;
   editModel?: (id: string, body: ModelEditRequest, signal?: AbortSignal) => Promise<ModelEditResponse>;
   undoModel?: (id: string, body: ModelUndoRequest, signal?: AbortSignal) => Promise<ModelEditResponse>;
 }
 
-type NamedFileCreation = StudioProjectCreateFile['file'];
+
 
 /** An edit as a route returns it: the documents it creates, and the patches that follow their creation. */
 export interface StoredEdit {
@@ -572,21 +572,6 @@ export class ProjectEditController {
         revision: this.saved.revision, name,
       }, this.abort.signal),
       (document) => document.configuration.project === name,
-      undefined,
-      reviewedRevision,
-    );
-  }
-
-  createFile(file: NamedFileCreation, reviewedRevision?: string): Promise<StudioProjectDocument> {
-    const intended = structuredClone(file);
-    return this.authoredCommand(
-      () => this.transport.create(this.saved.project_id, {
-        revision: this.saved.revision, file: intended,
-      }, this.abort.signal),
-      (document, before) => !before.file_revisions.some(({ address }) =>
-        addressKey(address) === addressKey(intended)) &&
-        containsCreatedFile(document.snapshot.project, intended),
-      intended,
       reviewedRevision,
     );
   }
@@ -738,7 +723,6 @@ export class ProjectEditController {
   private authoredCommand(
     write: () => Promise<StudioProjectDocument>,
     achieved: (document: StudioProjectDocument, before: StudioProjectSnapshot) => boolean,
-    created?: NamedFileCreation,
     reviewedRevision?: string,
   ): Promise<StudioProjectDocument> {
     this.cancelSettle();
@@ -756,7 +740,7 @@ export class ProjectEditController {
         this.abort.signal.throwIfAborted();
         const ambiguous = isServiceFailure(error);
         if (ambiguous || isHttpConflict(error)) {
-          const latest = await this.refresh(ambiguous ? created : undefined).catch(() => undefined);
+          const latest = await this.refresh().catch(() => undefined);
           if (ambiguous && latest && achieved(latest, before)) {
             this.outsideBurst = undefined;
             return latest;
@@ -765,7 +749,7 @@ export class ProjectEditController {
         throw error;
       }
       this.abort.signal.throwIfAborted();
-      this.receive(result, created, true);
+      this.receive(result, true);
       return result;
     });
   }
@@ -988,26 +972,10 @@ export class ProjectEditController {
     this.publish();
   }
 
-  private receive(document: StudioProjectDocument, created?: NamedFileCreation, authored = false) {
+  private receive(document: StudioProjectDocument, authored = false) {
     const { snapshot: latest } = document;
     const unchanged = unchangedFiles(this.saved, latest);
-    const added = created && isAcknowledgedAddition(this.saved, latest, unchanged, [created]);
-    if (authored || added) this.outsideBurst = undefined;
-    if (added && this.queued.length) {
-      let draft = editContent(latest);
-      const rebased = this.queued.map((pending) => {
-        const base = draft;
-        draft = applyFiles(base, pending.files).project;
-        return { ...pending, base };
-      });
-      this.queued.splice(0, this.queued.length, ...rebased);
-      this.document = document;
-      this.draft = draft;
-      this.outside = null;
-      this.error = null;
-      this.publish();
-      return;
-    }
+    if (authored) this.outsideBurst = undefined;
     const count = unchangedAuthoredCount(unchanged);
     const declarationUnchanged = this.saved.declaration?.authored_revision === latest.declaration?.authored_revision;
     const sameAuthoredFiles = declarationUnchanged && unchanged.has(declarationKey) &&
@@ -1037,7 +1005,7 @@ export class ProjectEditController {
       this.outside = document;
       this.error = null;
       this.publish();
-    } else if (authored || added) {
+    } else if (authored) {
       this.adopt(document, withoutChangedFiles(
         this.savedHistory, unchanged, declarationUnchanged,
       ));
@@ -1055,10 +1023,10 @@ export class ProjectEditController {
     }
   }
 
-  private async refresh(created?: NamedFileCreation) {
+  private async refresh() {
     try {
       const latest = await this.read();
-      this.receive(latest, created);
+      this.receive(latest);
       return latest;
     } catch (error) {
       this.error = error;

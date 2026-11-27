@@ -17,7 +17,7 @@ from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.code_validity import SourcePath
 from feedbax.contracts.figure_document import StoredFigureDocument
 from feedbax.contracts.project import Project
-from feedbax.contracts.receipt_validity import FileDifference, ReceiptValidity
+from feedbax.contracts.receipt_validity import CheckConditions, EnvironmentDifference, FileDifference, ReceiptValidity
 from feedbax.planner.project_plan import ElementKey, RunKey, compile_project
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.studio_figure import FigureProduct
@@ -39,14 +39,14 @@ from tests.test_project_report_plan import _report_project
 _TRIALS = ["0", "1"]
 
 
-def test_saved_figure_keeps_its_task_signal_after_a_studio_rename(host, tmp_path, monkeypatch):
+def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     raw = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
     task = raw["documents"]["simple-reaches-task"]["payload"]
     task["signals"]["target_pos"]["label"] = "Requested target"
-    task["validation_trials"] = {"trial-1": task["validation_trials"]["trial-1"]}
+    task["validation_trials"] = {key: task["validation_trials"][key] for key in ("trial-1", "trial-2")}
     raw["steps"] = {
         "rollout": {
             "label": "Rollout",
@@ -73,7 +73,7 @@ def test_saved_figure_keeps_its_task_signal_after_a_studio_rename(host, tmp_path
                         "data": ["states"],
                         "layout": {"position": {"row": 1, "col": 1}},
                         "layers": {"target-x": {
-                            "role": "states", "panel": "position", "mark": "line",
+                            "role": "states", "panel": "position", "mark": "line", "group": ["trial"],
                             "encode": {
                                 "x": "transition_start",
                                 "y": {"variable": "/v1/task/output/target_pos", "select": {"xy": "x"}},
@@ -84,6 +84,14 @@ def test_saved_figure_keeps_its_task_signal_after_a_studio_rename(host, tmp_path
             }},
             "inputs": {"states": {"step": "rollout"}},
         },
+    }
+    raw["documents"]["targets-report"] = {
+        "label": "Targets", "schema": "feedbax.report_document.v1",
+        "payload": {"title": "Targets", "blocks": [{"figure": "target"}]},
+    }
+    raw["steps"]["report"] = {
+        "kind": "report", "label": "Report", "base": {"document": "targets-report"},
+        "inputs": {"target": {"step": "plot", "element": "target", "product": "figure"}},
     }
     project = "signal-rename"
     url = f"/api/projects/{project}"
@@ -98,29 +106,81 @@ def test_saved_figure_keeps_its_task_signal_after_a_studio_rename(host, tmp_path
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         revision = json_object(client.get(url))["revision"]
 
-        def element():
-            window = json_object(client.get(f"{url}/train-runs", params={
+        def window():
+            result = json_object(client.get(f"{url}/train-runs", params={
                 "revision": revision, "window_map": True,
             }))["window_map"]
-            assert not window["problems"], window["problems"]
-            (request,) = next(item for item in window["analysis_elements"] if item["name"] == "target")["requests"]
+            assert not result["problems"], result["problems"]
+            return result
+
+        def element():
+            (request,) = next(item for item in window()["analysis_elements"] if item["name"] == "target")["requests"]
             return request
 
-        submitted = json_object(client.post(f"{url}/train-runs", json={
-            "revision": revision, "token": token("signal-figure"), "run_keys": [rollout, plot],
-        }), 202)
-        for item in submitted["items"]:
-            job = wait_until(lambda: (
-                job if (job := job_row(host, item["job_id"])) and job["outcome"] is not None else None
-            ))
-            assert job["state"] == "succeeded", job["outcome"]
+        def report_result():
+            row = next(row for row in window()["rows"] if row["key"]["step"] == "report")
+            return row["light"] | {"status": row["status"]}
+
+        def run(name, rows, *, reuse_completed=False):
+            submitted = json_object(client.post(f"{url}/train-runs", json={
+                "revision": revision, "token": token(name), "run_keys": rows, "reuse_completed": reuse_completed,
+            }), 202)
+            for item in submitted["items"]:
+                job = wait_until(lambda: (
+                    job if (job := job_row(host, item["job_id"])) and job["outcome"] is not None else None
+                ))
+                assert job["state"] == "succeeded", job["outcome"]
+
+        def exported_figure(report):
+            report_url = report["result"]["products"]["report"]
+            html = client.get(report_url)
+            assert html.status_code == 200, html.text
+            asset = re.search(r"figures/[0-9a-f]{64}\.json", html.text).group()
+            return json_object(client.get(f"{report_url.removesuffix('report.html')}{asset}"))
+
+        report = rollout | {"step": "report"}
+        run("signal-figure", [rollout, plot, report])
         original = element()
         before = json_object(client.get(original["result"]["products"]["figure"]))
         assert before["layout"]["yaxis"]["title"]["text"] == "Requested target (m)"
+        original_report = report_result()
+        assert exported_figure(original_report)["layout"]["yaxis"]["title"]["text"] == "Requested target (m)"
+
+        store = ImmutableArtifactBlobProvider(tmp_path / project / "results")
+        source, = before["layout"]["meta"]["runs"]["states"]
+        rollout_success = SuccessView(store).read_attempt(source["job_id"]).receipt
+        with open_stored_dataset(store, dataset_member(rollout_success.products["states"][0])) as data:
+            descriptor = data.descriptor.json_value()
+            layout = descriptor["attrs"]["trial_record"]
+            assert "move" in layout["epochs"]
+            assert all(isinstance(epoch, str) for epoch in layout["epochs"])
+            assert all(isinstance(variable, str) for variable in layout["discrete_variables"])
+            assert "label" not in descriptor["variables"]["/v1/task/output/target_pos"]
+
+            from feedbax.dataset import Dataset
+            from feedbax.persistence.dataset import publish_dataset
+
+            legacy_layout = layout | {
+                "epochs": [[epoch, "Earlier epoch"] for epoch in layout["epochs"]],
+                "discrete_variables": [
+                    {"id": variable, "label": "Earlier variable"} for variable in layout["discrete_variables"]
+                ],
+            }
+            legacy_data = Dataset.bind(
+                descriptor | {"attrs": descriptor["attrs"] | {"trial_record": legacy_layout}},
+                tensor_shapes={field: data.descriptor.shape(field) for field in data.descriptor.tensor_names},
+                load_tensor=data.data,
+            )
+            legacy = publish_dataset(store, legacy_data)
+
         changed = json_object(client.post(f"{url}/authoring/trials", json={
             "revision": revision, "run": rollout,
             "change": {"kind": "structure", "changes": [{
                 "op": "rename", "member": "signal", "id": "target_pos", "name": "Renamed target",
+            }, {
+                "op": "rename", "member": "variable", "id": "target", "name": "Reach goal",
+            }, {
+                "op": "rename", "member": "epoch", "id": "move", "name": "Reach interval",
             }]},
         }))
         saved = json_object(client.patch(url, json={"revision": revision, "files": changed["files"]}))
@@ -133,9 +193,48 @@ def test_saved_figure_keeps_its_task_signal_after_a_studio_rename(host, tmp_path
         after = json_object(client.get(current["result"]["products"]["figure"]))
         assert after["layout"]["yaxis"]["title"]["text"] == "Renamed target (m)"
         assert after["layout"]["meta"] == before["layout"]["meta"]
+        mean = json_object(client.post(f"{url}/figures/mean", json={
+            "revision": revision, "job_id": current["result"]["job_id"], "mean": {"by": ["target"], "align": "move"},
+        }))
+        assert mean["layout"]["meta"]["panels"]["position"]["time"]["zero_epoch"] == "move"
+        assert mean["layout"]["yaxis"]["title"]["text"] == "Renamed target (m)"
+        assert [trace["name"] for trace in mean["data"] if trace.get("showlegend", True)] == [
+            "Reach goal=[0.4, -0.05]", "Reach goal=[0.212, 0.341]",
+        ]
+        renamed_report = report_result()
+        assert renamed_report["status"] == "succeeded"
+        assert renamed_report["result"]["job_id"] == original_report["result"]["job_id"]
+        assert renamed_report["result"]["request_id"] == original_report["result"]["request_id"]
+        assert exported_figure(renamed_report)["layout"]["yaxis"]["title"]["text"] == "Requested target (m)"
+        run("renamed-target-report", [report])
+        regenerated = report_result()
+        assert regenerated["result"]["job_id"] != original_report["result"]["job_id"]
+        assert regenerated["result"]["request_id"] == original_report["result"]["request_id"]
+        assert exported_figure(regenerated)["layout"]["yaxis"]["title"]["text"] == "Renamed target (m)"
         assert [(trace["x"], trace["y"]) for trace in after["data"]] == [
             (trace["x"], trace["y"]) for trace in before["data"]
         ]
+
+        # Supply an authentic old dataset header after the usual receipt check.
+        # The Plan can diagnose that record without decoding it or reusing it.
+        from feedbax import jobs as jobs_module
+
+        authenticate = jobs_module._verified_evaluation_result
+
+        def with_legacy_states(job, view, **kwargs):
+            result = authenticate(job, view, **kwargs)
+            return replace(result, states=legacy) if result is not None and job["id"] == source["job_id"] else result
+
+        monkeypatch.setattr(jobs_module, "_verified_evaluation_result", with_legacy_states)
+        (unreadable,) = window()["evaluations"]
+        assert unreadable["status"] == "corrupt"
+        assert unreadable["result"] is None and unreadable["can_run"]
+        assert "Run Evaluate again" in unreadable["reason"]
+        run("rerun-unreadable-rollout", [rollout], reuse_completed=True)
+        (new_evaluation,) = window()["evaluations"]
+        assert new_evaluation["status"] == "succeeded"
+        assert new_evaluation["result"]["job_id"] != source["job_id"]
+        assert new_evaluation["request_id"] == unreadable["request_id"]
 
 
 def _saved_light_definition(*, paired=False):
@@ -162,6 +261,69 @@ def _saved_light_definition(*, paired=False):
         "/v1/task/output/target_pos"
     )
     return project
+
+
+def test_saved_run_can_be_admitted_while_a_receipt_check_is_live(host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    host.policy(light=1)
+    titles = {"previous": "Previous report", "next": "Next report"}
+    project = Project.model_validate({
+        "documents": {
+            step: {"schema": "feedbax.report_document.v1", "label": title,
+                   "payload": {"title": title, "blocks": [{"markdown": title}]}}
+            for step, title in titles.items()
+        },
+        "steps": {step: {"kind": "report", "label": title, "base": {"document": step}} for step, title in titles.items()},
+    })
+    _save_project(ProjectFolderService(tmp_path), "reports", project)
+    app = create_app(projects_dir=tmp_path, quick_duration=timedelta(0))
+    with TestClient(app) as client:
+        url = "/api/projects/reports"
+        snapshot = client.get(url).json()
+        project_id, revision = snapshot["project_id"], snapshot["revision"]
+
+        def run(step):
+            response = client.post(f"{url}/train-runs", json={
+                "revision": revision, "token": token(step),
+                "run_keys": [{"variant": "default", "step": step, "row": "default"}],
+            })
+            assert response.status_code == 202, response.text
+            item, = response.json()["items"]
+            assert item["disposition"] == "admitted", item
+            return item["job_id"]
+
+        previous = run("previous")
+        wait_until(lambda: job_row(host, previous, "succeeded"))
+        inspect = ProjectValidity.inspect
+
+        def changed_environment(observer, view, published, **kwargs):
+            observation = inspect(observer, view, published, **kwargs)
+            if published.receipt.attempt != previous:
+                return observation
+            return replace(observation, decision=ReceiptValidity(
+                receipt=published.ref, state="unchecked", checks=("environment",),
+            ), conditions=CheckConditions(code=(), environment=(
+                EnvironmentDifference(distribution="fixture", before="1", after="2"),
+            )))
+
+        monkeypatch.setattr(ProjectValidity, "inspect", changed_environment)
+        release = tmp_path / "release-light"
+        gate = run_job("light-gate", held_until_released(release), project=project_id, slot="light")
+        admit(host, token("light-gate"), gate)
+        try:
+            wait_until(lambda: job_row(host, gate.id, "running"))
+            first = client.get(f"{url}/train-runs", params={"revision": revision})
+            assert first.status_code == 200, first.text
+            check, = (job for job in host.jobs(project=project_id) if "validity_check" in job["data"])
+            assert check["state"] == "queued"
+
+            refreshed = client.get(f"{url}/train-runs", params={"revision": revision})
+            assert refreshed.status_code == 200, refreshed.text
+            assert job_row(host, check["id"], "queued") is not None
+            assert job_row(host, run("next"), "queued") is not None
+            assert [job["id"] for job in host.jobs(project=project_id) if "validity_check" in job["data"]] == [check["id"]]
+        finally:
+            release.touch()
 
 
 def test_saved_operation_products_can_be_read_without_a_figure(host, tmp_path, monkeypatch):

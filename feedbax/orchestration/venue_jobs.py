@@ -34,6 +34,7 @@ from feedbax.host.client import HostClient
 from feedbax.host.io import private_directory
 from feedbax.host.protocol import HostError, SessionAccess
 from feedbax.jobs import JobService
+from feedbax.project_environment import WorkerRuntime
 from feedbax.orchestration.session import Nonempty, SessionError, SessionModel
 from feedbax.orchestration.session_jobs import Delegation, admit_saved_delegation
 from feedbax.persistence.ssh_store import RemoteStore, SSHStoreConnection
@@ -180,8 +181,7 @@ def _serve(args: argparse.Namespace, call: _Admission) -> StudioJobSubmission:
     if str(call.placement.session_id) != call.access.session_id or call.placement.realization is None:
         raise SessionError("Venue admission requires a realized target matching the controller fence.")
     os.chdir(args.cwd)
-    host = HostClient(args.host_root, session=call.access)
-    host.prohibit_start()
+    host = HostClient(args.host_root, interpreter=None, session=call.access)
     state = host.session_status()
     if state["expired"] or state["closing"]:
         raise SessionError("The venue session cannot accept a saved delegation.")
@@ -191,7 +191,7 @@ def _serve(args: argparse.Namespace, call: _Admission) -> StudioJobSubmission:
         call.delegation, location, private_directory(args.stores_root) / call.delegation.project, bundle,
     )
     return admit_saved_delegation(
-        JobService(host, bundle, environment_root=args.cwd), folders, call.delegation, token=call.token,
+        JobService(host, bundle, runtime=WorkerRuntime(Path(sys.executable), args.cwd)), folders, call.delegation, token=call.token,
         placement=call.placement,
     )
 

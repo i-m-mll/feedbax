@@ -17,9 +17,12 @@ from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import publish_dataset
-from feedbax.persistence.canonical_evaluate import BoundEvaluationJobInput, decode_rollout_request
+from feedbax.persistence.canonical_evaluate import (
+    BoundEvaluationJobInput, decode_evaluation_request, decode_rollout_request, read_evaluation_objective,
+)
 from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
 from feedbax.host.method_checkpoint import read_method_checkpoint
+from feedbax.host.model_checkpoint import ModelRestoreTarget
 from feedbax.host.evaluate_computation import EvaluationComputation, RolloutExecutables
 from feedbax.host.evaluate_worker import _prepare_model_rollout, _rollouts
 from feedbax.host.training_worker import _Events, _error
@@ -31,11 +34,13 @@ from feedbax.validity.recording import (
 
 if TYPE_CHECKING:
     from feedbax.runtime.graph import Graph
+    from feedbax.contracts.trial_bindings import TrainingInputDriver
     from feedbax.application.bundle import ApplicationRegistryBundle
 
 
 def live_evaluation_callback(
     launch: BoundStudioTrainingJobInput, events: _Events, *, registry: ApplicationRegistryBundle,
+    source_driver: TrainingInputDriver | None = None,
 ) -> Callable[[PublishedTrainingCheckpoint, tuple[Graph, ...]], None] | None:
     sidecar = os.environ.get("FEEDBAX_HOST_LIVE_EVALUATE")
     if sidecar is None:
@@ -46,9 +51,8 @@ def live_evaluation_callback(
     assignment = strict_json_loads(raw)
     request = BoundEvaluationJobInput.model_validate(assignment["launch"])
     store = ImmutableArtifactBlobProvider(launch.manifest_root)
-    _, params, subject = decode_rollout_request(
-        request.request_id, store.get_object(request.canonical_request.request),
-    )
+    raw_request = store.get_object(request.canonical_request.request)
+    _, params, subject = decode_rollout_request(request.request_id, raw_request)
     if (
         request.project_id != launch.project_id or request.manifest_root != launch.manifest_root
         or subject != request.canonical_request.checkpoint or subject.request_id != launch.request_id
@@ -58,12 +62,16 @@ def live_evaluation_callback(
     coordinates = frozenset(assignment["updates"])
     evaluation_job_id = assignment["evaluation_job_id"]
     train_stop = Path(os.environ["FEEDBAX_HOST_STOP_FILE"])
+    objective_override = read_evaluation_objective(decode_evaluation_request(raw_request), store)
     evaluation_stop = Path(assignment["stop_file"])
 
     executables = RolloutExecutables()
     prepared = None
     dependencies = None
     kernel = None
+    placement = launch.spec.trial_documents.unplaced
+    source_template = None
+    seed = launch.spec.seed or 0
 
     def score(checkpoint: PublishedTrainingCheckpoint, models: tuple[Graph, ...]) -> None:
         if checkpoint.completed_updates not in coordinates or stopped():
@@ -83,16 +91,17 @@ def live_evaluation_callback(
         return train_stop.exists() or evaluation_stop.exists()
 
     def evaluate_point(checkpoint, models):
-        nonlocal prepared, dependencies, kernel
+        nonlocal prepared, dependencies, kernel, source_template
         with numerical_work():
             slot = read_method_checkpoint(
-                checkpoint.checkpoint_root, checkpoint.pointer, components=registry.components,
+                checkpoint.checkpoint_root, checkpoint.pointer, components=registry.components, model_store=store,
             ).model
         if prepared is None:
             with numerical_work():
                 initial = _prepare_model_rollout(
                     launch.spec.trial_documents, params, slot, checkpoint.completed_updates,
-                    seed=launch.spec.seed or 0, registry=registry,
+                    seed=seed, registry=registry, source_driver=source_driver,
+                    objective_override=objective_override,
                 )
                 scoring_kernel = initial.scorer.kernel(capture_state=initial.layout.capture)
         else:
@@ -100,6 +109,17 @@ def live_evaluation_callback(
                 raise ValueError("Live Evaluate model layout changed after preparation.")
             inherit_execution_dependencies(dependencies)
             initial, scoring_kernel = prepared, kernel
+        if placement is not None or source_driver is not None:
+            models = tuple(graph for _, graph in initial.replicas) if initial.replicas else (initial.graph,)
+            if prepared is not None:
+                with numerical_work():
+                    if source_driver is None:
+                        models = slot.restore_all(models)
+                    else:
+                        if source_template is None:
+                            source_template = slot.template()
+                        targets = tuple(ModelRestoreTarget(initial.paired.resolution.graph, model, {}) for model in models)
+                        models = slot.restore_all((source_template,) * len(models), targets=targets)
         member = initial.member.model_copy(update={
             "coordinate": checkpoint.completed_updates, "model_tree": slot.tree.descriptor.sha256,
         })

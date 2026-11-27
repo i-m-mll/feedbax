@@ -8,7 +8,7 @@ from pathlib import Path
 from feedbax.application.stored_regions import compose_document
 from feedbax.compiler.model_assets import model_asset_refs
 from feedbax.contracts.acausal import ACAUSAL_GRAPH_SCHEMA_ID, AcausalGraphSpec
-from feedbax.contracts.artifact_custody import CONTENT_OBJECT_REF_PREFIX, ContentObjectRef, ContentRetentionTarget
+from feedbax.contracts.artifact_custody import ContentObjectRef, ContentRetentionTarget
 from feedbax.contracts.effective_success import TerminalTrainSubject
 from feedbax.contracts.graph import GRAPH_SPEC_SCHEMA_ID, GraphSpec
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
@@ -27,7 +27,8 @@ from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.host import HostClient, HostError
 from feedbax.persistence.completion import completion_file
 from feedbax.host.plan_history import plan_ref_key
-from feedbax.host.protocol import LIVE_STATES, JobsSnapshot
+from feedbax.host.protocol import LIVE_STATES
+from feedbax.host.records import JobsSnapshot
 from feedbax.jobs import _verified_evaluation_result, _verified_training_receipt
 from feedbax.persistence.artifact_custody import (
     ImmutableArtifactBlobProvider,
@@ -45,11 +46,14 @@ from feedbax.persistence.reachability import (
     object_target,
     superseded_days,
 )
-from feedbax.persistence.canonical_evaluate import BoundEvaluationJobInput, initial_evaluation_references
+from feedbax.persistence.canonical_evaluate import (
+    BoundEvaluationJobInput, evaluation_objective_reference, initial_evaluation_references,
+)
 from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
 from feedbax.persistence.method_checkpoint import method_checkpoint_files
 from feedbax.persistence.checkpoint_errors import CheckpointCustodyError
 from feedbax.persistence.project_subject import imported_model_reader
+from feedbax.persistence.train_metrics import read_metric_prefix
 
 
 @dataclass(frozen=True)
@@ -144,8 +148,8 @@ def _checkpoint_files(root: Path, checkpoint: PublishedTrainingCheckpoint) -> di
     if pointer.completed_updates != checkpoint.completed_updates:
         raise ValueError("checkpoint coordinate differs from the retained job")
     sizes = {}
-    for relative, ref in method_checkpoint_files(expected, pointer, include_extra=True).items():
-        path = expected / relative
+    store = ImmutableArtifactBlobProvider(root)
+    for path, ref in method_checkpoint_files(expected, pointer, include_extra=True, model_store=store).items():
         with completion_file(root, path.relative_to(root).as_posix()) as (_, size):
             if size != ref.size_bytes:
                 raise ValueError(f"checkpoint file size differs: {path.relative_to(root)}")
@@ -154,15 +158,18 @@ def _checkpoint_files(root: Path, checkpoint: PublishedTrainingCheckpoint) -> di
 
 
 def _receipt_objects(completion: Mapping) -> tuple[ContentObjectRef, ...]:
-    return tuple(
-        ContentObjectRef(
-            object_id=CONTENT_OBJECT_REF_PREFIX + file["sha256"],
-            sha256=file["sha256"],
-            size_bytes=file["size_bytes"],
-        )
+    files = tuple(
+        ContentObjectRef((file["sha256"], file["size_bytes"]))
         for file in completion["files"]
         if file["path"] == content_object_relative_path(file["sha256"]).as_posix()
     )
+    if (metrics := completion.get("metrics")) is None:
+        return files
+    history = read_metric_prefix(
+        ImmutableArtifactBlobProvider(Path(completion["manifest_root"])),
+        ContentObjectRef.model_validate(metrics), completed=completion["checkpoint"]["completed_updates"],
+    )
+    return (*files, *history.references)
 
 
 def _train_plan_root(
@@ -231,11 +238,13 @@ def _job_roots(
             raise ValueError("Evaluate launch differs from the scoped job")
         refs.append(binding.canonical_request.request)
         terminal = binding.canonical_request.terminal
+        store = ImmutableArtifactBlobProvider(root)
+        decoded = decode_request(store.get_object(binding.canonical_request.request), store.get_object)
         if binding.canonical_request.initial_model is not None:
-            store = ImmutableArtifactBlobProvider(root)
-            decoded = decode_request(store.get_object(binding.canonical_request.request), store.get_object)
             for content in initial_evaluation_references(decoded).values():
                 refs.extend(success_content_objects(store, content))
+        elif (objective := evaluation_objective_reference(decoded)) is not None:
+            refs.extend(success_content_objects(store, objective))
     else:
         gaps.append(f"{name}: no typed canonical launch binding")
 

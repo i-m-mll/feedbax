@@ -78,6 +78,19 @@ def trained_project() -> Project:
     return Project.model_validate(raw)
 
 
+def authored_model_project() -> Project:
+    """The model of ``trained_project``, with the package's readout, rolled out as authored, without training."""
+    raw = trained_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    sources = raw["steps"]["train"]["base"]["inline"]["trial_documents"]
+    rollout = rollout_project().model_dump(mode="json", by_alias=True, exclude_unset=True)["steps"]["rollout"]
+    rollout["inputs"] = {
+        "subject": {"kind": "initial_model", "source": {"document": sources["model"]["document"]}},
+        "task": {"kind": "task", "source": {"document": sources["task"]["document"]}},
+    }
+    raw["steps"] = {"rollout": rollout}
+    return Project.model_validate(raw)
+
+
 def write_project(folder: Path, project: Project) -> Path:
     for name, data in dump_text_project(project, ProjectConfiguration(project=folder.name, store="results")).items():
         path = folder / name

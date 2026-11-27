@@ -1,7 +1,8 @@
 import { expect, test } from './fixtures/studio';
 import type { Locator } from '@playwright/test';
-import type { StoredModelDocument as ModelDocument, ModelEditResponse, StudioTrialAuthoringRequest } from '../../src/generated/studioContracts';
+import type { ModelEditResponse, StudioTrialAuthoringRequest } from '../../src/generated/studioContracts';
 import { fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
+import { modelPortTypesSecondsOutput, modelPortTypesUnwiredInputs } from './fixtures/seeds/modelPortTypes';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -10,12 +11,7 @@ const opacity = (handle: Locator) => handle.evaluate((element) => Number(getComp
 // Catches a stored wire whose type mismatch is listed in Problems but shown nowhere on the canvas or the inspector, and
 // a port's Problem mark whose text no hover shows.
 test('a drag dims the input that states another type yet still stores a wire to it, and a port shows its type', async ({ page, request }) => {
-  const files = await fixture('ordinary-files', '2');
-  const modelFile = files.find((file: { id: string }) => file.id === 'point-mass');
-  const definition = modelFile.document.payload as ModelDocument;
-  // The Model's output takes seconds, so a wire to it from the metre input states a type that differs.
-  Object.values(definition.ports.outputs!)[0].type = { shape: [2], unit: 's' };
-  const { snapshot, projectPath } = await seedManagedProject(request, files);
+  const { snapshot, projectPath } = await seedManagedProject(request, await modelPortTypesSecondsOutput());
   const model = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: 'Model', exact: true });
   const source = model.locator('[data-id="@inputs"] [data-handleid="output:target_pos"]');
   const command = model.locator('[data-id="@outputs"] [data-handleid="input:command"]');
@@ -102,8 +98,8 @@ test("a struct port's + offers its fields, relates the one chosen, and marks the
   await expect(port.locator('.studio-model-port-type')).toHaveText('State');
   await expect(port.locator('.studio-model-port-mark[data-added]')).toHaveCount(0);
   await port.hover();
-  await port.getByRole('button', { name: 'Add Term effector', exact: true }).click();
-  await page.getByRole('menu', { name: 'Add Term effector' }).getByRole('menuitem', { name: 'effector.pos', exact: true }).click();
+  await port.getByRole('button', { name: /^Add Term / }).click();
+  await page.getByRole('menu', { name: /^Add Term / }).getByRole('menuitem', { name: /\.pos$/ }).click();
   const response = await related;
   expect(response.ok(), await response.text()).toBe(true);
   const { change } = response.request().postDataJSON() as StudioTrialAuthoringRequest;
@@ -114,12 +110,7 @@ test("a struct port's + offers its fields, relates the one chosen, and marks the
 
 // Catches the Inputs card reordering its task signals when one of them is wired and becomes a Model input.
 test('wiring a task signal keeps the Inputs order', async ({ page, request }) => {
-  const files = await fixture('delayed-reaches-files');
-  const modelFile = files.find((file: { id: string }) => file.id === 'point-mass');
-  const definition = modelFile.document.payload as ModelDocument;
-  delete definition.interior.wires!.target;
-  definition.ports.inputs = {};
-  const { snapshot, projectPath } = await seedManagedProject(request, files);
+  const { snapshot, projectPath } = await seedManagedProject(request, await modelPortTypesUnwiredInputs());
   const model = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: 'Model', exact: true });
   const inputs = model.locator('[data-id="@inputs"]');
   const names = () => inputs.locator('.studio-model-port > span:first-of-type').allTextContents();

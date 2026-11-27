@@ -1,8 +1,6 @@
 """Saved named documents for the Evaluate authoring browser witness."""
 
-import json
 from pathlib import Path
-import sys
 
 from feedbax.contracts.project import Project
 from feedbax.application.project_writer import dump_text_project
@@ -11,7 +9,7 @@ from feedbax.contracts.rollout import ROLLOUT_TYPE
 from feedbax.desktop.release import AppPaths
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.managed_train_fixture import managed_train_project
-from tests.support.browser_seed_actions import FileSeed, HomeSeed
+from tests.support.browser_seed_actions import FileSeed, HomeSeed, print_action
 
 
 TARGET_Y = "task.variables.target.value.args.1.value"
@@ -38,7 +36,7 @@ def _train_definition():
 
 def seed_train_variants(home: str, project_id: str):
     definition = _train_definition()
-    definition["sweep"] = {"rows": {"base": {}, "compare": {"from": "base"}}}
+    definition["sweep"] = {"rows": {"base": {"label": "Baseline"}, "compare": {"from": "base", "label": "Comparison"}}}
     root = AppPaths.resolve(instance_root=Path(home)).web / "projects" / project_id
     project = Project.model_validate(definition)
     for name, data in dump_text_project(project, ProjectConfiguration(project=project_id, store="results")).items():
@@ -121,8 +119,4 @@ ACTIONS = {
 
 
 if __name__ == "__main__":
-    arguments = sys.argv[1:]
-    action, args = (
-        (arguments[0], []) if arguments == ["own-sweep-files"] else ("seed", arguments) if arguments else ("files", [])
-    )
-    print(json.dumps(ACTIONS[action].command(*args)))
+    print_action(ACTIONS)

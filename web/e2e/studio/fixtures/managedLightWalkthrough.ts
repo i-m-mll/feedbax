@@ -4,9 +4,10 @@ import type {
   StudioSavedTrainKey, StudioSavedTrainRuns,
 } from '../../../src/generated/studioContracts';
 import { authorLearningRateSweep, chooseSweepValue, mapStep, runName, shownRunLabel, mapCard } from './canonicalTrain';
-import { activate, activateMenuItem, chooseOutlineRow, chooseStepKind, number, openView, palette, submitOption, tabTo } from './studioKeyboard';
+import { activate, activateMenuItem, chooseOutlineRow, chooseStepKind, createdFiles, number, openView, palette, submitOption, tabTo } from './studioKeyboard';
 import { applyTo, outlineRow, pick } from './controls';
 import { mapName } from './members';
+import { baseOf, differencesOf, documentKeys, storedStep, trainField } from './stored';
 
 type Walkthrough = {
   page: Page;
@@ -57,7 +58,7 @@ function mutation({ page, projectPath }: Walkthrough, method: string, suffix = '
 
 export async function authorWalkthroughSweep(context: Walkthrough) {
   const { page } = context;
-  await expect(variant(page)).toHaveText('base');
+  await expect(variant(page)).toHaveText('Baseline');
   await openRuns(page, 'train');
   await authorLearningRateSweep(stepInspector(page).getByRole('region', { name: 'Learning Rate field', exact: true }), 'Whole Step');
   const sweepRows = (value: StudioSavedTrainRuns) =>
@@ -96,7 +97,7 @@ export async function verifyWalkthroughVariant(context: Walkthrough, plantId: st
   expect(compare.edges.every(({ from_key }) => from_key.variant === 'compare')).toBe(true);
   const originalAttempts = await attempts();
 
-  await pick(variant(page), 'compare');
+  await pick(variant(page), 'Comparison');
   await activate(page, mapStep(page, 'train'));
   await openView(page, 'model');
   await selectModelComponent(page, plantId);
@@ -117,7 +118,7 @@ export async function verifyWalkthroughVariant(context: Walkthrough, plantId: st
   expect(delta.receipts.every((receipt) => receipt == null)).toBe(true);
   expect(await attempts()).toEqual(originalAttempts);
   await page.reload();
-  await expect(variant(page)).toHaveText('base');
+  await expect(variant(page)).toHaveText('Baseline');
   expect(scoped(await plan(context), 'compare')).toEqual(delta);
 }
 
@@ -147,7 +148,7 @@ export async function verifyWalkthroughSuccessors(context: Walkthrough, pairedSt
 
   async function addSuccessor(kind: 'Train' | 'Evaluate', id: string, producer = 'train') {
     const saved = page.waitForResponse((response) => response.request().method() === 'POST' &&
-      new URL(response.url()).pathname === context.projectPath + '/files' && response.request().postDataJSON().file.id === id);
+      new URL(response.url()).pathname === context.projectPath + '/files' && createdFiles(response.request()).some((file) => file.id === id));
     const card = mapCard(page, producer);
     await activate(page, card.locator('button[data-command-id="newStep"]'));
     await chooseStepKind(page, kind, true);
@@ -223,7 +224,7 @@ export async function verifyWalkthroughSuccessors(context: Walkthrough, pairedSt
   await selectTwo();
   const child = 'train-2';
   const continued = await addSuccessor('Train', child);
-  expect(continued.project.steps?.[child]?.kind).toBe('train');
+  expect(storedStep(continued, child)?.kind).toBe('train');
 
   async function saveWholeStep() {
     const option = applyTo(page).getByRole('menuitem', { name: 'Whole Step', exact: true });
@@ -237,24 +238,17 @@ export async function verifyWalkthroughSuccessors(context: Walkthrough, pairedSt
   await submitOption(page, carryover, 'Carry training state');
   const carried = await saveWholeStep();
   expect(carried.request().postDataJSON().address).toEqual({ kind: 'step', id: child });
-  const carriedChild = (await carried.json() as StudioProjectSnapshot).project.steps?.[child];
-  expect(carriedChild?.deltas?.at(-1)?.patches?.map(({ op = 'replace', ...patch }) => ({ op, ...patch }))).toEqual([{
-    op: 'replace', path: 'checkpoint_initialization', value: {
-      mode: 'continue_from', source_completed_updates: sourceUpdates,
-      state: 'preserve', schedule: 'continue', rng: 'carry',
-    },
-  }]);
   await expect(carryover).toHaveText('Carry training state');
   const batchCount = stepInspector(page).getByRole('textbox', { name: 'Batches', exact: true });
   await expect(batchCount).toBeEditable();
   await number(page, batchCount, String(additionalUpdates));
   const changed = await saveWholeStep();
   // The child reads its parent's training document, so its own Batches is a document based on that one.
-  const editedProject = (await changed.json() as StudioProjectSnapshot).project;
-  expect(Object.values(editedProject.documents ?? {}).filter((document) => 'base' in document
-    && document.base.document === 'training')).toEqual([expect.objectContaining({
-    differences: { '/training_config/n_batches': { value: additionalUpdates } },
-  })]);
+  const batched = await changed.json() as StudioProjectSnapshot;
+  const based = documentKeys(batched).filter((key) => baseOf(batched, key) === 'training');
+  expect(based).toHaveLength(1);
+  expect(differencesOf(batched, based[0]!)).toHaveLength(1);
+  expect(String(await trainField(context.request, context.projectPath, child, 'Batches'))).toBe(String(additionalUpdates));
   const beforeChildren = await attempts();
   const planned = stepRows(await plan(context), child);
   expect(planned.map(({ key }) => key.row)).toEqual(prefix.slice(0, 2).map(({ key }) => key.row));

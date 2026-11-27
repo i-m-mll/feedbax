@@ -52,7 +52,7 @@ class VectorElements(Component):
     """Route each element of a vector to its own scalar output."""
 
     ports = Ports(
-        inputs={"input": PortType(dtype="vector")},
+        inputs={"input": PortType(label="Input", dtype="vector")},
         outputs={},
         dynamic=DynamicPortPolicy(
             count_param="size",
@@ -60,7 +60,7 @@ class VectorElements(Component):
             direction="output",
             fixed_input_ports=("input",),
             generated_name_template="out_{index}",
-            dynamic_port_type=PortType(dtype="scalar"),
+            dynamic_port_type=PortType(label="Element", dtype="scalar"),
         ),
     )
     component_options = ComponentOptions(output_prototype_fn=_vector_elements_prototypes)
@@ -105,11 +105,11 @@ class JointMuscleGeometry(Component):
     """Produce musculotendon kinematics and moment arms from joint kinematics."""
 
     ports = Ports(
-        inputs={"angles": PortType(dtype="vector"), "angular_velocities": PortType(dtype="vector")},
+        inputs={"angles": PortType(label="Angles", dtype="vector"), "angular_velocities": PortType(label="Angular velocities", dtype="vector")},
         outputs={
-            "lengths": PortType(dtype="vector"),
-            "velocities": PortType(dtype="vector"),
-            "directions": PortType(dtype="array"),
+            "lengths": PortType(label="Lengths", dtype="vector"),
+            "velocities": PortType(label="Velocities", dtype="vector"),
+            "directions": PortType(label="Directions", dtype="array"),
         },
     )
     component_options = ComponentOptions(output_prototype_fn=_joint_geometry_prototypes)
@@ -145,7 +145,7 @@ class JointMuscleGeometry(Component):
 class RadialMuscleGeometry(Component):
     """Produce the interleaved directions of radial antagonist pairs."""
 
-    ports = Ports(inputs={}, outputs={"directions": PortType(dtype="array")})
+    ports = Ports(inputs={}, outputs={"directions": PortType(label="Directions", dtype="array")})
     component_options = ComponentOptions(output_prototype_fn=_radial_geometry_prototypes)
 
     geometry: PointMassRadialGeometry

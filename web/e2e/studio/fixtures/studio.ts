@@ -1,4 +1,4 @@
-import { expect, test as base, type BrowserContext, type Page, type Response } from '@playwright/test';
+import { expect, test as base, type BrowserContext, type Page, type Response, type TestInfo } from '@playwright/test';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -9,8 +9,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startFixtureRunner } from './python';
+import { memberNames } from './stored';
 import {
-  analysisDocumentSchemaId, type AnalysisDocument, type StudioActivityJob, type StudioJobSnapshot, type StudioProjectSnapshot,
+  type StudioActivityJob, type StudioJobSnapshot, type StudioProjectSnapshot,
   type ComponentListResponse, type StudioProjectWindowMap, type StudioSavedTrainRuns,
 } from '../../../src/generated/studioContracts';
 
@@ -23,6 +24,11 @@ export const pythonEnvironment = {
 
 /** The Python application each Studio instance serves. */
 export type StudioBackend = 'app' | 'remote';
+
+/** The file whose folder a Studio's folder dialog chooses; with no file, the dialog is cancelled. */
+export function folderChoice(home: string) {
+  return join(home, 'folder-choice');
+}
 /** `preview` serves the memoized production build; `dev` serves source modules through Vite. */
 export type StudioFrontend = 'preview' | 'dev';
 
@@ -73,6 +79,8 @@ async function loopbackPorts(count: number) {
 async function stop(child: ChildProcess, log: () => string) {
   if (child.exitCode === null && child.signalCode === null) {
     const exited = once(child, 'exit');
+    // A launcher paused for an outage takes the signal once it runs.
+    child.kill('SIGCONT');
     child.kill('SIGTERM');
     await exited;
   }
@@ -103,19 +111,7 @@ export async function launchStudio(backend: StudioBackend, frontend: StudioFront
   const logPath = `${home}.log`;
   const logFd = openSync(logPath, 'a');
   const log = () => readFileSync(logPath, 'utf8');
-  const launchers: ChildProcess[] = [];
-  const start = (...args: string[]) => {
-    const child = spawn('uv', [
-      'run', '--offline', '--no-sync', 'python', '-B', '-m', backendModules[backend],
-      '--home', home, '--backend-port', String(backendPort), ...args,
-    ], {
-      cwd: repo,
-      env: { ...pythonEnvironment, FEEDBAX_OWNER_PID: String(process.pid), FEEDBAX_STUDIO_TEST_HOME: home },
-      stdio: ['ignore', logFd, logFd],
-    });
-    launchers.push(child);
-    return child;
-  };
+  const python = join(repo, '.venv', 'bin', 'python');
   const healthy = async () => {
     try {
       const response = await fetch(`${origin}/api/health`, { signal: AbortSignal.timeout(1000) });
@@ -129,8 +125,16 @@ export async function launchStudio(backend: StudioBackend, frontend: StudioFront
   if (frontend === 'preview' && dist === undefined) throw new Error('The Studio global setup did not build the frontend');
   const jaxCache = process.env.FEEDBAX_STUDIO_E2E_JAX_CACHE;
   if (jaxCache === undefined) throw new Error('The Studio global setup did not create the JAX cache');
-  const main = start('--port', String(webPort), '--remove-test-home', '--jax-cache', jaxCache,
-    ...(frontend === 'preview' ? ['--preview-from', dist!] : []));
+  // The launcher is this child, not a uv process around it, so that pausing it pauses its supervision of the backend.
+  const main = spawn(python, [
+    '-B', '-m', backendModules[backend], '--home', home, '--port', String(webPort), '--backend-port', String(backendPort),
+    '--folder-picker', `${python} -B ${join(repo, 'tests', 'support', 'folder_picker.py')} ${folderChoice(home)}`,
+    '--remove-test-home', '--jax-cache', jaxCache, ...(frontend === 'preview' ? ['--preview-from', dist!] : []),
+  ], {
+    cwd: repo,
+    env: { ...pythonEnvironment, FEEDBAX_OWNER_PID: String(process.pid), FEEDBAX_STUDIO_TEST_HOME: home },
+    stdio: ['ignore', logFd, logFd],
+  });
   while (!await healthy()) {
     if (main.exitCode !== null || main.signalCode !== null) {
       throw new Error(`Studio launcher exited with ${main.exitCode ?? main.signalCode}\n${log()}`);
@@ -140,13 +144,15 @@ export async function launchStudio(backend: StudioBackend, frontend: StudioFront
   const studio: Studio = {
     origin,
     home,
+    // The launcher starts a killed backend again, so it is paused until `startBackend` to hold the outage open.
     stopBackend: async () => {
       const recorded = await readFile(join(home, 'cache', 'backend.pid'), 'utf8');
+      main.kill('SIGSTOP');
       process.kill(processId(recorded, 'backend'), 'SIGKILL');
       await expect.poll(healthy).toBe(false);
     },
     startBackend: async () => {
-      start('--backend-only');
+      main.kill('SIGCONT');
       await expect.poll(healthy, { timeout: launchTimeout }).toBe(true);
     },
     serviceLog: log,
@@ -154,9 +160,11 @@ export async function launchStudio(backend: StudioBackend, frontend: StudioFront
   return {
     studio,
     close: async () => {
-      const stopped = await Promise.allSettled(launchers.map((child) => stop(child, log)));
-      closeSync(logFd);
-      for (const result of stopped) if (result.status === 'rejected') throw result.reason;
+      try {
+        await stop(main, log);
+      } finally {
+        closeSync(logFd);
+      }
       const survivors = processesIn(home);
       if (survivors) throw new Error(`Studio processes outlived their launcher in ${home}:\n${survivors}\n${log().slice(-4000)}`);
       rmSync(logPath);
@@ -238,65 +246,6 @@ async function settleJobs(origin: string) {
 const snapshotRoute = /^\/api\/projects(?:\/[^/]+(?:\/(?:open|rename|files|history\/replay|members\/command|model\/(?:edit|undo)|loaded-models\/import))?)?$/;
 const planRoute = /^\/api\/projects\/([^/]+)\/train-runs$/;
 
-/** Collections whose members carry no label of their own, so that a walk for labelled members does not find them. */
-const unlabelledCollections = new Set(['wires']);
-
-/**
- * The member keys of a project: the key of every keyed member of its documents and steps (components, ports, wires,
- * Task variables, signals, epochs, Set entries, trials, Objective terms, Analysis operations and views, named index
- * values), found as the keys of a collection whose members have a label, and the keys of its documents and steps.
- */
-function memberNames(snapshot: StudioProjectSnapshot) {
-  const keys = new Set<string>();
-  const labels = new Set<string>();
-  const layerNames = new Set<string>();
-  function walk(value: unknown, collection?: string) {
-    if (Array.isArray(value)) {
-      for (const item of value) walk(item);
-      return;
-    }
-    if (!value || typeof value !== 'object') return;
-    for (const [key, member] of Object.entries(value)) {
-      if (member && typeof member === 'object' && !Array.isArray(member)) {
-        const { label } = member as { label?: unknown };
-        if (typeof label === 'string') {
-          keys.add(key);
-          labels.add(label);
-        } else if (collection !== undefined && unlabelledCollections.has(collection)) {
-          keys.add(key);
-        }
-      }
-      walk(member, key);
-    }
-  }
-  function analysisLayers(payload: unknown) {
-    const { views } = payload as AnalysisDocument;
-    for (const { figure } of Object.values(views ?? {})) {
-      if ('layers' in figure) for (const key of Object.keys(figure.layers)) layerNames.add(key);
-    }
-  }
-
-  walk(snapshot.project.documents);
-  walk(snapshot.project.steps);
-  walk(snapshot.composed);
-  for (const [key, document] of Object.entries(snapshot.project.documents ?? {})) {
-    if (document.schema !== analysisDocumentSchemaId) continue;
-    analysisLayers('payload' in document ? document.payload : snapshot.composed?.[key]);
-  }
-  for (const step of Object.values(snapshot.project.steps ?? {})) {
-    if (step.kind === 'analyze' && 'inline' in step.base) analysisLayers(step.base.inline);
-  }
-  // A variant can introduce members of its own and label existing ones differently.
-  for (const variant of Object.values(snapshot.variant_names)) {
-    for (const group of [variant.documents, variant.steps, ...Object.values(variant.elements)]) {
-      for (const [key, label] of Object.entries(group)) {
-        keys.add(key);
-        labels.add(label);
-      }
-    }
-  }
-  return { keys: [...keys].filter((key) => !labels.has(key)), labels, layerNames: [...layerNames] };
-}
 
 /**
  * The ids the plan generates for the members of families, which no document stores (trials and evaluation conditions),
@@ -312,15 +261,17 @@ function generatedIds(map: StudioProjectWindowMap) {
   }));
 }
 
-type ShownNames = { keys: string[]; layerNames: string[]; generated: string[] };
+type ShownNames = { keys: string[]; ports: string[]; layerNames: string[]; generated: string[] };
 
 /**
  * The visible text and tooltips in `page` that show a member key or a generated id as a name: text that equals a key,
- * or contains a generated id or a lowered Set member's id (`set-<hex>`), outside Change Key, inputs and expression fields.
+ * or contains a generated id or a lowered Set member's id (`set-<hex>`), outside inputs and expression fields. A port id
+ * is a leak only as the text of an element that names a port, which the component marks `data-port-name`.
  */
 async function leakedNames(page: Page, names: ShownNames) {
-  return page.evaluate(({ keys, layerNames, generated }) => {
+  return page.evaluate(({ keys, ports, layerNames, generated }) => {
     const members = new Set(keys);
+    const portIds = new Set(ports);
     const layers = new Set(layerNames);
     const lowered = /\bset-[0-9a-f]{3,}/;
     // A long id is shown cut short with an ellipsis; the token before it is a prefix of the id.
@@ -331,7 +282,7 @@ async function leakedNames(page: Page, names: ShownNames) {
     const leaks = (value: string) => members.has(value) || lowered.test(value) || built.some((id) => value.includes(id))
       || [...value.matchAll(cut)].some(([, prefix]) => /[-=]/.test(prefix) && prefix.length >= 6
         && built.some((id) => id.startsWith(prefix)));
-    const exempt = (element: Element) => !!element.closest('[data-member-key], input, textarea, [contenteditable], .sr-only')
+    const exempt = (element: Element) => !!element.closest('input, textarea, [contenteditable], .sr-only')
       // The title names the project itself, which can share a name with one of its members.
       || !!element.closest('.studio-window-bar__project h1');
     const place = (element: Element) => [element.localName, ...element.classList].join('.');
@@ -342,7 +293,8 @@ async function leakedNames(page: Page, names: ShownNames) {
       const node = nodes.currentNode;
       const value = node.textContent?.trim();
       const parent = node.parentElement;
-      if (!value || !parent || !leaks(value) || exempt(parent)) continue;
+      if (!value || !parent || exempt(parent)) continue;
+      if (!leaks(value) && !(portIds.has(value) && parent.closest('[data-port-name]'))) continue;
       // A figure layer can have the same authored name as a different member's key.
       if (layers.has(value) && parent.closest('[data-node]')?.getAttribute('data-node') === JSON.stringify(['layer', value])) continue;
       if (getComputedStyle(parent).visibility !== 'visible') continue;
@@ -378,18 +330,19 @@ const pickers = (page: Page) => [
 export type MemberLabels = (where?: string) => Promise<void>;
 
 /**
- * The port names the component types declare, as the Service's component read gives them. A leaf's port is named by
- * its type, not by a member key, so text that shows one is a name even where it equals some member's key.
+ * The port ids the component types register, as the Service's component read gives them, leaving out an id that is
+ * also some port's label. A port is named by its registered label, so a port's name that shows its id is a leak.
  */
-async function typePortNames(origin: string) {
+async function registryPortIds(origin: string) {
   const response = await fetch(`${origin}/api/components`);
   if (!response.ok) throw new Error(`The component read failed: ${response.status} ${await response.text()}`);
   const { data } = await response.json() as ComponentListResponse;
-  return new Set(data.components.flatMap(({ input_ports, output_ports, port_types, dynamic_port_policy }) => [
-    ...input_ports ?? [], ...output_ports ?? [],
-    ...Object.keys(port_types?.inputs ?? {}), ...Object.keys(port_types?.outputs ?? {}),
-    ...dynamic_port_policy?.fixed_input_ports ?? [], ...dynamic_port_policy?.fixed_output_ports ?? [],
-  ]));
+  const types = data.components.flatMap(({ port_types, dynamic_port_policy }) => [
+    ...Object.entries(port_types?.inputs ?? {}), ...Object.entries(port_types?.outputs ?? {}),
+    ...dynamic_port_policy ? [['', dynamic_port_policy.dynamic_port_type] as const] : [],
+  ]);
+  const labels = new Set(types.map(([, { label }]) => label));
+  return new Set(types.map(([id]) => id).filter((id) => id && !labels.has(id)));
 }
 
 /** Reads the snapshots and plans the browser already requested, then checks the visible text in each open Studio page. */
@@ -398,6 +351,8 @@ async function checkMemberLabels({ context, studio }: { context: BrowserContext;
   const reads: Promise<void>[] = [];
   const latest = new Map<string, { order: number; members: ReturnType<typeof memberNames> }>();
   const generated = new Map<string, Set<string>>();
+  /** The data role keys of the figures the plan lowers, template figures' among them, which no snapshot stores. */
+  const roles = new Map<string, Set<string>>();
   const read = (response: Response) => {
     const { origin, pathname } = new URL(response.url());
     if (origin !== studio.origin || !response.ok()) return;
@@ -410,6 +365,9 @@ async function checkMemberLabels({ context, studio }: { context: BrowserContext;
         const ids = generated.get(project) ?? new Set();
         for (const id of generatedIds(map)) ids.add(id);
         generated.set(project, ids);
+        const known = roles.get(project) ?? new Set();
+        for (const { data } of map.analysis_figures ?? []) for (const { id, name } of data) if (id !== name) known.add(id);
+        roles.set(project, known);
       }));
       return;
     }
@@ -432,13 +390,13 @@ async function checkMemberLabels({ context, studio }: { context: BrowserContext;
       const shown = url.searchParams.get('project');
       const members = url.origin === studio.origin && shown ? latest.get(shown)?.members : undefined;
       if (!members) continue;
-      ports ??= typePortNames(studio.origin);
-      const declared = await ports;
-      const keys = new Set(members.keys.filter((key) => !declared.has(key)));
+      ports ??= registryPortIds(studio.origin);
+      const keys = new Set([...members.keys, ...[...roles.get(shown!) ?? []].filter((id) => !members.labels.has(id))]);
+      const portIds = [...await ports].filter((id) => !keys.has(id) && !members.labels.has(id));
       // A generated id that is also an authored key, such as a plain trial's, is held to the key's rule.
       const ids = [...generated.get(shown!) ?? []].filter((id) => !keys.has(id) && !members.labels.has(id));
-      if (!keys.size && !ids.length) continue;
-      const names = { keys: [...keys], layerNames: members.layerNames, generated: ids };
+      if (!keys.size && !portIds.length && !ids.length) continue;
+      const names = { keys: [...keys], ports: portIds, layerNames: members.layerNames, generated: ids };
       const leaked = new Set(await leakedNames(page, names));
       for (const picker of open ? pickers(page) : []) {
         if (!await picker.isVisible() || !await picker.isEnabled()) continue;
@@ -448,7 +406,7 @@ async function checkMemberLabels({ context, studio }: { context: BrowserContext;
         await page.keyboard.press('Escape');
         await expect(picker).not.toHaveAttribute('aria-expanded', 'true');
       }
-      expect.soft([...leaked], `${where ? `${where}: ` : ''}Studio shows member keys or generated ids as names outside Change Key`).toEqual([]);
+      expect.soft([...leaked], `${where ? `${where}: ` : ''}Studio shows member keys or generated ids as names`).toEqual([]);
     }
   };
   context.on('response', read);
@@ -462,10 +420,26 @@ async function checkMemberLabels({ context, studio }: { context: BrowserContext;
 
 type WorkerFixtures = { studioBackend: StudioBackend; studioFrontend: StudioFrontend; studio: Studio };
 
+/** Attaches `log`, the Studio's process log from the test's start on, to `info` when the test failed. */
+async function attachServiceLog(info: TestInfo, log: string) {
+  const path = info.outputPath('studio.log');
+  await writeFile(path, log);
+  await info.attach('Studio process log', { path, contentType: 'text/plain' });
+}
+
+const failed = (info: TestInfo) => info.status !== info.expectedStatus;
+
 /** Each worker owns one Studio; tests in the worker share its home and job host, and each leaves the queue empty. */
-export const test = traced.extend<{ settledJobs: void; memberLabels: MemberLabels }, WorkerFixtures>({
-  memberLabels: [checkMemberLabels, { auto: true }],
-  settledJobs: [async ({ studio }, use) => {
+export const test = traced.extend<{ settledJobs: void; memberLabels: MemberLabels; serviceLog: void }, WorkerFixtures>({
+  // The worker's Studio log from this test's start on. The checks that run as a test ends depend on it, so it is read
+  // after them and a failure of theirs attaches it too.
+  serviceLog: [async ({ studio }, use, info) => {
+    const start = studio.serviceLog().length;
+    await use();
+    if (failed(info)) await attachServiceLog(info, studio.serviceLog().slice(start) + await workerLogs(studio.home));
+  }, { auto: true }],
+  memberLabels: [async ({ context, studio, serviceLog: _ }, use) => checkMemberLabels({ context, studio }, use), { auto: true }],
+  settledJobs: [async ({ studio, serviceLog: _ }, use) => {
     await use();
     await settleJobs(studio.origin);
   }, { auto: true }],
@@ -500,16 +474,11 @@ export const isolatedTest = traced.extend<{ studio: Studio; memberLabels: Member
     try {
       await use(studio);
     } finally {
-      const failed = info.status !== info.expectedStatus;
-      const logs = failed ? studio.serviceLog() + await workerLogs(studio.home) : '';
+      const log = failed(info) ? studio.serviceLog() + await workerLogs(studio.home) : undefined;
       try {
         await close();
       } finally {
-        if (failed) {
-          const path = info.outputPath('studio.log');
-          await writeFile(path, logs);
-          await info.attach('Studio process log', { path, contentType: 'text/plain' });
-        }
+        if (log !== undefined) await attachServiceLog(info, log);
       }
     }
   }, { timeout: launchTimeout }],

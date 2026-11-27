@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Annotated
 
-from fastapi import APIRouter, Body, HTTPException, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Query, Request, Response
 
 from feedbax.contracts.authored_arrays import AuthoredArrayBudgetError
 from feedbax.contracts.canonical_json import CanonicalJsonError
@@ -37,7 +37,6 @@ from feedbax.contracts.studio_project import (
     StudioMemberName,
     StudioMemberNameRequest,
     StudioPresentationWrite,
-    StudioProjectCreateFile,
     StudioProjectCreateFiles,
     StudioProjectDocument,
     StudioProjectExample,
@@ -53,7 +52,7 @@ from feedbax.contracts.studio_project import (
 )
 from feedbax.contracts.studio_sets import StudioSetEdit, StudioSetEditRequest, StudioSetsOffered, StudioSetsOfferedRequest
 from feedbax.contracts.studio_trials import (
-    StudioTrialAuthoring, StudioTrialAuthoringRequest, StudioTrialExpressionMenuRequest,
+    StudioDocumentChoice, StudioDocumentChoiceRequest, StudioTrialAuthoring, StudioTrialAuthoringRequest, StudioTrialExpressionMenuRequest,
 )
 from feedbax.contracts.studio_checkpoint_rule import StudioCheckpointRuleEdit, StudioCheckpointRuleRequest
 from feedbax.contracts.studio_subset import (
@@ -122,7 +121,7 @@ def read_authoring_catalog(request: Request, response: Response) -> StudioAuthor
 
     return _project_response(response, lambda: authoring_surface(
         request.app.state.bootstrap_state, catalog=True,
-    ))
+    ).model_copy(update={"rules": request.app.state.rules}))
 
 
 @router.post("/{project_id}/authoring/train/{step_id}")
@@ -288,6 +287,25 @@ def read_trial_authoring(
     ))
 
 
+@router.post("/{project_id}/authoring/documents/choose")
+def choose_document(
+    project_id: ProjectName, body: StudioDocumentChoiceRequest, request: Request, response: Response,
+) -> StudioDocumentChoice:
+    from feedbax.web.services.trial_authoring import document_choice
+
+    return _project_response(response, lambda: document_choice(
+        request.app.state.project_folders, project_id, body,
+        request.app.state.bootstrap_state.bundle,
+    ))
+
+
+def _trial_view_unavailable() -> HTTPException:
+    return HTTPException(
+        409, detail={"code": "trial_view_unavailable", "message": "Reload trial authoring before requesting another expression menu."},
+        headers=_NO_STORE,
+    )
+
+
 @router.post("/{project_id}/authoring/trials/expression-menu")
 def read_trial_expression_menu(
     project_id: ProjectName, body: StudioTrialExpressionMenuRequest, request: Request, response: Response,
@@ -296,14 +314,9 @@ def read_trial_expression_menu(
         folders = request.app.state.project_folders
         folders.read_authored_snapshot(project_id, revision=body.revision)
         functions = request.app.state.bootstrap_state.bundle.expression_functions
-        part = folders.trial_expression_menus.menu(project_id, body, functions)
+        part = folders.trial_views.menu(project_id, body, functions)
         if part is None:
-            raise HTTPException(
-                409, detail={
-                    "code": "trial_expression_context_unavailable",
-                    "message": "Reload trial authoring before requesting another expression menu.",
-                }, headers=_NO_STORE,
-            )
+            raise _trial_view_unavailable()
         return part
 
     return _project_response(response, read)
@@ -362,10 +375,20 @@ def patch_project(
     body: StudioProjectPatch | StudioProjectPatchBatch,
     request: Request,
     response: Response,
+    background: BackgroundTasks,
 ) -> StudioProjectSnapshot:
-    return _project_response(
-        response, lambda: request.app.state.project_folders.patch(project_id, body)
-    )
+    folders = request.app.state.project_folders
+    snapshot = _project_response(response, lambda: folders.patch(project_id, body))
+    background.add_task(_compile_saved_revision, folders, project_id, snapshot.revision)
+    return snapshot
+
+
+def _compile_saved_revision(folders, project_id: str, revision: str) -> None:
+    """Compile a revision as soon as it is written, so the plan read that follows the edit finds it compiled."""
+    try:
+        folders.read_plan(project_id, revision=revision)
+    except (ProjectFolderNotFound, ProjectFolderInvalid, ProjectRevisionConflict, OSError):
+        pass  # The window's own read of the plan reports the failure, or a later write replaced the revision.
 
 
 @router.post("/{project_id}/history/replay", response_model_exclude_unset=True)
@@ -474,7 +497,11 @@ def put_project_presentation(
 
 @router.get("")
 def list_projects(request: Request, response: Response) -> StudioProjectList:
-    return _project_response(response, request.app.state.project_folders.list_projects)
+    launcher = request.app.state.launcher
+    opened = launcher.folders() if launcher is not None else None
+    return _project_response(response, lambda: request.app.state.project_folders.list_projects(
+        opened.folders if opened is not None else (), open_folder=opened is not None and opened.dialog,
+    ))
 
 
 @router.post("", status_code=201, response_model_exclude_unset=True)
@@ -538,10 +565,10 @@ def rename_project(
 
 @router.post("/{project_id}/files", status_code=201, response_model_exclude_unset=True)
 def create_project_file(
-    project_id: ProjectName, body: StudioProjectCreateFile | StudioProjectCreateFiles, request: Request, response: Response,
+    project_id: ProjectName, body: StudioProjectCreateFiles, request: Request, response: Response,
 ) -> StudioProjectDocument:
     return _project_response(
-        response, lambda: request.app.state.project_folders.create_file(project_id, body)
+        response, lambda: request.app.state.project_folders.create_files(project_id, body)
     )
 
 

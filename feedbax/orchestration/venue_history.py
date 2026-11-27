@@ -6,7 +6,8 @@ from pathlib import Path
 from uuid import UUID
 
 from feedbax.contracts.strict_json import strict_json_loads
-from feedbax.host.protocol import Event, JobsSnapshot
+from feedbax.host.protocol import Event
+from feedbax.host.records import JobsSnapshot
 from feedbax.orchestration.session import SessionDriver, SessionError
 
 

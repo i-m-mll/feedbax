@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import cache
@@ -286,6 +286,13 @@ def canonical_python_task_selection(selection: PythonTaskSelection) -> PythonTas
     return decode_python_task_selection(_dump_canonical_json_v2(projection))
 
 
+def _trial_model_projections(spec: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    documents = spec["trial_documents"]
+    yield documents["model"]
+    if (unplaced := documents.get("unplaced")) is not None:
+        yield unplaced["model"]
+
+
 def encode_request(
     spec: RequestSpec, inputs: RequestInputs, *, document_memo: RequestDocumentMemo | None = None,
     capture_train_task: bool = False,
@@ -330,7 +337,8 @@ def encode_request(
     )
     train_task = None
     if isinstance(spec, (DocumentTrainingRequestSpec, SynthesisRequestSpec)) and trial is None:
-        omit_model_display_names(projection["trial_documents"]["model"], keyed_root_ports=True)
+        for model in _trial_model_projections(projection):
+            omit_model_display_names(model, keyed_root_ports=True)
     if descriptor is DOCUMENT_TRAIN_REQUEST:
         if capture_train_task:
             train_task = _encoded_train_task(projection) if trial is None else (
@@ -429,7 +437,8 @@ def decode_request(data: bytes, read_document: Callable[[str], bytes]) -> Decode
         spec_payload[name] = _read_object(document)
     if descriptor.spec_type in (DocumentTrainingRequestSpec, SynthesisRequestSpec):
         try:
-            restore_model_display_names(spec_payload["trial_documents"]["model"], keyed_root_ports=True)
+            for model in _trial_model_projections(spec_payload):
+                restore_model_display_names(model, keyed_root_ports=True)
         except (AttributeError, KeyError, TypeError) as error:
             raise ValueError("Invalid stored managed model projection") from error
     restored = decode(spec_payload, descriptor.spec_type, fields)

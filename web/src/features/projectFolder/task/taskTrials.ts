@@ -5,7 +5,7 @@ import type {
   StoredModelDocument, StoredTaskDocument, StudioRunTaskTrialSampleRequest, StudioSavedTrainKey, StudioTrialAuthoring,
   TaskTrialSampleResponse,
 } from '@/generated/studioContracts';
-import type { EpochBounds } from './taskModel';
+import { entryKey, type EpochBounds } from './taskModel';
 import type { ShelfTask } from './shelfRows';
 import { modelInterventions, type Registry } from '../model/modelGraph';
 import type { TrialsUnavailable } from './trialSample';
@@ -47,6 +47,11 @@ export function shelfTask(view: StudioTrialAuthoring, document: string, objectiv
     epochs,
     ...objectiveDocument && { objective: { document: objectiveDocument, terms } },
     ...model && { interventions: { document: model.id, items: modelInterventions(model.value, model.registry) } },
+    entries: new Map([
+      ...view.variables.flatMap(({ set_entry }) => set_entry ? [[entryKey(set_entry.axis, set_entry.entry), { name: set_entry.label }] as const] : []),
+      ...(view.set_fields ?? []).flatMap(({ axis, entries }) => entries.flatMap(({ entry, label }) =>
+        entry !== null && label !== null ? [[entryKey(axis, entry), { name: label }] as const] : [])),
+    ]),
     signals: Object.entries(task.signals).map(([id, { label, cells }]) => ({
       id, name: label, covers: Object.values(cells).flatMap(({ first_epoch, last_epoch }) => order.slice(order.indexOf(first_epoch), order.indexOf(last_epoch) + 1)),
     })),
@@ -69,6 +74,8 @@ export interface SampledRun {
   readonly projectId: string;
   readonly revision: string;
   readonly run: StudioSavedTrainKey;
+  /** Whether the plan of `revision` is read, so that `run` is one of its runs; the draw waits for it. */
+  readonly planned: boolean;
 }
 
 function useDrawn<Shown>(source: SampledRun | undefined, draw: Draw, enabled: boolean, read: (drawn: Drawn) => Shown) {
@@ -78,8 +85,14 @@ function useDrawn<Shown>(source: SampledRun | undefined, draw: Draw, enabled: bo
   return useQuery({
     queryKey: ['task-trials', body],
     queryFn: async ({ signal }) => read((await sampleTaskTrials(body!, signal)).drawn),
-    enabled: enabled && !!body,
+    enabled: enabled && !!body && !!source?.planned,
     staleTime: Infinity,
+    // An edit's new revision draws the trials of the one before until its own are read.
+    placeholderData: (previous, query) => {
+      const before = query?.queryKey[1] as typeof body;
+      return before && body && JSON.stringify({ ...before, revision: '' }) === JSON.stringify({ ...body, revision: '' })
+        ? previous : undefined;
+    },
   });
 }
 

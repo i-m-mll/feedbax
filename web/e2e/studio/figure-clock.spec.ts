@@ -1,16 +1,24 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
 import type { APIRequestContext, Locator, Page } from '@playwright/test';
-import { analysisDocumentSchemaId, type StudioJobSubmission, type StudioProjectDocument, type StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import { type StudioJobSubmission, type StudioProjectDocument, type StudioSavedTrainRuns } from '../../src/generated/studioContracts';
 import { appendManagedFiles, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
+import { speedByTrial } from './fixtures/seeds/figureClock';
 import { pickRecordedTrial, showTrials, trialPicker } from './fixtures/controls';
+import { submittedFor } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
+
+/** The plot element Plotly draws, with the fields it adds. */
+type PlotlyNode = Element & {
+  data?: { meta?: { group?: { trial?: string } }; visible?: unknown; line?: { width?: number } }[];
+  _fullData?: { x: ArrayLike<number>; y: ArrayLike<number>; meta: { group: { trial: string } } }[];
+  _fullLayout?: Record<'xaxis' | 'yaxis', { _offset: number; _length: number; l2p(value: number): number; p2l(pixel: number): number }>;
+};
 
 const panel = (page: Page, name: string) => page.getByRole('tabpanel', { name, exact: true });
 const tab = (page: Page, name: string) => page.getByRole('tablist', { name: 'Details' }).getByRole('tab', { name, exact: true });
 const footer = (page: Page) => page.locator('[data-studio-focus-region="bottom"]');
 const scrubber = (page: Page) => footer(page).getByRole('slider', { name: 'Playback Position' });
-const velocity = '/v1/model/state/plant/effector~1velocity';
 
 /** The evaluation project with an Analyze drawing Speed by trial from the baseline's 64 recorded trials, all run. */
 async function speedFigure(page: Page, request: APIRequestContext, home: string, scenario: string) {
@@ -21,22 +29,7 @@ async function speedFigure(page: Page, request: APIRequestContext, home: string,
   const opened = await request.get(path + '/open');
   expect(opened.ok(), await opened.text()).toBe(true);
   const { snapshot } = await opened.json() as StudioProjectDocument;
-  const { snapshot: seeded } = await appendManagedFiles(request, snapshot, [
-    { kind: 'document', id: 'analysis', document: {
-      schema: analysisDocumentSchemaId, label: 'Analysis', payload: {
-        inputs: { states: { kind: 'dataset' } },
-        operations: { speed: {
-          label: 'Speed', operation: 'feedbax.trial_speed', params: { velocity }, inputs: { states: { input: 'states' } },
-        } },
-        views: { profile: {
-          label: 'Profile', figure: { template: 'feedbax.SpeedByTrial' }, inputs: { speed: { element: 'speed', product: 'speed' } },
-        } },
-      },
-    } },
-    { kind: 'step', id: 'analyze', step: {
-      label: 'Analyze', kind: 'analyze', base: { document: 'analysis' }, inputs: { states: { step: 'baseline' } },
-    } },
-  ]);
+  const { snapshot: seeded } = await appendManagedFiles(request, snapshot, await speedByTrial());
   const plans = page.getByRole('table', { name: 'Runs', exact: true });
   const run = async (step: string) => {
     await mapStep(page, step).click();
@@ -46,7 +39,8 @@ async function speedFigure(page: Page, request: APIRequestContext, home: string,
     await page.getByRole('button', { name: 'Run', exact: true }).click();
     const response = await accepted;
     expect(response.status(), await response.text()).toBe(202);
-    expect((await response.json() as StudioJobSubmission).items[0].disposition).toBe('admitted');
+    expect([...new Set(submittedFor((await response.json() as StudioJobSubmission).items, step).map(({ disposition }) => disposition))])
+      .toEqual(['admitted']);
     await expect(plans.getByText('Done', { exact: true }).first()).toBeVisible({ timeout: jobTimeout });
   };
   await page.goto('/?project=' + encodeURIComponent(project));
@@ -74,7 +68,7 @@ async function drawnFigure(page: Page) {
   await figures.getByRole('button', { name: 'Profile', exact: true }).click();
   const plot = figures.locator('.js-plotly-plot');
   await expect(plot.locator('svg.main-svg').first()).toBeVisible();
-  await expect.poll(() => plot.evaluate((node) => (node as unknown as { data?: unknown[] }).data?.length)).toBe(64);
+  await expect.poll(() => plot.evaluate((node) => (node as PlotlyNode).data?.length)).toBe(64);
   return plot;
 }
 
@@ -82,8 +76,7 @@ interface DrawnTrace { trial?: string; visible: unknown; width: number }
 
 /** The traces as the figure asks Plotly to draw them: each one's trial, whether it is drawn, and its line width. */
 const drawnTraces = (plot: Locator) => plot.evaluate((node) =>
-  (node as unknown as { data: { meta?: { group?: { trial?: string } }; visible?: unknown; line?: { width?: number } }[] })
-    .data.map((trace): DrawnTrace => ({ trial: trace.meta?.group?.trial, visible: trace.visible ?? true, width: trace.line?.width ?? 2 })));
+  (node as PlotlyNode).data!.map((trace): DrawnTrace => ({ trial: trace.meta?.group?.trial, visible: trace.visible ?? true, width: trace.line?.width ?? 2 })));
 
 const shownTrials = async (plot: Locator) => (await drawnTraces(plot)).filter(({ visible }) => visible === true).map(({ trial }) => trial);
 
@@ -95,14 +88,14 @@ async function heavyTrial(plot: Locator) {
 
 /** The playhead's x and the pixel the x axis draws `time` at, in the plot's own frame. */
 const playheadAt = (plot: Locator, time: number) => plot.evaluate((node, time) => {
-  const axis = (node as unknown as { _fullLayout: { xaxis: { _offset: number; l2p(value: number): number } } })._fullLayout.xaxis;
+  const axis = (node as PlotlyNode)._fullLayout!.xaxis;
   const line = node.parentElement!.querySelector<HTMLElement>('[data-figure-playhead]')!;
   return { drawn: new DOMMatrix(getComputedStyle(line).transform).m41, expected: axis._offset + axis.l2p(time) };
 }, time);
 
 /** The time the x axis draws at a fraction of its width, with that point in page coordinates at mid-height. */
 const axisPoint = (plot: Locator, fraction: number) => plot.evaluate((node, fraction) => {
-  const { xaxis, yaxis } = (node as unknown as { _fullLayout: Record<'xaxis' | 'yaxis', { _offset: number; _length: number; p2l(pixel: number): number }> })._fullLayout;
+  const { xaxis, yaxis } = (node as PlotlyNode)._fullLayout!;
   const box = node.getBoundingClientRect();
   const pixel = xaxis._length * fraction;
   return { time: xaxis.p2l(pixel), x: box.left + xaxis._offset + pixel, y: box.top + yaxis._offset + yaxis._length / 2 };
@@ -154,21 +147,19 @@ test('with the Scene pinned on an Evaluate and its Analyze selected, scrubbing m
   await expect.poll(() => shownTrials(plot)).toHaveLength(64);
   await expect.poll(() => heavyTrial(plot)).toEqual([trials[3]]);
   await expect(plot.locator('g.legend .traces')).toHaveCount(0);
-  expect(await plot.evaluate((node) => (node as unknown as { _fullLayout: { yaxis: { _length: number } } })._fullLayout.yaxis._length /
+  expect(await plot.evaluate((node) => (node as PlotlyNode)._fullLayout!.yaxis._length /
     node.getBoundingClientRect().height)).toBeGreaterThan(0.5);
   await page.mouse.move(half.x, half.y);
   await page.mouse.move(half.x + 4, half.y);
   await expect(plot.locator('.hoverlayer text')).toHaveCount(0);
 
   const top = await plot.evaluate((node, x) => {
-    const gd = node as unknown as {
-      _fullData: { x: ArrayLike<number>; y: ArrayLike<number>; meta: { group: { trial: string } } }[];
-      _fullLayout: Record<'xaxis' | 'yaxis', { _offset: number; l2p(value: number): number }>;
-    };
-    const at = Array.from(gd._fullData[0].x).findIndex((time) => time >= x);
-    const highest = gd._fullData.reduce((best, trace) => trace.y[at] > best.y[at] ? trace : best);
+    const gd = node as PlotlyNode;
+    const fullData = gd._fullData!;
+    const at = Array.from(fullData[0].x).findIndex((time) => time >= x);
+    const highest = fullData.reduce((best, trace) => trace.y[at] > best.y[at] ? trace : best);
     const box = node.getBoundingClientRect();
-    const { xaxis, yaxis } = gd._fullLayout;
+    const { xaxis, yaxis } = gd._fullLayout!;
     return { trial: highest.meta.group.trial, x: box.left + xaxis._offset + xaxis.l2p(highest.x[at]), y: box.top + yaxis._offset + yaxis.l2p(highest.y[at]) };
   }, half.time);
   expect(top.trial).not.toBe(trials[3]);
@@ -227,7 +218,7 @@ test('a window reopened on the Figures view draws its figure on the clock withou
   await expect(trialPicker(page)).toHaveText('trial 1 of 64');
   await page.reload();
   const plot = panel(page, 'Figures').locator('.js-plotly-plot');
-  await expect.poll(() => plot.evaluate((node) => (node as unknown as { data?: unknown[] }).data?.length)).toBe(64);
+  await expect.poll(() => plot.evaluate((node) => (node as PlotlyNode).data?.length)).toBe(64);
   await expect(trialPicker(page)).toHaveText('trial 1 of 64');
   await expect(page.locator('[data-figure-playhead]')).toHaveCount(1);
 });

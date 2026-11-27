@@ -1,12 +1,11 @@
 import { expect, test } from './fixtures/studio';
 import type { APIRequestContext, Page } from '@playwright/test';
-import type { StudioProjectSnapshot } from '../../src/generated/studioContracts';
+import { objectiveDocumentSchemaId, type StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { enter, fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
-import { rootPayload } from './fixtures/rootPayload';
+import { payloadOf } from './fixtures/stored';
+import { trialView } from './fixtures/trialFields';
 
 test.use({ viewport: { width: 1440, height: 900 } });
-
-interface Term { measure: unknown; weight: unknown; label?: string }
 
 /** The ordinary Train project open on its Objective view, whose one term penalises a quantity's squared size. */
 async function open(page: Page, request: APIRequestContext) {
@@ -17,17 +16,22 @@ async function open(page: Page, request: APIRequestContext) {
   await page.getByRole('tab', { name: 'Objective', exact: true }).click();
   const terms = async () => {
     const saved = await (await request.get(projectPath)).json() as StudioProjectSnapshot;
-    return Object.values((rootPayload(saved.project.documents?.['simple-reaches-objective']) as unknown as { terms: Record<string, Term> }).terms);
+    return Object.values(payloadOf(saved, 'simple-reaches-objective', objectiveDocumentSchemaId).terms ?? {});
   };
+  /** Whether the Service applies each term, in order. */
+  const enabled = async () => Object.values((await trialView(request, snapshot.project_id)).objective_term_values).map((term) => term.enabled);
   const table = page.locator('[data-slot="primary"]').getByRole('table', { name: 'Objective Terms', exact: true });
   const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  return { table, inspector, terms };
+  /** The label the Service gives expression function `id`. */
+  const functionLabel = async (id: string) => Object.values((await trialView(request, snapshot.project_id)).function_lists ?? {})
+    .flat().find((entry) => entry.id === id)!.label;
+  return { table, inspector, terms, enabled, functionLabel };
 }
 
 // Catches a penalty swap that retypes or loses the operand, adds an argument, or touches another field of the term;
 // and a Formula that cannot be reached again from a Draw chosen around it (the owner's annotation 4).
 test("a Measure's outer penalty is chosen in its parts, and a kind is left as it was entered", { tag: '@slow' }, async ({ page, request }) => {
-  const { table, inspector, terms } = await open(page, request);
+  const { table, inspector, terms, functionLabel } = await open(page, request);
   const [before] = await terms();
   const measure = table.getByRole('textbox', { name: 'Measure', exact: true });
   await expect(measure).toHaveValue(/^sqnorm\(.+\)$/);
@@ -35,7 +39,7 @@ test("a Measure's outer penalty is chosen in its parts, and a kind is left as it
   await measure.click();
   await inspector.getByRole('combobox', { name: 'Function', exact: true }).click();
   await expect(page.getByRole('option')).not.toContainText(['sub']);
-  await page.getByRole('option', { name: 'huber', exact: true }).click();
+  await page.getByRole('option', { name: await functionLabel('huber'), exact: true }).click();
   await expect(measure).toHaveValue(`huber(${operand})`);
   await expect.poll(async () => (await terms())[0].measure).not.toEqual(before.measure);
   const [after] = await terms();
@@ -60,25 +64,26 @@ test("a Measure's outer penalty is chosen in its parts, and a kind is left as it
   await table.getByRole('button', { name: 'Weight kind: Formula', exact: true }).click();
   await page.getByRole('menuitemradio', { name: 'Shape', exact: true }).click();
   await expect(weight).toHaveValue(`hold(${formula})`);
-  await expect(inspector.getByRole('region', { name: 'Weight field', exact: true }).getByRole('combobox', { name: 'Function', exact: true })).toHaveText('hold');
+  await expect(inspector.getByRole('region', { name: 'Weight field', exact: true }).getByRole('combobox', { name: 'Function', exact: true })).toHaveText(await functionLabel('hold'));
   await expect(inspector.getByRole('img', { name: 'Weight curve', exact: true })).toBeVisible();
 });
 
 // Catches a menu whose view the service no longer holds left without its functions, instead of read again from a
 // reloaded view.
 test('a function menu of a view the service no longer holds is read again from the reloaded view', async ({ page, request }) => {
-  const { table, inspector } = await open(page, request);
+  const { table, inspector, functionLabel } = await open(page, request);
+  const huber = await functionLabel('huber');
   const contexts: string[] = [];
   let expired = false;
   await page.route((url) => url.pathname.endsWith('/authoring/trials/expression-menu'), async (route) => {
-    contexts.push((route.request().postDataJSON() as { expression_context: string }).expression_context);
+    contexts.push((route.request().postDataJSON() as { view: string }).view);
     if (expired) return route.fallback();
     expired = true;
-    await route.fulfill({ status: 409, json: { detail: { code: 'trial_expression_context_unavailable', message: 'Reload' } } });
+    await route.fulfill({ status: 409, json: { detail: { code: 'trial_view_unavailable', message: 'Reload' } } });
   });
   await table.getByRole('textbox', { name: 'Measure', exact: true }).click();
   await inspector.getByRole('combobox', { name: 'Function', exact: true }).click();
-  await expect(page.getByRole('option', { name: 'huber', exact: true })).toBeVisible();
+  await expect(page.getByRole('option', { name: huber, exact: true })).toBeVisible();
   expect(contexts).toHaveLength(2);
   expect(contexts[1]).not.toBe(contexts[0]);
 });
@@ -103,9 +108,9 @@ test('Add Term at the foot of the Term column adds a row with its Measure focuse
 // off, an unnamed term whose Term cell is blank, and an Inspector whose fields move to put the clicked one first.
 test('with the Inspector open, an unnamed term shows its name and its Enabled check turns it off', async ({ page, request }) => {
   await page.setViewportSize({ width: 1024, height: 760 });
-  const { table, inspector, terms } = await open(page, request);
+  const { table, inspector, terms, enabled } = await open(page, request);
   const [before] = await terms();
-  expect(before.label).toBeUndefined();
+  expect(before!.label).toBeUndefined();
   await expect(table.getByRole('textbox', { name: 'Rename Term 1', exact: true })).toHaveAttribute('placeholder', 'Term 1');
   await table.getByRole('textbox', { name: 'Measure', exact: true }).click();
   const labels = () => inspector.locator('.value-field, [role="group"]').evaluateAll((fields) =>
@@ -118,7 +123,7 @@ test('with the Inspector open, an unnamed term shows its name and its Enabled ch
   const shown = (await check.boundingBox())!;
   expect(shown.x + shown.width).toBeLessThanOrEqual(box.x + box.width);
   await check.click();
-  await expect.poll(async () => ((await terms())[0] as Term & { enabled?: boolean }).enabled).toBe(false);
+  await expect.poll(enabled).toEqual([false]);
   expect(await labels()).toEqual(order);
 });
 

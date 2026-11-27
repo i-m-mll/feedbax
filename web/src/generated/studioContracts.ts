@@ -27,6 +27,18 @@ const jsonArray = z.array(jsonValueSchema);
 const jsonObject = z.record(jsonString, jsonValueSchema);
 const invalidJsonValue = z.never({ invalid_type_error: 'Expected a JSON value' });
 export type ParamValue = JsonPrimitive | unknown[] | Record<string, unknown>;
+export type TrainMetricValue = number | null | TrainMetricValue[];
+function isTrainMetricValue(value: unknown): value is TrainMetricValue {
+  return value === null || (typeof value === 'number' ? Number.isFinite(value)
+    : Array.isArray(value) && value.every(isTrainMetricValue));
+}
+class TrainMetricValueSchema extends z.ZodType<TrainMetricValue> {
+  _parse(input: z.ParseInput): z.ParseReturnType<TrainMetricValue> {
+    return isTrainMetricValue(input.data) ? z.OK(input.data) : trainMetricValueRefusal._parse(input);
+  }
+}
+const trainMetricValueSchema: z.ZodType<TrainMetricValue> = new TrainMetricValueSchema({});
+const trainMetricValueRefusal: z.ZodType<TrainMetricValue> = z.union([jsonNumber, jsonNull, z.array(trainMetricValueSchema)]);
 
 export interface KeepOpen {
   kind?: "keep-open";
@@ -194,15 +206,19 @@ export interface StudioJobEventHistory {
   events: StudioJobEvent[];
 }
 
-export interface TrainMetricUpdate {
-  update: number;
-  metrics: Record<string, JsonValue>;
+export interface StudioTrainMetricSeries {
+  path: string[];
+  mean: Array<TrainMetricValue>;
+  min: Array<TrainMetricValue>;
+  max: Array<TrainMetricValue>;
+  final: TrainMetricValue;
 }
 
 export interface StudioTrainMetricHistory {
   job_id: string;
   start_exclusive: number;
-  updates: TrainMetricUpdate[];
+  ends: number[];
+  metrics: StudioTrainMetricSeries[];
 }
 
 export interface StudioJobResumeRequest {
@@ -1118,12 +1134,14 @@ export interface ModelConnectionReview {
 
 export interface ModelPortProjection {
   address: ModelAddress;
+  label: string;
   type: SignalType;
   readers?: string[];
 }
 
 export interface ModelPhysicalPortProjection {
   address: ModelAddress;
+  label: string;
   type: "translational" | "rotational" | "frame";
 }
 
@@ -1151,6 +1169,7 @@ export interface ModelProjection {
   address_texts: Record<string, string>;
   ports?: ModelPortProjection[];
   physical_ports?: ModelPhysicalPortProjection[];
+  step_seconds?: number | null;
   delay_steps?: Record<string, number | null>;
   task_signals?: ModelTaskSignal[];
   task_inputs?: ModelTaskInput[];
@@ -1424,7 +1443,9 @@ export interface SolverConfigSpec {
   planar_substeps?: number | null;
 }
 
-export interface ContentObjectRef {
+export type ContentObjectRef = [string, number];
+
+export interface PortableContentObjectRef {
   schema_id?: "feedbax.spec.content_object_ref";
   schema_version?: "feedbax.spec.content_object_ref.v1";
   object_id: string;
@@ -1447,7 +1468,7 @@ export interface SpatialMusclePath {
 }
 
 export interface MuJoCoAssetBinding {
-  asset: ContentObjectRef;
+  asset: PortableContentObjectRef;
   effector_site: string;
   sites?: Record<string, SpatialSite>;
   paths?: Record<string, SpatialMusclePath>;
@@ -1888,6 +1909,7 @@ export interface ValidationResult {
 }
 
 export interface PortType {
+  label: string;
   dtype?: string;
   shape?: number[] | null;
   rank?: number | null;
@@ -1934,7 +1956,7 @@ export interface DynamicPortPolicy {
   generated_name_template?: string | null;
   generated_index_origin?: number;
   minimum_count?: number;
-  dynamic_port_type?: PortType;
+  dynamic_port_type: PortType;
   auto_resize_minimum?: number | null;
   concatenate_to_output?: string | null;
 }
@@ -2246,7 +2268,6 @@ export interface TrainContinuation {
 
 export interface TaskTimelineCue {
   epoch: string;
-  label: string;
   start: number;
   end: number;
   outcome: 0 | 1 | 2 | 3;
@@ -2265,7 +2286,6 @@ export interface TrialClockAlignment {
 
 export interface TrialClockChoice {
   id: string;
-  label: string;
 }
 
 export interface TrialClockSpan {
@@ -2290,7 +2310,6 @@ export interface TrialMeanCondition {
 
 export interface TrialMeanEpoch {
   epoch: string;
-  label: string;
   occurrence: number;
   start: TrialBoundarySummary;
   end: TrialBoundarySummary;
@@ -2460,7 +2479,6 @@ export interface TrialUnavailable {
 
 export interface TaskEpochShare {
   epoch: string;
-  label: string;
   share: number[];
 }
 
@@ -2984,14 +3002,6 @@ export type Cell = {
   "value": Expression;
 };
 
-export type ChangeKey = {
-  "family": KeyedFamily;
-  "member": string;
-  "document"?: string | null;
-  "kind": "change_key";
-  "key": string;
-};
-
 export type CheckDomain = "code" | "environment";
 
 export type CheckpointBatches = {
@@ -3091,6 +3101,7 @@ export type DatasetInputPort = {
   "selected_variables"?: Record<string, FieldDescriptor>;
   "coordinates"?: Record<string, FieldDescriptor>;
   "optional_dimensions"?: Array<string>;
+  "label": string;
   "kind"?: "dataset";
   "takes"?: Takes;
 };
@@ -3101,6 +3112,7 @@ export type DatasetOutputPort = {
   "selected_variables"?: Record<string, FieldDescriptor>;
   "coordinates"?: Record<string, FieldDescriptor>;
   "optional_dimensions"?: Array<string>;
+  "label": string;
   "carries"?: string | null;
 };
 
@@ -3354,8 +3366,9 @@ export type FunctionClass = "math" | "shape" | "draw" | "penalty" | "sweep_rule"
 export type FunctionInfo = {
   "id": string;
   "signature": string;
-  "label"?: string | null;
+  "label": string;
   "parameters"?: Array<FunctionParameter>;
+  "variadic_parameter"?: FunctionParameter | null;
   "display_class": FunctionClass;
   "min_args": number;
   "max_args": number | null;
@@ -3438,7 +3451,7 @@ export type InputRole = {
   "required": boolean;
   "gathers": boolean;
   "producers": Array<InputProducer>;
-  "documents": Array<"model" | "task" | "loaded_model">;
+  "documents": Array<"model" | "task" | "objective" | "loaded_model">;
   "checkpoint_sets": boolean;
 };
 
@@ -3588,6 +3601,7 @@ export type ModelGraphFitProblem = {
 export type ModelOrigin = InitialModelOrigin | LoadedModelOrigin | TrainedModelOrigin | SynthesizedModelOrigin;
 
 export type ModelPort = {
+  "label": string;
   "kind"?: "model";
 };
 
@@ -4056,15 +4070,21 @@ export type SetDocumentValue = {
 export type SetEntry = {
   "over"?: Record<string, IndexRule> | null;
   "combination"?: "cross" | "zip";
+  "label": string;
+  "member_label"?: string | null;
   "task_variables"?: StoredMembers_StoredVariable_;
   "task_links"?: StoredAddressedMembers_StoredMemberKey_;
-  "label": string;
   "differences"?: EditDifferences;
 };
 
 export type SetEntryParts = {
   "on"?: WeightPart;
   "off"?: WeightPart;
+};
+
+export type SetEntryRef = {
+  "axis": string;
+  "entry": string;
 };
 
 export type SetEntryTask = {
@@ -4083,6 +4103,12 @@ export type SetFieldWeight = {
   "entry": string | null;
   "part"?: "on" | "off" | null;
   "weight": WeightPart;
+};
+
+export type SetInterventionKey = {
+  "address": ModelAddress;
+  "axis": string;
+  "entry": string;
 };
 
 export type SetLink = {
@@ -4172,6 +4198,7 @@ export type Signal = {
   "absent"?: Expression | null;
   "window"?: Window | null;
   "intervention"?: string | null;
+  "set_entry"?: SetEntryRef | null;
 };
 
 export type SignalSpace = "point" | "free";
@@ -4559,6 +4586,7 @@ export type StoredSignal = {
   "absent"?: StoredExpression | null;
   "window"?: StoredWindow | null;
   "intervention"?: StoredModelAddressKey | null;
+  "set_entry"?: SetEntryRef | null;
 };
 
 export type StoredSignalInput = {
@@ -4615,6 +4643,7 @@ export type StoredValidationTrial = {
   "over"?: Record<string, IndexRule> | null;
   "combination"?: "cross" | "zip";
   "label": string;
+  "member_label"?: string | null;
   "variables"?: Record<string, StoredExpression>;
   "epoch_steps"?: Record<string, StoredExpression>;
 };
@@ -4675,12 +4704,14 @@ export type StudioAnalyzeAuthoring = {
   "document": string;
   "operations": Array<OperationDefinition>;
   "states": DatasetPort | null;
-  "operation_outputs"?: Record<string, Record<string, DatasetPort>>;
+  "operation_outputs"?: Record<string, Record<string, DatasetOutputPort>>;
   "sources": Record<string, Record<string, Array<StepInput | OperationDataset>>>;
+  "input_names"?: Record<string, string>;
   "variables": Record<string, Record<string, Array<string>>>;
   "variable_names"?: Record<string, string>;
   "figure": StoredFigureDocument;
   "figure_values": Record<string, StudioAnalyzeFigureValues>;
+  "figure_roles"?: Record<string, Record<string, string>>;
   "created_layer"?: StoredMemberKey | null;
   "changed"?: Array<Pointer>;
   "files"?: Array<StudioProjectFilePatch>;
@@ -4688,7 +4719,14 @@ export type StudioAnalyzeAuthoring = {
   "problems"?: Array<StudioProjectWindowMapProblem>;
 };
 
-export type StudioAnalyzeChange = StudioAnalyzeWire | StudioAnalyzeEdit | StudioAnalyzeRemove | StudioAnalyzeReset | StudioAnalyzeAddFigureLayer;
+export type StudioAnalyzeChange = StudioAnalyzeWire | StudioAnalyzeDeclare | StudioAnalyzeEdit | StudioAnalyzeRemove | StudioAnalyzeReset | StudioAnalyzeAddFigureLayer;
+
+export type StudioAnalyzeDeclare = {
+  "kind": "declare";
+  "element": string;
+  "role": string;
+  "binding": StepReference | DocumentInputReference;
+};
 
 export type StudioAnalyzeEdit = {
   "kind": "edit";
@@ -4763,6 +4801,7 @@ export type StudioAuthoringCatalog = {
   "step_inputs": Record<string, Record<string, InputRole>>;
   "analyze_inputs": Record<string, InputRole>;
   "tasks": StudioTaskCatalog;
+  "rules"?: string | null;
 };
 
 export type StudioAuthoringChange = {
@@ -4786,9 +4825,9 @@ export type StudioAuthoringDeclaration = {
 export type StudioAuthoringField = {
   "id": string;
   "label": string;
-  "value": string | number | null;
+  "value": string | number | Array<number> | null;
   "source": StudioAuthoringSource | null;
-  "control": StudioAuthoringChoice | StudioAuthoringNumber | null;
+  "control": StudioAuthoringChoice | StudioAuthoringNumber | StudioAuthoringSequence | null;
 };
 
 export type StudioAuthoringNumber = {
@@ -4812,6 +4851,10 @@ export type StudioAuthoringOrigin = {
 export type StudioAuthoringRegistry = {
   "entries": Array<ComponentDefinition | OperationDefinition | StudioAuthoringDeclaration | FunctionInfo>;
   "origins": Record<string, StudioAuthoringOrigin>;
+};
+
+export type StudioAuthoringSequence = {
+  "kind": "sequence";
 };
 
 export type StudioAuthoringSource = {
@@ -4919,6 +4962,19 @@ export type StudioDensity = {
   "values": Array<number>;
 };
 
+export type StudioDocumentChoice = {
+  "revision": Sha256;
+  "files": Array<StudioProjectFilePatch>;
+};
+
+export type StudioDocumentChoiceRequest = {
+  "revision": Sha256;
+  "run": StudioSavedTrainKey;
+  "role": "model" | "task" | "objective" | "training";
+  "document": string;
+  "scope"?: StudioTrialStepScope | AxisValueRuns | ListedRuns | null;
+};
+
 export type StudioDrawValue = {
   "kind"?: "draw";
   "family": string;
@@ -4982,8 +5038,9 @@ export type StudioFamilyValue = {
 export type StudioFieldFunction = {
   "id": string;
   "signature": string;
-  "label"?: string | null;
+  "label": string;
   "parameters"?: Array<FunctionParameter>;
+  "variadic_parameter"?: FunctionParameter | null;
   "display_class": FunctionClass;
   "min_args": number;
   "max_args": number | null;
@@ -5026,6 +5083,11 @@ export type StudioFigureColorScaleValues = {
 export type StudioFigureLayerValues = {
   "name": string;
   "fill_alpha"?: number | null;
+};
+
+export type StudioFigureRole = {
+  "id": string;
+  "name": string;
 };
 
 export type StudioInputPlace = {
@@ -5076,7 +5138,7 @@ export type StudioLoadedModelUnreadableArchive = {
 export type StudioMemberCommand = {
   "revision": Sha256;
   "presentation_revision": Sha256;
-  "command": feedbax__contracts__studio_project__RenameMember | ChangeKey | DuplicateMember | DetachMember | SplitCard | MergeCards;
+  "command": feedbax__contracts__studio_project__RenameMember | DuplicateMember | DetachMember | SplitCard | MergeCards;
 };
 
 export type StudioMemberCommandResult = {
@@ -5150,6 +5212,10 @@ export type StudioObjectiveTermValues = {
   "reduction": Reduction;
 };
 
+export type StudioOpenedFolder = {
+  "location": string;
+};
+
 export type StudioOperationDatasetPage = {
   "field": Name;
   "offset": DimensionSize;
@@ -5167,11 +5233,6 @@ export type StudioPlanRequest = {
 export type StudioPresentationWrite = {
   "revision": Sha256;
   "presentation": PresentationDocument;
-};
-
-export type StudioProjectCreateFile = {
-  "revision": Sha256;
-  "file": NamedFileCreation;
 };
 
 export type StudioProjectCreateFiles = {
@@ -5200,6 +5261,7 @@ export type StudioProjectFilePatch = {
 
 export type StudioProjectList = {
   "projects": Array<StudioProjectListEntry>;
+  "open_folder": boolean;
 };
 
 export type StudioProjectListEntry = {
@@ -5208,6 +5270,7 @@ export type StudioProjectListEntry = {
   "folder": string;
   "modified": string;
   "step_count": number;
+  "place": "home" | "opened";
 };
 
 export type StudioProjectMemberNames = {
@@ -5275,7 +5338,7 @@ export type StudioProjectSnapshot = {
 };
 
 export type StudioProjectWindowMap = {
-  "variants": Array<string>;
+  "variants": Array<StudioProjectWindowMapVariant>;
   "steps": Array<StudioProjectWindowMapStep>;
   "rows": Array<StudioProjectWindowMapRow>;
   "edges": Array<StudioProjectWindowMapEdge>;
@@ -5332,7 +5395,7 @@ export type StudioProjectWindowMapException = {
 export type StudioProjectWindowMapFigure = {
   "key": StudioSavedTrainKey;
   "name": string;
-  "data": Array<string>;
+  "data": Array<StudioFigureRole>;
   "caption": string | null;
 };
 
@@ -5413,6 +5476,7 @@ export type StudioProjectWindowMapStep = {
   "status_counts": Record<string, number>;
   "axes"?: Array<StudioProjectWindowMapAxis>;
   "rule_metrics"?: Array<string>;
+  "editors"?: Array<"trials" | "subject_runs" | "objective">;
 };
 
 export type StudioProjectWindowMapSubset = {
@@ -5423,6 +5487,11 @@ export type StudioProjectWindowMapSubset = {
   "members"?: Array<StudioSavedTrainKey> | null;
   "ranks"?: Array<string>;
   "rank_groups"?: Array<StudioBestRankGroup>;
+};
+
+export type StudioProjectWindowMapVariant = {
+  "id": string;
+  "label": string;
 };
 
 export type StudioRelatePoint = {
@@ -5733,11 +5802,12 @@ export type StudioTrialAuthoring = {
   "function_lists"?: Record<string, Array<StudioFieldFunction>>;
   "revision": Sha256;
   "run": StudioSavedTrainKey;
-  "expression_context": string;
+  "view": string;
   "model": string | null;
   "task_document": string | null;
   "objective_document": string | null;
   "task": StoredTaskDocument | PythonTaskSelection;
+  "structure"?: StudioTrialTaskStructure | null;
   "task_source"?: StudioEvaluateValueSource | null;
   "task_field_sources"?: Record<string, StudioEvaluateValueSource>;
   "task_changed"?: Array<Pointer>;
@@ -5774,7 +5844,7 @@ export type StudioTrialAuthoring = {
 export type StudioTrialAuthoringRequest = {
   "revision": Sha256;
   "run": StudioSavedTrainKey;
-  "change"?: StudioTrialDocumentEdit | StudioTrialDocumentReset | StudioTrialBindingEdit | StudioTrialSelectDocument | StudioTrialExpressionEdit | StudioTrialStructureEdit | StudioTrialRelate | StudioTrialObjectiveTermAdd | null;
+  "change"?: StudioTrialDocumentEdit | StudioTrialDocumentReset | StudioTrialBindingEdit | StudioTrialExpressionEdit | StudioTrialStructureEdit | StudioTrialRelate | StudioTrialObjectiveTermAdd | null;
   "store_choice"?: Sha256 | null;
   "scope"?: StudioTrialStepScope | AxisValueRuns | ListedRuns | null;
 };
@@ -5818,7 +5888,7 @@ export type StudioTrialExpressionEdit = {
 export type StudioTrialExpressionMenuRequest = {
   "revision": Sha256;
   "run": StudioSavedTrainKey;
-  "expression_context": string;
+  "view": string;
   "field": Pointer;
   "part": NodePath;
 };
@@ -5882,20 +5952,38 @@ export type StudioTrialReset = {
   "required": boolean;
 };
 
-export type StudioTrialSelectDocument = {
-  "kind": "select_document";
-  "role": "model" | "task" | "objective" | "training";
-  "document": string;
-};
-
 export type StudioTrialStepScope = {
   "kind": "step";
   "chosen_steps"?: Array<string>;
 };
 
+export type StudioTrialStructureDraw = StudioTrialStructureDrawn | StudioTrialStructureRefused;
+
+export type StudioTrialStructureDrawn = {
+  "kind": "drawn";
+  "task": StoredTaskDocument;
+};
+
 export type StudioTrialStructureEdit = {
   "kind": "structure";
   "changes": Array<TaskStructureChange>;
+};
+
+export type StudioTrialStructureRefused = {
+  "kind": "refused";
+  "problems": Array<Problem>;
+};
+
+export type StudioTrialStructureRequest = {
+  "structure": StudioTrialTaskStructure;
+  "changes": Array<TaskStructureChange>;
+};
+
+export type StudioTrialTaskStructure = {
+  "task": TaskDocument;
+  "stored": StoredTaskDocument;
+  "spellings"?: Record<string, string>;
+  "scoped"?: Record<string, StoredVariable>;
 };
 
 export type StudioTrialUnresolvedLink = {
@@ -5992,6 +6080,7 @@ export type TaskDocument = {
   "links"?: Array<Link>;
   "fixed_steps"?: number | null;
   "validation_trials"?: Array<ValidationTrialV2>;
+  "validation_set_axes"?: Array<string>;
 };
 
 export type TaskDocumentReference_DocumentReference_ = {
@@ -6000,6 +6089,7 @@ export type TaskDocumentReference_DocumentReference_ = {
 };
 
 export type TaskPort = {
+  "label": string;
   "kind"?: "task";
   "task_key"?: string | null;
 };
@@ -6049,12 +6139,18 @@ export type TrialDocuments = {
   "objective": ObjectiveDocument;
   "input_bindings"?: Record<string, string | null>;
   "python_task"?: PythonTaskSelection | null;
+  "unplaced"?: UnplacedTrialDocuments | null;
 };
 
 export type TrialSetField = {
   "axis": SetAxis;
   "sampling": SetTrialSampling;
   "condition"?: StoredExpression | null;
+};
+
+export type UnplacedTrialDocuments = {
+  "model": ModelDocument;
+  "task": TaskDocument;
 };
 
 export type UnresolvedValue = {
@@ -6082,6 +6178,8 @@ export type UpdateRule = UpdateCadence | Array<UpdateCheckpoint>;
 
 export type ValidCheckpointRule = "last" | BestCheckpoint | BatchCheckpoint | BarrierCheckpoint | CheckpointBatches | CheckpointCadence | UpdateRule;
 
+export type ValidationIndex = SequenceValue | Array<[IndexName, Expression]>;
+
 export type ValidationPlacement = {
   "location": "live" | "ordinary";
   "reason": "within_budget" | "late" | "unqualified" | "unmeasured" | "over_budget" | "driver_occupied";
@@ -6092,6 +6190,9 @@ export type ValidationTrialV2 = {
   "id"?: string | null;
   "variables"?: Record<string, Expression>;
   "epoch_steps"?: Record<string, number>;
+  "epoch_rules"?: Record<string, Expression>;
+  "over"?: Array<[IndexName, ValidationIndex]>;
+  "combination"?: "cross" | "zip";
 };
 
 export type ValidityAcceptance = {
@@ -6190,10 +6291,10 @@ export type WindowTrialAnchor = {
 };
 
 export type feedbax__contracts__studio_project__RenameMember = {
+  "kind": "rename";
   "family": KeyedFamily;
   "member": string;
   "document"?: string | null;
-  "kind": "rename";
   "label": string;
 };
 
@@ -6222,7 +6323,7 @@ export const acausalReportDefaults = {
     "input_ports": [],
     "output_ports": []
   },
-  "ContentObjectRef": {
+  "PortableContentObjectRef": {
     "schema_id": "feedbax.spec.content_object_ref",
     "schema_version": "feedbax.spec.content_object_ref.v1"
   },
@@ -6300,7 +6401,7 @@ export const blankStoredModel = {
   "step_seconds": "0.01 s",
   "ports": {},
   "interior": {}
-};
+} as const satisfies StoredModelDocument;
 export const blankStoredTask = {
   "id": "task",
   "variables": {},
@@ -6314,10 +6415,10 @@ export const blankStoredTask = {
     }
   },
   "signals": {}
-};
+} as const satisfies StoredTaskDocument;
 export const blankStoredObjective = {
   "id": "objective"
-};
+} as const satisfies StoredObjectiveDocument;
 
 export const modelDocumentSchemaId = "feedbax.spec.model.v2";
 export const taskDocumentSchemaId = "feedbax.spec.task_document.v2";
@@ -6992,23 +7093,41 @@ export const StudioJobEventHistorySchema: z.ZodType<StudioJobEventHistory> = z.l
     .strict()
 ) as unknown as z.ZodType<StudioJobEventHistory>;
 
-export const TrainMetricUpdateSchema: z.ZodType<TrainMetricUpdate> = z.lazy(() =>
+export const StudioTrainMetricSeriesSchema: z.ZodType<StudioTrainMetricSeries> = z.lazy(() =>
   z
     .object({
-      "update": z.number().int().safe().gt(0),
-      "metrics": z.record(z.string(), jsonValueSchema),
+      "path": z.array(z.string()).min(1),
+      "mean": z.array(trainMetricValueSchema),
+      "min": z.array(trainMetricValueSchema),
+      "max": z.array(trainMetricValueSchema),
+      "final": trainMetricValueSchema,
     })
     .strict()
-) as unknown as z.ZodType<TrainMetricUpdate>;
+) as unknown as z.ZodType<StudioTrainMetricSeries>;
 
 export const StudioTrainMetricHistorySchema: z.ZodType<StudioTrainMetricHistory> = z.lazy(() =>
   z
     .object({
       "job_id": z.string(),
       "start_exclusive": z.number().int().safe().gte(0),
-      "updates": z.array(TrainMetricUpdateSchema).min(1),
+      "ends": z.array(z.number().int().safe()).min(1),
+      "metrics": z.array(StudioTrainMetricSeriesSchema),
     })
     .strict()
+    .superRefine((value, ctx) => {
+      if (value.ends.some((end, i) => end <= (i === 0 ? value.start_exclusive : value.ends[i - 1]))) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Train metric intervals must strictly advance the update coordinate",
+        });
+      }
+      if (value.metrics.some(({ mean, min, max }) => [mean, min, max].some((values) => values.length !== value.ends.length))) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Train metrics must report every interval",
+        });
+      }
+    })
 ) as unknown as z.ZodType<StudioTrainMetricHistory>;
 
 export const StudioJobResumeRequestSchema: z.ZodType<StudioJobResumeRequest> = z.lazy(() =>
@@ -8554,6 +8673,7 @@ export const ModelPortProjectionSchema: z.ZodType<ModelPortProjection> = z.lazy(
   z
     .object({
       "address": ModelAddressSchema,
+      "label": z.string(),
       "type": SignalTypeSchema,
       "readers": z.array(z.string()).optional(),
     })
@@ -8564,6 +8684,7 @@ export const ModelPhysicalPortProjectionSchema: z.ZodType<ModelPhysicalPortProje
   z
     .object({
       "address": ModelAddressSchema,
+      "label": z.string(),
       "type": z.union([z.literal("translational"), z.literal("rotational"), z.literal("frame")]),
     })
     .strict()
@@ -8607,6 +8728,7 @@ export const ModelProjectionSchema: z.ZodType<ModelProjection> = z.lazy(() =>
       "address_texts": z.record(z.string(), z.string()),
       "ports": z.array(ModelPortProjectionSchema).optional(),
       "physical_ports": z.array(ModelPhysicalPortProjectionSchema).optional(),
+      "step_seconds": z.number().finite().nullable().optional(),
       "delay_steps": z.record(z.string(), z.number().int().safe().nullable()).optional(),
       "task_signals": z.array(ModelTaskSignalSchema).optional(),
       "task_inputs": z.array(ModelTaskInputSchema).optional(),
@@ -9031,7 +9153,9 @@ export const SolverConfigSpecSchema: z.ZodType<SolverConfigSpec> = z.lazy(() =>
     .strict()
 ) as unknown as z.ZodType<SolverConfigSpec>;
 
-export const ContentObjectRefSchema: z.ZodType<ContentObjectRef> = z.lazy(() =>
+export const ContentObjectRefSchema: z.ZodType<ContentObjectRef> = z.tuple([z.string().regex(new RegExp("^[0-9a-f]{64}$")), z.number().int().safe().gte(0)]);
+
+export const PortableContentObjectRefSchema: z.ZodType<PortableContentObjectRef> = z.lazy(() =>
   z
     .object({
       "schema_id": z.literal("feedbax.spec.content_object_ref").optional(),
@@ -9050,7 +9174,7 @@ export const ContentObjectRefSchema: z.ZodType<ContentObjectRef> = z.lazy(() =>
         });
       }
     })
-) as unknown as z.ZodType<ContentObjectRef>;
+) as unknown as z.ZodType<PortableContentObjectRef>;
 
 export const SpatialSiteSchema: z.ZodType<SpatialSite> = z.lazy(() =>
   z
@@ -9077,7 +9201,7 @@ export const SpatialMusclePathSchema: z.ZodType<SpatialMusclePath> = z.lazy(() =
 export const MuJoCoAssetBindingSchema: z.ZodType<MuJoCoAssetBinding> = z.lazy(() =>
   z
     .object({
-      "asset": ContentObjectRefSchema,
+      "asset": PortableContentObjectRefSchema,
       "effector_site": z.string().min(1),
       "sites": z.record(z.string(), SpatialSiteSchema).optional(),
       "paths": z.record(z.string(), SpatialMusclePathSchema).optional(),
@@ -9881,6 +10005,7 @@ export const ValidationResultSchema: z.ZodType<ValidationResult> = z.lazy(() =>
 export const PortTypeSchema: z.ZodType<PortType> = z.lazy(() =>
   z
     .object({
+      "label": z.string().regex(new RegExp("\\S")),
       "dtype": z.string().optional(),
       "shape": z.array(z.number().int().safe()).nullable().optional(),
       "rank": z.number().int().safe().nullable().optional(),
@@ -9943,13 +10068,13 @@ export const DynamicPortPolicySchema: z.ZodType<DynamicPortPolicy> = z.lazy(() =
       "generated_name_template": z.string().min(1).nullable().optional(),
       "generated_index_origin": z.number().int().safe().optional(),
       "minimum_count": z.number().int().safe().gte(0).optional(),
-      "dynamic_port_type": PortTypeSchema.optional(),
+      "dynamic_port_type": PortTypeSchema,
       "auto_resize_minimum": z.number().int().safe().gte(0).nullable().optional(),
       "concatenate_to_output": z.string().nullable().optional(),
     })
     .strict()
     .superRefine((input, ctx) => {
-      const value = { ...{"input_name_params": [], "output_name_params": [], "fixed_input_ports": [], "fixed_output_ports": [], "generated_index_origin": 0, "minimum_count": 1, "dynamic_port_type": {"dtype": "scalar", "shape": null, "rank": null, "kind": "signal", "physical_domain": null, "across_vars": null, "through_var": null}}, ...input };
+      const value = { ...{"input_name_params": [], "output_name_params": [], "fixed_input_ports": [], "fixed_output_ports": [], "generated_index_origin": 0, "minimum_count": 1}, ...input };
       if (value.count_mode === 'names' && (value.count_param != null || value.direction != null || value.generated_name_template != null || !(value.input_name_params?.length || value.output_name_params?.length) || hasDuplicate(value.input_name_params ?? []) || hasDuplicate(value.output_name_params ?? []) || value.input_name_params?.some((name) => !name) || value.output_name_params?.some((name) => !name))) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
@@ -10513,7 +10638,6 @@ export const TaskTimelineCueSchema: z.ZodType<TaskTimelineCue> = z.lazy(() =>
   z
     .object({
       "epoch": z.string(),
-      "label": z.string(),
       "start": z.number().int().safe(),
       "end": z.number().int().safe(),
       "outcome": z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]),
@@ -10544,7 +10668,6 @@ export const TrialClockChoiceSchema: z.ZodType<TrialClockChoice> = z.lazy(() =>
   z
     .object({
       "id": z.string(),
-      "label": z.string(),
     })
     .strict()
 ) as unknown as z.ZodType<TrialClockChoice>;
@@ -10585,7 +10708,6 @@ export const TrialMeanEpochSchema: z.ZodType<TrialMeanEpoch> = z.lazy(() =>
   z
     .object({
       "epoch": z.string(),
-      "label": z.string(),
       "occurrence": z.number().int().safe(),
       "start": TrialBoundarySummarySchema,
       "end": TrialBoundarySummarySchema,
@@ -10861,7 +10983,6 @@ export const TaskEpochShareSchema: z.ZodType<TaskEpochShare> = z.lazy(() =>
   z
     .object({
       "epoch": z.string(),
-      "label": z.string(),
       "share": z.array(z.number().finite()),
     })
     .strict()
@@ -11671,16 +11792,6 @@ export const CellSchema: z.ZodType<Cell> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<Cell>;
 
-export const ChangeKeySchema: z.ZodType<ChangeKey> = z.lazy(() =>
-  z.object({
-    "family": KeyedFamilySchema,
-    "member": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
-    "document": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
-    "kind": z.literal("change_key"),
-    "key": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
-  }).strict()
-) as unknown as z.ZodType<ChangeKey>;
-
 export const CheckDomainSchema: z.ZodType<CheckDomain> = z.lazy(() =>
   z.union([z.literal("code"), z.literal("environment")])
 ) as unknown as z.ZodType<CheckDomain>;
@@ -11819,6 +11930,7 @@ export const DatasetInputPortSchema: z.ZodType<DatasetInputPort> = z.lazy(() =>
     "selected_variables": z.record(z.string(), FieldDescriptorSchema).optional(),
     "coordinates": z.record(z.string(), FieldDescriptorSchema).optional(),
     "optional_dimensions": z.array(z.string()).optional(),
+    "label": z.string().regex(new RegExp("\\S")),
     "kind": z.literal("dataset").optional(),
     "takes": TakesSchema.optional(),
   }).strict()
@@ -11831,6 +11943,7 @@ export const DatasetOutputPortSchema: z.ZodType<DatasetOutputPort> = z.lazy(() =
     "selected_variables": z.record(z.string(), FieldDescriptorSchema).optional(),
     "coordinates": z.record(z.string(), FieldDescriptorSchema).optional(),
     "optional_dimensions": z.array(z.string()).optional(),
+    "label": z.string().regex(new RegExp("\\S")),
     "carries": z.union([z.string(), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<DatasetOutputPort>;
@@ -12174,8 +12287,9 @@ export const FunctionInfoSchema: z.ZodType<FunctionInfo> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "signature": z.string(),
-    "label": z.union([z.string(), z.null()]).optional(),
+    "label": z.string().regex(new RegExp("\\S")),
     "parameters": z.array(FunctionParameterSchema).optional(),
+    "variadic_parameter": z.union([FunctionParameterSchema, z.null()]).optional(),
     "display_class": FunctionClassSchema,
     "min_args": z.number().int().safe(),
     "max_args": z.union([z.number().int().safe(), z.null()]),
@@ -12191,8 +12305,8 @@ export const FunctionInfoSchema: z.ZodType<FunctionInfo> = z.lazy(() =>
 
 export const FunctionParameterSchema: z.ZodType<FunctionParameter> = z.lazy(() =>
   z.object({
-    "name": z.string(),
-    "label": z.string(),
+    "name": z.string().regex(new RegExp("\\S")),
+    "label": z.string().regex(new RegExp("\\S")),
   }).strict()
 ) as unknown as z.ZodType<FunctionParameter>;
 
@@ -12288,7 +12402,7 @@ export const InputRoleSchema: z.ZodType<InputRole> = z.lazy(() =>
     "required": z.boolean(),
     "gathers": z.boolean(),
     "producers": z.array(InputProducerSchema),
-    "documents": z.array(z.union([z.literal("model"), z.literal("task"), z.literal("loaded_model")])),
+    "documents": z.array(z.union([z.literal("model"), z.literal("task"), z.literal("objective"), z.literal("loaded_model")])),
     "checkpoint_sets": z.boolean(),
   }).strict()
 ) as unknown as z.ZodType<InputRole>;
@@ -12498,6 +12612,7 @@ export const ModelOriginSchema: z.ZodType<ModelOrigin> = z.lazy(() =>
 
 export const ModelPortSchema: z.ZodType<ModelPort> = z.lazy(() =>
   z.object({
+    "label": z.string().regex(new RegExp("\\S")),
     "kind": z.literal("model").optional(),
   }).strict()
 ) as unknown as z.ZodType<ModelPort>;
@@ -13132,9 +13247,10 @@ export const SetEntrySchema: z.ZodType<SetEntry> = z.lazy(() =>
   z.object({
     "over": z.union([z.record(IndexNameSchema, IndexRuleSchema).refine((entries) => Object.keys(entries).length >= 1, { message: 'expected at least 1 entries' }), z.null()]).optional(),
     "combination": z.union([z.literal("cross"), z.literal("zip")]).optional(),
+    "label": z.string().min(1),
+    "member_label": z.union([z.string().min(1), z.null()]).optional(),
     "task_variables": StoredMembers_StoredVariable_Schema.optional(),
     "task_links": StoredAddressedMembers_StoredMemberKey_Schema.optional(),
-    "label": z.string().min(1),
     "differences": EditDifferencesSchema.optional(),
   }).strict()
 ) as unknown as z.ZodType<SetEntry>;
@@ -13145,6 +13261,13 @@ export const SetEntryPartsSchema: z.ZodType<SetEntryParts> = z.lazy(() =>
     "off": WeightPartSchema.optional(),
   }).strict()
 ) as unknown as z.ZodType<SetEntryParts>;
+
+export const SetEntryRefSchema: z.ZodType<SetEntryRef> = z.lazy(() =>
+  z.object({
+    "axis": z.string(),
+    "entry": z.string(),
+  }).strict()
+) as unknown as z.ZodType<SetEntryRef>;
 
 export const SetEntryTaskSchema: z.ZodType<SetEntryTask> = z.lazy(() =>
   z.object({
@@ -13167,6 +13290,14 @@ export const SetFieldWeightSchema: z.ZodType<SetFieldWeight> = z.lazy(() =>
     "weight": WeightPartSchema,
   }).strict()
 ) as unknown as z.ZodType<SetFieldWeight>;
+
+export const SetInterventionKeySchema: z.ZodType<SetInterventionKey> = z.lazy(() =>
+  z.object({
+    "address": ModelAddressSchema,
+    "axis": z.string(),
+    "entry": z.string(),
+  }).strict()
+) as unknown as z.ZodType<SetInterventionKey>;
 
 export const SetLinkSchema: z.ZodType<SetLink> = z.lazy(() =>
   z.object({
@@ -13284,6 +13415,7 @@ export const SignalSchema: z.ZodType<Signal> = z.lazy(() =>
     "absent": z.union([ExpressionSchema, z.null()]).optional(),
     "window": z.union([WindowSchema, z.null()]).optional(),
     "intervention": z.union([z.string(), z.null()]).optional(),
+    "set_entry": z.union([SetEntryRefSchema, z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<Signal>;
 
@@ -13833,6 +13965,7 @@ export const StoredSignalSchema: z.ZodType<StoredSignal> = z.lazy(() =>
     "absent": z.union([StoredExpressionSchema, z.null()]).optional(),
     "window": z.union([StoredWindowSchema, z.null()]).optional(),
     "intervention": z.union([StoredModelAddressKeySchema, z.null()]).optional(),
+    "set_entry": z.union([SetEntryRefSchema, z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StoredSignal>;
 
@@ -13905,6 +14038,7 @@ export const StoredValidationTrialSchema: z.ZodType<StoredValidationTrial> = z.l
     "over": z.union([z.record(IndexNameSchema, IndexRuleSchema).refine((entries) => Object.keys(entries).length >= 1, { message: 'expected at least 1 entries' }), z.null()]).optional(),
     "combination": z.union([z.literal("cross"), z.literal("zip")]).optional(),
     "label": z.string().min(1),
+    "member_label": z.union([z.string().min(1), z.null()]).optional(),
     "variables": z.record(StoredMemberKeySchema, StoredExpressionSchema).optional(),
     "epoch_steps": z.record(StoredMemberKeySchema, StoredExpressionSchema).optional(),
   }).strict()
@@ -13985,12 +14119,14 @@ export const StudioAnalyzeAuthoringSchema: z.ZodType<StudioAnalyzeAuthoring> = z
     "document": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "operations": z.array(OperationDefinitionSchema),
     "states": z.union([DatasetPortSchema, z.null()]),
-    "operation_outputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), DatasetPortSchema)).optional(),
+    "operation_outputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), DatasetOutputPortSchema)).optional(),
     "sources": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(z.union([StepInputSchema, OperationDatasetSchema])))),
+    "input_names": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.string().min(1)).optional(),
     "variables": z.record(z.string(), z.record(z.string(), z.array(z.string()))),
     "variable_names": z.record(z.string(), z.string()).optional(),
     "figure": StoredFigureDocumentSchema,
     "figure_values": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioAnalyzeFigureValuesSchema),
+    "figure_roles": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(NameSchema, z.string().min(1))).optional(),
     "created_layer": z.union([StoredMemberKeySchema, z.null()]).optional(),
     "changed": z.array(PointerSchema).optional(),
     "files": z.array(StudioProjectFilePatchSchema).optional(),
@@ -14000,8 +14136,17 @@ export const StudioAnalyzeAuthoringSchema: z.ZodType<StudioAnalyzeAuthoring> = z
 ) as unknown as z.ZodType<StudioAnalyzeAuthoring>;
 
 export const StudioAnalyzeChangeSchema: z.ZodType<StudioAnalyzeChange> = z.lazy(() =>
-  z.union([StudioAnalyzeWireSchema, StudioAnalyzeEditSchema, StudioAnalyzeRemoveSchema, StudioAnalyzeResetSchema, StudioAnalyzeAddFigureLayerSchema])
+  z.union([StudioAnalyzeWireSchema, StudioAnalyzeDeclareSchema, StudioAnalyzeEditSchema, StudioAnalyzeRemoveSchema, StudioAnalyzeResetSchema, StudioAnalyzeAddFigureLayerSchema])
 ) as unknown as z.ZodType<StudioAnalyzeChange>;
+
+export const StudioAnalyzeDeclareSchema: z.ZodType<StudioAnalyzeDeclare> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("declare"),
+    "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "role": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "binding": z.union([StepReferenceSchema, DocumentInputReferenceSchema]),
+  }).strict()
+) as unknown as z.ZodType<StudioAnalyzeDeclare>;
 
 export const StudioAnalyzeEditSchema: z.ZodType<StudioAnalyzeEdit> = z.lazy(() =>
   z.object({
@@ -14097,6 +14242,7 @@ export const StudioAuthoringCatalogSchema: z.ZodType<StudioAuthoringCatalog> = z
     "step_inputs": z.record(z.string(), z.record(z.string(), InputRoleSchema)),
     "analyze_inputs": z.record(z.string(), InputRoleSchema),
     "tasks": StudioTaskCatalogSchema,
+    "rules": z.union([z.string(), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoringCatalog>;
 
@@ -14128,9 +14274,9 @@ export const StudioAuthoringFieldSchema: z.ZodType<StudioAuthoringField> = z.laz
   z.object({
     "id": z.string(),
     "label": z.string(),
-    "value": z.union([z.string(), z.number().int().safe(), z.number().finite(), z.null()]),
+    "value": z.union([z.string(), z.number().int().safe(), z.number().finite(), z.array(z.union([z.number().int().safe(), z.number().finite()])), z.null()]),
     "source": z.union([StudioAuthoringSourceSchema, z.null()]),
-    "control": z.union([z.union([StudioAuthoringChoiceSchema, StudioAuthoringNumberSchema]), z.null()]),
+    "control": z.union([z.union([StudioAuthoringChoiceSchema, StudioAuthoringNumberSchema, StudioAuthoringSequenceSchema]), z.null()]),
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoringField>;
 
@@ -14164,6 +14310,12 @@ export const StudioAuthoringRegistrySchema: z.ZodType<StudioAuthoringRegistry> =
     "origins": z.record(z.string(), StudioAuthoringOriginSchema),
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoringRegistry>;
+
+export const StudioAuthoringSequenceSchema: z.ZodType<StudioAuthoringSequence> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("sequence"),
+  }).strict()
+) as unknown as z.ZodType<StudioAuthoringSequence>;
 
 export const StudioAuthoringSourceSchema: z.ZodType<StudioAuthoringSource> = z.lazy(() =>
   z.object({
@@ -14304,6 +14456,23 @@ export const StudioDensitySchema: z.ZodType<StudioDensity> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<StudioDensity>;
 
+export const StudioDocumentChoiceSchema: z.ZodType<StudioDocumentChoice> = z.lazy(() =>
+  z.object({
+    "revision": Sha256Schema,
+    "files": z.array(StudioProjectFilePatchSchema),
+  }).strict()
+) as unknown as z.ZodType<StudioDocumentChoice>;
+
+export const StudioDocumentChoiceRequestSchema: z.ZodType<StudioDocumentChoiceRequest> = z.lazy(() =>
+  z.object({
+    "revision": Sha256Schema,
+    "run": StudioSavedTrainKeySchema,
+    "role": z.union([z.literal("model"), z.literal("task"), z.literal("objective"), z.literal("training")]),
+    "document": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "scope": z.union([z.union([StudioTrialStepScopeSchema, AxisValueRunsSchema, ListedRunsSchema]), z.null()]).optional(),
+  }).strict()
+) as unknown as z.ZodType<StudioDocumentChoiceRequest>;
+
 export const StudioDrawValueSchema: z.ZodType<StudioDrawValue> = z.lazy(() =>
   z.object({
     "kind": z.literal("draw").optional(),
@@ -14384,8 +14553,9 @@ export const StudioFieldFunctionSchema: z.ZodType<StudioFieldFunction> = z.lazy(
   z.object({
     "id": z.string(),
     "signature": z.string(),
-    "label": z.union([z.string(), z.null()]).optional(),
+    "label": z.string().regex(new RegExp("\\S")),
     "parameters": z.array(FunctionParameterSchema).optional(),
+    "variadic_parameter": z.union([FunctionParameterSchema, z.null()]).optional(),
     "display_class": FunctionClassSchema,
     "min_args": z.number().int().safe(),
     "max_args": z.union([z.number().int().safe(), z.null()]),
@@ -14440,6 +14610,13 @@ export const StudioFigureLayerValuesSchema: z.ZodType<StudioFigureLayerValues> =
     "fill_alpha": z.union([z.number().finite(), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioFigureLayerValues>;
+
+export const StudioFigureRoleSchema: z.ZodType<StudioFigureRole> = z.lazy(() =>
+  z.object({
+    "id": z.string(),
+    "name": z.string().min(1),
+  }).strict()
+) as unknown as z.ZodType<StudioFigureRole>;
 
 export const StudioInputPlaceSchema: z.ZodType<StudioInputPlace> = z.lazy(() =>
   z.object({
@@ -14506,7 +14683,7 @@ export const StudioMemberCommandSchema: z.ZodType<StudioMemberCommand> = z.lazy(
   z.object({
     "revision": Sha256Schema,
     "presentation_revision": Sha256Schema,
-    "command": z.union([feedbax__contracts__studio_project__RenameMemberSchema, ChangeKeySchema, DuplicateMemberSchema, DetachMemberSchema, SplitCardSchema, MergeCardsSchema]),
+    "command": z.union([feedbax__contracts__studio_project__RenameMemberSchema, DuplicateMemberSchema, DetachMemberSchema, SplitCardSchema, MergeCardsSchema]),
   }).strict()
 ) as unknown as z.ZodType<StudioMemberCommand>;
 
@@ -14605,6 +14782,12 @@ export const StudioObjectiveTermValuesSchema: z.ZodType<StudioObjectiveTermValue
   }).strict()
 ) as unknown as z.ZodType<StudioObjectiveTermValues>;
 
+export const StudioOpenedFolderSchema: z.ZodType<StudioOpenedFolder> = z.lazy(() =>
+  z.object({
+    "location": z.string(),
+  }).strict()
+) as unknown as z.ZodType<StudioOpenedFolder>;
+
 export const StudioOperationDatasetPageSchema: z.ZodType<StudioOperationDatasetPage> = z.lazy(() =>
   z.object({
     "field": NameSchema,
@@ -14629,13 +14812,6 @@ export const StudioPresentationWriteSchema: z.ZodType<StudioPresentationWrite> =
     "presentation": PresentationDocumentSchema,
   }).strict()
 ) as unknown as z.ZodType<StudioPresentationWrite>;
-
-export const StudioProjectCreateFileSchema: z.ZodType<StudioProjectCreateFile> = z.lazy(() =>
-  z.object({
-    "revision": Sha256Schema,
-    "file": NamedFileCreationSchema,
-  }).strict()
-) as unknown as z.ZodType<StudioProjectCreateFile>;
 
 export const StudioProjectCreateFilesSchema: z.ZodType<StudioProjectCreateFiles> = z.lazy(() =>
   z.object({
@@ -14674,6 +14850,7 @@ export const StudioProjectFilePatchSchema: z.ZodType<StudioProjectFilePatch> = z
 export const StudioProjectListSchema: z.ZodType<StudioProjectList> = z.lazy(() =>
   z.object({
     "projects": z.array(StudioProjectListEntrySchema),
+    "open_folder": z.boolean(),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectList>;
 
@@ -14684,6 +14861,7 @@ export const StudioProjectListEntrySchema: z.ZodType<StudioProjectListEntry> = z
     "folder": z.string(),
     "modified": z.string().datetime({ offset: true }),
     "step_count": z.number().int().safe().min(0),
+    "place": z.union([z.literal("home"), z.literal("opened")]),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectListEntry>;
 
@@ -14771,7 +14949,7 @@ export const StudioProjectSnapshotSchema: z.ZodType<StudioProjectSnapshot> = z.l
 
 export const StudioProjectWindowMapSchema: z.ZodType<StudioProjectWindowMap> = z.lazy(() =>
   z.object({
-    "variants": z.array(z.string()),
+    "variants": z.array(StudioProjectWindowMapVariantSchema),
     "steps": z.array(StudioProjectWindowMapStepSchema),
     "rows": z.array(StudioProjectWindowMapRowSchema),
     "edges": z.array(StudioProjectWindowMapEdgeSchema),
@@ -14842,7 +15020,7 @@ export const StudioProjectWindowMapFigureSchema: z.ZodType<StudioProjectWindowMa
   z.object({
     "key": StudioSavedTrainKeySchema,
     "name": z.string(),
-    "data": z.array(z.string()),
+    "data": z.array(StudioFigureRoleSchema),
     "caption": z.union([z.string(), z.null()]),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectWindowMapFigure>;
@@ -14935,6 +15113,7 @@ export const StudioProjectWindowMapStepSchema: z.ZodType<StudioProjectWindowMapS
     "status_counts": z.record(z.string(), z.number().int().safe()),
     "axes": z.array(StudioProjectWindowMapAxisSchema).optional(),
     "rule_metrics": z.array(z.string()).optional(),
+    "editors": z.array(z.union([z.literal("trials"), z.literal("subject_runs"), z.literal("objective")])).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectWindowMapStep>;
 
@@ -14949,6 +15128,13 @@ export const StudioProjectWindowMapSubsetSchema: z.ZodType<StudioProjectWindowMa
     "rank_groups": z.array(StudioBestRankGroupSchema).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectWindowMapSubset>;
+
+export const StudioProjectWindowMapVariantSchema: z.ZodType<StudioProjectWindowMapVariant> = z.lazy(() =>
+  z.object({
+    "id": z.string(),
+    "label": z.string().min(1),
+  }).strict()
+) as unknown as z.ZodType<StudioProjectWindowMapVariant>;
 
 export const StudioRelatePointSchema: z.ZodType<StudioRelatePoint> = z.lazy(() =>
   z.object({
@@ -15345,11 +15531,12 @@ export const StudioTrialAuthoringSchema: z.ZodType<StudioTrialAuthoring> = z.laz
     "function_lists": z.record(z.string(), z.array(StudioFieldFunctionSchema)).optional(),
     "revision": Sha256Schema,
     "run": StudioSavedTrainKeySchema,
-    "expression_context": z.string(),
+    "view": z.string(),
     "model": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]),
     "task_document": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]),
     "objective_document": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]),
     "task": z.union([StoredTaskDocumentSchema, PythonTaskSelectionSchema]),
+    "structure": z.union([StudioTrialTaskStructureSchema, z.null()]).optional(),
     "task_source": z.union([StudioEvaluateValueSourceSchema, z.null()]).optional(),
     "task_field_sources": z.record(z.string(), StudioEvaluateValueSourceSchema).optional(),
     "task_changed": z.array(PointerSchema).optional(),
@@ -15388,7 +15575,7 @@ export const StudioTrialAuthoringRequestSchema: z.ZodType<StudioTrialAuthoringRe
   z.object({
     "revision": Sha256Schema,
     "run": StudioSavedTrainKeySchema,
-    "change": z.union([z.union([StudioTrialDocumentEditSchema, StudioTrialDocumentResetSchema, StudioTrialBindingEditSchema, StudioTrialSelectDocumentSchema, StudioTrialExpressionEditSchema, StudioTrialStructureEditSchema, StudioTrialRelateSchema, StudioTrialObjectiveTermAddSchema]), z.null()]).optional(),
+    "change": z.union([z.union([StudioTrialDocumentEditSchema, StudioTrialDocumentResetSchema, StudioTrialBindingEditSchema, StudioTrialExpressionEditSchema, StudioTrialStructureEditSchema, StudioTrialRelateSchema, StudioTrialObjectiveTermAddSchema]), z.null()]).optional(),
     "store_choice": z.union([Sha256Schema, z.null()]).optional(),
     "scope": z.union([z.union([StudioTrialStepScopeSchema, AxisValueRunsSchema, ListedRunsSchema]), z.null()]).optional(),
   }).strict()
@@ -15446,7 +15633,7 @@ export const StudioTrialExpressionMenuRequestSchema: z.ZodType<StudioTrialExpres
   z.object({
     "revision": Sha256Schema,
     "run": StudioSavedTrainKeySchema,
-    "expression_context": z.string(),
+    "view": z.string(),
     "field": PointerSchema,
     "part": NodePathSchema,
   }).strict()
@@ -15525,14 +15712,6 @@ export const StudioTrialResetSchema: z.ZodType<StudioTrialReset> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<StudioTrialReset>;
 
-export const StudioTrialSelectDocumentSchema: z.ZodType<StudioTrialSelectDocument> = z.lazy(() =>
-  z.object({
-    "kind": z.literal("select_document"),
-    "role": z.union([z.literal("model"), z.literal("task"), z.literal("objective"), z.literal("training")]),
-    "document": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
-  }).strict()
-) as unknown as z.ZodType<StudioTrialSelectDocument>;
-
 export const StudioTrialStepScopeSchema: z.ZodType<StudioTrialStepScope> = z.lazy(() =>
   z.object({
     "kind": z.literal("step"),
@@ -15540,12 +15719,46 @@ export const StudioTrialStepScopeSchema: z.ZodType<StudioTrialStepScope> = z.laz
   }).strict()
 ) as unknown as z.ZodType<StudioTrialStepScope>;
 
+export const StudioTrialStructureDrawSchema: z.ZodType<StudioTrialStructureDraw> = z.lazy(() =>
+  z.union([StudioTrialStructureDrawnSchema, StudioTrialStructureRefusedSchema])
+) as unknown as z.ZodType<StudioTrialStructureDraw>;
+
+export const StudioTrialStructureDrawnSchema: z.ZodType<StudioTrialStructureDrawn> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("drawn"),
+    "task": StoredTaskDocumentSchema,
+  }).strict()
+) as unknown as z.ZodType<StudioTrialStructureDrawn>;
+
 export const StudioTrialStructureEditSchema: z.ZodType<StudioTrialStructureEdit> = z.lazy(() =>
   z.object({
     "kind": z.literal("structure"),
     "changes": z.array(TaskStructureChangeSchema).min(1),
   }).strict()
 ) as unknown as z.ZodType<StudioTrialStructureEdit>;
+
+export const StudioTrialStructureRefusedSchema: z.ZodType<StudioTrialStructureRefused> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("refused"),
+    "problems": z.array(ProblemSchema).min(1),
+  }).strict()
+) as unknown as z.ZodType<StudioTrialStructureRefused>;
+
+export const StudioTrialStructureRequestSchema: z.ZodType<StudioTrialStructureRequest> = z.lazy(() =>
+  z.object({
+    "structure": StudioTrialTaskStructureSchema,
+    "changes": z.array(TaskStructureChangeSchema).min(1),
+  }).strict()
+) as unknown as z.ZodType<StudioTrialStructureRequest>;
+
+export const StudioTrialTaskStructureSchema: z.ZodType<StudioTrialTaskStructure> = z.lazy(() =>
+  z.object({
+    "task": TaskDocumentSchema,
+    "stored": StoredTaskDocumentSchema,
+    "spellings": z.record(z.string(), z.string()).optional(),
+    "scoped": z.record(z.string(), StoredVariableSchema).optional(),
+  }).strict()
+) as unknown as z.ZodType<StudioTrialTaskStructure>;
 
 export const StudioTrialUnresolvedLinkSchema: z.ZodType<StudioTrialUnresolvedLink> = z.lazy(() =>
   z.object({
@@ -15670,6 +15883,7 @@ export const TaskDocumentSchema: z.ZodType<TaskDocument> = z.lazy(() =>
     "links": z.array(LinkSchema).optional(),
     "fixed_steps": z.union([z.number().int().safe().min(0), z.null()]).optional(),
     "validation_trials": z.array(ValidationTrialV2Schema).min(1).optional(),
+    "validation_set_axes": z.array(z.string()).optional(),
   }).strict()
 ) as unknown as z.ZodType<TaskDocument>;
 
@@ -15682,6 +15896,7 @@ export const TaskDocumentReference_DocumentReference_Schema: z.ZodType<TaskDocum
 
 export const TaskPortSchema: z.ZodType<TaskPort> = z.lazy(() =>
   z.object({
+    "label": z.string().regex(new RegExp("\\S")),
     "kind": z.literal("task").optional(),
     "task_key": z.union([z.string(), z.null()]).optional(),
   }).strict()
@@ -15745,6 +15960,7 @@ export const TrialDocumentsSchema: z.ZodType<TrialDocuments> = z.lazy(() =>
     "objective": ObjectiveDocumentSchema,
     "input_bindings": z.record(z.string(), z.union([z.string(), z.null()])).optional(),
     "python_task": z.union([PythonTaskSelectionSchema, z.null()]).optional(),
+    "unplaced": z.union([UnplacedTrialDocumentsSchema, z.null()]).optional(),
   }).strict().superRefine((value, ctx) => { if ((value.task == null) === (value.python_task == null)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Select one Task document or registered Python task." }); })
 ) as unknown as z.ZodType<TrialDocuments>;
 
@@ -15755,6 +15971,13 @@ export const TrialSetFieldSchema: z.ZodType<TrialSetField> = z.lazy(() =>
     "condition": z.union([StoredExpressionSchema, z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<TrialSetField>;
+
+export const UnplacedTrialDocumentsSchema: z.ZodType<UnplacedTrialDocuments> = z.lazy(() =>
+  z.object({
+    "model": ModelDocumentSchema,
+    "task": TaskDocumentSchema,
+  }).strict()
+) as unknown as z.ZodType<UnplacedTrialDocuments>;
 
 export const UnresolvedValueSchema: z.ZodType<UnresolvedValue> = z.lazy(() =>
   z.object({
@@ -15793,6 +16016,10 @@ export const ValidCheckpointRuleSchema: z.ZodType<ValidCheckpointRule> = z.lazy(
   z.union([z.literal("last"), BestCheckpointSchema, BatchCheckpointSchema, BarrierCheckpointSchema, CheckpointBatchesSchema, CheckpointCadenceSchema, UpdateRuleSchema])
 ) as unknown as z.ZodType<ValidCheckpointRule>;
 
+export const ValidationIndexSchema: z.ZodType<ValidationIndex> = z.lazy(() =>
+  z.union([SequenceValueSchema, z.array(z.tuple([IndexNameSchema, ExpressionSchema])).min(1)])
+) as unknown as z.ZodType<ValidationIndex>;
+
 export const ValidationPlacementSchema: z.ZodType<ValidationPlacement> = z.lazy(() =>
   z.object({
     "location": z.union([z.literal("live"), z.literal("ordinary")]),
@@ -15806,6 +16033,9 @@ export const ValidationTrialV2Schema: z.ZodType<ValidationTrialV2> = z.lazy(() =
     "id": z.union([z.string().min(1), z.null()]).optional(),
     "variables": z.record(z.string(), ExpressionSchema).optional(),
     "epoch_steps": z.record(z.string(), z.number().int().safe().min(0)).optional(),
+    "epoch_rules": z.record(z.string(), ExpressionSchema).optional(),
+    "over": z.array(z.tuple([IndexNameSchema, ValidationIndexSchema])).optional(),
+    "combination": z.union([z.literal("cross"), z.literal("zip")]).optional(),
   }).strict()
 ) as unknown as z.ZodType<ValidationTrialV2>;
 
@@ -15942,10 +16172,10 @@ export const WindowTrialAnchorSchema: z.ZodType<WindowTrialAnchor> = z.lazy(() =
 
 export const feedbax__contracts__studio_project__RenameMemberSchema: z.ZodType<feedbax__contracts__studio_project__RenameMember> = z.lazy(() =>
   z.object({
+    "kind": z.literal("rename"),
     "family": KeyedFamilySchema,
     "member": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "document": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
-    "kind": z.literal("rename"),
     "label": z.string().min(1),
   }).strict()
 ) as unknown as z.ZodType<feedbax__contracts__studio_project__RenameMember>;
@@ -15984,7 +16214,7 @@ export const contractSchemas = {
   StudioEventWatermark: StudioEventWatermarkSchema,
   StudioJobEvent: StudioJobEventSchema,
   StudioJobEventHistory: StudioJobEventHistorySchema,
-  TrainMetricUpdate: TrainMetricUpdateSchema,
+  StudioTrainMetricSeries: StudioTrainMetricSeriesSchema,
   StudioTrainMetricHistory: StudioTrainMetricHistorySchema,
   StudioJobResumeRequest: StudioJobResumeRequestSchema,
   StudioJobSnapshot: StudioJobSnapshotSchema,
@@ -16054,6 +16284,7 @@ export const contractSchemas = {
   StoredModelDocument: StoredModelDocumentSchema,
   SetDocument: SetDocumentSchema,
   SetEntry: SetEntrySchema,
+  SetInterventionKey: SetInterventionKeySchema,
   PythonTaskSelection: PythonTaskSelectionSchema,
   ObjectiveDocument: ObjectiveDocumentSchema,
   Window: WindowSchema,
@@ -16070,7 +16301,11 @@ export const contractSchemas = {
   StudioLoadedModelImportResult: StudioLoadedModelImportResultSchema,
   StudioTrialAuthoring: StudioTrialAuthoringSchema,
   StudioTrialAuthoringRequest: StudioTrialAuthoringRequestSchema,
+  StudioDocumentChoiceRequest: StudioDocumentChoiceRequestSchema,
+  StudioDocumentChoice: StudioDocumentChoiceSchema,
   StudioTrialExpressionMenuRequest: StudioTrialExpressionMenuRequestSchema,
+  StudioTrialStructureRequest: StudioTrialStructureRequestSchema,
+  StudioTrialStructureDraw: StudioTrialStructureDrawSchema,
   ExpressionPartSite: ExpressionPartSiteSchema,
   StudioTrialRelate: StudioTrialRelateSchema,
   StudioRelatePoint: StudioRelatePointSchema,
@@ -16112,11 +16347,11 @@ export const contractSchemas = {
   StudioMemberName: StudioMemberNameSchema,
   StudioMemberNameRequest: StudioMemberNameRequestSchema,
   StudioPresentationWrite: StudioPresentationWriteSchema,
-  StudioProjectCreateFile: StudioProjectCreateFileSchema,
   StudioProjectCreateFiles: StudioProjectCreateFilesSchema,
   StudioProjectDocument: StudioProjectDocumentSchema,
   StudioProjectExamples: StudioProjectExamplesSchema,
   StudioProjectList: StudioProjectListSchema,
+  StudioOpenedFolder: StudioOpenedFolderSchema,
   StudioProjectNew: StudioProjectNewSchema,
   StudioProjectPlanChanged: StudioProjectPlanChangedSchema,
   StudioProjectWindowMap: StudioProjectWindowMapSchema,
@@ -16187,7 +16422,7 @@ export interface ContractTypeMap {
   StudioEventWatermark: StudioEventWatermark;
   StudioJobEvent: StudioJobEvent;
   StudioJobEventHistory: StudioJobEventHistory;
-  TrainMetricUpdate: TrainMetricUpdate;
+  StudioTrainMetricSeries: StudioTrainMetricSeries;
   StudioTrainMetricHistory: StudioTrainMetricHistory;
   StudioJobResumeRequest: StudioJobResumeRequest;
   StudioJobSnapshot: StudioJobSnapshot;
@@ -16257,6 +16492,7 @@ export interface ContractTypeMap {
   StoredModelDocument: StoredModelDocument;
   SetDocument: SetDocument;
   SetEntry: SetEntry;
+  SetInterventionKey: SetInterventionKey;
   PythonTaskSelection: PythonTaskSelection;
   ObjectiveDocument: ObjectiveDocument;
   Window: Window;
@@ -16273,7 +16509,11 @@ export interface ContractTypeMap {
   StudioLoadedModelImportResult: StudioLoadedModelImportResult;
   StudioTrialAuthoring: StudioTrialAuthoring;
   StudioTrialAuthoringRequest: StudioTrialAuthoringRequest;
+  StudioDocumentChoiceRequest: StudioDocumentChoiceRequest;
+  StudioDocumentChoice: StudioDocumentChoice;
   StudioTrialExpressionMenuRequest: StudioTrialExpressionMenuRequest;
+  StudioTrialStructureRequest: StudioTrialStructureRequest;
+  StudioTrialStructureDraw: StudioTrialStructureDraw;
   ExpressionPartSite: ExpressionPartSite;
   StudioTrialRelate: StudioTrialRelate;
   StudioRelatePoint: StudioRelatePoint;
@@ -16315,11 +16555,11 @@ export interface ContractTypeMap {
   StudioMemberName: StudioMemberName;
   StudioMemberNameRequest: StudioMemberNameRequest;
   StudioPresentationWrite: StudioPresentationWrite;
-  StudioProjectCreateFile: StudioProjectCreateFile;
   StudioProjectCreateFiles: StudioProjectCreateFiles;
   StudioProjectDocument: StudioProjectDocument;
   StudioProjectExamples: StudioProjectExamples;
   StudioProjectList: StudioProjectList;
+  StudioOpenedFolder: StudioOpenedFolder;
   StudioProjectNew: StudioProjectNew;
   StudioProjectPlanChanged: StudioProjectPlanChanged;
   StudioProjectWindowMap: StudioProjectWindowMap;

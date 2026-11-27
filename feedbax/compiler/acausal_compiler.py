@@ -174,7 +174,7 @@ def compile_acausal_authoring_report(
                     for name, payload in interface.input_payloads.items()
                 },
                 "outputs": {
-                    name: signal_port_type().model_dump(mode="json")
+                    name: signal_port_type("Measurement").model_dump(mode="json")
                     for name in interface.output_ports
                 },
             }
@@ -196,7 +196,7 @@ def compile_acausal_authoring_report(
                     for name, payload in interface.input_payloads.items()
                 },
                 "outputs": {
-                    name: signal_port_type().model_dump(mode="json")
+                    name: signal_port_type("Measurement").model_dump(mode="json")
                     for name in interface.output_ports
                 },
             }

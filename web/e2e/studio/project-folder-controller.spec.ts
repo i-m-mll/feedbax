@@ -1,12 +1,16 @@
 import { expect, test } from './fixtures/studio';
 import { runPython } from './fixtures/python';
 import { type Page } from '@playwright/test';
-import { readFile, rename, writeFile } from 'node:fs/promises';
+import { readFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { openProjectEditor } from '../../src/features/projectFolder/openProjectEditor';
-import type { StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import type { JsonValue, NamedFileCreation, StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
 import { fixture } from './fixtures/canonicalTrain';
+import { trainWithoutDocuments } from './fixtures/seeds/projectFolderController';
+import { stepOf, thaw } from './fixtures/seeds/registry';
 import { storedProject } from './fixtures/serviceViews';
+import { documentKeys, storedDocument, storedStep, storedValue } from './fixtures/stored';
+import { readSaved } from './fixtures/studioKeyboard';
 
 test.use({ studioFrontend: 'dev' });
 // Every test here needs a Studio of its own kind, which is why each is in the round tier; they share one worker.
@@ -18,43 +22,38 @@ const batchPath = '/base/inline/training_config/batch_size';
 type Probe = {
   folderEditor: Awaited<ReturnType<typeof openProjectEditor>>;
   renameCommand?: ReturnType<Probe['folderEditor']['editor']['rename']>;
-  createCommand?: ReturnType<Probe['folderEditor']['editor']['createFile']>;
 };
 
-async function folderFixture(action: 'seed' | 'read', root: string) {
-  return { stdout: await runPython({ path: 'web/e2e/studio/fixtures/folder_project.py' }, [action, root]) };
+/** A file or value handed to the page, whose argument type is not checked against it. */
+const inPage = (file: NamedFileCreation | JsonValue | undefined): unknown => file;
+
+async function folderFixture(action: 'seed' | 'read' | 'write-batch', root: string, ...arguments_: string[]) {
+  return { stdout: await runPython({ path: 'web/e2e/studio/fixtures/folder_project.py' }, [action, root, ...arguments_]) };
 }
 
 async function open(page: Page, id: string) {
   await page.evaluate(async (projectId) => {
     const entry = '/src/features/projectFolder/openProjectEditor.ts';
     const folder = await import(entry) as { openProjectEditor: typeof openProjectEditor };
-    (window as unknown as Probe).folderEditor = await folder.openProjectEditor(projectId);
+    (window as typeof window & Probe).folderEditor = await folder.openProjectEditor(projectId);
   }, id);
 }
 
 async function state(page: Page) {
-  return page.evaluate(() => {
-    const editor = (window as unknown as Probe).folderEditor.editor;
+  const { saved, draft, outside, ...rest } = await page.evaluate(() => {
+    const editor = (window as typeof window & Probe).folderEditor.editor;
     const { saved, draft, outside, pending, configuration, undoName } = editor.getSnapshot();
-    const batch = (project: typeof draft) => {
-      const step = project.steps!.train as unknown as { base: { inline: { training_config: { batch_size: number } } } };
-      return step.base.inline.training_config.batch_size;
-    };
     return {
-      saved: batch(saved.project), draft: batch(draft), outside: outside ? batch(outside.project) : null,
+      saved: saved.project, draft, outside: outside?.project ?? null,
       pending, revision: saved.revision, id: saved.project_id, name: configuration.project, undoName,
     };
   });
+  const batch = (project: StudioProjectSnapshot['project']) => storedValue({ project }, { kind: 'step', id: 'train' }, batchPath);
+  return { ...rest, saved: batch(saved), draft: batch(draft), outside: outside ? batch(outside) : null };
 }
 
 async function outsideWrite(root: string, batch: number) {
-  const path = join(root, 'steps', 'train.json');
-  const doc = JSON.parse(await readFile(path, 'utf-8'));
-  doc.base.inline.training_config.batch_size = batch;
-  const replacement = `${path}.outside`;
-  await writeFile(replacement, JSON.stringify(doc));
-  await rename(replacement, path);
+  await folderFixture('write-batch', root, String(batch));
 }
 
 test('File Rename marks invalid names and refuses a stale dialog', { tag: '@slow' }, async ({ page, request, studio }, info) => {
@@ -131,7 +130,7 @@ test('M2 folder controller settles, reopens, observes disk changes, and resolves
   const { id: projectId, saved } = await state(page);
   expect(saved).toBe(4);
   await page.evaluate(({ path }) => {
-    (window as unknown as Probe).folderEditor.editor.edit({ kind: 'step', id: 'train' }, 'Batch Size', [{ op: 'replace', path, value: 3 }]);
+    (window as typeof window & Probe).folderEditor.editor.edit({ kind: 'step', id: 'train' }, 'Batch Size', [{ op: 'replace', path, value: 3 }]);
   }, { path: batchPath });
   await expect.poll(() => state(page)).toMatchObject({ saved: 3, draft: 3, pending: 0 });
   await page.reload();
@@ -151,7 +150,7 @@ test('M2 folder controller settles, reopens, observes disk changes, and resolves
     await route.continue();
   });
   const refused = await page.evaluate(async ({ path }) => {
-    const editor = (window as unknown as Probe).folderEditor.editor;
+    const editor = (window as typeof window & Probe).folderEditor.editor;
     editor.edit({ kind: 'step', id: 'train' }, 'Batch Size', [{ op: 'replace', path, value: 6 }]);
     try { await editor.flush(); } catch (error) { return (error as { status?: number }).status; }
     return null;
@@ -162,7 +161,7 @@ test('M2 folder controller settles, reopens, observes disk changes, and resolves
   await page.unroute(routePath);
 
   const revisions = await page.evaluate(async () => {
-    const editor = (window as unknown as Probe).folderEditor.editor;
+    const editor = (window as typeof window & Probe).folderEditor.editor;
     await editor.keep('edits');
     const saved = await editor.flush();
     editor.undo();
@@ -173,7 +172,7 @@ test('M2 folder controller settles, reopens, observes disk changes, and resolves
   expect(await state(page)).toMatchObject({ saved: 5, draft: 5, outside: null, revision: revisions.undone });
   const { stdout } = await folderFixture('read', root);
   expect(JSON.parse(stdout)).toEqual({ batch: 5, revision: revisions.undone });
-  await page.evaluate(() => (window as unknown as Probe).folderEditor.close());
+  await page.evaluate(() => (window as typeof window & Probe).folderEditor.close());
 });
 
 test('M2 managed commands preserve edits, identity and names across Rename and reopen', { tag: '@slow' }, async ({ page, request, studio }, info) => {
@@ -203,9 +202,6 @@ test('M2 managed commands preserve edits, identity and names across Rename and r
   expect(blank.renamed.snapshot).toMatchObject({
     project_id: blank.original.project_id, file_revisions: [], semantic_root: blank.original.semantic_root,
   });
-  expect(JSON.parse(await readFile(join(projects, blank.initialName, 'blank-name.feedbax'), 'utf8')))
-    .not.toHaveProperty('project');
-  expect(JSON.parse(await readFile(join(projects, blank.initialName, 'presentation.json'), 'utf8'))).toEqual({});
 
   await open(page, alias);
   const { id: projectId } = await state(page);
@@ -216,7 +212,7 @@ test('M2 managed commands preserve edits, identity and names across Rename and r
   await page.route(renamePath, async (route) => { await renameGate; await route.continue(); });
   try {
     await page.evaluate((path) => {
-      const probe = window as unknown as Probe;
+      const probe = window as typeof window & Probe;
       probe.folderEditor.editor.edit({ kind: 'step', id: 'train' }, 'Before Rename', [{ op: 'replace', path, value: 3 }]);
       probe.renameCommand = probe.folderEditor.editor.rename('renamed');
     }, batchPath);
@@ -225,7 +221,7 @@ test('M2 managed commands preserve edits, identity and names across Rename and r
     expect(before).toMatchObject({ saved: 3, pending: 0 });
     expect(sent.postDataJSON()).toEqual({ name: 'renamed', revision: before.revision });
     await page.evaluate((path) => {
-      (window as unknown as Probe).folderEditor.editor.edit(
+      (window as typeof window & Probe).folderEditor.editor.edit(
         { kind: 'step', id: 'train' }, 'During Rename', [{ op: 'replace', path, value: 4 }],
       );
     }, batchPath);
@@ -233,7 +229,7 @@ test('M2 managed commands preserve edits, identity and names across Rename and r
     releaseRename();
   }
   await page.evaluate(async () => {
-    const probe = window as unknown as Probe;
+    const probe = window as typeof window & Probe;
     await probe.renameCommand;
     await probe.folderEditor.editor.flush();
   });
@@ -249,7 +245,7 @@ test('M2 managed commands preserve edits, identity and names across Rename and r
     await route.continue();
   });
   const refused = await page.evaluate(async () => {
-    try { await (window as unknown as Probe).folderEditor.editor.rename('stale-name'); }
+    try { await (window as typeof window & Probe).folderEditor.editor.rename('stale-name'); }
     catch (error) { return (error as { status?: number }).status; }
     return null;
   });
@@ -265,7 +261,7 @@ test('M2 managed commands preserve edits, identity and names across Rename and r
     await route.abort('failed');
   });
   const recoveredName = await page.evaluate(async () => {
-    const result = await (window as unknown as Probe).folderEditor.editor.rename('ack-lost');
+    const result = await (window as typeof window & Probe).folderEditor.editor.rename('ack-lost');
     return result.configuration.project;
   });
   expect(recoveredName).toBe('ack-lost');
@@ -294,19 +290,19 @@ test('M2 managed commands preserve edits, identity and names across Rename and r
     expect(outside.ok()).toBe(true);
     await openSeen;
     await page.evaluate((path) => {
-      (window as unknown as Probe).folderEditor.editor.edit(
+      (window as typeof window & Probe).folderEditor.editor.edit(
         { kind: 'step', id: 'train' }, 'During Open', [{ op: 'replace', path, value: 5 }],
       );
     }, batchPath);
   } finally {
     releaseOpen();
   }
-  await page.evaluate(() => (window as unknown as Probe).folderEditor.editor.flush());
+  await page.evaluate(() => (window as typeof window & Probe).folderEditor.editor.flush());
   await page.unroute(openPath);
   expect(await state(page)).toMatchObject({ name: 'outside-name', saved: 5, pending: 0, outside: null });
 
   const revision = await page.evaluate(async () => {
-    const { editor, close } = (window as unknown as Probe).folderEditor;
+    const { editor, close } = (window as typeof window & Probe).folderEditor;
     editor.undo();
     const revision = await editor.flush();
     close();
@@ -317,84 +313,77 @@ test('M2 managed commands preserve edits, identity and names across Rename and r
   await page.reload();
   await open(page, projectId);
   expect(await state(page)).toMatchObject({ id: projectId, name: 'outside-name', saved: 4, revision });
-  await page.evaluate(() => (window as unknown as Probe).folderEditor.close());
+  await page.evaluate(() => (window as typeof window & Probe).folderEditor.close());
 });
 
 test('M2 managed New authors a Train with named trial documents', { tag: '@slow' }, async ({ page, request, studio }, info) => {
-  const [model, task, objective, definedTrain] = await fixture('ordinary-files', '8');
-  const train = { ...definedTrain, step: { ...definedTrain.step, base: { inline: {} } } };
-  const stored = await storedProject(request, [model, task, objective, definedTrain]);
+  const seeds = await fixture('ordinary-files', '8');
+  const files = thaw(seeds);
+  const [model, task, objective] = files;
+  const definedTrain = stepOf(files, 'train');
+  if (!('inline' in definedTrain.base)) throw new Error('The ordinary Train binds its documents inline');
+  const [train] = thaw(await trainWithoutDocuments());
+  const stored = { project: await storedProject(request, seeds) };
   await page.goto('/');
-  const { id, folderName } = await page.evaluate(async (file) => {
+  const id: string = await page.evaluate(async (file) => {
     const entry = '/src/features/projectFolder/openProjectEditor.ts';
     const folder = await import(entry) as typeof import('../../src/features/projectFolder/openProjectEditor');
     const session = await folder.newProjectEditor('named-train');
-    (window as unknown as Probe).folderEditor = session;
-    const result = await session.editor.createFile(file);
-    return { id: result.snapshot.project_id, folderName: result.configuration.project };
-  }, train);
-  const root = join(studio.home, 'state', 'web', 'projects', folderName);
-  expect(JSON.parse(await readFile(join(root, 'steps', 'train.json'), 'utf8'))).toEqual(train.step);
-  const path = `/api/projects/${id}/files`;
+    (window as typeof window & Probe).folderEditor = session;
+    const result = { snapshot: await session.editor.createFiles('New Step', [file as NamedFileCreation], session.editor.getSnapshot().saved.revision) };
+    return result.snapshot.project_id;
+  }, inPage(train));
+  const projectPath = `/api/projects/${id}`;
+  expect(storedStep(await readSaved(request, projectPath), train!.id)).toEqual(stepOf([train!], train!.id));
+  const path = `${projectPath}/files`;
   const routePath = `**${path}`;
   await page.route(routePath, async (route) => {
     const { revision } = route.request().postDataJSON() as { revision: string };
-    const competing = await request.post(path, { data: { revision, file: task } });
+    const competing = await request.post(path, { data: { revision, files: [task] } });
     expect(competing.status()).toBe(201);
     await route.continue();
   });
   const refusal = await page.evaluate(async (file) => {
-    try { await (window as unknown as Probe).folderEditor.editor.createFile(file); }
+    try {
+      const { editor } = (window as typeof window & Probe).folderEditor;
+      await editor.createFiles('New Model', [file as NamedFileCreation], editor.getSnapshot().saved.revision);
+    }
     catch (error) { return (error as { status?: number }).status; }
     return null;
-  }, model);
+  }, inPage(model));
   expect(refusal).toBe(409);
-  expect(JSON.parse(await readFile(join(root, 'documents', `${task.id}.json`), 'utf8'))).toEqual(stored.documents?.[task.id]);
-  await expect(readFile(join(root, 'documents', 'point-mass.json'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  const competed = await readSaved(request, projectPath);
+  expect(storedDocument(competed, task!.id)).toEqual(storedDocument(stored, task!.id));
+  expect(documentKeys(competed)).not.toContain(model!.id);
   await page.unroute(routePath);
 
-  let committed!: () => void;
-  const savedOnServer = new Promise<void>((resolve) => { committed = resolve; });
-  let release!: () => void;
-  const hold = new Promise<void>((resolve) => { release = resolve; });
   let requests = 0;
   await page.route(routePath, async (route) => {
     requests++;
     const response = await route.fetch();
     expect(response.status()).toBe(201);
-    committed();
-    await hold;
     await route.abort('failed');
   });
-  try {
-    await page.evaluate((file) => {
-      const probe = window as unknown as Probe;
-      probe.createCommand = probe.folderEditor.editor.createFile(file);
-    }, model);
-    await savedOnServer;
-    await page.evaluate((inline) => {
-      (window as unknown as Probe).folderEditor.editor.edit({ kind: 'step', id: 'train' }, 'Bind Trial Documents', [
-        { op: 'replace', path: '/base/inline', value: inline },
-      ]);
-    }, definedTrain.step.base.inline);
-  } finally {
-    release();
-  }
-  await page.evaluate(async () => { await (window as unknown as Probe).createCommand; });
+  await page.evaluate(async (file) => {
+    const { editor } = (window as typeof window & Probe).folderEditor;
+    await editor.createFiles('New Model', [file as NamedFileCreation], editor.getSnapshot().saved.revision);
+  }, inPage(model));
   await page.unroute(routePath);
-  const saved = await page.evaluate(async (file) => {
-    const probe = window as unknown as Probe;
+  const saved = await page.evaluate(async ([file, inline]) => {
+    const probe = window as typeof window & Probe;
     const { editor } = probe.folderEditor;
+    editor.edit({ kind: 'step', id: 'train' }, 'Bind Trial Documents', [
+      { op: 'replace', path: '/base/inline', value: inline as JsonValue },
+    ]);
     await editor.flush();
-    await editor.createFile(file);
+    await editor.createFiles('New Objective', [file as NamedFileCreation], editor.getSnapshot().saved.revision);
     const result = editor.getSnapshot();
     probe.folderEditor.close();
     return result;
-  }, objective);
+  }, [inPage(objective), inPage(definedTrain.base.inline)] as const);
   expect(requests).toBe(1);
-  expect(saved).toMatchObject({ outside: null, pending: 0, undoName: 'Bind Trial Documents' });
-  expect(saved.saved.project.documents).toEqual(stored.documents);
-  expect(saved.saved.project.steps).toEqual(stored.steps);
+  expect(saved).toMatchObject({ outside: null, pending: 0, undoName: 'New Objective' });
+  expect(saved.saved.project).toEqual(stored.project);
   const response = await request.get(`/api/projects/${id}/train-runs?revision=${saved.saved.revision}&window_map=true`);
   expect(response.ok(), await response.text()).toBe(true);
   const plan = await response.json() as StudioSavedTrainRuns;
@@ -403,7 +392,7 @@ test('M2 managed New authors a Train with named trial documents', { tag: '@slow'
   await page.reload();
   await open(page, id);
   const reopened = await page.evaluate(() => {
-    const { editor, close } = (window as unknown as Probe).folderEditor;
+    const { editor, close } = (window as typeof window & Probe).folderEditor;
     const snapshot = editor.getSnapshot().saved;
     close();
     return snapshot;

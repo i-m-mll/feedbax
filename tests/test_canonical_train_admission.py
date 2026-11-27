@@ -8,21 +8,24 @@ import os
 from pathlib import Path
 from textwrap import dedent
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
 from feedbax.contracts.checkpoint_projection import ContinuationEncoding
-from feedbax.contracts.effective_success import success_content_ref
-from feedbax.contracts.jobs import StudioSubmissionActor
+from feedbax.contracts.artifact_custody import ContentObjectRef
+from feedbax.contracts.effective_success import Product
+from feedbax.contracts.jobs import JobReceipt, StudioSubmissionActor, StudioTrainMetricHistory
 from feedbax.contracts.manifest import canonical_manifest_path, load_manifest
 from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.request_identity import decode_request
-from feedbax.contracts.request_refs import NamedMember, ProductRef
+from feedbax.contracts.request_refs import ContentRef, NamedMember, ProductRef
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef, read_store_closure_ref
-from feedbax.contracts.studio_project import StudioProjectCreateFile, StudioProjectPatch
+from feedbax.contracts.studio_project import StudioProjectCreateFiles, StudioProjectPatch
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.host import HostError, Job, Launch
 from feedbax.persistence.completion import CompletionFileError
+from feedbax.persistence.best_selection import rank_train_metric
 from feedbax.host.job_completion import verify_bound_training_completion, verify_training_model_product
 from feedbax.jobs import JobConflict, JobService
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -30,8 +33,9 @@ from feedbax.persistence.effective_success import SuccessView, run_ref_name
 from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifest
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.store_sync import sync_store
+from feedbax.persistence.train_metrics import manifest_metric_history, metric_segments, read_final_train_metrics, read_metric_prefix, train_metrics_ref
 from feedbax.application.composition import load_application
-from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput, verify_training_request_binding
+from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput, StoredTrainBinding, verify_training_request_binding
 from feedbax.persistence.evidence import evidence_objects
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -39,7 +43,7 @@ from tests.support.managed_train_fixture import managed_stored_train_payload
 from tests.support.host import admit, held_until_released, job_row, restart, run_job, token, wait_until
 
 
-def test_completed_train_metrics_return_every_retained_update(host, tmp_path, monkeypatch):
+def test_completed_short_train_metrics_plot_exact_updates(host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     host.policy(compute=1)
@@ -48,12 +52,12 @@ def test_completed_train_metrics_return_every_retained_update(host, tmp_path, mo
         folders = client.app.state.project_folders
         snapshot = folders.new("metric-history").snapshot
         project = snapshot.project_id
-        snapshot = folders.create_file(project, StudioProjectCreateFile.model_validate({
+        snapshot = folders.create_files(project, StudioProjectCreateFiles.model_validate({
             "revision": snapshot.revision,
-            "file": {
+            "files": [{
                 "kind": "step", "id": "train",
                 "step": {"label": "Train", "kind": "train", "base": {"inline": managed_stored_train_payload(batches=3)}},
-            },
+            }],
         })).snapshot
         gate = run_job(token("metric-history-gate"), held_until_released(release), project=project)
         admit(host, token("metric-history-gate-admission"), gate)
@@ -68,7 +72,10 @@ def test_completed_train_metrics_return_every_retained_update(host, tmp_path, mo
             assert attempt["disposition"] == "admitted", attempt
             job_id = attempt["job_id"]
             endpoint = f"/api/jobs/{job_id}/training-metrics"
-            assert client.get(endpoint, params={"project": project}).status_code == 404
+            assert client.get(endpoint, params={"project": project}).status_code == 422
+            for intervals in (0, 1025):
+                assert client.get(endpoint, params={"project": project, "intervals": intervals}).status_code == 422
+            assert client.get(endpoint, params={"project": project, "intervals": 256}).status_code == 404
         finally:
             release.touch()
 
@@ -76,22 +83,69 @@ def test_completed_train_metrics_return_every_retained_update(host, tmp_path, mo
             observed if (observed := job_row(host, job_id)) and observed["outcome"] is not None else None
         ))
         assert row["state"] == "succeeded", row["outcome"]
-        materialized = Path(row["data"]["manifest_root"]) / "checkpoints" / job_id / "metrics.jsonl"
-        updates = [json.loads(line) for line in materialized.read_text().splitlines()]
-        assert [row["update"] for row in updates] == [1, 2, 3]
-        assert all("train_loss" in row["metrics"] for row in updates)
-        materialized.unlink()
-
-        response = client.get(endpoint, params={"project": project})
-        assert response.status_code == 200, response.text
-        assert response.json() == {"job_id": job_id, "start_exclusive": 0, "updates": updates}
-        assert client.get(endpoint, params={"project": "another-project"}).status_code == 404
-
         store = ImmutableArtifactBlobProvider(Path(row["data"]["manifest_root"]))
-        receipt = SuccessView(store).read_attempt(job_id).receipt
-        (product,) = receipt.products["metrics"]
-        store.object_path(success_content_ref(product.content)).unlink()
-        assert client.get(endpoint, params={"project": project}).status_code == 409
+        checkpoint = PublishedTrainingCheckpoint.model_validate(row["outcome"]["checkpoint"])
+        transaction = read_method_checkpoint_manifest(checkpoint.checkpoint_root, checkpoint.pointer)
+        success = SuccessView(store).read_attempt(job_id)
+        head = train_metrics_ref(success.receipt)
+        assert head == transaction.metrics_prefix
+        manifest_info = row["outcome"]["receipt"]
+        manifest = load_manifest(canonical_manifest_path("TrainingRunManifest", manifest_info["manifest_id"], root=store.root))
+        assert manifest_metric_history(manifest) == (head, 1)
+        history = read_metric_prefix(store, head, completed=3, origin=0)
+        owned = ReceiptClosure(store).owned_objects(success.ref)
+        assert all(ref in owned for ref in history.references)
+        assert not list(checkpoint.checkpoint_root.glob("**/*.jsonl"))
+
+        response = client.get(endpoint, params={"project": project, "intervals": 256})
+        assert response.status_code == 200, response.text
+        result = StudioTrainMetricHistory.model_validate_json(response.content)
+        assert result.job_id == job_id and result.start_exclusive == 0 and result.ends == [1, 2, 3]
+        loss, = (item for item in result.metrics if item.path == ["train_loss"])
+        assert loss.mean == loss.min == loss.max and loss.final == loss.mean[-1]
+        stored = np.concatenate([arrays[("train_loss",)] for arrays in metric_segments(store, history)])
+        np.testing.assert_array_equal(np.asarray(loss.mean, dtype=stored.dtype), stored)
+        assert float(stored[-1]) == manifest.summary_metrics["train_loss"]
+        request_id = success.receipt.request.id
+        condition = read_final_train_metrics(store, success.receipt, request_id)
+        altered_summary = manifest.model_copy(update={"summary_metrics": {"train_loss": -123.0}})
+        altered_receipt = altered_summary.model_dump_json().encode()
+        best = rank_train_metric(store, altered_receipt, JobReceipt(
+            manifest_id=manifest.id, manifest_sha256=sha256(altered_receipt).hexdigest(),
+        ), job_id, "train_loss")
+        assert best.value == condition("train_loss") == float(stored[-1])
+        assert client.get(endpoint, params={"project": "another-project", "intervals": 256}).status_code == 404
+
+        store.object_path(history.chunks[0][1].container).unlink()
+        assert client.get(endpoint, params={"project": project, "intervals": 256}).status_code == 409
+
+        legacy_blob = store.store_object(b'{"update":1,"metrics":{"train_loss":19}}\n')
+        legacy = SuccessView(store).publish_bound(
+            success.receipt.request, attempt="legacy-train", bindings=success.receipt.inputs,
+            continuation=success.receipt.continuation, products={**success.receipt.products, "metrics": (
+                Product(name="updates", content=ContentRef(
+                    sha256=legacy_blob.sha256, size=legacy_blob.size_bytes, media_type="application/x-ndjson",
+                )),
+            )},
+        )
+        legacy_row = row | {"id": legacy.receipt.attempt, "outcome": row["outcome"] | {
+            "store_success": legacy.ref.model_dump(mode="json"),
+        }}
+        jobs = client.app.state.job_service
+        jobs_snapshot = jobs.host.jobs_snapshot
+
+        def legacy_snapshot(**kwargs):
+            observed = jobs_snapshot(**kwargs)
+            return observed | {"jobs": [legacy_row if item["id"] == job_id else item for item in observed["jobs"]]}
+
+        monkeypatch.setattr(jobs.host, "jobs_snapshot", legacy_snapshot)
+        plan = client.get(f"/api/projects/{project}/train-runs", params={"revision": snapshot.revision})
+        assert plan.status_code == 200, plan.text
+        (train,) = plan.json()["rows"]
+        assert train["result"] is None and train["status"] == "corrupt"
+        assert "no supported metric history" in train["reason"]
+        assert not jobs._receipt_matches(legacy_row)
+
 
 
 @pytest.mark.round(
@@ -116,16 +170,16 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
     project = snapshot.project_id
     payload = managed_stored_train_payload()
     for name in ("train", "stable"):
-        snapshot = folders.create_file(
+        snapshot = folders.create_files(
             project,
-            StudioProjectCreateFile.model_validate(
+            StudioProjectCreateFiles.model_validate(
                 {
                     "revision": snapshot.revision,
-                    "file": {
+                    "files": [{
                         "kind": "step",
                         "id": name,
                         "step": {"label": "Step", "kind": "train", "base": {"inline": payload}},
-                    },
+                    }],
                 }
             ),
         ).snapshot
@@ -299,19 +353,16 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
     assert manifest.provenance.metadata["request_id"] == launch.request_id
     assert manifest.provenance.metadata["binding_sha256"] == completion["binding_sha256"]
     binding = reviewed.store_path / "checkpoints" / attempt / "binding.json"
-    assert BoundStudioTrainingJobInput.model_validate_json(binding.read_bytes()) == launch
+    saved = binding.read_bytes()
+    assert b'"spec"' not in saved and str(reviewed.store_path).encode() not in saved
+    assert StoredTrainBinding.model_validate_json(saved).launch(store) == launch
     assert sha256(binding.read_bytes()).hexdigest() == completion["binding_sha256"]
 
     (extra,) = [
         reviewed.store_path / file["path"] for file in completion["files"] if "/blobs/" in file["path"]
     ]
     latest = binding.with_name("latest.json")
-    metric_log = reviewed.store_path / completion["metrics"]["path"]
-    held_metric_log = metric_log.with_suffix(".held")
     with ExitStack() as held:
-        metric_log.rename(held_metric_log)
-        held.callback(held_metric_log.rename, metric_log)
-        verify_bound_training_completion(completion)
         for source in (extra, latest):
             temporary = source.with_suffix(".held")
             source.rename(temporary)
@@ -330,10 +381,10 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
     assert success == committed
     assert success.ref.model_dump(mode="json") == finished["outcome"]["store_success"]
     assert success.receipt.products["checkpoint"] == (product,)
-    (metrics,) = success.receipt.products["metrics"]
-    history = [json.loads(line) for line in (reviewed.store_path / completion["metrics"]["path"]).read_text().splitlines()]
-    assert [row["update"] for row in history] == [1, 2]
-    assert metrics.content.sha256 == completion["metrics"]["sha256"]
+    metrics = train_metrics_ref(success.receipt)
+    history = read_metric_prefix(store, metrics, completed=2, origin=0)
+    assert sum(len(segment[("train_loss",)]) for segment in metric_segments(store, history)) == 2
+    assert metrics == ContentObjectRef.model_validate(completion["metrics"])
     request = success.receipt.request
     assert store.get_object(request.object) == encoded
     assert {ref.sha256: ref for ref in request.documents} == refs
@@ -392,12 +443,12 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
 
 
 def _saved_step(folders, snapshot, name, step):
-    return folders.create_file(
+    return folders.create_files(
         snapshot.project_id,
-        StudioProjectCreateFile.model_validate(
+        StudioProjectCreateFiles.model_validate(
             {
                 "revision": snapshot.revision,
-                "file": {"kind": "step", "id": name, "step": step},
+                "files": [{"kind": "step", "id": name, "step": step}],
             }
         ),
     ).snapshot

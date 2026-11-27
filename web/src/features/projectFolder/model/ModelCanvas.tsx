@@ -7,7 +7,7 @@ import {
   createContext, memo, useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState,
   type MouseEvent as ReactMouseEvent, type ReactNode, type Ref,
 } from 'react';
-import { Lock, Unlock, ChevronsDownUp } from 'lucide-react';
+import { Lock, Unlock, ChevronsDownUp, Type } from 'lucide-react';
 import { appTip } from '@window-shell/browser/tooltip';
 import { FieldProblem } from '@/components/ui/FieldProblem';
 import { studioAccessibleName, studioName } from '@/components/activity/studioVocabulary';
@@ -18,6 +18,8 @@ import type { ModelAddress, ModelPosition } from '@/generated/studioContracts';
 import { commandAttributes, type StudioCommand } from '@/features/projectWindow/studioCommands';
 import { Button, IconButton } from '@/components/ui/Button';
 import { Card as SurfaceCard, CardHead } from '@/components/ui/Card';
+import { SecondaryText, secondaryTip } from '@/components/ui/RowText';
+import { primaryText } from '@/components/ui/styles';
 import { CarryChip, carry, carryKind, useCarryTarget, type CarryKind } from '@/components/ui/carry';
 import type { Point } from '@/components/ui/pointerPress';
 import type { LibraryItem } from '@/features/projectWindow/LibraryList';
@@ -80,8 +82,11 @@ export type ModelEdgeData = {
   waypoints?: readonly ModelPosition[];
   attachments?: readonly {
     id: string; label: string; description: string; mark: string; delay: boolean; select(): void; drag?: ModelLocation;
-    /** The output whose signal a delay's Initial reads at the trial's start: its card and handle. */
-    initial?: { card: string; handle: string };
+    /**
+     * The output whose signal a delay's Initial reads at the trial's start: its card and handle, and its name, which a stub
+     * under the delay's square shows. While the delay is selected the line from the output is drawn in the stub's place.
+     */
+    initial?: { card: string; handle: string; name: string; drawn: boolean };
     ghost?: boolean; change?: ChangeMarkProps;
   }[];
   ghost?: boolean;
@@ -158,8 +163,8 @@ const Card = memo(function Card({ id, data }: NodeProps<ModelCard>) {
     data-ghost={data.ghost || undefined}
     data-holds-selection={data.holdsSelection} data-boundary={data.address.element.kind === 'inputs' || data.address.element.kind === 'outputs'}
     aria-labelledby={nameId}>
-    <CardHead as="header" className="studio-model-card-header">
-      <strong id={nameId} className={data.renaming ? 'sr-only' : undefined}>{data.name}</strong>
+    <CardHead as="header" className="studio-model-card-header" {...data.headline ? secondaryTip : undefined}>
+      <strong id={nameId} className={data.renaming ? 'sr-only' : primaryText}>{data.name}</strong>
       {data.renaming && <form className="nodrag min-w-0 flex-1" onSubmit={(event) => {
         event.preventDefault();
         const name = input.current?.value.trim();
@@ -170,7 +175,7 @@ const Card = memo(function Card({ id, data }: NodeProps<ModelCard>) {
             if (event.key === 'Escape') { event.stopPropagation(); data.endRename?.(); }
           }} />
       </form>}
-      {data.headline && <span>{data.headline}</span>}
+      {data.headline && <SecondaryText>{data.headline}</SecondaryText>}
       {data.problem && <FieldProblem reason={data.problem} />}
       {data.change && <ChangeMark className="nodrag nopan" {...data.change} />}
     </CardHead>
@@ -228,7 +233,7 @@ const Card = memo(function Card({ id, data }: NodeProps<ModelCard>) {
             else if (!data.canPick && port.direction === 'output') data.keyboardConnect(port);
             else if (!data.canPick) data.onPort(port);
           }} data-physical={physical} />
-        {!data.collapsed && <span>{port.name}</span>}
+        {!data.collapsed && <span data-port-name>{port.name}</span>}
         {!data.collapsed && typeName && <span className="studio-model-port-type">{typeName}</span>}
         {addTerm && <Button variant="bare" size="mark" className="studio-model-port-term nodrag nopan"
           aria-label={studioAccessibleName('addTerm', port.name)} {...appTip(studioName('addTerm'))}
@@ -323,7 +328,7 @@ const Wire = memo(function Wire({ id, data, type, source, target, sourceX, sourc
     }))));
   }, [labelled, path, labelX, labelY, cards]);
   const mid = place?.point ?? { x: labelX, y: labelY };
-  const initial = data?.attachments?.find((item) => item.initial)?.initial;
+  const initial = data?.attachments?.find((item) => item.initial?.drawn)?.initial;
   const initialFrom = useStore((state) => {
     const node = initial && state.nodeLookup.get(initial.card);
     const handle = node?.internals.handleBounds?.source?.find((bounds) => bounds.id === initial!.handle);
@@ -338,7 +343,7 @@ const Wire = memo(function Wire({ id, data, type, source, target, sourceX, sourc
     ? `${place.along} 0 ${'5 3 '.repeat(Math.min(1000, Math.ceil((pathRef.current?.getTotalLength() ?? 0) / 8)))}` : undefined;
   return <>
     {(delayed || labelled) && <path d={path} ref={pathRef} visibility="hidden" aria-hidden="true" />}
-    {initialPath && <path d={initialPath} className="studio-model-wire" fill="none" strokeWidth={1.3} strokeDasharray="5 3" aria-hidden="true" />}
+    {initialPath && <path d={initialPath} data-delay-start className="studio-model-wire" fill="none" strokeWidth={1.3} strokeDasharray="5 3" aria-hidden="true" />}
     <BaseEdge id={id} path={path} markerEnd={markerEnd} className="studio-model-wire"
       style={{ strokeWidth: data?.selected || data?.bundleCount ? 3 : physical ? 2.4 : 1.3,
         strokeDasharray: data?.ghost ? '4 3' : delayed ? dash : undefined }} />
@@ -362,7 +367,7 @@ const Wire = memo(function Wire({ id, data, type, source, target, sourceX, sourc
         {data.problem && <FieldProblem reason={data.problem} />}
         {data.bundleCount && <span className="rounded-row border border-shell-divider bg-shell-chrome px-1 text-xs">{data.bundleCount}</span>}
         {data.change && <ChangeMark {...data.change} />}
-        {data.attachments?.map((attachment) => <span key={attachment.id} className="contents">
+        {data.attachments?.map((attachment) => <span key={attachment.id} className={attachment.initial ? 'relative inline-flex' : 'contents'}>
           <Button size="mark" className={attachment.delay ? 'min-w-[1.5em] justify-center !rounded-none' : undefined}
             aria-label={studioAccessibleName('attachment', attachment.label)}
             aria-description={attachment.description} data-ghost={attachment.ghost || undefined}
@@ -370,6 +375,7 @@ const Wire = memo(function Wire({ id, data, type, source, target, sourceX, sourc
             onPointerDown={attachment.drag ? (event) => carry(event, attachmentCarry, { wire: id, attachment }) : undefined}
             onClick={(event) => { event.stopPropagation(); attachment.select(); }}>{attachment.mark}</Button>
           {attachment.change && <ChangeMark {...attachment.change} />}
+          {attachment.initial && !attachment.initial.drawn && <span className="studio-model-delay-start">{attachment.initial.name}</span>}
         </span>)}
       </div>
     </EdgeLabelRenderer> : null}
@@ -390,6 +396,9 @@ type Props = {
   viewportRef: Ref<CanvasViewport>;
   lock: StudioCommand;
   collapse: StudioCommand;
+  /** Shows every port's type; without it a port shows its type while hovered or focused. */
+  types: StudioCommand;
+  typesShown: boolean;
   viewportCommands: readonly CanvasViewportCommand[];
   onCanvasPoint(point: ModelPosition | undefined): void;
   onSearch(point: ModelPosition): void;
@@ -416,7 +425,7 @@ export function ModelCanvas(props: Props) {
   return <ReactFlowProvider><ModelHandleUpdates><Canvas {...props} /></ModelHandleUpdates></ReactFlowProvider>;
 }
 
-function Canvas({ nodes, edges, viewportRef, physical, locked, collapsed, canEdit, lock, collapse, viewportCommands, onCanvasPoint,
+function Canvas({ nodes, edges, viewportRef, physical, locked, collapsed, canEdit, lock, collapse, types, typesShown, viewportCommands, onCanvasPoint,
   onSearch, onNode, onEdge, onClear, onBox, onMove, onContext, onConnect, onConnectStart, onConnectEnd, onConnectHover,
   libraryCarry, previewLibrary, onLibraryDrop, onAttachmentDrop }: Props) {
   const { screenToFlowPosition, setNodes, setEdges, getNode, getInternalNode } = useReactFlow<ModelCard, ModelEdge>();
@@ -497,8 +506,10 @@ function Canvas({ nodes, edges, viewportRef, physical, locked, collapsed, canEdi
       disabled={!collapse.enabled} onClick={collapse.invoke} />
     <IconButton label={lock.label} icon={locked ? <Lock /> : <Unlock />} {...commandAttributes(lock, 'right')} pressed={locked}
       disabled={!lock.enabled} onClick={lock.invoke} />
+    <IconButton label={types.label} icon={<Type />} {...commandAttributes(types, 'right')} pressed={typesShown}
+      onClick={types.invoke} />
   </>}>
-    <div className="studio-model-surface" onPointerMove={(event) => onCanvasPoint(point(event))}
+    <div className="studio-model-surface" data-port-types={typesShown || undefined} onPointerMove={(event) => onCanvasPoint(point(event))}
       onPointerLeave={() => onCanvasPoint(undefined)}
       onDoubleClick={(event) => {
         if (event.target instanceof Element && event.target.classList.contains('react-flow__pane')) onSearch(point(event));

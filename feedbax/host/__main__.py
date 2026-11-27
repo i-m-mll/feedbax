@@ -28,6 +28,7 @@ async def run(root: Path, *, required_expiry_ms: int | None = None) -> None:
 
 def attach(root: Path, *, start_host: bool) -> None:
     """Relay ordinary Host RPCs. Closing stdin only disconnects the relay."""
+    host = HostClient(root, interpreter=Path(sys.executable) if start_host else None)
     while frame := sys.stdin.buffer.readline(MAX_RPC_BYTES + 1):
         reply: JsonObject
         try:
@@ -35,7 +36,7 @@ def attach(root: Path, *, start_host: bool) -> None:
                 raise HostError("invalid_request", "Expected a complete Host request within the size limit.")
             if SessionFence.load(root) is None:
                 raise HostError("session_uninitialized", "This venue has no initialized session.")
-            reply = HostClient(root)._exchange(frame, timeout=65, start_host=start_host)
+            reply = host._exchange(frame, timeout=65, start_host=start_host)
         except HostError as error:
             reply = {"error": {"code": error.code, "message": str(error)}}
         except (OSError, EOFError, ValueError, TypeError):

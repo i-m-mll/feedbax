@@ -941,13 +941,6 @@ async fn flush_window(window: WebviewWindow) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
-fn resume_window_preferences(window: &WebviewWindow) {
-    if let Err(error) = window.eval("window.__FEEDBAX_FLUSH_WINDOW_PREFERENCES__?.(false)") {
-        eprintln!("{error}");
-    }
-}
-
-#[cfg(target_os = "macos")]
 fn request_quit(app: &AppHandle) {
     let windows = app.state::<Mutex<Windows>>();
     let mut state = windows.lock().unwrap();
@@ -983,26 +976,26 @@ fn request_quit(app: &AppHandle) {
             state.flushing_exit = false;
             let result =
                 problem.map_or_else(|| state.save().map_err(|error| error.to_string()), Err);
-            match result {
-                Ok(()) => {
-                    state.quitting = true;
-                    drop(state);
-                    callback.exit(0);
-                }
-                Err(error) => {
-                    drop(state);
-                    for window in &open {
-                        resume_window_preferences(window);
-                    }
-                    if let Err(error) = status(
-                        &callback,
-                        "Could not save the Studio window session.",
-                        &error,
-                    ) {
+            state.quitting = true;
+            drop(state);
+            let Err(error) = result else {
+                callback.exit(0);
+                return;
+            };
+            for (label, window) in callback.webview_windows() {
+                if label != "status" {
+                    if let Err(error) = window.destroy() {
                         eprintln!("{error}");
                     }
-                    drain_entries(&callback);
                 }
+            }
+            if let Err(error) = status(
+                &callback,
+                "Could not save the Studio window session.",
+                &error,
+            ) {
+                eprintln!("{error}");
+                callback.exit(1);
             }
         }) {
             eprintln!("{error}");
@@ -1043,20 +1036,14 @@ fn request_project_close(window: &tauri::Window, api: &tauri::CloseRequestApi) {
             if state.flushing_exit || state.quitting {
                 return;
             }
-            let result = result.and_then(|()| {
-                let id = label.strip_prefix(PROJECT_PREFIX).expect("project close");
-                let saved = state.open.remove(id);
-                if let Err(error) = state.save() {
-                    if let Some(saved) = saved {
-                        state.open.insert(id.to_owned(), saved);
-                    }
-                    return Err(error.to_string());
-                }
-                Ok(())
-            });
+            let id = label.strip_prefix(PROJECT_PREFIX).expect("project close");
+            state.open.remove(id);
+            let result = result.and(state.save().map_err(|error| error.to_string()));
             drop(state);
+            if let Err(error) = webview.destroy() {
+                eprintln!("{error}");
+            }
             if let Err(error) = result {
-                resume_window_preferences(&webview);
                 if let Err(error) = status(
                     &callback,
                     "Could not save the Studio window preferences.",
@@ -1064,8 +1051,6 @@ fn request_project_close(window: &tauri::Window, api: &tauri::CloseRequestApi) {
                 ) {
                     eprintln!("{error}");
                 }
-            } else if let Err(error) = webview.destroy() {
-                eprintln!("{error}");
             }
         }) {
             eprintln!("{error}");
@@ -1230,6 +1215,12 @@ fn setup(app: &mut App) -> tauri::Result<()> {
     Ok(())
 }
 
+const USAGE: &str = "usage: feedbax-studio [--activity]
+       feedbax-studio install --archive <zip> --receipt <json> [--jobs defer|checkpoint|force]
+       feedbax-studio recover <app> --control <directory> [--rollback]
+       feedbax-studio uninstall <app> [--jobs defer|checkpoint|force]
+       feedbax-studio service <operation>";
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let activity_launch = args.first().is_some_and(|arg| arg == OPEN_ACTIVITY);
@@ -1249,6 +1240,10 @@ fn main() {
             service::fail(error);
         }
         return;
+    }
+    if !(args.is_empty() || activity_launch && args.len() == 1) {
+        eprintln!("{USAGE}");
+        std::process::exit(2);
     }
     let application = tauri::Builder::default()
         .manage(Mutex::new(Windows::default()))

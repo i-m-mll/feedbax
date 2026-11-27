@@ -418,7 +418,7 @@ def test_an_evaluation_task_edit_makes_a_document_based_on_its_subjects(tmp_path
         assert not body.get("problems"), body
         created, = body["created"]
         assert created["id"] == f"{TASK}-2" and created["document"]["base"] == {"document": TASK}
-        made = project.client.post(f"{_URL}/files", json={"revision": project.snapshot()["revision"], "file": created})
+        made = project.client.post(f"{_URL}/files", json={"revision": project.snapshot()["revision"], "files": [created]})
         assert made.status_code == 201, made.text
         saved = project.client.patch(_URL, json={"revision": project.snapshot()["revision"], "files": body["files"]})
         assert saved.status_code == 200, saved.text
@@ -444,7 +444,7 @@ def test_a_variant_s_evaluation_task_edit_is_a_document_only_its_row_points_at(t
         created, = body["created"]
         assert created["id"] == f"{TASK}-2" and created["document"]["base"] == {"document": TASK}
         assert project.client.post(f"{_URL}/files", json={
-            "revision": project.snapshot()["revision"], "file": created,
+            "revision": project.snapshot()["revision"], "files": [created],
         }).status_code == 201
         saved = project.client.patch(_URL, json={"revision": project.snapshot()["revision"], "files": body["files"]})
         assert saved.status_code == 200, saved.text
@@ -520,9 +520,9 @@ def test_an_evaluation_picks_a_model_document_and_one_unrelated_to_its_subjects_
     project = _Project(tmp_path, data)
 
     def pick(document):
-        response = project.client.post(f"{_URL}/authoring/trials", json={
+        response = project.client.post(f"{_URL}/authoring/documents/choose", json={
             "revision": project.snapshot()["revision"], "run": project.run("check"),
-            "change": {"kind": "select_document", "role": "model", "document": document}, "scope": {"kind": "step"},
+            "role": "model", "document": document, "scope": {"kind": "step"},
         })
         assert response.status_code == 200, response.text
         body = response.json()
@@ -682,9 +682,13 @@ def test_place_registered_template_as_an_editable_composite(tmp_path, name, hidd
     assert component.interior.components["vf"].kind == "leaf"
     assert [port.id for port in component.ports.inputs] == ["obs", "obs_prev", "h_prev"]
     assert [port.id for port in component.ports.outputs] == ["h_new", "action"]
+    assert len({port.name for port in component.ports.inputs}) == 3
+    assert len({port.name for port in component.ports.outputs}) == 2
 
     registry = load_application().bundle.components
-    interior_model = ModelDocument(step_seconds=model.step_seconds, ports=component.ports, interior=component.interior)
+    interior_model = ModelDocument(
+        step_seconds=model.step_seconds, ports=component.ports, interior=component.interior,
+    ).with_keyed_root_ports()
     lowered = lower_model_document(interior_model, registry).graph
     prototypes = {bound: jax.ShapeDtypeStruct((1,), jnp.float32) for bound in lowered.input_bindings.values()}
     graph = compile_graph(GraphDocument(graph=lowered), registry, prototypes).graph
@@ -712,7 +716,7 @@ def test_template_zero_carry_preserves_a_recurrent_controller_rollout():
     original = registry.get(name).template_graph
     assert isinstance(original, GraphSpec)
     placed = instantiate_model_template(name, registry, 0.01)
-    model = ModelDocument(step_seconds=0.01, ports=placed.ports, interior=placed.interior)
+    model = ModelDocument(step_seconds=0.01, ports=placed.ports, interior=placed.interior).with_keyed_root_ports()
     restored = lower_model_document(model, registry).graph
     key = jax.random.key(19)
     inputs = {"input": jnp.arange(15, dtype=jnp.float32).reshape((5, 3)) / 10,

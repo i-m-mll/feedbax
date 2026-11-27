@@ -1,11 +1,13 @@
 import { holdsMissing, plainText, Shown, type ShownText } from '@/components/ui/ShownText';
 import clsx from 'clsx';
 import { useRef, type CSSProperties, type PointerEvent, type ReactNode } from 'react';
-import { studioName, studioUnit } from '@/components/activity/studioVocabulary';
+import { appTip } from '@window-shell/browser/tooltip';
+import { studioName } from '@/components/activity/studioVocabulary';
 import { Button } from '@/components/ui/Button';
 import { StatusMark } from '@/components/ui/StatusMark';
 import { elementKey, isModelAddress, type ElementAddress } from '@/features/projectWindow/elementSelection';
 import { useAxisWithin, type TimeAxisStore } from './timeAxis';
+import { timeText, useTimeUnit } from './timeText';
 
 /**
  * A named span of a row, in seconds: an epoch of one trial. `spread` is where its end may fall over trials, drawn as a
@@ -52,7 +54,7 @@ export interface ShelfProps {
   /** The axis's length, in seconds: it runs from `start` (0 unless given) for this long, as the scrubber does. */
   readonly duration: number;
   readonly start?: number;
-  /** The step, in seconds: ticks also carry step counts. */
+  /** The Model's Step, in seconds: a tick shows its time in the other unit on hover. */
   readonly stepSeconds?: number;
   readonly time: number;
   readonly onTimeChange: (time: number) => void;
@@ -75,19 +77,19 @@ function tickStep(span: number, count = 6) {
   return [1, 2, 5, 10].map((factor) => factor * power).find((step) => step >= raw) ?? raw;
 }
 
-const seconds = (value: number, step: number) => value.toFixed(Math.max(0, -Math.floor(Math.log10(step) + 1e-9)));
-
 function Ticks({ start, duration, stepSeconds }: { start: number; duration: number; stepSeconds?: number }) {
-  const step = tickStep(duration);
-  const first = Math.ceil(start / step - 1e-9);
-  const ticks = Array.from({ length: Math.floor((start + duration) / step + 1e-9) - first + 1 }, (_, index) => (first + index) * step);
+  const unit = useTimeUnit();
+  const spacing = tickStep(duration);
+  const first = Math.ceil(start / spacing - 1e-9);
+  const ticks = Array.from({ length: Math.floor((start + duration) / spacing + 1e-9) - first + 1 }, (_, index) => (first + index) * spacing);
+  const other = unit === 'second' ? 'steps' : 'second';
   return <div aria-hidden="true" className="relative h-4 text-xs tabular-nums text-shell-muted">
-    {ticks.map((tick) => <span key={tick} className="absolute top-0 flex -translate-x-1/2 flex-col items-center whitespace-nowrap leading-none"
+    {ticks.map((tick, index) => <span key={tick} data-shelf-tick={tick}
+      {...appTip(stepSeconds === undefined ? undefined : timeText(tick, stepSeconds, other))}
+      className="absolute top-0 flex -translate-x-1/2 flex-col items-center whitespace-nowrap leading-none"
       style={{ left: percent(tick - start, duration) }}>
       <span className="h-1 w-px bg-shell-divider" />
-      <span>{seconds(tick, step)}{tick === first * step ? ` ${studioUnit('second')}` : ''}
-        {stepSeconds && tick > 0 ? <span> · {Math.round(tick / stepSeconds)}</span> : null}
-      </span>
+      <span>{timeText(tick, stepSeconds, unit, { grid: spacing, bare: index > 0 })}</span>
     </span>)}
   </div>;
 }
@@ -98,7 +100,10 @@ const markAttribute = 'data-shelf-mark';
 const elementOf = (address: ElementAddress) =>
   elementKey(isModelAddress(address) ? address : { ...address, element: { kind: 'named', id: address.element.id } });
 
-function Segment({ segment, origin, duration, chosen }: { segment: ShelfSegment; origin: number; duration: number; chosen: boolean }) {
+function Segment({ segment, origin, duration, step, chosen }: {
+  segment: ShelfSegment; origin: number; duration: number; step?: number; chosen: boolean;
+}) {
+  const unit = useTimeUnit();
   const { key, name, start, end, spread, dashedFrom, ended, selects } = segment;
   const width = end - start;
   const text = plainText(name);
@@ -120,7 +125,7 @@ function Segment({ segment, origin, duration, chosen }: { segment: ShelfSegment;
       <span className="relative truncate"><Shown text={name} /></span>
     </span>
     {spread && spread.greatest > spread.least && <span role="img"
-      aria-label={`${text} ${seconds(spread.least, 0.01)}–${seconds(spread.greatest, 0.01)} ${studioUnit('second')}`}
+      aria-label={`${text} ${timeText(spread.least, step, unit, { bare: true })}–${timeText(spread.greatest, step, unit)}`}
       data-least={spread.least} data-greatest={spread.greatest}
       className="pointer-events-none absolute -bottom-1 h-1.5 border-x border-shell-foreground"
       style={{ left: percent(spread.least - origin, duration), width: percent(spread.greatest - spread.least, duration) }}>
@@ -197,7 +202,7 @@ export function Shelf({ rows, start = 0, duration, stepSeconds, time, onTimeChan
           : <span className={clsx(nameCell, 'flex h-5 min-w-0 items-center gap-1 text-xs text-shell-muted')}>{name}</span>}
         <div className="relative h-5 touch-none" {...unavailable ? {} : along(row)}>
           {row.kind === 'segments'
-            ? row.segments.map((segment) => <Segment key={segment.key} segment={segment} origin={start} duration={duration}
+            ? row.segments.map((segment) => <Segment key={segment.key} segment={segment} origin={start} duration={duration} step={stepSeconds}
               chosen={isChosen(segment.selects)} />)
             : row.bars.map((bar) => <span key={bar.start} data-start={bar.start} data-end={bar.end} data-share={bar.some ? 'some' : 'all'}
               className={clsx('absolute inset-y-1 rounded-sm bg-shell-foreground',

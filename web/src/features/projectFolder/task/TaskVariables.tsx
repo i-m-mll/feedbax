@@ -1,8 +1,9 @@
 import { appTip } from '@window-shell/browser/tooltip';
-import { Activity, Layers } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { Activity } from 'lucide-react';
+import clsx from 'clsx';
+import { Fragment, useEffect, useState } from 'react';
 import { studioAccessibleName, studioName, studioReason, studioValueType } from '@/components/activity/studioVocabulary';
-import { FamilyCount, familyText } from '../FamilyOver';
+import { FamilyCount } from '../FamilyOver';
 import { ChangeMark } from '@/components/ui/ChangeMark';
 import { FieldProblem } from '@/components/ui/FieldProblem';
 import { InlineEdit } from '@/components/ui/InlineEdit';
@@ -12,8 +13,10 @@ import {
   Table, TableCell, TableFieldCell, TableHeaderCell, TableHeaderRow, TableRow, TableRowHeader, type TableColumn,
 } from '@/components/ui/Table';
 import { TreeChoice } from '@/components/ui/TreeChoice';
+import { primaryText } from '@/components/ui/styles';
 import { changeTip, ValueField } from '@/components/values/ValueField';
 import type { StudioCommand } from '@/features/projectWindow/studioCommands';
+import { entryKey } from './taskModel';
 import type {
   EntryName, TaskSelection, TaskSetVariable, TaskVariable, UnstartedValue, VariableInitializes, WeightEdit, WeightSide,
 } from './taskModel';
@@ -42,14 +45,6 @@ export function LevelMark({ variable }: { variable: Pick<TaskVariable, 'level'> 
   if (variable.level !== 'step') return null;
   return <span role="img" aria-label={studioName('perStep')} {...appTip(studioName('perStep'))}
     className="inline-flex shrink-0 text-shell-muted [&_svg]:size-[1em]"><Activity aria-hidden="true" /></span>;
-}
-
-/** The mark of a variable a Set entry adds, named by the entry with its count where it is a family. */
-function EntryMark({ entry }: { entry?: EntryName }) {
-  if (entry === undefined) return null;
-  const name = familyText(entry.label, entry.members);
-  return <span role="img" aria-label={studioAccessibleName('setEntry', name)} {...appTip(studioAccessibleName('setEntry', name))}
-    className="inline-flex shrink-0 text-shell-muted [&_svg]:size-[1em]"><Layers aria-hidden="true" /></span>;
 }
 
 const columns: readonly TableColumn[] = [{ least: '5rem', greatest: '16rem' }, { least: '6rem' }, { least: '8rem' }];
@@ -103,6 +98,18 @@ export function TaskVariables({ variables, sets = [], unstarted = [], selected, 
     settle(id, made);
     return made;
   });
+  const own = variables.filter(({ entry }) => !entry);
+  const groups = new Map<string, { entry: EntryName; variables: TaskVariable[] }>();
+  for (const variable of variables) {
+    if (variable.entry) (groups.get(variable.entry.key) ?? groups.set(variable.entry.key, { entry: variable.entry, variables: [] })
+      .get(variable.entry.key)!).variables.push(variable);
+  }
+  const row = (variable: TaskVariable) => ({
+    variable, drawn, edits, settle, refusal: refusals[variable.id],
+    chosen: selected?.kind === 'variable' && selected.id === variable.id,
+    choose: () => select({ kind: 'variable', id: variable.id }),
+    renaming: renaming === variable.id, setRenaming: (editing: boolean) => setRenaming(editing ? variable.id : undefined),
+  });
   return <Table aria-label={studioName('variables')} columns={[...columns, ...drawn ? [drawnColumn] : [], initializesColumn]} held={1}
     addRow={edits.add && { label: studioName('addVariable'), onAdd: () => setAdding(true), disabled: adding }}
     moveRow={move}>
@@ -113,45 +120,22 @@ export function TaskVariables({ variables, sets = [], unstarted = [], selected, 
       {drawn && <TableHeaderCell scope="col">{studioName('drawn')}</TableHeaderCell>}
       <TableHeaderCell scope="col">{studioName('initializes')}</TableHeaderCell>
     </TableHeaderRow></thead>
-    <tbody>{variables.map((variable, index) => {
-      const chosen = selected?.kind === 'variable' && selected.id === variable.id;
-      const choose = () => { if (!chosen) select({ kind: 'variable', id: variable.id }); };
-      const refusal = refusals[variable.id];
-      return <TableRow key={variable.id} selected={chosen} onPointerDown={choose} onFocusCapture={choose}
-        sortable={move && { id: variable.id, label: studioAccessibleName('move', variable.name) }}
-        menu={edits.remove && { label: studioAccessibleName('variable', variable.name), items: <>
-          <MenuItem onClick={() => setRenaming(variable.id)}>{studioName('rename')}</MenuItem>
-          <MenuItem disabled={index === 0 || !move} onClick={() => move?.(variable.id, index - 1)}>{studioName('moveEarlier')}</MenuItem>
-          <MenuItem disabled={index === variables.length - 1 || !move}
-            onClick={() => move?.(variable.id, index + 1)}>{studioName('moveLater')}</MenuItem>
-          <MenuCheckboxItem checked={!!variable.count} disabled={!edits.list} closes
-            onCheckedChange={(list) => settle(variable.id, edits.list?.(variable.id, list))}>{studioName('list')}</MenuCheckboxItem>
-          <MenuItem onClick={() => settle(variable.id, edits.remove?.(variable.id))}>{studioName('remove')}</MenuItem>
-        </> }}>
-        <TableFieldCell header>
-          <span className="flex h-full min-w-0 items-center">
-            <InlineEdit form="cell" value={variable.name} editing={renaming === variable.id}
-              className="min-w-0 flex-1 font-mono" aria-label={studioAccessibleName('rename', variable.name)}
-              onEditingChange={(editing) => setRenaming(editing ? variable.id : undefined)}
-              onCommit={(name) => { if (edits.rename) settle(variable.id, edits.rename(variable.id, name)); }} />
-            {refusal && <FieldProblem reason={refusal} />}
-            <LevelMark variable={variable} />
-            <EntryMark entry={variable.entry} />
-          </span>
-        </TableFieldCell>
-        <TableFieldCell {...appTip(studioValueType(variable.valueType))}>
-          {variable.count ? <span className="flex min-w-0 items-center gap-1">
-            <span className="min-w-0 flex-1"><ValueField form="cell" model={variable.typeChoice} /></span>
-            <span aria-hidden="true" className="text-shell-muted">×</span>
-            <span className="w-12 shrink-0"><ValueField form="cell" model={variable.count} /></span>
-          </span> : <ValueField form="cell" model={variable.typeChoice} />}
-        </TableFieldCell>
-        <TableFieldCell><ValueField form="cell" model={variable.value} /></TableFieldCell>
-        {drawn && <TableCell className="font-mono tabular-nums text-shell-muted">{drawn[variable.id]}</TableCell>}
-        <TableFieldCell><Initializes variable={variable.name} initializes={variable.initializes} /></TableFieldCell>
-      </TableRow>;
+    <tbody>{own.map((variable, index) => <VariableRow key={variable.id} {...row(variable)}
+      order={move && { index, count: own.length, move }} />)}
+    {[...groups.values()].map(({ entry, variables: added }) => {
+      const chosen = selected?.kind === 'entry' && selected.id === entry.key;
+      return <Fragment key={entry.key}>
+        <TableRow selected={chosen} onPointerDown={() => { if (!chosen) select({ kind: 'entry', id: entry.key }); }}>
+          <TableRowHeader>
+            <span className="flex min-w-0 items-center gap-1"><span className="truncate">{entry.label}</span><FamilyCount count={entry.members} /></span>
+          </TableRowHeader>
+          <TableCell /><TableCell />{drawn && <TableCell />}<TableCell />
+        </TableRow>
+        {added.map((variable) => <VariableRow key={variable.id} {...row(variable)} grouped />)}
+      </Fragment>;
     })}
-    {sets.map((set) => <SetRow key={set.axis} set={set} drawn={!!drawn} />)}
+    {sets.map((set) => <SetRow key={set.axis} set={set} drawn={!!drawn}
+      selected={selected?.kind === 'entry' ? selected.id : undefined} />)}
     {unstarted.map((value) => <UnstartedRow key={value.id} value={value} drawn={!!drawn} />)}
     {adding && edits.add && <NewVariable add={edits.add} done={() => setAdding(false)} drawn={!!drawn} />}
     </tbody>
@@ -159,11 +143,61 @@ export function TaskVariables({ variables, sets = [], unstarted = [], selected, 
 }
 
 /**
+ * A variable's row: its name, edited by clicking into it, then its Type, Value, drawn value and Initializes. A
+ * variable of the Task is moved by `order`; one a Set entry adds is drawn `grouped`, inset under its entry's row.
+ */
+function VariableRow({ variable, chosen, choose, renaming, setRenaming, refusal, edits, settle, drawn, order, grouped }: {
+  variable: TaskVariable; chosen: boolean; choose(): void; renaming: boolean; setRenaming(editing: boolean): void;
+  refusal?: string; edits: VariableEdits; settle(id: string, made: Made): void; drawn?: Readonly<Record<string, string>>;
+  order?: { index: number; count: number; move(id: string, index: number): Made }; grouped?: boolean;
+}) {
+  const pick = () => { if (!chosen) choose(); };
+  const { index = 0, count = 0, move } = order ?? {};
+  return <TableRow selected={chosen} onPointerDown={pick} onFocusCapture={pick}
+    sortable={move && { id: variable.id, label: studioAccessibleName('move', variable.name) }}
+    menu={edits.remove && { label: studioAccessibleName('variable', variable.name), items: <>
+      <MenuItem onClick={() => setRenaming(true)}>{studioName('rename')}</MenuItem>
+      {!grouped && <>
+        <MenuItem disabled={index === 0 || !move} onClick={() => move?.(variable.id, index - 1)}>{studioName('moveEarlier')}</MenuItem>
+        <MenuItem disabled={index === count - 1 || !move} onClick={() => move?.(variable.id, index + 1)}>{studioName('moveLater')}</MenuItem>
+      </>}
+      <MenuCheckboxItem checked={!!variable.count} disabled={!edits.list} closes
+        onCheckedChange={(list) => settle(variable.id, edits.list?.(variable.id, list))}>{studioName('list')}</MenuCheckboxItem>
+      <MenuItem onClick={() => settle(variable.id, edits.remove?.(variable.id))}>{studioName('remove')}</MenuItem>
+    </> }}>
+    <TableFieldCell header>
+      <span className={clsx('flex h-full min-w-0 items-center', grouped && 'pl-3')}>
+        <InlineEdit form="cell" value={variable.name} editing={renaming}
+          className="min-w-0 flex-1 font-mono" aria-label={studioAccessibleName('rename', variable.name)}
+          onEditingChange={setRenaming}
+          onCommit={(name) => { if (edits.rename) settle(variable.id, edits.rename(variable.id, name)); }} />
+        {refusal && <FieldProblem reason={refusal} />}
+        <LevelMark variable={variable} />
+      </span>
+    </TableFieldCell>
+    <TableFieldCell {...appTip(studioValueType(variable.valueType))}>
+      {variable.count ? <span className="flex min-w-0 items-center gap-1">
+        <span className="min-w-0 flex-1"><ValueField form="cell" model={variable.typeChoice} /></span>
+        <span aria-hidden="true" className="text-shell-muted">×</span>
+        <span className="w-12 shrink-0"><ValueField form="cell" model={variable.count} /></span>
+      </span> : <ValueField form="cell" model={variable.typeChoice} />}
+    </TableFieldCell>
+    <TableFieldCell><ValueField form="cell" model={variable.value} /></TableFieldCell>
+    {drawn && <TableCell className="font-mono tabular-nums text-shell-muted">{drawn[variable.id]}</TableCell>}
+    <TableFieldCell><Initializes variable={variable.name} initializes={variable.initializes} /></TableFieldCell>
+  </TableRow>;
+}
+
+/**
  * A Set the trials apply, named as its sweep's label names it, with its entries and their weights in parts on the row's
  * one line, scrolling within their cell where they are wider than it, and on the row beneath it the condition a trial
  * meets to receive one.
  */
-function SetRow({ set, drawn }: { set: TaskSetVariable & { readonly toSweep?: StudioCommand }; drawn: boolean }) {
+function SetRow({ set, drawn, selected }: {
+  set: TaskSetVariable & { readonly toSweep?: StudioCommand }; drawn: boolean;
+  /** The selected entry, as `entryKey` writes it. */
+  selected?: string;
+}) {
   const { toSweep, weigh } = set;
   return <>
   <TableRow menu={toSweep && { label: studioAccessibleName('variable', set.name), items:
@@ -174,7 +208,8 @@ function SetRow({ set, drawn }: { set: TaskSetVariable & { readonly toSweep?: St
       <ul aria-label={studioAccessibleName('values', set.name)} className="flex h-full min-w-0 items-center gap-x-3 overflow-x-auto">
         {set.entries.map(({ id, label, weight, members }) => {
           const part = (side?: WeightSide) => weigh && ((value: number) => weigh(id, side, value));
-          return <li key={id ?? ''} className="flex h-full shrink-0 items-center gap-1">
+          return <li key={id ?? ''} aria-current={id !== null && selected === entryKey(set.axis, id) || undefined}
+            className="flex h-full shrink-0 items-center gap-1 rounded-sm px-1 aria-[current]:bg-shell-row-selected">
             <span>{label}</span>
             <FamilyCount count={members} />
             {typeof weight === 'number' && <WeightField weight={weight} entry={label} weigh={part()} />}
@@ -270,7 +305,7 @@ function UnstartedRow({ value, drawn }: { value: UnstartedValue; drawn: boolean 
     {drawn && <TableCell />}
     <TableCell>
       <span className="flex min-w-0 items-center">
-        <span className="min-w-0 flex-1 truncate">{value.name}</span>
+        <span className={primaryText}>{value.name}</span>
         <FieldProblem reason={refusal ?? value.reason} />
       </span>
     </TableCell>

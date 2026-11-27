@@ -7,7 +7,6 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from functools import cache
-from hashlib import sha256
 from itertools import chain
 from math import isfinite, prod
 import json
@@ -26,13 +25,13 @@ from feedbax.contracts._request_codec import same_typed_value
 from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetDescriptor
 from feedbax.contracts.effective_success import (
-    RequestObject, Success, read_effective_request, read_success_request, success_content_ref,
+    Success, read_effective_request, read_success_request, success_content_ref,
 )
 from feedbax.contracts.expression_values import Expression
 from feedbax.contracts.figure_document import PLOTLY_FIGURE_ROLE, PlotlyFigurePort
+from feedbax.contracts.studio_figure import FigureTaskNames
 from feedbax.contracts.model_address import FieldElement
 from feedbax.contracts.objective_document import ObjectiveDocument
-from feedbax.contracts.operation import DatasetPort
 from feedbax.contracts.intent_diff import first_request_change
 from feedbax.contracts.jobs import (
     StudioActivityJob,
@@ -48,12 +47,13 @@ from feedbax.contracts.jobs import (
     StudioProjectWindowMapElement,
     StudioProjectWindowMapRequest,
     StudioProjectWindowMapException,
-    StudioProjectWindowMapFigure,
+    StudioFigureRole, StudioProjectWindowMapFigure, StudioProjectWindowMapVariant,
     StudioProjectWindowMapInput,
     StudioDefinitionChange,
     StudioProjectWindowMapProblem,
     StudioProjectWindowMapRow,
     StudioProjectWindowMapStep,
+    StudioStepEditor,
     StudioProjectWindowMapSubset,
     StudioEvaluationCheckpointSeries,
     StudioEvaluationObjectiveSeries,
@@ -71,6 +71,8 @@ from feedbax.contracts.jobs import (
     StudioSavedTrainRuns,
     StudioTrialName,
 )
+from feedbax.contracts.project import InlineBase, Step
+from feedbax.contracts.rollout import ROLLOUT_TYPE
 from feedbax.contracts.project_inputs import (
     BatchCheckpoint, BoundRank, InputBinding, SelectedAxisValue, StepReference, SubsetTerms,
     producer_member_key, subset_to_rows,
@@ -90,13 +92,14 @@ from feedbax.planner.project_plan import (
     RunProblem,
     authored_request_change, common_train_metrics, planned_input_groups,
 )
+from feedbax.planner.figure_names import figure_task_names
 from feedbax.planner.project_plan_io import run_key
 from feedbax.planner.trial_names import TrialNameParts, numbered_trial_parts
 from feedbax.contracts.project_resolution import ProjectDiagnostic
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.result_address import parse_labels
 from feedbax.contracts.project_sweep import (
-    CheckpointRuleAxis, SetAxis, authored_sweep_axis_name, axis_coordinates, model_field_target, sweep_value_name,
+    Axis, CheckpointRuleAxis, GeneratedAxis, InputAxis, NamedAxis, SetAxis, authored_sweep_axis_name, axis_coordinates, model_field_target, sweep_value_name,
 )
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.run_rule import (
@@ -113,10 +116,9 @@ from feedbax.contracts.request_specs import (
 from feedbax.contracts.trial_clock import StudioSavedFigureMeanRequest
 from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.dataset import Dataset
-from feedbax.persistence.completion import completion_file
 from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.host.plan_history import PlanRowRef, PlanSuccess, plan_run_key, settled_results
-from feedbax.host.job_completion import training_binding_path
+from feedbax.host.job_completion import read_stored_training_binding
 from feedbax.host.light_jobs import dataset_member
 from feedbax.jobs import (
     EVALUATION_SUBJECT_REQUIRED,
@@ -135,14 +137,16 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.store_damage import inspect_without_recording
 from feedbax.persistence.train_metrics import read_final_train_metrics
-from feedbax.persistence.canonical_evaluate import EvaluationResult, decode_rollout_request
+from feedbax.persistence.canonical_evaluate import (
+    EvaluationResult, decode_evaluation_request, decode_rollout_request, read_evaluation_objective,
+)
 from feedbax.host.live_evaluate import live_objective_series
 from feedbax.contracts.rollout import CannotRun
-from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
 from feedbax.project_model_selection import trial_document_slots
 from feedbax.tasks.registry import PythonTaskRegistry
 from feedbax.web.services.axis_values import gather_axes
 from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService, SettledProjectPlan
+from feedbax.project_members import figure_role_names
 
 
 @dataclass(frozen=True)
@@ -505,7 +509,10 @@ class ProjectPlanRead:
             *(problem for problem in self.evaluation_problems if includes(problem.variant)),
         ]
         return StudioProjectWindowMap(
-            variants=[variant for variant in plan.variants if includes(variant)],
+            variants=[
+                StudioProjectWindowMapVariant(id=variant, label=plan.variant_labels[variant])
+                for variant in plan.variants if includes(variant)
+            ],
             steps=[
                 StudioProjectWindowMapStep(
                     variant=variant, step_id=step_id, label=step.label,
@@ -517,6 +524,9 @@ class ProjectPlanRead:
                     status_counts=dict(counts[variant, step_id]),
                     axes=axes(variant, step_id),
                     rule_metrics=sorted(rule_metrics[variant, step_id]),
+                    editors=step_editors(
+                        project.steps.get(step_id) if (project := plan.variant_projects.get(variant)) else None,
+                    ),
                 )
                 for (variant, step_id), step in plan.steps.items() if includes(variant)
             ],
@@ -595,7 +605,8 @@ class ProjectPlanRead:
             analysis_figures=[
                 StudioProjectWindowMapFigure(
                     key=StudioSavedTrainKey.model_validate(row.key, from_attributes=True),
-                    name=name, data=list(figure.data), caption=figure.caption,
+                    name=name, caption=figure.caption,
+                    data=[StudioFigureRole(id=role, name=label) for role, label in figure_role_names(figure.data).items()],
                 )
                 for row in plan.rows if includes(row.key.variant) and isinstance(row, PlannedAnalyzeRun)
                 for name, figure in row.figures.items()
@@ -649,6 +660,56 @@ def plan_request_address(key: RunKey | ElementKey) -> PlanRequestAddressFields:
     return address
 
 
+_TRIAL_SET_KINDS = {"every_condition": None, "conditions": "ids", "sample": "count"}
+
+
+def _own_field(path: str) -> bool:
+    """Whether a sweep path is one of an Evaluate's own fields: its Model's by address, its Task's, its Seed and
+    its sampled Trials."""
+    return path.startswith(("{", "trial_documents.")) or path in {"params.seed", "params.trial_set.count"}
+
+
+def _own_field_axis(axis: Axis) -> bool:
+    paths = (
+        [axis.path] if isinstance(axis, GeneratedAxis)
+        else [path for value in axis.values.values() if value is not None for path in value.patches]
+        if isinstance(axis, NamedAxis) else []
+    )
+    return bool(paths) and all(_own_field(path) for path in paths)
+
+
+def step_editors(step: Step | None) -> list[StudioStepEditor]:
+    """The Objective on every Evaluate, plus the editable trial rule and subject run selections."""
+    if step is None or step.kind != "evaluate":
+        return []
+    editors: list[StudioStepEditor] = ["objective"]
+    if step.deltas:
+        return editors
+    payload = step.base.inline if isinstance(step.base, InlineBase) else None
+    params = payload.get("params") if isinstance(payload, dict) and payload.get("evaluation_type") == ROLLOUT_TYPE else None
+    rule = params.get("trial_set") if isinstance(params, dict) and "trials" not in params else None
+    if isinstance(rule, dict) and (kind := rule.get("kind")) in _TRIAL_SET_KINDS:
+        member = _TRIAL_SET_KINDS[kind]
+        value = rule.get(member) if member is not None else None
+        if member is None or member == "count" and isinstance(value, int) or (
+            member == "ids" and isinstance(value, list) and all(isinstance(item, str) for item in value)
+        ):
+            editors.append("trials")
+    subject = step.inputs.get("subject")
+    selections = [subject] if isinstance(subject, StepReference) else subject if isinstance(subject, list) else []
+    sweep = step.sweep
+    axes = [axis for axis in sweep.axes.values() if axis is not None] if sweep is not None else []
+    subject_axis = sweep.axes.get("subject") if sweep is not None else None
+    if (
+        selections and all(reference.variants is None for reference in selections)
+        and isinstance(subject_axis, InputAxis) and subject_axis.input == "subject"
+        and sweep is not None and not sweep.rows and sweep.combination is None
+        and all(isinstance(axis, (InputAxis, CheckpointRuleAxis)) or _own_field_axis(axis) for axis in axes)
+    ):
+        editors.append("subject_runs")
+    return editors
+
+
 def _step_references(
     role: str, binding: InputBinding | None,
 ) -> Iterator[tuple[str, StepReference]]:
@@ -682,21 +743,13 @@ def _analysis_status(
     return PlanStatusRow(key, label, JobStatus.SUCCEEDED, None)
 
 
-def _figure_task_labels(
-    view: ProjectPlanRead, store: ImmutableArtifactBlobProvider, receipt: Success, spec: RenderRequestSpec, content: bytes,
-) -> bytes:
-    from feedbax.web.services.figure_labels import project_figure_task_labels
-
-    evaluations: dict[tuple[str, str], list[DatasetPort]] = defaultdict(list)
-    for run in view.settled.plan.runs:
-        row = view.evaluations.get(run.key)
-        result = row.result if row is not None else None
-        if (
-            result is not None and result.request_id is not None
-            and isinstance(run, PlannedRun) and run.dataset_port is not None
-        ):
-            evaluations[result.job_id, result.request_id].append(run.dataset_port)
-    return project_figure_task_labels(content, spec.document, receipt.inputs, store, evaluations)
+def _saved_figure_names(view: ProjectPlanRead, receipt: Success) -> dict[str, FigureTaskNames]:
+    plan = view.settled.plan
+    return figure_task_names(plan, (
+        element for key, element in plan.elements.items()
+        if element.request_id == receipt.request.id and (history := view.light.get(key)) is not None
+        and any(result is not None and result.job_id == receipt.attempt for result in (history.result, history.previous))
+    ))
 
 
 class ProjectPlanService:
@@ -776,7 +829,9 @@ class ProjectPlanService:
             request = read_effective_request(receipt, store.get_object)
             if not isinstance(request.spec, RenderRequestSpec):
                 raise ValueError("Expected a saved figure request.")
-            labelled = _figure_task_labels(view, store, receipt, request.spec, store.get_object(content))
+            from feedbax.plot.figure_labels import project_figure_task_labels
+
+            labelled = project_figure_task_labels(store.get_object(content), request.spec.document, _saved_figure_names(view, receipt))
             return SavedLightProduct(labelled, "application/json")
         except (OSError, TypeError, ValueError, KeyError) as error:
             raise JobConflict("The saved product could not be authenticated.") from error
@@ -824,9 +879,10 @@ class ProjectPlanService:
         view, store, receipt = self._saved_light_receipt(project, body.revision, body.job_id, PLOTLY_FIGURE_ROLE)
         try:
             request = read_effective_request(receipt, store.get_object)
-            content = render_saved_figure(store, request, receipt.inputs, mean=body.mean)
-            assert isinstance(request.spec, RenderRequestSpec)
-            return SavedLightProduct(_figure_task_labels(view, store, receipt, request.spec, content), "application/json")
+            content = render_saved_figure(
+                store, request, receipt.inputs, mean=body.mean, task_names=_saved_figure_names(view, receipt),
+            )
+            return SavedLightProduct(content, "application/json")
         except CannotRun as error:
             raise ProjectFolderInvalid(str(error)) from error
         except (OSError, TypeError, ValueError, KeyError) as error:
@@ -878,7 +934,7 @@ class ProjectPlanService:
         """
         from feedbax.web.services.trial_scope import file_value
         from feedbax.web.services.project_folder import preview_authored_files
-        from feedbax.planner.project_plan import compile_project
+        from feedbax.web.services.authored_scope import preview_plan
 
         view = self.read(project_id, revision=body.revision)
         before = view.settled.plan
@@ -924,12 +980,7 @@ class ProjectPlanService:
         file = file_value(address, authored, (*at, "where"), frozen.model_dump(mode="json", exclude_unset=True))
         if selection.checkpoint is None:
             file.patches.extend(file_value(address, authored, (*at, "checkpoint"), "last").patches)
-        after = compile_project(
-            preview_authored_files(project, [file]), readers=view.settled.readers,
-            operations=self.folders.operations, components=self.folders.components,
-            functions=self.folders.functions, python_tasks=self.folders.python_tasks,
-            figure_templates=self.folders.figure_templates,
-        )
+        after = preview_plan(self.folders, view.settled, preview_authored_files(project, [file]))
         selected = {
             run.key: run for run in after.runs
             if (run.key.variant, run.key.step) == (body.variant, body.step)
@@ -1004,19 +1055,23 @@ class ProjectPlanService:
         except JobNotFound:
             return self._retained_evaluation_objective(project_id, body)
         try:
-            _, params, subject = decode_rollout_request(run.request_id, plan.requests[run.request_id])
+            raw = plan.requests[run.request_id]
+            _, params, subject = decode_rollout_request(run.request_id, raw)
             if not isinstance(subject, ProductRef) or not isinstance(subject.select, UpdateSeriesMember):
                 raise JobNotFound(body.job_id)
-            train = decode_request(plan.requests[subject.request_id], plan.documents.__getitem__).spec
-            if not isinstance(train, DocumentTrainingRequestSpec):
-                raise ValueError("Evaluate subject has no authored Objective.")
+            store = ImmutableArtifactBlobProvider(settled.store_path)
+            objective = read_evaluation_objective(decode_evaluation_request(raw), store)
+            if objective is None:
+                train = decode_request(plan.requests[subject.request_id], plan.documents.__getitem__).spec
+                if not isinstance(train, DocumentTrainingRequestSpec):
+                    raise ValueError("Evaluate subject has no authored Objective.")
+                objective = train.trial_documents.objective
             requested = list(subject.select.updates)
-            objective = train.trial_documents.objective
             if isinstance(result, EvaluationResult):
                 series = result.objective_series(requested, objective=objective)
             else:
                 series = live_objective_series(
-                    ImmutableArtifactBlobProvider(settled.store_path),
+                    store,
                     project_id=settled.project_id, job_id=body.job_id, request_id=run.request_id,
                     producer_request=subject.request_id, params=params, requested=requested,
                     objective=objective, observation=result,
@@ -1036,17 +1091,20 @@ class ProjectPlanService:
             if ref is None:
                 raise JobNotFound(body.job_id)
             saved = receipts.read_receipt(ref)
-            _, _, subject = decode_rollout_request(saved.request.id, store.get_object(saved.request.object))
+            raw = store.get_object(saved.request.object)
+            _, _, subject = decode_rollout_request(saved.request.id, raw)
             if not isinstance(subject, ProductRef) or not isinstance(subject.select, UpdateSeriesMember):
                 raise JobNotFound(body.job_id)
             (bound,) = saved.inputs["subject"]
             producer = bound.evaluation_subject
             if producer is None or producer.producer.id != subject.request_id:
                 raise ValueError("Saved Evaluate names a different Train request.")
-            train = receipts.read_request(producer.producer).spec
-            if not isinstance(train, DocumentTrainingRequestSpec):
-                raise ValueError("Evaluate subject has no authored Objective.")
-            objective = train.trial_documents.objective
+            objective = read_evaluation_objective(decode_evaluation_request(raw), store)
+            if objective is None:
+                train = receipts.read_request(producer.producer).spec
+                if not isinstance(train, DocumentTrainingRequestSpec):
+                    raise ValueError("Evaluate subject has no authored Objective.")
+                objective = train.trial_documents.objective
             series = result.objective_series(list(subject.select.updates), objective=objective)
             key = RunKey(body.key.variant, body.key.step, body.key.row)
             return self._name_objective_families(settled, key, subject.request_id, objective, series)
@@ -1062,18 +1120,28 @@ class ProjectPlanService:
         if not families or not series.points:
             return series
         run = settled.plan.row(evaluate)
-        binding = run.inputs.get("subject") if isinstance(run, PlannedRun) else None
-        producer = settled.plan.row(binding.producer) if binding and binding.producer is not None else None
-        if not isinstance(producer, PlannedRun) or producer.request_id != producer_request:
+        if not isinstance(run, PlannedRun):
             return series
-        definition = settled.plan.selected_definitions.get(producer.key)
+        own = "objective" in run.inputs
+        owner = run
+        if not own:
+            binding = run.inputs.get("subject")
+            if binding is None or binding.producer is None:
+                return series
+            owner = settled.plan.row(binding.producer)
+        if not isinstance(owner, PlannedRun) or (not own and owner.request_id != producer_request):
+            return series
+        definition = settled.plan.selected_definitions.get(owner.key)
         if definition is None:
-            selected = self.folders.read_plan(settled.project_id, revision=settled.revision, source_runs=(producer.key,))
-            definition = selected.plan.selected_definitions.get(producer.key)
+            selected = self.folders.read_plan(settled.project_id, revision=settled.revision, source_runs=(owner.key,))
+            definition = selected.plan.selected_definitions.get(owner.key)
         if definition is None:
             return series
-        slots, _ = trial_document_slots(definition.payload)
-        authored = slots.get("objective")
+        if own:
+            authored = definition.input_documents["objective"].payload
+        else:
+            slots, _ = trial_document_slots(definition.payload)
+            authored = slots.get("objective")
         terms = authored.get("terms") if isinstance(authored, dict) else None
         if not isinstance(terms, dict):
             return series
@@ -1399,12 +1467,11 @@ def _evaluation_row(
             if (producer := settled.plan.light_requests.get(source)) is not None:
                 inputs[source] = _light_history(settled, jobs, producer).status
     dependency = _dependency_state(settled.plan, inputs)
-    trials = []
+    trials = run.evaluation_trials
     problem = None
     can_run = False
     try:
-        params, subject = reader.evaluation_parameters(settled.plan, run)
-        trials = list(params.trials)
+        _, subject = reader.evaluation_parameters(settled.plan, run)
         match subject:
             case ProductRef(request_id=request) if planned is None or planned.terminal is None:
                 producers = (request,)
@@ -1630,18 +1697,12 @@ def _definition_change(
     try:
         request = attempt.train_request
         if request is None:
-            relative = training_binding_path(root, attempt.job_id).relative_to(root).as_posix()
-            with completion_file(root, relative) as (stream, _):
-                raw = stream.read()
-            if sha256(raw).hexdigest() != attempt.binding_sha256:
-                raise ValueError("Previous Train binding changed")
-            launch = BoundStudioTrainingJobInput.model_validate_json(raw)
-            if (launch.project_id, launch.request_id, launch.manifest_root) != (
-                settled.project_id, previous.request_id, root,
-            ):
+            if attempt.binding_sha256 is None:
+                raise ValueError("Previous Train lacks a binding digest")
+            binding = read_stored_training_binding(root, attempt.job_id, attempt.binding_sha256)
+            if (binding.project_id, binding.request_id) != (settled.project_id, previous.request_id):
                 raise ValueError("Previous Train binding differs from its saved request")
-            binding = launch.canonical_request
-            request = RequestObject(id=launch.request_id, object=binding.request, documents=binding.documents)
+            request = binding.request
         store = ImmutableArtifactBlobProvider(root)
         old = read_success_request(request, store.get_object)
         if old.id != previous.request_id:

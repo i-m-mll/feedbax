@@ -1,9 +1,9 @@
 """Run a discovered method through saved plans, Host checkpoint stop, and collected Resume."""
 
 from copy import deepcopy
-import json
 import os
 from pathlib import Path
+import sys
 import shutil
 import signal
 
@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.effective_success import EvaluationSubjectValue, success_content_ref
+from feedbax.contracts.effective_success import EvaluationSubjectValue
 from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
 from feedbax.contracts.project import Project
 from feedbax.application.project_writer import dump_text_project
@@ -23,6 +23,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifest
 from feedbax.persistence.train_job import read_train_job
+from feedbax.persistence.train_metrics import metric_segments, read_metric_prefix, train_metrics_ref
 from feedbax.application.composition import load_application
 from feedbax.project_folder import ProjectFolder
 from tests.support import external_method_witness
@@ -135,8 +136,10 @@ def _success(store, row):
 
 
 def _retained_metrics(store, success):
-    (product,) = success.receipt.products["metrics"]
-    return store.get_object(success_content_ref(product.content))
+    history = read_metric_prefix(store, train_metrics_ref(success.receipt), completed=_TOTAL, origin=0)
+    segments = tuple(metric_segments(store, history))
+    tensors = {name: np.concatenate([segment[name] for segment in segments]) for name in segments[0]}
+    return history, tensors
 
 
 def _await_stop_gate(venue, job_id, gate):
@@ -170,7 +173,7 @@ def test_external_adversarial_method_resumes_and_supplies_its_model(request, tmp
     project = "adversarial"
     plan = _write_project(folders, project, tmp_path / "source-results")
     source = ImmutableArtifactBlobProvider(plan.store_path)
-    venue = HostClient(tmp_path / "venue-host")
+    venue = HostClient(tmp_path / "venue-host", interpreter=Path(sys.executable))
     venue_jobs = JobService(venue, registries)
     try:
         venue.policy(compute=1)
@@ -206,7 +209,7 @@ def test_external_adversarial_method_resumes_and_supplies_its_model(request, tmp
             os.kill(venue.ping()["pid"], signal.SIGTERM)
             wait_until(lambda: not venue.address.exists())
 
-    uninterrupted_metrics = _retained_metrics(source, uninterrupted_success)
+    _, uninterrupted_metrics = _retained_metrics(source, uninterrupted_success)
     local_plan = _write_project(folders, project, tmp_path / "local-results")
     destination = ImmutableArtifactBlobProvider(local_plan.store_path)
     local_jobs = JobService(local, registries)
@@ -215,8 +218,8 @@ def test_external_adversarial_method_resumes_and_supplies_its_model(request, tmp
     )
     assert collected.can_resume and collected.job_id == stopped_id
     stopped_entry = read_train_job(destination, stopped_id)
-    assert stopped_entry.metrics is not None
-    prefix_metrics = destination.get_object(stopped_entry.metrics)
+    stopped_prefix = stopped_entry.recovery.metrics_prefix
+    assert stopped_prefix is not None
     shutil.rmtree(source.root)
     attempt = local_jobs.resume(stopped_id, "resume-collected")
     assert attempt.continues == stopped_id and attempt.job_id != stopped_id
@@ -232,14 +235,17 @@ def test_external_adversarial_method_resumes_and_supplies_its_model(request, tmp
     provider = resumed_success.receipt.provider
     assert provider is not None
     assert (provider.distribution, provider.version) == ("managed-method-probe", "0.1")
-    resumed_metrics = _retained_metrics(destination, resumed_success)
-    assert resumed_metrics.startswith(prefix_metrics)
-    assert resumed_metrics == uninterrupted_metrics
-    history = [json.loads(line) for line in uninterrupted_metrics.splitlines()]
-    assert [row["update"] for row in history] == list(range(1, _TOTAL + 1))
-    initial_prices = np.asarray(history[0]["metrics"]["price"])
-    assert initial_prices.shape == (_REPLICATES,) and initial_prices[0] != initial_prices[1]
-    assert np.all(np.asarray(history[-1]["metrics"]["price"]) > initial_prices)
+    resumed_history, resumed_metrics = _retained_metrics(destination, resumed_success)
+    assert any(ref == stopped_prefix for ref, _ in resumed_history.chunks)
+    assert resumed_metrics.keys() == uninterrupted_metrics.keys()
+    for path, original in uninterrupted_metrics.items():
+        np.testing.assert_array_equal(resumed_metrics[path], original)
+    prices = uninterrupted_metrics[("price",)]
+    assert prices.shape == (_TOTAL, _REPLICATES) and prices[0, 0] != prices[0, 1]
+    assert np.all(prices[-1] > prices[0])
+    narrow = uninterrupted_metrics[("narrow_price",)]
+    assert narrow.dtype == np.dtype("float32")
+    np.testing.assert_array_equal(narrow, prices.astype("bfloat16").astype(np.float32))
 
     events = local.events(projects=(local_plan.project_id,))["events"]
     live = [
@@ -252,7 +258,7 @@ def test_external_adversarial_method_resumes_and_supplies_its_model(request, tmp
     last_live = live[-1]["data"]
     losses = np.asarray(last_live["metrics"]["losses"])
     assert losses.shape == (_REPLICATES, 2)
-    np.testing.assert_array_equal(losses, history[last_live["completed_updates"] - 1]["metrics"]["losses"])
+    np.testing.assert_array_equal(losses, uninterrupted_metrics[("losses",)][last_live["completed_updates"] - 1])
     assert np.any(losses[:, 1] > losses[:, 0])
     terminal = next(event for event in events if event["job_id"] == attempt.job_id and event["kind"] == "terminal")
     assert live[-1]["cursor"] < terminal["cursor"]

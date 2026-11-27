@@ -337,18 +337,6 @@ def _detach_with_broken_reader(studio):
     assert any(problem["path"] == "payload.trial_documents.model" for problem in view["problems"])
 
 
-def _change_key(studio):
-    edit = studio.member(kind="change_key", family="documents", member="model", key="arm")
-    reopened = studio.reopen(edit["snapshot"], "document", "arm")
-    authored = reopened["project"]
-    assert "model" not in authored["documents"]
-    assert authored["documents"]["arm"] == studio.before["project"]["documents"]["model"]
-    assert authored["documents"]["heavy"]["base"] == {"document": "arm"}
-    assert authored["steps"]["fee"]["base"]["inline"]["trial_documents"]["model"] == {"document": "arm"}
-    assert authored["steps"]["check"]["base"]["inline"]["trial_documents"]["model"] == {"document": "heavy"}
-    assert not edit["problems"]
-
-
 @pytest.mark.parametrize(("binding", "document"), [
     ("python_task", "simple-reaches-task"),
     ("task", "simple-reaches-objective"),
@@ -383,7 +371,6 @@ def test_model_projection_refuses_a_wrong_trial_document_kind(tmp_path, binding,
     pytest.param(_sweep_project, _missing_sweep_target, id="missing-sweep-target"),
     pytest.param(_set_project, _empty_required_set, id="empty-required-set"),
     pytest.param(_based_project, _detach_with_broken_reader, id="detach-broken-reader"),
-    pytest.param(_based_project, _change_key, id="change-key-keeps-references"),
 ])
 def test_studio_edit_is_written_and_reopened_at_its_authored_place(tmp_path, monkeypatch, seed, witness):
     """Catch a command that refuses an editable value, reports only a preview Problem, or loses its place on reopen."""

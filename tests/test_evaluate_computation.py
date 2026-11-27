@@ -5,10 +5,12 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
+import logging
 import sys
 from time import time_ns
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -19,6 +21,8 @@ from feedbax.contracts.expression_values import CallValue, LiteralValue
 from feedbax.contracts.live_evaluate import EVALUATE_DRIVER, ScoredEvaluationPoint, require_evaluation_coverage
 from feedbax.contracts.model_input import InitialModelSource, encode_document_input
 from feedbax.contracts.receipt_validity import CheckOutcome, CodeReason, ValidityAssessment, ValidityCheckEvidence
+from feedbax.contracts.project import Project
+from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.rollout import ResolvedRolloutMember, RolloutParameters
 from feedbax.dataset import Dataset, Variable
 from feedbax.host.source_roster import SourceRoster
@@ -30,10 +34,14 @@ from feedbax.host.evaluate_computation import EvaluationComputation, RolloutExec
 from feedbax.host import evaluate_worker
 from feedbax.host.evaluate_worker import _lower_rollouts, _prepare_initial_rollout, _rollouts, _scored_product
 from feedbax.validity.admission import decide_validity, observe_differences
-from feedbax.validity.computation import compare_computation
+from feedbax.planner.project_plan import compile_project
+from feedbax.runtime._graph_key_schedule import derive_key, map_trial_samples
+from feedbax.tasks.document import DocumentTask
+from feedbax.validity.computation import _walk_operations, compare_computation
 from feedbax.validity.recording import WorkerRecorder, numerical_work, record_computation
 from feedbax.validity.source import source_catalog
 from tests.test_document_train_pair import authored_documents
+from tests.test_trial_set_fields import _conditioned_project
 
 
 def test_evaluate_driver_transcript():
@@ -77,7 +85,7 @@ def initial_rollout(tmp_path):
         refs[role], raw = encode_document_input(document)
         store.store_object(raw)
     params = RolloutParameters(
-        trials=task.condition_ids[:2], seed=29, trial_policy="paired", variation=(),
+        trial_set={"kind": "conditions", "ids": task.condition_ids[:2]}, seed=29, trial_policy="paired", variation=(),
         input_bindings={"task-input": "target_pos"},
     )
 
@@ -90,6 +98,97 @@ def initial_rollout(tmp_path):
         return _prepare_initial_rollout(selected, params, registry=load_application().bundle, store=store)
 
     return store, params, prepare
+
+
+@pytest.fixture
+def placed_trial_rollout(tmp_path):
+    _, raw = _conditioned_project({"kind": "weighted", "none": 0})
+    raw["documents"]["task"]["payload"]["validation_trials"] = {"reach": {
+        "label": "Reach", "over": {"draw": "0..63"},
+        "variables": {"start": "polar(0.1 m, draw * 5°)"},
+        "epoch_steps": {"hold": "1 + draw % 4"},
+    }}
+    plan = compile_project(Project.model_validate(raw))
+    assert not plan.diagnostics, plan.diagnostics
+    (run,) = plan.runs
+    assert not run.problems, run.problems
+    documents = decode_request(plan.requests[run.request_id], plan.documents.__getitem__).spec.trial_documents
+    assert sum(variable.set_choices is not None for variable in documents.task.variables) == 2
+    store = ImmutableArtifactBlobProvider(tmp_path / "store")
+    refs = {}
+    for role, document in {
+        "subject": InitialModelSource(document=documents.model, seed=19),
+        "task": documents.task,
+        "objective": documents.objective,
+    }.items():
+        refs[role], encoded = encode_document_input(document)
+        store.store_object(encoded)
+    params = RolloutParameters(
+        trial_set={"kind": "every_condition"}, seed=29, trial_policy="paired", variation=(),
+        input_bindings=dict(documents.input_bindings),
+    )
+    prepared = _prepare_initial_rollout(refs, params, registry=load_application().bundle, store=store)
+    assert len(prepared.member.trials) == 64
+    return store, prepared
+
+
+def test_placed_trial_rollout_program_has_the_same_operation_count_for_eight_and_sixty_four_trials(
+    placed_trial_rollout,
+):
+    _, prepared = placed_trial_rollout
+    op_counts = []
+    for trial_count in (8, 64):
+        scorer = replace(prepared.scorer, trials=prepared.scorer.trials[:trial_count])
+        (call,) = _lower_rollouts(
+            prepared, lambda: False, consume=lambda _, lowered: lowered,
+            kernel=scorer.kernel(capture_state=prepared.layout.capture),
+        )
+        module = call.lowered.compiler_ir(dialect="stablehlo")
+        op_counts.append(sum(op.name.startswith("stablehlo.") for op in _walk_operations(module.operation)))
+    logging.getLogger(__name__).info("StableHLO operations for 8 and 64 trials: %s", op_counts)
+    assert op_counts[0] == op_counts[1], op_counts
+
+
+def test_mapped_evaluate_preserves_exact_rollout_values_but_changes_the_recorded_program(
+    placed_trial_rollout, monkeypatch,
+):
+    store, prepared = placed_trial_rollout
+    scorer = replace(prepared.scorer, trials=prepared.scorer.trials[:8])
+
+    def record():
+        computation = EvaluationComputation(store)
+        (call,) = _lower_rollouts(
+            prepared, lambda: False, consume=lambda _, lowered: lowered,
+            kernel=scorer.kernel(capture_state=prepared.layout.capture),
+        )
+        result = RolloutExecutables().run(call)
+        computation.observe(call)
+        computation.observe_output(call.slot, result)
+        return computation.snapshot()
+
+    def scalar_sampling(task, parameters, *, key, trial_ids):
+        assert isinstance(task, DocumentTask)
+        keys = jnp.stack([derive_key(key, "evaluate-trial", trial) for trial in trial_ids])
+        indices = tuple(task.condition_ids.index(trial) for trial in trial_ids)
+        batch = jax.tree.map(
+            lambda column: jnp.stack([jnp.asarray(column[index]) for index in indices]), task.validation_rows,
+        )
+        trials = map_trial_samples(
+            lambda item: task.sample(item[0]._replace(fields=parameters.fields), key, item[1]),
+            (batch, keys), keys,
+        )
+        return trials, keys
+
+    with monkeypatch.context() as patch:
+        patch.setattr("feedbax.execution.trial_execution.sample_evaluation_trials", scalar_sampling)
+        former = record()
+    current = record()
+    assert isinstance(former.prefix, EvaluatePrefix)
+    assert current.starts == former.starts
+    assert current.prefix == former.prefix
+    changed = compare_computation(former, current)
+    assert isinstance(changed, ComputationDifferent)
+    assert [(change.kind, change.slots) for change in changed.changes] == [("program", ("/initial/0",))]
 
 
 def test_recorded_trial_matches_preview_and_its_weighted_steps_reduce(initial_rollout, tmp_path):
@@ -108,8 +207,11 @@ def test_recorded_trial_matches_preview_and_its_weighted_steps_reduce(initial_ro
     objective = objective.model_copy(update={
         "terms": tuple(term.model_copy(update={"weight": ramp}) for term in objective.terms),
     })
+    prepared = prepare(objective_override=objective)
+    assert params.condition_id() == "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+    assert prepared.member.task == "d0bc2f7ab24dfb2abbf18eb272d1b4f32552f637daf0a326a5d2eb7c97c94f11"
     result = _rollouts(
-        prepare(objective_override=objective), params, lambda: False, update_axis=None,
+        prepared, params, lambda: False, update_axis=None,
         computation=EvaluationComputation(store), executables=RolloutExecutables(),
     )
     assert result is not None
@@ -128,7 +230,7 @@ def test_recorded_trial_matches_preview_and_its_weighted_steps_reduce(initial_ro
             assert response.status_code == 200, response.text
             return [TrialRecord.model_validate(row) for row in response.json()["drawn"]["trials"]]
 
-        previews = sample({"evaluation_trials": list(params.trials)})
+        previews = sample({"evaluation_trials": list(prepared.member.trials)})
         (nominal,) = sample({"nominal": True})
 
     def check_weight_on_clock(trial):
@@ -246,7 +348,7 @@ def test_measures_share_post_step_velocity_and_record_its_origin_once(tmp_path):
         refs[role], blob = encode_document_input(document)
         store.store_object(blob)
     params = RolloutParameters(
-        trials=task.condition_ids[:2], seed=29, trial_policy="paired", variation=(),
+        trial_set={"kind": "conditions", "ids": task.condition_ids[:2]}, seed=29, trial_policy="paired", variation=(),
         input_bindings={"target_pos": "target_pos"},
     )
     bundle = load_application().bundle
@@ -272,7 +374,7 @@ def test_measures_share_post_step_velocity_and_record_its_origin_once(tmp_path):
         layout = RecordedTrialLayout.model_validate(recorded.descriptor.attrs["trial_record"])
         assert layout.observations == {addr: field}
         assert not any(name.startswith("/v1/model/output/") for name in recorded.descriptor.variables)
-        for index, trial in enumerate(params.trials):
+        for index, trial in enumerate(prepared.member.trials):
             selection = (0, index)
             restored = read_trial_record(recorded, trial, selection, layout)
             raw_velocity = recorded.data(field, selection)
@@ -416,7 +518,7 @@ def test_equal_rollout_check_preserves_protected_wrapper_staleness(tmp_path, ini
 
 def test_live_checkpoint_preserves_the_replica_coordinate_and_mean(tmp_path):
     store = ImmutableArtifactBlobProvider(tmp_path)
-    params = RolloutParameters(trials=("0",), seed=17, trial_policy="paired", variation=())
+    params = RolloutParameters(trial_set={"kind": "sample", "count": 1}, seed=17, trial_policy="paired", variation=())
     dataset = Dataset.from_arrays(
         {"objective/total": Variable(np.asarray([[[1.0], [3.0]]]), ("update", "replicate", "condition"))},
         coords={
@@ -427,7 +529,7 @@ def test_live_checkpoint_preserves_the_replica_coordinate_and_mean(tmp_path):
     )
     states = publish_dataset(store, dataset)
     member = ResolvedRolloutMember(
-        coordinate=4, model_tree="1" * 64, model="2" * 64, task="3" * 64, trials=params.trials,
+        coordinate=4, model_tree="1" * 64, model="2" * 64, task="3" * 64, trials=("0",),
         replica_ids=("A", "B"),
     )
     point = ScoredEvaluationPoint(

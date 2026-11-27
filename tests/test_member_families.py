@@ -16,7 +16,7 @@ from tests.test_document_train_pair import authored_documents, document_project
 
 def _shift_entry(last):
     return {
-        "label": "Shift {n}", "over": {"n": f"0..{last}"},
+        "label": "Shift", "over": {"n": f"0..{last}"},
         "task_variables": {"amount": {"label": "Amplitude", "type": {"base": "real"}, "value": "n + 1"}},
     }
 
@@ -40,7 +40,8 @@ def test_set_family_size_depends_on_the_rule_digits_and_first_read_stays_small()
 def test_family_combines_in_order_and_addresses_a_collision_at_the_stored_member():
     family = SetEntry.model_validate({
         **_shift_entry(1),
-        "label": "Shift {n} {{toward}} {side}",
+        "label": "Shift toward each side",
+        "member_label": "Shift {n} {{toward}} {side}",
         "over": {"n": "-1..0", "side": {"left": {"value": -1, "label": "Left"}, "right": 1}},
         "combination": "zip",
     })
@@ -55,11 +56,22 @@ def test_family_combines_in_order_and_addresses_a_collision_at_the_stored_member
     )
 
 
+def test_family_name_keeps_braces_and_template_errors_point_to_the_member_template():
+    family = SetEntry.model_validate(_shift_entry(1) | {"label": "Shift {n}"})
+    names = {member.key: member.value.label for member in expand_members({"shift": family})}
+    assert names == {"shift-0": "Shift {n} 0", "shift-1": "Shift {n} 1"}
+
+    bad = family.model_copy(update={"member_label": "Shift {unknown}"})
+    with pytest.raises(FamilyProblem, match="No family index 'unknown'") as error:
+        tuple(expand_members({"shift": bad}))
+    assert (error.value.source_key, error.value.path) == ("shift", ("member_label",))
+
+
 def _decoded(raw):
     plan = compile_project(Project.model_validate(raw))
     assert not plan.diagnostics, plan.diagnostics
     assert all(not row.problems for row in plan.rows), plan.rows
-    return {
+    return plan, {
         run.key.step: decode_request(plan.requests[run.request_id], plan.documents.__getitem__).spec for run in plan.runs
     }
 
@@ -68,26 +80,31 @@ def test_evaluate_selects_a_validation_family_after_crossing_a_listed_set_family
     raw = document_project(authored_documents(), evaluation=True)
     task = raw["documents"]["task"]["payload"]
     original = deepcopy(next(iter(task["validation_trials"].values())))
-    task["validation_trials"] = {"reach": original | {"label": "Reach {k}", "over": {"k": "0..2"}}}
+    task["validation_trials"] = {"reach": original | {"label": "Reach", "over": {"k": "0..2"}}}
     raw["documents"]["bank"] = {
         "label": "Loads", "schema": SET_DOCUMENT_SCHEMA_ID,
         "payload": {"entries": {"shift": _shift_entry(1)}},
     }
-    raw["steps"]["train"]["set_fields"] = {"case": {"axis": {"set": "bank"}, "sampling": {"kind": "listed"}}}
+    for step in ("train", "baseline"):
+        raw["steps"][step]["set_fields"] = {"case": {"axis": {"set": "bank"}, "sampling": {"kind": "listed"}}}
     params = raw["steps"]["baseline"]["base"]["inline"]["params"]
     params["trial_set"] = {"kind": "conditions", "ids": ["reach"]}
     params["variation"] = [{"op": "replace", "path": "task.epochs.hold.end.length", "value": "6 st"}]
-    specs = _decoded(raw)
+    plan, specs = _decoded(raw)
     expected = [f"reach-{k}--case=shift-{n}" for k in range(3) for n in range(2)]
     assert list(specs["train"].trial_documents.task.condition_ids) == expected
-    assert specs["baseline"].params["trials"] == expected
+    assert specs["baseline"].params["trial_set"] == {"kind": "conditions", "ids": ["reach"]}
+    (check,) = (run for run in plan.runs if run.key.step == "baseline")
+    assert check.evaluation_trials == tuple(expected)
 
     params["variation"].append({
         "op": "replace", "path": "task.validation_trials.reach.over.k", "value": "0..1",
     })
-    narrower = _decoded(raw)
+    plan, narrower = _decoded(raw)
     assert list(narrower["train"].trial_documents.task.condition_ids) == expected
-    assert narrower["baseline"].params["trials"] == expected[:4]
+    assert narrower["baseline"].params["trial_set"] == {"kind": "conditions", "ids": ["reach"]}
+    (check,) = (run for run in plan.runs if run.key.step == "baseline")
+    assert check.evaluation_trials == tuple(expected[:4])
 
 
 def test_set_family_row_retains_its_authored_entry_when_it_only_adds_task_variables():
@@ -112,7 +129,8 @@ def test_set_weight_defaults_to_the_family_and_can_name_one_generated_value():
     raw["steps"]["train"]["set_fields"] = {"case": {"axis": {"set": "bank"}, "sampling": {
         "kind": "weighted", "weights": {"shift": 3, "shift-1": 5},
     }}}
-    task = _decoded(raw)["train"].trial_documents.task
+    _, specs = _decoded(raw)
+    task = specs["train"].trial_documents.task
     selection = next(variable for variable in task.variables if variable.id == "case")
     assert isinstance(selection.value, DrawValue)
     assert selection.value.weights == (1, 3, 5)

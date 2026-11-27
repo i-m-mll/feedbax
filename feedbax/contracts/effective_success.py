@@ -8,8 +8,6 @@ from typing import Annotated, Literal
 from pydantic import AwareDatetime, Field, JsonValue, model_validator
 
 from feedbax.contracts.artifact_custody import (
-    CONTENT_OBJECT_REF_PREFIX,
-    CONTENT_TREE_REF_PREFIX,
     ContentObjectRef,
     ContentTreeRef,
 )
@@ -280,21 +278,22 @@ class Success(ReferenceValue):
             roles = {"subject": subject[0].content.media_type, "task": TASK_INPUT_MEDIA_TYPE} if initial else {}
             if "objective" in inputs:
                 roles["objective"] = OBJECTIVE_INPUT_MEDIA_TYPE
+            valid_documents = inputs.keys() == {"subject", *roles} and all(
+                len(inputs[role]) == 1 and inputs[role][0].content.media_type == media_type
+                and not inputs[role][0].content.tree and inputs[role][0].selection is None
+                for role, media_type in roles.items()
+            )
             if initial:
-                valid = not projected and inputs.keys() == roles.keys() and all(
-                    len(inputs[role]) == 1 and inputs[role][0].content.media_type == media_type
-                    and not inputs[role][0].content.tree and inputs[role][0].selection is None
-                    for role, media_type in roles.items()
-                )
+                valid = not projected
             elif synthesized:
                 valid = (
-                    not projected and inputs.keys() == {"subject"}
+                    not projected
                     and subject[0].selection is not None and subject[0].selection.member == "model"
                 )
             else:
-                valid = projected == ["subject"] and inputs.keys() == {"subject"} and len(subject) == 1
+                valid = projected == ["subject"] and len(subject) == 1
             if (
-                self.evaluation_manifest is None or not valid
+                self.evaluation_manifest is None or not valid or not valid_documents
                 or not self.request.id.startswith("evaluate:") or set(self.products) != {"states"}
                 or len(self.products["states"]) != 1
             ):
@@ -353,15 +352,9 @@ def decode_success_index(value: dict[str, JsonValue] | None) -> SuccessIndex:
 
 def success_content_ref(content: ContentRef) -> ContentObjectRef | ContentTreeRef:
     """Project receipt content to its exact canonical Store reference."""
-    object_ref = ContentObjectRef(
-        object_id=CONTENT_OBJECT_REF_PREFIX + content.sha256,
-        sha256=content.sha256,
-        size_bytes=content.size,
-    )
+    object_ref = ContentObjectRef((content.sha256, content.size))
     if content.tree:
-        return ContentTreeRef(
-            tree_id=CONTENT_TREE_REF_PREFIX + content.sha256, descriptor=object_ref
-        )
+        return ContentTreeRef(descriptor=object_ref)
     return object_ref
 
 

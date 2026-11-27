@@ -131,8 +131,9 @@ class StudioFieldFunction(StrictModel):
 
     id: str
     signature: str
-    label: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    label: str = Field(pattern=r"\S")
     parameters: tuple[FunctionParameter, ...] = ()
+    variadic_parameter: FunctionParameter | None = Field(default=None, exclude_if=lambda value: value is None)
     display_class: FunctionClass
     min_args: int
     max_args: int | None

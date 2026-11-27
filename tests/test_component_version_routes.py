@@ -15,7 +15,7 @@ from tests.support.component_owners import register_owners
 def test_component_migration_chain_validates_only_at_current_endpoint():
     class ChainGain(Component):
         gain: float
-        ports: ClassVar = Ports({"input": PortType()}, {"output": PortType()})
+        ports: ClassVar = Ports({"input": PortType(label="Input")}, {"output": PortType(label="Output")})
         component_history = History(
             Change(2, migrate=lambda params: {"intermediate_value": params["scale"] * 2}),
             Change(3, migrate=lambda params: {"gain": params["intermediate_value"] + 1}),
@@ -43,7 +43,7 @@ def test_affine_composer_integer_revisions_reach_current_contract(revision):
 def test_integer_history_rename_and_namespace_reservations():
     class CurrentName(Component):
         gain: float = 2.0
-        ports: ClassVar = Ports({"input": PortType()}, {"output": PortType()})
+        ports: ClassVar = Ports({"input": PortType(label="Input")}, {"output": PortType(label="Output")})
         component_history = History(Change(2, renamed_from="PreviousName"))
 
         def __call__(self, inputs, state, *, key):

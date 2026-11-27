@@ -22,7 +22,7 @@ from feedbax.planner.project_plan import RunKey
 from feedbax.host import HostError
 from feedbax.host.job_completion import verify_bound_training_completion
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
+from feedbax.persistence.canonical_train import StoredTrainBinding
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectRevisionConflict
 from tests.support.host import admit, held_until_released, run_job, token, wait_until
@@ -163,7 +163,7 @@ def test_saved_train_read_can_include_the_settled_window_map(host, tmp_path, mon
         "label": "Report",
         "kind": "report", "base": {"inline": {}}, "inputs": {"source": {"step": "evaluate"}},
     }
-    data["steps"]["broken"] = {"label": "Broken", "kind": "train", "base": {"document": "missing"}}
+    data["steps"]["broken"] = {"label": "Broken", "kind": "train", "base": {"document": "gone-training"}}
     data["steps"]["invalid"] = {"label": "Invalid", "kind": "train", "base": {"inline": {}}}
     trial = data["steps"]["fit"]["base"]["inline"]["trial_documents"]
     data["documents"]["unscored"] = copy.deepcopy(data["documents"][trial["objective"]["document"]])
@@ -188,7 +188,7 @@ def test_saved_train_read_can_include_the_settled_window_map(host, tmp_path, mon
     window = response.pop("window_map")
     assert response == old.json()
     assert set(response) == {"revision", "rows"}
-    assert window["variants"] == ["default"]
+    assert window["variants"] == [{"id": "default", "label": "Default"}]
     trials = data["documents"]["simple-reaches-task"]["payload"]["validation_trials"]
     trial_names = [{"id": id, "name": trial["label"]} for id, trial in trials.items()]
     assert {
@@ -229,10 +229,8 @@ def test_saved_train_read_can_include_the_settled_window_map(host, tmp_path, mon
     row = next(item for item in window["rows"] if item["key"] == fit_a)
     assert row["coordinates"]["seed"]["label"] == "11"
     assert {item["key"]["step"] for item in response["rows"]} == {"fit", "unscored"}
-    assert any(
-        (problem["step"], problem["code"]) == ("broken", "missing_document")
-        for problem in window["problems"]
-    )
+    [gone] = [problem for problem in window["problems"] if (problem["step"], problem["code"]) == ("broken", "missing_document")]
+    assert "gone-training" not in gone["detail"] and "gone-training" not in str(gone["place"])
     (unscored,) = (problem for problem in window["problems"] if problem["step"] == "unscored")
     assert unscored["place"] == {"part": "objective", "document": "unscored"}
     assert not (root / "results").exists()
@@ -386,10 +384,10 @@ def test_plan_joins_exact_train_attempts_and_receipts_across_reload(host, tmp_pa
             path = canonical_manifest_path("TrainingRunManifest", receipt.manifest_id, root=store)
             raw = path.read_bytes()
             assert sha256(raw).hexdigest() == receipt.manifest_sha256
-            worker_binding = BoundStudioTrainingJobInput.model_validate_json(
+            worker_binding = StoredTrainBinding.model_validate_json(
                 (store / "checkpoints" / attempt_id / "binding.json").read_bytes()
             )
-            assert (worker_binding.project_id, worker_binding.manifest_root) == (opened["project_id"], store)
+            assert worker_binding.project_id == opened["project_id"]
             assert worker_binding.request_id == request_id
             provider = ImmutableArtifactBlobProvider(store)
             assert provider.get_object(worker_binding.canonical_request.request) == request_bytes

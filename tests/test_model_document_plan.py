@@ -270,6 +270,7 @@ def test_a_projected_delay_carries_its_conversion_to_the_other_time_unit(tmp_pat
         projected = client.post(url + "/model/projection", json={"revision": revision, "document": "reach-model"})
         assert projected.status_code == 200, projected.text
         assert projected.json()["delay_steps"][ModelAddress.model_validate(owner).to_text()] == delay_steps
+        assert projected.json()["step_seconds"] == {"0.02 s": 0.02, "0.01 s": 0.01}[step]
 
 
 def test_intervention_window_field_edits_and_sweeps_in_the_authored_unit(tmp_path):
@@ -1234,6 +1235,21 @@ def _use_initial_evaluation(raw):
     evaluation["base"]["inline"]["params"]["input_bindings"] = dict(trial["input_bindings"])
 
 
+def test_a_memoized_plan_relowers_an_initial_evaluate_whose_documents_changed():
+    """Catch an initial-Model Evaluate reused from the memo after the Task or Model it reads was edited."""
+    raw = _model_project()
+    _use_initial_evaluation(raw)
+    memo = ProjectPlanMemo()
+    compile_project(Project.model_validate(raw), memo=memo)
+    for change in (
+        lambda: raw["documents"]["task"]["payload"]["variables"]["start"].update(value="[U(-0.2, 0.5), U(-0.3, 0.45)]"),
+        lambda: raw["documents"]["reach-model"]["payload"].update(step_seconds="0.02 s"),
+    ):
+        change()
+        project = Project.model_validate(raw)
+        assert compile_project(project, memo=memo) == compile_project(project)
+
+
 def test_plan_reports_all_authored_graph_problems_for_train_and_initial_evaluate():
     """Catch a dangling wire in an invalid Model masking an independently repairable wire."""
     raw = _model_project()
@@ -1642,8 +1658,8 @@ def test_an_evaluate_attachment_for_selected_runs_changes_only_their_request(tmp
 
 
 # Equivalent stored edits retain these managed requests with key-based external Model ports.
-_VARIANT_WIRE = "evaluate:ba2ddd696cc5f047e1689550c2159a01611129e43026f58bba1a1764b31b66ee"
-_VARIANT_FIELD = "evaluate:6c5003818aa7029cf466845c7e7e7a6063862914b6b8a5c775533cf1e8d1b0c4"
+_VARIANT_WIRE = "evaluate:9639be2fd8770cf032a7055146cfed2018d865dbddc07f8cd031d1eeed9e8805"
+_VARIANT_FIELD = "evaluate:a24a3598edd4ec0128bf40247db6cba2095d73b6054dc5ebcf0db4f925759da6"
 
 
 @pytest.mark.parametrize(("operation", "expected"), [
@@ -2069,14 +2085,15 @@ def test_shipped_reaching_matches_the_original_plant_feedback():
 def test_discrete_mechanics_feedback_reads_start_state_with_exact_delay(kind):
     initial = 3
     steps = 10
+    # LinearStateSpace authors continuous dynamics; with a one-second step, Euler
+    # discretizes A=0, B=1 to the same x' = x + u that the structural plant states directly.
     fields = {
-        "A": [[1.0]], "B": [[1.0]], "initial_state": [float(initial)],
-        "pos_slice": [0, 1], "vel_slice": [0, 1],
+        "initial_state": [float(initial)], "pos_slice": [0, 1], "vel_slice": [0, 1],
+        **({"A": [[1.0]], "B": [[1.0]], "delta_A": [[0.0]]} if kind == "StructuralLinearStateSpace"
+           else {"A": [[0.0]], "B": [[1.0]], "discretization": "euler"}),
     }
-    if kind == "StructuralLinearStateSpace":
-        fields["delta_A"] = [[0.0]]
     payload = {
-        "step_seconds": 0.01,
+        "step_seconds": 1.0,
         "ports": {"outputs": [_port("after", "after", shape=[1]), _port("read", "read", shape=[1])]},
         "interior": {
             "components": {
@@ -2124,13 +2141,20 @@ def test_discrete_mechanics_feedback_reads_start_state_with_exact_delay(kind):
 def test_discrete_mechanics_effector_reads_start_velocity_in_curl_loop(kind):
     period = 0.125
     initial = [0.5, -0.25, 1.0, 2.0]
-    fields = {
-        "A": [[1, 0, period, 0], [0, 1, 0, period], [0, 0, 1, 0], [0, 0, 0, 1]],
-        "B": [[0, 0], [0, 0], [period, 0], [0, period]],
-        "initial_state": initial,
-    }
     if kind == "StructuralLinearStateSpace":
-        fields["delta_A"] = np.zeros((4, 4)).tolist()
+        fields = {
+            "A": [[1, 0, period, 0], [0, 1, 0, period], [0, 0, 1, 0], [0, 0, 0, 1]],
+            "B": [[0, 0], [0, 0], [period, 0], [0, period]],
+            "delta_A": np.zeros((4, 4)).tolist(),
+        }
+    else:
+        # Continuous point mass; Euler at the model step gives the discrete matrices above.
+        fields = {
+            "A": [[0, 0, 1, 0], [0, 0, 0, 1], [0, 0, 0, 0], [0, 0, 0, 0]],
+            "B": [[0, 0], [0, 0], [1, 0], [0, 1]],
+            "discretization": "euler",
+        }
+    fields["initial_state"] = initial
     document = ModelDocument.model_validate({
         "step_seconds": period,
         "ports": {"outputs": [_port("state", "state", shape=[4])]},
@@ -2300,7 +2324,10 @@ def test_three_level_model_train_evaluate_and_rename_current(host, tmp_path, cap
     trained = finished(train_job)
     assert trained["state"] == "succeeded", trained.get("outcome")
     checkpoint = PublishedTrainingCheckpoint.model_validate(trained["outcome"]["completion"]["checkpoint"])
-    slot = read_method_checkpoint(checkpoint.checkpoint_root, checkpoint.pointer, components=new_application_registry_bundle().components).model
+    slot = read_method_checkpoint(
+        checkpoint.checkpoint_root, checkpoint.pointer, components=new_application_registry_bundle().components,
+        model_store=ImmutableArtifactBlobProvider(plan.store_path),
+    ).model
     assert slot is not None
     restored = slot.restore()
     assert restored.input_shapes == {"task-input": (2,)}

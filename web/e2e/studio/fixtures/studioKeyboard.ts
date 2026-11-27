@@ -1,7 +1,9 @@
-import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Locator, type Page, type Request } from '@playwright/test';
 import { studioName } from '../../../src/components/activity/studioVocabulary';
 import type { ProjectWindowView } from '../../../src/features/projectWindow/projectWindowState';
-import type { StudioProjectDocument, StudioProjectSnapshot } from '../../../src/generated/studioContracts';
+import type {
+  NamedFileCreation, StudioProjectCreateFiles, StudioProjectDocument, StudioProjectSnapshot,
+} from '../../../src/generated/studioContracts';
 import { popupListbox } from './controls';
 
 export async function tabTo(page: Page, target: Locator, limit = 100) {
@@ -128,15 +130,20 @@ export function post(page: Page, path: string) {
   return page.waitForResponse((response) => response.request().method() === 'POST' && new URL(response.url()).pathname === path);
 }
 
+/** The files a POST to a project's `/files` creates. */
+export function createdFiles(request: Request): NamedFileCreation[] {
+  return (request.postDataJSON() as StudioProjectCreateFiles).files;
+}
+
 export async function readSaved(request: APIRequestContext, projectPath: string) {
   const response = await request.get(projectPath);
   expect(response.ok(), await response.text()).toBe(true);
   return await response.json() as StudioProjectSnapshot;
 }
 
-/** Selects a row of the Model drawer's Outline by keyboard: Tab into the tree, then type the row's first word. */
+/** Selects a row of the Model drawer's Outline by keyboard: Tab into the row's group, then type the row's first word. */
 export async function chooseOutlineRow(page: Page, row: Locator, name: string) {
-  const tree = page.getByRole('complementary', { name: 'Details Drawer', exact: true }).getByRole('tree', { name: 'Outline', exact: true });
+  const tree = row.locator('xpath=ancestor::*[@role="tree"][1]');
   await tabTo(page, tree.locator('[role="treeitem"][tabindex="0"]'));
   await page.keyboard.type(name.split(' ')[0]);
   await expect(row).toHaveAttribute('aria-selected', 'true');

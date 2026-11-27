@@ -135,8 +135,11 @@ class ModelRegistryPorts:
         ):
             for port in ports:
                 spec = type_map.get(port)
-                if spec and spec.kind == "conserving":
-                    result["physical", port] = Port(spec.physical_domain)
+                if spec is None:
+                    assert policy is not None and dynamic is not None
+                    spec = policy.port_type_at(dynamic, direction, port)
+                if spec.kind == "conserving":
+                    result["physical", port] = Port(spec.physical_domain, label=spec.label)
                     continue
                 dimension = _component_port_dimension(
                     component_type=type_id, node_params=params, port=port, direction=direction,
@@ -144,12 +147,13 @@ class ModelRegistryPorts:
                 if direction == "input" and derives_input_width(type_id, port):
                     shape = (None,)
                 else:
-                    shape = dimension["shape"] if dimension is not None else spec.shape if spec else None
+                    shape = dimension["shape"] if dimension is not None else spec.shape
                 result[direction, port] = Port(
                     SignalType(
-                        base=spec.dtype if spec else None,
+                        base=spec.dtype,
                         shape=tuple(shape) if shape is not None else None,
                     ),
                     reads_state_only=direction == "output" and port in declaration.compiler.state_only_outputs,
+                    label=spec.label,
                 )
         return result

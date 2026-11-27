@@ -20,7 +20,7 @@ from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.desktop.__main__ import _register_stop
 from feedbax.desktop.activity import register_activity
 from feedbax.host import HostClient, Job
-from feedbax.host.protocol import AdmissionItem
+from feedbax.host.records import AdmissionItem
 from feedbax.web.app import create_app
 from tests.support import minimal_worker
 from tests.support.managed_train_fixture import managed_train_project
@@ -205,7 +205,7 @@ def test_background_observation_does_not_start_an_idle_host(tmp_path, monkeypatc
             "after": None, "cursor": None, "count": 0, "terminal": None, "window": None,
         }
         assert control.post(f"{ACTIVITY}/stop", json={"mode": "checkpoint"}).json() == []
-        assert not HostClient(root).address.exists()
+        assert not HostClient(root, interpreter=None).address.exists()
 
 
 @pytest.mark.round(
@@ -316,7 +316,7 @@ def test_interrupted_owned_host_leaves_the_running_train_resumable_on_the_next_h
     runtime = os.path.realpath(sys.executable)
     release = Path(runtime).parent.parent
     monkeypatch.setenv("FEEDBAX_DESKTOP_RELEASE_ROOT", str(release))
-    host = HostClient(private_hosts / "host")
+    host = HostClient(private_hosts / "host", interpreter=Path(sys.executable))
     owner = host.ping()["pid"]
     attempt = replace(
         Job("attempt", "project", "train:attempt", minimal_worker.launch(tmp_path)),
@@ -331,7 +331,7 @@ def test_interrupted_owned_host_leaves_the_running_train_resumable_on_the_next_h
 
         before = wait_until(checkpointed)
         cursor = host.events()["head"]
-        retiring = JobService(HostClient(host.root), registries)
+        retiring = JobService(HostClient(host.root, interpreter=None), registries)
         result = asyncio.run(StudioJobLifecycle(retiring, release).stop("interrupt", timeout_seconds=8))
         assert result["status"] == "ready_to_stop", result
         assert not host.address.exists()
@@ -367,6 +367,7 @@ def test_background_interrupt_retires_owned_host_and_resumes_exact_train(tmp_pat
     from feedbax.jobs import JobService
     from feedbax.application.bundle import new_application_registry_bundle
     from feedbax.host.method_checkpoint import read_method_checkpoint
+    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.web.services.project_folder import ProjectFolderService
 
     root = private_hosts / "host"
@@ -381,7 +382,7 @@ def test_background_interrupt_retires_owned_host_and_resumes_exact_train(tmp_pat
     _project(projects / "reach", batches=1000)
     folders = ProjectFolderService(projects)
     app = create_app(projects_dir=projects, desktop_release=release)
-    host = HostClient(root)
+    host = HostClient(root, interpreter=Path(sys.executable))
     owner = host.ping()["pid"]
     plan = folders.read_plan("reach", revision=None)
     try:
@@ -397,7 +398,10 @@ def test_background_interrupt_retires_owned_host_and_resumes_exact_train(tmp_pat
 
             before = wait_until(checkpointed)
             source = PublishedTrainingCheckpoint.model_validate(before["checkpoint"])
-            model = read_method_checkpoint(source.checkpoint_root, source.pointer, components=new_application_registry_bundle().components).model
+            model = read_method_checkpoint(
+                source.checkpoint_root, source.pointer, components=new_application_registry_bundle().components,
+                model_store=ImmutableArtifactBlobProvider(plan.store_path),
+            ).model
             assert model is not None
             model.provider.verify_object(model.replicas[0].arrays)
             before_cursor = host.events()["head"]

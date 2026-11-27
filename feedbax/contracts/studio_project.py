@@ -185,10 +185,20 @@ class StudioProjectListEntry(StrictModel):
     modified: AwareDatetime
     """When the most recently modified authored project file was saved."""
     step_count: int = Field(ge=0)
+    place: Literal["home", "opened"]
+    """A home project lies in Studio's data home and can be deleted; an opened one was opened in place and is only
+    listed."""
 
 
 class StudioProjectList(StrictModel):
     projects: list[StudioProjectListEntry]
+    open_folder: bool
+    """Whether the Service shows the system's folder dialog to open a folder in place."""
+
+
+class StudioOpenedFolder(StrictModel):
+    location: str
+    """The absolute URL of the opened folder's project window, which may be served from another origin."""
 
 
 class StudioProjectNew(StrictModel):
@@ -214,35 +224,23 @@ type MemberFamily = Literal["documents", "steps"]
 type KeyedFamily = Literal["documents", "steps", "elements"]
 
 
-class _KeyedMember(StrictModel):
-    """A member; an operation or figure is named with its Analysis document, and only it is."""
+class RenameMember(StrictModel):
+    """Set the label of a document, step, operation or figure; no key, reference, run or request changes.
 
+    An operation or figure is named with its Analysis document, and only it is.
+    """
+
+    kind: Literal["rename"]
     family: KeyedFamily
     member: ProjectName
     document: ProjectName | None = Field(default=None, exclude_if=lambda value: value is None)
+    label: NonemptyText
 
     @model_validator(mode="after")
-    def _element_document(self) -> _KeyedMember:
+    def _element_document(self) -> RenameMember:
         if (self.family == "elements") != (self.document is not None):
             raise ValueError("an operation or figure is named with its document, and only it")
         return self
-
-
-class RenameMember(_KeyedMember):
-    """Set the label of a document, step, operation or figure; no key, reference, run or request changes."""
-
-    kind: Literal["rename"]
-    label: NonemptyText
-
-
-class ChangeKey(_KeyedMember):
-    """Change the key of a document, step, operation or figure, and rewrite every authored reference to it.
-
-    An operation's or figure's key changes across its document's family.
-    """
-
-    kind: Literal["change_key"]
-    key: ProjectName
 
 
 class DuplicateMember(StrictModel):
@@ -288,7 +286,7 @@ class StudioMemberCommand(StrictModel):
     revision: Sha256
     presentation_revision: Sha256
     command: Annotated[
-        RenameMember | ChangeKey | DuplicateMember | DetachMember | SplitCard | MergeCards, Field(discriminator="kind"),
+        RenameMember | DuplicateMember | DetachMember | SplitCard | MergeCards, Field(discriminator="kind"),
     ]
 
 
@@ -367,11 +365,6 @@ class CreateNamedStep(StrictModel):
 type NamedFileCreation = Annotated[
     CreateNamedDocument | CreateNamedStep, Field(discriminator="kind")
 ]
-
-
-class StudioProjectCreateFile(StrictModel):
-    revision: Sha256
-    file: NamedFileCreation
 
 
 class StudioProjectCreateFiles(StrictModel):
