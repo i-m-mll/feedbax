@@ -4756,13 +4756,35 @@ export type StudioAnalyzeWire = {
 export type StudioAuthoredDeclaration = {
   "revision": Sha256;
   "authored_revision": Sha256;
+};
+
+export type StudioAuthoredFile = {
+  "address": ReplayFileAddress | ReplayDeclarationAddress;
+  "revision": Sha256;
   "data": string;
+};
+
+export type StudioAuthoredFileRead = {
+  "address": ReplayFileAddress | ReplayDeclarationAddress;
+  "revision": Sha256;
 };
 
 export type StudioAuthoredFileRevision = {
   "address": AuthoredFileAddress;
   "revision": Sha256;
-  "data"?: string | null;
+};
+
+export type StudioAuthoredFileRevisionsUnavailable = {
+  "code": "file_revision_unavailable";
+  "addresses": Array<ReplayFileAddress | ReplayDeclarationAddress>;
+};
+
+export type StudioAuthoredFiles = {
+  "files": Array<StudioAuthoredFile>;
+};
+
+export type StudioAuthoredFilesRead = {
+  "files": Array<StudioAuthoredFileRead>;
 };
 
 export type StudioAuthoringCatalog = {
@@ -14104,17 +14126,49 @@ export const StudioAuthoredDeclarationSchema: z.ZodType<StudioAuthoredDeclaratio
   z.object({
     "revision": Sha256Schema,
     "authored_revision": Sha256Schema,
-    "data": z.string(),
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoredDeclaration>;
+
+export const StudioAuthoredFileSchema: z.ZodType<StudioAuthoredFile> = z.lazy(() =>
+  z.object({
+    "address": z.union([ReplayFileAddressSchema, ReplayDeclarationAddressSchema]),
+    "revision": Sha256Schema,
+    "data": z.string(),
+  }).strict()
+) as unknown as z.ZodType<StudioAuthoredFile>;
+
+export const StudioAuthoredFileReadSchema: z.ZodType<StudioAuthoredFileRead> = z.lazy(() =>
+  z.object({
+    "address": z.union([ReplayFileAddressSchema, ReplayDeclarationAddressSchema]),
+    "revision": Sha256Schema,
+  }).strict()
+) as unknown as z.ZodType<StudioAuthoredFileRead>;
 
 export const StudioAuthoredFileRevisionSchema: z.ZodType<StudioAuthoredFileRevision> = z.lazy(() =>
   z.object({
     "address": AuthoredFileAddressSchema,
     "revision": Sha256Schema,
-    "data": z.union([z.string(), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoredFileRevision>;
+
+export const StudioAuthoredFileRevisionsUnavailableSchema: z.ZodType<StudioAuthoredFileRevisionsUnavailable> = z.lazy(() =>
+  z.object({
+    "code": z.literal("file_revision_unavailable"),
+    "addresses": z.array(z.union([ReplayFileAddressSchema, ReplayDeclarationAddressSchema])).min(1),
+  }).strict()
+) as unknown as z.ZodType<StudioAuthoredFileRevisionsUnavailable>;
+
+export const StudioAuthoredFilesSchema: z.ZodType<StudioAuthoredFiles> = z.lazy(() =>
+  z.object({
+    "files": z.array(StudioAuthoredFileSchema).min(1),
+  }).strict()
+) as unknown as z.ZodType<StudioAuthoredFiles>;
+
+export const StudioAuthoredFilesReadSchema: z.ZodType<StudioAuthoredFilesRead> = z.lazy(() =>
+  z.object({
+    "files": z.array(StudioAuthoredFileReadSchema).min(1),
+  }).strict()
+) as unknown as z.ZodType<StudioAuthoredFilesRead>;
 
 export const StudioAuthoringCatalogSchema: z.ZodType<StudioAuthoringCatalog> = z.lazy(() =>
   z.object({
@@ -16143,7 +16197,10 @@ export const contractSchemas = {
   AuthoredFileAddress: AuthoredFileAddressSchema,
   RemoveProjectValue: RemoveProjectValueSchema,
   SetProjectValue: SetProjectValueSchema,
+  StudioAuthoredFileRevisionsUnavailable: StudioAuthoredFileRevisionsUnavailableSchema,
   StudioAuthoredFileRevision: StudioAuthoredFileRevisionSchema,
+  StudioAuthoredFiles: StudioAuthoredFilesSchema,
+  StudioAuthoredFilesRead: StudioAuthoredFilesReadSchema,
   StudioMemberCommand: StudioMemberCommandSchema,
   StudioMemberCommandResult: StudioMemberCommandResultSchema,
   StudioMemberName: StudioMemberNameSchema,
@@ -16348,7 +16405,10 @@ export interface ContractTypeMap {
   AuthoredFileAddress: AuthoredFileAddress;
   RemoveProjectValue: RemoveProjectValue;
   SetProjectValue: SetProjectValue;
+  StudioAuthoredFileRevisionsUnavailable: StudioAuthoredFileRevisionsUnavailable;
   StudioAuthoredFileRevision: StudioAuthoredFileRevision;
+  StudioAuthoredFiles: StudioAuthoredFiles;
+  StudioAuthoredFilesRead: StudioAuthoredFilesRead;
   StudioMemberCommand: StudioMemberCommand;
   StudioMemberCommandResult: StudioMemberCommandResult;
   StudioMemberName: StudioMemberName;
