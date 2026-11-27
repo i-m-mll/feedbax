@@ -16,7 +16,7 @@ import { humanizeLabel } from '@/components/values/humanizeLabel';
 import { FieldChange, ValueField } from '@/components/values/ValueField';
 import { pointer } from '@/components/values/adapters/jsonSchema';
 import { fromFieldView, type ProjectedEdit } from '@/components/values/adapters/fieldView';
-import { rawField } from '@/components/values/adapters/raw';
+import { rawField, rawText } from '@/components/values/adapters/raw';
 import type { PlanStepView } from '@/features/pipeline/planView';
 import { selectedRuns, type PipelineSelection } from '@/features/pipeline/selection';
 import type {
@@ -201,15 +201,27 @@ export function SweepFieldItems({ editor, stepId, onChoose }: {
     <SweepTargetItem key={target.label} target={target} onChoose={onChoose} />)}</>;
 }
 
-function choiceField(field: StudioAuthoringField, commit?: (value: JsonValue) => Promise<string | undefined>, changed?: ChangeMark): FieldModel {
-  return {
-    ...rawField({
-      id: field.id, label: field.label, value: field.value, changed,
-      type: field.control?.kind === 'choice' ? { kind: 'choice', options: field.control.options } : { kind: 'readOnly' },
-      change: field.control ? commit : undefined,
-    }),
-    anchor: field.id,
-  };
+/** A list of numbers as typed, bracketed or not; any other text is a sequence rule's, which the service reads. */
+export function sequenceValue(text: string): JsonValue {
+  const trimmed = text.trim();
+  const items = trimmed.replace(/^\[(.*)\]$/s, '$1').split(',').map((item) => item.trim());
+  const numbers = items.map(Number);
+  return items.every((item, index) => item && Number.isFinite(numbers[index])) ? numbers : trimmed;
+}
+
+const sequenceText = (value: JsonValue) => Array.isArray(value) ? `[${value.join(', ')}]` : rawText(value);
+
+/** A field of the step's definition, drawn by its control: a choice, a sequence typed as a list or a rule, or read-only. */
+function authoringField(field: StudioAuthoringField, commit?: (value: JsonValue) => Promise<string | undefined>, changed?: ChangeMark): FieldModel {
+  const { control } = field;
+  const change = control ? commit : undefined;
+  const model = rawField({
+    id: field.id, label: field.label, value: field.value, changed,
+    type: control?.kind === 'choice' ? { kind: 'choice', options: control.options }
+      : control?.kind === 'sequence' ? { kind: 'string' } : { kind: 'readOnly' },
+    change: control?.kind === 'sequence' && change ? (text) => change(sequenceValue(String(text))) : change,
+  });
+  return { ...model, text: sequenceText(field.value), anchor: field.id };
 }
 
 /**
@@ -302,7 +314,10 @@ function useTrainForm(props: Props) {
   const method = catalog.data?.registries.training_methods?.entries
     .find((entry) => 'key' in entry && entry.key === methodField?.value);
   const settingsSchema = method && 'settings_schema' in method ? method.settings_schema : undefined;
-  const choices = definedFields.filter(({ id, control }) => id !== '/method' && id !== settingsPrefix && control?.kind !== 'number' && shows(id));
+  // The settings form draws the fields below `/settings` by the method's schema.
+  const choices = definedFields.filter(({ id, control }) =>
+    id !== '/method' && id !== settingsPrefix && !id.startsWith(settingsPrefix + '/') && control?.kind !== 'number' && shows(id));
+  const sequences = new Map(definedFields.filter(({ control }) => control?.kind === 'sequence').map((field) => [field.id, field]));
   const steps = projected.filter(({ id }) => !id.startsWith(settingsPrefix + '/') && shows(id));
   const byPath = new Map(projected.map((field) => [field.id, field]));
   const editable = !!shown && !outside;
@@ -345,7 +360,7 @@ function useTrainForm(props: Props) {
   }
 
   const fields: FieldModel[] = [
-    ...choices.map((field) => choiceField(field,
+    ...choices.map((field) => authoringField(field,
       editable ? (value) => apply({ change: { field: field.id, value } }, field.label) : undefined, changedAt(field.id))),
     ...steps.map(fieldModel),
     ...settingsSchema && shown?.settings ? settingsFields({
@@ -354,8 +369,14 @@ function useTrainForm(props: Props) {
       mixed: (path) => isMixed(settingsPrefix + pointer(path)),
       changed: (path) => changedAt(settingsPrefix + pointer(path)),
       projected: (path) => {
-        const field = byPath.get(settingsPrefix + pointer(path));
-        return field && fieldModel(field);
+        const at = settingsPrefix + pointer(path);
+        const field = byPath.get(at);
+        if (field) return fieldModel(field);
+        const sequence = sequences.get(at);
+        if (!sequence) return undefined;
+        const model = authoringField(sequence,
+          editable ? (value) => apply({ change: { field: at, value } }, sequence.label) : undefined, changedAt(at));
+        return isMixed(at) ? { ...model, value: undefined, text: null } : model;
       },
       write: editable ? (path, value) => apply({ change: { field: settingsPrefix + pointer(path), value } }, humanizeLabel(path.at(-1) ?? '')) : undefined,
       choose: editable ? (path, key) => apply({ change: { field: settingsPrefix + pointer(path), value: key } }, humanizeLabel(path.at(-1) ?? '')) : undefined,
