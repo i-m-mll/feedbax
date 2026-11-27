@@ -31,5 +31,19 @@ export async function edited(page: Page, act: () => Promise<void>) {
   await act();
   const { result } = await (await saved).json();
   expect(result.status, result.problem?.detail).toBe('applied');
-  return result as { changed: { element: { id?: string } }[] };
+  return result as { changed: { element: { kind: string; id?: string } }[] };
+}
+
+/** Samples a wire's drawn route at equal distances in page coordinates. The default includes its midpoint. */
+export async function wireRoute(edge: Locator, segments = 2) {
+  const path = edge.locator('path.react-flow__edge-path');
+  await expect(path).toHaveCount(1);
+  return path.evaluate((element: SVGPathElement, count) => {
+    const length = element.getTotalLength();
+    const matrix = element.getScreenCTM()!;
+    return Array.from({ length: count + 1 }, (_, index) => {
+      const point = element.getPointAtLength(length * index / count).matrixTransform(matrix);
+      return { x: point.x, y: point.y };
+    });
+  }, segments);
 }
