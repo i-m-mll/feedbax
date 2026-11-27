@@ -9,6 +9,10 @@ import {
   type StudioSavedEvaluationReplayRequest,
   type StudioSavedMachineQuoteRequest,
   type StudioSavedTrainRunRequest,
+  type StudioTrialReplayResponse,
+  type TrialRecord,
+  TrialRecordSchema,
+  type TrialRecords,
   type StudioVenueStream,
   type TargetOption,
 } from '@/generated/studioContracts';
@@ -54,8 +58,56 @@ export function approveSavedRun(project: string, input: StudioMachineApproval) {
   return readContract(`${savedTrainRunsPath(project)}/approve`, 'StudioMachineApprovalReceipt', undefined, { contract: 'StudioMachineApproval', body: input });
 }
 
-export function fetchSavedEvaluationReplay(project: string, input: StudioSavedEvaluationReplayRequest, signal?: AbortSignal) {
-  return readContract(`/api/projects/${encodeURIComponent(project)}/evaluate-replay`, 'StudioTrialReplayResponse', { signal }, { contract: 'StudioSavedEvaluationReplayRequest', body: input });
+/** Trial records as the readers use them: each one whole. */
+export interface ComposedTrialRecords {
+  readonly kind: 'trials';
+  readonly trials: TrialRecord[];
+}
+
+/** `drawn` with its trial records composed, when it carries them. */
+export type Composed<Drawn extends { kind: string }> = Exclude<Drawn, TrialRecords> | (Drawn extends TrialRecords ? ComposedTrialRecords : never);
+
+const isBranch = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value) && Object.keys(value).length > 0;
+
+function disjointUnion(shared: Record<string, unknown>, own: Record<string, unknown>, path: string): Record<string, unknown> {
+  const union: Record<string, unknown> = { ...shared, ...own };
+  for (const key of Object.keys(own)) {
+    if (!(key in shared)) continue;
+    const [first, second] = [shared[key], own[key]];
+    if (!isBranch(first) || !isBranch(second)) throw new Error(`A trial record and the shared leaves both hold ${path}${key}.`);
+    union[key] = disjointUnion(first, second, `${path}${key}.`);
+  }
+  return union;
+}
+
+/**
+ * The records `wire` sends: each record is the disjoint union of the shared leaves and its own, and references the
+ * shared values rather than copying them.
+ */
+export function composeTrialRecords(wire: TrialRecords): ComposedTrialRecords {
+  return {
+    kind: 'trials',
+    trials: wire.trials.map((own, index) => {
+      const record = disjointUnion(wire.shared, own, '');
+      const checked = TrialRecordSchema.safeParse(record);
+      if (!checked.success) throw new Error(`Trial record ${index}: ${checked.error.message}`);
+      return record as unknown as TrialRecord;
+    }),
+  };
+}
+
+/** `drawn` as its readers use it, its trial records composed. */
+export function composedDrawn<Drawn extends { kind: string }>(drawn: Drawn): Composed<Drawn> {
+  return (drawn.kind === 'trials' ? composeTrialRecords(drawn as unknown as TrialRecords) : drawn) as Composed<Drawn>;
+}
+
+/** A replay reply as its readers use it, its trial records composed. */
+export type TrialReplay = Omit<StudioTrialReplayResponse, 'drawn'> & { readonly drawn: Composed<StudioTrialReplayResponse['drawn']> };
+
+export async function fetchSavedEvaluationReplay(project: string, input: StudioSavedEvaluationReplayRequest, signal?: AbortSignal): Promise<TrialReplay> {
+  const reply = await readContract(`/api/projects/${encodeURIComponent(project)}/evaluate-replay`, 'StudioTrialReplayResponse', { signal }, { contract: 'StudioSavedEvaluationReplayRequest', body: input });
+  return { ...reply, drawn: composedDrawn(reply.drawn) };
 }
 
 export function fetchSavedEvaluationObjective(project: string, input: StudioSavedEvaluationRead, signal?: AbortSignal) {

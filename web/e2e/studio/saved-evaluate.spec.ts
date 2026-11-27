@@ -2,8 +2,10 @@ import { expect, test, jobTimeout } from './fixtures/studio';
 import { type APIRequestContext, type Page, type TestInfo } from '@playwright/test';
 import type {
   StudioEvaluationObjectiveSeries, StudioJobSubmission, StudioProjectDocument, StudioProjectSnapshot, StudioSavedEvaluationRow,
-  StudioSavedTrainRuns, StudioTrialReplayResponse, TrialRecords,
+  StudioSavedTrainRuns,
 } from '../../src/generated/studioContracts';
+import type { ComposedTrialRecords, TrialReplay } from '../../src/api/jobs';
+import { replayOf } from './fixtures/replay';
 import { savedRunId } from '../../src/features/projectFolder/projectWindowPlan';
 import { studioBytes } from '../../src/components/activity/studioVocabulary';
 import { authorEvaluateConditions } from './fixtures/authorEvaluateConditions';
@@ -32,7 +34,7 @@ function posted(page: Page, path: string, trial?: string) {
   return page.waitForResponse((response) => {
     const request = response.request();
     return request.method() === 'POST' && new URL(response.url()).pathname === path
-      && (!trial || request.postDataJSON()?.trial === trial);
+      && (!trial || request.postDataJSON()?.show?.id === trial);
   }, { timeout: jobTimeout });
 }
 
@@ -156,7 +158,7 @@ function expectPositionSamples(samples: number[][]) {
   expect(samples.every((sample) => sample.length === 2 && sample.every(Number.isFinite))).toBe(true);
 }
 
-function replayPosition(replay: StudioTrialReplayResponse) {
+function replayPosition(replay: TrialReplay) {
   if (replay.drawn.kind !== 'trials' || replay.position === null) throw new Error('Expected recorded position');
   const track = replay.drawn.trials[0]?.states?.[replay.position];
   if (!track) throw new Error('Expected recorded position samples');
@@ -170,7 +172,7 @@ async function showTrial(page: Page, path: string, row: StudioSavedEvaluationRow
   const response = page.waitForResponse((response) => {
     const request = response.request();
     return request.method() === 'POST' && new URL(response.url()).pathname === path &&
-      request.postDataJSON()?.trial === trialId && request.postDataJSON()?.job_id === row.result!.job_id;
+      request.postDataJSON()?.show?.id === trialId && request.postDataJSON()?.job_id === row.result!.job_id;
   });
   await chooseStep(page, row.key.step);
   await plans(page).getByRole('button', { name: runName(label) }).click();
@@ -180,9 +182,9 @@ async function showTrial(page: Page, path: string, row: StudioSavedEvaluationRow
   const reply = await response;
   expect(reply.ok(), await reply.text()).toBe(true);
   expect(reply.request().postDataJSON()).toMatchObject({
-    key: row.key, job_id: row.result!.job_id, trial: trialId, ...(checkpoint === undefined ? {} : { checkpoint }),
+    key: row.key, job_id: row.result!.job_id, show: { kind: 'trial', id: trialId }, ...(checkpoint === undefined ? {} : { checkpoint }),
   });
-  const replay = await reply.json() as StudioTrialReplayResponse;
+  const replay = await replayOf(reply);
   expect(replay.drawn).toMatchObject({ kind: 'trials', trials: [{ id: trialId }] });
   expect(replay.receipt).toEqual(row.result!.receipt);
   expect(replay.state_time.length).toBe(81);
@@ -198,7 +200,7 @@ async function showTrial(page: Page, path: string, row: StudioSavedEvaluationRow
   await expect.poll(coordinates).not.toEqual(reset);
   await expect(scrubber).toHaveValue(String(replay.state_time.at(-1)));
   // Catches a recorded trial whose shelf draws no epochs, or epochs other than those the run recorded.
-  const [record] = (replay.drawn as TrialRecords).trials;
+  const [record] = (replay.drawn as ComposedTrialRecords).trials;
   const period = replay.state_time[1];
   const recorded = record.timeline.filter(({ start, end }) => end > start);
   expect(recorded.length).toBeGreaterThan(0);
@@ -303,11 +305,11 @@ async function runSavedEvaluation(page: Page, request: APIRequestContext, info: 
   }
   const base = rows.find(({ key }) => key.step === 'baseline')!;
   const invalidTrial = await request.post(replayPath, {
-    data: { revision, key: base.key, job_id: base.result!.job_id, trial: 'absent' },
+    data: { revision, key: base.key, job_id: base.result!.job_id, show: { kind: 'trial', id: 'absent' } },
   });
   expect(invalidTrial.status()).toBe(422);
   const wrongJob = await request.post(replayPath, {
-    data: { revision, key: base.key, job_id: train.job_id, trial: base.trials[trialIndex].id },
+    data: { revision, key: base.key, job_id: train.job_id, show: { kind: 'trial', id: base.trials[trialIndex].id } },
   });
   expect(wrongJob.status()).toBe(404);
 
@@ -962,13 +964,13 @@ test('saved document Evaluate replays authenticated trials and checkpoints in th
   expect(opened.request().postDataJSON()).toMatchObject({
     key: activityRun.key, job_id: activityRun.result!.job_id, revision,
   });
-  expect((await opened.json() as StudioTrialReplayResponse).receipt).toEqual(activityRun.result!.receipt);
+  expect((await replayOf(opened)).receipt).toEqual(activityRun.result!.receipt);
   await expect(activity).toBeHidden();
   await expect(page.getByRole('tabpanel', { name: 'Scene', exact: true })).toBeFocused();
   await expect(footer(page).getByRole('slider', { name: 'Playback Position' })).toBeVisible();
   await scanStudio(page, info, 'evaluate-scene');
   const replayRow = (row: StudioSavedEvaluationRow) => showTrial(page, replayPath, row, drawn(row.key));
-  const replays = new Map<string, StudioTrialReplayResponse>();
+  const replays = new Map<string, TrialReplay>();
   for (const row of single) {
     const replay = await replayRow(row);
     const track = replayPosition(replay);
@@ -983,12 +985,12 @@ test('saved document Evaluate replays authenticated trials and checkpoints in th
   }
   const finiteResult = finiteRow.result!;
   const trialId = finiteRow.trials[trialIndex].id;
-  const finiteReplay = { revision, key: finiteRow.key, job_id: finiteResult.job_id, trial: trialId };
+  const finiteReplay = { revision, key: finiteRow.key, job_id: finiteResult.job_id, show: { kind: 'trial', id: trialId } };
   expect((await request.post(replayPath, { data: finiteReplay })).status()).toBe(422);
   for (const { coordinate, samples } of fromCheckpoint.checkpoints) {
     const response = await request.post(replayPath, { data: { ...finiteReplay, checkpoint: coordinate } });
     expect(response.ok(), await response.text()).toBe(true);
-    const replay = await response.json() as StudioTrialReplayResponse;
+    const replay = await replayOf(response);
     expect(replayPosition(replay).samples).toEqual(samples);
     expect(replay.position).toBe(fromCheckpoint.position_address);
     expect(replay.state_time.length).toBe(81);
@@ -1003,13 +1005,13 @@ test('saved document Evaluate replays authenticated trials and checkpoints in th
   let selected = await selectedReplay;
   expect(selected.ok(), await selected.text()).toBe(true);
   expect(selected.request().postDataJSON()).toMatchObject({ checkpoint: 2 });
-  expect(replayPosition(await selected.json() as StudioTrialReplayResponse).samples).toEqual(fromCheckpoint.checkpoints[0].samples);
+  expect(replayPosition(await replayOf(selected)).samples).toEqual(fromCheckpoint.checkpoints[0].samples);
   selectedReplay = posted(page, replayPath, trialId);
   await pick(checkpoints, '1');
   selected = await selectedReplay;
   expect(selected.ok(), await selected.text()).toBe(true);
   expect(selected.request().postDataJSON()).toMatchObject({ checkpoint: 1 });
-  expect(replayPosition(await selected.json() as StudioTrialReplayResponse).samples).toEqual(fromCheckpoint.checkpoints[1].samples);
+  expect(replayPosition(await replayOf(selected)).samples).toEqual(fromCheckpoint.checkpoints[1].samples);
   await expect(page.getByRole('slider', { name: 'Playback Position' })).toHaveValue('0');
   await page.getByRole('slider', { name: 'Playback Position' }).press('End');
 
