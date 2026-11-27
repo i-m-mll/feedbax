@@ -1039,7 +1039,9 @@ class JobService(PlanJobReader):
             ),
         )
 
-    def read_train_metric_history(self, *, project: str, job_id: str) -> StudioTrainMetricHistory:
+    def read_train_metric_history(
+        self, *, project: str, job_id: str, intervals: int,
+    ) -> StudioTrainMetricHistory:
         """Read the retained metric product of one successful Train attempt."""
         from feedbax.persistence.effective_success import SuccessView
         from feedbax.persistence.train_metrics import read_train_metric_updates

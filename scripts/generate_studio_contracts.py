@@ -173,7 +173,6 @@ from feedbax.contracts.studio_api import (
     TrainingTrajectoryPayload,
 )
 from feedbax.contracts.base import ParentRef
-from feedbax.contracts.method_checkpoint import TrainMetricUpdate
 from feedbax.contracts.receipt_validity import ReceiptValidity, ValidityAcceptance, ValidityAction
 from feedbax.contracts.jobs import (
     JobError,
@@ -186,6 +185,8 @@ from feedbax.contracts.jobs import (
     StudioJobEvent,
     StudioJobEventHistory,
     StudioTrainMetricHistory,
+    StudioTrainMetricSeries,
+    TrainMetricValue,
     StudioJobResumeRequest,
     StudioJobSnapshot,
     StudioUnreadableJob,
@@ -499,7 +500,7 @@ JOB_MODELS = (
     StudioEventWatermark,
     StudioJobEvent,
     StudioJobEventHistory,
-    TrainMetricUpdate,
+    StudioTrainMetricSeries,
     StudioTrainMetricHistory,
     StudioJobResumeRequest,
     StudioJobSnapshot,
@@ -1156,6 +1157,8 @@ def ts_type(annotation: Any) -> str:
 
     if annotation is ModelSignalSource:
         return "ModelSignalSource"
+    if annotation is TrainMetricValue:
+        return "TrainMetricValue"
     annotation = _unwrap_annotated(_wire_annotation(annotation))
     if annotation is Any:
         return "unknown"
@@ -1274,6 +1277,8 @@ def zod_schema(
     metadata = _unique_metadata(annotation_metadata + field_metadata)
     if annotation is ModelSignalSource:
         return "ModelSignalSourceSchema"
+    if annotation is TrainMetricValue:
+        return "trainMetricValueSchema"
     annotation = _unwrap_annotated(annotation)
     if annotation is Any:
         return "z.unknown()"
@@ -1551,7 +1556,11 @@ def generate() -> str:
         "const jsonArray = z.array(jsonValueSchema);\n"
         "const jsonObject = z.record(jsonString, jsonValueSchema);\n"
         "const invalidJsonValue = z.never({ invalid_type_error: 'Expected a JSON value' });\n"
-        "export type ParamValue = JsonPrimitive | unknown[] | Record<string, unknown>;\n\n"
+        "export type ParamValue = JsonPrimitive | unknown[] | Record<string, unknown>;\n"
+        "export type TrainMetricValue = number | null | TrainMetricValue[];\n"
+        "const trainMetricValueSchema: z.ZodType<TrainMetricValue> = z.lazy(\n"
+        "  () => z.union([jsonNumber, jsonNull, z.array(trainMetricValueSchema)]),\n"
+        ");\n\n"
         f"{interfaces}\n\n"
         f"{authored_types}\n\n"
         f"export const acausalReportDefaults = {json.dumps(acausal_report_defaults, indent=2)};\n\n"
