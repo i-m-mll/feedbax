@@ -74,7 +74,7 @@ class TableBindingError(ValueError):
 
 def table_header(name: str, field: FieldDescriptor) -> str:
     heading = field.label or name.replace("_", " ").capitalize()
-    return f"{heading} ({field.units})" if field.units else heading
+    return f"{heading} ({field.units})" if field.units and field.units != "1" else heading
 
 
 def table_field_dtype(field: FieldDescriptor) -> FieldDType | None:

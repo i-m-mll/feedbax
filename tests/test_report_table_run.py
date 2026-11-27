@@ -103,7 +103,7 @@ def test_saved_render_formats_seeded_evaluate_values_once_for_the_report(tmp_pat
     )
     assert content.rows == expected
     assert [(col.header, col.numeric) for col in content.columns] == [
-        ("Condition", False), ("Mean (m/s)", True), ("Count (1)", True),
+        ("Condition", False), ("Mean (m/s)", True), ("Count", True),
     ]
     figure = compute("profile", {"summary": artifact(summary)})
     report = compute("report", {"velocity_summary": artifact(figure), "values": artifact(table)})
@@ -183,7 +183,7 @@ def test_a_revised_operation_replaces_the_saved_table_and_report(host, tmp_path,
         assert authoring["table_values"]["values"]["columns"] == [
             {"header": "Condition", "format": None},
             {"header": "Mean (m/s)", "format": ".3g"},
-            {"header": "Count (1)", "format": None},
+            {"header": "Count", "format": None},
         ]
         run(revision, "initial-table", ("train", "baseline", "analyze", "report"))
         old = observe(revision)
