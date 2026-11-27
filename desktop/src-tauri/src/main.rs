@@ -1043,20 +1043,14 @@ fn request_project_close(window: &tauri::Window, api: &tauri::CloseRequestApi) {
             if state.flushing_exit || state.quitting {
                 return;
             }
-            let result = result.and_then(|()| {
-                let id = label.strip_prefix(PROJECT_PREFIX).expect("project close");
-                let saved = state.open.remove(id);
-                if let Err(error) = state.save() {
-                    if let Some(saved) = saved {
-                        state.open.insert(id.to_owned(), saved);
-                    }
-                    return Err(error.to_string());
-                }
-                Ok(())
-            });
+            let id = label.strip_prefix(PROJECT_PREFIX).expect("project close");
+            state.open.remove(id);
+            let result = result.and(state.save().map_err(|error| error.to_string()));
             drop(state);
+            if let Err(error) = webview.destroy() {
+                eprintln!("{error}");
+            }
             if let Err(error) = result {
-                resume_window_preferences(&webview);
                 if let Err(error) = status(
                     &callback,
                     "Could not save the Studio window preferences.",
@@ -1064,8 +1058,6 @@ fn request_project_close(window: &tauri::Window, api: &tauri::CloseRequestApi) {
                 ) {
                     eprintln!("{error}");
                 }
-            } else if let Err(error) = webview.destroy() {
-                eprintln!("{error}");
             }
         }) {
             eprintln!("{error}");
