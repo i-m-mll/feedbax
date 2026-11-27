@@ -6,14 +6,20 @@ import argparse
 import errno
 import fcntl
 import os
+import shlex
 import shutil
 import signal
 import socket
+import socketserver
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import ExitStack, suppress
+from functools import partial
+from threading import Lock, Thread
+from typing import NamedTuple
+from urllib.parse import urlencode
 from pathlib import Path
 from tempfile import mkdtemp
 from typing import BinaryIO
@@ -25,6 +31,7 @@ from feedbax.host.platform import end_with
 from feedbax.host.source import host_source
 from feedbax.project_environment import ENVIRONMENT_VARIABLE, EnvironmentFailure, StudioRuntime, project_environment
 from feedbax.project_folder import ProjectFolderLocation
+from feedbax.web import launcher
 from feedbax.web.serve import STUDIO_APP
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -99,16 +106,153 @@ def stop_isolated_host(root: Path) -> None:
         HostClient(root).shutdown("force")
 
 
-def backend_runtime(folder: Path | None) -> tuple[Path, Path, dict[str, str]]:
-    """The interpreter, working directory and environment of the backend that serves ``folder``."""
+class Runtime(NamedTuple):
+    """The interpreter, working directory and environment of a backend."""
+
+    interpreter: Path
+    cwd: Path
+    environment: dict[str, str]
+
+
+STUDIO_RUNTIME = Runtime(Path(sys.executable), ROOT, {})
+
+
+def backend_runtime(folder: Path | None) -> Runtime | str:
+    """The runtime of the backend that serves ``folder``, or why there is none."""
     if folder is None:
-        return Path(sys.executable), ROOT, {}
+        return STUDIO_RUNTIME
     environment = project_environment(folder, uv=shutil.which("uv"), feedbax=host_source())
     if isinstance(environment, EnvironmentFailure):
-        raise SystemExit(str(environment))
+        return str(environment)
     if isinstance(environment, StudioRuntime):
-        return Path(sys.executable), ROOT, {}
-    return environment.interpreter, environment.root, {ENVIRONMENT_VARIABLE: str(environment.root)}
+        return STUDIO_RUNTIME
+    return Runtime(environment.interpreter, environment.root, {ENVIRONMENT_VARIABLE: str(environment.root)})
+
+
+def project_location(port: int, folder: Path) -> str:
+    """The URL of the project window of ``folder``, served by this launcher's frontend."""
+    return f"http://{HOST}:{port}/?{urlencode({'project': ProjectFolderLocation.selected(folder).project_id})}"
+
+
+class Backend:
+    """The backend process on the listening socket this launcher holds, replaced when its runtime changes.
+
+    ``command`` is the backend's command after its interpreter, which the runtime names.
+    """
+
+    def __init__(self, scope: ExitStack, command: list[str], listener: socket.socket, runtime: Runtime, pid_file: Path):
+        self.scope = scope
+        self.command = command
+        self.listener = listener
+        self.runtime = runtime
+        self.pid_file = pid_file
+        self.lock = Lock()
+        self.process = self._spawn()
+
+    def _spawn(self) -> subprocess.Popen:
+        fd = self.listener.fileno()
+        process = spawn(
+            self.scope, [str(self.runtime.interpreter), *self.command, "--fd", str(fd)],
+            cwd=self.runtime.cwd, pass_fds=(fd,), env=os.environ | self.runtime.environment,
+        )
+        self.pid_file.write_text(f"{process.pid}\n")
+        return process
+
+    def replace(self, runtime: Runtime) -> None:
+        """Stop the backend, which finishes the requests it holds, and start one in ``runtime`` on the same socket."""
+        with self.lock:
+            stop(self.process)
+            self.runtime = runtime
+            self.process = self._spawn()
+
+    def wait(self) -> int:
+        """Wait until a backend exits other than by being replaced."""
+        while True:
+            process = self.process
+            code = process.wait()
+            with self.lock:
+                if self.process is process:
+                    return code
+
+
+FOLDER_DIALOG = (
+    "osascript", "-e", "try", "-e", "activate", "-e", "POSIX path of (choose folder)",
+    "-e", "on error number -128", "-e", 'return ""', "-e", "end try",
+)
+
+
+class FolderLauncher:
+    """The opened folders and the backend's environment, and the private channel through which the backend asks."""
+
+    def __init__(self, port: int, folders: set[Path], picker: Sequence[str] | None) -> None:
+        self.port = port
+        self.backend: Backend
+        self.folders = folders
+        self.picker = picker
+        self.lock = Lock()
+        self.dialog = Lock()
+
+    def answer(self, request: launcher.Folders | launcher.Choose | launcher.Add | launcher.Remove):
+        """The reply to ``request``, and what to do once it is sent."""
+        match request:
+            case launcher.Folders():
+                with self.lock:
+                    return launcher.OpenedFolders(folders=sorted(self.folders), dialog=self.picker is not None), None
+            case launcher.Choose():
+                return self.choose(), None
+            case launcher.Add(folder=folder, listed=listed):
+                runtime = backend_runtime(folder)
+                if isinstance(runtime, str):
+                    return launcher.Refused(reason=runtime), None
+                if listed:
+                    with self.lock:
+                        self.folders.add(folder)
+                opened = launcher.Opened(location=project_location(self.port, folder))
+                if runtime == self.backend.runtime:
+                    return opened, None
+                return opened, partial(self.backend.replace, runtime)
+            case launcher.Remove(folder=folder):
+                with self.lock:
+                    self.folders.discard(folder)
+                return launcher.Done(), None
+
+    def choose(self) -> launcher.Chosen | launcher.Refused:
+        if self.picker is None:
+            return launcher.Refused(reason="This Studio cannot show a folder dialog.")
+        if not self.dialog.acquire(blocking=False):
+            return launcher.Refused(reason="A folder dialog is already open.", busy=True)
+        try:
+            picked = subprocess.run(self.picker, capture_output=True, text=True, check=False)
+        finally:
+            self.dialog.release()
+        if picked.returncode:
+            reason = picked.stderr.strip() or f"The folder dialog exited with {picked.returncode}."
+            return launcher.Refused(reason=reason)
+        chosen = picked.stdout.strip()
+        return launcher.Chosen(folder=Path(chosen) if chosen else None)
+
+    def serve(self, scope: ExitStack) -> Path:
+        """Answer the backend on a socket in a new owner-only directory, until ``scope`` closes; return its path."""
+        directory = Path(mkdtemp(prefix="feedbax-launcher-"))
+        scope.callback(shutil.rmtree, directory, ignore_errors=True)
+        path = directory / "channel.sock"
+        answer = self.answer
+
+        class Handler(socketserver.StreamRequestHandler):
+            def handle(self) -> None:
+                reply, then = answer(launcher.LauncherRequest.validate_json(self.rfile.read()))
+                self.wfile.write(reply.model_dump_json().encode())
+                self.wfile.flush()
+                self.connection.shutdown(socket.SHUT_WR)
+                if then is not None:
+                    then()
+
+        server = socketserver.ThreadingUnixStreamServer(str(path), Handler)
+        server.daemon_threads = True
+        scope.callback(server.server_close)
+        scope.callback(server.shutdown)
+        Thread(target=server.serve_forever, name="launcher-channel", daemon=True).start()
+        return path
 
 
 def seed_jax_cache(shared: Path, host_root: Path) -> None:
@@ -175,12 +319,17 @@ def claim_test_home(home: Path, paths: AppPaths, args: argparse.Namespace, scope
 
 
 def serve(home: Path, args: argparse.Namespace, scope: ExitStack, backend_app: str) -> int:
-    interpreter, backend_cwd, backend_environment = backend_runtime(args.project)
+    runtime = backend_runtime(args.project)
+    if isinstance(runtime, str):
+        raise SystemExit(runtime)
     paths = AppPaths.resolve(instance_root=home)
     port = args.port or (3009 if args.preview or args.preview_from else 3008)
     backend_port = args.backend_port or port + 5000
     if args.owner is not None:
         claim_test_home(home, paths, args, scope)
+    folders = FolderLauncher(port, {args.project} if args.project is not None else set(), args.folder_picker)
+    # Before Studio's temporary directory, under the home, makes the socket's path longer than a Unix socket's.
+    channel = folders.serve(scope)
     paths.configure_studio(desktop=False)
     os.environ.update(
         FEEDBAX_REPO_SNAPSHOT_CACHE_DIR=str(paths.cache / "snapshots"),
@@ -196,12 +345,6 @@ def serve(home: Path, args: argparse.Namespace, scope: ExitStack, backend_app: s
     except HostError as error:
         raise SystemExit(str(error)) from error
 
-    # The backend ends with this launcher however it ends, SIGKILL included.
-    backend = [
-        str(interpreter), "-B", "-m", "feedbax.web.serve", "--owner", str(os.getpid()), "--app", backend_app,
-        "--frontend-port", str(port),
-        *(("--open", str(args.project)) if args.project is not None else ()),
-    ]
     vite = ["bun", "--bun", "vite"]
     front = vite
     if args.preview_from:
@@ -218,21 +361,21 @@ def serve(home: Path, args: argparse.Namespace, scope: ExitStack, backend_app: s
             return build_code
         front = [*vite, "preview", "--outDir", dist]
 
-    with socket.socket() as listener:
-        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        listener.bind((HOST, backend_port))
-        fd = listener.fileno()
-        api = spawn(
-            scope, [*backend, "--fd", str(fd)], cwd=backend_cwd, pass_fds=(fd,), env=os.environ | backend_environment,
-        )
-    if args.project is not None:
-        project = ProjectFolderLocation.selected(args.project).project_id
-        print(f"Studio project: http://{HOST}:{port}/?project={project}", flush=True)
-    if args.backend_only:
-        return api.wait()
+    listener = scope.enter_context(socket.socket())
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind((HOST, backend_port))
     pid_file = paths.cache / "backend.pid"
-    pid_file.write_text(f"{api.pid}\n")
+    # The backend ends with this launcher however it ends, SIGKILL included.
+    command = [
+        "-B", "-m", "feedbax.web.serve", "--owner", str(os.getpid()), "--app", backend_app,
+        "--frontend-port", str(port), "--launcher", str(channel),
+    ]
+    folders.backend = Backend(scope, command, listener, runtime, pid_file)
     scope.callback(pid_file.unlink, missing_ok=True)
+    if args.project is not None:
+        print(f"Studio project: {project_location(port, args.project)}", flush=True)
+    if args.backend_only:
+        return folders.backend.wait()
     web = spawn(scope, [*front, "--host", HOST, "--port", str(port), "--strictPort"], cwd=WEB)
     return web.wait()
 
@@ -245,6 +388,10 @@ def main(*, backend_app: str = STUDIO_APP) -> int:
     parser.add_argument(
         "--project", type=Path,
         help="open this project folder in place, with the backend in the environment of the uv project containing it",
+    )
+    parser.add_argument(
+        "--folder-picker", type=shlex.split, default=FOLDER_DIALOG if sys.platform == "darwin" else None,
+        help="the command that shows the folder dialog and prints the chosen folder, or nothing when cancelled",
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--preview", action="store_true",

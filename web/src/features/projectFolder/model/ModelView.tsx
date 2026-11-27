@@ -64,7 +64,7 @@ import { choosePick, clearSelection, selectElement, useModelSelection, type Elem
 import { Drawer, DrawerSection, focusInspectorField, type DrawerSections } from '@/features/projectWindow/DrawerForms';
 import { LibraryList, type LibraryItem } from '@/features/projectWindow/LibraryList';
 import { awaitedValue, commandQueue } from '../commandQueue';
-import { modelOutline } from './modelOutline';
+import { modelOutline, type OutlineGroup } from './modelOutline';
 import { modelMemberKey } from '../memberKeys';
 import { sweepValueRuns, type ConfirmRunRemoval } from '../runRemoval';
 
@@ -84,6 +84,11 @@ type Props = {
   active: boolean;
   /** Whether the Model's topology can be edited; an edit made while the workspace saves or loads runs when it settles. */
   topologyApplies: boolean;
+  /**
+   * Set when the Model is not the shown step's to edit, which the view's header then says of what it cannot edit:
+   * `editedIn` names the step whose Model it is, when one is.
+   */
+  readOnly?: { editedIn?: string };
   /** Whether the Model's fields can be edited; an edit made while the workspace saves runs when it settles. */
   fieldEditable: boolean;
   fieldChosenSteps?: ReadonlySet<string>;
@@ -223,7 +228,7 @@ function LeafChoices({ entries, query, choose, disabled }: {
   </section>)}</>;
 }
 
-export function useStoredModelView({ model, saved, editor, elements: state, active, topologyApplies, fieldEditable, fieldChosenSteps, planCurrent, fieldRows, fieldAxes, selectedSweepValues, confirmRunRemoval, askStore, evaluate, problem, problems, projectionRun, relate, path, setPath, sections, openProblems, sourceNaming, trial }: Props) {
+export function useStoredModelView({ model, saved, editor, elements: state, active, readOnly, topologyApplies, fieldEditable, fieldChosenSteps, planCurrent, fieldRows, fieldAxes, selectedSweepValues, confirmRunRemoval, askStore, evaluate, problem, problems, projectionRun, relate, path, setPath, sections, openProblems, sourceNaming, trial }: Props) {
   const selected = useModelSelection(state, model?.id);
   const variables = trial?.variables ?? noVariables;
   const epochs = useMemo(() => trial ? windowEpochs(trial) : [], [trial]);
@@ -259,6 +264,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   const [searchLibrary, setSearchLibrary] = useState<ModelConnectionReview['library']>();
   const [searchText, setSearchText] = useState('');
   const [locked, setLocked] = useState(false);
+  const [typesShown, setTypesShown] = useState(false);
   const [rename, setRename] = useState<string>();
   /** Where the interior Inputs card's empty handle opened the list of signals outside. */
   const [addPort, setAddPort] = useState<DOMRect>();
@@ -1295,7 +1301,10 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
         : item.kind === 'intervention' ? `${windowDescription(item, epochs)} · ${wireLabel}` : wireLabel,
       delay: item.kind === 'delay', select: () => select(attachmentAddress(address, item.id)),
       initial: item.kind === 'delay' && item.initial_source?.kind === 'wire' && item.initial_source.source
-        ? { card: idFor(item.initial_source.source), handle: `output:${item.initial_source.source.port}` } : undefined,
+        ? {
+          card: idFor(item.initial_source.source), handle: `output:${item.initial_source.source.port}`,
+          name: plainText(endLabel(item.initial_source.source, ' · ')), drawn: selectedIds.has(addressKey(attachmentAddress(address, item.id))),
+        } : undefined,
       drag: !removedHere && !ghost && model && editTopology && !locked ? { document: model.id, address: attachmentAddress(address, item.id) } : undefined,
       ghost: removedHere || ghost || !!displacedAttachments?.has(addressKey(attachmentAddress(address, item.id))),
       change: changeMark(attachmentAddress(address, item.id)),
@@ -1428,6 +1437,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   const lock = bindStudioCommand('lock', () => setLocked((current) => !current), {
     name: locked ? 'unlock' : 'lock', enabled: editTopology,
   });
+  const types = bindStudioCommand('portTypes', () => setTypesShown((current) => !current));
   const leave = currentPath.length ? bindStudioCommand('leave', () => go(currentPath.slice(0, -1))) : undefined;
   const attachmentsForSelection = ownerAddress && !attachment ? attachmentCommands(ownerAddress) : [];
   function topologyCommands(address: ModelAddress, point = cursor.current) {
@@ -1488,7 +1498,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     ...attachmentsForSelection,
     ...(selection ? topologyCommands(selection) : []),
     ...(leave ? [leave] : []),
-    collapse, arrangeGraph, lock,
+    collapse, arrangeGraph, lock, types,
     ...viewportCommands,
   ];
   function contextual(event: MouseEvent, address: ModelAddress, point: ModelPosition) {
@@ -1508,12 +1518,12 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     };
   }
   /** The name of a wire end: its owner's and its port's, each marked missing when the drawn graph lacks it. */
-  function endLabel(end: { owner: string; component?: string; port: string }): ShownText {
+  function endLabel(end: { owner: string; component?: string; port: string }, separator = '.'): ShownText {
     const port = portMap.get(idFor(end))?.find((candidate) => candidate.end.port === end.port);
     const component = end.owner === 'component' ? drawnInterior?.components?.[end.component!] : undefined;
     const owner = end.owner === 'component' ? component ? component.label : { missing: end.component! }
       : studioName(end.owner === 'outputs' ? 'outputs' : 'inputs');
-    return joinText([owner, referentName(port, end.port)], '.');
+    return joinText([owner, referentName(port, end.port)], separator);
   }
   function wireName(source: Parameters<typeof endLabel>[0], target: Parameters<typeof endLabel>[0]): ShownText {
     return joinText([endLabel(source), endLabel(target)], ' → ');
@@ -1687,7 +1697,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
           }, false))?.reason : undefined))}
     </Inspector>;
 
-  const outlineTree = useRef<TreeHandle>(null);
+  const outlineTrees = useRef(new Map<OutlineGroup, TreeHandle>());
   const problemCount = (address: ModelAddress) => modelProblems.filter((item) => holds(address, item.address)).length;
   const outline = drawnModel && model && modelOutline({
     model: drawnModel, effective: drawnEffective ?? undefined, registry, removed: (address) => isGhostAnywhere(address),
@@ -1703,6 +1713,10 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
         }}><TriangleAlert aria-hidden /><span className="tabular-nums">{count}</span></Button>;
     },
   });
+  const outlineTree = (id: string) => {
+    const group = outline?.groupOf.get(id);
+    return group && outlineTrees.current.get(group);
+  };
   const outlineRow = (address: ModelAddress): string | undefined => {
     const key = addressKey(address);
     if (outline?.addresses.has(key)) return key;
@@ -1715,22 +1729,31 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   const pathKey = currentPath.join('\u0000');
   useEffect(() => {
     const id = currentPath.at(-1);
-    if (id) outlineTree.current?.open(addressKey({ ...graph, composites: currentPath.slice(0, -1), element: { kind: 'component', id } }));
+    if (!id) return;
+    const row = addressKey({ ...graph, composites: currentPath.slice(0, -1), element: { kind: 'component', id } });
+    outlineTree(row)?.open(row);
   }, [pathKey, !!outline]);
   const outlineCommands = (address: ModelAddress) => [
     ...commands.filter((command) => command.id.startsWith('model')).map((command) => command.id === 'modelRename'
-      ? { ...command, invoke: () => outlineTree.current?.rename(addressKey(address)) } : command),
+      ? { ...command, invoke: () => { const row = addressKey(address); outlineTree(row)?.rename(row); } } : command),
     ...topologyCommands(address), ...attachmentCommands(address),
   ].filter((command) => command.enabled || command.reason !== undefined);
 
   return {
     documentId: model?.id,
     refusal: refused,
-    path: model && !!resolved?.entries.length && <nav className="flex min-w-0 items-center gap-1" aria-label={studioName('modelPath')}>
-      <IconButton label={studioName('modelRoot')} icon={<House />} onClick={() => go([])} />
-      {resolved?.entries.map(({ id, name }, index) => <Button key={id} variant="ghost"
-        onClick={() => go(currentPath.slice(0, index + 1))}>› {name}</Button>)}
-    </nav>,
+    path: model && (!!resolved?.entries.length || readOnly && !editTopology) && <>
+      {!!resolved?.entries.length && <nav className="flex min-w-0 items-center gap-1" aria-label={studioName('modelPath')}>
+        <IconButton label={studioName('modelRoot')} icon={<House />} onClick={() => go([])} />
+        {resolved.entries.map(({ id, name }, index) => <Button key={id} variant="ghost"
+          onClick={() => go(currentPath.slice(0, index + 1))}>› {name}</Button>)}
+      </nav>}
+      {readOnly && !editTopology && <span className="min-w-0 truncate text-sm text-shell-muted" data-model-read-only>
+        {readOnly.editedIn
+          ? studioFormat(canEditField ? 'structureReadOnlyIn' : 'readOnlyIn', { step: readOnly.editedIn })
+          : studioFormat(canEditField ? 'structureReadOnly' : 'readOnly')}
+      </span>}
+    </>,
     body: model ? <div className="flex h-full min-h-0 flex-col" onKeyDown={(event) => {
       if (event.key === 'Escape' && (pick || pendingReview.current)) {
         event.stopPropagation();
@@ -1748,7 +1771,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
       )} />}
       {projected && <div ref={canvasArea} className="min-h-0 flex-1">
         <ModelCanvas key={mountKey} nodes={nodes} edges={edges} physical={!!physical} locked={locked} canEdit={editTopology}
-          collapsed={collapsed} viewportRef={viewport} collapse={collapse} lock={lock} arrange={arrangeGraph}
+          collapsed={collapsed} viewportRef={viewport} collapse={collapse} lock={lock} arrange={arrangeGraph} types={types} typesShown={typesShown}
           viewportCommands={viewportCommands} arranging={unplaced && !arranged} onMeasure={setMeasured}
           onCanvasPoint={(point) => { cursor.current = point; }}
           onSearch={openSearch} onNode={(node, extend) => {
@@ -1814,8 +1837,11 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
         onInspect={(id) => setLibraryItem(entryOf.get(id))}
         onPlace={(id) => { const entry = entryOf.get(id); if (entry) add(entry); }} />}
       <DrawerSection sections={sections} id="model.outline" name={studioName('outline')}>
-        {outline && <Tree ref={outlineTree} aria-label={studioName('outline')} nodes={outline.nodes}
-          selected={selected.flatMap((address) => outlineRow(address) ?? [])}
+        {outline?.groups.map(({ group, nodes: rows }) => <DrawerSection key={group} sections={sections} id={`model.outline.${group}`}
+          level="group" name={studioName(group)}>
+          <Tree ref={(handle) => { if (handle) outlineTrees.current.set(group, handle); else outlineTrees.current.delete(group); }}
+          aria-label={studioName(group)} nodes={rows}
+          selected={selected.flatMap((address) => { const row = outlineRow(address); return row && outline.groupOf.get(row) === group ? [row] : []; })}
           onSelectedChange={(ids) => {
             const chosen = ids.flatMap((id) => outline.addresses.get(id) ?? []);
             const last = chosen.at(-1);
@@ -1844,7 +1870,8 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
             const address = outline.addresses.get(node.id);
             return address && outlineCommands(address).map((command) =>
               <MenuItem key={command.id} {...commandAttributes(command)} disabled={!command.enabled} onClick={command.invoke}>{command.label}</MenuItem>);
-          }} />}
+          }} />
+        </DrawerSection>)}
       </DrawerSection>
     </Drawer>,
     inspector,

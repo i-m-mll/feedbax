@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test';
 import { runProjectFixture } from './fixtures/canonicalTrain';
 import { chooseStepKind } from './fixtures/studioKeyboard';
 import { hold } from './fixtures/heldRequest';
+import { analysisDocumentSchemaId } from '../../src/generated/studioContracts';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -34,4 +35,30 @@ test('a new Analyze step is listed in the drawer as soon as it is made', async (
   await plan.sent;
   await expect(stepRow(page, /^Analyze\b/)).toHaveAttribute('aria-selected', 'true');
   plan.release();
+});
+
+test('an Analyze step made again after a failed attempt leaves no unread Analysis document', async ({ page, request, studio }) => {
+  const project: string = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.canonical_evaluate', 'seed', studio.home, 'retry-analyze'));
+  await page.goto('/?project=' + encodeURIComponent(project));
+  await stepRow(page, /^Baseline\b/).click();
+  let failed = false;
+  await page.route(`**/api/projects/${project}/files`, (route) => {
+    if (failed || !route.request().postData()?.includes('"kind":"step"')) return route.fallback();
+    failed = true;
+    return route.abort();
+  });
+  const newStep = page.getByRole('complementary', { name: 'Map Drawer', exact: true }).getByRole('button', { name: 'New Step', exact: true });
+  await newStep.click();
+  await chooseStepKind(page, 'Analyze');
+  await expect.poll(() => failed).toBe(true);
+  await stepRow(page, /^Baseline\b/).click();
+  await newStep.click();
+  await chooseStepKind(page, 'Analyze');
+  await expect(stepRow(page, /^Analyze\b/)).toHaveCount(1);
+  const { project: saved } = await (await request.get(`/api/projects/${project}`)).json() as {
+    project: { documents: Record<string, { schema: string }>; steps: Record<string, { base: { document?: string } }> };
+  };
+  const read = new Set(Object.values(saved.steps).map(({ base }) => base.document));
+  const analyses = Object.keys(saved.documents).filter((name) => saved.documents[name].schema === analysisDocumentSchemaId);
+  expect(analyses.filter((name) => !read.has(name))).toEqual([]);
 });

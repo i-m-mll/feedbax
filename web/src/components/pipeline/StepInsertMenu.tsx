@@ -1,12 +1,18 @@
 import { useState, type ReactNode } from 'react';
+import { catalogEntries, useAuthoringCatalog } from '@/api/studioAuthoring';
 import { studioStep } from '@/components/activity/studioVocabulary';
-import { Menu, MenuContent, MenuItem, type MenuContentProps } from '@/components/ui/Menu';
+import { Menu, MenuContent, MenuItem, MenuSubmenu, type MenuContentProps } from '@/components/ui/Menu';
 import { gestureContext } from '@/features/projectWindow/heldGestures';
 import type { StepKind } from '@/generated/studioContracts';
 
 export const stepKinds = ['train', 'synthesize', 'evaluate', 'analyze', 'report'] as const satisfies readonly StepKind[];
-/** The kinds that can be created at one place, each with its action. */
-export type StepInsertion = Readonly<Partial<Record<StepKind, () => void>>>;
+/**
+ * The kinds that can be created at one place, each with its action. A Synthesize step is made with the method chosen
+ * among the registered synthesis methods.
+ */
+export type StepInsertion = Readonly<Partial<Record<Exclude<StepKind, 'synthesize'>, () => void>> & {
+  synthesize?: (method: string) => void;
+}>;
 
 type Point = { x: number; y: number };
 let origin: Element | Point | null = null;
@@ -54,6 +60,8 @@ function placement(from: Element | Point | null): Omit<Placement, 'fromKeyboard'
 /** One menu of the step kinds, anchored to whatever invoked it. */
 export function useStepInsertMenu(): { open(insertion: StepInsertion): void; menu: ReactNode } {
   const [request, setRequest] = useState<{ insertion: StepInsertion } & Placement>();
+  // Read as the menu draws, so methods still loading when it opens arrive in it.
+  const methods = catalogEntries(useAuthoringCatalog().data, 'synthesis_methods');
   const menu = (
     <Menu open={!!request} onOpenChange={(open) => { if (!open) setRequest(undefined); }}
       onOpenChangeComplete={(open) => {
@@ -66,8 +74,17 @@ export function useStepInsertMenu(): { open(insertion: StepInsertion): void; men
         finalFocus={request.returnFocus instanceof HTMLElement ? { current: request.returnFocus } : true}>
         {stepKinds.map((kind) => {
           const { Icon, tint, name } = studioStep(kind);
-          return <MenuItem key={kind} data-step-insert={kind} glyph={<Icon aria-hidden="true" style={{ color: tint }} />}
-            disabled={!request.insertion[kind]} onClick={request.insertion[kind]}>{name}</MenuItem>;
+          const glyph = <Icon aria-hidden="true" style={{ color: tint }} />;
+          if (kind === 'synthesize') {
+            const create = request.insertion.synthesize;
+            return <MenuSubmenu key={kind} data-step-insert={kind} glyph={glyph} label={name} disabled={!create}>
+              {methods.map(({ key, label }) => (
+                <MenuItem key={key} data-step-choice={key} onClick={() => create?.(key)}>{label}</MenuItem>
+              ))}
+            </MenuSubmenu>;
+          }
+          const create = request.insertion[kind];
+          return <MenuItem key={kind} data-step-insert={kind} glyph={glyph} disabled={!create} onClick={create}>{name}</MenuItem>;
         })}
       </MenuContent>}
     </Menu>
