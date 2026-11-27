@@ -21,7 +21,7 @@ from jaxtyping import PyTree
 import numpy as np
 
 from feedbax._atomic import sync_parent_directories, write_bytes_atomic
-from feedbax.contracts.artifact_custody import CONTENT_OBJECT_REF_PREFIX, ContentObjectRef, ContentTreeRef
+from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
 from feedbax.contracts.base import sha256_bytes
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.method_checkpoint import (
@@ -235,9 +235,7 @@ def write_method_checkpoint(
     encoded = _encode_extra(state.extra, len(replica_ids))
     digest = sha256_bytes(encoded.data)
     extra = MethodCheckpointExtra(
-        object=ContentObjectRef(
-            object_id=CONTENT_OBJECT_REF_PREFIX + digest, sha256=digest, size_bytes=len(encoded.data),
-        ),
+        object=ContentObjectRef((digest, len(encoded.data))),
         descriptor_sha256=encoded.descriptor_sha256,
     )
     local = model_store is None

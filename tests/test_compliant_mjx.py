@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from scipy.optimize import brentq
 
+from feedbax.contracts.artifact_custody import PortableContentObjectRef
 from feedbax.compiler import GraphDocument, compile_graph
 from feedbax.compiler.serialization import graph_to_spec
 from feedbax.component_registry import ComponentRegistry
@@ -45,7 +46,7 @@ def _document(provider, dt):
     interior = AcausalGraphSpec.model_validate({
         "physical_domain": "spatial_multibody",
         "mujoco_asset": {
-            "asset": asset.model_dump(),
+            "asset": PortableContentObjectRef.from_ref(asset).model_dump(),
             "effector_site": "insertion",
             "paths": {
                 "compliant": {
@@ -118,7 +119,7 @@ def test_studio_opens_spatial_project_with_imported_asset(tmp_path, monkeypatch)
     with TestClient(app) as client:
         external = client.post("/api/graphs/assets/mujoco", content=b'<mujoco><include file="other.xml"/></mujoco>')
         assert external.status_code == 422
-        imported = client.post("/api/graphs/assets/mujoco", content=fixture.get_object(asset))
+        imported = client.post("/api/graphs/assets/mujoco", content=fixture.get_object(asset.lower()))
         assert imported.status_code == 200
         assert imported.json() == asset.model_dump(mode="json")
         created = client.post("/api/projects", json={"name": "compliant-model"}).json()["snapshot"]

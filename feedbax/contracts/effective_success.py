@@ -8,8 +8,6 @@ from typing import Annotated, Literal
 from pydantic import AwareDatetime, Field, JsonValue, model_validator
 
 from feedbax.contracts.artifact_custody import (
-    CONTENT_OBJECT_REF_PREFIX,
-    CONTENT_TREE_REF_PREFIX,
     ContentObjectRef,
     ContentTreeRef,
 )
@@ -353,15 +351,9 @@ def decode_success_index(value: dict[str, JsonValue] | None) -> SuccessIndex:
 
 def success_content_ref(content: ContentRef) -> ContentObjectRef | ContentTreeRef:
     """Project receipt content to its exact canonical Store reference."""
-    object_ref = ContentObjectRef(
-        object_id=CONTENT_OBJECT_REF_PREFIX + content.sha256,
-        sha256=content.sha256,
-        size_bytes=content.size,
-    )
+    object_ref = ContentObjectRef((content.sha256, content.size))
     if content.tree:
-        return ContentTreeRef(
-            tree_id=CONTENT_TREE_REF_PREFIX + content.sha256, descriptor=object_ref
-        )
+        return ContentTreeRef(descriptor=object_ref)
     return object_ref
 
 

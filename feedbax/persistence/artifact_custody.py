@@ -48,7 +48,6 @@ from feedbax.contracts.artifact_custody import (
     ArtifactBlobReferenceError,
     CONTENT_MANIFEST_REF_PREFIX,
     CONTENT_OBJECT_REF_PREFIX,
-    CONTENT_TREE_REF_PREFIX,
     ContentManifestConflictError,
     ContentManifestRef,
     ContentGcReceipt,
@@ -553,12 +552,8 @@ def _object_identity(
             )
         expected_size = _validate_size(size_bytes, field="size_bytes")
     elif isinstance(object_ref, ContentObjectRef):
-        digest = _parse_content_object_id(object_ref.object_id)
-        if object_ref.sha256 != digest:
-            raise ArtifactBlobReferenceError(
-                "content object id digest does not match ContentObjectRef.sha256"
-            )
-        expected_size = object_ref.size_bytes
+        digest = _validate_digest(object_ref.sha256)
+        expected_size = _validate_size(object_ref.size_bytes, field="size_bytes")
         if size_bytes is not None and size_bytes != expected_size:
             raise ArtifactBlobReferenceError(
                 "size_bytes override does not match ContentObjectRef.size_bytes"
@@ -571,9 +566,7 @@ def _object_identity(
 
 
 def _content_ref(digest: str, size: int) -> ContentObjectRef:
-    return ContentObjectRef(
-        object_id=f"{CONTENT_OBJECT_REF_PREFIX}{digest}", sha256=digest, size_bytes=size,
-    )
+    return ContentObjectRef((digest, size))
 
 
 def _read_blob(target: Path, expected_size: int) -> bytes:
@@ -1268,7 +1261,7 @@ class ImmutableArtifactBlobProvider:
     def store_tree(self, tree: ContentTree) -> ContentTreeRef:
         """Store a canonical descriptor whose members already have exact content references."""
         descriptor = self.store_object(canonical_json_v1_bytes(tree.model_dump(mode="json")))
-        return ContentTreeRef(tree_id=f"{CONTENT_TREE_REF_PREFIX}{descriptor.sha256}", descriptor=descriptor)
+        return ContentTreeRef(descriptor=descriptor)
 
     def publish_rooted_tree(
         self,

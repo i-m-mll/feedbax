@@ -120,7 +120,7 @@ def saved_evaluation(tmp_path):
     sha = "a" * 64
     return EvaluationResult(
         tmp_path, "job", "request", JobReceipt(manifest_id="manifest", manifest_sha256=sha),
-        manifest_object=ContentObjectRef(object_id=f"content-object://sha256/{sha}", sha256=sha, size_bytes=0),
+        manifest_object=ContentObjectRef((sha, 0)),
     )
 
 

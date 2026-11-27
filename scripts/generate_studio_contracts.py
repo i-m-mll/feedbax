@@ -54,7 +54,7 @@ from feedbax.contracts.acausal import (
     SpatialMusclePath,
     SpatialSite,
 )
-from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
+from feedbax.contracts.artifact_custody import ContentObjectRef, PortableContentObjectRef, StoreTransferProgress
 from feedbax.contracts.execution_target import (
     CloseWhenIdle, ExecutionTargets, HostRuntime, KeepOpen, LocalTarget, LocalTargetProfile, OffTarget, OpeningObservation, ReadyTarget,
     SessionTarget, SessionTargetProfile, TargetOption, TargetRealization, UnreachableTarget,
@@ -765,6 +765,7 @@ MODEL_TYPES: list[type[BaseModel]] = [
     RootFinderSpec,
     SolverConfigSpec,
     ContentObjectRef,
+    PortableContentObjectRef,
     SpatialSite,
     SpatialMusclePath,
     MuJoCoAssetBinding,
@@ -1345,6 +1346,8 @@ def zod_schema(
 
 
 def emit_interface(model: type[BaseModel]) -> str:
+    if model.__pydantic_root_model__:
+        return f"export type {model.__name__} = {ts_type(model.model_fields['root'].annotation)};"
     hints = model_type_hints(model)
     lines = [f"export interface {model.__name__} {{"]
     for name, field in model.model_fields.items():
@@ -1359,6 +1362,10 @@ def emit_interface(model: type[BaseModel]) -> str:
 
 def emit_schema(model: type[BaseModel]) -> str:
     _validate_model_validator_projection(model)
+    if model.__pydantic_root_model__:
+        field = model.model_fields["root"]
+        schema = zod_schema(field.annotation, field=field, context=model.__name__)
+        return f"export const {model.__name__}Schema: z.ZodType<{model.__name__}> = {schema};"
     hints = model_type_hints(model)
     lines = [
         f"export const {model.__name__}Schema: z.ZodType<{model.__name__}> = z.lazy(() =>",
@@ -1503,7 +1510,7 @@ def generate() -> str:
         for model in (
             AcausalGraphSpec,
             ComponentSpec,
-            ContentObjectRef,
+            PortableContentObjectRef,
             GraphMetadata,
             MuJoCoAssetBinding,
             PlanarDynamicsSpec,

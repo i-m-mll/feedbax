@@ -10,6 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from feedbax.contracts.artifact_custody import PortableContentObjectRef
 from feedbax.compiler import GraphCompilationError, GraphDocument, compile_graph
 from feedbax.compiler.serialization import graph_to_spec
 from feedbax.component_registry import ComponentRegistry
@@ -54,7 +55,7 @@ def _spatial(provider, solver="mujoco", dt=0.005):
     """.encode())
     return AcausalGraphSpec.model_validate({
         "physical_domain": "spatial_multibody",
-        "mujoco_asset": {"asset": asset.model_dump(), "effector_site": "tip"},
+        "mujoco_asset": {"asset": PortableContentObjectRef.from_ref(asset).model_dump(), "effector_site": "tip"},
         "solver": {"solver_type": solver, "dt": dt},
         "nodes": {
             "drive": {"type": "feedbax.ActuationInput", "params": {
@@ -218,7 +219,7 @@ def test_spatial_continuous_configuration_and_trial_loss_gradient(tmp_path):
     )
 
     native_model = mujoco.MjModel.from_xml_string(
-        provider.get_object(interior.mujoco_asset.asset).decode()
+        provider.get_object(interior.mujoco_asset.asset.lower()).decode()
     )
     native_model.opt.timestep = 0.00025
     reference = mujoco.MjData(native_model)
@@ -384,10 +385,10 @@ def test_planar_fixed_guides_and_multijoint_shortening_force(planar_fixed_muscle
 def spatial_fixed_muscle_path(tmp_path):
     provider = ImmutableArtifactBlobProvider(tmp_path / "content")
     interior = _spatial(provider, solver="euler")
-    asset = provider.get_object(interior.mujoco_asset.asset).replace(
+    asset = provider.get_object(interior.mujoco_asset.asset.lower()).replace(
         b"<worldbody>", b'<worldbody><site name="origin" pos=".12 -.11 .44"/>',
     )
-    interior.mujoco_asset.asset = provider.store_object(asset)
+    interior.mujoco_asset.asset = PortableContentObjectRef.from_ref(provider.store_object(asset))
     payload = interior.model_dump()
     payload["mujoco_asset"]["sites"] = {
         "guide": {"body": "world", "position": [-0.18, 0.16, 0.10]},

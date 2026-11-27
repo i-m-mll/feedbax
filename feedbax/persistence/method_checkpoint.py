@@ -15,7 +15,6 @@ from feedbax._secure_fs import (
     validate_opened_path,
 )
 from feedbax.contracts.artifact_custody import (
-    CONTENT_OBJECT_REF_PREFIX,
     ArtifactBlobProvider,
     ContentBinding,
     ContentObjectRef,
@@ -53,9 +52,7 @@ def _content_kind(include_extra: bool) -> str:
 
 def _checkpoint_ref(raw: bytes) -> ContentObjectRef:
     digest = sha256_bytes(raw)
-    return ContentObjectRef(
-        object_id=CONTENT_OBJECT_REF_PREFIX + digest, sha256=digest, size_bytes=len(raw),
-    )
+    return ContentObjectRef((digest, len(raw)))
 
 
 def method_checkpoint_pointer(manifest: MethodCheckpointManifest, raw: bytes) -> CheckpointLatestPointer:

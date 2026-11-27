@@ -31,7 +31,7 @@ def publish_train_success(
     predecessor: tuple[dict, dict] | None, *, collected: TrainJobEntry | None = None,
     target: AttemptTarget = LOCAL_TARGET,
     execution_evidence: ContentObjectRef | None = None,
-) -> dict:
+) -> list[str | int]:
     """Use only the accepted completion and the producer pinned at Host delivery."""
     completion = outcome["completion"]
     checkpoint = completion["checkpoint"]

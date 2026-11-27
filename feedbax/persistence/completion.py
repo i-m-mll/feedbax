@@ -13,7 +13,7 @@ from feedbax._secure_fs import (
     open_existing_directory,
     open_existing_file,
 )
-from feedbax.contracts.artifact_custody import CONTENT_OBJECT_REF_PREFIX, ContentObjectRef
+from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, content_object_relative_path
 from feedbax.persistence.store_damage import require_sound
@@ -136,11 +136,7 @@ def verify_completion_files(
             digest = item["sha256"]
             canonical = content_object_relative_path(digest).as_posix()
             if relative == canonical or relative in retained:
-                ref = ContentObjectRef(
-                    object_id=CONTENT_OBJECT_REF_PREFIX + digest,
-                    sha256=digest,
-                    size_bytes=item["size_bytes"],
-                )
+                ref = ContentObjectRef((digest, item["size_bytes"]))
                 require_sound(store, ref)
                 if relative == canonical:
                     store.verify_object(ref, verifier="Host input")

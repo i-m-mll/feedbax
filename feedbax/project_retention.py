@@ -8,7 +8,7 @@ from pathlib import Path
 from feedbax.application.stored_regions import compose_document
 from feedbax.compiler.model_assets import model_asset_refs
 from feedbax.contracts.acausal import ACAUSAL_GRAPH_SCHEMA_ID, AcausalGraphSpec
-from feedbax.contracts.artifact_custody import CONTENT_OBJECT_REF_PREFIX, ContentObjectRef, ContentRetentionTarget
+from feedbax.contracts.artifact_custody import ContentObjectRef, ContentRetentionTarget
 from feedbax.contracts.effective_success import TerminalTrainSubject
 from feedbax.contracts.graph import GRAPH_SPEC_SCHEMA_ID, GraphSpec
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
@@ -155,11 +155,7 @@ def _checkpoint_files(root: Path, checkpoint: PublishedTrainingCheckpoint) -> di
 
 def _receipt_objects(completion: Mapping) -> tuple[ContentObjectRef, ...]:
     return tuple(
-        ContentObjectRef(
-            object_id=CONTENT_OBJECT_REF_PREFIX + file["sha256"],
-            sha256=file["sha256"],
-            size_bytes=file["size_bytes"],
-        )
+        ContentObjectRef((file["sha256"], file["size_bytes"]))
         for file in completion["files"]
         if file["path"] == content_object_relative_path(file["sha256"]).as_posix()
     )
