@@ -59,6 +59,12 @@ class StoredFamilyMember(ValueRecord):
     combination: Literal["cross", "zip"] = "cross"
 
 
+class StoredNamedFamilyMember(StoredFamilyMember):
+    label: str = Field(min_length=1)
+    member_label: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
+    """Optional template for the generated members' names."""
+
+
 @dataclass(frozen=True)
 class ExpandedFamilyMember[Member: StoredFamilyMember]:
     key: str
@@ -154,17 +160,18 @@ def _bind(value, bindings: Mapping[str, Expression]):
     return value
 
 
-def _label(template: str, selection: Mapping[str, _IndexValue], *, placeholders: bool) -> str:
+def _member_name(template: str, names: Mapping[str, str]) -> str:
     parts = []
     for text, name, spec, conversion in Formatter().parse(template):
         parts.append(text)
         if name is not None:
-            if not placeholders:
-                raise ValueError("An Objective family has one label and takes no placeholders.")
-            if name not in selection or spec or conversion:
+            if name not in names or spec or conversion:
                 raise ValueError(f"No family index {name!r} for the label.")
-            parts.append(selection[name].label)
-    return "".join(parts)
+            parts.append(names[name])
+    label = "".join(parts)
+    if not label.strip():
+        raise ValueError("A family member needs a name.")
+    return label
 
 
 def _family_rules(
@@ -173,6 +180,8 @@ def _family_rules(
     if member.over is None:
         if member.combination != "cross":
             raise FamilyProblem(key, ("combination",), "A combination needs an index rule.")
+        if isinstance(member, StoredNamedFamilyMember) and member.member_label is not None:
+            raise FamilyProblem(key, ("member_label",), "A member name template needs an index rule.")
         return {}, 1
 
     rules = {}
@@ -200,7 +209,7 @@ def family_member_count(key: str, member: StoredFamilyMember) -> int:
 
 
 def expand_family[Member: StoredFamilyMember](
-    key: str, member: Member, *, first: bool = False, label_placeholders: bool = True, unique_labels: bool = False,
+    key: str, member: Member, *, first: bool = False, unique_labels: bool = False,
 ) -> Iterator[ExpandedFamilyMember[Member]]:
     """Substitute one ordered family, retaining its authored key and selection in every generated member."""
     rules, _ = _family_rules(key, member)
@@ -226,26 +235,29 @@ def expand_family[Member: StoredFamilyMember](
         indices = {name: selected.value for name, selected in selection.items()}
         coordinate_names = {name: selected.label for name, selected in selection.items()}
         bound = _bind(member.model_copy(update={"over": None, "combination": "cross"}), indices)
-        if (label := getattr(bound, "label", None)) is not None:
+        if isinstance(bound, StoredNamedFamilyMember):
+            template = bound.member_label
             try:
-                label = _label(label, selection, placeholders=label_placeholders)
+                label = (
+                    " ".join((bound.label, *coordinate_names.values()))
+                    if template is None else _member_name(template, coordinate_names)
+                )
                 if unique_labels and label in labels:
                     raise ValueError(f"Several family members have the label {label!r}.")
                 labels.add(label)
             except ValueError as error:
-                raise FamilyProblem(key, ("label",), str(error), coordinate_names) from error
-            bound = bound.model_copy(update={"label": label})
+                field_name = "label" if template is None else "member_label"
+                raise FamilyProblem(key, (field_name,), str(error), coordinate_names) from error
+            bound = bound.model_copy(update={"label": label, "member_label": None})
         yield ExpandedFamilyMember(generated_key, key, bound, coordinates, indices, coordinate_names)
 
 
 def expand_members[Member: StoredFamilyMember](
-    members: Mapping[str, Member], *, first: bool = False, label_placeholders: bool = True, unique_labels: bool = False,
+    members: Mapping[str, Member], *, first: bool = False, unique_labels: bool = False,
 ) -> Iterator[ExpandedFamilyMember[Member]]:
     keys = set(members)
     for key, member in members.items():
-        for generated in expand_family(
-            key, member, first=first, label_placeholders=label_placeholders, unique_labels=unique_labels,
-        ):
+        for generated in expand_family(key, member, first=first, unique_labels=unique_labels):
             if generated.coordinates:
                 if generated.key in keys:
                     raise FamilyProblem(

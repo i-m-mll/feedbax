@@ -1,12 +1,12 @@
 import { expect, test } from './fixtures/studio';
 import type {
-  ReportDocument, StudioJobSnapshot, StudioProjectDocument, StudioProjectSnapshot, StudioSavedTrainRuns,
+  StudioJobSnapshot, StudioProjectDocument, StudioProjectSnapshot, StudioSavedTrainRuns,
 } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { pick } from './fixtures/controls';
 import { figureButton } from './fixtures/members';
 import { chooseStepKind } from './fixtures/studioKeyboard';
-import { rootPayload } from './fixtures/rootPayload';
+import { payloadOf, storedStep } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -19,10 +19,13 @@ test('authors an ordered shared Report from a planned Analyze figure', { tag: '@
   const figures = page.getByRole('tabpanel', { name: 'Figures', exact: true });
   const document = page.getByRole('tabpanel', { name: 'Document', exact: true });
   const blocks = document.getByRole('listitem');
-  const report = (saved: StudioProjectSnapshot) => rootPayload(saved.project.documents?.report) as unknown as ReportDocument;
-  const inputs = (saved: StudioProjectSnapshot) => saved.project.steps?.report.inputs;
-  const profile = { step: 'analyze', element: 'profile', product: 'figure' };
-  const comparison = { ...profile, element: 'comparison' };
+  const report = (saved: StudioProjectSnapshot) => payloadOf(saved, 'report', 'feedbax.report_document.v1');
+  const inputs = (saved: StudioProjectSnapshot) => storedStep(saved, 'report')?.inputs;
+  /** The Report's blocks, each figure block as the input it reads. */
+  const read = (saved: StudioProjectSnapshot) => report(saved).blocks.map((block) =>
+    'figure' in block ? inputs(saved)?.[block.figure] : block);
+  const profile = expect.objectContaining({ step: 'analyze', element: 'profile' });
+  const comparison = expect.objectContaining({ step: 'analyze', element: 'comparison' });
   const requests = async (revision: string) => JSON.parse(await runProjectFixture(module, 'requests', home, project, revision));
 
   async function snapshot() {
@@ -70,8 +73,7 @@ test('authors an ordered shared Report from a planned Analyze figure', { tag: '@
   await chooseStepKind(page, 'Report', true);
   await expect(document.getByRole('textbox', { name: 'Report Title' })).toHaveValue('Velocity profile');
   const created = await snapshot();
-  expect(report(created)).toMatchObject({ blocks: [{ figure: 'figure-profile' }] });
-  expect(inputs(created)).toMatchObject({ 'figure-profile': profile });
+  expect(read(created)).toEqual([profile]);
   const map = await windowMap(created.revision);
   expect(map.problems.filter(({ step }) => step === 'report')).toEqual([]);
   expect(map.rows).toContainEqual(expect.objectContaining({
@@ -102,10 +104,10 @@ test('authors an ordered shared Report from a planned Analyze figure', { tag: '@
   await addText.getByRole('textbox', { name: 'Text' }).fill('**Velocity** by condition.');
   await edit(() => addText.getByRole('button', { name: 'Add Text', exact: true }).click());
   const ordered = await edit(() => blocks.nth(1).getByRole('button', { name: 'Move Earlier 2' }).click());
-  expect(report(ordered).blocks).toEqual([{ markdown: '**Velocity** by condition.' }, { figure: 'figure-profile' }]);
+  expect(read(ordered)).toEqual([{ markdown: '**Velocity** by condition.' }, profile]);
 
   const repeated = await addFigure('profile');
-  expect(report(repeated).blocks.slice(1)).toEqual([{ figure: 'figure-profile' }, { figure: 'figure-profile' }]);
+  expect(read(repeated).slice(1)).toEqual([profile, profile]);
   expect(inputs(repeated)).toEqual(inputs(ordered));
   const additional = await addFigure('comparison');
   expect(Object.values(inputs(additional)!)).toContainEqual(comparison);

@@ -7,7 +7,7 @@ import pytest
 
 from feedbax.cli import main
 from feedbax.contracts.project import BasedDocument, RootDocument
-from feedbax.planner.project_plan import ElementKey, RunKey, compile_project
+from feedbax.planner.project_plan import RunKey, compile_project
 from feedbax.contracts.project_resolution import ResolutionCode
 from feedbax.host import HostClient
 from feedbax.web.app import create_app
@@ -51,7 +51,7 @@ def _request_ids(plan):
     } | {row.key: row.request_id for row in plan.rows if hasattr(row, "request_id")}
 
 
-def test_labels_and_element_key_changes_change_no_request(studio):
+def test_labels_change_no_request(studio):
     client, folders = studio
     before = _request_ids(_plan(folders))
     _command(client, {"kind": "rename", "family": "steps", "member": "analyze", "label": "Velocity"})
@@ -62,25 +62,6 @@ def test_labels_and_element_key_changes_change_no_request(studio):
     assert project.steps["analyze"].label == "Velocity"
     assert project.documents["velocity-analysis"].payload["operations"]["align"]["label"] == "Aligned"
     assert _request_ids(_plan(folders)) == before
-
-    _command(client, {
-        "kind": "change_key", "family": "elements", "document": "velocity-analysis", "member": "summarize", "key": "summary",
-    })
-    _command(client, {
-        "kind": "change_key", "family": "elements", "document": "velocity-analysis", "member": "profile", "key": "speed",
-    })
-    after = _plan(folders)
-    renamed = {
-        ElementKey(key.run, {"summarize": "summary", "profile": "speed"}.get(key.name, key.name))
-        if isinstance(key, ElementKey) else key: request
-        for key, request in before.items()
-    }
-    assert _request_ids(after) == renamed
-    reference = folders.read_plan(PROJECT, revision=None).plan.variant_projects["default"].steps["report"].inputs["velocity_summary"]
-    assert (reference.step, reference.element) == ("analyze", "speed")
-    _command(client, {
-        "kind": "change_key", "family": "elements", "document": "velocity-analysis", "member": "speed", "key": "align",
-    }, 422)
 
 
 def test_a_card_qualifier_that_no_longer_holds_the_element_resolves_by_element():

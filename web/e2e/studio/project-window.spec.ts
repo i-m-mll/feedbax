@@ -2,9 +2,10 @@ import { expect, test, jobTimeout } from './fixtures/studio';
 import { type Locator } from '@playwright/test';
 import { mkdtemp, readFile, rename, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { blankStoredTask, objectiveDocumentSchemaId, taskDocumentSchemaId, type StudioJobSubmission, type StudioProjectSnapshot, type StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import { type StudioJobSubmission, type StudioProjectSnapshot, type StudioSavedTrainRuns } from '../../src/generated/studioContracts';
 import {
-  captureStudioWindow, chooseSweepValue, enter, fixture, mapStep, runProjectFixture, seedManagedProject, mapCard } from './fixtures/canonicalTrain';
+  captureStudioWindow, chooseSweepValue, enter, fixture, mapStep, seedManagedProject, mapCard } from './fixtures/canonicalTrain';
+import { longReplicateNames, planarAndFlat, refusedException, sceneModels } from './fixtures/seeds/projectWindow';
 import { scanStudio } from './fixtures/studioAccessibility';
 import { tabTo } from './fixtures/studioKeyboard';
 
@@ -99,6 +100,41 @@ test('a failed Train run draws the Host\'s reason in its row', async ({ page, re
   await expect(rows.first()).toBeVisible();
   for (const row of await rows.all()) await expect(row).toContainText(message);
   // The Service's plan change events read the plan again; a read still in the route when the test ends is dropped.
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+});
+
+// Catches: a Run click that changes nothing in view while it is submitted, and a disabled Run that gives no reason.
+test('Run is acknowledged while it is submitted, and a disabled Run says why', async ({ page, request }) => {
+  const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  let refuse = false;
+  const reason = 'The fixture holds this run.';
+  await page.route((url) => url.pathname === projectPath + '/train-runs', async (route) => {
+    if (route.request().method() === 'POST') {
+      await released;
+      return route.fulfill({ status: 202, json: {
+        id: 'held', token: 'held', project_id: snapshot.project_id, items: [],
+      } satisfies StudioJobSubmission });
+    }
+    if (!refuse) return route.continue();
+    const plan = await (await route.fetch()).json() as StudioSavedTrainRuns;
+    const held = { status: 'cannot_run' as const, reason };
+    plan.rows = plan.rows.map((row) => ({ ...row, ...held }));
+    for (const row of plan.window_map?.rows ?? []) if (row.key.step === 'train') Object.assign(row, held);
+    await route.fulfill({ json: plan });
+  });
+  await page.goto('/?project=' + snapshot.project_id);
+  await mapStep(page, 'train').press('Enter');
+  const run = page.getByRole('tabpanel', { name: 'Runs', exact: true }).getByRole('button', { name: 'Run', exact: true }).first();
+  await expect(run).toBeEnabled();
+  await run.click();
+  await expect(run).toHaveAttribute('aria-busy', 'true');
+  refuse = true;
+  release();
+  await expect(run).not.toHaveAttribute('aria-busy');
+  await expect(run).toBeDisabled();
+  await expect(run).toHaveAccessibleDescription(new RegExp(reason));
   await page.unrouteAll({ behavior: 'ignoreErrors' });
 });
 
@@ -412,12 +448,7 @@ test('the managed window shares selection and retains the folded slot without ed
 });
 
 test('keyboard reaches the last Runs column in a narrow split', async ({ page, request }, info) => {
-  const files = await fixture('ordinary-files', '2');
-  files.at(-1).step.sweep = { axes: { seed: { values: {
-    a: { label: 'DeterministicLongNameForFirstReplicate', patches: { 'seed': { op: 'add', value: 7 } } },
-    b: { label: 'DeterministicLongNameForSecondReplicate', patches: { 'seed': { op: 'add', value: 9 } } },
-  } } } };
-  const { snapshot } = await seedManagedProject(request, files);
+  const { snapshot } = await seedManagedProject(request, await longReplicateNames());
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'train').click();
   await page.getByRole('button', { name: 'Split Details', exact: true }).click();
@@ -454,31 +485,7 @@ test('keyboard reaches the last Runs column in a narrow split', async ({ page, r
 });
 
 test('mounted Scene owns its drawer and inspector and Problems matches the saved Plan', async ({ page, request }, info) => {
-  const [singleModel, chainModel] = JSON.parse(await runProjectFixture('tests.fixtures.scene_geometry', 'files'));
-  const [,,, template] = await fixture('ordinary-files', '2');
-  const task = { kind: 'document', id: 'task', document: {
-    schema: taskDocumentSchemaId, label: 'Task', payload: blankStoredTask,
-  } };
-  const objective = { kind: 'document', id: 'objective', document: {
-    schema: objectiveDocumentSchemaId, label: 'Objective', payload: { id: 'objective' },
-  } };
-  const emptyModel = { ...singleModel, id: 'empty-model', document: {
-    ...singleModel.document, label: 'Empty Model', payload: { step_seconds: '0.01 s', ports: {}, interior: {} },
-  } };
-  const documents = (model: string) => ({
-    model: { document: model }, task: { document: task.id }, objective: { document: objective.id },
-  });
-  const step = (id: string, label: string, model: string) => ({
-    ...template, id, step: { ...template.step, label, base: { inline: {
-      ...template.step.base.inline, trial_documents: documents(model),
-    } } },
-  });
-  const { snapshot, projectPath } = await seedManagedProject(request, [
-    singleModel, chainModel, task, objective, emptyModel,
-    step('train', 'Train', 'chain'), step('single', 'Single', 'single'), step('empty', 'Empty', 'empty-model'),
-    { kind: 'step', id: 'broken', step: { kind: 'train', label: 'Broken', base: { inline: { trial_documents: documents('empty-model') } } } },
-    { kind: 'step', id: 'rowless', step: { kind: 'train', label: 'Rowless', base: { document: 'absent-base' } } },
-  ]);
+  const { snapshot, projectPath } = await seedManagedProject(request, await sceneModels());
   const host = await request.get('/api/jobs');
   expect(host.ok(), await host.text()).toBe(true);
   // The first plan of these multibody models compiles their MuJoCo and JAX kinematics in the
@@ -619,13 +626,7 @@ test('mounted Scene owns its drawer and inspector and Problems matches the saved
 });
 
 test('a run whose own exception is refused dims its definition views with the problem', async ({ page, request }) => {
-  const files = await fixture('ordinary-files', '2', '0.001', '0.01');
-  const train = files[files.length - 1];
-  train.step.sweep.exceptions = { broken: {
-    where: { rows: ['rate=rate-0'] },
-    patches: { 'trial_documents.objective.terms.0.enabled': { value: true, op: 'replace' } },
-  } };
-  const { snapshot, projectPath } = await seedManagedProject(request, files);
+  const { snapshot, projectPath } = await seedManagedProject(request, await refusedException());
   const reads: string[] = [];
   page.on('request', (sent) => {
     if (new URL(sent.url()).pathname === projectPath + '/authoring/trials') reads.push(sent.postDataJSON().run.row);
@@ -655,25 +656,7 @@ test('a run whose own exception is refused dims its definition views with the pr
 });
 
 test('a view with nothing to show is dimmed in the rail, and an open one gives way to the default view', async ({ page, request }) => {
-  const [planarModel] = JSON.parse(await runProjectFixture('tests.fixtures.scene_geometry', 'files'));
-  const [,,, template] = await fixture('ordinary-files', '2');
-  const task = { kind: 'document', id: 'task', document: {
-    schema: taskDocumentSchemaId, label: 'Task', payload: blankStoredTask,
-  } };
-  const objective = { kind: 'document', id: 'objective', document: {
-    schema: objectiveDocumentSchemaId, label: 'Objective', payload: { id: 'objective' },
-  } };
-  const flatModel = { ...planarModel, id: 'flat-model', document: {
-    ...planarModel.document, label: 'Flat Model', payload: { step_seconds: '0.01 s', ports: {}, interior: {} },
-  } };
-  const step = (id: string, label: string, model: string) => ({
-    ...template, id, step: { ...template.step, label, base: { inline: { ...template.step.base.inline, trial_documents: {
-      model: { document: model }, task: { document: task.id }, objective: { document: objective.id },
-    } } } },
-  });
-  const { snapshot } = await seedManagedProject(request, [
-    planarModel, flatModel, task, objective, step('planar', 'Planar', planarModel.id), step('flat', 'Flat', flatModel.id),
-  ]);
+  const { snapshot } = await seedManagedProject(request, await planarAndFlat());
   await page.goto(`/?project=${snapshot.project_id}`);
   const sceneTab = page.getByRole('tab', { name: 'Scene', exact: true });
   const runsTab = page.getByRole('tab', { name: 'Runs', exact: true });

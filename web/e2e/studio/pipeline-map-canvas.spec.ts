@@ -1,21 +1,13 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
 import type { StudioJobSubmission, StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
 import { captureStudioWindow, fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
+import { pipelineMapCanvasSeeds } from './fixtures/seeds/pipelineMapCanvas';
 import { scanStudio } from './fixtures/studioAccessibility';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
 test('navigates and resizes the saved pipeline canvas without changing zoom', { tag: '@round' }, async ({ page, request }, info) => {
-  const [model, task, objective, train, successor] = await fixture('managed-files');
-  const unrelated = { ...structuredClone(train), id: 'unrelated' };
-  train.step.base.inline.seed = 0;
-  train.step.sweep = { axes: { seed: { values: {
-    first: { label: '1', patches: { 'seed': { value: 1 } } },
-    second: { label: '2', patches: { 'seed': { value: 2 } } },
-    third: { label: '3', patches: { 'seed': { value: 3 } } },
-  } } } };
-  successor.step.inputs.checkpoint.where = { rule: 'seed=first,third' };
-  const { snapshot, projectPath } = await seedManagedProject(request, [model, task, objective, train, successor, unrelated]);
+  const { snapshot, projectPath } = await seedManagedProject(request, await pipelineMapCanvasSeeds());
   const region = page.locator('[data-studio-focus-region="map"]:visible');
   const canvas = page.locator('[data-map-canvas]');
   const edge = canvas.locator('[data-map-edge]');
@@ -84,6 +76,10 @@ test('navigates and resizes the saved pipeline canvas without changing zoom', { 
   await expect(edge).toHaveAttribute('data-map-emphasis', 'light');
   await mark(excluded).press('Escape');
   await expect(mark(excluded)).toHaveAttribute('aria-pressed', 'true');
+  // Catches: choosing empty space keeps the selection, so nothing on the map can be deselected by pointer.
+  await canvas.locator('.react-flow__pane').click({ position: { x: 8, y: 8 } });
+  await expect(mark(excluded)).not.toHaveAttribute('aria-pressed', 'true');
+  await expect(card('unrelated')).not.toHaveAttribute('data-map-dimmed', 'true');
 
   const fitMap = () => toolbar.getByRole('button', { name: 'Fit View', exact: true }).click();
   const paneControl = canvas.locator('.react-flow__pane');
@@ -122,6 +118,8 @@ test('navigates and resizes the saved pipeline canvas without changing zoom', { 
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await fitMap();
   await info.attach('pipeline-zoom-motion', { body: JSON.stringify(motion), contentType: 'application/json' });
+  await mark(excluded).click();
+  await expect(mark(excluded)).toHaveAttribute('aria-pressed', 'true');
 
   const initial = await camera();
   await toolbar.getByRole('button', { name: 'Zoom In', exact: true }).click();
@@ -135,6 +133,8 @@ test('navigates and resizes the saved pipeline canvas without changing zoom', { 
   await page.mouse.up();
   await expect.poll(async () => (await camera()).x).not.toBe(zoomed.x);
   expect((await camera()).zoom).toBe(zoomed.zoom);
+  // Catches: a pan ends in a click on empty space and drops the selection.
+  await expect(mark(excluded)).toHaveAttribute('aria-pressed', 'true');
 
   await page.keyboard.press('Control+Meta+2');
   const separator = page.getByRole('separator', { name: 'Panel Height' });
@@ -197,8 +197,7 @@ test('navigates and resizes the saved pipeline canvas without changing zoom', { 
 
 // Catches: a window narrowed after the map was fitted leaves the rightmost step cut off.
 test('a narrowed window fits the map again so every step stays in view', async ({ page, request }) => {
-  const [model, task, objective, train, successor] = await fixture('managed-files');
-  const { snapshot } = await seedManagedProject(request, [model, task, objective, train, successor]);
+  const { snapshot } = await seedManagedProject(request, await fixture('managed-files'));
   const canvas = page.locator('[data-map-canvas]');
   await page.goto(`/?project=${snapshot.project_id}`);
   await expect(canvas.locator('[data-map-edge]')).toHaveCount(1);

@@ -9,8 +9,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startFixtureRunner } from './python';
+import { memberNames } from './stored';
 import {
-  analysisDocumentSchemaId, type AnalysisDocument, type StudioActivityJob, type StudioJobSnapshot, type StudioProjectSnapshot,
+  type StudioActivityJob, type StudioJobSnapshot, type StudioProjectSnapshot,
   type ComponentListResponse, type StudioProjectWindowMap, type StudioSavedTrainRuns,
 } from '../../../src/generated/studioContracts';
 
@@ -23,6 +24,11 @@ export const pythonEnvironment = {
 
 /** The Python application each Studio instance serves. */
 export type StudioBackend = 'app' | 'remote';
+
+/** The file whose folder a Studio's folder dialog chooses; with no file, the dialog is cancelled. */
+export function folderChoice(home: string) {
+  return join(home, 'folder-choice');
+}
 /** `preview` serves the memoized production build; `dev` serves source modules through Vite. */
 export type StudioFrontend = 'preview' | 'dev';
 
@@ -107,7 +113,9 @@ export async function launchStudio(backend: StudioBackend, frontend: StudioFront
   const start = (...args: string[]) => {
     const child = spawn('uv', [
       'run', '--offline', '--no-sync', 'python', '-B', '-m', backendModules[backend],
-      '--home', home, '--backend-port', String(backendPort), ...args,
+      '--home', home, '--backend-port', String(backendPort),
+      '--folder-picker', `${join(repo, '.venv', 'bin', 'python')} -B ${join(repo, 'tests', 'support', 'folder_picker.py')} ${folderChoice(home)}`,
+      ...args,
     ], {
       cwd: repo,
       env: { ...pythonEnvironment, FEEDBAX_OWNER_PID: String(process.pid), FEEDBAX_STUDIO_TEST_HOME: home },
@@ -146,7 +154,7 @@ export async function launchStudio(backend: StudioBackend, frontend: StudioFront
       await expect.poll(healthy).toBe(false);
     },
     startBackend: async () => {
-      start('--backend-only');
+      start('--backend-only', '--port', String(webPort));
       await expect.poll(healthy, { timeout: launchTimeout }).toBe(true);
     },
     serviceLog: log,
@@ -238,65 +246,6 @@ async function settleJobs(origin: string) {
 const snapshotRoute = /^\/api\/projects(?:\/[^/]+(?:\/(?:open|rename|files|history\/replay|members\/command|model\/(?:edit|undo)|loaded-models\/import))?)?$/;
 const planRoute = /^\/api\/projects\/([^/]+)\/train-runs$/;
 
-/** Collections whose members carry no label of their own, so that a walk for labelled members does not find them. */
-const unlabelledCollections = new Set(['wires']);
-
-/**
- * The member keys of a project: the key of every keyed member of its documents and steps (components, ports, wires,
- * Task variables, signals, epochs, Set entries, trials, Objective terms, Analysis operations and views, named index
- * values), found as the keys of a collection whose members have a label, and the keys of its documents and steps.
- */
-function memberNames(snapshot: StudioProjectSnapshot) {
-  const keys = new Set<string>();
-  const labels = new Set<string>();
-  const layerNames = new Set<string>();
-  function walk(value: unknown, collection?: string) {
-    if (Array.isArray(value)) {
-      for (const item of value) walk(item);
-      return;
-    }
-    if (!value || typeof value !== 'object') return;
-    for (const [key, member] of Object.entries(value)) {
-      if (member && typeof member === 'object' && !Array.isArray(member)) {
-        const { label } = member as { label?: unknown };
-        if (typeof label === 'string') {
-          keys.add(key);
-          labels.add(label);
-        } else if (collection !== undefined && unlabelledCollections.has(collection)) {
-          keys.add(key);
-        }
-      }
-      walk(member, key);
-    }
-  }
-  function analysisLayers(payload: unknown) {
-    const { views } = payload as AnalysisDocument;
-    for (const { figure } of Object.values(views ?? {})) {
-      if ('layers' in figure) for (const key of Object.keys(figure.layers)) layerNames.add(key);
-    }
-  }
-
-  walk(snapshot.project.documents);
-  walk(snapshot.project.steps);
-  walk(snapshot.composed);
-  for (const [key, document] of Object.entries(snapshot.project.documents ?? {})) {
-    if (document.schema !== analysisDocumentSchemaId) continue;
-    analysisLayers('payload' in document ? document.payload : snapshot.composed?.[key]);
-  }
-  for (const step of Object.values(snapshot.project.steps ?? {})) {
-    if (step.kind === 'analyze' && 'inline' in step.base) analysisLayers(step.base.inline);
-  }
-  // A variant can introduce members of its own and label existing ones differently.
-  for (const variant of Object.values(snapshot.variant_names)) {
-    for (const group of [variant.documents, variant.steps, ...Object.values(variant.elements)]) {
-      for (const [key, label] of Object.entries(group)) {
-        keys.add(key);
-        labels.add(label);
-      }
-    }
-  }
-  return { keys: [...keys].filter((key) => !labels.has(key)), labels, layerNames: [...layerNames] };
-}
 
 /**
  * The ids the plan generates for the members of families, which no document stores (trials and evaluation conditions),
@@ -316,7 +265,7 @@ type ShownNames = { keys: string[]; layerNames: string[]; generated: string[] };
 
 /**
  * The visible text and tooltips in `page` that show a member key or a generated id as a name: text that equals a key,
- * or contains a generated id or a lowered Set member's id (`set-<hex>`), outside Change Key, inputs and expression fields.
+ * or contains a generated id or a lowered Set member's id (`set-<hex>`), outside inputs and expression fields.
  */
 async function leakedNames(page: Page, names: ShownNames) {
   return page.evaluate(({ keys, layerNames, generated }) => {
@@ -331,7 +280,7 @@ async function leakedNames(page: Page, names: ShownNames) {
     const leaks = (value: string) => members.has(value) || lowered.test(value) || built.some((id) => value.includes(id))
       || [...value.matchAll(cut)].some(([, prefix]) => /[-=]/.test(prefix) && prefix.length >= 6
         && built.some((id) => id.startsWith(prefix)));
-    const exempt = (element: Element) => !!element.closest('[data-member-key], input, textarea, [contenteditable], .sr-only')
+    const exempt = (element: Element) => !!element.closest('input, textarea, [contenteditable], .sr-only')
       // The title names the project itself, which can share a name with one of its members.
       || !!element.closest('.studio-window-bar__project h1');
     const place = (element: Element) => [element.localName, ...element.classList].join('.');
@@ -448,7 +397,7 @@ async function checkMemberLabels({ context, studio }: { context: BrowserContext;
         await page.keyboard.press('Escape');
         await expect(picker).not.toHaveAttribute('aria-expanded', 'true');
       }
-      expect.soft([...leaked], `${where ? `${where}: ` : ''}Studio shows member keys or generated ids as names outside Change Key`).toEqual([]);
+      expect.soft([...leaked], `${where ? `${where}: ` : ''}Studio shows member keys or generated ids as names`).toEqual([]);
     }
   };
   context.on('response', read);

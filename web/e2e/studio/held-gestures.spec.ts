@@ -2,6 +2,7 @@ import { expect, test } from './fixtures/studio';
 import type { StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
 import type { Page } from '@playwright/test';
+import { stepKeys } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -14,7 +15,7 @@ test('gestures made while an edit saves run in order once it saves', { tag: '@sl
   const steps = async () => {
     const response = await request.get(projectPath);
     expect(response.ok(), await response.text()).toBe(true);
-    return Object.keys((await response.json() as StudioProjectSnapshot).project.steps ?? {}).sort();
+    return stepKeys(await response.json() as StudioProjectSnapshot).sort();
   };
   const modelTab = page.getByRole('tablist', { name: 'Details' }).getByRole('tab', { name: 'Model', exact: true });
 

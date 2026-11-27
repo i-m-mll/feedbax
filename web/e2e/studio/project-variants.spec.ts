@@ -3,11 +3,12 @@ import type { StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/gene
 import { enter, fixture, mapStep } from './fixtures/canonicalTrain';
 import { pick } from './fixtures/controls';
 import { modelField } from './fixtures/serviceViews';
+import { storedMembers } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
 test('a Model value edit changes only its authored variant and keeps exact shared Train results', { tag: '@round' }, async ({ page, request, studio }, info) => {
-  const id = await fixture('seed-variants', studio.home, 'model-variants');
+  const id = await fixture('seed-variants', studio.home, 'model-variants') as string;
   const projectPath = `/api/projects/${id}`;
   const trainPath = `${projectPath}/train-runs`;
   async function snapshot(): Promise<StudioProjectSnapshot> {
@@ -69,13 +70,9 @@ test('a Model value edit changes only its authored variant and keeps exact share
   const saved = await write;
   expect(saved.ok(), await saved.text()).toBe(true);
   const edited = await saved.json() as StudioProjectSnapshot;
-  expect(edited.project.documents).toEqual(before.project.documents);
-  expect(edited.project.steps).toEqual(before.project.steps);
+  expect(storedMembers(edited)).toEqual(storedMembers(before));
   expect(edited.file_revisions.filter(({ address }) => !(address.kind === 'variant' && address.id === 'compare')))
     .toEqual(before.file_revisions.filter(({ address }) => !(address.kind === 'variant' && address.id === 'compare')));
-  const patchEntries = Object.entries(edited.project.sweep?.rows?.compare?.patches ?? {});
-  expect(patchEntries).toHaveLength(1);
-  const [[key, writeValue]] = patchEntries;
   const massOf = async (variant: string) => {
     const field = await modelField(request, projectPath, 'point-mass', 'plant', 'Mass', { variant, step: 'train', row: 'default' });
     return Number(field.effective ?? field.text);
@@ -83,14 +80,6 @@ test('a Model value edit changes only its authored variant and keeps exact share
   expect(await massOf('compare')).toBe(2);
   expect(await massOf('base')).toBe(1);
   expect(await massOf('control')).toBe(1);
-  expect(edited.project.sweep).toEqual({
-    ...before.project.sweep, rows: {
-      ...before.project.sweep?.rows, compare: {
-        ...before.project.sweep?.rows?.compare,
-        patches: { [key]: writeValue },
-      },
-    },
-  });
   const changed = await rows(edited.revision);
   for (const variant of ['base', 'control']) {
     expect(changed[variant].request_id).toBe(initial[variant].request_id);

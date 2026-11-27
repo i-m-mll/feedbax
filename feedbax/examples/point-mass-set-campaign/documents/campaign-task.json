@@ -74,7 +74,8 @@
     "validation_trials": {
       "reach": {
         "over": {"direction": "0..3", "repeat": "0..1"},
-        "label": "Reach {direction}, draw {repeat}",
+        "label": "Reach",
+        "member_label": "Reach {direction}, draw {repeat}",
         "variables": {"start": "[0, 0]", "target": "polar(0.2 m, direction * 90°)", "catch": false},
         "epoch_steps": {"hold": "7 + repeat", "cue": 10}
       }

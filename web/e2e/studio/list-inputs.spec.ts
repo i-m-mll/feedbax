@@ -1,8 +1,11 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
 import { type Page } from '@playwright/test';
-import type { StudioJobSnapshot, StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import type {
+  StudioJobSnapshot, StudioProjectSnapshot, StudioProjectWindowMap, StudioSavedTrainRuns,
+} from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { pick } from './fixtures/controls';
+import { windowMap } from './fixtures/stored';
 import { activate, openView } from './fixtures/studioKeyboard';
 
 test.use({ viewport: { width: 1440, height: 900 } });
@@ -54,8 +57,12 @@ test('binds lists of selections to an Evaluate subject and an Analyze dataset ro
     const response = await saving;
     expect(response.ok(), await response.text()).toBe(true);
     await expect(page.getByText('Edited', { exact: true })).toBeHidden();
-    return (await response.json() as StudioProjectSnapshot).project;
+    const { revision } = await response.json() as StudioProjectSnapshot;
+    return windowMap(request, path, revision);
   }
+  /** The steps each entry of input `role` of step `step` reads, in order, as the window map gives them. */
+  const sources = (map: StudioProjectWindowMap, step: string, role: string) => map.steps.find(({ step_id }) => step_id === step)!
+    .inputs.filter(({ id }) => id === role || id.startsWith(role + '.')).map(({ source_step_id }) => source_step_id);
   async function run(step: string, count: number) {
     await mapStep(page, step).click();
     await tab(page, 'Runs').click();
@@ -79,9 +86,7 @@ test('binds lists of selections to an Evaluate subject and an Analyze dataset ro
   expect(Object.keys(await requests('conditions'))).toHaveLength(2);
   await inspector.getByRole('button', { name: 'Add Subject', exact: true }).click();
   const listed = await edit(() => pick(subject.getByRole('combobox', { name: 'Subject', exact: true }).last(), 'Train b'));
-  expect(listed.steps!.conditions.inputs!.subject).toEqual([
-    { step: 'train', checkpoint: 'last' }, { step: 'train_b', checkpoint: 'last' },
-  ]);
+  expect(sources(listed, 'conditions', 'subject')).toEqual(['train', 'train_b']);
   await expect(subject.getByRole('listitem')).toHaveCount(2);
   const gathered = await requests('conditions');
   expect(Object.keys(gathered)).toHaveLength(6);
@@ -92,14 +97,14 @@ test('binds lists of selections to an Evaluate subject and an Analyze dataset ro
 
   // Removing the second selection leaves the first one's requests as they were.
   const removed = await edit(() => subject.getByRole('button', { name: 'Remove Train b', exact: true }).click());
-  expect(removed.steps!.conditions.inputs!.subject).toEqual({ step: 'train', checkpoint: 'last' });
+  expect(sources(removed, 'conditions', 'subject')).toEqual(['train']);
   const kept = Object.values(await requests('conditions'));
   expect(kept).toHaveLength(2);
   expect(Object.values(gathered)).toEqual(expect.arrayContaining(kept));
 
   // A wire dragged from the Train card adds the same selection.
   const wired = await edit(() => wire(page, 'train_b', 'conditions'));
-  expect(wired.steps!.conditions.inputs!.subject).toEqual(listed.steps!.conditions.inputs!.subject);
+  expect(sources(wired, 'conditions', 'subject')).toEqual(['train', 'train_b']);
   expect(await requests('conditions')).toEqual(gathered);
   await edit(() => wire(page, 'train_b', 'conditions_b'));
   expect(Object.keys(await requests('conditions_b'))).toHaveLength(6);
@@ -111,7 +116,7 @@ test('binds lists of selections to an Evaluate subject and an Analyze dataset ro
   const states = inspector.getByRole('list', { name: 'States', exact: true });
   await inspector.getByRole('button', { name: 'Add States', exact: true }).click();
   const analyzed = await edit(() => pick(states.getByRole('combobox', { name: 'States', exact: true }).last(), 'Conditions b'));
-  expect(analyzed.steps!.analyze.inputs!.states).toEqual([{ step: 'conditions' }, { step: 'conditions_b' }]);
+  expect(sources(analyzed, 'analyze', 'states')).toEqual(['conditions', 'conditions_b']);
   await expect(states.getByRole('listitem')).toHaveCount(2);
   expect((await plan()).problems.filter(({ step }) => step === 'analyze')).toEqual([]);
 

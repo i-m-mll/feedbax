@@ -113,6 +113,9 @@ from feedbax.web.services.trial_scope import (
 )
 
 
+_FAMILY_RULE_FIELDS = (("over",), ("combination",), ("label",), ("member_label",))
+
+
 @dataclass(frozen=True)
 class _InitialTrialDocuments:
     model: ModelDocument
@@ -280,7 +283,7 @@ def _project_task_drafts(documents, bundle, task: StoredTaskDocument, **options)
     except StoredTaskDraftError as error:
         assert error.path[:1] == ("validation_trials",), error
         drafts[("validation_trials",)] = {}
-        if error.path[2:3] not in (("over",), ("combination",), ("label",)):
+        if error.path[2:3] not in _FAMILY_RULE_FIELDS:
             problems.append(Problem(code=ProblemCode.STRUCTURE, path=error.path, reason=str(error)))
         lowered = stand_in.model_copy(update={"validation_trials": {}}).lower(first=True)
     projected = _project(_with_task(documents, add_to_task(lowered, documents.draft_additions)), bundle, **options)
@@ -1080,7 +1083,7 @@ def _planned_family_problems(plan, key, families, preview):
         if (path, reason) not in held:
             found.append(Problem(code=ProblemCode.STRUCTURE, path=path, reason=reason, span=span))
             held.add((path, reason))
-        if path[3:4] in (("over",), ("combination",), ("label",)):
+        if path[3:4] in _FAMILY_RULE_FIELDS:
             family = pointer(path[:3])
             families.families[family] = families.families[family].model_copy(update={"member_count": None})
     return tuple(found)

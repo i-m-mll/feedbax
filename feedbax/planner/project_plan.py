@@ -1017,7 +1017,7 @@ def _identified(
 ) -> tuple[_Members, dict[tuple[str, LabelName], str]]:
     """Give each step-valued label value an ID that digests the references of the members sharing it.
 
-    The ID names no step, so Change Key and Rename leave every request alone, while members from one step still
+    The ID names no step, so a new step key or label leaves every request alone, while members from one step still
     share one value. Two values whose members are the same requests, such as a step and its duplicate, are told
     apart by their order. A ``labelled`` role's members carry the IDs as labels, ahead of their other labels.
     """
@@ -1631,12 +1631,12 @@ def _trial_place(problem: Problem) -> tuple[str, tuple[str, ...]]:
 
 
 def _family_origins(
-    members: Mapping[str, StoredFamilyMember], keys: set[str], *, label_placeholders: bool,
+    members: Mapping[str, StoredFamilyMember], keys: set[str],
 ) -> dict[str, tuple[str, Mapping[str, str]]]:
     if not any(member.over for member in members.values()):
         return {}
     origins = {}
-    for member in expand_members(members, label_placeholders=label_placeholders):
+    for member in expand_members(members):
         if member.key in keys:
             if member.coordinates:
                 origins[member.key] = member.source_key, member.coordinate_names
@@ -1670,7 +1670,7 @@ def _authored_family_problems(
                     sources = {key: key.partition(f"--{axis}=")[0] for key in keys}
         else:
             members = StoredObjectiveDocument.model_validate(authored).terms
-        found = _family_origins(members, set(sources.values()), label_placeholders=role == "task")
+        found = _family_origins(members, set(sources.values()))
         origins[role, collection] = {key: found[source] for key, source in sources.items() if source in found}
 
     placed = []
@@ -2192,7 +2192,7 @@ class _PlanWork:
     external_reads: dict[str, dict[object, object]] = field(default_factory=dict)
 
 
-_EXTERNAL_READERS = ("external", "figure_external")
+_EXTERNAL_READERS = ("external", "figure_external", "imported_model")
 
 
 def observe_plan_input[Key, T](reader: Callable[[Key], T], observations: dict[Key, object], name: Key) -> T:

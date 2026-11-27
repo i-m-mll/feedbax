@@ -101,6 +101,22 @@ def seed_eight_trials(home: str, project_id: str):
     return _seed(home, project_id, raw)
 
 
+def seed_own_trials(home: str, project_id: str):
+    """The evaluation project with an Evaluate `trials` over the Train's checkpoints whose own Task, `Short task`, has the
+    first two of the task's validation trials."""
+    raw = _evaluation_project()
+    task = deepcopy(raw["documents"]["task"])
+    task["label"] = "Short task"
+    task["payload"]["validation_trials"] = dict(islice(task["payload"]["validation_trials"].items(), 2))
+    raw["documents"]["short-task"] = task
+    baseline = raw["steps"]["baseline"]
+    raw["steps"]["trials"] = baseline | {
+        "label": "Trials", "sweep": {"axes": {"subject": {"input": "subject"}}},
+        "base": {"inline": baseline["base"]["inline"] | {"trial_documents": {"task": {"document": "short-task"}}}},
+    }
+    return _seed(home, project_id, raw)
+
+
 def seed_sixty_four_trials(home: str, project_id: str):
     """The evaluation project with a task of 64 validation trials, each target moved a little, which the baseline records."""
     raw = _evaluation_project()
@@ -393,6 +409,7 @@ def observe(home: str, project: str, revision: str, trial_index: str):
 ACTIONS = {
     "seed": HomeSeed(seed),
     "seed-eight-trials": HomeSeed(seed_eight_trials),
+    "seed-own-trials": HomeSeed(seed_own_trials),
     "seed-sixty-four-trials": HomeSeed(seed_sixty_four_trials),
     "seed-two-replicates": HomeSeed(seed_two_replicates),
     "seed-mean-conditions": HomeSeed(seed_mean_conditions),

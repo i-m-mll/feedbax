@@ -1058,7 +1058,7 @@ def test_resumed_consumer_inherits_its_pinned_completion(host, tmp_path, complet
 
 def test_sigterm_ends_the_host_without_waiting_for_a_warm_or_a_long_poll(tmp_path, private_hosts):
     (tmp_path / "slow_import.py").write_text(HELD_UNTIL_STOPPED + "def main(*args, **kwargs):\n    return 0\n")
-    client = HostClient(private_hosts / "host")
+    client = HostClient(private_hosts / "host", interpreter=Path(sys.executable))
     pid = client.ping()["pid"]
     client.warm(Launch((sys.executable,), cwd=str(tmp_path), warm_entrypoint="slow_import:main", payload={}))
     profiles = client.root / "workers"
@@ -1079,7 +1079,7 @@ def test_sigterm_ends_the_host_without_waiting_for_a_warm_or_a_long_poll(tmp_pat
     def waiting():
         # A reply would mean the Host served the poll to its end before exiting.
         with pytest.raises(HostError) as ended:
-            HostClient(client.root).events(after=0, wait=30)
+            HostClient(client.root, interpreter=Path(sys.executable)).events(after=0, wait=30)
         assert ended.value.code == "disconnected"
 
     def connections():
@@ -1113,19 +1113,19 @@ def _started_with_a_live_job(client, tmp_path):
 
 def test_shutdown_ends_the_host_with_its_live_jobs_and_workers(tmp_path, private_hosts):
     root = private_hosts / "host"
-    with owned_host(root) as client:
+    with owned_host(root, Path(sys.executable)) as client:
         job, processes = _started_with_a_live_job(client, tmp_path)
         assert client.shutdown("defer") == {"status": "deferred", "jobs": [job.id], "foreign": False}
         assert job_row(client, job.id, "running")
     assert not any(psutil.pid_exists(pid) for pid in processes)
-    assert HostClient(root).shutdown() == {"status": "absent"}
-    assert job_row(HostClient(root), job.id)["outcome"]["error"]["code"] == "service_stopped"
+    assert HostClient(root, interpreter=Path(sys.executable)).shutdown() == {"status": "absent"}
+    assert job_row(HostClient(root, interpreter=Path(sys.executable)), job.id)["outcome"]["error"]["code"] == "service_stopped"
 
 
 def test_shutdown_raises_for_a_host_that_does_not_answer(tmp_path):
     import socket
 
-    client = HostClient(tmp_path / "root")
+    client = HostClient(tmp_path / "root", interpreter=Path(sys.executable))
     assert client.shutdown() == {"status": "absent"}
     # A process listening at the Host's address that closes each connection unanswered.
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
@@ -1135,7 +1135,7 @@ def test_shutdown_raises_for_a_host_that_does_not_answer(tmp_path):
             with ThreadPoolExecutor(1) as pool:
                 pool.submit(lambda: listener.accept()[0].close())
                 with pytest.raises(HostError) as unanswered:
-                    HostClient(client.root).shutdown()
+                    HostClient(client.root, interpreter=Path(sys.executable)).shutdown()
         finally:
             client.address.unlink()
     assert unanswered.value.code == "disconnected"
@@ -1149,7 +1149,7 @@ def test_shutdown_of_a_host_already_exiting_waits_for_it_to_exit(tmp_path):
 
     root = tmp_path / "root"
     root.mkdir(mode=0o700)
-    client = HostClient(root)
+    client = HostClient(root, interpreter=Path(sys.executable))
     released = threading.Event()
     with (root / "host.lock").open("a") as lock, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -1175,7 +1175,7 @@ def test_a_host_exits_with_its_owner_and_ends_its_workers(tmp_path, private_host
     owner = subprocess.Popen([sys.executable, "-c", HELD_UNTIL_STOPPED])
     try:
         monkeypatch.setenv(OWNER_ENV, str(owner.pid))
-        _, processes = _started_with_a_live_job(HostClient(private_hosts / "host"), tmp_path)
+        _, processes = _started_with_a_live_job(HostClient(private_hosts / "host", interpreter=Path(sys.executable)), tmp_path)
     finally:
         owner.kill()
         owner.wait()
@@ -1184,7 +1184,7 @@ def test_a_host_exits_with_its_owner_and_ends_its_workers(tmp_path, private_host
 
 @pytest.mark.parametrize("removal", ["rename", "delete"])
 def test_a_host_whose_root_is_removed_exits_with_its_workers(tmp_path, private_hosts, removal):
-    client = HostClient(private_hosts / "host")
+    client = HostClient(private_hosts / "host", interpreter=Path(sys.executable))
     _, processes = _started_with_a_live_job(client, tmp_path)
     if removal == "rename":
         # As pytest removes a temporary directory: rename it aside, then delete it.
