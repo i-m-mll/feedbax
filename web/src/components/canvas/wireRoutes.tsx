@@ -14,7 +14,7 @@ const grown = (box: Box, by: number): Box => ({ x: box.x - by, y: box.y - by, wi
 /**
  * Every routed wire of one canvas, kept as the canvas changes. While a card is dragged only the wires that meet it, at an
  * end or on their way, are routed again, so a drag frame stays within its budget; when no card is dragged, all are.
- * A carried card is not yet on the canvas: no wire routes around it, and its own wires are routed over the placed cards
+ * A carried card is not yet on the canvas: no placed wire routes around it, and its own wires route around every card
  * without moving any placed wire.
  */
 class Routes {
@@ -37,10 +37,10 @@ class Routes {
     return () => { set.delete(listener); };
   }
 
-  update(cards: Map<string, Box>, wires: Map<string, Wire>, carried: Map<string, Wire>, dragging: boolean) {
-    const placed = [...cards.values()];
-    const shownCarried = new Map([...carried].map(([id, wire]) => {
-      const points = route(placed, wire.ends, this.wiring) ?? directRoute(wire.ends, this.wiring);
+  update(cards: Map<string, Box>, wires: Map<string, Wire>, carried: { cards: Box[]; wires: Map<string, Wire> }, dragging: boolean) {
+    const placed = [...cards.values()], all = [...placed, ...carried.cards];
+    const shownCarried = new Map([...carried.wires].map(([id, wire]) => {
+      const points = route(all, wire.ends, this.wiring) ?? directRoute(wire.ends, this.wiring);
       const before = this.carried.get(id);
       return [id, before && JSON.stringify(before) === JSON.stringify(points) ? before : points] as const;
     }));
@@ -110,7 +110,8 @@ function geometry(state: ReactFlowState, routes: (edge: Edge) => boolean, carrie
     const leaves: Heading = from.right ? 1 : -1, enters: Heading = to.right ? -1 : 1;
     (placed.has(edge.source) && placed.has(edge.target) ? wires : carriedWires).set(edge.id, { net: `${edge.source} ${edge.sourceHandle ?? ''}`, ends: { from: from.point, to: to.point, leaves, enters } });
   }
-  return { cards: placed, wires, carried: carriedWires, dragging: state.nodes.some((node) => node.dragging) };
+  const carriedCards = [...cards].flatMap(([id, box]) => placed.has(id) ? [] : [box]);
+  return { cards: placed, wires, carried: { cards: carriedCards, wires: carriedWires }, dragging: state.nodes.some((node) => node.dragging) };
 }
 
 /**
@@ -125,8 +126,8 @@ export function WireRoutes({ wiring, gap, routes, carried = notCarried, children
   const [router] = useState(() => new Routes(wiring, gap));
   useLayoutEffect(() => {
     const update = () => {
-      const { cards, wires, carried: carriedWires, dragging } = geometry(store.getState(), routes, carried);
-      router.update(cards, wires, carriedWires, dragging);
+      const { cards, wires, carried: carrying, dragging } = geometry(store.getState(), routes, carried);
+      router.update(cards, wires, carrying, dragging);
     };
     update();
     return store.subscribe(update);
