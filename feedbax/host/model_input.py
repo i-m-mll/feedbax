@@ -135,7 +135,6 @@ def reconstruct_model(
         decoded = None
         if isinstance(source, ImportedModelWeights):
             decoded = read_fitted_imported_replicas(definition.document, slot)
-            precision = "imported"
             target = variant or template
             graph = target.resolved.graph if isinstance(target, ExecutableGraph) else target.graph
             overrides = _imported_source_overrides(slot.graph, graph, registry.components) | overrides

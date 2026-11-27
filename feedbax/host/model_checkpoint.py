@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence, Set
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass, replace
-from operator import attrgetter
+from operator import attrgetter, eq
 from pathlib import Path
 from typing import Literal, TYPE_CHECKING
 
@@ -66,10 +66,11 @@ if TYPE_CHECKING:
 
 
 
-type ModelSlotPrecision = Literal["exact", "synthesized", "imported"]
+type ModelSlotPrecision = Literal["exact", "synthesized"]
+type ArchiveSlotPrecision = Literal["exact", "imported"]
 
 
-def imported_array_dtype_fits(saved: str, destination: str) -> bool:
+def model_array_dtype_fits(saved: str, destination: str) -> bool:
     return saved == destination or (saved, destination) == ("float32", "float64")
 
 
@@ -313,7 +314,7 @@ def _restore_model(
         raise ModelCheckpointError("/v1/model", "missing value declarations")
     if precision == "synthesized":
         tensors = _synthesized_precision(expected, tensors, declarations)
-    _verify_values(expected, declarations, tensors, actual, precision=precision)
+    _verify_values(expected, declarations, tensors, actual)
 
     source_leaves = dict(graph_leaf_specs(graph))
     retained = frozenset(source_leaves)
@@ -334,7 +335,7 @@ def _restore_model(
         destination, destination_declarations = _describe(
             target.graph, target.template, retained=retained,
         )
-        _verify_values(destination, destination_declarations, tensors, actual, precision=precision)
+        _verify_values(destination, destination_declarations, tensors, actual)
         expected = destination
         template, overrides = target.template, target.source_overrides
 
@@ -364,8 +365,7 @@ def _restore_model(
                         applied.add(address)
                     source[value.symbol] = overrides.get(address, float(data))
                 else:
-                    dtype = expected[address].dtype if precision == "imported" else None
-                    learned.append((value.field, jnp.asarray(data, dtype=dtype)))
+                    learned.append((value.field, jnp.asarray(data, dtype=expected[address].dtype)))
             if source:
                 component = type(component).from_config(component.configuration_values() | source)
             if learned:
@@ -431,8 +431,10 @@ def _array_bytes(value: jax.Array | np.ndarray) -> bytes:
     return np.asarray(value).tobytes(order="C")
 
 
-def _verify_values(expected, declarations, tensors, saved_declarations, *, precision: ModelSlotPrecision) -> None:
-    if problem := next(_value_differences(expected, declarations, tensors, saved_declarations, precision=precision), None):
+def _verify_values(expected, declarations, tensors, saved_declarations) -> None:
+    if problem := next(_value_differences(
+        expected, declarations, tensors, saved_declarations, dtype_fits=model_array_dtype_fits,
+    ), None):
         _, path, reason = problem
         raise ModelCheckpointError(path, reason)
 
@@ -441,7 +443,7 @@ def _value_differences(
     expected: Mapping[str, jax.Array | np.ndarray | jax.ShapeDtypeStruct],
     declarations: Mapping[str, object],
     tensors: Mapping[str, jax.Array | np.ndarray],
-    saved_declarations: Mapping[str, object], *, precision: ModelSlotPrecision = "exact",
+    saved_declarations: Mapping[str, object], *, dtype_fits: Callable[[str, str], bool],
 ) -> Iterator[tuple[Literal["missing_slot", "unexpected_slot", "mismatched_slot"], str, str]]:
     present = saved_declarations.keys() | tensors.keys()
     for path in sorted(expected.keys() - tensors.keys()):
@@ -455,9 +457,8 @@ def _value_differences(
             differences.append("owner, revision, value schema or representation differs")
         declaration = declarations[path]
         dtype_matches = restored.dtype == current.dtype or (
-            precision == "imported" and isinstance(declaration, Mapping)
-            and declaration.get("representation") == "jax-array"
-            and imported_array_dtype_fits(restored.dtype.name, current.dtype.name)
+            isinstance(declaration, Mapping) and declaration.get("representation") == "jax-array"
+            and dtype_fits(restored.dtype.name, current.dtype.name)
         )
         if restored.shape != current.shape or not dtype_matches:
             differences.append(
@@ -487,13 +488,14 @@ class ModelSlotFitLayout:
 
     def problems(
         self, replica: str, tensors: Mapping[str, np.ndarray], metadata: Mapping[str, object],
-        *, precision: ModelSlotPrecision,
+        *, precision: ArchiveSlotPrecision,
     ) -> Iterator[ModelSlotFitProblem]:
+        dtype_fits = model_array_dtype_fits if precision == "imported" else eq
         for kind, address, detail in _value_differences(
             self.shapes, self.declarations,
             {path: value for path, value in tensors.items() if not path.startswith(self.excluded)},
             {path: value for path, value in metadata.items() if not path.startswith(self.excluded)},
-            precision=precision,
+            dtype_fits=dtype_fits,
         ):
             yield ModelSlotFitProblem(kind=kind, replica=replica, address=address or "/", detail=detail)
 

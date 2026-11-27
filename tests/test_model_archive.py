@@ -33,7 +33,7 @@ from feedbax.examples import load_shipped_projects
 from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
 from feedbax.host import model_archive
 from feedbax.host.model_archive import UnreadableModelArchive, export_model_archive, stage_model_archive
-from feedbax.host.model_checkpoint import ModelCheckpointError, SemanticModelSlot, SemanticModelWriter
+from feedbax.host.model_checkpoint import SemanticModelSlot, SemanticModelWriter
 from feedbax.host.model_input import ImportedModelWeights, ReconstructedModel, reconstruct_model
 from feedbax.host.operation_runtime import run_operation
 from feedbax.persistence.array_container import decode_array_container, encode_array_container
@@ -132,8 +132,9 @@ def test_float32_archive_restores_exactly_in_an_x64_model_operation(float32_dela
         native = reconstruct_model(InitialModelSource(document=model), registry=registry, artifacts=store)
         assert isinstance(native, ReconstructedModel), native
         slot = SemanticModelSlot.open_store(store, imported.weights, imported.encoding, components=registry.components)
-        with pytest.raises(ModelCheckpointError, match="dtype float64, found .* dtype float32"):
-            slot.restore(native.graph)
+        widened = slot.restore(native.graph).nodes["readout"].layer.weight
+        assert widened.dtype == np.float64
+        np.testing.assert_array_equal(widened, expected[0].astype(np.float64))
 
 
 @pytest.mark.parametrize("mismatch", ["topology", "slot-shape", "input-shape"])
