@@ -31,7 +31,7 @@ from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifes
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.store_sync import sync_store
 from feedbax.application.composition import load_application
-from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput, verify_training_request_binding
+from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput, StoredTrainBinding, verify_training_request_binding
 from feedbax.persistence.evidence import evidence_objects
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -299,7 +299,9 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
     assert manifest.provenance.metadata["request_id"] == launch.request_id
     assert manifest.provenance.metadata["binding_sha256"] == completion["binding_sha256"]
     binding = reviewed.store_path / "checkpoints" / attempt / "binding.json"
-    assert BoundStudioTrainingJobInput.model_validate_json(binding.read_bytes()) == launch
+    saved = binding.read_bytes()
+    assert b'"spec"' not in saved and str(reviewed.store_path).encode() not in saved
+    assert StoredTrainBinding.model_validate_json(saved).launch(store) == launch
     assert sha256(binding.read_bytes()).hexdigest() == completion["binding_sha256"]
 
     (extra,) = [

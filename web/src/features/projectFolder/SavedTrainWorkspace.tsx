@@ -1978,7 +1978,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
           value={variant} disabled={!shown} onValueChange={selection.setVariant}
           items={[
             ...(missingVariant && variant ? [{ value: variant, label: variant, disabled: true }] : []),
-            ...variants.map((id) => ({ value: id, label: id })),
+            ...shown?.window_map?.variants.map(({ id, label }) => ({ value: id, label })) ?? [],
           ]} />}
         overlay={<>
           {rename && <Dialog ariaLabel={studioName('rename')} manageFocus

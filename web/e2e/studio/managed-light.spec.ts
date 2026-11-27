@@ -238,7 +238,7 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
 
   await place('Velocity Summary');
   await selectElement('Velocity Summary');
-  const wired = await edit(() => chooseOption(page, roleField('Summary'), 'Trial summary · Velocity summary'));
+  const wired = await edit(() => chooseOption(page, roleField('Data'), 'Trial summary · Velocity summary'));
   await expect(analysis.locator('.react-flow__edge')).toHaveCount(3);
   if (first) {
     expect(Object.values(payloadOf(wired, 'analysis', analysisDocumentSchemaId).operations ?? {})).toContainEqual(expect.objectContaining({
@@ -554,7 +554,7 @@ test('authors a paired Analyze and shared successors from the primary variant', 
   }
 
   await page.goto('/?project=' + encodeURIComponent(project), { waitUntil: 'domcontentloaded', timeout: jobTimeout });
-  await expect(variants).toHaveText('base');
+  await expect(variants).toHaveText('Baseline');
   const initial = await snapshot();
   await runStep('train', 1);
   await runStep('conditions', 2);
@@ -571,14 +571,14 @@ test('authors a paired Analyze and shared successors from the primary variant', 
   expect(first.trials.length).toBeGreaterThan(0);
   expect(second.trials).toEqual(first.trials);
 
-  await pick(variants, 'compare');
+  await pick(variants, 'Comparison');
   await selectPair();
   await expect(palette.getByRole('option', { name: 'New Step', exact: true })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await openRuns('train');
   await expect(train.getByRole('button', { name: 'New Step Train', exact: true })).toHaveCount(0);
 
-  await pick(variants, 'base');
+  await pick(variants, 'Baseline');
   await selectPair();
   const creating = page.waitForResponse((response) => response.request().method() === 'POST'
     && new URL(response.url()).pathname === path + '/files'

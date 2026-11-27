@@ -326,7 +326,7 @@ export function StudioRunControls({ commands = [], machine, combination, pivotCo
   const found = commands.find(({ id }) => id === "run");
   const run = found && sending ? { ...found, glyph: LoaderCircle } : found;
   const stop = commands.find(({ id }) => id === "stop");
-  const rest = [...commands.filter((command) => command !== run && command !== stop), ...pivotCommand ? [pivotCommand] : []];
+  const rest = [...commands.filter((command) => command !== found && command !== stop), ...pivotCommand ? [pivotCommand] : []];
   const leading: BarEntry<StudioCommand>[] = [
     ...machine ? [{ control: machine, priority: "normal" as const }] : [],
     ...combination ? [{ control: combination, priority: "normal" as const }] : [],

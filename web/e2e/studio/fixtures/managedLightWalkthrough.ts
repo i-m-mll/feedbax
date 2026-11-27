@@ -58,7 +58,7 @@ function mutation({ page, projectPath }: Walkthrough, method: string, suffix = '
 
 export async function authorWalkthroughSweep(context: Walkthrough) {
   const { page } = context;
-  await expect(variant(page)).toHaveText('base');
+  await expect(variant(page)).toHaveText('Baseline');
   await openRuns(page, 'train');
   await authorLearningRateSweep(stepInspector(page).getByRole('region', { name: 'Learning Rate field', exact: true }), 'Whole Step');
   const sweepRows = (value: StudioSavedTrainRuns) =>
@@ -97,7 +97,7 @@ export async function verifyWalkthroughVariant(context: Walkthrough, plantId: st
   expect(compare.edges.every(({ from_key }) => from_key.variant === 'compare')).toBe(true);
   const originalAttempts = await attempts();
 
-  await pick(variant(page), 'compare');
+  await pick(variant(page), 'Comparison');
   await activate(page, mapStep(page, 'train'));
   await openView(page, 'model');
   await selectModelComponent(page, plantId);
@@ -118,7 +118,7 @@ export async function verifyWalkthroughVariant(context: Walkthrough, plantId: st
   expect(delta.receipts.every((receipt) => receipt == null)).toBe(true);
   expect(await attempts()).toEqual(originalAttempts);
   await page.reload();
-  await expect(variant(page)).toHaveText('base');
+  await expect(variant(page)).toHaveText('Baseline');
   expect(scoped(await plan(context), 'compare')).toEqual(delta);
 }
 

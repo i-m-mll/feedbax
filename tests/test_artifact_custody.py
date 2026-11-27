@@ -97,8 +97,9 @@ def test_role_free_objects_trees_and_bindings_share_one_canonical_identity(
 
     assert first == second
     assert first.tree_id == (
-        "content-tree://sha256/c6c24d09581e574cefee0f859cbfc1ebbc2939a1b85a3b8b4fb2a167a730c1a2"
+        "content-tree://sha256/cade7b1d9cbfdc642e770d43cc038109e29e8295ad6dfb7688105c05295057d2"
     )
+    assert first.model_dump(mode="json") == {"descriptor": [first.descriptor.sha256, 366]}
     assert training.tree.tree_id == paired.tree.tree_id
     tree = provider.get_tree(first)
     assert tree.directories == ("empty", "nested")

@@ -13,6 +13,7 @@ from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
 from feedbax.contracts.semantic_values import semantic_key
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.jobs import JobService
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.array_container import decode_array_container
 from feedbax.application.composition import load_application
 from feedbax.runtime._graph_key_schedule import model_initialization_key
@@ -98,6 +99,7 @@ def test_external_owner_trains_checkpoints_and_records_an_evaluate_difference(ho
     assert published.completed_updates == request.target_total
     slot = read_method_checkpoint(
         published.checkpoint_root, published.pointer, components=registry.components,
+        model_store=ImmutableArtifactBlobProvider(reviewed.store_path),
     ).model
 
     documents = request.trial_documents

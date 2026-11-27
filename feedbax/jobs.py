@@ -61,8 +61,6 @@ from feedbax.contracts.loaded_model import ImportedModelProvenance
 from feedbax.contracts.model_origin import ModelOrigin
 from feedbax.contracts.live_evaluate import LIVE_EVALUATE_POINT, LiveEvaluationObservation
 from feedbax.contracts.manifest import (
-    EvaluationRunManifest,
-    EvaluationRunSpec,
     TrainingRunManifest,
     canonical_manifest_path,
     load_manifest_bytes,
@@ -2494,7 +2492,7 @@ def _verified_evaluation_result(
             return _verify_stored_evaluation(view.store, success, receipt, manifest_object)
 
         binding, = _pinned_dependencies(job)
-        manifest, subject = verify_evaluation_receipt(
+        manifest, params, subject = verify_evaluation_receipt(
             view.store.root, attempt=job["id"], request_id=job["request"], project=job["project"],
             receipt=receipt, binding=binding, manifest_object=manifest_object,
         )
@@ -2510,7 +2508,7 @@ def _verified_evaluation_result(
             manifest_object=manifest_object,
             checkpoint_sources=_selected_checkpoint_sources(job),
             bound_subject=_best_subject(job),
-            trials=_evaluation_trials(manifest),
+            trials=params.trials,
         )
     except (OSError, TypeError, ValueError, KeyError):
         return None
@@ -2526,13 +2524,13 @@ def _verify_stored_evaluation(
     )
 
     verify_evaluation_success_evidence(store, success, verify_bound_closure=False)
-    manifest, subject = decode_evaluation_manifest(
+    manifest, params, subject = decode_evaluation_manifest(
         store, store.get_object(manifest_object), manifest_object, success.attempt, success.request.id, receipt,
     )
     if isinstance(subject, ContentRef) or is_synthesized_model_product(subject):
         return _VerifiedEvaluation(
             receipt, states_ref(manifest), None, "ordinary", manifest_object,
-            trials=_evaluation_trials(manifest), loaded_model=manifest.loaded_model, model_origin=manifest.model_origin,
+            trials=params.trials, loaded_model=manifest.loaded_model, model_origin=manifest.model_origin,
         )
     (bound,) = success.inputs["subject"]
     source = bound.evaluation_subject
@@ -2571,7 +2569,7 @@ def _verify_stored_evaluation(
         checkpoint_source=checkpoint_source,
         checkpoint_sources=() if single else checkpoints,
         bound_subject=best,
-        trials=_evaluation_trials(manifest),
+        trials=params.trials,
     )
 
 
@@ -2585,11 +2583,6 @@ def _evaluation_replicates(store: ImmutableArtifactBlobProvider, states: Dataset
         if count == 0:
             raise ValueError("The retained Evaluate has no replicate members.")
         return count
-
-
-def _evaluation_trials(manifest: EvaluationRunManifest) -> tuple[str, ...]:
-    spec = EvaluationRunSpec.model_validate(manifest.evaluation_spec.inline)
-    return tuple(RolloutParameters.model_validate(spec.params).trials)
 
 
 def _selected_checkpoint_sources(job: dict[str, Any]) -> tuple[StudioTrainCheckpointSource, ...]:

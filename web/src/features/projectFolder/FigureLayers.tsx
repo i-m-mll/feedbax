@@ -145,13 +145,15 @@ function newLayer(mark: AddedMark, figure: Figure): Layer {
 /** Adds a layer as one Undo entry, and gives the key the Service allocated it. */
 export type AddFigureLayer = (label: string, layer: Layer) => Promise<string | undefined>;
 
-export function FigureLayers({ figure, values, fields, edit, addLayer, refusal }: {
+export function FigureLayers({ figure, values, roles, fields, edit, addLayer, refusal }: {
   figure: Figure;
   /**
    * The figure's effective values, as the Service reads its stored form: each layer's name, and its looks. They are of
    * the reviewed figure, so a layer or scale an edit has just added waits for the review after it.
    */
   values: StudioAnalyzeFigureValues;
+  /** The name of each data role of the reviewed figure, as the Service gives it. */
+  roles: Readonly<Record<string, string>>;
   /** The fields a role's bound data offers, when it is bound to data whose fields are known. */
   fields: (role: string) => RoleFields;
   edit?: FigureEdit;
@@ -192,7 +194,7 @@ export function FigureLayers({ figure, values, fields, edit, addLayer, refusal }
     : kind === 'scale' && !Object.values(figure.layers).some((item) => colorOf(item)?.scale === name);
   const layerValues = chosen?.kind === 'layer' ? values.layers[chosen.name] : undefined;
   const scaleValues = chosen?.kind === 'scale' ? values.color_scales[chosen.name] : undefined;
-  const shownFields = layer && layerValues && chosen ? layerFields(figure, chosen.name, layer, layerValues, fields(layer.role), change)
+  const shownFields = layer && layerValues && chosen ? layerFields(figure, chosen.name, layer, layerValues, roles, fields(layer.role), change)
     : scale && scaleValues && chosen ? scaleFields(figure, chosen.name, scale, scaleValues, change)
       : panel && chosen ? panelFields(figure, chosen.name, panel, change) : [];
   return <>
@@ -249,8 +251,8 @@ function fieldMaker(change: Change | undefined) {
 const text = (value: JsonValue) => String(value).trim() || null;
 const none = () => studioName('noneChoice');
 
-function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigureLayerValues, offered: RoleFields,
-  change?: Change): FieldModel[] {
+function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigureLayerValues,
+  roles: Readonly<Record<string, string>>, offered: RoleFields, change?: Change): FieldModel[] {
   const field = fieldMaker(change);
   const names = Object.keys(offered);
   const replaced = (next: Layer, document: Figure = figure): Figure => labelled(figure, layer, offered,
@@ -264,7 +266,9 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
   const common: FieldModel[] = [
     ...panels.length > 1 ? [field('panel', choice(panels), layer.panel,
       (panel) => replaced({ ...layer, panel: String(panel) }))] : [],
-    ...figure.data.length > 1 ? [field('dataRole', choice(figure.data), layer.role,
+    ...figure.data.length > 1 ? [field('dataRole', {
+      kind: 'choice' as const, options: figure.data.filter((role) => role in roles).map((role) => ({ value: role, label: roles[role] })),
+    }, layer.role,
       (role) => replaced({ ...layer, role: String(role) }))] : [],
   ];
   const style = layer.style ?? {};

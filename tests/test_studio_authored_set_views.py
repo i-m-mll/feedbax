@@ -249,7 +249,7 @@ def test_stored_placing_train_supplies_the_same_evaluate_variation_and_trials():
     (train,) = (run for run in planned.runs if run.key.step == "train")
     digest = "a" * 64
     subject = TerminalTrainSubject(
-        receipt=ContentObjectRef(object_id=f"content-object://sha256/{digest}", sha256=digest, size_bytes=1),
+        receipt=ContentObjectRef((digest, 1)),
         model=Product(name="model", content=ContentRef(
             sha256=digest, size=1, media_type=MODEL_TREE_MEDIA_TYPE, tree=True,
         )),

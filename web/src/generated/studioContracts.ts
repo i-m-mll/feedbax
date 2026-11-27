@@ -1427,7 +1427,9 @@ export interface SolverConfigSpec {
   planar_substeps?: number | null;
 }
 
-export interface ContentObjectRef {
+export type ContentObjectRef = [string, number];
+
+export interface PortableContentObjectRef {
   schema_id?: "feedbax.spec.content_object_ref";
   schema_version?: "feedbax.spec.content_object_ref.v1";
   object_id: string;
@@ -1450,7 +1452,7 @@ export interface SpatialMusclePath {
 }
 
 export interface MuJoCoAssetBinding {
-  asset: ContentObjectRef;
+  asset: PortableContentObjectRef;
   effector_site: string;
   sites?: Record<string, SpatialSite>;
   paths?: Record<string, SpatialMusclePath>;
@@ -4692,6 +4694,7 @@ export type StudioAnalyzeAuthoring = {
   "variable_names"?: Record<string, string>;
   "figure": StoredFigureDocument;
   "figure_values": Record<string, StudioAnalyzeFigureValues>;
+  "figure_roles"?: Record<string, Record<string, string>>;
   "created_layer"?: StoredMemberKey | null;
   "changed"?: Array<Pointer>;
   "files"?: Array<StudioProjectFilePatch>;
@@ -5050,6 +5053,11 @@ export type StudioFigureLayerValues = {
   "fill_alpha"?: number | null;
 };
 
+export type StudioFigureRole = {
+  "id": string;
+  "name": string;
+};
+
 export type StudioInputPlace = {
   "part": "input";
   "role": string;
@@ -5303,7 +5311,7 @@ export type StudioProjectSnapshot = {
 };
 
 export type StudioProjectWindowMap = {
-  "variants": Array<string>;
+  "variants": Array<StudioProjectWindowMapVariant>;
   "steps": Array<StudioProjectWindowMapStep>;
   "rows": Array<StudioProjectWindowMapRow>;
   "edges": Array<StudioProjectWindowMapEdge>;
@@ -5360,7 +5368,7 @@ export type StudioProjectWindowMapException = {
 export type StudioProjectWindowMapFigure = {
   "key": StudioSavedTrainKey;
   "name": string;
-  "data": Array<string>;
+  "data": Array<StudioFigureRole>;
   "caption": string | null;
 };
 
@@ -5452,6 +5460,11 @@ export type StudioProjectWindowMapSubset = {
   "members"?: Array<StudioSavedTrainKey> | null;
   "ranks"?: Array<string>;
   "rank_groups"?: Array<StudioBestRankGroup>;
+};
+
+export type StudioProjectWindowMapVariant = {
+  "id": string;
+  "label": string;
 };
 
 export type StudioRelatePoint = {
@@ -6258,7 +6271,7 @@ export const acausalReportDefaults = {
     "input_ports": [],
     "output_ports": []
   },
-  "ContentObjectRef": {
+  "PortableContentObjectRef": {
     "schema_id": "feedbax.spec.content_object_ref",
     "schema_version": "feedbax.spec.content_object_ref.v1"
   },
@@ -9070,7 +9083,9 @@ export const SolverConfigSpecSchema: z.ZodType<SolverConfigSpec> = z.lazy(() =>
     .strict()
 ) as unknown as z.ZodType<SolverConfigSpec>;
 
-export const ContentObjectRefSchema: z.ZodType<ContentObjectRef> = z.lazy(() =>
+export const ContentObjectRefSchema: z.ZodType<ContentObjectRef> = z.tuple([z.string().regex(new RegExp("^[0-9a-f]{64}$")), z.number().int().safe().gte(0)]);
+
+export const PortableContentObjectRefSchema: z.ZodType<PortableContentObjectRef> = z.lazy(() =>
   z
     .object({
       "schema_id": z.literal("feedbax.spec.content_object_ref").optional(),
@@ -9089,7 +9104,7 @@ export const ContentObjectRefSchema: z.ZodType<ContentObjectRef> = z.lazy(() =>
         });
       }
     })
-) as unknown as z.ZodType<ContentObjectRef>;
+) as unknown as z.ZodType<PortableContentObjectRef>;
 
 export const SpatialSiteSchema: z.ZodType<SpatialSite> = z.lazy(() =>
   z
@@ -9116,7 +9131,7 @@ export const SpatialMusclePathSchema: z.ZodType<SpatialMusclePath> = z.lazy(() =
 export const MuJoCoAssetBindingSchema: z.ZodType<MuJoCoAssetBinding> = z.lazy(() =>
   z
     .object({
-      "asset": ContentObjectRefSchema,
+      "asset": PortableContentObjectRefSchema,
       "effector_site": z.string().min(1),
       "sites": z.record(z.string(), SpatialSiteSchema).optional(),
       "paths": z.record(z.string(), SpatialMusclePathSchema).optional(),
@@ -14040,6 +14055,7 @@ export const StudioAnalyzeAuthoringSchema: z.ZodType<StudioAnalyzeAuthoring> = z
     "variable_names": z.record(z.string(), z.string()).optional(),
     "figure": StoredFigureDocumentSchema,
     "figure_values": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioAnalyzeFigureValuesSchema),
+    "figure_roles": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(NameSchema, z.string().min(1))).optional(),
     "created_layer": z.union([StoredMemberKeySchema, z.null()]).optional(),
     "changed": z.array(PointerSchema).optional(),
     "files": z.array(StudioProjectFilePatchSchema).optional(),
@@ -14505,6 +14521,13 @@ export const StudioFigureLayerValuesSchema: z.ZodType<StudioFigureLayerValues> =
   }).strict()
 ) as unknown as z.ZodType<StudioFigureLayerValues>;
 
+export const StudioFigureRoleSchema: z.ZodType<StudioFigureRole> = z.lazy(() =>
+  z.object({
+    "id": z.string(),
+    "name": z.string().min(1),
+  }).strict()
+) as unknown as z.ZodType<StudioFigureRole>;
+
 export const StudioInputPlaceSchema: z.ZodType<StudioInputPlace> = z.lazy(() =>
   z.object({
     "part": z.literal("input"),
@@ -14843,7 +14866,7 @@ export const StudioProjectSnapshotSchema: z.ZodType<StudioProjectSnapshot> = z.l
 
 export const StudioProjectWindowMapSchema: z.ZodType<StudioProjectWindowMap> = z.lazy(() =>
   z.object({
-    "variants": z.array(z.string()),
+    "variants": z.array(StudioProjectWindowMapVariantSchema),
     "steps": z.array(StudioProjectWindowMapStepSchema),
     "rows": z.array(StudioProjectWindowMapRowSchema),
     "edges": z.array(StudioProjectWindowMapEdgeSchema),
@@ -14914,7 +14937,7 @@ export const StudioProjectWindowMapFigureSchema: z.ZodType<StudioProjectWindowMa
   z.object({
     "key": StudioSavedTrainKeySchema,
     "name": z.string(),
-    "data": z.array(z.string()),
+    "data": z.array(StudioFigureRoleSchema),
     "caption": z.union([z.string(), z.null()]),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectWindowMapFigure>;
@@ -15022,6 +15045,13 @@ export const StudioProjectWindowMapSubsetSchema: z.ZodType<StudioProjectWindowMa
     "rank_groups": z.array(StudioBestRankGroupSchema).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectWindowMapSubset>;
+
+export const StudioProjectWindowMapVariantSchema: z.ZodType<StudioProjectWindowMapVariant> = z.lazy(() =>
+  z.object({
+    "id": z.string(),
+    "label": z.string().min(1),
+  }).strict()
+) as unknown as z.ZodType<StudioProjectWindowMapVariant>;
 
 export const StudioRelatePointSchema: z.ZodType<StudioRelatePoint> = z.lazy(() =>
   z.object({

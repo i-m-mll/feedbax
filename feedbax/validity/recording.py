@@ -20,7 +20,7 @@ from uuid import UUID
 
 from packaging.utils import canonicalize_name
 
-from feedbax.contracts.artifact_custody import CONTENT_OBJECT_REF_PREFIX, ContentObjectRef
+from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import (
     AttemptProvenance, CheckpointComputation, CheckpointEvidence, CheckpointEvidenceRoot, CodeTrace,
@@ -415,10 +415,7 @@ class WorkerRecorder:
             if source is None:
                 continue
             previous = self._source_records.get(path)
-            ref = previous.content if previous is not None else ContentObjectRef(
-                object_id=CONTENT_OBJECT_REF_PREFIX + source.sha256,
-                sha256=source.sha256, size_bytes=len(source.data),
-            )
+            ref = previous.content if previous is not None else ContentObjectRef((source.sha256, len(source.data)))
             if attempt.generation is None or path not in attempt.previous_sources:
                 self._archive_source(store, ref, source.data)
             archived[path] = ref
