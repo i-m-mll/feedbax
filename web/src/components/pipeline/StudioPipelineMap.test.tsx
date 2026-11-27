@@ -61,7 +61,7 @@ const train: PlanStepView = {
     values: { rate: r.id, seed: s.id },
     status: 'not_run',
     state: 'not_run',
-    results: [],
+    results: [], onRun: 'submit',
   }))),
   inputs: [],
   statusCounts: { not_run: 6 },
@@ -219,7 +219,7 @@ it('draws the input subset and follows only linked runs into the drawer and dire
     label: 'perturbations',
     kind: 'evaluate',
     sweeps: [],
-    runs: [{ id: 'eval-1', label: 'perturbation', values: {}, status: 'not_run', state: 'not_run', results: [] }],
+    runs: [{ id: 'eval-1', label: 'perturbation', values: {}, status: 'not_run', state: 'not_run', results: [], onRun: 'submit' }],
     inputs: [{
       id: 'model',
       label: 'Trained model',
@@ -233,7 +233,7 @@ it('draws the input subset and follows only linked runs into the drawer and dire
     id: 'report',
     label: 'summary',
     kind: 'report',
-    runs: [{ id: 'report-1', label: 'summary', values: {}, status: 'not_run', state: 'not_run', results: [] }],
+    runs: [{ id: 'report-1', label: 'summary', values: {}, status: 'not_run', state: 'not_run', results: [], onRun: 'submit' }],
     inputs: [{ id: 'results', label: 'Results', sourceStepId: evalStep.id }],
   };
   const unrelated: PlanStepView = { ...train, id: 'unrelated', label: 'baseline' };
@@ -339,7 +339,7 @@ it('lights the lineage of every selected run, not only the last one clicked', ()
   const evaluate: PlanStepView = {
     id: 'probes', label: 'probes', kind: 'evaluate', sweeps: [probe],
     runs: probe.values.map((value): PlanRunView => ({
-      id: `probe-${value.id}`, label: value.label, values: { probe: value.id }, status: 'not_run', state: 'not_run', results: [],
+      id: `probe-${value.id}`, label: value.label, values: { probe: value.id }, status: 'not_run', state: 'not_run', results: [], onRun: 'submit',
     })),
     inputs: [{ id: 'model', label: 'Model', sourceStepId: train.id }],
     statusCounts: { not_run: 2 },

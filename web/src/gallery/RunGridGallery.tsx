@@ -20,7 +20,7 @@ function gridStep(id: string, axes: readonly Axis[]): PlanStepView {
     rows.flatMap((row) => values.map((value) => ({ ...row, [sweepId]: value.id }))), [{}]);
   const runs = combinations.map((values, index): PlanRunView => {
     const state = states[(index * 7 + Math.floor(index / 5)) % states.length];
-    return { id: `${id}-${index}`, label: `run ${index + 1}`, values, status: state === 'stale' ? 'succeeded' : state, state, results: [] };
+    return { id: `${id}-${index}`, label: `run ${index + 1}`, values, status: state === 'stale' ? 'succeeded' : state, state, results: [], onRun: 'submit' };
   });
   const statusCounts: Record<string, number> = {};
   for (const run of runs) statusCounts[run.state] = (statusCounts[run.state] ?? 0) + 1;

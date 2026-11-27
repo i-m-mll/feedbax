@@ -370,7 +370,7 @@ it('does not widen a selected Train row to an unselected variant', async () => {
         document_ids: {}, status_counts: { not_run: 1 },
       })),
       rows: rows.map(({ key, name, label, status }) => ({
-        key, name, label, status, coordinates: { seed: { value_id: 'a', label: 'Replicate A', value: 1, axis_value: 'a' } },
+        key, name, label, status, on_run: 'submit', coordinates: { seed: { value_id: 'a', label: 'Replicate A', value: 1, axis_value: 'a' } },
       })),
       edges: [],
       problems: [],

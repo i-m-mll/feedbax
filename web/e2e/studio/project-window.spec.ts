@@ -121,7 +121,7 @@ test('Run is acknowledged while it is submitted, and a disabled Run says why', a
     const plan = await (await route.fetch()).json() as StudioSavedTrainRuns;
     const held = { status: 'cannot_run' as const, reason };
     plan.rows = plan.rows.map((row) => ({ ...row, ...held }));
-    for (const row of plan.window_map?.rows ?? []) if (row.key.step === 'train') Object.assign(row, held);
+    for (const row of plan.window_map?.rows ?? []) if (row.key.step === 'train') Object.assign(row, held, { on_run: 'cannot' });
     await route.fulfill({ json: plan });
   });
   await page.goto('/?project=' + snapshot.project_id);
