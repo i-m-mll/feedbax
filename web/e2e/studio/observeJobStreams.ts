@@ -11,7 +11,9 @@ export async function observeJobStreams(target: string) {
       outgoing.writeHead(503).end();
       return;
     }
-    const upstream = request(url, { method: incoming.method, headers: incoming.headers }, (reply) => {
+    // The page's origin is the observer's; Studio serves only its own, so the observer forwards as Studio's.
+    const headers = { ...incoming.headers, host: url.host, ...incoming.headers.origin ? { origin: url.origin } : {} };
+    const upstream = request(url, { method: incoming.method, headers }, (reply) => {
       outgoing.writeHead(reply.statusCode ?? 502, reply.headers);
       if (url.pathname === '/api/events' && reply.headers['content-type']?.startsWith('text/event-stream')) {
         streams.set(outgoing, { id: ++nextStream, projects: url.searchParams.getAll('project') });

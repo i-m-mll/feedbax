@@ -470,6 +470,8 @@ test('Mounted field sweep continues exactly two Train rows with state', { tag: '
   const acknowledged = await edit;
   expect(acknowledged.ok(), await acknowledged.text()).toBe(true);
   snapshot = await acknowledged.json() as StudioProjectSnapshot;
+  // The Inspector belongs to the focused slot, and the Scene in the secondary one has none.
+  await runs.focus();
   await expect(carryover).toHaveText('Carry training state');
   await page.locator('[data-slot="secondary"]').getByRole('button', { name: 'Close Slot', exact: true }).click();
   const successors = await run(childId);
