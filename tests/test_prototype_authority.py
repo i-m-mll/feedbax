@@ -21,7 +21,7 @@ def test_custom_nested_prototype_drives_compiler_and_studio_dimensions(declared_
     components = ComponentRegistry()
 
     class VectorSource(Component):
-        ports = Ports({}, {"output": PortType(dtype="any")})
+        ports = Ports({}, {"output": PortType(label="Output", dtype="any")})
         component_options = ComponentOptions(
             output_prototype_fn=lambda params, inputs: {"output": jnp.zeros(params["width"])}
         )
@@ -356,7 +356,7 @@ def test_final_parameter_meaning_drives_derived_state_and_studio(nested) -> None
 
     class NormalizedSource(Component):
         config = SourceParams
-        ports = Ports({}, {"output": PortType(dtype="any")})
+        ports = Ports({}, {"output": PortType(label="Output", dtype="any")})
         component_options = ComponentOptions(
             output_prototype_fn=lambda params, inputs: {"output": jnp.zeros(params["width"])}
         )
@@ -372,7 +372,7 @@ def test_final_parameter_meaning_drives_derived_state_and_studio(nested) -> None
 
     class DerivedRelay(Component):
         config = RelayParams
-        ports = Ports({"input": PortType(dtype="any")}, {"output": PortType(dtype="any")})
+        ports = Ports({"input": PortType(label="Input", dtype="any")}, {"output": PortType(label="Output", dtype="any")})
         component_options = ComponentOptions(
             output_prototype_fn=lambda params, inputs: {"output": jnp.zeros(params["width"])}
         )
@@ -480,7 +480,7 @@ def test_parameter_normalizer_cannot_contradict_derived_dimension() -> None:
 
     class ContradictoryRelay(Component):
         config = ContradictoryParams
-        ports = Ports({"input": PortType(dtype="any")}, {"output": PortType(dtype="any")})
+        ports = Ports({"input": PortType(label="Input", dtype="any")}, {"output": PortType(label="Output", dtype="any")})
         component_options = ComponentOptions(
             output_prototype_fn=lambda params, inputs: {"output": jnp.zeros(params["width"])}
         )

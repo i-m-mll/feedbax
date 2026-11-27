@@ -44,7 +44,7 @@ from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCo
 from feedbax.contracts.project_sweep import SetAxis
 from feedbax.contracts.set_document import SetEntry, read_set
 from feedbax.planner.project_plan import (
-    EVALUATION_MODEL, EVALUATION_TASK, PlannedRow, PlannedRun, RunKey, resolve_authored_evaluation_task,
+    EVALUATION_MODEL, EVALUATION_TASK, PlannedRow, PlannedRun, ProjectPlan, RunKey, resolve_authored_evaluation_task,
 )
 from feedbax.project_members import generated_name
 from feedbax.project_model_selection import selected_model, stored_trial_task_slot, trial_document_slots
@@ -839,25 +839,31 @@ def _initial_trial_documents(plan, key, definition, bundle, *, first: bool, obje
     )
 
 
+def _product_documents(plan, key, objective, *, authored_model: ModelDocument | None = None):
+    subject = plan.row(key)
+    raw = plan.requests.get(subject.request_id) if isinstance(subject, PlannedRun) else None
+    if raw is None:
+        raise _lowering_refusal(plan, key) or ProjectFolderInvalid(
+            "The selected Evaluate has no planned model-producing subject."
+        )
+    request = decode_request(raw, plan.documents.__getitem__).spec
+    if not isinstance(request, (DocumentTrainingRequestSpec, SynthesisRequestSpec)):
+        raise ProjectFolderInvalid("The selected Evaluate has no managed model-producing subject.")
+    documents = request.trial_documents.product_documents()
+    if authored_model is not None or objective is not None:
+        documents = documents.model_copy(update={
+            "model": authored_model if authored_model is not None else documents.model,
+            "objective": objective if objective is not None else documents.objective,
+        })
+    if subject.train is not None:
+        documents = _with_task(documents, _with_authored_task_details(documents.task_source, subject.train.task))
+    return documents
+
+
 def _evaluate_documents(plan, key, definition, bundle, *, first: bool, objective):
     upstream = evaluate_subject(definition)
-    authored = None
     if upstream:
-        subject = next((row for row in plan.runs if row.key == upstream[0]), None)
-        raw = plan.requests.get(subject.request_id) if subject else None
-        if raw is None:
-            raise (subject and _lowering_refusal(plan, subject.key)) or ProjectFolderInvalid(
-                "The selected Evaluate has no planned model-producing subject."
-            )
-        request = decode_request(raw, plan.documents.__getitem__).spec
-        if not isinstance(request, (DocumentTrainingRequestSpec, SynthesisRequestSpec)):
-            raise ProjectFolderInvalid("The selected Evaluate has no managed model-producing subject.")
-        documents = request.trial_documents
-        if objective is not None:
-            documents = documents.model_copy(update={"objective": objective})
-        if subject.train is not None and isinstance(subject.train.task, TaskDocument):
-            authored = subject.train
-            documents = documents.model_copy(update={"task": authored.task, "input_bindings": authored.input_bindings})
+        documents = _product_documents(plan, upstream[0], objective, authored_model=definition.subject_model if first else None)
     elif "subject" in definition.input_documents:
         documents = _initial_trial_documents(plan, key, definition, bundle, first=first, objective=objective)
     else:
@@ -1088,38 +1094,20 @@ def _planned_family_problems(plan, key, families, preview):
     return tuple(found)
 
 
-def _has_trial_sets(plan, key) -> bool:
-    return bool(plan.variant_projects[key.variant].steps[key.step].set_fields)
-
-
-def read_trial_view_plan(folders, project_id, revision, key):
-    """Include the authored producer row when an Evaluate's view crosses a trial Set."""
-    settled = folders.read_plan(project_id, revision=revision, source_runs=(key,))
-    plan = settled.plan
-    if (subject := evaluate_subject(plan.selected_definitions.get(key))) is not None:
-        producer = subject[0]
-        if _has_trial_sets(plan, key) or _has_trial_sets(plan, producer):
-            return folders.read_plan(project_id, revision=revision, source_runs=(key, producer))
-    return settled
-
-
 def _authored_evaluate_documents(plan, key, definition, bundle, objective):
     upstream = evaluate_subject(definition)
     if upstream is None:
         documents = _initial_trial_documents(plan, key, definition, bundle, first=True, objective=objective)
         stored_task = stored_trial_task_slot(definition.input_documents["task"].payload)
     else:
-        producer = upstream[0]
-        producer_definition = _definition(plan, producer)
-        documents = _authored_producer_documents(
-            plan.steps[producer.variant, producer.step].kind, producer_definition, bundle, first=True, objective=objective,
-        )
-        slots, prefix = trial_document_slots(producer_definition.payload)
-        stored_task = stored_trial_task_slot(slots.get("python_task") or slots.get("task"))
+        documents = _product_documents(plan, upstream[0], objective, authored_model=definition.subject_model)
+        stored_task = _stored_task_view(plan, definition, documents.task_source, include_variation=False)
         own, _ = trial_document_slots(definition.payload)
         model = documents.model
         if (content := own.get("model")) is not None:
-            producer_model = producer_definition.document_ids.get(f"payload.{prefix}model")
+            producer = plan.row(upstream[0])
+            assert producer is not None
+            producer_model = producer.document_ids.get(EVALUATION_MODEL)
             model_name = definition.document_ids.get("payload.trial_documents.model")
             project = plan.variant_projects[key.variant]
             changed = _document_changes(project, producer_model, model_name, content)
@@ -1185,9 +1173,7 @@ def _pairing(plan, key, bundle, *, definition=None, first: bool = True):
     )
     step = plan.steps[key.variant, key.step]
     upstream = evaluate_subject(definition) if step.kind == "evaluate" else None
-    uses_trial_sets = first and (
-        _has_trial_sets(plan, key) or upstream is not None and _has_trial_sets(plan, upstream[0])
-    )
+    uses_trial_sets = first and plan.variant_projects[key.variant].steps[key.step].set_fields
     if uses_trial_sets:
         if step.kind == "evaluate":
             documents, stored_task, task_origins = _authored_evaluate_documents(plan, key, definition, bundle, objective)
@@ -1340,9 +1326,9 @@ def read_run_trial_sample(
     plan = folders.read_plan(project, revision=revision, source_runs=(key,)).plan
     definition = _definition(plan, key)
     run = plan.row(key)
-    if isinstance(run, PlannedRun) and run.kind == "train":
+    if isinstance(run, PlannedRun) and run.kind in {"train", "synthesize"}:
         spec = decode_request(plan.requests[run.request_id], plan.documents.__getitem__).spec
-        if isinstance(spec, DocumentTrainingRequestSpec):
+        if isinstance(spec, (DocumentTrainingRequestSpec, SynthesisRequestSpec)):
             documents = spec.trial_documents
             if run.train is not None and run.train.task is not None:
                 documents = _with_task(documents, run.train.task)
@@ -1356,7 +1342,9 @@ def read_run_trial_sample(
     return documents, graph
 
 
-def _set_variables(project: Project, key: RunKey, row: PlannedRow | None) -> Iterator[tuple[str, _SetVariableView]]:
+def _set_variables(
+    project: Project, key: RunKey, row: PlannedRow | None, *, include_placements: bool = True,
+) -> Iterator[tuple[str, _SetVariableView]]:
     """Find each visible variable's authored Set entry, retaining its runtime key."""
     if row is None:
         return
@@ -1364,7 +1352,8 @@ def _set_variables(project: Project, key: RunKey, row: PlannedRow | None) -> Ite
     sweep = template.sweep if not isinstance(template, ProjectDiagnostic) else None
     arms = [(axis, read.set, row.axis_keys[axis]) for axis, read in (sweep.axes.items() if sweep is not None else ())
             if isinstance(read, SetAxis) and axis in row.axis_keys]
-    arms.extend((axis, field.axis.set, None) for axis, field in project.steps[key.step].set_fields.items())
+    if include_placements:
+        arms.extend((axis, field.axis.set, None) for axis, field in project.steps[key.step].set_fields.items())
     for axis, name, selected in arms:
         try:
             entries = read_set(project.documents.get, name).entries
@@ -1396,7 +1385,9 @@ def _set_origins(plan, key, definition, task_origins) -> dict[str, _SetVariableV
         sources.insert(0, subject[0])
     return {
         id: item for source in sources
-        for id, item in _set_variables(plan.variant_projects[source.variant], source, plan.row(source))
+        for id, item in _set_variables(
+            plan.variant_projects[source.variant], source, plan.row(source), include_placements=source == key,
+        )
     }
 
 
@@ -1949,12 +1940,23 @@ def _changed_runs(before, after, reached) -> frozenset[RunKey]:
     """Run identities whose own resolved definition or sweep coordinates change."""
     authored = edited_authored_rows(before, after)
 
+    def placement(plan: ProjectPlan, row: PlannedRow):
+        if (
+            row.kind == "evaluate" and isinstance(row, PlannedRun) and row.key in authored
+            and plan.variant_projects[row.key.variant].steps[row.key.step].set_fields
+        ):
+            # The rollout parameters contain this row's placements. Its subject also changes when the producer is edited.
+            spec = decode_request(plan.requests[row.request_id], plan.documents.__getitem__).spec
+            assert isinstance(spec, EvaluationRequestSpec)
+            return spec.params
+        return None
+
     def values(plan):
         return {
             row.key: (
                 (definition.payload, definition.input_documents, definition.task_additions, _trial_member_orders(definition))
                 if (definition := plan.selected_definitions.get(row.key)) is not None else None,
-                row.document_ids, row.coordinates, row.train,
+                row.document_ids, row.coordinates, row.train, placement(plan, row),
             )
             for row in plan.rows if row.kind in {"train", "evaluate", "synthesize"}
             and (row.key in authored or row.key.step in reached)
@@ -2118,7 +2120,7 @@ def trial_authoring(
 ) -> StudioTrialAuthoring:
     key = RunKey(body.run.variant, body.run.step, body.run.row)
     snapshot = folders.read(project_id, revision=body.revision)
-    settled = read_trial_view_plan(folders, project_id, snapshot.revision, key)
+    settled = folders.read_plan(project_id, revision=snapshot.revision, source_runs=(key,))
     plan = settled.plan
     step = plan.steps.get((key.variant, key.step))
     if step is None or step.kind not in ("train", "evaluate", "synthesize"):

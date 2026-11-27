@@ -27,6 +27,7 @@ from feedbax.contracts.method_checkpoint import (
     method_checkpoint_extra_path,
 )
 from feedbax.contracts.model_document import ModelDocument
+from feedbax.contracts.model_checkpoint import MODEL_TREE_GRAPH_PATH
 from feedbax.contracts.model_values import model_owner_problem
 from feedbax.training.optimizers import OPTIMIZERS
 from feedbax.dataset import Dataset, Variable
@@ -55,7 +56,7 @@ from feedbax.host.model_checkpoint import (
 from tests.support.hang import HANG_SECONDS
 
 
-def _publish(root, graph, models, templates, *, extra=(), assets=None, replica_ids=("0",)):
+def _publish(root, graph, models, templates, *, extra=(), assets=None, replica_ids=("0",), completed=2, model_store=None):
     writer = SemanticModelWriter.for_graph(graph, assets, ComponentRegistry())
     assert writer is not None
     return write_method_checkpoint(
@@ -64,16 +65,47 @@ def _publish(root, graph, models, templates, *, extra=(), assets=None, replica_i
         identity=MethodCheckpointIdentity(
             request_id="train:" + "1" * 64, method_key="external.Adversary",
         ),
-        clock=MethodCheckpointClock(completed_updates=2, segment_start=0, schedule_origin=0, seed=81),
+        clock=MethodCheckpointClock(completed_updates=completed, segment_start=0, schedule_origin=0, seed=81),
         state=TrainingState(stack_replicas(models), extra),
         model_writer=writer,
         model_templates=templates,
         replica_ids=replica_ids,
+        model_store=model_store,
     )
 
 
 def _open(root, pointer):
     return read_method_checkpoint(root, pointer, components=ComponentRegistry())
+
+
+def test_ten_checkpoints_share_one_graph_and_the_last_transfers_independently(tmp_path):
+    registry = ComponentRegistry()
+    store = ImmutableArtifactBlobProvider(tmp_path / "store")
+    root = store.root / "checkpoints" / "selected-model"
+    graph = GraphSpec(nodes={"linear": ComponentSpec(
+        type="feedbax.Linear", params={"input_size": 1, "output_size": 1},
+        input_ports=["input"], output_ports=["output"],
+    )})
+    template = compile_graph(GraphDocument(graph=graph), registry).graph
+    writes = []
+    for update in range(1, 11):
+        model = eqx.tree_at(lambda item: item.nodes["linear"].layer.weight, template, jnp.array([[float(update)]]))
+        writes.append(_publish(root, graph, (model,), (template,), completed=update, model_store=store))
+    graph_refs = {
+        file.object.sha256: file.object for write in writes for file in store.get_tree(write.manifest.model.tree).files
+        if file.relative_path == MODEL_TREE_GRAPH_PATH
+    }
+    (graph_ref,) = graph_refs.values()
+    assert list(store.root.rglob(graph_ref.sha256)) == [store.object_path(graph_ref)]
+
+    rmtree(writes[0].manifest_path.parent)
+    last = writes[-1].latest_pointer
+    portable = ImmutableArtifactBlobProvider(tmp_path / "portable")
+    content = bind_method_checkpoint_content(root, last, portable, model_store=store)
+    verify_method_checkpoint_content(portable, last, content)
+    with materialize_checkpoint_content(content, portable, owner="test") as materialized:
+        restored = _open(materialized, last).model.restore(template)
+        np.testing.assert_array_equal(restored.nodes["linear"].layer.weight, [[10.]])
 
 
 def test_model_document_checkpoints_command_multiplied_by_noise(tmp_path):

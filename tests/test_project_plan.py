@@ -422,6 +422,13 @@ def test_invalid_row_is_diagnosed_without_rebinding_the_consumer():
     assert (dependent.step, dependent.path) == ("evaluate", "inputs.subject")
 
 
+def test_an_invalid_setting_inside_a_class_is_diagnosed_at_its_field_not_its_class():
+    data = _project_data()
+    data["steps"]["fit"]["base"]["inline"]["settings"]["optimizer"] = {"type": "adam", "b1": "text"}
+    plan = compile_project(Project.model_validate(data))
+    assert ("fit", "payload.settings.optimizer.b1") in {(problem.step, problem.path) for problem in plan.diagnostics}
+
+
 def test_duplicate_specs_share_one_request_without_losing_run_keys():
     data = _project_data()
     del data["steps"]["evaluate"]

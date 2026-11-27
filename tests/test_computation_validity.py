@@ -51,11 +51,7 @@ class Objects:
     def store(self, data):
         digest = sha256(data).hexdigest()
         self.data[digest] = data
-        return ContentObjectRef(
-            object_id=f"content-object://sha256/{digest}",
-            sha256=digest,
-            size_bytes=len(data),
-        )
+        return ContentObjectRef((digest, len(data)))
 
     def read(self, reference):
         return self.data[reference.sha256]

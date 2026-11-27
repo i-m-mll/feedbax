@@ -411,7 +411,8 @@ class _Lowerer:
                     path, f"Operation {binding.producer_element!r} has no dataset product {reference.role!r}."
                 )
             ports.append(output)
-        if any(port != ports[0] for port in ports[1:]):
+        schema = ports[0].model_dump(exclude={"label"})
+        if any(port.model_dump(exclude={"label"}) != schema for port in ports[1:]):
             raise _ElementIssue(path, "Stacked operation outputs must have one dataset port.")
         entries = self._entries(inputs, path)
         labels = _fields(entries, path)

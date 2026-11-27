@@ -50,7 +50,7 @@ def actuation_source_payload(node: ComponentSpec) -> SourcePayload:
         size = node.params.get("size")
         if type(size) is not int or size < 1:
             raise AcausalInterfaceError("Actuator control requires a positive integer size")
-        return SourcePayload(("actuators",), width=size)
+        return SourcePayload(("actuators",), "Actuation", width=size)
     if kind not in ACTUATION_PAYLOADS:
         raise AcausalInterfaceError(f"Unknown ActuationInput source_kind {kind!r}")
     return ACTUATION_PAYLOADS[kind]
@@ -70,14 +70,15 @@ class DerivedAcausalInterface:
         return tuple(self.input_payloads)
 
 
-def signal_port_type() -> PortType:
+def signal_port_type(label: str) -> PortType:
     """Return the static type for a causal signal boundary port."""
 
-    return PortType(dtype="scalar", kind="signal")
+    return PortType(label=label, dtype="scalar", kind="signal")
 
 
 def conserving_port_type(
     *,
+    label: str,
     physical_domain: str | None = None,
     across_vars: Iterable[str] | None = None,
     through_var: str | None = None,
@@ -85,6 +86,7 @@ def conserving_port_type(
     """Return a conserving port type declaration."""
 
     return PortType(
+        label=label,
         dtype="scalar",
         kind="conserving",
         physical_domain=physical_domain,
@@ -158,7 +160,7 @@ def derive_acausal_interface(graph: AcausalGraphSpec) -> DerivedAcausalInterface
         if graph.nodes[node_id].params.get("source_kind") == "muscle_excitation_vector":
             if not muscles:
                 raise AcausalInterfaceError("Muscle excitation requires authored muscle paths")
-            input_payloads[port] = SourcePayload(muscles, vector=True)
+            input_payloads[port] = SourcePayload(muscles, "Muscle excitation", vector=True)
     for node_id, node in graph.nodes.items():
         if node.type in SIGNAL_INPUT_PAYLOADS:
             if node_id in input_payloads:
@@ -175,7 +177,7 @@ def derive_acausal_interface(graph: AcausalGraphSpec) -> DerivedAcausalInterface
         default_port_name="port",
     )
     boundary_port_types = PortTypeSpec(
-        inputs={name: conserving_port_type() for name in boundary_ports},
+        inputs={name: conserving_port_type(label="Flange") for name in boundary_ports},
         outputs={},
     )
     return DerivedAcausalInterface(

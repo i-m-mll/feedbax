@@ -78,7 +78,7 @@ class StateSelection(GraphNode):
     """Expose a state selector as a stateless graph node."""
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"state": PortType(dtype="state")}, outputs={"output": PortType(dtype="any")}
+        inputs={"state": PortType(label="State", dtype="state")}, outputs={"output": PortType(label="Output", dtype="any")}
     )
 
     input_ports: ClassVar = tuple(ports.inputs)

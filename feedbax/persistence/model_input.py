@@ -22,7 +22,8 @@ def model_product_source(
         model = model_product(checkpoint)
         if (bound.content, bound.descriptor) != (model.content, model.descriptor):
             raise ValueError("Bound model differs from its checkpoint publication")
-        return _checkpoint_source(checkpoint.model.tree, checkpoint.model.encoding, spec), spec.trial_documents
+        documents = spec.trial_documents.product_documents()
+        return _checkpoint_source(checkpoint.model.tree, checkpoint.model.encoding, documents, spec.seed), documents
     if bound.selection is None or bound.content.media_type != MODEL_TREE_MEDIA_TYPE:
         raise ValueError("Model input requires a bound semantic model product")
     receipt = read_success_object(bound.selection.receipt, artifacts.get_object)
@@ -38,11 +39,12 @@ def model_product_source(
     if (model.name, model.content, model.descriptor) != (bound.selection.member, bound.content, bound.descriptor):
         raise ValueError("Bound model differs from its exact producer product")
     tree, encoding = _model_layout(model)
+    documents = spec.trial_documents.product_documents()
     if isinstance(spec, SynthesisRequestSpec):
-        source = SynthesizedModelSource(tree=tree, encoding=encoding, initial=InitialModelSource(document=spec.trial_documents.model))
+        source = SynthesizedModelSource(tree=tree, encoding=encoding, initial=InitialModelSource(document=documents.model))
     else:
-        source = _checkpoint_source(tree, encoding, spec)
-    return source, spec.trial_documents
+        source = _checkpoint_source(tree, encoding, documents, spec.seed)
+    return source, documents
 
 
 def _model_layout(model: Product) -> tuple[ContentTreeRef, SemanticModelEncoding]:
@@ -62,16 +64,17 @@ def read_synthesized_model(
     if request.id != reference.request_id or not isinstance(spec := request.spec, SynthesisRequestSpec):
         raise ValueError("The frozen model product differs from its Synthesize request.")
     tree, encoding = _model_layout(select_success_product(reference, success))
-    source = SynthesizedModelSource(tree=tree, encoding=encoding, initial=InitialModelSource(document=spec.trial_documents.model))
+    documents = spec.trial_documents.product_documents()
+    source = SynthesizedModelSource(tree=tree, encoding=encoding, initial=InitialModelSource(document=documents.model))
     return source, spec, success
 
 
 def _checkpoint_source(
-    tree: ContentTreeRef, encoding: SemanticModelEncoding, spec: DocumentTrainingRequestSpec,
+    tree: ContentTreeRef, encoding: SemanticModelEncoding, documents: TrialDocuments, seed: int | None,
 ) -> CheckpointModelSource:
     return CheckpointModelSource(
         tree=tree, encoding=encoding,
         initial=InitialModelSource(
-            document=spec.trial_documents.model, seed=spec.seed or 0,
+            document=documents.model, seed=seed or 0,
         ),
     )

@@ -206,7 +206,10 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     cold_plan = ProjectFolderService(folders.root).read_plan(project, revision=None).plan
     assert cold_plan.requests == settled_plan.requests and cold_plan.documents == settled_plan.documents
     checkpoint = PublishedTrainingCheckpoint.model_validate(trained["outcome"]["completion"]["checkpoint"])
-    slot = read_method_checkpoint(checkpoint.checkpoint_root, checkpoint.pointer, components=registry.components).model
+    slot = read_method_checkpoint(
+        checkpoint.checkpoint_root, checkpoint.pointer, components=registry.components,
+        model_store=ImmutableArtifactBlobProvider(plan.store_path),
+    ).model
     assert slot is not None
     spec = decode_request(plan.plan.requests[by_key[train].request_id], plan.plan.documents.__getitem__).spec
     documents = spec.trial_documents

@@ -308,11 +308,11 @@ class CurlField(Component):
     )
     ports: ClassVar = Ports(
         inputs={
-            "effector": PortType(dtype="state"),
-            "force": PortType(dtype="vector"),
-            "params_override": PortType(dtype="object"),
+            "effector": PortType(label="Effector", dtype="state"),
+            "force": PortType(label="Force", dtype="vector"),
+            "params_override": PortType(label="Parameter override", dtype="object"),
         },
-        outputs={"force": PortType(dtype="vector")},
+        outputs={"force": PortType(label="Force", dtype="vector")},
         required_inputs=("effector",),
     )
     component_options: ClassVar = ComponentOptions(
@@ -359,8 +359,8 @@ class FixedField(Component):
         ConfigBinding("params_index.init", group=FixedFieldParams, argument="params"),
     )
     ports = Ports(
-        inputs={"force": PortType(dtype="vector"), "params_override": PortType(dtype="object")},
-        outputs={"force": PortType(dtype="vector")},
+        inputs={"force": PortType(label="Force", dtype="vector"), "params_override": PortType(label="Parameter override", dtype="object")},
+        outputs={"force": PortType(label="Force", dtype="vector")},
     )
     component_options = ComponentOptions(output_prototype_fn=force_passthrough_output_prototype)
 
@@ -421,12 +421,12 @@ class ThresholdLatchedForce(Component):
     )
     ports: ClassVar = Ports(
         inputs={
-            "state": PortType(dtype="state"),
-            "target": PortType(dtype="state"),
-            "force": PortType(dtype="vector"),
-            "params_override": PortType(dtype="object"),
+            "state": PortType(label="State", dtype="state"),
+            "target": PortType(label="Target", dtype="state"),
+            "force": PortType(label="Force", dtype="vector"),
+            "params_override": PortType(label="Parameter override", dtype="object"),
         },
-        outputs={"force": PortType(dtype="vector")},
+        outputs={"force": PortType(label="Force", dtype="vector")},
     )
     component_options: ClassVar = ComponentOptions(
         output_prototype_fn=force_passthrough_output_prototype
@@ -610,11 +610,11 @@ class DynamicsMatrixPerturb(Component):
     )
     ports = Ports(
         inputs={
-            "effector": PortType(dtype="state"),
-            "force": PortType(dtype="vector"),
-            "params_override": PortType(dtype="object"),
+            "effector": PortType(label="Effector", dtype="state"),
+            "force": PortType(label="Force", dtype="vector"),
+            "params_override": PortType(label="Parameter override", dtype="object"),
         },
-        outputs={"force": PortType(dtype="vector")},
+        outputs={"force": PortType(label="Force", dtype="vector")},
     )
     component_options = ComponentOptions(output_prototype_fn=force_passthrough_output_prototype)
 

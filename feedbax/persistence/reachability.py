@@ -10,8 +10,6 @@ import stat
 
 from feedbax.contracts.artifact_custody import (
     CONTENT_MANIFEST_REF_SCHEMA_ID,
-    CONTENT_OBJECT_REF_SCHEMA_ID,
-    CONTENT_TREE_REF_SCHEMA_ID,
     ContentManifestRef,
     ContentObjectRef,
     ContentRetentionTarget,
@@ -231,24 +229,13 @@ def _store_refs(
                     visitors.array(dataset.object_ref, dataset.descriptor_sha256)
                 yield RootObservation(f"ref:{name}", (object_target(dataset.object_ref),))
                 continue
-            match value.get("schema_id"):
-                case identity if identity == CONTENT_OBJECT_REF_SCHEMA_ID:
-                    target = object_target(ContentObjectRef.model_validate(value))
-                case identity if identity == CONTENT_TREE_REF_SCHEMA_ID:
-                    target = ContentRetentionTarget(
-                        ref_kind="tree",
-                        tree=ContentTreeRef.model_validate(value),
-                    )
-                case identity if identity == CONTENT_MANIFEST_REF_SCHEMA_ID:
-                    target = ContentRetentionTarget(
-                        ref_kind="manifest",
-                        manifest=ContentManifestRef.model_validate(value),
-                    )
-                    retention_gaps.append(
-                        f"ref {name}: typed receipt closure and supersession are unavailable"
-                    )
-                case _:
-                    raise ContentRetentionError("no known typed root contract")
+            if value.keys() == {"descriptor"}:
+                target = ContentRetentionTarget(ref_kind="tree", tree=ContentTreeRef.model_validate(value))
+            elif value.get("schema_id") == CONTENT_MANIFEST_REF_SCHEMA_ID:
+                target = ContentRetentionTarget(ref_kind="manifest", manifest=ContentManifestRef.model_validate(value))
+                retention_gaps.append(f"ref {name}: typed receipt closure and supersession are unavailable")
+            else:
+                raise ContentRetentionError("no known typed root contract")
             yield RootObservation(f"ref:{name}", (target,))
         except (ValueError, OSError) as error:
             gaps.append(f"ref {name}: {error}")

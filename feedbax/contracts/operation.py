@@ -89,20 +89,24 @@ one element of."""
 
 
 class DatasetInputPort(DatasetPort):
+    label: str = Field(pattern=r"\S")
     kind: Literal["dataset"] = "dataset"
     takes: Takes = "all"
 
 
 class DatasetOutputPort(DatasetPort):
+    label: str = Field(pattern=r"\S")
     carries: str | None = Field(default=None, exclude_if=lambda value: value is None)
     """The input role whose labelled entries the output carries, when roles it takes whole carry different ones."""
 
 
 class ModelPort(StrictModel):
+    label: str = Field(pattern=r"\S")
     kind: Literal["model"] = "model"
 
 
 class TaskPort(StrictModel):
+    label: str = Field(pattern=r"\S")
     kind: Literal["task"] = "task"
     task_key: str | None = None
 

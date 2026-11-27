@@ -8,13 +8,14 @@ from feedbax.builtins.figure_templates import VelocitySummary, VelocitySummarySe
 from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA, AnalysisDocument, DatasetSource, OperationDataset, StepInput
 from feedbax.contracts.dataset import FieldDescriptor
-from feedbax.contracts.figure_document import FigureTemplateRef, StoredFigureDocument, StoredSpanLayer, validate_figure_bindings
+from feedbax.contracts.figure_document import FigureDocument, FigureTemplateRef, StoredFigureDocument, StoredSpanLayer, validate_figure_bindings
 from feedbax.contracts.jobs import StudioProjectWindowMapProblem
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
 from feedbax.contracts.operation import (
     DatasetInputPort,
+    DatasetOutputPort,
     DatasetPort,
     ModelPort,
     OperationDefinition,
@@ -51,7 +52,7 @@ from feedbax.contracts.studio_project import AuthoredFileAddress, StudioProjectF
 from feedbax.jobs import JobConflict, JobNotFound
 from feedbax.planner.project_plan import EVALUATION_MODEL, PlannedAnalyzeRun, PlannedRun, ProjectPlan, RunKey, compile_project
 from feedbax.plot.templates import FigureTemplateRegistry
-from feedbax.project_members import generated_name
+from feedbax.project_members import figure_role_names, generated_name
 from feedbax.web.services.authored_scope import preview_plan
 from feedbax.web.services.project_folder import ProjectFolderInvalid
 from feedbax.web.services.project_plan import ProjectPlanRead, ProjectPlanService
@@ -103,7 +104,9 @@ def _catalog_analysis(project: Project, document: str) -> AnalysisDocument | Non
 _KIND_NAMES = {"dataset": "Dataset", "model": "Model", "task": "Task"}
 
 
-def _input_names(project: Project, step: str, analysis: AnalysisDocument | None) -> dict[str, str]:
+def _input_names(
+    project: Project, step: str, analysis: AnalysisDocument | None, registry: OperationRegistry,
+) -> dict[str, str]:
     """Each declared input's name: the steps, card outputs or document the step binds it to, or its kind."""
     if analysis is None:
         return {}
@@ -116,8 +119,13 @@ def _input_names(project: Project, step: str, analysis: AnalysisDocument | None)
                 return card
             base = project.steps[reference.step].base if reference.step in project.steps else None
             source = _catalog_analysis(project, base.document) if isinstance(base, DocumentReference) else None
-            operation = member_name(source.operations, reference.element) if source is not None else reference.element
-            return " · ".join((card, operation, reference.product))
+            if source is None or (element := source.operations.get(reference.element)) is None:
+                return None
+            try:
+                output = registry.resolve(element.operation).value.definition.outputs[reference.product]
+            except KeyError:
+                return None
+            return " · ".join((card, element.label, output.label))
         source = getattr(reference, "source", None)
         return member_name(project.documents, source.document) if isinstance(source, DocumentReference) else None
 
@@ -156,6 +164,27 @@ def _figure_values(analysis: AnalysisDocument | None) -> dict[str, StudioAnalyze
     }
 
 
+def _resolved_figures(
+    analysis: AnalysisDocument, row: PlannedAnalyzeRun | None, templates: FigureTemplateRegistry,
+) -> dict[str, FigureDocument]:
+    """Each view's figure as the run lowers it, or as its template or inline document gives it before a run."""
+    figures = {}
+    for name, view in analysis.views.items():
+        figure = row.figures.get(name) if row is not None else None
+        if figure is None:
+            try:
+                if isinstance(view.figure, FigureTemplateRef):
+                    template = templates.resolve(view.figure.template)
+                    figure = template.function(template.settings_model.model_validate(view.figure.settings))
+                elif isinstance(view.figure, StoredFigureDocument):
+                    figure = view.figure.lower()
+            except (KeyError, ValueError):
+                continue
+        if figure is not None:
+            figures[name] = figure
+    return figures
+
+
 def _sources(
     analysis: AnalysisDocument, registry: OperationRegistry, states: DatasetPort | None,
     row: PlannedAnalyzeRun | None, templates: FigureTemplateRegistry,
@@ -191,19 +220,7 @@ def _sources(
                     continue
                 choices.append(source)
 
-    for name, view in analysis.views.items():
-        figure = row.figures.get(name) if row is not None else None
-        if figure is None:
-            try:
-                if isinstance(view.figure, FigureTemplateRef):
-                    template = templates.resolve(view.figure.template)
-                    figure = template.function(template.settings_model.model_validate(view.figure.settings))
-                elif isinstance(view.figure, StoredFigureDocument):
-                    figure = view.figure.lower()
-            except (KeyError, ValueError):
-                continue
-        if figure is None:
-            continue
+    for name, figure in _resolved_figures(analysis, row, templates).items():
         for role in figure.data:
             use = figure.model_copy(update={
                 "data": (role,), "layers": tuple(layer for layer in figure.layers if layer.role == role),
@@ -679,6 +696,9 @@ def analyze_authoring(
                 row = candidate if isinstance(candidate, PlannedAnalyzeRun) else None
         analysis = _catalog_analysis(project, saved_document)
         sources = _sources(analysis, registry, states, row, templates) if analysis is not None else {}
+        figure_roles = {
+            name: figure_role_names(figure.data) for name, figure in _resolved_figures(analysis, row, templates).items()
+        } if analysis is not None else {}
         dimensions = sorted({
             label
             for bindings in row.inputs.values() for binding in bindings for label in binding.member.labels
@@ -699,13 +719,17 @@ def analyze_authoring(
         document=saved_document,
         operations=definitions,
         states=states,
-        operation_outputs={name: dict(ports) for name, ports in row.dataset_outputs.items()} if row is not None else {},
+        operation_outputs={
+            name: {role: DatasetOutputPort.model_validate(port, from_attributes=True) for role, port in ports.items()}
+            for name, ports in row.dataset_outputs.items()
+        } if row is not None else {},
         sources=sources,
         variables=variables,
         variable_names=_variable_names(variables, states, models, task_names),
         figure=StoredFigureDocument.from_lowered(VelocitySummary(VelocitySummarySettings())),
         figure_values=_figure_values(analysis),
-        input_names=_input_names(project, key.step, analysis),
+        figure_roles=figure_roles,
+        input_names=_input_names(project, key.step, analysis, registry),
         created_layer=created_layer if stored.files or stored.created else None,
         changed=changed_from_base(project, saved_document),
         files=stored.files,

@@ -857,13 +857,13 @@ class PenzaiAdapter(PenzaiSubgraph, Component):
     """Wrap a registered Penzai model builder for portable inference."""
 
     ports = Ports(
-        inputs={"input": PortType(dtype="any")},
-        outputs={"output": PortType(dtype="any")},
+        inputs={"input": PortType(label="Input", dtype="any")},
+        outputs={"output": PortType(label="Output", dtype="any")},
         dynamic=DynamicPortPolicy(
             count_mode="names",
             input_name_params=("input_port",),
             output_name_params=("output_port",),
-            dynamic_port_type=PortType(dtype="any"),
+            dynamic_port_type=PortType(label="Signal", dtype="any"),
         ),
     )
     component_options = ComponentOptions(interior_domain=PENZAI_DOMAIN_ID, template_kind="display")

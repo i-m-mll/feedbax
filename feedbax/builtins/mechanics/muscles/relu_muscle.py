@@ -55,8 +55,8 @@ class ReluMuscle(Component):
     """
 
     ports = Ports(
-        inputs={"excitation": PortType(dtype="scalar")},
-        outputs={"force": PortType(dtype="scalar"), "activation": PortType(dtype="scalar")},
+        inputs={"excitation": PortType(label="Excitation", dtype="scalar")},
+        outputs={"force": PortType(label="Force", dtype="scalar"), "activation": PortType(label="Activation", dtype="scalar")},
     )
     config_bindings = (ConfigBinding(path="state_index.init", name="initial_activation"),)
     component_options = ComponentOptions(output_prototype_fn=scalar_muscle_output_prototype)

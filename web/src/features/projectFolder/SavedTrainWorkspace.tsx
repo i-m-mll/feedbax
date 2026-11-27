@@ -451,6 +451,11 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     onChooseSweepValue: (sweepId: string, valueId: string, extend: boolean) => {
       selection.select(selectSweepValue(latestState.current, step.id, sweepId, valueId, extend));
     },
+    reasons: new Map((shown?.window_map?.problems ?? []).flatMap((problem) => {
+      const target = problem.step === step.id && (problem.variant === null || problem.variant === variant) &&
+        (problem.place?.part === 'method' || problem.place?.part === 'training') ? placeField(problem.place)?.target : undefined;
+      return target ? [[target, problem.detail] as const] : [];
+    }).reverse()),
   } : null;
   const trainLabels = useTrainFieldLabels(editor, step?.kind === 'train' ? step.id : undefined);
   const trainingDocument = step?.kind === 'train' ? trainingDocumentId(step.documentIds) : undefined;
@@ -1956,7 +1961,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
           value={variant} disabled={!shown} onValueChange={selection.setVariant}
           items={[
             ...(missingVariant && variant ? [{ value: variant, label: variant, disabled: true }] : []),
-            ...variants.map((id) => ({ value: id, label: id })),
+            ...shown?.window_map?.variants.map(({ id, label }) => ({ value: id, label })) ?? [],
           ]} />}
         overlay={<>
           {rename && <Dialog ariaLabel={studioName('rename')} manageFocus

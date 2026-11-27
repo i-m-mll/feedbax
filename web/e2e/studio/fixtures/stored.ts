@@ -41,6 +41,20 @@ export const storedStep = ({ project }: Snapshot, key: string): Step | undefined
 /** The project's documents and steps as stored, for a claim that an edit left them as they were. */
 export const storedMembers = ({ project }: Snapshot) => ({ documents: project.documents ?? {}, steps: project.steps ?? {} });
 
+/**
+ * The label of each `members` member of the project's Task documents, by key, from the payload a root document stores
+ * or a based one composes; the labels a spec finds a trial record's epochs and Mean's By and Align choices by.
+ */
+export function taskMemberLabels(snapshot: Pick<StudioProjectSnapshot, 'project' | 'composed'>, members: 'epochs' | 'variables') {
+  const labels = new Map<string, string>();
+  for (const [key, document] of Object.entries(snapshot.project.documents ?? {})) {
+    if (document.schema !== taskDocumentSchemaId) continue;
+    const task = ('payload' in document ? document.payload : snapshot.composed?.[key]) as StoredTaskDocument | undefined;
+    for (const [member, { label }] of Object.entries(task?.[members] ?? {})) labels.set(member, label);
+  }
+  return labels;
+}
+
 /** The key of the document labelled `label`. */
 export function documentLabelled({ project }: Snapshot, label: string) {
   const found = Object.entries(project.documents ?? {}).find(([, document]) => document.label === label);
@@ -98,8 +112,8 @@ const unlabelledCollections = new Set(['wires']);
 
 /**
  * The member keys of a project: the key of every keyed member of its documents and steps (components, ports, wires,
- * Task variables, signals, epochs, Set entries, trials, Objective terms, Analysis operations and views, named index
- * values), found as the keys of a collection whose members have a label, and the keys of its documents and steps. A
+ * Task variables, signals, epochs, Set entries, trials, Objective terms, Analysis operations, views and figure data
+ * roles, named index values), found as the keys of a collection whose members have a label, and the keys of its documents and steps. A
  * named index value with no label is shown by its key, the one key Studio shows, so it is not among them.
  */
 export function memberNames(snapshot: Pick<StudioProjectSnapshot, 'project' | 'composed' | 'variant_names'>) {
@@ -129,6 +143,7 @@ export function memberNames(snapshot: Pick<StudioProjectSnapshot, 'project' | 'c
     const { views } = payload as AnalysisDocument;
     for (const { figure } of Object.values(views ?? {})) {
       if ('layers' in figure) for (const key of Object.keys(figure.layers)) layerNames.add(key);
+      if ('data' in figure) for (const role of figure.data) keys.add(role);
     }
   }
 

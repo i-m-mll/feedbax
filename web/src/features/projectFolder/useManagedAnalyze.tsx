@@ -139,7 +139,7 @@ export function useManagedAnalyze({
         review: await readStudioAnalyze(saved.project_id, { revision: saved.revision, key: key! }, signal),
       };
     },
-    enabled: !!document && !!key && key.variant === projection?.window_map?.variants[0],
+    enabled: !!document && !!key && key.variant === projection?.window_map?.variants[0]?.id,
     placeholderData: keepPreviousData,
     staleTime: 30_000,
   });
@@ -175,10 +175,18 @@ export function useManagedAnalyze({
   const selectedFigure = selected && figure ? figureDefinition(selected, figure.figure) : undefined;
   const definition = operation && definitions.get(operation.operation);
   const declarations = analysis?.inputs ?? {};
-  const roles = selectedFigure ? selectedFigure.data.map((name) => ({ name, kind: 'dataset' as const }))
-    : Object.entries(definition?.inputs ?? {}).map(([name, port]) => ({ name, kind: port.kind ?? 'dataset' }));
+  const figureRoles = (element: string) => catalog?.figure_roles?.[element] ?? {};
+  const roles = figure ? Object.entries(selected ? figureRoles(selected) : {}).map(([name, label]) => ({ name, label, kind: 'dataset' as const }))
+    : Object.entries(definition?.inputs ?? {}).map(([name, port]) => ({ name, label: port.label, kind: port.kind ?? 'dataset' }));
+  const products = (operation: string) => Object.entries(definitions.get(operation)?.outputs ?? {})
+    .map(([product, port]) => ({ product, label: port.label }));
+  /** The name of `element`'s input `role`, as the Service gives it: an operation's registered port label, a figure's role name. */
+  function roleLabel(element: string, role: string) {
+    const reader = operations[element];
+    return reader ? definitions.get(reader.operation)?.inputs[role]?.label : figureRoles(element)[role];
+  }
   const outputs = Object.entries(operations).map(([name, value]) => ({
-    element: name, name: value.label, products: Object.keys(definitions.get(value.operation)?.outputs ?? {}),
+    element: name, name: value.label, products: products(value.operation),
   }));
   /** The Analysis document a card reads, when it reads one of its own. */
   function cardAnalysis(card: string) {
@@ -190,8 +198,8 @@ export function useManagedAnalyze({
   /** The other Analyze cards' operation outputs, which a dataset role can be bound to. */
   const cardOutputs = steps.filter((other) => other.kind === 'analyze' && other.id !== key?.step).flatMap((card) =>
     Object.entries(cardAnalysis(card.id)?.operations ?? {}).flatMap(([element, value]) =>
-      Object.keys(definitions.get(value.operation)?.outputs ?? {}).map((product) => ({
-        step: card.id, element, product, name: outputName(card.label, value.label, product),
+      products(value.operation).map(({ product, label }) => ({
+        step: card.id, element, product, name: outputName(card.label, value.label, label),
       }))));
   /** A declared input is shown by what the step binds it to, as the Service names it. */
   const inputName = (input: string) => (catalog && catalog.document === document ? catalog.input_names?.[input] : undefined) ?? '';
@@ -325,11 +333,11 @@ export function useManagedAnalyze({
   }, { name: focusedView === 'figures' ? 'addFigure' : 'addOperation', enabled: editApplies });
   function wire(element: string, role: string, source: Source) {
     if (!key) return;
-    void perform((current) => save(current, humanizeLabel(role), { kind: 'wire', element, role, source }), canEdit, [element, role]);
+    void perform((current) => save(current, roleLabel(element, role)!, { kind: 'wire', element, role, source }), canEdit, [element, role]);
   }
   function declare(element: string, role: string, binding: StudioAnalyzeDeclare['binding']) {
     if (!key) return;
-    void perform((current) => save(current, humanizeLabel(role), { kind: 'declare', element, role, binding }), canEdit, [element, role]);
+    void perform((current) => save(current, roleLabel(element, role)!, { kind: 'declare', element, role, binding }), canEdit, [element, role]);
   }
   function bind(role: string, binding: InputBinding) {
     if (!key) return;
@@ -404,9 +412,14 @@ export function useManagedAnalyze({
   const connections = [...Object.entries(operations), ...Object.entries(figures)].flatMap(([target, value]) =>
     Object.entries(value.inputs).map(([role, source]) => {
       const from = 'input' in source ? source.input : source.element;
-      const product = 'input' in source ? source.input : source.product;
-      const label = product === role ? role : product + ' → ' + role;
-      return { id: JSON.stringify([target, role]), source: from, target, label: label === from ? undefined : label };
+      const roleName = roleLabel(target, role);
+      const sourceOperation = 'input' in source ? undefined : operations[source.element];
+      const productLabel = 'input' in source ? inputName(source.input)
+        : sourceOperation && definitions.get(sourceOperation.operation)?.outputs[source.product]?.label;
+      const label = !roleName || !productLabel ? undefined
+        : 'input' in source ? roleName === productLabel ? undefined : `${productLabel} → ${roleName}`
+        : productLabel === roleName ? roleName : `${productLabel} → ${roleName}`;
+      return { id: JSON.stringify([target, role]), source: from, target, label };
     }));
   const landed = refusal?.scope === scope ? refusal : undefined;
   const elementProblems = diagnostics.filter((item) => selected && placeElement(item.place) === selected);
@@ -459,7 +472,7 @@ export function useManagedAnalyze({
   const authoredFigure = figure && 'data' in figure.figure ? figure.figure : undefined;
   const figureValues = selected ? catalog?.figure_values[selected] : undefined;
   const layers = selected && authoredFigure && figureValues && <FigureLayers key={JSON.stringify([scope, selected])}
-    figure={authoredFigure} values={figureValues} fields={roleFields} refusal={roleRefusal(selected, layersPlace)}
+    figure={authoredFigure} values={figureValues} roles={figureRoles(selected)} fields={roleFields} refusal={roleRefusal(selected, layersPlace)}
     edit={canEdit ? (label, edits) => void perform(
       (current) => save(current, label, atFigure(['views', selected, 'figure'], edits)), canEdit, [selected, layersPlace],
     ) : undefined}

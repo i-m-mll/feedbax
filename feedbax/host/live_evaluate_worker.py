@@ -64,6 +64,8 @@ def live_evaluation_callback(
     prepared = None
     dependencies = None
     kernel = None
+    placement = launch.spec.trial_documents.unplaced
+    seed = launch.spec.seed or 0
 
     def score(checkpoint: PublishedTrainingCheckpoint, models: tuple[Graph, ...]) -> None:
         if checkpoint.completed_updates not in coordinates or stopped():
@@ -86,13 +88,13 @@ def live_evaluation_callback(
         nonlocal prepared, dependencies, kernel
         with numerical_work():
             slot = read_method_checkpoint(
-                checkpoint.checkpoint_root, checkpoint.pointer, components=registry.components,
+                checkpoint.checkpoint_root, checkpoint.pointer, components=registry.components, model_store=store,
             ).model
         if prepared is None:
             with numerical_work():
                 initial = _prepare_model_rollout(
                     launch.spec.trial_documents, params, slot, checkpoint.completed_updates,
-                    seed=launch.spec.seed or 0, registry=registry,
+                    seed=seed, registry=registry,
                 )
                 scoring_kernel = initial.scorer.kernel(capture_state=initial.layout.capture)
         else:
@@ -100,6 +102,11 @@ def live_evaluation_callback(
                 raise ValueError("Live Evaluate model layout changed after preparation.")
             inherit_execution_dependencies(dependencies)
             initial, scoring_kernel = prepared, kernel
+        if placement is not None:
+            models = tuple(graph for _, graph in initial.replicas) if initial.replicas else (initial.graph,)
+            if prepared is not None:
+                with numerical_work():
+                    models = slot.restore_all(models)
         member = initial.member.model_copy(update={
             "coordinate": checkpoint.completed_updates, "model_tree": slot.tree.descriptor.sha256,
         })

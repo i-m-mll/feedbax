@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from feedbax.compiler.graph import ExecutableGraph, GraphCompilationError, GraphDocument, GraphResolution, realize_graph, resolve_graph
-from feedbax.compiler.model_document import ModelCompilationProblem, lower_model_document
+from feedbax.compiler.model_document import ModelCompilationProblem, lower_model_document, model_input_relay
 from feedbax.execution.trial_resolution import PreparedTrialExecution, declared_model_input_prototypes, resolve_trial_execution
 from feedbax.contracts.expression_values import Problem, ProblemCode
 from feedbax.contracts.model_input import CheckpointModelSource, InitialModelSource, ModelSource, SynthesizedModelSource
@@ -119,6 +119,18 @@ def reconstruct_model(
         elif (slot.tree, slot.encoding) != (source.tree, source.encoding):
             raise ModelCheckpointError("/model", "model slot differs from its authenticated source")
         definition = source.initial
+        if isinstance(source, ImportedModelWeights) and template is not None:
+            graph = template.resolved.graph if isinstance(template, ExecutableGraph) else template.graph
+            for port in definition.document.ports.inputs:
+                if port.default is None:
+                    continue
+                relay = model_input_relay(port.id)
+                archived, paired = slot.graph.nodes.get(relay), graph.nodes.get(relay)
+                if archived is not None and paired is not None and archived.type != paired.type:
+                    # Authenticate the original binding before restoring values into the Task's binding.
+                    variant = variant or template
+                    template = None
+                    break
         if template is None:
             graph = slot.graph
             if isinstance(source, ImportedModelWeights):

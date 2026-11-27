@@ -95,7 +95,7 @@ test('authors and reopens an addressed Model through the project history', { tag
     { kind: 'delay' },
   ]);
   const delay = model.getByRole('button', { name: 'Attachment Delay', exact: true });
-  await expect(delay).toHaveAccessibleDescription(/1 st · .+hidden → .+hidden/);
+  await expect(delay).toHaveAccessibleDescription(/1 st · .+Hidden state → .+Hidden state/);
   await delay.click();
   await expect(inspector.getByRole('button', { name: 'Delay kind: Value' })).toBeVisible();
   await expect(inspector.getByRole('button', { name: 'Initial kind: Value' })).toBeVisible();
@@ -204,7 +204,7 @@ test('an Evaluate attachment for the step is stored in a document based on the s
   await model.locator('[data-id="controller"] header').dblclick();
   const edited = () => page.waitForResponse((response) => response.request().method() === 'POST' &&
     new URL(response.url()).pathname === `${projectPath}/model/edit`);
-  await outlineRow(page, 'Cell.output → Readout.input').click();
+  await outlineRow(page, 'Cell.Output → Readout.Input').click();
   await inspector.getByRole('button', { name: 'Add Attachment', exact: true }).click();
   const added = await modelEdit(page, projectPath,
     () => page.getByRole('menuitem', { name: 'Add Intervention', exact: true }).click(), 'Selected Readers');
@@ -233,11 +233,11 @@ test('an Evaluate attachment for the step is stored in a document based on the s
   await expect(inspector.getByRole('textbox', { name: 'Factor', exact: true })).toHaveValue('0.5');
   const evaluation = mapCard(page, 'baseline');
   await chooseSweepValue(evaluation, 'Seed', 'Control');
-  await outlineRow(page, 'Cell.output → Readout.input').click();
+  await outlineRow(page, 'Cell.Output → Readout.Input').click();
   await addIntervention(page, projectPath, { rows: ['seed=control'], axes: { seed: ['control'] } });
   await mapStep(page, 'baseline').click();
   await evaluation.locator('.studio-map-run-mark').and(evaluation.getByRole('button', { name: /^Select Comparison/ })).click();
-  await outlineRow(page, 'Cell.output → Readout.input').click();
+  await outlineRow(page, 'Cell.Output → Readout.Input').click();
   await addIntervention(page, projectPath, { rows: ['seed=comparison'] });
   await expect(model.getByRole('button', { name: 'Attachment Scale', exact: true })).toHaveCount(2);
 });
@@ -246,14 +246,14 @@ test('persists an attachment in the selected project variant', { tag: '@slow' },
   const { snapshot, projectPath, configuration } = await seedManagedProject(request, []);
   await runProjectFixture('web.e2e.studio.fixtures.stored_model', studio.home, configuration.project, 'variant');
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
-  await pick(page.getByRole('combobox', { name: 'Variant', exact: true }), 'treated');
+  await pick(page.getByRole('combobox', { name: 'Variant', exact: true }), 'Treated');
   await mapStep(page, 'baseline').click();
   await page.getByRole('tab', { name: 'Model', exact: true }).click();
   const model = page.getByRole('tabpanel', { name: 'Model', exact: true });
   await model.locator('[data-id="wrapper"] header').dblclick();
   await model.locator('[data-id="controller"] header').dblclick();
   const drawer = page.getByRole('complementary', { name: 'Details Drawer', exact: true });
-  await outlineRow(page, 'Cell.output → Readout.input').click();
+  await outlineRow(page, 'Cell.Output → Readout.Input').click();
   const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
   await inspector.getByRole('button', { name: 'Add Attachment', exact: true }).click();
   const [added] = await Promise.all([
@@ -267,7 +267,7 @@ test('persists an attachment in the selected project variant', { tag: '@slow' },
   expect(result.status, result.status === 'refused' ? result.problem.detail : '').toBe('applied');
   await expect(model.getByRole('button', { name: 'Attachment Scale', exact: true })).toBeVisible();
   await page.reload();
-  await pick(page.getByRole('combobox', { name: 'Variant', exact: true }), 'treated');
+  await pick(page.getByRole('combobox', { name: 'Variant', exact: true }), 'Treated');
   await mapStep(page, 'baseline').click();
   await page.getByRole('tab', { name: 'Model', exact: true }).click();
   await expect(model.getByRole('button', { name: 'Attachment Scale', exact: true })).toBeVisible();

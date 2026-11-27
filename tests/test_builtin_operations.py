@@ -1,9 +1,12 @@
 """Built-in operations over saved Evaluate dataset products."""
 
+from typing import Annotated
+
 import numpy as np
 import pytest
 from pydantic import ValidationError
 
+from feedbax.analysis.operations import DatasetOutput, OperationDeclaration, OperationRegistry
 from feedbax.builtins.operations import (
     AlignedVelocityParameters,
     VelocitySummaryParameters,
@@ -11,11 +14,13 @@ from feedbax.builtins.operations import (
     summarize_velocity,
 )
 from feedbax.contracts.dataset import TrialFigureTime
+from feedbax.contracts.operation import DatasetPort
 from feedbax.dataset import Dataset, Variable
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_dataset, publish_dataset
 from feedbax.application.composition import load_application
 from feedbax.persistence.canonical_evaluate import RAW_STATES_SCHEMA, state_key
+from feedbax.plugins.declarations import DistributionSource
 
 
 _POSITION = state_key("plant", "effector/position")
@@ -55,6 +60,22 @@ def _states(*, changing_target=False):
     parallel = np.einsum("...ti,...i->...t", velocities, directions)
     lateral = directions[..., 0, None] * velocities[..., 1] - directions[..., 1, None] * velocities[..., 0]
     return dataset, parallel, lateral
+
+
+def test_registering_an_operation_refuses_an_unlabelled_dataset_input():
+    port = DatasetPort(schema_ids=(RAW_STATES_SCHEMA,))
+
+    def operation(
+        states: Annotated[Dataset, port], params: AlignedVelocityParameters,
+    ) -> Annotated[Dataset, DatasetOutput("result", port, label="Result")]:
+        return states
+
+    registry = OperationRegistry()
+    with pytest.raises(TypeError, match="must declare a labeled DatasetInputPort"):
+        registry.register_declaration(
+            operation, OperationDeclaration(settings_model=AlignedVelocityParameters),
+            key="test.operation", source=DistributionSource("test", "test", "0"),
+        )
 
 
 def test_registered_operations_publish_typed_products_from_saved_states(tmp_path):

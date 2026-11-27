@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 
-from feedbax.contracts.artifact_custody import CONTENT_OBJECT_REF_PREFIX, ContentObjectRef, ContentTreeRef
+from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.model_checkpoint import SemanticModelEncoding
@@ -42,9 +42,7 @@ class LoadedModelAsset(StrictModel):
     size_bytes: Annotated[int, Field(ge=0)]
 
     def lower(self) -> ContentObjectRef:
-        return ContentObjectRef(
-            object_id=f"{CONTENT_OBJECT_REF_PREFIX}{self.sha256}", sha256=self.sha256, size_bytes=self.size_bytes,
-        )
+        return ContentObjectRef((self.sha256, self.size_bytes))
 
     @classmethod
     def from_ref(cls, ref: ContentObjectRef) -> "LoadedModelAsset":

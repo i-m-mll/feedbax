@@ -99,12 +99,15 @@ class RigidTendonHillMuscleThelen(Component):
     component_history = History(Change(2, migrate=_materialize_v1_defaults))
     ports = Ports(
         inputs={
-            name: PortType(dtype="any")
-            for name in ("excitation", "musculotendon_length", "musculotendon_velocity")
+            "excitation": PortType(label="Excitation", dtype="any"),
+            "musculotendon_length": PortType(label="Musculotendon length", dtype="any"),
+            "musculotendon_velocity": PortType(label="Musculotendon velocity", dtype="any"),
         },
         outputs={
-            name: PortType(dtype="any")
-            for name in ("force", "activation", "fiber_length", "fiber_velocity")
+            "force": PortType(label="Force", dtype="any"),
+            "activation": PortType(label="Activation", dtype="any"),
+            "fiber_length": PortType(label="Fiber length", dtype="any"),
+            "fiber_velocity": PortType(label="Fiber velocity", dtype="any"),
         },
     )
     model_facts = ModelFacts(

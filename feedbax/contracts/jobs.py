@@ -19,7 +19,7 @@ from feedbax.contracts.receipt_validity import ReceiptValidity
 from feedbax.contracts.project import StepKind
 from feedbax.contracts.request_refs import RequestKind
 from feedbax.contracts.model_origin import ModelOrigin, ModelProductKey
-from feedbax.contracts.project_inputs import SelectedAxisValueProblem, StepReference, SubsetTerms
+from feedbax.contracts.project_inputs import NonemptyText, SelectedAxisValueProblem, StepReference, SubsetTerms
 from feedbax.contracts.project_inputs import CheckpointRule
 from feedbax.contracts.project_sources import SourceKind, ValueSource
 from feedbax.contracts.project_sweep import SweepException
@@ -505,10 +505,16 @@ class StudioPlanReviewEntry(StudioPlanRequest):
     after_source: StudioPlanReviewSource | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+class StudioFigureRole(StrictModel):
+    id: str
+    name: NonemptyText
+
+
 class StudioProjectWindowMapFigure(StrictModel):
     key: StudioSavedTrainKey
     name: str
-    data: list[str]
+    data: list[StudioFigureRole]
+    """The figure's data roles in order, each with the name Studio shows for it."""
     caption: str | None
 
 
@@ -536,8 +542,13 @@ class StudioProjectWindowMapElement(StrictModel):
     requests: list[StudioProjectWindowMapRequest] = Field(min_length=1)
 
 
+class StudioProjectWindowMapVariant(StrictModel):
+    id: str
+    label: NonemptyText
+
+
 class StudioProjectWindowMap(StrictModel):
-    variants: list[str]
+    variants: list[StudioProjectWindowMapVariant]
     steps: list[StudioProjectWindowMapStep]
     rows: list[StudioProjectWindowMapRow]
     edges: list[StudioProjectWindowMapEdge]

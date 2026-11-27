@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from copy import deepcopy
 from itertools import count
 import json
@@ -41,6 +41,16 @@ def generated_name(base: str, taken: Callable[[str], bool], separator: str = "-"
         name, number = f"{base}{separator}{number}", number + 1
     return name
 
+
+
+def figure_role_names(roles: Iterable[str]) -> dict[str, str]:
+    """The name Studio shows for each of a figure's data roles: "Data", "Data 2", ... in the figure's order."""
+    names: dict[str, str] = {}
+    taken = set()
+    for role in roles:
+        names[role] = name = generated_name("Data", taken.__contains__, separator=" ")
+        taken.add(name)
+    return names
 
 _DOCUMENT_NAMES = {
     STORED_MODEL_DOCUMENT_SCHEMA_ID: ("model", "Model"),

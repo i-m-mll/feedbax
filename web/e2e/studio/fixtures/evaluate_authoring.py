@@ -36,7 +36,7 @@ def _train_definition():
 
 def seed_train_variants(home: str, project_id: str):
     definition = _train_definition()
-    definition["sweep"] = {"rows": {"base": {}, "compare": {"from": "base"}}}
+    definition["sweep"] = {"rows": {"base": {"label": "Baseline"}, "compare": {"from": "base", "label": "Comparison"}}}
     root = AppPaths.resolve(instance_root=Path(home)).web / "projects" / project_id
     project = Project.model_validate(definition)
     for name, data in dump_text_project(project, ProjectConfiguration(project=project_id, store="results")).items():
