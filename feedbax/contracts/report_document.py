@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import StrictStr, field_validator
+from pydantic import StrictStr, ValidationError, field_validator
+from pydantic_core import PydanticCustomError
 
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.project_inputs import NonemptyText, ProjectName
@@ -41,7 +42,7 @@ type ReportProductKind = Literal["figure", "table"]
 
 def _product_roles(blocks: tuple[ReportBlock, ...]) -> dict[ProjectName, ReportProductKind]:
     roles: dict[ProjectName, ReportProductKind] = {}
-    for block in blocks:
+    for index, block in enumerate(blocks):
         if isinstance(block, ReportFigure):
             role, kind = block.figure, "figure"
         elif isinstance(block, ReportTable):
@@ -49,7 +50,13 @@ def _product_roles(blocks: tuple[ReportBlock, ...]) -> dict[ProjectName, ReportP
         else:
             continue
         if roles.setdefault(role, kind) != kind:
-            raise ValueError(f"Report role {role!r} cannot supply both a figure and a table.")
+            raise ValidationError.from_exception_data("Report blocks", [{
+                "type": PydanticCustomError(
+                    "conflicting_report_role", "A Report role cannot supply both a figure and a table.",
+                ),
+                "loc": (index, kind),
+                "input": role,
+            }])
     return roles
 
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from itertools import cycle
 from types import MappingProxyType
 from typing import Any, assert_never
@@ -15,24 +15,21 @@ from plotly.colors import qualitative
 from pydantic import JsonValue
 
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.dataset import REPLICATE_DIM, DatasetDescriptor, FieldDescriptor, TrialFigureTime
+from feedbax.contracts.dataset import FieldDescriptor, TrialFigureTime
 from feedbax.contracts.figure_document import (
     BandLayer,
     BandStyle,
     Encoding,
     FigureDocument,
     FigureLayer,
-    IndexSelection,
     LineLayer,
     PointsLayer,
     ReferenceValue,
     RuleLayer,
-    Selection,
     SpanLayer,
     TrajectoryLayer,
     VariableBinding,
     color_encoding,
-    coordinate_dimension,
     ordinal_key,
     position_encodings,
     validate_figure_bindings,
@@ -42,63 +39,17 @@ from feedbax.contracts.rollout import CannotRun
 from feedbax.contracts.studio_figure import FigureRun, FigureTraceMeta
 from feedbax.contracts.trial_clock import TrialMeanOptions, TrialMeanSelection
 from feedbax.dataset import Dataset
-from feedbax.dataset_replicates import replicate_ids
 from feedbax.execution.trial_clock import (
     AlignedSeries, TrialClockRecord, align_trials, aligned_sample_times, common_span, summarize_series, trial_origin,
 )
 from feedbax.plot.colors import color_add_alpha
+from feedbax.plot.dataset_selection import DatasetViewSource, Label, Positions, replicate_names, select_positions
 from feedbax.plot.figure_colors import ColorSample, ResolvedColorScale, resolve_color_scale
 from feedbax.plot.figure_grid import AxisReference, FigureTrace, assemble_figure_grid
 from feedbax.plot.figure_trial_clock import FigureRecordedDataset, FigureTrialSource
 
 
-type Label = str | int | float | bool | None
-type Positions = dict[str, tuple[int, ...]]
 type Group = tuple[dict[str, Label], Positions, dict[str, int]]
-
-
-@dataclass
-class _Source:
-    dataset: Dataset
-    descriptor: DatasetDescriptor
-    names: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
-    """The printed name of each value ID of a coordinate whose values name things of the project."""
-    values: dict[str, np.ndarray] = field(default_factory=dict)
-
-    def read(self, name: str) -> np.ndarray:
-        if name not in self.values:
-            self.values[name] = np.asarray(self.dataset.data(name))
-        return self.values[name]
-
-    def coordinate(self, name: str, member: Mapping[str, int]) -> tuple[str, list[Label]]:
-        field = self.descriptor.coords[name]
-        data = self.read(name)
-        inner = tuple(dim for dim in field.dims if dim not in member)
-        if len(field.dims) > 1 and inner != field.dims and inner:
-            data = data[tuple(member.get(dim, slice(None)) for dim in field.dims)]
-            field = field.model_copy(update={"dims": inner})
-        dimension = coordinate_dimension(field, self.descriptor.dimensions)
-        if dimension is None:
-            raise ValueError(f"Coordinate {name!r} labels more than one dimension.")
-        labels = data.reshape(-1).tolist()
-        if any(
-            value is not None and not isinstance(value, (str, int, float, bool)) for value in labels
-        ):
-            raise ValueError(f"Coordinate {name!r} requires scalar labels.")
-        return dimension, labels
-
-    def printed(self, name: str, value: Label) -> Label:
-        names = self.names.get(name)
-        return names.get(value, value) if names is not None and isinstance(value, str) else value
-
-    def group_names(self, group: Mapping[str, Label]) -> dict[str, Label]:
-        labels = {name: self.printed(name, value) for name, value in group.items()}
-        member = group.get(MEMBER)
-        if "condition" in labels and isinstance(member, str):
-            # Different saved Evaluate rows can share one semantic condition ID.
-            if name := self.names.get(MEMBER, {}).get(member):
-                labels["condition"] = name
-        return labels
 
 
 class _EmptyGroupLabel(str):
@@ -117,33 +68,8 @@ def _layer_label(layer: FigureLayer, group: Mapping[str, Label]) -> str:
     return " ".join(template.format_map(values).split())
 
 
-def _selected(
-    source: _Source,
-    selections: Mapping[str, Selection],
-    positions: Positions,
-    member: Mapping[str, int],
-) -> Positions:
-    result = positions.copy()
-    for name, selection in selections.items():
-        dimension, labels = source.coordinate(name, member)
-        candidates = result.get(dimension, range(len(labels)))
-        if isinstance(selection, IndexSelection):
-            matched = tuple(index for index in candidates if index == selection.index)
-        else:
-            matched = tuple(
-                index
-                for index in candidates
-                if source.printed(name, labels[index]) == selection
-                and isinstance(labels[index], bool) == isinstance(selection, bool)
-            )
-        if not matched:
-            raise ValueError(f"Selection {name!r}={selection!r} matches no coordinate values.")
-        result[dimension] = matched
-    return result
-
-
 def _groups(
-    source: _Source,
+    source: DatasetViewSource,
     coordinates: tuple[str, ...],
     positions: Positions,
     member: Mapping[str, int],
@@ -166,18 +92,18 @@ def _groups(
 
 
 def _layer_groups(
-    source: _Source, layer: FigureLayer,
+    source: DatasetViewSource, layer: FigureLayer,
 ) -> Iterator[Group]:
     member = source.descriptor.coords.get(MEMBER)
     coordinates = tuple(name for name in layer.group if name != MEMBER)
     if MEMBER not in layer.group or member is None or not member.dims:
-        for group, positions in _groups(source, coordinates, _selected(source, layer.select, {}, {}), {}):
+        for group, positions in _groups(source, coordinates, select_positions(source, layer.select, {}, {}), {}):
             yield group, positions, {}
         return
 
     for indices, value in np.ndenumerate(source.read(MEMBER)):
         fixed = dict(zip(member.dims, indices, strict=True))
-        positions = _selected(source, layer.select, {dim: (index,) for dim, index in fixed.items()}, fixed)
+        positions = select_positions(source, layer.select, {dim: (index,) for dim, index in fixed.items()}, fixed)
         for group, positions in _groups(source, coordinates, positions, fixed):
             yield {MEMBER: str(value)} | group, positions, fixed
 
@@ -197,11 +123,11 @@ class _Samples:
 
 
 def _encoded(
-    source: _Source, encoding: Encoding, positions: Positions, member: Mapping[str, int],
+    source: DatasetViewSource, encoding: Encoding, positions: Positions, member: Mapping[str, int],
 ) -> _Samples:
     if isinstance(encoding, VariableBinding):
         name = encoding.variable
-        positions = _selected(source, encoding.select, positions, member)
+        positions = select_positions(source, encoding.select, positions, member)
     else:
         name = encoding
     descriptor = source.descriptor.field(name)
@@ -229,7 +155,7 @@ def _encoded(
     return _Samples(name, descriptor, dimension, np.atleast_1d(data), retained)
 
 
-def _color_sample(source: _Source, encoding: Encoding, group: Group, title: str | None) -> ColorSample:
+def _color_sample(source: DatasetViewSource, encoding: Encoding, group: Group, title: str | None) -> ColorSample:
     _, positions, member = group
     sample = _encoded(source, encoding, positions, member)
     value = sample.values.item(0)
@@ -245,7 +171,7 @@ def _color_sample(source: _Source, encoding: Encoding, group: Group, title: str 
 
 
 def _color_groups(
-    figure: FigureDocument, sources: Mapping[str, _Source],
+    figure: FigureDocument, sources: Mapping[str, DatasetViewSource],
 ) -> tuple[dict[str, list[tuple[Group, ColorSample]]], dict[str, ResolvedColorScale], dict[str, FigureLayer]]:
     by_scale: dict[str, list[ColorSample]] = defaultdict(list)
     grouped = {}
@@ -397,7 +323,7 @@ def _draw(
 
 
 def _position(
-    source: _Source, value: ReferenceValue, positions: Positions, member: Mapping[str, int],
+    source: DatasetViewSource, value: ReferenceValue, positions: Positions, member: Mapping[str, int],
 ) -> np.ndarray:
     if isinstance(value, float):
         return np.array([value])
@@ -405,7 +331,7 @@ def _position(
 
 
 def _references(
-    source: _Source,
+    source: DatasetViewSource,
     layer: RuleLayer | SpanLayer,
     positions: Positions,
     member: Mapping[str, int],
@@ -436,7 +362,7 @@ def _references(
     )
 
 
-def _trial_samples(source: _Source, x: _Samples, positions: Positions) -> _Samples | None:
+def _trial_samples(source: DatasetViewSource, x: _Samples, positions: Positions) -> _Samples | None:
     """Use the bound x clock, or the time coordinate of a trajectory's sample axis."""
     if x.field.trial_time is not None:
         return x
@@ -607,12 +533,6 @@ def _trial_traces(
             legends.append(_MeanLegend(layer.name, group, parts, summary_traces))
     return traces
 
-def _replicate_names(dataset: Dataset) -> dict[str, Mapping[str, str]]:
-    """Each replicate ID printed as the replicate's place among the dataset's, counted from 1."""
-    ids = replicate_ids(dataset)
-    return {} if ids is None else {REPLICATE_DIM: {id: str(place) for place, id in enumerate(ids, start=1)}}
-
-
 def render(
     figure: FigureDocument,
     datasets: Mapping[str, Dataset],
@@ -625,7 +545,7 @@ def render(
 ) -> go.Figure:
     """Render only the authored bindings and prepared values, printing ``names`` for the value IDs they cover."""
     sources = {
-        name: _Source(dataset, dataset.descriptor, _replicate_names(dataset) | dict(names or {}))
+        name: DatasetViewSource(dataset, dataset.descriptor, replicate_names(dataset) | dict(names or {}))
         for name, dataset in datasets.items()
         if name in figure.data
     }

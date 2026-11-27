@@ -29,7 +29,8 @@ from feedbax.contracts.effective_success import (
     RequestObject, Success, read_effective_request, read_success_request, success_content_ref,
 )
 from feedbax.contracts.expression_values import Expression
-from feedbax.contracts.figure_document import PLOTLY_FIGURE_ROLE, PlotlyFigurePort
+from feedbax.contracts.figure_document import PLOTLY_FIGURE_ROLE, FigureDocument, PlotlyFigurePort
+from feedbax.contracts.table_document import TABLE_MEDIA_TYPE, TABLE_ROLE, TablePort, TableProduct
 from feedbax.contracts.model_address import FieldElement
 from feedbax.contracts.objective_document import ObjectiveDocument
 from feedbax.contracts.operation import DatasetPort
@@ -478,7 +479,12 @@ class ProjectPlanRead:
                         projected[key] = projected[key].model_copy(update={"name": axis.label})
             return list(projected.values())
 
-        def figure_reference(key: RunKey, element: str) -> StepReference | None:
+        def view_reference(
+            key: RunKey, element: str, outputs: Mapping[str, DatasetPort | PlotlyFigurePort | TablePort],
+        ) -> StepReference | None:
+            role = next((name for name, port in outputs.items() if isinstance(port, (PlotlyFigurePort, TablePort))), None)
+            if role is None:
+                return None
             candidates = [
                 row.selection_coordinates
                 for row in step_rows[key.variant, key.step]
@@ -497,7 +503,7 @@ class ProjectPlanRead:
                 return None
             return StepReference(
                 step=key.step, **({"where": SubsetTerms(clauses=[axes])} if axes else {}),
-                element=element, product=PLOTLY_FIGURE_ROLE,
+                element=element, product=role,
             )
 
         problems = [
@@ -582,8 +588,7 @@ class ProjectPlanRead:
                     key=StudioSavedTrainKey.model_validate(run, from_attributes=True),
                     name=name, kind=requests[0].kind,
                     status=statuses[ElementKey(run, name)].status, reason=statuses[ElementKey(run, name)].reason,
-                    figure=figure_reference(run, name)
-                    if isinstance(requests[0].outputs.get(PLOTLY_FIGURE_ROLE), PlotlyFigurePort) else None,
+                    view=view_reference(run, name, requests[0].outputs),
                     requests=[
                         StudioProjectWindowMapRequest(
                             labels=dict(parse_labels(element.key.member or "")),
@@ -751,6 +756,8 @@ def _figure_task_labels(
             and isinstance(run, PlannedRun) and run.dataset_port is not None
         ):
             evaluations[result.job_id, result.request_id].append(run.dataset_port)
+    if not isinstance(spec.document, FigureDocument):
+        raise ValueError("Expected a saved figure document.")
     return project_figure_task_labels(content, spec.document, receipt.inputs, store, evaluations)
 
 
@@ -826,6 +833,9 @@ class ProjectPlanService:
                         store.verify_object(script)
                     policy = report_content_security_policy(script.sha256 if script is not None else None)
                 return SavedLightProduct(store.get_object(selected), media_type, policy)
+            if (role, member) == (TABLE_ROLE, "table.json"):
+                TableProduct(content=product.content)
+                return SavedLightProduct(store.get_object(content), TABLE_MEDIA_TYPE)
             if role != PLOTLY_FIGURE_ROLE or member != "figure.json":
                 raise JobNotFound(job_id)
             request = read_effective_request(receipt, store.get_object)
@@ -1393,7 +1403,7 @@ def _light_result(settled: SettledProjectPlan, attempt: PlanJobAttempt | None) -
     else:
         products = {
             role: f"{project}/light-results/{attempt_path}/{role}/{entry}"
-            for role, entry in ((PLOTLY_FIGURE_ROLE, "figure.json"), ("report", REPORT_HTML_NAME))
+            for role, entry in ((PLOTLY_FIGURE_ROLE, "figure.json"), (TABLE_ROLE, "table.json"), ("report", REPORT_HTML_NAME))
             if role in success.products
         }
     return StudioSavedLightResult(

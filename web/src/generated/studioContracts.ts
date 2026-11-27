@@ -3255,8 +3255,11 @@ export type ExternalBase = {
   "pointer"?: Pointer | null;
 };
 
+export type FieldDType = "bool" | "int" | "float" | "complex" | "text";
+
 export type FieldDescriptor = {
   "dims": Array<Name>;
+  "dtype"?: FieldDType | null;
   "units"?: string | null;
   "quantity"?: string | null;
   "label"?: string | null;
@@ -4703,6 +4706,7 @@ export type StudioAnalyzeAuthoring = {
   "variable_names"?: Record<string, string>;
   "figure": StoredFigureDocument;
   "figure_values": Record<string, StudioAnalyzeFigureValues>;
+  "table_values": Record<string, StudioAnalyzeTableValues>;
   "created_layer"?: StoredMemberKey | null;
   "changed"?: Array<Pointer>;
   "files"?: Array<StudioProjectFilePatch>;
@@ -4757,6 +4761,15 @@ export type StudioAnalyzeStep = {
   "requires"?: Array<PatchPath>;
   "note"?: StepNote | null;
   "group"?: string | null;
+};
+
+export type StudioAnalyzeTableColumnValues = {
+  "header": string | null;
+  "format": string | null;
+};
+
+export type StudioAnalyzeTableValues = {
+  "columns": Array<StudioAnalyzeTableColumnValues>;
 };
 
 export type StudioAnalyzeWire = {
@@ -12121,9 +12134,14 @@ export const ExternalBaseSchema: z.ZodType<ExternalBase> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<ExternalBase>;
 
+export const FieldDTypeSchema: z.ZodType<FieldDType> = z.lazy(() =>
+  z.union([z.literal("bool"), z.literal("int"), z.literal("float"), z.literal("complex"), z.literal("text")])
+) as unknown as z.ZodType<FieldDType>;
+
 export const FieldDescriptorSchema: z.ZodType<FieldDescriptor> = z.lazy(() =>
   z.object({
     "dims": z.array(NameSchema),
+    "dtype": z.union([FieldDTypeSchema, z.null()]).optional(),
     "units": z.union([z.string(), z.null()]).optional(),
     "quantity": z.union([z.string(), z.null()]).optional(),
     "label": z.union([z.string(), z.null()]).optional(),
@@ -14094,6 +14112,7 @@ export const StudioAnalyzeAuthoringSchema: z.ZodType<StudioAnalyzeAuthoring> = z
     "variable_names": z.record(z.string(), z.string()).optional(),
     "figure": StoredFigureDocumentSchema,
     "figure_values": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioAnalyzeFigureValuesSchema),
+    "table_values": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioAnalyzeTableValuesSchema),
     "created_layer": z.union([StoredMemberKeySchema, z.null()]).optional(),
     "changed": z.array(PointerSchema).optional(),
     "files": z.array(StudioProjectFilePatchSchema).optional(),
@@ -14166,6 +14185,19 @@ export const StudioAnalyzeStepSchema: z.ZodType<StudioAnalyzeStep> = z.lazy(() =
     "group": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioAnalyzeStep>;
+
+export const StudioAnalyzeTableColumnValuesSchema: z.ZodType<StudioAnalyzeTableColumnValues> = z.lazy(() =>
+  z.object({
+    "header": z.union([z.string(), z.null()]),
+    "format": z.union([z.string().regex(new RegExp("^\\.(\\d|1\\d)[efg%]$")), z.null()]),
+  }).strict()
+) as unknown as z.ZodType<StudioAnalyzeTableColumnValues>;
+
+export const StudioAnalyzeTableValuesSchema: z.ZodType<StudioAnalyzeTableValues> = z.lazy(() =>
+  z.object({
+    "columns": z.array(StudioAnalyzeTableColumnValuesSchema),
+  }).strict()
+) as unknown as z.ZodType<StudioAnalyzeTableValues>;
 
 export const StudioAnalyzeWireSchema: z.ZodType<StudioAnalyzeWire> = z.lazy(() =>
   z.object({
