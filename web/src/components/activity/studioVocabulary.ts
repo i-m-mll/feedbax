@@ -108,6 +108,21 @@ export function studioBytes(count: number) {
   return `${byteCount.format(count / 1000 ** scale)} ${byteUnits[scale]}`;
 }
 
+const wholeCount = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
+const tenthCount = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+
+/** A length of time: tenths of a second under ten seconds, whole seconds under a minute, then its two largest units. */
+export function studioDuration(seconds: number) {
+  const unit = (count: number, id: 'second' | 'minute' | 'hour') => `${wholeCount.format(count)} ${studioUnit(id)}`;
+  if (seconds < 10) return `${tenthCount.format(seconds)} ${studioUnit('second')}`;
+  const whole = Math.round(seconds);
+  if (whole < 60) return unit(whole, 'second');
+  const [large, small, units] = whole < 3600
+    ? [Math.floor(whole / 60), whole % 60, ['minute', 'second'] as const]
+    : [Math.floor(whole / 3600), Math.floor(whole % 3600 / 60), ['hour', 'minute'] as const];
+  return small ? `${unit(large, units[0])} ${unit(small, units[1])}` : unit(large, units[0]);
+}
+
 export function studioMoney(microusd: number) {
   return usdFormat.format(microusd / 1_000_000);
 }

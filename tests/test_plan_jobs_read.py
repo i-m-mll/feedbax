@@ -163,7 +163,7 @@ def test_saved_train_read_can_include_the_settled_window_map(host, tmp_path, mon
         "label": "Report",
         "kind": "report", "base": {"inline": {}}, "inputs": {"source": {"step": "evaluate"}},
     }
-    data["steps"]["broken"] = {"label": "Broken", "kind": "train", "base": {"document": "missing"}}
+    data["steps"]["broken"] = {"label": "Broken", "kind": "train", "base": {"document": "gone-training"}}
     data["steps"]["invalid"] = {"label": "Invalid", "kind": "train", "base": {"inline": {}}}
     trial = data["steps"]["fit"]["base"]["inline"]["trial_documents"]
     data["documents"]["unscored"] = copy.deepcopy(data["documents"][trial["objective"]["document"]])
@@ -229,10 +229,8 @@ def test_saved_train_read_can_include_the_settled_window_map(host, tmp_path, mon
     row = next(item for item in window["rows"] if item["key"] == fit_a)
     assert row["coordinates"]["seed"]["label"] == "11"
     assert {item["key"]["step"] for item in response["rows"]} == {"fit", "unscored"}
-    assert any(
-        (problem["step"], problem["code"]) == ("broken", "missing_document")
-        for problem in window["problems"]
-    )
+    [gone] = [problem for problem in window["problems"] if (problem["step"], problem["code"]) == ("broken", "missing_document")]
+    assert "gone-training" not in gone["detail"] and "gone-training" not in str(gone["place"])
     (unscored,) = (problem for problem in window["problems"] if problem["step"] == "unscored")
     assert unscored["place"] == {"part": "objective", "document": "unscored"}
     assert not (root / "results").exists()

@@ -27,6 +27,7 @@ from feedbax.contracts.request_specs import RenderRequestSpec
 from feedbax.contracts.rollout import RAW_STATES_SCHEMA
 from feedbax.contracts.studio_figure import FigureProduct
 from feedbax.dataset import Dataset, Variable
+from feedbax.dataset_replicates import stack_replicates
 from feedbax.dataset_sweep import stack_dataset_members
 from feedbax.host.light_worker import _compute, operation_application
 from feedbax.host.light_jobs import validate_light_request
@@ -396,6 +397,25 @@ def test_missing_group_value_leaves_no_gap_in_trace_or_reference_label():
     expected = ["Conditions Train Mass 1", "Swept Train 0.25 Mass 1"]
     assert [trace.name for trace in figure.data] == expected
     assert [shape.name for shape in figure.layout.shapes] == expected
+
+
+def test_a_replicate_label_counts_replicates_from_one():
+    """Catches a legend that prints a replicate's raw ID rather than its place among the replicates."""
+    def replicate(value):
+        return Dataset.from_arrays(
+            {"value": Variable(np.array([value, value + 1.0]), ("time",))},
+            coords={"time": Variable(np.array([0.0, 1.0]), ("time",))},
+        )
+
+    dataset = stack_replicates(("0", "seed-b"), (replicate(0.0), replicate(5.0)))
+    document = FigureDocument.model_validate({
+        "data": ["values"], "layout": [{"name": "panel", "row": 1, "col": 1}],
+        "layers": [{
+            "name": "path", "role": "values", "panel": "panel", "mark": "line", "group": ["replicate"],
+            "encode": {"x": "time", "y": "value"}, "style": {"label": "replicate {replicate}"},
+        }],
+    })
+    assert [trace.name for trace in render(document, {"values": dataset}).data] == ["replicate 1", "replicate 2"]
 
 
 def test_error_bounds_that_exclude_their_point_are_refused():

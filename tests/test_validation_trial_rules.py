@@ -7,6 +7,7 @@ import pytest
 from feedbax.compiler.model_document import ResolvedModelInterface
 from feedbax.contracts.expression_registry import FunctionRegistry
 from feedbax.contracts.task_document import StoredTaskDocument, StoredTaskDraftError, ValidationTrial
+from feedbax.execution.trial_execution import sample_evaluation_trials
 from feedbax.expression_builtins import register_builtins
 from feedbax.tasks.document import DocumentTask, TaskParameters, compile_task
 
@@ -56,6 +57,13 @@ def test_listed_trial_draws_follow_ids_and_distinguish_epoch_lengths():
     np.testing.assert_array_equal(reversed_validation.variables["drawn"], validation.variables["drawn"][::-1])
     np.testing.assert_array_equal(reversed_validation.epochs.ends, validation.epochs.ends[::-1])
 
+    evaluated, _ = sample_evaluation_trials(program, TaskParameters(), key=keys, trial_ids=("early", "late"))
+    selected, _ = sample_evaluation_trials(reversed_program, TaskParameters(), key=keys, trial_ids=("late",))
+    assert evaluated.variables["drawn"][0] != evaluated.variables["drawn"][1]
+    np.testing.assert_array_equal(evaluated.epochs.ends[:, 0], [1, 3])
+    np.testing.assert_array_equal(selected.variables["drawn"], evaluated.variables["drawn"][1:])
+    np.testing.assert_array_equal(selected.epochs.ends[:, 0], [3])
+
 
 def test_empty_trial_member_retains_its_key_but_the_default_is_sampled():
     sampled = _task({}).lower()
@@ -80,7 +88,8 @@ def test_validation_values_must_be_defined_constants(expression):
 
 def test_family_and_listed_trials_lower_and_run_identically_in_generated_order():
     family = _task({"reach": {
-        "label": "Reach {direction}, repeat {repeat}",
+        "label": "Reach trials",
+        "member_label": "Reach {direction}, repeat {repeat}",
         "over": {"direction": "0..1", "repeat": "0..1"},
         "variables": {"assigned": "polar(0.15 m, direction * 90°)"},
         "epoch_steps": {"prep": "1 + repeat * 2"},
@@ -122,7 +131,7 @@ def test_family_and_listed_trials_lower_and_run_identically_in_generated_order()
 
 
 def test_structural_error_uses_the_authored_member_and_its_failing_combination():
-    task = _task({"check": {"label": "Check {k}", "over": {"k": "1..2"}, "epoch_steps": {"prep": "4 % (k - 2)"}}})
+    task = _task({"check": {"label": "Check", "over": {"k": "1..2"}, "epoch_steps": {"prep": "4 % (k - 2)"}}})
     assert task.lower(first=True).validation_trials[0].epoch_steps == {"prep": 0}
     with pytest.raises(StoredTaskDraftError, match=r"zero.*k=2") as error:
         task.lower()
@@ -132,7 +141,7 @@ def test_structural_error_uses_the_authored_member_and_its_failing_combination()
 def test_authored_trial_rule_size_only_changes_with_the_count_digits():
     def authored(count):
         return _task({"cohort": {
-            "label": "Check {k}",
+            "label": "Check",
             "over": {"k": f"linspace(0, 1, {count})"},
             "variables": {"assigned": "k"},
         }})
@@ -145,9 +154,9 @@ def test_authored_trial_rule_size_only_changes_with_the_count_digits():
 
 
 def test_generated_labels_must_be_distinct_and_leave_trial_identity_unchanged():
-    members = {"reach": {"label": "Reach {k}", "over": {"k": "0..1"}}}
+    members = {"reach": {"label": "Reach", "over": {"k": "0..1"}}}
     original = _task(members)
-    renamed = _task({"reach": members["reach"] | {"label": "Goal {k}"}})
+    renamed = _task({"reach": members["reach"] | {"label": "Goal", "member_label": "Sample {k}"}})
     assert renamed.lower() == original.lower()
 
     duplicate = _task(members | {"plain": {"label": "Reach 1"}})

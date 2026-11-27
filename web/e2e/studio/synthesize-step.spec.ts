@@ -11,14 +11,15 @@ test.use({ viewport: { width: 1440, height: 900 } });
 const tab = (page: Page, name: string) =>
   page.getByRole('tablist', { name: 'Details' }).getByRole('tab', { name, exact: true });
 
-// Catches: a Synthesize step that New cannot make, or that is authored in a form the Service does not read, so its
-// Method and settings are lost.
+// Catches: a Synthesize step that New cannot make from a chosen method, or that is authored in a form the Service
+// does not read, so its Method and settings are lost.
 test('New makes a Synthesize step whose Method and settings are edited in its inspector', async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, []);
   await page.goto(`/?project=${snapshot.project_id}`);
   await page.getByRole('button', { name: 'New Step', exact: true }).click();
   await chooseStepKind(page, 'Synthesize');
-  await expect(page.locator('[data-map-step="synthesize"]')).toContainText('Constant parameters');
+  await page.locator('[data-step-choice="feedbax.constant_parameters"]').click();
+  await expect(page.locator('[data-map-step="synthesize"] [data-map-detail]')).toBeVisible();
 
   await mapStep(page, 'synthesize').click();
   await tab(page, 'Runs').click();
@@ -74,6 +75,7 @@ test('a Synthesize step on the shipped Model is run, read by an Evaluate made fr
   await expect(train).toHaveAttribute('aria-pressed', 'false');
   await page.getByRole('button', { name: 'New Step', exact: true }).click();
   await chooseStepKind(page, 'Synthesize');
+  await page.locator('[data-step-choice="feedbax.constant_parameters"]').click();
   await expect(mapStep(page, 'synthesize')).toBeVisible();
   await mapStep(page, 'synthesize').click();
   await tab(page, 'Model').click();

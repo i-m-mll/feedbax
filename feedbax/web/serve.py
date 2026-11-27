@@ -18,10 +18,10 @@ from uvicorn.importer import import_from_string
 from feedbax.host.platform import end_with
 from feedbax.plugins.bootstrap import installed_packages
 from feedbax.project_environment import editable_source
+from feedbax.web.launcher import LAUNCHER_VARIABLE, LauncherChannel
 from feedbax.web.origin import StudioOrigin
 
 OWNER_VARIABLE = "FEEDBAX_STUDIO_OWNER"
-OPEN_VARIABLE = "FEEDBAX_STUDIO_OPEN"
 APP_VARIABLE = "FEEDBAX_STUDIO_APP"
 FRONTEND_VARIABLE = "FEEDBAX_STUDIO_FRONTEND_PORT"
 STUDIO_APP = "feedbax.web.serve:studio_app"
@@ -35,8 +35,8 @@ def _end_with_owner() -> None:
 def studio_app() -> ASGIApp:
     from feedbax.web.app import create_app
 
-    folder = os.environ.get(OPEN_VARIABLE)
-    return create_app(open_folder=Path(folder) if folder else None)
+    channel = os.environ.get(LAUNCHER_VARIABLE)
+    return create_app(launcher=LauncherChannel(Path(channel)) if channel else None)
 
 
 def served_app() -> ASGIApp:
@@ -63,15 +63,15 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fd", type=int, required=True, help="serve on this inherited listening socket")
     parser.add_argument("--owner", type=int, required=True, help="exit when this process exits")
-    parser.add_argument("--open", type=Path, help="open this project folder in place at every start")
+    parser.add_argument("--launcher", type=Path, help="the launcher's private channel, which holds the opened folders")
     parser.add_argument("--app", default=STUDIO_APP, help="serve this application instead of Studio's")
     parser.add_argument("--frontend-port", type=int, required=True, help="accept browser requests from this port only")
     args = parser.parse_args(argv)
     os.environ[OWNER_VARIABLE] = str(args.owner)
     os.environ[APP_VARIABLE] = args.app
     os.environ[FRONTEND_VARIABLE] = str(args.frontend_port)
-    if args.open is not None:
-        os.environ[OPEN_VARIABLE] = str(args.open)
+    if args.launcher is not None:
+        os.environ[LAUNCHER_VARIABLE] = str(args.launcher)
     _end_with_owner()
     watched = project_package_sources()
     uvicorn.run(
