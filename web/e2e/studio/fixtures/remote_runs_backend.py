@@ -13,6 +13,7 @@ from feedbax.orchestration.session import ProviderUnreachable, SessionDriver, Se
 from feedbax.orchestration.session_jobs import SessionJobs
 from feedbax.orchestration.venue_jobs import VenueJobs
 from feedbax.web.app import create_app
+from feedbax.web.serve import RULES_VARIABLE
 from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, StudioVenueQuote
 from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider, verify_authorization
 from tests.support.browser_seed_actions import NonSeed
@@ -84,7 +85,7 @@ def __getattr__(name: str):
     app = create_app(remote_runs=StudioRemoteRuns(
         (profile,), (StudioVenue(driver, ENVIRONMENT, jobs, 90, provider.review_quote),), attest=attest,
         refresh_seconds=.05, provider_retry_seconds=.5,
-    ))
+    ), rules=os.environ[RULES_VARIABLE])
     application = app.router.lifespan_context
 
     @asynccontextmanager

@@ -15,9 +15,9 @@ from feedbax.contracts.model_occurrence import graph_leaf_specs
 from feedbax.contracts.model_values import scalar_source_parameters
 from feedbax.contracts.project import json_pointer_parts
 from feedbax.contracts.semantic_values import semantic_key
+from feedbax.contracts.trial_bindings import TrainingInputDriver
 from feedbax.objectives.document import ObjectiveUse
 from feedbax.runtime._graph_key_schedule import model_initialization_key
-from feedbax.training.methods import TrainingInputDriver
 from feedbax.host.model_archive import read_fitted_imported_replicas
 from feedbax.host.model_checkpoint import ModelCheckpointError, ModelRestoreTarget, ModelSlotPrecision, SemanticModelSlot
 

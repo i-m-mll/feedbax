@@ -12,7 +12,8 @@ from pydantic import Field, field_validator, model_validator
 
 from feedbax.checkpoint_coordinates import finite_coordinates
 from feedbax.contracts.artifact_custody import ArtifactBlobCustodyError, ContentObjectRef
-from feedbax.contracts.base import StrictModel, canonical_json_bytes
+from feedbax.contracts.base import StrictModel
+from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.effective_success import RequestObject
 from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE, ImportedModelSource
 from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
@@ -31,7 +32,8 @@ if TYPE_CHECKING:
     from feedbax.execution.trial_resolution import ResolvedTrialExecution
     from feedbax.persistence.train_job import TrainJobEntry
     from feedbax.application.bundle import ApplicationRegistryBundle
-    from feedbax.training.methods import RegisteredTrainingMethod, TrainingInputDriver
+    from feedbax.contracts.trial_bindings import TrainingInputDriver
+    from feedbax.training.methods import RegisteredTrainingMethod
     from pydantic import BaseModel
 
 
@@ -224,6 +226,11 @@ def _resolve_trial(
     return paired
 
 
+def _method_binding(spec: DocumentTrainingRequestSpec) -> tuple[str, int | None, bytes]:
+    # The canonical request encodes integral floats as JSON integers. The installed method restores their types.
+    return spec.method, spec.seed, canonical_json_v2_bytes(spec.settings)
+
+
 def train_input_driver(
     spec: DocumentTrainingRequestSpec, registries: ApplicationRegistryBundle,
 ) -> TrainingInputDriver | None:
@@ -248,7 +255,7 @@ def bind_canonical_train(
 
     request, checkpoint, imported_model, model = _decode_train(request_id, data, read_document)
     spec, method, settings = normalize_train_method(request, registries.training_methods)
-    if spec != request:
+    if _method_binding(spec) != _method_binding(request):
         raise ValueError("Train request must carry the resolved method key and normalized settings.")
     _resolve_trial(spec.trial_documents, registries, input_driver=method.input_driver(settings))
     model_receipt = None
@@ -331,7 +338,7 @@ def verify_training_request_binding(
     binding = launch.canonical_request
     store = ImmutableArtifactBlobProvider(launch.manifest_root)
     request = _verify_train_request(binding, launch.request_id, store)
-    if request != launch.spec:
+    if request != launch.spec or _method_binding(request) != _method_binding(launch.spec):
         raise ValueError("Canonical Train request does not match its admitted execution settings.")
     imported_model, model = binding.imported_model, binding.model
     inputs = () if imported_model is None else (document_input_object(imported_model),)
@@ -356,9 +363,7 @@ def resolve_training_request_binding(
 ) -> VerifiedTrainBinding:
     files = verify_training_request_binding(launch)
     expected, method, settings = normalize_train_method(launch.spec, registries.training_methods)
-    if canonical_json_bytes(expected.model_dump(mode="json")) != canonical_json_bytes(
-        launch.spec.model_dump(mode="json")
-    ):
+    if _method_binding(expected) != _method_binding(launch.spec):
         raise ValueError("Installed Train method key or settings differ from the bound request.")
     driver = method.input_driver(settings)
     trial = _resolve_trial(expected.trial_documents, registries, input_driver=driver)

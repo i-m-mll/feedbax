@@ -1659,8 +1659,8 @@ def test_an_evaluate_attachment_for_selected_runs_changes_only_their_request(tmp
 
 
 # Equivalent stored edits retain these managed requests with key-based external Model ports.
-_VARIANT_WIRE = "evaluate:ba2ddd696cc5f047e1689550c2159a01611129e43026f58bba1a1764b31b66ee"
-_VARIANT_FIELD = "evaluate:6c5003818aa7029cf466845c7e7e7a6063862914b6b8a5c775533cf1e8d1b0c4"
+_VARIANT_WIRE = "evaluate:9639be2fd8770cf032a7055146cfed2018d865dbddc07f8cd031d1eeed9e8805"
+_VARIANT_FIELD = "evaluate:a24a3598edd4ec0128bf40247db6cba2095d73b6054dc5ebcf0db4f925759da6"
 
 
 @pytest.mark.parametrize(("operation", "expected"), [
@@ -2086,14 +2086,15 @@ def test_shipped_reaching_matches_the_original_plant_feedback():
 def test_discrete_mechanics_feedback_reads_start_state_with_exact_delay(kind):
     initial = 3
     steps = 10
+    # LinearStateSpace authors continuous dynamics; with a one-second step, Euler
+    # discretizes A=0, B=1 to the same x' = x + u that the structural plant states directly.
     fields = {
-        "A": [[1.0]], "B": [[1.0]], "initial_state": [float(initial)],
-        "pos_slice": [0, 1], "vel_slice": [0, 1],
+        "initial_state": [float(initial)], "pos_slice": [0, 1], "vel_slice": [0, 1],
+        **({"A": [[1.0]], "B": [[1.0]], "delta_A": [[0.0]]} if kind == "StructuralLinearStateSpace"
+           else {"A": [[0.0]], "B": [[1.0]], "discretization": "euler"}),
     }
-    if kind == "StructuralLinearStateSpace":
-        fields["delta_A"] = [[0.0]]
     payload = {
-        "step_seconds": 0.01,
+        "step_seconds": 1.0,
         "ports": {"outputs": [_port("after", "after", shape=[1]), _port("read", "read", shape=[1])]},
         "interior": {
             "components": {
@@ -2141,13 +2142,20 @@ def test_discrete_mechanics_feedback_reads_start_state_with_exact_delay(kind):
 def test_discrete_mechanics_effector_reads_start_velocity_in_curl_loop(kind):
     period = 0.125
     initial = [0.5, -0.25, 1.0, 2.0]
-    fields = {
-        "A": [[1, 0, period, 0], [0, 1, 0, period], [0, 0, 1, 0], [0, 0, 0, 1]],
-        "B": [[0, 0], [0, 0], [period, 0], [0, period]],
-        "initial_state": initial,
-    }
     if kind == "StructuralLinearStateSpace":
-        fields["delta_A"] = np.zeros((4, 4)).tolist()
+        fields = {
+            "A": [[1, 0, period, 0], [0, 1, 0, period], [0, 0, 1, 0], [0, 0, 0, 1]],
+            "B": [[0, 0], [0, 0], [period, 0], [0, period]],
+            "delta_A": np.zeros((4, 4)).tolist(),
+        }
+    else:
+        # Continuous point mass; Euler at the model step gives the discrete matrices above.
+        fields = {
+            "A": [[0, 0, 1, 0], [0, 0, 0, 1], [0, 0, 0, 0], [0, 0, 0, 0]],
+            "B": [[0, 0], [0, 0], [1, 0], [0, 1]],
+            "discretization": "euler",
+        }
+    fields["initial_state"] = initial
     document = ModelDocument.model_validate({
         "step_seconds": period,
         "ports": {"outputs": [_port("state", "state", shape=[4])]},

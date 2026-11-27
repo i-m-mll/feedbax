@@ -45,11 +45,14 @@ from feedbax.persistence.reachability import (
     object_target,
     superseded_days,
 )
-from feedbax.persistence.canonical_evaluate import BoundEvaluationJobInput, initial_evaluation_references
+from feedbax.persistence.canonical_evaluate import (
+    BoundEvaluationJobInput, evaluation_objective_reference, initial_evaluation_references,
+)
 from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
 from feedbax.persistence.method_checkpoint import method_checkpoint_files
 from feedbax.persistence.checkpoint_errors import CheckpointCustodyError
 from feedbax.persistence.project_subject import imported_model_reader
+from feedbax.persistence.train_metrics import read_metric_prefix
 
 
 @dataclass(frozen=True)
@@ -154,11 +157,18 @@ def _checkpoint_files(root: Path, checkpoint: PublishedTrainingCheckpoint) -> di
 
 
 def _receipt_objects(completion: Mapping) -> tuple[ContentObjectRef, ...]:
-    return tuple(
+    files = tuple(
         ContentObjectRef((file["sha256"], file["size_bytes"]))
         for file in completion["files"]
         if file["path"] == content_object_relative_path(file["sha256"]).as_posix()
     )
+    if (metrics := completion.get("metrics")) is None:
+        return files
+    history = read_metric_prefix(
+        ImmutableArtifactBlobProvider(Path(completion["manifest_root"])),
+        ContentObjectRef.model_validate(metrics), completed=completion["checkpoint"]["completed_updates"],
+    )
+    return (*files, *history.references)
 
 
 def _train_plan_root(
@@ -227,11 +237,13 @@ def _job_roots(
             raise ValueError("Evaluate launch differs from the scoped job")
         refs.append(binding.canonical_request.request)
         terminal = binding.canonical_request.terminal
+        store = ImmutableArtifactBlobProvider(root)
+        decoded = decode_request(store.get_object(binding.canonical_request.request), store.get_object)
         if binding.canonical_request.initial_model is not None:
-            store = ImmutableArtifactBlobProvider(root)
-            decoded = decode_request(store.get_object(binding.canonical_request.request), store.get_object)
             for content in initial_evaluation_references(decoded).values():
                 refs.extend(success_content_objects(store, content))
+        elif (objective := evaluation_objective_reference(decoded)) is not None:
+            refs.extend(success_content_objects(store, objective))
     else:
         gaps.append(f"{name}: no typed canonical launch binding")
 

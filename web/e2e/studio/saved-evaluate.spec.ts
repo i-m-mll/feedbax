@@ -38,12 +38,13 @@ function posted(page: Page, path: string, trial?: string) {
   }, { timeout: jobTimeout });
 }
 
-async function submit(page: Page, path: string) {
+/** Run the selected `step`'s runs; the answer's items for that step. */
+async function submit(page: Page, path: string, step: string) {
   const response = posted(page, path);
   await page.getByRole('button', { name: 'Run', exact: true }).click();
   const accepted = await response;
   expect(accepted.status(), await accepted.text()).toBe(202);
-  return (await accepted.json() as StudioJobSubmission).items;
+  return submittedFor((await accepted.json() as StudioJobSubmission).items, step);
 }
 
 async function chooseStep(page: Page, step: string) {
@@ -73,7 +74,7 @@ test('authors Evaluate conditions from one authenticated Train checkpoint', { ta
   const initial = await snapshot();
   expect(stepKeys(initial)).toEqual(['train']);
   await chooseStep(page, 'train');
-  const trainItems = await submit(page, runsPath);
+  const trainItems = await submit(page, runsPath, 'train');
   expect(trainItems).toHaveLength(1);
   const [admitted] = trainItems;
   expect(admitted.disposition).toBe('admitted');
@@ -104,7 +105,7 @@ test('authors Evaluate conditions from one authenticated Train checkpoint', { ta
 
   await tab(page, 'Runs').click();
   await expect(page.getByRole('combobox', { name: 'Trials', exact: true })).toBeVisible();
-  const items = await submit(page, runsPath);
+  const items = await submit(page, runsPath, stepId);
   expect(items.map(({ disposition, run_key }) => ({ disposition, run_key }))).toEqual(
     rows.map(({ key }) => ({ disposition: 'admitted', run_key: savedRunId(key) })),
   );
@@ -257,14 +258,14 @@ async function runSavedEvaluation(page: Page, request: APIRequestContext, info: 
   await plans(page).locator(`[data-run*='"unsupported"']`).getByRole('rowheader').getByRole('button').click();
   await expect(inspector.getByText(/requires a Train checkpoint selected by last/)).toBeVisible();
   await chooseStep(page, 'train');
-  const [train] = await submit(page, path);
+  const [train] = await submit(page, path, 'train');
   expect(train.disposition).toBe('admitted');
   await expect(plans(page).getByText('Done', { exact: true })).toBeVisible({ timeout: jobTimeout });
 
   await chooseStep(page, 'baseline');
-  const baseline = await submit(page, path);
+  const baseline = await submit(page, path, 'baseline');
   await chooseStep(page, 'conditions');
-  const conditions = await submit(page, path);
+  const conditions = await submit(page, path, 'conditions');
   await expect(plans(page).getByText('Done', { exact: true })).toHaveCount(2, { timeout: jobTimeout });
   const baselineCard = mapCard(page, 'baseline');
   await expect(baselineCard.getByRole('img', { name: 'Done', exact: true })).toBeVisible({ timeout: jobTimeout });
@@ -281,7 +282,7 @@ async function runSavedEvaluation(page: Page, request: APIRequestContext, info: 
   const baselineSize = settled.window_map!.evaluations!.find(({ key }) => key.step === 'baseline')!.result!.size_bytes;
   await expect(plans(page).getByText(studioBytes(baselineSize), { exact: true })).toHaveCount(1);
   await chooseStep(page, 'finite');
-  const [finite] = await submit(page, path);
+  const [finite] = await submit(page, path, 'finite');
   const submitted = [...baseline, ...conditions, finite];
   expect(submitted.map(({ disposition }) => disposition)).toEqual(['admitted', 'admitted', 'admitted', 'admitted']);
   const finiteStatus = plans(page).getByRole('cell').filter({ hasText: /^(Done|Blocked|Failed)/ });
@@ -401,7 +402,7 @@ test('authors selected saved Evaluate Model and Task inputs and repairs a refuse
   };
   await page.goto(`/?project=${snapshot.project_id}`);
   await chooseStep(page, 'train');
-  const [train] = await submit(page, path);
+  const [train] = await submit(page, path, 'train');
   expect(train.disposition).toBe('admitted');
   await expect(plans(page).getByText('Done', { exact: true })).toBeVisible({ timeout: jobTimeout });
   const before = await plan();
@@ -490,7 +491,7 @@ test('authors selected saved Evaluate Model and Task inputs and repairs a refuse
   await expect.poll(async () => row(await plan(), selectedKey)?.request_id).toBe(row(changed, selectedKey)?.request_id);
   await tab(page, 'Runs').click();
   await chooseRow();
-  const [evaluation] = await submit(page, path);
+  const [evaluation] = await submit(page, path, selectedKey.step);
   expect(evaluation.disposition).toBe('admitted');
   await expect(plans(page).getByText('Done', { exact: true })).toBeVisible({ timeout: jobTimeout });
   const complete = await plan();
@@ -514,7 +515,7 @@ test('authors checkpoint rules and replays covered updates from Results', { tag:
   }
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await chooseStep(page, 'train');
-  const [train] = await submit(page, runsPath);
+  const [train] = await submit(page, runsPath, 'train');
   expect(train.disposition).toBe('admitted');
   await expect(plans(page).getByText('Done', { exact: true })).toBeVisible({ timeout: jobTimeout });
   const trainRequest = (await plan(snapshot.revision)).rows.find(({ key }) => key.step === 'train')!.request_id;
@@ -575,9 +576,7 @@ test('authors checkpoint rules and replays covered updates from Results', { tag:
   expect(series.request_id).not.toBe(planned.request_id);
   expect(series.checkpoint_series?.requested).toEqual([4, 3, 2]);
   expect(revised.rows.find(({ key }) => key.step === 'train')!.request_id).toBe(trainRequest);
-  const submitted = await submit(page, runsPath);
-  expect(submittedFor(submitted, 'train').map(({ disposition }) => disposition)).toEqual(['reused']);
-  const [evaluate] = submittedFor(submitted, 'evaluate');
+  const [evaluate] = await submit(page, runsPath, 'evaluate');
   expect(evaluate.disposition).toBe('admitted');
   await expect(plans(page).getByText('Done', { exact: true })).toBeVisible({ timeout: jobTimeout });
   const [completed] = (await plan(explicit.revision)).window_map!.evaluations!;
@@ -655,7 +654,7 @@ test('authors checkpoint rules and replays covered updates from Results', { tag:
   const gap = points[1];
   const gapRow = split.window_map!.rows.find(({ key }) => key.row === gap.key.row && key.step === 'evaluate')!;
   await plans(page).getByRole('button', { name: runName(shownRunLabel(gapRow)) }).click();
-  const [gapJob] = submittedFor(await submit(page, runsPath), 'evaluate');
+  const [gapJob] = await submit(page, runsPath, 'evaluate');
   expect(gapJob.disposition).toBe('admitted');
   await expect.poll(async () => (await plan(swept.revision)).window_map!.evaluations!
     .find(({ key }) => key.row === gap.key.row)?.result?.checkpoint_gaps, { timeout: jobTimeout })
@@ -843,12 +842,12 @@ test('authors and replays Evaluate from the selected stopped Train checkpoint', 
   };
   await page.goto('/?project=' + snapshot.project_id);
   await chooseStep(page, 'train');
-  const [producer] = await submit(page, runsPath);
+  const [producer] = await submit(page, runsPath, 'train');
   expect(producer.disposition).toBe('admitted');
   await plans(page).getByRole('button').first().click();
   await page.getByRole('button', { name: 'Open Run', exact: true }).click();
   const results = page.getByRole('tabpanel', { name: 'Results', exact: true });
-  await expect(results.getByRole('img', { name: 'Metric train_loss', exact: true }).locator('line title').first())
+  await expect(results.getByRole('img', { name: 'Metric train_loss', exact: true }).locator('path[data-attempt]').first())
     .toBeAttached({ timeout: jobTimeout });
   const stop = posted(page, '/api/jobs/stop');
   await page.keyboard.press('Meta+Period');
@@ -877,7 +876,7 @@ test('authors and replays Evaluate from the selected stopped Train checkpoint', 
     .toMatchObject({ source_step_id: 'train', checkpoint: { at } });
   await expect(page.getByRole('complementary', { name: 'Inspector', exact: true })).toContainText(label);
   await expect(page.getByRole('combobox', { name: 'Subject', exact: true })).toBeFocused();
-  const [consumer] = await submit(page, runsPath);
+  const [consumer] = await submit(page, runsPath, 'evaluate');
   expect(consumer.disposition).toBe('admitted');
   await expect(plans(page).getByText('Done', { exact: true })).toBeVisible({ timeout: jobTimeout });
   const [evaluation] = (await projection(saved.revision)).window_map!.evaluations!;

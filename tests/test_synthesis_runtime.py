@@ -5,6 +5,7 @@ from base64 import b64decode
 
 import jax
 import numpy as np
+import pytest
 from fastapi.testclient import TestClient
 
 from feedbax.application.composition import load_application
@@ -20,6 +21,7 @@ from feedbax.contracts.project_sweep import model_field_path
 from feedbax.contracts.receipt_validity import CheckConditions, ValidityCheckDelivery
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_specs import SynthesisRequestSpec
+from feedbax.contracts.rollout import EveryCondition, RolloutParameters
 from feedbax.contracts.training import lower_stored_trial_documents
 from feedbax.examples import load_shipped_projects
 from feedbax.host.synthesis import PreparedSynthesis, synthesize_model
@@ -29,6 +31,7 @@ from feedbax.jobs import JobService
 from feedbax.persistence.array_container import decode_array_container
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView, store_request
+from feedbax.persistence.canonical_evaluate import SynthesizedSubjectBinding, verify_synthesized_rollout
 from feedbax.persistence.model_tree import MODEL_CHECKPOINT_STORE, read_model_tree
 from feedbax.planner.project_plan import RunKey, compile_project
 from feedbax.plugins.declarations import DistributionSource, callable_declaration
@@ -147,8 +150,8 @@ def test_served_synthesis_documents_bind_in_trials_and_model_view(host, tmp_path
         for role, document in (
             ("model", "extra-model"), ("task", "delayed-reaches-task"), ("objective", "delayed-reaches-objective"),
         ):
-            response = client.post(f"{route}/authoring/trials", json=body | {
-                "change": {"kind": "select_document", "role": role, "document": document},
+            response = client.post(f"{route}/authoring/documents/choose", json=body | {
+                "role": role, "document": document,
             })
             assert response.status_code == 200, response.text
             files = response.json()["files"]
@@ -181,6 +184,9 @@ def test_saved_synthesize_model_runs_evaluation_train_start_and_export(host, tmp
     }}}}
     source = {"step": "synthesize", "where": {"clauses": [{"fill": [{"id": "zero", "label": "Zero"}]}]}}
     raw["steps"]["baseline"]["inputs"]["subject"] = source
+    task = raw["documents"]["simple-reaches-task"]["payload"]
+    selected = list(task["validation_trials"])[:2]
+    raw["steps"]["baseline"]["base"]["inline"]["params"]["trial_set"] = {"kind": "conditions", "ids": selected}
     _save_project(folders, project, Project.model_validate(raw))
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     route = f"/api/projects/{project}"
@@ -228,13 +234,23 @@ def test_saved_synthesize_model_runs_evaluation_train_start_and_export(host, tmp
     ))
     assert job["state"] == "succeeded", job["outcome"]
     result = jobs.read_evaluation_result(project=plan.project_id, store=plan.store_path, job_id=rolled_out.job_id)
-    assert result._manifest().model_origin == SynthesizedModelOrigin(
+    manifest = result._manifest()
+    assert manifest.model_origin == SynthesizedModelOrigin(
         kind="synthesized", key=ModelProductKey(variant="default", step="synthesize", row=synthesis.row),
         job_id=admitted.job_id, request_id=receipt.request.id,
     )
     with result.open_states() as dataset:
         assert "checkpoint" not in dataset.descriptor.dimensions
-        assert dataset.descriptor.dimensions["trial"] > 0
+        assert dataset.data("trial").tolist() == selected
+    run = plan.plan.row(evaluate)
+    decoded = decode_request(plan.plan.requests[run.request_id], plan.plan.documents.__getitem__)
+    params = RolloutParameters.model_validate(decoded.spec.params)
+    bound = SynthesizedSubjectBinding(receipt=view.attempt_ref(admitted.job_id), key=manifest.model_origin.key)
+    with pytest.raises(ValueError, match="authored selection"):
+        verify_synthesized_rollout(
+            store, manifest, decoded.inputs["subject"][0].reference, bound,
+            params.model_copy(update={"trial_set": EveryCondition(kind="every_condition")}),
+        )
 
     (trained,) = jobs.admit_plan(folders, plan, run_keys=(refine,), token=token("train-synthesis")).items
     assert trained.disposition == "admitted", trained
@@ -364,7 +380,7 @@ def test_analyze_reads_a_declared_synthesis_dataset(tmp_path, monkeypatch):
     source, source_object = request(source_id)
     role, provider = light_jobs.validate_light_request(source, registry=light_worker.operation_application())
     with jax.enable_x64():
-        products = light_worker._compute_products(store, source, {}, "synthesized", role, provider)
+        products = light_worker._compute_products(store, source, {}, "synthesized", role, provider, {})
     published = light_jobs.publish_light_success(
         light_jobs.LightDelivery(
             project_id="test", manifest_root=store.root, request=source_object,

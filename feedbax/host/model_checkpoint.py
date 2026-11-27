@@ -547,6 +547,7 @@ class ModelParameterLayout:
             ModelSlotFitProblem(kind=kind, replica="0", address=address, detail=detail)
             for kind, address, detail in _value_differences(
                 expected, declarations, parameters, {address: declarations.get(address) for address in parameters},
+                dtype_fits=eq,
             )
         )
 

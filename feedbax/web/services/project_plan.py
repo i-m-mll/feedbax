@@ -145,7 +145,9 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.store_damage import inspect_without_recording
 from feedbax.persistence.train_metrics import read_final_train_metrics
-from feedbax.persistence.canonical_evaluate import EvaluationResult, decode_rollout_request
+from feedbax.persistence.canonical_evaluate import (
+    EvaluationResult, decode_evaluation_request, decode_rollout_request, read_evaluation_objective,
+)
 from feedbax.host.live_evaluate import live_objective_series
 from feedbax.contracts.rollout import CannotRun
 from feedbax.project_model_selection import trial_document_slots
@@ -696,11 +698,12 @@ def _own_field_axis(axis: Axis) -> bool:
 
 
 def step_editors(step: Step | None) -> list[StudioStepEditor]:
-    """The editors of an Evaluate step's own definition that Studio draws: the Trials rule of an inline rollout,
-    and each subject selection's runs when its subjects are swept selections of steps."""
-    if step is None or step.kind != "evaluate" or step.deltas:
+    """The Objective on every Evaluate, plus the editable trial rule and subject run selections."""
+    if step is None or step.kind != "evaluate":
         return []
-    editors: list[StudioStepEditor] = []
+    editors: list[StudioStepEditor] = ["objective"]
+    if step.deltas:
+        return editors
     payload = step.base.inline if isinstance(step.base, InlineBase) else None
     params = payload.get("params") if isinstance(payload, dict) and payload.get("evaluation_type") == ROLLOUT_TYPE else None
     rule = params.get("trial_set") if isinstance(params, dict) and "trials" not in params else None
@@ -1188,19 +1191,23 @@ class ProjectPlanService:
         except JobNotFound:
             return self._retained_evaluation_objective(project_id, body)
         try:
-            _, params, subject = decode_rollout_request(run.request_id, plan.requests[run.request_id])
+            raw = plan.requests[run.request_id]
+            _, params, subject = decode_rollout_request(run.request_id, raw)
             if not isinstance(subject, ProductRef) or not isinstance(subject.select, UpdateSeriesMember):
                 raise JobNotFound(body.job_id)
-            train = decode_request(plan.requests[subject.request_id], plan.documents.__getitem__).spec
-            if not isinstance(train, DocumentTrainingRequestSpec):
-                raise ValueError("Evaluate subject has no authored Objective.")
+            store = ImmutableArtifactBlobProvider(settled.store_path)
+            objective = read_evaluation_objective(decode_evaluation_request(raw), store)
+            if objective is None:
+                train = decode_request(plan.requests[subject.request_id], plan.documents.__getitem__).spec
+                if not isinstance(train, DocumentTrainingRequestSpec):
+                    raise ValueError("Evaluate subject has no authored Objective.")
+                objective = train.trial_documents.objective
             requested = list(subject.select.updates)
-            objective = train.trial_documents.objective
             if isinstance(result, EvaluationResult):
                 series = result.objective_series(requested, objective=objective)
             else:
                 series = live_objective_series(
-                    ImmutableArtifactBlobProvider(settled.store_path),
+                    store,
                     project_id=settled.project_id, job_id=body.job_id, request_id=run.request_id,
                     producer_request=subject.request_id, params=params, requested=requested,
                     objective=objective, observation=result,
@@ -1220,17 +1227,20 @@ class ProjectPlanService:
             if ref is None:
                 raise JobNotFound(body.job_id)
             saved = receipts.read_receipt(ref)
-            _, _, subject = decode_rollout_request(saved.request.id, store.get_object(saved.request.object))
+            raw = store.get_object(saved.request.object)
+            _, _, subject = decode_rollout_request(saved.request.id, raw)
             if not isinstance(subject, ProductRef) or not isinstance(subject.select, UpdateSeriesMember):
                 raise JobNotFound(body.job_id)
             (bound,) = saved.inputs["subject"]
             producer = bound.evaluation_subject
             if producer is None or producer.producer.id != subject.request_id:
                 raise ValueError("Saved Evaluate names a different Train request.")
-            train = receipts.read_request(producer.producer).spec
-            if not isinstance(train, DocumentTrainingRequestSpec):
-                raise ValueError("Evaluate subject has no authored Objective.")
-            objective = train.trial_documents.objective
+            objective = read_evaluation_objective(decode_evaluation_request(raw), store)
+            if objective is None:
+                train = receipts.read_request(producer.producer).spec
+                if not isinstance(train, DocumentTrainingRequestSpec):
+                    raise ValueError("Evaluate subject has no authored Objective.")
+                objective = train.trial_documents.objective
             series = result.objective_series(list(subject.select.updates), objective=objective)
             key = RunKey(body.key.variant, body.key.step, body.key.row)
             return self._name_objective_families(settled, key, subject.request_id, objective, series)
@@ -1246,18 +1256,28 @@ class ProjectPlanService:
         if not families or not series.points:
             return series
         run = settled.plan.row(evaluate)
-        binding = run.inputs.get("subject") if isinstance(run, PlannedRun) else None
-        producer = settled.plan.row(binding.producer) if binding and binding.producer is not None else None
-        if not isinstance(producer, PlannedRun) or producer.request_id != producer_request:
+        if not isinstance(run, PlannedRun):
             return series
-        definition = settled.plan.selected_definitions.get(producer.key)
+        own = "objective" in run.inputs
+        owner = run
+        if not own:
+            binding = run.inputs.get("subject")
+            if binding is None or binding.producer is None:
+                return series
+            owner = settled.plan.row(binding.producer)
+        if not isinstance(owner, PlannedRun) or (not own and owner.request_id != producer_request):
+            return series
+        definition = settled.plan.selected_definitions.get(owner.key)
         if definition is None:
-            selected = self.folders.read_plan(settled.project_id, revision=settled.revision, source_runs=(producer.key,))
-            definition = selected.plan.selected_definitions.get(producer.key)
+            selected = self.folders.read_plan(settled.project_id, revision=settled.revision, source_runs=(owner.key,))
+            definition = selected.plan.selected_definitions.get(owner.key)
         if definition is None:
             return series
-        slots, _ = trial_document_slots(definition.payload)
-        authored = slots.get("objective")
+        if own:
+            authored = definition.input_documents["objective"].payload
+        else:
+            slots, _ = trial_document_slots(definition.payload)
+            authored = slots.get("objective")
         terms = authored.get("terms") if isinstance(authored, dict) else None
         if not isinstance(terms, dict):
             return series
@@ -1584,12 +1604,11 @@ def _evaluation_row(
             if (producer := settled.plan.light_requests.get(source)) is not None:
                 inputs[source] = _light_history(settled, jobs, producer).status
     dependency = _dependency_state(settled.plan, inputs)
-    trials = []
+    trials = run.evaluation_trials
     problem = None
     can_run = False
     try:
-        params, subject = reader.evaluation_parameters(settled.plan, run)
-        trials = list(params.trials)
+        _, subject = reader.evaluation_parameters(settled.plan, run)
         match subject:
             case ProductRef(request_id=request) if planned is None or planned.terminal is None:
                 producers = (request,)

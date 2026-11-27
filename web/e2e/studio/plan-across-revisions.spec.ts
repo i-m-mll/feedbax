@@ -1,9 +1,12 @@
 import { expect, test } from './fixtures/studio';
 import { pythonSeeds } from './fixtures/seeds/registry';
 import type { Page } from '@playwright/test';
-import { mapStep, seedManagedProject } from './fixtures/canonicalTrain';
+import type { StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import { mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
 import { reveal } from './fixtures/controls';
 import { hold } from './fixtures/heldRequest';
+import { selectModelComponent } from './fixtures/managedLightWalkthrough';
+import { activate, activateMenuItem, number, openView } from './fixtures/studioKeyboard';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -164,4 +167,59 @@ test('a new revision\'s plan, while read, changes no control and holds a gesture
   expect(train.changes).toEqual([]);
   const { project } = await (await request.get(projectPath)).json();
   expect(project.steps.evaluate.inputs.subject.checkpoint).toEqual({ every: 2 });
+});
+
+/**
+ * Catches a read sent with the new revision and the run the previous revision's plan named: a sweep edit removes that
+ * run, so the read is refused and Studio files the refusal as its own error.
+ */
+test('a run\'s reads wait for their revision\'s plan, and a sweep that replaces the run files no error', { tag: '@slow' }, async ({ page, studio }) => {
+  const project = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.canonical_evaluate', 'seed', studio.home, 'run-reads'));
+  const projectPath = '/api/projects/' + project;
+  const sentReads: { path: string; revision: string; run: unknown }[] = [];
+  const errors: unknown[] = [];
+  page.on('request', (sent) => {
+    const { pathname } = new URL(sent.url());
+    if (pathname === '/api/studio/errors') errors.push(sent.postDataJSON());
+    const read = pathname.startsWith(projectPath + '/') || pathname === '/api/execution/task-trials/sample';
+    const body = read && sent.method() === 'POST' ? sent.postDataJSON() as { revision?: string; run?: unknown } : undefined;
+    if (body?.run && body.revision) sentReads.push({ path: pathname, revision: body.revision, run: body.run });
+  });
+  await page.goto(`/?project=${encodeURIComponent(project)}`);
+  await mapStep(page, 'baseline').click();
+  await openView(page, 'model');
+  await selectModelComponent(page, 'plant');
+  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  const control = inspector.getByRole('region', { name: 'Mass field', exact: true });
+  const value = control.getByRole('textbox', { name: 'Mass', exact: true });
+  await expect(value).toBeEditable();
+  await activate(page, control.getByRole('button', { name: 'Mass kind: Value', exact: true }));
+  await activateMenuItem(page, page.getByRole('menuitemradio', { name: 'Sweep', exact: true }));
+  await expect(value).toBeEditable();
+  const { revision } = await (await page.request.get(projectPath)).json() as StudioProjectSnapshot;
+
+  const heldPlan = await hold(page, `${projectPath}/train-runs`, (_, sent) => sent.method() === 'GET' &&
+    new URL(sent.url()).searchParams.get('revision') !== revision);
+  const saved = page.waitForResponse((response) =>
+    response.request().method() === 'PATCH' && new URL(response.url()).pathname === projectPath);
+  await number(page, value, '1, 2');
+  const response = await saved;
+  expect(response.ok(), await response.text()).toBe(true);
+  const next = (await response.json() as StudioProjectSnapshot).revision;
+  await heldPlan.sent;
+  await frames(page);
+  await frames(page);
+  expect(sentReads.filter((read) => read.revision === next)).toEqual([]);
+
+  const plan = page.waitForResponse((reply) => new URL(reply.url()).pathname === `${projectPath}/train-runs` &&
+    new URL(reply.url()).searchParams.get('revision') === next);
+  const resumed = page.waitForResponse((reply) => new URL(reply.url()).pathname === projectPath + '/model/evaluate-model' &&
+    (reply.request().postDataJSON() as { revision: string }).revision === next);
+  heldPlan.release();
+  const rows = (await (await plan).json() as StudioSavedTrainRuns).window_map!.rows
+    .filter(({ key }) => key.step === 'baseline').map(({ key }) => JSON.stringify(key));
+  expect((await resumed).ok()).toBe(true);
+  await frames(page);
+  expect(sentReads.filter((read) => read.revision === next && !rows.includes(JSON.stringify(read.run)))).toEqual([]);
+  expect(errors).toEqual([]);
 });

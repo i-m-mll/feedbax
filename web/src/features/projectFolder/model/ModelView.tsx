@@ -92,7 +92,10 @@ type Props = {
   /** Whether the Model's fields can be edited; an edit made while the workspace saves runs when it settles. */
   fieldEditable: boolean;
   fieldChosenSteps?: ReadonlySet<string>;
-  /** Whether the plan read is of the shown revision, so that `fieldChosenSteps` names the steps it chooses. */
+  /**
+   * Whether the plan read is of the shown revision, so that `fieldChosenSteps` names the steps it chooses and the runs
+   * `evaluate` and `projectionRun` name are its runs. A read of a run waits for it.
+   */
   planCurrent: boolean;
   fieldRows?: readonly string[];
   fieldAxes?: Record<string, string[]>;
@@ -310,7 +313,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   const projection = useQuery({
     queryKey: ['model-projection', saved.project_id, projectionBody],
     ...projectRead(editor, saved.revision, (signal) => readModelProjection(saved.project_id, projectionBody!, signal)),
-    enabled: active && !!projectionBody,
+    enabled: active && !!projectionBody && (planCurrent || !('run' in projectionBody)),
     placeholderData: (previous, query) => sameSubject(query?.queryKey[2], projectionBody) ? previous : undefined,
   });
   const projectedTexts = useRef<{ documents: ReadonlySet<string>; texts: ModelProjection['address_texts'] }>({ documents: new Set(), texts: {} });
@@ -353,7 +356,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   const attachments = useQuery({
     queryKey: ['model-evaluate-model', saved.project_id, readBody],
     ...projectRead(editor, saved.revision, (signal) => readEvaluateModel(saved.project_id, readBody!, signal)),
-    enabled: active && !!model && !!readBody,
+    enabled: active && !!model && !!readBody && planCurrent,
     placeholderData: (previous, query) => sameSubject(query?.queryKey[2], readBody) ? previous : undefined,
   });
   const effectiveModel = evaluate ? attachments.data?.resolved_model : projection.data?.resolved_model;
@@ -436,7 +439,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   const fieldQueries = useQueries({ queries: fieldBodies.map((fieldBody) => ({
     queryKey: ['model-fields', saved.project_id, fieldBody],
     ...projectRead(editor, fieldBody.revision, (signal) => projectModelFields(saved.project_id, fieldBody, signal)),
-    enabled: active,
+    enabled: active && (planCurrent || !fieldBody.run),
   })) });
   const fieldsError = fieldQueries.find((query) => query.error)?.error ?? null;
   /**

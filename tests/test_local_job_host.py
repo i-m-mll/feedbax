@@ -670,6 +670,7 @@ def test_real_studio_worker_resume_binds_completion_after_daemon_restart(
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.persistence.effective_success import SuccessView
     from feedbax.persistence.method_checkpoint import LATEST_NAME, retain_checkpoint_evidence
+    from feedbax.persistence.train_metrics import metric_segments, read_metric_prefix, train_metrics_ref
     from feedbax.persistence.checkpoint_errors import CheckpointCustodyError
     from feedbax.training.method_runtime import TrainingLoop
     from feedbax.host.training_worker import check_train
@@ -736,10 +737,12 @@ TrainingLoop.run_block = pause_first_update
     wrapper = project_root / "metric_wrapper.py"
     wrapper_code = """from feedbax.persistence.train_metrics import MetricDelta
 
+import numpy as np
+
 original = MetricDelta.write
 
-def add_metric(self, update, metrics):
-    return original(self, update, {**metrics, "wrapper": 1})
+def add_metric(self, start, end, metrics, *, replicas):
+    return original(self, start, end, {**metrics, "wrapper": np.full((end - start, replicas), 1)}, replicas=replicas)
 
 MetricDelta.write = add_metric
 """
@@ -832,9 +835,11 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
     assert provider.read_ref(staged_name) is not None
     release_checkpoint_evidence(provider, producer)
     assert provider.read_ref(f"checkpoints/{producer}/{pointer.transaction_id}") == durable
-    # Recovery uses the checkpoint's immutable prefix even if the old local log has later bytes.
-    with (producer_root / "metrics.jsonl").open("a") as stream:
-        stream.write('{"update":2,"metrics":{"wrapper":999}}\n')
+    from feedbax.persistence.train_job import read_train_job
+
+    stopped_store_entry = read_train_job(provider, producer)
+    stopped_prefix = stopped_store_entry.recovery.metrics_prefix
+    assert stopped_prefix is not None
     assert job_row(host, consumer.id)["state"] == "queued"
     assert _bound_edge(host) is None
     cursor = host.jobs_snapshot()["cursor"]
@@ -866,10 +871,12 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
     reference = ContentObjectRef.model_validate(finished["outcome"]["store_success"])
     receipt = SuccessView(store).read_receipt(reference)
     trace = receipt.trace
-    from feedbax.contracts.effective_success import success_content_ref
-
-    metric_rows = store.get_object(success_content_ref(receipt.products["metrics"][0].content)).splitlines()
-    assert [(row["update"], row["metrics"]["wrapper"]) for row in map(json.loads, metric_rows)] == [(1, 1), (2, 1)]
+    history = read_metric_prefix(store, train_metrics_ref(receipt), completed=2, origin=0)
+    assert history.chunks[0][0] == stopped_prefix
+    assert [segment[("wrapper",)].tolist() for segment in metric_segments(store, history)] == [[1], [1]]
+    history_response = client.get(f"/api/jobs/{continued}/training-metrics", params={"project": project, "intervals": 256})
+    assert history_response.status_code == 200, history_response.text
+    assert history_response.json()["ends"] == [1, 2]
     (previous,) = trace.prefixes
     assert read_execution_evidence(store, previous).trace.computation.completed_steps == 1
     assert trace.computation.completed_steps == 1
@@ -887,7 +894,7 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
     from feedbax.validity.admission import decide_validity, observe_differences
     from feedbax.validity.source import SourceCatalog
 
-    wrapper.write_text(wrapper_code.replace('"wrapper": 1', '"wrapper": 2'))
+    wrapper.write_text(wrapper_code.replace('replicas), 1)', 'replicas), 2)'))
     project_trace = trace.model_copy(update={
         "sources": tuple(source for source in trace.sources if source.path.scope == "project"),
         "indeterminate": tuple(path for path in trace.indeterminate if path.scope == "project"),
@@ -987,11 +994,11 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
                             f"/api/projects/{folder}/files",
                             json={
                                 "revision": revision,
-                                "file": {
+                                "files": [{
                                     "kind": "step",
                                     "id": "observe",
                                     "step": {"label": "Step", "kind": "train", "base": {"inline": {}}},
-                                },
+                                }],
                             },
                         )
                         assert edit.status_code == 201, edit.text

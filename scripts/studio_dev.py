@@ -17,6 +17,7 @@ import time
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack, suppress
 from functools import partial
+from queue import SimpleQueue
 from threading import Lock, Thread
 from typing import NamedTuple
 from urllib.parse import urlencode
@@ -32,13 +33,13 @@ from feedbax.host.source import host_source
 from feedbax.project_environment import ENVIRONMENT_VARIABLE, EnvironmentFailure, StudioRuntime, project_environment
 from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web import launcher
+from feedbax.web.origin import frontend_origins
+from feedbax.web.rules import rules_process
 from feedbax.web.serve import STUDIO_APP
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
 HOST = "127.0.0.1"
-TEST_OWNER_LOCK = 0
-TEST_BACKEND_LOCK = 1
 
 
 def stop(process: subprocess.Popen) -> None:
@@ -91,14 +92,30 @@ def wait_until(check: Callable[[], bool], description: str, *, timeout: float = 
         time.sleep(0.05)
 
 
-def try_test_lock(lease: BinaryIO, mode: int, offset: int) -> bool:
+def try_test_lock(lease: BinaryIO) -> bool:
     try:
-        fcntl.lockf(lease, mode | fcntl.LOCK_NB, 1, offset)
+        fcntl.lockf(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError as error:
         if error.errno in {errno.EACCES, errno.EAGAIN}:
             return False
         raise
     return True
+
+
+def end_group(process: subprocess.Popen) -> None:
+    """Stop ``process``, which leads its own process group, then every process still in that group."""
+    stop(process)
+    with suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL)
+
+    def gone() -> bool:
+        try:
+            os.killpg(process.pid, 0)
+        except ProcessLookupError:
+            return True
+        return False
+
+    wait_until(gone, f"The processes of Studio backend {process.pid} did not exit")
 
 
 def stop_isolated_host(root: Path) -> None:
@@ -137,23 +154,26 @@ def project_location(port: int, folder: Path) -> str:
 class Backend:
     """The backend process on the listening socket this launcher holds, replaced when its runtime changes.
 
-    ``command`` is the backend's command after its interpreter, which the runtime names.
+    ``command`` is the backend's command after its interpreter, which the runtime names. The backend leads its own
+    process group, so that ending the group ends a reloader's child too, which outlives a killed reloader.
     """
 
     def __init__(self, scope: ExitStack, command: list[str], listener: socket.socket, runtime: Runtime, pid_file: Path):
-        self.scope = scope
         self.command = command
         self.listener = listener
         self.runtime = runtime
         self.pid_file = pid_file
         self.lock = Lock()
+        self.closed = False
+        # The backend ends with this launcher however it ends, SIGKILL included, so a signal before this is safe.
         self.process = self._spawn()
+        scope.callback(self.close)
 
     def _spawn(self) -> subprocess.Popen:
         fd = self.listener.fileno()
-        process = spawn(
-            self.scope, [str(self.runtime.interpreter), *self.command, "--fd", str(fd)],
-            cwd=self.runtime.cwd, pass_fds=(fd,), env=os.environ | self.runtime.environment,
+        process = subprocess.Popen(
+            [str(self.runtime.interpreter), *self.command, "--fd", str(fd)],
+            cwd=self.runtime.cwd, pass_fds=(fd,), env=os.environ | self.runtime.environment, process_group=0,
         )
         self.pid_file.write_text(f"{process.pid}\n")
         return process
@@ -161,18 +181,51 @@ class Backend:
     def replace(self, runtime: Runtime) -> None:
         """Stop the backend, which finishes the requests it holds, and start one in ``runtime`` on the same socket."""
         with self.lock:
-            stop(self.process)
+            if self.closed:
+                return
+            end_group(self.process)
             self.runtime = runtime
             self.process = self._spawn()
 
+    def close(self) -> None:
+        with self.lock:
+            self.closed = True
+            end_group(self.process)
+
     def wait(self) -> int:
-        """Wait until a backend exits other than by being replaced."""
+        """Start a backend killed by a signal again; return the code of one that exits by itself."""
         while True:
             process = self.process
             code = process.wait()
             with self.lock:
-                if self.process is process:
+                if self.closed:
                     return code
+                if self.process is not process:
+                    continue
+                end_group(process)
+                if code >= 0:
+                    return code
+                print(f"Studio backend killed by {signal.Signals(-code).name}; starting it again", file=sys.stderr, flush=True)
+                self.process = self._spawn()
+
+
+def first_exit(*waits: Callable[[], int]) -> int:
+    """The code of whichever of ``waits`` returns first, or the error it raises."""
+    exits: SimpleQueue[int | BaseException] = SimpleQueue()
+
+    def run(wait: Callable[[], int]) -> None:
+        try:
+            exits.put(wait())
+        except BaseException as error:
+            exits.put(error)
+
+    for wait in waits:
+        Thread(target=run, args=(wait,), daemon=True).start()
+    match exits.get():
+        case BaseException() as error:
+            raise error
+        case code:
+            return code
 
 
 FOLDER_DIALOG = (
@@ -280,14 +333,7 @@ def stop_host_workers(host_root: Path) -> None:
     wait_until(lambda: not any(process_exists(pid) for pid in pids), f"Studio workers did not exit in {host_root}")
 
 
-def finish_test_home(
-    home: Path, host_root: Path, lease: BinaryIO, *, remove: bool, jax_cache: Path | None
-) -> None:
-    wait_until(
-        lambda: try_test_lock(lease, fcntl.LOCK_EX, TEST_BACKEND_LOCK),
-        f"A restarted Studio backend is still using {home}",
-        timeout=6,
-    )
+def finish_test_home(home: Path, host_root: Path, *, remove: bool, jax_cache: Path | None) -> None:
     stop_isolated_host(host_root)
     stop_host_workers(host_root)
     if jax_cache is not None and (host_root / "jax").is_dir():
@@ -299,23 +345,13 @@ def finish_test_home(
 def claim_test_home(home: Path, paths: AppPaths, args: argparse.Namespace, scope: ExitStack) -> None:
     if paths.host.resolve() != paths.host:
         raise ValueError(f"Studio test host must be contained in {home}")
-    lease_path = home / ".studio-test.lock"
-    if args.backend_only:
-        lease = scope.enter_context(lease_path.open("rb"))
-        if not try_test_lock(lease, fcntl.LOCK_SH, TEST_BACKEND_LOCK) or try_test_lock(
-            lease, fcntl.LOCK_SH, TEST_OWNER_LOCK
-        ):
-            raise RuntimeError(f"No active Studio test launcher owns {home}")
-        return
     home.mkdir(mode=0o700, parents=True, exist_ok=not args.remove_test_home)
-    lease = scope.enter_context(lease_path.open("a+b"))
-    if not try_test_lock(lease, fcntl.LOCK_EX, TEST_OWNER_LOCK):
+    lease = scope.enter_context((home / ".studio-test.lock").open("a+b"))
+    if not try_test_lock(lease):
         raise RuntimeError(f"Another Studio test launcher owns {home}")
     if args.jax_cache is not None:
         seed_jax_cache(args.jax_cache, paths.host)
-    scope.callback(
-        finish_test_home, home, paths.host, lease, remove=args.remove_test_home, jax_cache=args.jax_cache
-    )
+    scope.callback(finish_test_home, home, paths.host, remove=args.remove_test_home, jax_cache=args.jax_cache)
 
 
 def serve(home: Path, args: argparse.Namespace, scope: ExitStack, backend_app: str) -> int:
@@ -361,23 +397,22 @@ def serve(home: Path, args: argparse.Namespace, scope: ExitStack, backend_app: s
             return build_code
         front = [*vite, "preview", "--outDir", dist]
 
+    # The rules process belongs to this launcher, so its address stays when the backend is replaced or reloads.
+    rules = scope.enter_context(rules_process(frontend_origins(port)))
     listener = scope.enter_context(socket.socket())
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     listener.bind((HOST, backend_port))
     pid_file = paths.cache / "backend.pid"
-    # The backend ends with this launcher however it ends, SIGKILL included.
     command = [
         "-B", "-m", "feedbax.web.serve", "--owner", str(os.getpid()), "--app", backend_app,
-        "--frontend-port", str(port), "--launcher", str(channel),
+        "--frontend-port", str(port), "--launcher", str(channel), "--rules", rules,
     ]
     folders.backend = Backend(scope, command, listener, runtime, pid_file)
     scope.callback(pid_file.unlink, missing_ok=True)
     if args.project is not None:
         print(f"Studio project: {project_location(port, args.project)}", flush=True)
-    if args.backend_only:
-        return folders.backend.wait()
     web = spawn(scope, [*front, "--host", HOST, "--port", str(port), "--strictPort"], cwd=WEB)
-    return web.wait()
+    return first_exit(web.wait, folders.backend.wait)
 
 
 def main(*, backend_app: str = STUDIO_APP) -> int:
@@ -397,7 +432,6 @@ def main(*, backend_app: str = STUDIO_APP) -> int:
     mode.add_argument("--preview", action="store_true",
                       help="build and serve the production frontend for a walkthrough: source-stamped, with the notes toolbar")
     mode.add_argument("--preview-from", type=Path, help="serve the existing production frontend build")
-    mode.add_argument("--backend-only", action="store_true", help="serve the backend for an existing frontend")
     parser.add_argument(
         "--remove-test-home", action="store_true", help="remove a new test home after its jobs settle"
     )
@@ -409,8 +443,6 @@ def main(*, backend_app: str = STUDIO_APP) -> int:
     args = parser.parse_args()
     if args.project is not None:
         args.project = args.project.expanduser().resolve()
-    if args.backend_only and args.home is None:
-        parser.error("--backend-only requires --home")
     raw_owner = os.environ.get(OWNER_ENV)
     args.owner = None
     if raw_owner is not None:
@@ -419,9 +451,9 @@ def main(*, backend_app: str = STUDIO_APP) -> int:
         args.owner = int(raw_owner)
     if args.owner is not None and args.home is None:
         parser.error("a test runner requires --home")
-    if args.remove_test_home and (args.owner is None or args.backend_only):
+    if args.remove_test_home and args.owner is None:
         parser.error("--remove-test-home requires the main test launcher")
-    if args.jax_cache is not None and (args.owner is None or args.backend_only or not args.jax_cache.is_dir()):
+    if args.jax_cache is not None and (args.owner is None or not args.jax_cache.is_dir()):
         parser.error("--jax-cache requires the main test launcher and an existing directory")
 
     signal.signal(signal.SIGINT, exit_on_signal)

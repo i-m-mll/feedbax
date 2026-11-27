@@ -1,15 +1,21 @@
 """The launcher's side of Open Folder, reached over its private channel as the backend reaches it."""
 
 import os
+import signal
+import socket
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
+from urllib.error import URLError
+from urllib.request import urlopen
 
 import pytest
 
 from feedbax.web.launcher import Chosen, LauncherChannel, Opened, Refused
-from scripts.studio_dev import STUDIO_RUNTIME, FolderLauncher, Runtime
+from scripts.studio_dev import STUDIO_RUNTIME, Backend, FolderLauncher, Runtime
+from tests.support.hang import HANG_SECONDS
+from tests.support.host import wait_until
 
 
 class _Backend:
@@ -84,3 +90,40 @@ def test_an_opened_folder_is_listed_until_removed_and_another_environment_replac
     channel.remove(folder)
     assert channel.folders().folders == []
     assert folder.is_dir()
+
+
+def _backend(scope, tmp_path, app: str) -> tuple[Backend, int]:
+    listener = scope.enter_context(socket.socket())
+    listener.bind(("127.0.0.1", 0))
+    command = [
+        "-B", "-m", "feedbax.web.serve", "--owner", str(os.getpid()), "--app", app,
+        "--frontend-port", "3108", "--rules", "http://127.0.0.1:9",
+    ]
+    return Backend(scope, command, listener, STUDIO_RUNTIME, tmp_path / "backend.pid"), listener.getsockname()[1]
+
+
+def _serving_pid(port: int) -> int | None:
+    try:
+        with urlopen(f"http://127.0.0.1:{port}/api/health", timeout=1) as response:
+            return int(response.read())
+    except (URLError, OSError):
+        return None
+
+
+def test_a_backend_killed_by_a_signal_is_started_again_on_the_same_socket(scope, tmp_path):
+    """Caught: a crashed backend leaves the page at Service unreachable for good, while the launcher lives."""
+    backend, port = _backend(scope, tmp_path, "tests.support.pid_app:app")
+    supervising = ThreadPoolExecutor(1)
+    scope.callback(supervising.shutdown, wait=False)
+    supervising.submit(backend.wait)
+    killed = wait_until(lambda: _serving_pid(port))
+    os.kill(killed, signal.SIGKILL)
+
+    restarted = wait_until(lambda: _serving_pid(port) not in {None, killed} and _serving_pid(port))
+    assert (tmp_path / "backend.pid").read_text().strip() == str(restarted)
+
+def test_a_backend_that_exits_by_itself_ends_the_launcher_with_its_code(scope, tmp_path):
+    """Caught: a backend that cannot start is restarted forever, or leaves a frontend serving nothing."""
+    backend, _ = _backend(scope, tmp_path, "tests.support.missing_app:app")
+    with ThreadPoolExecutor(1) as supervising:
+        assert supervising.submit(backend.wait).result(timeout=HANG_SECONDS) == 1

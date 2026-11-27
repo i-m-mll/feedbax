@@ -418,7 +418,7 @@ def test_an_evaluation_task_edit_makes_a_document_based_on_its_subjects(tmp_path
         assert not body.get("problems"), body
         created, = body["created"]
         assert created["id"] == f"{TASK}-2" and created["document"]["base"] == {"document": TASK}
-        made = project.client.post(f"{_URL}/files", json={"revision": project.snapshot()["revision"], "file": created})
+        made = project.client.post(f"{_URL}/files", json={"revision": project.snapshot()["revision"], "files": [created]})
         assert made.status_code == 201, made.text
         saved = project.client.patch(_URL, json={"revision": project.snapshot()["revision"], "files": body["files"]})
         assert saved.status_code == 200, saved.text
@@ -444,7 +444,7 @@ def test_a_variant_s_evaluation_task_edit_is_a_document_only_its_row_points_at(t
         created, = body["created"]
         assert created["id"] == f"{TASK}-2" and created["document"]["base"] == {"document": TASK}
         assert project.client.post(f"{_URL}/files", json={
-            "revision": project.snapshot()["revision"], "file": created,
+            "revision": project.snapshot()["revision"], "files": [created],
         }).status_code == 201
         saved = project.client.patch(_URL, json={"revision": project.snapshot()["revision"], "files": body["files"]})
         assert saved.status_code == 200, saved.text
@@ -520,9 +520,9 @@ def test_an_evaluation_picks_a_model_document_and_one_unrelated_to_its_subjects_
     project = _Project(tmp_path, data)
 
     def pick(document):
-        response = project.client.post(f"{_URL}/authoring/trials", json={
+        response = project.client.post(f"{_URL}/authoring/documents/choose", json={
             "revision": project.snapshot()["revision"], "run": project.run("check"),
-            "change": {"kind": "select_document", "role": "model", "document": document}, "scope": {"kind": "step"},
+            "role": "model", "document": document, "scope": {"kind": "step"},
         })
         assert response.status_code == 200, response.text
         body = response.json()

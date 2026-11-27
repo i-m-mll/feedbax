@@ -1736,6 +1736,9 @@
         "absent": []
       },
       "signals": {},
+      "validation_set_axes": {
+        "absent": []
+      },
       "validation_trials": {
         "absent": [
           {}
@@ -1763,11 +1766,40 @@
       "limit": {}
     },
     "feedbax.contracts.task_document.ValidationTrialV2": {
+      "combination": {
+        "absent": "cross",
+        "values": [
+          "cross",
+          "zip"
+        ]
+      },
+      "epoch_rules": {
+        "absent": {},
+        "families": [
+          "feedbax.contracts.expression_values.CallValue",
+          "feedbax.contracts.expression_values.DrawValue",
+          "feedbax.contracts.expression_values.LiteralValue",
+          "feedbax.contracts.expression_values.NameValue",
+          "feedbax.contracts.expression_values.SequenceValue",
+          "feedbax.contracts.expression_values.UnresolvedValue"
+        ]
+      },
       "epoch_steps": {
         "absent": {}
       },
       "id": {
         "absent": null
+      },
+      "over": {
+        "absent": [],
+        "families": [
+          "feedbax.contracts.expression_values.CallValue",
+          "feedbax.contracts.expression_values.DrawValue",
+          "feedbax.contracts.expression_values.LiteralValue",
+          "feedbax.contracts.expression_values.NameValue",
+          "feedbax.contracts.expression_values.SequenceValue",
+          "feedbax.contracts.expression_values.UnresolvedValue"
+        ]
       },
       "variables": {
         "absent": {},

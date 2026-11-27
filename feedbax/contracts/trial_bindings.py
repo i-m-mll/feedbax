@@ -1,6 +1,15 @@
-"""Resolve a root input's authored signal selection."""
+"""Resolve the drivers of a Model's root inputs."""
 
 from collections.abc import Collection, Mapping
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class TrainingInputDriver:
+    """The Model inputs that the selected training method drives."""
+
+    method_label: str
+    ports: tuple[str, ...]
 
 
 def selected_signal_id(

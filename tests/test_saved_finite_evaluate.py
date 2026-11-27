@@ -237,11 +237,11 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
     with pytest.raises(ValueError, match="checkpoint differs from its resolved model and coordinate"):
         evaluation_subject_objects(store, fixed, fixed_member, swapped_models)
 
-    first_member, second_member = second.members
-    wrong_trials = first_member.model_copy(update={"trials": first_member.trials[::-1]})
-    wrong_binding = second.model_copy(update={"members": (wrong_trials, second_member)})
+    wrong_binding = second.model_copy(update={"members": tuple(
+        member.model_copy(update={"trials": member.trials[::-1]}) for member in second.members
+    )})
     wrong_value = value.model_copy(update={"resolved": wrong_binding})
-    with pytest.raises(ValueError, match="trial binding differs from its authored parameters"):
+    with pytest.raises(ValueError, match="trial binding differs from its authored selection"):
         evaluation_subject_objects(store, fixed, fixed_member, bound.model_copy(update={
             "descriptor": wrong_value.model_dump(mode="json"),
         }))

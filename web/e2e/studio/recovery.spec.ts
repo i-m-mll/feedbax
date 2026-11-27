@@ -4,6 +4,7 @@ import type { StudioJobSnapshot, StudioJobSubmission, StudioProjectSnapshot, Stu
 import { fixture, mapStep, openResultsSlot, runName, seedManagedProject } from './fixtures/canonicalTrain';
 import { isolatedTest as test, test as sharedTest } from './fixtures/studio';
 import { hostPid, processExists } from './fixtures/studioRecovery';
+import { submittedFor } from './fixtures/stored';
 
 function lossCurve(page: Page) {
   return page.getByRole('img', { name: 'Metric train_loss', exact: true }).locator('polyline');
@@ -186,7 +187,7 @@ test('reopens the same live run and restores loss after backend and host restart
   await page.getByRole('button', { name: 'Run', exact: true }).click();
   const admission = await submission;
   expect(admission.status()).toBe(202);
-  const { items } = await admission.json() as StudioJobSubmission;
+  const items = submittedFor((await admission.json() as StudioJobSubmission).items, 'train');
   expect(items).toHaveLength(1);
   const jobId = items[0].job_id;
   if (!jobId) throw new Error('Studio did not admit the reaching run');

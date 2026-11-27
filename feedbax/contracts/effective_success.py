@@ -278,21 +278,22 @@ class Success(ReferenceValue):
             roles = {"subject": subject[0].content.media_type, "task": TASK_INPUT_MEDIA_TYPE} if initial else {}
             if "objective" in inputs:
                 roles["objective"] = OBJECTIVE_INPUT_MEDIA_TYPE
+            valid_documents = inputs.keys() == {"subject", *roles} and all(
+                len(inputs[role]) == 1 and inputs[role][0].content.media_type == media_type
+                and not inputs[role][0].content.tree and inputs[role][0].selection is None
+                for role, media_type in roles.items()
+            )
             if initial:
-                valid = not projected and inputs.keys() == roles.keys() and all(
-                    len(inputs[role]) == 1 and inputs[role][0].content.media_type == media_type
-                    and not inputs[role][0].content.tree and inputs[role][0].selection is None
-                    for role, media_type in roles.items()
-                )
+                valid = not projected
             elif synthesized:
                 valid = (
-                    not projected and inputs.keys() == {"subject"}
+                    not projected
                     and subject[0].selection is not None and subject[0].selection.member == "model"
                 )
             else:
-                valid = projected == ["subject"] and inputs.keys() == {"subject"} and len(subject) == 1
+                valid = projected == ["subject"] and len(subject) == 1
             if (
-                self.evaluation_manifest is None or not valid
+                self.evaluation_manifest is None or not valid or not valid_documents
                 or not self.request.id.startswith("evaluate:") or set(self.products) != {"states"}
                 or len(self.products["states"]) != 1
             ):

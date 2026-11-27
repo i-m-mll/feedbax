@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from feedbax.application.composition import load_application
+from feedbax.contracts.jobs import ReplayTrials
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.model_document import DelayAttachment, ModelTime
 from feedbax.contracts.model_origin import SynthesizedModelOrigin
@@ -21,6 +22,7 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.planner.project_plan import PlannedRun, RunKey, compile_project
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.host import job_row, token, wait_until
+from tests.support.trial_replay import trial_rows
 from tests.test_canonical_evaluate_admission import _save_project
 
 _SYNTHESIS = RunKey("default", "synthesize-controller", "default")
@@ -192,7 +194,7 @@ def test_shipped_synthesize_then_evaluate_attains_the_riccati_cost(host, tmp_pat
     mismatched = bound.model_copy(update={"content": bound.content.model_copy(update={"sha256": "f" * 64})})
     monkeypatch.setattr(result, "_subject_input", mismatched)
     with pytest.raises(ValueError, match="differs from its exact producer product"):
-        result.replay(components=bundle.components)
+        result.replay(ReplayTrials(kind="trials"), components=bundle.components)
 
 
 def _assert_position_replay(result, components, expected, producer_request, monkeypatch):
@@ -206,12 +208,11 @@ def _assert_position_replay(result, components, expected, producer_request, monk
 
     with monkeypatch.context() as recording:
         recording.setattr(ImmutableArtifactBlobProvider, "get_object", read)
-        replay = result.replay(components=components)
+        replay = result.replay(ReplayTrials(kind="trials"), components=components)
     assert requests == [producer_request]
     assert replay.position is not None
     assert ModelAddress.from_text(replay.position).to_authored_text() == "out.plant.effector.pos"
-    assert replay.drawn.kind == "trials"
-    tracks = [trial.states[replay.position].samples for trial in replay.drawn.trials]
+    tracks = [trial["states"][replay.position]["samples"] for trial in trial_rows(replay.drawn)]
     np.testing.assert_array_equal(tracks, expected)
 
 

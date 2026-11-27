@@ -18,7 +18,7 @@ from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.studio_project import (
-    PresentationDocument, StudioPresentationWrite, StudioProjectCreateFile, StudioProjectPatch,
+    PresentationDocument, StudioPresentationWrite, StudioProjectCreateFiles, StudioProjectPatch,
     StudioProjectPatchBatch, StudioProjectRename,
 )
 from feedbax.contracts.task_document import Cell, Signal
@@ -269,8 +269,8 @@ def test_named_files_and_patch_batches_have_core_and_http_parity(tmp_path, model
             }},
             {"kind": "step", "id": "next", "step": {"label": "Step", "kind": "train", "base": {"step": "train"}}},
         ):
-            body = StudioProjectCreateFile.model_validate({"revision": snapshot.revision, "file": file})
-            snapshot = compare("POST", "/files", body, core.create_file("project", body), envelope=True)
+            body = StudioProjectCreateFiles.model_validate({"revision": snapshot.revision, "files": [file]})
+            snapshot = compare("POST", "/files", body, core.create_files("project", body), envelope=True)
         patch = {"address": {"kind": "document", "id": "settings"},
                  "patches": [{"op": "replace", "path": "/payload/id", "value": "two"}]}
         body = StudioProjectPatch.model_validate({"revision": snapshot.revision, **patch})

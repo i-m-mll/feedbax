@@ -52,7 +52,7 @@ if TYPE_CHECKING:
     from feedbax.tasks.registry import PythonTaskRegistry
 from feedbax.synthesis.methods import SynthesisMethodRegistry
 from feedbax.training.methods import TrainingMethodRegistry
-from feedbax.web.services.trial_expression_menus import TrialExpressionMenus
+from feedbax.web.services.trial_views import TrialViews
 
 
 class _ModelInverse(StrictModel):
@@ -87,7 +87,7 @@ class ProjectFolderService(ProjectFolder):
             load_examples=load_examples, packages=packages,
         )
         self._model_undo_key = token_bytes(32)
-        self.trial_expression_menus = TrialExpressionMenus()
+        self.trial_views = TrialViews()
         self._task_choice_problems: OrderedDict[tuple[object, ...], tuple[Problem, ...]] = OrderedDict()
         self._task_choice_lock = Lock()
 

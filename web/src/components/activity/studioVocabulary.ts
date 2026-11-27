@@ -59,6 +59,18 @@ export function studioReplayLabel(update: number) {
   return studioFormat('replayUpdate', { name: studioName('replay'), update });
 }
 
+/** One interval of a plotted metric: its element, its updates, sample count and range, and its step when chained. */
+export function studioMetricSample({ metric, element, start, end, count, min, max, step }: {
+  metric: string; element?: number; start: number; end: number; count: number; min: string; max: string;
+  step?: { label: string; start: number; end: number };
+}) {
+  return [
+    element !== undefined && `${metric}[${element}]`,
+    studioFormat('metricInterval', { start, end, count, min, max }),
+    step && studioFormat('metricStepSample', { step: step.label, start: step.start, end: step.end }),
+  ].filter(Boolean).join(' · ');
+}
+
 /** Where a value an Evaluate step reads comes from, with the label of the step that trains or changes it. */
 export interface EvaluateOrigin {
   readonly kind: StudioEvaluateValueSource['kind'];

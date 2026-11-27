@@ -73,7 +73,7 @@ def test_task_and_trials_axes_cross_the_subject_runs():
     for run in runs:
         spec = decode_request(plan.requests[run.request_id], plan.documents.__getitem__).spec
         task = _replacement_task(spec)
-        authored.add((run.inputs["subject"].producer, task["params"]["x"], len(spec.params["trials"])))
+        authored.add((run.inputs["subject"].producer, task["params"]["x"], spec.params["trial_set"]["count"]))
     assert len(runs) == len({run.request_id for run in runs}) == 18
     assert {(x, count) for _, x, count in authored} == {(x, n) for x in (0.2, 0.3) for n in (1, 2, 3)}
     assert len({producer for producer, _, _ in authored}) == 3
@@ -191,7 +191,7 @@ def test_a_list_typed_in_an_evaluate_s_trials_sweeps_them_across_its_subjects(tm
         assert saved.status_code == 200, saved.text
     after = folders.read_plan("trials", revision=None).plan
     counts = sorted(
-        len(decode_request(after.requests[run.request_id], after.documents.__getitem__).spec.params["trials"])
+        len(run.evaluation_trials)
         for run in after.runs if run.kind == "evaluate"
     )
     assert counts == [1, 1, 1, 4, 4, 4]

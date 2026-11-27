@@ -7,9 +7,9 @@ import os
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import Any, Literal, NamedTuple, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from feedbax.contracts.canonical_json import canonical_json_v1_bytes
 
@@ -60,6 +60,28 @@ class StrictModel(BaseModel):
     """Base model for provider-contract records."""
 
     model_config = ConfigDict(extra="forbid")
+
+
+class ValidationFailure(NamedTuple):
+    """One failure of a validation: where it is, below the validated value, and pydantic's message for it."""
+
+    loc: tuple[int | str, ...]
+    message: str
+
+    def path(self, *prefix: int | str) -> str:
+        """The failure's dotted path below ``prefix``."""
+        return ".".join(map(str, (*prefix, *self.loc)))
+
+
+def validation_failures(error: ValidationError, *prefix: int | str) -> tuple[ValidationFailure, ...]:
+    """Each failure of ``error`` at its own location below ``prefix``, without the input it saw or a link to docs.
+
+    ``str(error)`` is a dump for developers; a Problem or refusal is made from these instead.
+    """
+    return tuple(
+        ValidationFailure((*prefix, *failure["loc"]), failure["msg"])
+        for failure in error.errors(include_url=False, include_input=False)
+    )
 
 
 class ArtifactRef(StrictModel):

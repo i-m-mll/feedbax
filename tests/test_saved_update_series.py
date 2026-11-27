@@ -223,6 +223,8 @@ def test_saved_series_settles_late_partial_and_all_gap_results(host, tmp_path, m
                 assert [term.coverage for term in terms] == dataset.data("objective/coverage/effort")[:, 0].tolist()
             else:
                 assert curve.condition is None and not curve.points
+                assert curve.trials == evaluation.result.trials == []
+                assert "trial" not in dataset.descriptor.dimensions
         wrong_row = results["empty" if step == "baseline" else "baseline"].key
         with pytest.raises(JobNotFound):
             service.evaluation_objective(project, read.model_copy(update={"key": wrong_row}))

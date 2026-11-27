@@ -1,5 +1,6 @@
 """Selected-run authoring uses the same task and objective as local Host."""
 
+import json
 
 from copy import deepcopy
 from dataclasses import replace
@@ -19,7 +20,7 @@ from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID, Stor
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_storage import stored_project_value
 from feedbax.planner.project_plan import ProjectPlanMemo, RunKey, compile_project
-from feedbax.contracts.studio_trials import StudioTrialAuthoring
+from feedbax.contracts.studio_trials import StudioDocumentChoice, StudioTrialAuthoring
 from feedbax.contracts.request_identity import decode_request
 from feedbax.application.composition import application_python_tasks
 from feedbax.examples import load_shipped_projects
@@ -305,6 +306,12 @@ def test_revision_bound_task_and_objective_edits_run_on_host(private_host, tmp_p
             assert response.status_code == 200, response.text
             return StudioTrialAuthoring.model_validate(response.json())
 
+        def choose(revision, document, *, selected=run, scope=None):
+            body = {"run": selected, "revision": revision, "role": "task", "document": document, "scope": scope}
+            response = client.post(f"/api/projects/{project}/authoring/documents/choose", json=body)
+            assert response.status_code == 200, response.text
+            return StudioDocumentChoice.model_validate(response.json())
+
         def save(view):
             response = client.patch(f"/api/projects/{project}", json={
                 "revision": view.revision,
@@ -398,11 +405,9 @@ def test_revision_bound_task_and_objective_edits_run_on_host(private_host, tmp_p
         }
         assert not choices["probe-task"]
         assert any("reach_target" in problem.reason for problem in choices["unbound-task"])
-        incompatible = author(revision, {"kind": "select_document", "role": "task", "document": "unbound-task"},
-                              selected=test_run, scope=scope)
+        incompatible = choose(revision, "unbound-task", selected=test_run, scope=scope)
         assert incompatible.files
-        revision = save(author(revision, {"kind": "select_document", "role": "task", "document": "test-task"},
-                               selected=test_run, scope=scope))
+        revision = save(choose(revision, "test-task", selected=test_run, scope=scope))
         chosen = author(revision, selected=test_run)
         assert chosen.task_document == "test-task"
         assert chosen.task.params["x"] == 0.31
@@ -411,8 +416,7 @@ def test_revision_bound_task_and_objective_edits_run_on_host(private_host, tmp_p
         ]}, selected=test_run, scope=scope))
         assert author(revision, selected=test_run).task.params["x"] == 0.38
         assert folders.read(project).project.documents["test-task"].payload["params"]["x"] == 0.31
-        revision = save(author(revision, {"kind": "select_document", "role": "task", "document": "probe-task"},
-                               selected=test_run, scope=scope))
+        revision = save(choose(revision, "probe-task", selected=test_run, scope=scope))
         probe = author(revision, selected=test_run)
         assert not probe.problems
         assert probe.objective_source.model_dump() == {"kind": "train", "step": "train"}
@@ -435,7 +439,10 @@ def test_revision_bound_task_and_objective_edits_run_on_host(private_host, tmp_p
                 "run_keys": [selected], "revision": revision, "token": token(name),
             })
             assert response.status_code == 202, response.text
-            item, = response.json()["items"]
+            item, = (
+                item for item in response.json()["items"]
+                if json.loads(item["run_key"].split("/elements/")[0])[1] == selected["step"]
+            )
             assert item["disposition"] == "admitted", item
             return item["job_id"]
 
@@ -731,7 +738,7 @@ def test_scoped_objective_writes_preserve_other_requests(tmp_path, kind):
             assert [(file["id"], file["document"]["base"]) for file in created] == [
                 ("objective-2", {"document": "objective"}),
             ]
-            made = client.post(f"{route}/files", json={"revision": revision, "file": created[0]})
+            made = client.post(f"{route}/files", json={"revision": revision, "files": [created[0]]})
             assert made.status_code == 201, made.text
             revision = folders.read_plan(project, revision=None).revision
         else:
@@ -1190,13 +1197,12 @@ def test_an_evaluate_task_choice_in_a_variant_is_its_row_s_task_reference(tmp_pa
     saved_steps = folders.read("variants").project.steps
     before = folders.read_plan("variants", revision=None)
     with TestClient(create_app(projects_dir=tmp_path)) as client:
-        reply = client.post("/api/projects/variants/authoring/trials", json={
+        reply = client.post("/api/projects/variants/authoring/documents/choose", json={
             "revision": before.revision, "run": {"variant": "treated", "step": "baseline", "row": "default"},
-            "change": {"kind": "select_document", "role": "task", "document": "test-task"},
+            "role": "task", "document": "test-task",
         })
         assert reply.status_code == 200, reply.text
         view = reply.json()
-        assert not view["problems"], view["problems"]
         saved = client.patch("/api/projects/variants", json={"revision": before.revision, "files": view["files"]})
         assert saved.status_code == 200, saved.text
     project = folders.read("variants").project
@@ -1241,7 +1247,7 @@ def test_a_whole_step_task_edit_of_a_plain_evaluate_is_its_own_document(tmp_path
         assert not edited["problems"], edited["problems"]
         (created,) = edited["created"]
         assert client.post("/api/projects/check/files", json={
-            "revision": before.revision, "file": created,
+            "revision": before.revision, "files": [created],
         }).status_code == 201
         saved = client.patch("/api/projects/check", json={"revision": folders.read("check").revision, "files": edited["files"]})
         assert saved.status_code == 200, saved.text
@@ -1320,6 +1326,69 @@ def test_initial_model_evaluate_uses_and_edits_its_own_objective(tmp_path):
         assert response.status_code == 200, response.text
         revision = response.json()["revision"]
         assert author("evaluate")["objective"]["terms"]["effort"]["label"] == "Command effort"
+
+
+@pytest.mark.parametrize("subject", ["train", "synthesize", "best"])
+def test_evaluate_edits_its_own_objective_and_refuses_an_unresolved_term(tmp_path, subject):
+    from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
+    from tests.test_saved_best_evaluate import authored_best
+    from tests.test_synthesis_runtime import synthesis_project
+
+    if subject == "best":
+        raw = authored_best()
+    elif subject == "synthesize":
+        raw = synthesis_project()
+    else:
+        raw = document_project(authored_documents(), evaluation=True)
+    raw["documents"]["check-score"] = {
+        "label": "Check score", "schema": STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID,
+        "payload": {"id": "check-score", "terms": {"specific": {"measure": 2}}},
+    }
+    raw["steps"]["baseline"]["inputs"]["objective"] = {
+        "kind": "objective", "source": {"document": "check-score"},
+    }
+    project = "check"
+    app = create_app(projects_dir=tmp_path)
+    with TestClient(app) as client:
+        folders = app.state.project_folders
+        _save_project(folders, project, Project.model_validate(raw))
+        before = folders.read_plan(project, revision=None)
+        assert not before.plan.diagnostics, before.plan.diagnostics
+        run = next(row for row in before.plan.runs if row.key.step == "baseline")
+        assert not run.problems, run.problems
+        url = f"/api/projects/{project}"
+        body = {
+            "revision": before.revision,
+            "run": {"variant": run.key.variant, "step": run.key.step, "row": run.key.row},
+            "change": {"kind": "objective", "edits": [
+                {"op": "replace", "path": "/terms/specific/measure", "value": 3},
+            ]},
+        }
+        response = client.post(f"{url}/authoring/trials", json=body)
+        assert response.status_code == 200, response.text
+        view = response.json()
+        assert view["objective_source"] == {"kind": "own", "step": "baseline"}
+        assert view["objective_document"] == "check-score"
+        (edit,) = view["files"]
+        assert edit["address"] == {"kind": "document", "id": "check-score"}
+        response = client.patch(url, json={"revision": before.revision, "files": [edit]})
+        assert response.status_code == 200, response.text
+        edited = response.json()
+        changed = folders.read_plan(project, revision=edited["revision"])
+        assert not changed.plan.row(run.key).problems
+        assert changed.plan.row(run.key).request_id != run.request_id
+
+        response = client.patch(url, json={
+            "revision": edited["revision"], "address": edit["address"], "patches": [
+                {"op": "replace", "path": "/payload/terms/specific/measure", "value": "missing_signal"},
+            ],
+        })
+        assert response.status_code == 200, response.text
+        refused = folders.read_plan(project, revision=response.json()["revision"]).plan.row(run.key)
+        assert any(
+            problem.path == "/inputs/objective/terms/specific/measure" and "missing_signal" in problem.detail
+            for problem in refused.problems
+        ), refused.problems
 
 
 @pytest.mark.parametrize(("condition", "boundary", "outcome", "weight"), [
@@ -1609,14 +1678,14 @@ def test_expression_menu_reuses_the_exact_projected_pairing(tmp_path, monkeypatc
     with TestClient(app) as client:
         folders = app.state.project_folders
         prepared_fields = {}
-        remember = folders.trial_expression_menus.remember
+        remember = folders.trial_views.remember
 
-        def record_fields(project, revision, run, fields):
-            token = remember(project, revision, run, fields)
-            prepared_fields[token] = fields[pointer]
+        def record_fields(view, *, read):
+            token = remember(view, read=read)
+            prepared_fields[token] = view.fields[pointer]
             return token
 
-        monkeypatch.setattr(folders.trial_expression_menus, "remember", record_fields)
+        monkeypatch.setattr(folders.trial_views, "remember", record_fields)
         revision = folders.read(project).revision
         request = {"revision": revision, "run": run}
         authored = client.post(url, json=request)
@@ -1630,33 +1699,30 @@ def test_expression_menu_reuses_the_exact_projected_pairing(tmp_path, monkeypatc
         assert edit.status_code == 200, edit.text
         preview = StudioTrialAuthoring.model_validate(edit.json())
         assert preview.files and preview.revision == revision
-        assert preview.expression_context != view.expression_context
+        assert preview.view != view.view
 
         def forbid_plan(*args, **kwargs):
             pytest.fail("Opening an expression menu attempted to prepare another trial pairing.")
 
         monkeypatch.setattr(folders, "read_plan", forbid_plan)
-        field = prepared_fields[view.expression_context]
+        field = prepared_fields[view.view]
         functions = app.state.bootstrap_state.bundle.expression_functions
         expected = project_site(field.site, functions, field.expression).parts
 
         def menu(**updates):
             return client.post(url + "/expression-menu", json=(request | {
-                "expression_context": view.expression_context, "field": pointer, "part": ["args", 0],
+                "view": view.view, "field": pointer, "part": ["args", 0],
             } | updates))
 
         response = menu()
         assert response.status_code == 200, response.text
         assert response.json() == next(part.model_dump(mode="json") for part in expected if part.path == ("args", 0))
-        assert menu(expression_context=preview.expression_context).status_code == 422
+        assert menu(view=preview.view).status_code == 422
         assert menu(part=["args", 999]).status_code == 422
         assert menu(field="/unknown").status_code == 422
         expired = menu(run=run | {"step": "other"})
         assert expired.status_code == 409
-        assert expired.json() == {"detail": {
-            "code": "trial_expression_context_unavailable",
-            "message": "Reload trial authoring before requesting another expression menu.",
-        }}
+        assert expired.json()["detail"]["code"] == "trial_view_unavailable"
         stale = menu(revision="0" * 64)
         assert stale.status_code == 409 and stale.json()["detail"]["current"] == revision
 

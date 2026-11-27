@@ -83,6 +83,7 @@ def adversarial(state, ctx):
     price = price + jnp.sum(delta ** 2)
     return TrainingState(update.model, {"price": price, "optimizer": update.state}), {
         "price": price,
+        "narrow_price": price.astype(jnp.bfloat16),
         "losses": update.aux,
     }
 

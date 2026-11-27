@@ -162,7 +162,7 @@ def trial_dataset_fields(
     if document is not None:
         # All rows of a fixed cohort assign the same fields. Each one has a finite
         # authored set of values in this evaluation, even for real-valued positions.
-        choices.update(document.validation_trials[0].variables)
+        choices.update(document.validation_trials[0].variables, document.validation_set_axes)
     return fields, coords, RecordedTrialLayout(
         epochs=task.epochs,
         positions=tuple(value.field.key for value in layout.values if value.field.position),
