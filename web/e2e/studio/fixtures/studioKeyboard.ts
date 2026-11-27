@@ -1,7 +1,9 @@
-import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Locator, type Page, type Request } from '@playwright/test';
 import { studioName } from '../../../src/components/activity/studioVocabulary';
 import type { ProjectWindowView } from '../../../src/features/projectWindow/projectWindowState';
-import type { StudioProjectDocument, StudioProjectSnapshot } from '../../../src/generated/studioContracts';
+import type {
+  NamedFileCreation, StudioProjectCreateFile, StudioProjectCreateFiles, StudioProjectDocument, StudioProjectSnapshot,
+} from '../../../src/generated/studioContracts';
 import { popupListbox } from './controls';
 
 export async function tabTo(page: Page, target: Locator, limit = 100) {
@@ -126,6 +128,12 @@ export async function chooseOption(page: Page, select: Locator, label: string | 
 
 export function post(page: Page, path: string) {
   return page.waitForResponse((response) => response.request().method() === 'POST' && new URL(response.url()).pathname === path);
+}
+
+/** The files a POST to a project's `/files` creates, sent alone or as a batch. */
+export function createdFiles(request: Request): NamedFileCreation[] {
+  const body = request.postDataJSON() as StudioProjectCreateFile | StudioProjectCreateFiles;
+  return 'files' in body ? body.files : [body.file];
 }
 
 export async function readSaved(request: APIRequestContext, projectPath: string) {
