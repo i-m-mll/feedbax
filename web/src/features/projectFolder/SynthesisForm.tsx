@@ -46,7 +46,7 @@ export function SynthesisForm({ step, refusal, onEdit }: {
   const payload = synthesisPayload(step);
   if (!payload) return null;
   const methods = catalogEntries(catalog, 'synthesis_methods');
-  const method = catalog?.registries.synthesis_methods?.entries
+  const method = catalog?.registries.synthesis_methods.entries
     .find((entry) => 'key' in entry && entry.key === payload.method);
   const schema = method && 'settings_schema' in method ? method.settings_schema : undefined;
   const settings: JsonValue = payload.settings ?? {};

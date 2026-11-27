@@ -27,6 +27,7 @@ from feedbax.contracts.project_storage import stored_project_value
 from feedbax.studio.library import first_train_task
 from feedbax.contracts.component import (
     ComponentDefinition,
+    ComponentHeadline,
     ComponentIdentity,
     ComponentMigrationInfo,
     DynamicPortPolicy,
@@ -859,6 +860,7 @@ MODEL_TYPES: list[type[BaseModel]] = [
     DomainRegistryPayload,
     StudioErrorReport,
     DomainCompileReport,
+    ComponentHeadline,
     ComponentDefinition,
     DocumentTrainingConfig,
     TrainContinuation,

@@ -2194,6 +2194,11 @@ export interface DomainCompileReport {
   summary?: Record<string, number>;
 }
 
+export interface ComponentHeadline {
+  name: string;
+  field?: string | null;
+}
+
 export interface ComponentDefinition {
   schema_id?: "feedbax.spec.component_definition";
   schema_version?: "feedbax.spec.component_definition.v4";
@@ -10486,6 +10491,15 @@ export const DomainCompileReportSchema: z.ZodType<DomainCompileReport> = z.lazy(
       }
     })
 ) as unknown as z.ZodType<DomainCompileReport>;
+
+export const ComponentHeadlineSchema: z.ZodType<ComponentHeadline> = z.lazy(() =>
+  z
+    .object({
+      "name": z.string(),
+      "field": z.string().nullable().optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<ComponentHeadline>;
 
 export const ComponentDefinitionSchema: z.ZodType<ComponentDefinition> = z.lazy(() =>
   z

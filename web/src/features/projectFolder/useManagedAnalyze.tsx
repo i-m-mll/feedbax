@@ -198,7 +198,7 @@ export function useManagedAnalyze({
   const selectedInput = selected ? declarations[selected] : undefined;
   const authoringCatalog = useAuthoringCatalog().data;
   const inputRoles = authoringCatalog?.analyze_inputs;
-  const figureEntries = authoringCatalog?.registries.figure_templates?.entries;
+  const figureEntries = authoringCatalog?.registries.figure_templates.entries;
   const figureTemplates = useMemo(() => figureEntries?.filter((entry) => 'settings_schema' in entry)
     .filter(({ key }) => key !== summaryTemplate) ?? [], [figureEntries]);
   const inputRole = selectedInput && inputRoles?.[selectedInput.kind];

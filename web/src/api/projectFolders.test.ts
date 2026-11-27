@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  createProjectFolder, openProjectFolder, patchProjectFolder, readProjectFolder, renameProjectFolder, replayProjectHistory, writeProjectPresentation,
+  createProjectFolder, openProjectFolder, patchProjectFolder, readProjectFiles, readProjectFolder, renameProjectFolder, replayProjectHistory, writeProjectPresentation,
 } from '@/api/projectFolders';
 import type { StudioProjectSnapshot } from '@/generated/studioContracts';
 import { documentPayload } from '../features/projectFolder/documentPayload';
@@ -17,8 +17,8 @@ function snapshot(): StudioProjectSnapshot {
     presentation_revision: presentationRevision,
     semantic_root: 'c'.repeat(64),
     presentation: {},
-    declaration: { revision, data: 'e30=', authored_revision: revision },
-    file_revisions: [{ data: 'e30=', address: { kind: 'document', id: 'model' }, revision }],
+    declaration: { revision, authored_revision: revision },
+    file_revisions: [{ address: { kind: 'document', id: 'model' }, revision }],
     project: {
       documents: {
         model: {
@@ -95,6 +95,13 @@ describe('Studio project folder HTTP contracts', () => {
     expect(fetch).toHaveBeenCalledWith('/api/projects/reaches/history/replay', expect.objectContaining({
       method: 'POST', body: JSON.stringify(body),
     }));
+  });
+
+  it('answers a read of revisions the Service no longer holds with their addresses, not a project conflict', async () => {
+    const address = { kind: 'document' as const, id: 'model' };
+    const unavailable = { code: 'file_revision_unavailable', addresses: [address] };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ detail: unavailable }, { status: 409 })));
+    await expect(readProjectFiles('reaches', { files: [{ address, revision }] })).resolves.toEqual(unavailable);
   });
 
   it('rejects an unvalidated write operation before sending it', async () => {
