@@ -1,5 +1,6 @@
 """Selected-run authoring uses the same task and objective as local Host."""
 
+import json
 
 from copy import deepcopy
 from dataclasses import replace
@@ -438,7 +439,10 @@ def test_revision_bound_task_and_objective_edits_run_on_host(private_host, tmp_p
                 "run_keys": [selected], "revision": revision, "token": token(name),
             })
             assert response.status_code == 202, response.text
-            item, = response.json()["items"]
+            item, = (
+                item for item in response.json()["items"]
+                if json.loads(item["run_key"].split("/elements/")[0])[1] == selected["step"]
+            )
             assert item["disposition"] == "admitted", item
             return item["job_id"]
 
