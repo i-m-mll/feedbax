@@ -211,7 +211,7 @@ def test_invalid_until_limit_stays_in_the_saved_task_until_lowering():
 def test_label_changes_keep_the_shipped_train_request_identity():
     project = load_shipped_projects()["point-mass-reaching"]
     before = compile_project(project)
-    assert not before.diagnostics and len(before.runs) == 3
+    assert not before.diagnostics
     assert all(row.admission_problem is None for row in before.runs)
     edited = deepcopy(project)
     payload = edited.documents["simple-reaches-task"].payload

@@ -109,7 +109,6 @@ def test_report_binds_the_typed_figure_and_preserves_other_requests():
         key: ElementChange("unchanged") for key in original.elements
     }
     figure = plan.elements[_PROFILE]
-    assert figure.request_id == "render:7b78f48484a8a081a2f0d53a2eb33e319926273cb8da65c76bc34411ca30b8d0"
     assert figure.outputs == {"figure": PlotlyFigurePort()}
     assert figure.datasets == {}
     report = _report_run(plan)

@@ -10,6 +10,8 @@ from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.project import Project
 from feedbax.contracts.semantic_values import semantic_key
 from feedbax.examples import load_shipped_projects
+from feedbax.jobs import plan_attempt_key
+from feedbax.planner.project_plan import RunKey
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.host import job_row, token, wait_until
@@ -126,12 +128,14 @@ def test_analyze_saved_activity_and_fixed_points_of_trained_example(host, tmp_pa
             return expect(client.get(f"{url}/train-runs", params={"revision": revision, "window_map": True}))["window_map"]
 
         def run(*steps):
+            selected = {plan_attempt_key(RunKey("default", step, "default")) for step in steps}
             submission = expect(client.post(f"{url}/train-runs", json={
                 "revision": revision, "token": token("trained-dynamics-" + "-".join(steps)),
                 "run_keys": [{"variant": "default", "step": step, "row": "default"} for step in steps],
             }), 202)
             for item in submission["items"]:
-                assert item["disposition"] == "admitted", item
+                run_key = item["run_key"].partition("/elements/")[0]
+                assert item["disposition"] == ("admitted" if run_key in selected else "reused"), item
                 job = wait_until(lambda: (
                     observed if (observed := job_row(host, item["job_id"])) and observed["outcome"] is not None else None
                 ))

@@ -129,15 +129,18 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_p
             row = next(row for row in window()["rows"] if row["key"]["step"] == "report")
             return row["light"] | {"status": row["status"]}
 
-        def run(name, rows, *, reuse_completed=False):
-            submitted = json_object(client.post(f"{url}/train-runs", json={
-                "revision": revision, "token": token(name), "run_keys": rows, "reuse_completed": reuse_completed,
-            }), 202)
-            for item in submitted["items"]:
+        def wait_for_jobs(job_ids):
+            for job_id in job_ids:
                 job = wait_until(lambda: (
-                    job if (job := job_row(host, item["job_id"])) and job["outcome"] is not None else None
+                    job if (job := job_row(host, job_id)) and job["outcome"] is not None else None
                 ))
                 assert job["state"] == "succeeded", job["outcome"]
+
+        def run(name, rows):
+            submitted = json_object(client.post(f"{url}/train-runs", json={
+                "revision": revision, "token": token(name), "run_keys": rows,
+            }), 202)
+            wait_for_jobs(item["job_id"] for item in submitted["items"])
 
         def exported_figure(report):
             report_url = report["result"]["products"]["report"]
@@ -214,7 +217,12 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_p
         assert renamed_report["result"]["job_id"] == original_report["result"]["job_id"]
         assert renamed_report["result"]["request_id"] == original_report["result"]["request_id"]
         assert exported_figure(renamed_report)["layout"]["yaxis"]["title"]["text"] == "Requested target (m)"
-        run("renamed-target-report", [report])
+        plans = client.app.state.project_plan
+        submitted = admit_run_selection(
+            plans.read(project, revision=revision), (RunKey("default", "report", "default"),),
+            plans.folders, plans.jobs, token=token("renamed-target-report"), rerun_targets=True,
+        )
+        wait_for_jobs(item.job_id for item in submitted.items)
         regenerated = report_result()
         assert regenerated["result"]["job_id"] != original_report["result"]["job_id"]
         assert regenerated["result"]["request_id"] == original_report["result"]["request_id"]
@@ -238,7 +246,7 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_p
         assert unreadable["status"] == "corrupt"
         assert unreadable["result"] is None and unreadable["can_run"]
         assert "Run Evaluate again" in unreadable["reason"]
-        run("rerun-unreadable-rollout", [rollout], reuse_completed=True)
+        run("rerun-unreadable-rollout", [rollout])
         (new_evaluation,) = window()["evaluations"]
         assert new_evaluation["status"] == "succeeded"
         assert new_evaluation["result"]["job_id"] != source["job_id"]

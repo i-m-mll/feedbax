@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from feedbax.examples import load_shipped_projects
 from feedbax.host.io import JAX_CACHE_ENV
 from feedbax.web.app import create_app
+from tests.support.hang import HANG_SECONDS
 from tests.support.trial_replay import trial_rows
 from tests.test_document_task_parity import _model_payload, _pair_model, example
 from feedbax.contracts.expression_values import LENGTH, CallValue, NameValue, ValueBase, ValueType
@@ -76,7 +77,7 @@ import sys
 import jax.monitoring
 from fastapi.testclient import TestClient
 
-from feedbax.web.serve import studio_app
+from feedbax.web.app import create_studio_app
 
 backend = "/jax/core/compile/backend_compile_duration"
 load = "/jax/compilation_cache/cache_retrieval_time_sec"
@@ -87,7 +88,7 @@ def record(name, _seconds, **_):
 
 jax.monitoring.register_event_duration_secs_listener(record)
 payload = json.load(sys.stdin)
-with TestClient(studio_app()) as studio:
+with TestClient(create_studio_app()) as studio:
     def draw(seed):
         events.clear()
         response = studio.post("/api/execution/task-trials/sample", json=payload | {"seed": seed})
@@ -114,7 +115,7 @@ def test_served_previews_reuse_executables_across_seeds(tmp_path, expression_fun
     result = subprocess.run(
         [sys.executable, "-c", _SAMPLE_WITH_MONITORING],
         input=json.dumps(authored_preview("delayed", expression_functions)),
-        env=env, capture_output=True, text=True, timeout=30,
+        env=env, capture_output=True, text=True, timeout=HANG_SECONDS,
     )
     assert result.returncode == 0, result.stderr
     assert any(cache.glob("*-cache"))
