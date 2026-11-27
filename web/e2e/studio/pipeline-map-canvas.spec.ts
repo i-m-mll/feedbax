@@ -76,6 +76,10 @@ test('navigates and resizes the saved pipeline canvas without changing zoom', { 
   await expect(edge).toHaveAttribute('data-map-emphasis', 'light');
   await mark(excluded).press('Escape');
   await expect(mark(excluded)).toHaveAttribute('aria-pressed', 'true');
+  // Catches: choosing empty space keeps the selection, so nothing on the map can be deselected by pointer.
+  await canvas.locator('.react-flow__pane').click({ position: { x: 8, y: 8 } });
+  await expect(mark(excluded)).not.toHaveAttribute('aria-pressed', 'true');
+  await expect(card('unrelated')).not.toHaveAttribute('data-map-dimmed', 'true');
 
   const fitMap = () => toolbar.getByRole('button', { name: 'Fit View', exact: true }).click();
   const paneControl = canvas.locator('.react-flow__pane');
@@ -114,6 +118,8 @@ test('navigates and resizes the saved pipeline canvas without changing zoom', { 
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await fitMap();
   await info.attach('pipeline-zoom-motion', { body: JSON.stringify(motion), contentType: 'application/json' });
+  await mark(excluded).click();
+  await expect(mark(excluded)).toHaveAttribute('aria-pressed', 'true');
 
   const initial = await camera();
   await toolbar.getByRole('button', { name: 'Zoom In', exact: true }).click();
@@ -127,6 +133,8 @@ test('navigates and resizes the saved pipeline canvas without changing zoom', { 
   await page.mouse.up();
   await expect.poll(async () => (await camera()).x).not.toBe(zoomed.x);
   expect((await camera()).zoom).toBe(zoomed.zoom);
+  // Catches: a pan ends in a click on empty space and drops the selection.
+  await expect(mark(excluded)).toHaveAttribute('aria-pressed', 'true');
 
   await page.keyboard.press('Control+Meta+2');
   const separator = page.getByRole('separator', { name: 'Panel Height' });

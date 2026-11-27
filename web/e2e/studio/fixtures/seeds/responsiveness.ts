@@ -1,6 +1,5 @@
 import {
   blankStoredTask, modelDocumentSchemaId, objectiveDocumentSchemaId, taskDocumentSchemaId, type StoredModelDocument as ModelDocument,
-  type StoredTaskDocument,
 } from '../../../../src/generated/studioContracts';
 import { canonical, rootDocument, seed, stepOf, thaw } from './registry';
 
@@ -41,7 +40,7 @@ export const profileProject = seed<[cards: number]>('responsiveness-profile', {
     trial.objective = { document: 'profile-objective' };
     return [
       rootDocument('point-mass', modelDocumentSchemaId, model.document.label, cardsModel(cards)),
-      rootDocument('profile-task', taskDocumentSchemaId, 'Profile Task', blankStoredTask as StoredTaskDocument),
+      rootDocument('profile-task', taskDocumentSchemaId, 'Profile Task', blankStoredTask),
       rootDocument('profile-objective', objectiveDocumentSchemaId, 'Profile Objective', { id: 'profile-objective' }),
       files.find((file) => file.id === 'train')!,
     ];

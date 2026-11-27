@@ -786,7 +786,8 @@ def resolve_authored_evaluation_task(
 
 def _lower_evaluation_task_edits(
     raw: dict, source: TaskDocument | PythonTaskSelection,
-    stored_source: StoredTaskDocument | None, *, selected: StoredTaskDocument | PythonTaskSelection | None = None,
+    stored_source: StoredTaskDocument | None, *, step_seconds: float | UnresolvedValue,
+    selected: StoredTaskDocument | PythonTaskSelection | None = None,
 ) -> tuple[dict, dict[tuple[str, ...], str], StoredTaskDocument | None]:
     settings = authored_rollout_settings(raw)
     edits = tuple(authored_variation(settings.variation))
@@ -803,8 +804,8 @@ def _lower_evaluation_task_edits(
     if authored is None:
         authored = StoredTaskDocument.from_lowered(source, validation_trials={}) if isinstance(source, TaskDocument) else source
     resolved = resolve_authored_evaluation_task(authored, settings.variation)
-    lowered = resolved.lower().for_execution() if isinstance(resolved, StoredTaskDocument) else resolved
-    base = source.for_execution() if isinstance(source, TaskDocument) else source
+    lowered = resolved.lower().for_execution(step_seconds=step_seconds) if isinstance(resolved, StoredTaskDocument) else resolved
+    base = source.for_execution(step_seconds=step_seconds) if isinstance(source, TaskDocument) else source
     if (
         selected is None and isinstance(base, TaskDocument) and isinstance(lowered, TaskDocument)
         and isinstance(resolved, StoredTaskDocument) and isinstance(authored, StoredTaskDocument)
@@ -1016,7 +1017,7 @@ def _identified(
 ) -> tuple[_Members, dict[tuple[str, LabelName], str]]:
     """Give each step-valued label value an ID that digests the references of the members sharing it.
 
-    The ID names no step, so Change Key and Rename leave every request alone, while members from one step still
+    The ID names no step, so a new step key or label leaves every request alone, while members from one step still
     share one value. Two values whose members are the same requests, such as a step and its duplicate, are told
     apart by their order. A ``labelled`` role's members carry the IDs as labels, ahead of their other labels.
     """
@@ -1630,12 +1631,12 @@ def _trial_place(problem: Problem) -> tuple[str, tuple[str, ...]]:
 
 
 def _family_origins(
-    members: Mapping[str, StoredFamilyMember], keys: set[str], *, label_placeholders: bool,
+    members: Mapping[str, StoredFamilyMember], keys: set[str],
 ) -> dict[str, tuple[str, Mapping[str, str]]]:
     if not any(member.over for member in members.values()):
         return {}
     origins = {}
-    for member in expand_members(members, label_placeholders=label_placeholders):
+    for member in expand_members(members):
         if member.key in keys:
             if member.coordinates:
                 origins[member.key] = member.source_key, member.coordinate_names
@@ -1669,7 +1670,7 @@ def _authored_family_problems(
                     sources = {key: key.partition(f"--{axis}=")[0] for key in keys}
         else:
             members = StoredObjectiveDocument.model_validate(authored).terms
-        found = _family_origins(members, set(sources.values()), label_placeholders=role == "task")
+        found = _family_origins(members, set(sources.values()))
         origins[role, collection] = {key: found[source] for key, source in sources.items() if source in found}
 
     placed = []
@@ -2070,7 +2071,8 @@ def _encode_row(
 
             documents = spec.trial_documents
             model = complete_model_fields(documents.model, components or _builtin_model_registry())
-            spec = spec.model_copy(update={"trial_documents": documents.model_copy(update={"model": model})})
+            task = documents.task.with_paired_epoch_steps(model.step_seconds) if documents.task is not None else None
+            spec = spec.model_copy(update={"trial_documents": documents.model_copy(update={"model": model, "task": task})})
         if (
             previous is not None and previous.request is not None
             and previous.lowering_stamp is not None and lowering_stamp is not None
@@ -3615,6 +3617,7 @@ class _Compiler:
             return payload, model, False, {}, None
         authored = model_source.trial.task if model_source.trial is not None else None
         inherited = authored or documents_read.task_source
+        step_seconds = documents_read.model.step_seconds
         stored_task = model_source.stored_task
         try:
             if "task" in slots:
@@ -3628,13 +3631,16 @@ class _Compiler:
                 trial_rules = selected.validation_trials if isinstance(selected, StoredTaskDocument) else {}
                 selected = StoredTaskDocument.from_lowered(add_to_task(task, task_additions), validation_trials=trial_rules)
             if has_task_slot and selected is not None:
-                chosen = selected.lower().for_execution() if isinstance(selected, StoredTaskDocument) else selected
-                base = inherited.for_execution() if isinstance(inherited, TaskDocument) else inherited
+                chosen = (
+                    selected.lower().for_execution(step_seconds=step_seconds)
+                    if isinstance(selected, StoredTaskDocument) else selected
+                )
+                base = inherited.for_execution(step_seconds=step_seconds) if isinstance(inherited, TaskDocument) else inherited
                 if chosen == base:
                     has_task_slot = False
                     stored_task = selected if isinstance(selected, StoredTaskDocument) else None
             lowered, task_origins, authored_task = _lower_evaluation_task_edits(
-                params, inherited, stored_task, selected=selected if has_task_slot else None,
+                params, inherited, stored_task, step_seconds=step_seconds, selected=selected if has_task_slot else None,
             )
         except CannotRun as error:
             return replace(problem(error.path, error.reason), variation_target=variation_targets(payload.get("params"))(
@@ -3825,7 +3831,10 @@ class _Compiler:
                     ), {}
             task = authored_document_input(task_ref, resolved.input_documents["task"], python_tasks=tasks)
             assert isinstance(task, (TaskDocument, PythonTaskSelection))
-            sources: dict[str, DocumentInput] = {"subject": source, "task": task}
+            sources: dict[str, DocumentInput] = {
+                "subject": source,
+                "task": task.with_paired_epoch_steps(model.step_seconds) if isinstance(task, TaskDocument) else task,
+            }
             if (objective_ref := template.inputs.get("objective")) is not None:
                 path = "inputs.objective"
                 if not isinstance(objective_ref, ObjectiveDocumentReference):
@@ -3842,7 +3851,9 @@ class _Compiler:
             stored_task = (
                 StoredTaskDocument.model_validate(task_document.payload) if isinstance(task, TaskDocument) else None
             )
-            raw, task_origins, authored_task = _lower_evaluation_task_edits(raw, task, stored_task)
+            raw, task_origins, authored_task = _lower_evaluation_task_edits(
+                raw, task, stored_task, step_seconds=model.step_seconds,
+            )
             payload = payload | {"params": raw}
             condition_origins = {}
             if fields or differences or effective_model != model:
@@ -4195,7 +4206,7 @@ class _Compiler:
         )
         variation = (*edits, *attached.edits)
         if attached.task is not None and attached.task != chosen_task:
-            value = attached.task.for_execution().model_dump(mode="json")
+            value = attached.task.for_execution(step_seconds=source.step_seconds).model_dump(mode="json")
             variation = (*variation, OverridePatch(path="task", op="replace", value=value))
         if variation == edits:
             return payload, attached

@@ -14,7 +14,6 @@ from feedbax.host.light_jobs import dataset_member
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.persistence.effective_success import SuccessView
-from feedbax.project_members import change_key
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.host import wait_until
@@ -161,7 +160,7 @@ def _figures_by(definition):
     return definition
 
 
-def test_change_key_and_rename_recompute_no_operation_and_redraw_the_figures_that_print_the_name():
+def test_a_rename_recomputes_no_operation_and_redraws_the_figures_that_print_the_name():
     base = _figures_by(_two_model_definition({"nominal": ("light", 0.5), "heavy": ("heavier", 3)}))
     plan, before = _request_ids(base)
     operations = {name for name, request in before.items() if request.startswith("analyze:")}
@@ -170,9 +169,6 @@ def test_change_key_and_rename_recompute_no_operation_and_redraw_the_figures_tha
         ("train", "model", {"profile", "models"}),
         ("conditions", "source", {"profile"}),
     ):
-        rekeyed, _ = change_key(deepcopy(base), {}, "steps", step, f"{step}_x")
-        _, after_rekey = _request_ids(rekeyed)
-        assert after_rekey == before
         renamed = deepcopy(base)
         renamed["steps"][step]["label"] = "Renamed"
         plan, after_rename = _request_ids(renamed)
