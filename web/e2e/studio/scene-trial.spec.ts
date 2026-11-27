@@ -8,7 +8,7 @@ import { replayOf } from './fixtures/replay';
 import { fixture, mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
 import { sceneTrialBatch } from './fixtures/seeds/sceneTrial';
 import { alignMean, pick, showTrials, trialPicker, trialPopup } from './fixtures/controls';
-import { taskMemberLabels } from './fixtures/stored';
+import { submittedFor, taskMemberLabels } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -78,7 +78,9 @@ async function doneEvaluationScene(page: Page, home: string, seed: string, scena
     await page.getByRole('button', { name: 'Run', exact: true }).click();
     const response = await accepted;
     expect(response.status(), await response.text()).toBe(202);
-    expect((await response.json() as StudioJobSubmission).items[0].disposition).toBe('admitted');
+    const submitted = submittedFor((await response.json() as StudioJobSubmission).items, step);
+    expect(submitted.length).toBeGreaterThan(0);
+    expect(submitted.every(({ disposition }) => disposition === 'admitted'), JSON.stringify(submitted)).toBe(true);
     await expect(plans.getByText('Done', { exact: true }).first()).toBeVisible({ timeout: jobTimeout });
   };
   await page.goto(`/?project=${encodeURIComponent(projectId)}`);

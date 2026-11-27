@@ -4,7 +4,7 @@ import type {
   StudioSavedTrainKey, StudioSavedTrainRuns,
 } from '../../../src/generated/studioContracts';
 import { authorLearningRateSweep, chooseSweepValue, mapStep, runName, shownRunLabel, mapCard } from './canonicalTrain';
-import { activate, activateMenuItem, chooseOutlineRow, chooseStepKind, number, openView, palette, submitOption, tabTo } from './studioKeyboard';
+import { activate, activateMenuItem, chooseOutlineRow, chooseStepKind, createdFiles, number, openView, palette, submitOption, tabTo } from './studioKeyboard';
 import { applyTo, outlineRow, pick } from './controls';
 import { mapName } from './members';
 import { baseOf, differencesOf, documentKeys, storedStep, trainField } from './stored';
@@ -148,7 +148,7 @@ export async function verifyWalkthroughSuccessors(context: Walkthrough, pairedSt
 
   async function addSuccessor(kind: 'Train' | 'Evaluate', id: string, producer = 'train') {
     const saved = page.waitForResponse((response) => response.request().method() === 'POST' &&
-      new URL(response.url()).pathname === context.projectPath + '/files' && response.request().postDataJSON().file.id === id);
+      new URL(response.url()).pathname === context.projectPath + '/files' && createdFiles(response.request()).some((file) => file.id === id));
     const card = mapCard(page, producer);
     await activate(page, card.locator('button[data-command-id="newStep"]'));
     await chooseStepKind(page, kind, true);

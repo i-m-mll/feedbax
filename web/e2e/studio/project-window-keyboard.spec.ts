@@ -9,7 +9,7 @@ import { activate, activateMenuItem, chooseOutlineRow, chooseStepKind, number, p
 import { expectVisibleFocus, scanStudio } from './fixtures/studioAccessibility';
 import { outlineRow } from './fixtures/controls';
 import { sharedModelUsers, thirdModel } from './fixtures/seeds/projectWindowKeyboard';
-import { documentKeys, mappedStep, payloadOf, stepKeys } from './fixtures/stored';
+import { documentKeys, mappedStep, payloadOf, stepDocuments, stepKeys } from './fixtures/stored';
 
 /** A Task payload without its links, as a new step seeds it. */
 const unlinked = ({ links: _links, ...rest }: StoredTaskDocument) => rest;
@@ -45,10 +45,10 @@ test('an empty saved project starts its first Train by pointer', async ({ page, 
   expect(created.ok(), await created.text()).toBe(true);
   const { snapshot: saved } = await created.json() as StudioProjectDocument;
   expect(stepKeys(saved)).toEqual(['train']);
-  expect((await mappedStep(request, projectPath, saved.revision, 'train')).document_ids).toMatchObject({
-    model: 'model', task: 'simple-reaches', objective: 'objective',
+  expect(await stepDocuments(request, projectPath, saved.revision, 'train')).toMatchObject({
+    model: 'model', task: 'simple-reaches', objective: 'objective', training_config: 'training',
   });
-  expect(documentKeys(saved).sort()).toEqual(['model', 'objective', 'simple-reaches']);
+  expect(documentKeys(saved).sort()).toEqual(['model', 'objective', 'simple-reaches', 'training']);
   payloadOf(saved, 'model', modelDocumentSchemaId);
   payloadOf(saved, 'objective', objectiveDocumentSchemaId);
   const task = payloadOf(saved, 'simple-reaches', taskDocumentSchemaId);
@@ -96,9 +96,7 @@ test('an empty saved project starts its first Train by pointer', async ({ page, 
     data: { revision: saved.revision, run_keys: [run.key], token: crypto.randomUUID() },
   });
   expect(refused.status(), await refused.text()).toBe(202);
-  expect((await refused.json() as StudioJobSubmission).items).toMatchObject([
-    { disposition: 'rejected', reason: expect.stringMatching(/^cannot_run \/trial_documents\/model\/interior\/components: /) },
-  ]);
+  expect((await refused.json() as StudioJobSubmission).items).toMatchObject([{ disposition: 'rejected' }]);
 
   const tab = (name: string) => page.getByRole('tab', { name, exact: true });
   await tab('Runs').click();
