@@ -1,5 +1,5 @@
 import { holdsMissing, joinText, plainText, referentName, Shown, type ShownText } from '@/components/ui/ShownText';
-import { useQueries, useQuery } from '@tanstack/react-query';
+import { useQueries, useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { MarkerType, type OnConnectStart } from '@xyflow/react';
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { useStore } from 'zustand';
@@ -131,6 +131,14 @@ let clipboard: ModelClipboard | undefined;
 
 function idFor(end: { owner: string; component?: string }) {
   return end.owner === 'component' ? end.component! : end.owner === 'outputs' ? outputCard : inputCard;
+}
+
+/**
+ * Whether no projection of the saved revision has been read yet: it is being read, it is held until the revision's plan
+ * is read, or only an earlier revision's is shown.
+ */
+export function projectionPending(read: Pick<UseQueryResult, 'isFetching' | 'isPending' | 'isPlaceholderData'>) {
+  return read.isFetching || read.isPending || read.isPlaceholderData;
 }
 
 /** Whether two read bodies read the same subject, whatever revision each reads it at. */
@@ -598,7 +606,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   const layoutKey = useMemo(() => compactLayoutKey(addressTexts), [addressTexts]);
   const layout = modelLayout(model && saved.presentation?.documents?.[model.id], layoutKey);
   /** An element whose compact text the Service has not answered yet: its card waits, rather than drawing at a default place first. */
-  const awaitingText = (address: ModelAddress) => projection.isFetching && layoutKey(address) === undefined;
+  const awaitingText = (address: ModelAddress) => projectionPending(projection) && layoutKey(address) === undefined;
   /**
    * Where each component without a saved position was first shown: it stays there, whatever is added or removed. A
    * boundary card's place follows from the components (`outputsAt`), so it is not held.
