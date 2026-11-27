@@ -16,7 +16,7 @@ import { expectStudioMapContrast, scanStudio } from './fixtures/studioAccessibil
 import { pick, pickRecordedTrial, reveal, trialPicker } from './fixtures/controls';
 import { hold } from './fixtures/heldRequest';
 import { pythonSeeds } from './fixtures/seeds/registry';
-import { mappedStep, stepKeys, storedMembers, storedStep, storedSweep, storedValue, taskMemberLabels } from './fixtures/stored';
+import { mappedStep, stepKeys, storedMembers, storedStep, storedSweep, storedValue, submittedFor, taskMemberLabels } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -45,10 +45,6 @@ async function submit(page: Page, path: string) {
   expect(accepted.status(), await accepted.text()).toBe(202);
   return (await accepted.json() as StudioJobSubmission).items;
 }
-
-/** A submission's items by the step of each run; Run also answers for the upstream it reuses. */
-const byStep = (items: StudioJobSubmission['items']) =>
-  Object.fromEntries(items.map((item) => [(JSON.parse(item.run_key) as string[])[1], item]));
 
 async function chooseStep(page: Page, step: string) {
   await mapStep(page, step).click();
@@ -579,8 +575,9 @@ test('authors checkpoint rules and replays covered updates from Results', { tag:
   expect(series.request_id).not.toBe(planned.request_id);
   expect(series.checkpoint_series?.requested).toEqual([4, 3, 2]);
   expect(revised.rows.find(({ key }) => key.step === 'train')!.request_id).toBe(trainRequest);
-  const { train: reused, evaluate } = byStep(await submit(page, runsPath));
-  expect(reused.disposition).toBe('reused');
+  const submitted = await submit(page, runsPath);
+  expect(submittedFor(submitted, 'train').map(({ disposition }) => disposition)).toEqual(['reused']);
+  const [evaluate] = submittedFor(submitted, 'evaluate');
   expect(evaluate.disposition).toBe('admitted');
   await expect(plans(page).getByText('Done', { exact: true })).toBeVisible({ timeout: jobTimeout });
   const [completed] = (await plan(explicit.revision)).window_map!.evaluations!;
@@ -658,7 +655,7 @@ test('authors checkpoint rules and replays covered updates from Results', { tag:
   const gap = points[1];
   const gapRow = split.window_map!.rows.find(({ key }) => key.row === gap.key.row && key.step === 'evaluate')!;
   await plans(page).getByRole('button', { name: runName(shownRunLabel(gapRow)) }).click();
-  const { evaluate: gapJob } = byStep(await submit(page, runsPath));
+  const [gapJob] = submittedFor(await submit(page, runsPath), 'evaluate');
   expect(gapJob.disposition).toBe('admitted');
   await expect.poll(async () => (await plan(swept.revision)).window_map!.evaluations!
     .find(({ key }) => key.row === gap.key.row)?.result?.checkpoint_gaps, { timeout: jobTimeout })
