@@ -5445,6 +5445,7 @@ export type StudioProjectWindowMapCoordinate = {
 export type StudioProjectWindowMapEdge = {
   "from_key": StudioSavedTrainKey;
   "to_key": StudioSavedTrainKey;
+  "settled"?: boolean;
 };
 
 export type StudioProjectWindowMapElement = {
@@ -15229,6 +15230,7 @@ export const StudioProjectWindowMapEdgeSchema: z.ZodType<StudioProjectWindowMapE
   z.object({
     "from_key": StudioSavedTrainKeySchema,
     "to_key": StudioSavedTrainKeySchema,
+    "settled": z.boolean().optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectWindowMapEdge>;
 
