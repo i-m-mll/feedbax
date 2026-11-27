@@ -84,6 +84,7 @@ viz = [
 web = [
     "anyio>=4.0.0",
     "fastapi>=0.110.0",
+    "orjson==3.13.0",
     "starlette>=0.36.3",
     "uvicorn>=0.29.0",
     "websockets>=15,<16",

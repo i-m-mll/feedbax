@@ -245,10 +245,11 @@ test('Saved Train compares authenticated receipts after a partial run and stoppe
   const observed = () => fixture('observe-history', studio.home, id, snapshot.revision);
   type LossSample = { update: number; value: number };
   async function retainedLoss(jobId: string): Promise<LossSample[]> {
-    const response = await request.get(`/api/jobs/${jobId}/training-metrics?project=${encodeURIComponent(id)}`);
+    const response = await request.get(`/api/jobs/${jobId}/training-metrics?project=${encodeURIComponent(id)}&intervals=256`);
     expect(response.ok(), await response.text()).toBe(true);
-    const { updates } = await response.json() as StudioTrainMetricHistory;
-    return updates.map(({ update, metrics }) => ({ update, value: metrics.train_loss as number }));
+    const { ends, metrics } = await response.json() as StudioTrainMetricHistory;
+    const { mean } = metrics.find(({ path }) => path.join('.') === 'train_loss')!;
+    return ends.map((update, index) => ({ update, value: mean[index] as number }));
   }
   async function expectLoss(jobId: string, expected: LossSample[]) {
     const series = loss.locator(`[data-result-attempt="${jobId}"]`);

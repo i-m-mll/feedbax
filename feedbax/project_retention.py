@@ -52,6 +52,7 @@ from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
 from feedbax.persistence.method_checkpoint import method_checkpoint_files
 from feedbax.persistence.checkpoint_errors import CheckpointCustodyError
 from feedbax.persistence.project_subject import imported_model_reader
+from feedbax.persistence.train_metrics import read_metric_prefix
 
 
 @dataclass(frozen=True)
@@ -156,11 +157,18 @@ def _checkpoint_files(root: Path, checkpoint: PublishedTrainingCheckpoint) -> di
 
 
 def _receipt_objects(completion: Mapping) -> tuple[ContentObjectRef, ...]:
-    return tuple(
+    files = tuple(
         ContentObjectRef((file["sha256"], file["size_bytes"]))
         for file in completion["files"]
         if file["path"] == content_object_relative_path(file["sha256"]).as_posix()
     )
+    if (metrics := completion.get("metrics")) is None:
+        return files
+    history = read_metric_prefix(
+        ImmutableArtifactBlobProvider(Path(completion["manifest_root"])),
+        ContentObjectRef.model_validate(metrics), completed=completion["checkpoint"]["completed_updates"],
+    )
+    return (*files, *history.references)
 
 
 def _train_plan_root(
