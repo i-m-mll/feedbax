@@ -103,6 +103,21 @@ def test_the_subject_documents_or_an_unchanged_variant_give_the_default_ids():
     assert _ids(data) == {"fee": FEE, "check": DEFAULT}
 
 
+def test_renaming_validation_trial_labels_keeps_train_and_evaluate_requests_current():
+    data = _data()
+    expected = _ids(data)
+    assert expected.keys() == {"fee", "check"}
+    task = data["documents"][TASK]["payload"]
+    member = next(iter(task["validation_trials"]))
+    renamed = deepcopy(task)
+    renamed["validation_trials"][member]["label"] = "Evaluation reach"
+    _based(data, "renamed-check-task", renamed, base=TASK)
+    _reads(data, "check", "task", "renamed-check-task")
+    task["validation_trials"][member]["label"] = "Training reach"
+
+    assert _ids(data) == expected
+
+
 def test_an_evaluation_names_the_documents_it_reads_and_reads_its_subjects_as_a_follower():
     data = _data()
     plan = _plan(data)
