@@ -31,8 +31,8 @@ async function open(page: Page, request: APIRequestContext, weight: StoredExpres
 // Catches parts that do not round-trip to the text: a part read from the wrong argument, an edit that writes a draw
 // other than the one shown, and a family change that writes a draw before its parameters are filled.
 test('a draw in the Inspector shows its parts, and an edit of a part writes its text', async ({ page, request }) => {
-  const { inspector, writes, weightOf } = await open(page, request, uniform(0.3, 1));
-  await page.getByRole('tree', { name: 'Objective Terms', exact: true }).getByRole('treeitem').first().click();
+  const { table, inspector, writes, weightOf } = await open(page, request, uniform(0.3, 1));
+  await table.getByRole('row').nth(1).getByRole('rowheader').click();
   await expect(inspector.getByRole('textbox', { name: 'Weight', exact: true })).toHaveValue('U(0.3, 1)');
   await expect(inspector.getByRole('combobox', { name: 'Family', exact: true })).toHaveText('Uniform');
   await expect(inspector.getByRole('textbox', { name: 'Low', exact: true })).toHaveValue('0.3');

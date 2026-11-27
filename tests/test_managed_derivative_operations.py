@@ -4,12 +4,14 @@ import asyncio
 from datetime import timedelta
 import json
 import os
+import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
+from feedbax.project_environment import WorkerRuntime
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import ElementKey, RunKey
@@ -260,7 +262,7 @@ def test_saved_derivative_operations_use_exact_model_task_and_rollout(host, tmp_
     _save_project(folders, project, _project())
     review = folders.read_plan(project, revision=None)
     assert not review.plan.diagnostics, review.plan.diagnostics
-    jobs = JobService(host, registry, quick_duration=timedelta(seconds=60), environment_root=review.project_root)
+    jobs = JobService(host, registry, quick_duration=timedelta(seconds=60), runtime=WorkerRuntime(Path(sys.executable), review.project_root))
     selected = tuple(RunKey("default", step, "default") for step in ("rollout", "fixed", "gain"))
     launch = jobs.admit_plan(folders, review, run_keys=selected, token="derivative-witness")
     assert len(launch.items) == 5, launch

@@ -110,7 +110,7 @@ import {
   jsonPointerPath, StudioStepField, StudioTrainAuthoringForm, SweepFieldItems, useTrainClassFields, useTrainFieldLabels,
 } from './StudioTrainAuthoringForm';
 import {
-  TrialSweepItems, TrialObjectiveInspector, measureAnchor, TrialObjectiveOutline, TrialObjectiveTable, type TrialRuns, TrialTaskForm, TrialTaskInspector, TrialTaskOutline, useTrialAuthoring,
+  TrialSweepItems, TrialObjectiveInspector, measureAnchor, TrialObjectiveTable, type TrialRuns, TrialTaskForm, TrialTaskInspector, TrialTaskOutline, useTrialAuthoring,
   type TrialChangeScope,
 } from './StudioTrialAuthoring';
 import { inGrid, TrialGridInspector } from './task/trialGrid';
@@ -2099,7 +2099,6 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                 onFocused={() => setFieldFocus(undefined)}>
                 <TrialObjectiveTable view={value} commit={scoring} addTerm={train ? undefined : trial.addTerm} selected={term} select={choose(objectiveDocument)} runs={runs} scores={scores} />
               </FocusedFields>),
-              drawer: <TrialObjectiveOutline sections={drawerSections} view={value} commit={scoring} selected={term?.term} select={choose(objectiveDocument)} />,
               inspector: termInspector,
             };
           }
@@ -2215,10 +2214,13 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                     onRemove={applies && !saved.project.sweep ? onCurrentPlan('removeSweepException') : undefined} />}
                   {listedInputs.length > 0 && <ul aria-label={studioName('inputs')}>{listedInputs.map((input) => {
                     const source = input.sourceStepId && plan.steps.find((item) => item.id === input.sourceStepId);
+                    const member = input.id.includes('.');
                     return <li key={input.id}>
                       <InspectorRow onClick={input.sourceStepId ? () => selection.select(selectStep(state, input.sourceStepId!)) : undefined}>
-                        <span className="text-shell-muted">{input.label}</span>
-                        {source && <>{' · '}{source.label}</>}
+                        {step.kind === 'analyze' ? (member && source ? source.label : analyze.inputName(input.id)) : <>
+                          <span className="text-shell-muted">{input.label}</span>
+                          {source && <>{' · '}{source.label}</>}
+                        </>}
                       </InspectorRow>
                       {inputDetail(input)}
                     </li>;

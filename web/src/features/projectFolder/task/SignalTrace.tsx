@@ -1,6 +1,8 @@
 import { holdsMissing, plainText, type ShownText } from '@/components/ui/ShownText';
-import type { ReactNode } from 'react';
-import { studioAccessibleName, studioName, studioUnit } from '@/components/activity/studioVocabulary';
+import { useId, type ReactNode } from 'react';
+import { FieldRow } from '@/components/ui/FieldRow';
+import { studioAccessibleName, studioName } from '@/components/activity/studioVocabulary';
+import { timeText, useTimeUnit } from '@/components/timeline/timeText';
 import { epochBoundaries, type Percentiles, type SignalAggregate, type SignalSteps, type TrialShown } from './trialSample';
 
 const width = 240;
@@ -51,10 +53,22 @@ function Presence({ share }: { share: readonly number[] }) {
   </svg>;
 }
 
+/** The inspector's field of a plot: its label above, and the plot centred beneath it between gutters of equal width. */
+function PlotField({ children }: { children: ReactNode }) {
+  const label = useId();
+  return <FieldRow label={studioName('plot')} labelId={label}>
+    <section aria-labelledby={label} className="grid gap-1">{children}</section>
+  </FieldRow>;
+}
+
+/** The gutters beside a plot: the right one holds its range, the left one balances it. */
+const gutters = 'mx-9';
+
 function Frame({ label, low, high, boundaries, steps, children }: {
   label: ShownText; low: number; high: number; boundaries: readonly number[]; steps: number; children: ReactNode;
 }) {
-  return <div className="grid grid-cols-[minmax(0,1fr)_2.5rem] gap-x-1 text-xs tabular-nums text-shell-muted">
+  return <div className="grid grid-cols-[2rem_minmax(0,1fr)_2rem] gap-x-1 text-xs tabular-nums text-shell-muted">
+    <span aria-hidden="true" />
     <svg role="img" aria-label={studioAccessibleName('plot', plainText(label))} aria-invalid={holdsMissing(label) || undefined} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none"
       className="h-16 w-full text-shell-foreground">
       {boundaries.map((step) => <line key={step} x1={step * width / steps} x2={step * width / steps} y1={0} y2={height}
@@ -68,7 +82,7 @@ function Frame({ label, low, high, boundaries, steps, children }: {
 /** The legend of a signal's components, by line style. */
 function Legend({ count }: { count: number }) {
   if (count < 2) return null;
-  return <div className="flex gap-3 text-xs text-shell-muted">
+  return <div className="flex justify-center gap-3 text-xs text-shell-muted">
     {components.slice(0, count).map((name, index) => <span key={name} className="flex items-center gap-1">
       <svg aria-hidden="true" viewBox="0 0 12 2" className="h-0.5 w-3 text-shell-foreground">
         <line x1={0} x2={12} y1={1} y2={1} stroke="currentColor" strokeWidth={2} strokeDasharray={dashes[index]} />
@@ -78,35 +92,35 @@ function Legend({ count }: { count: number }) {
 }
 
 /** A signal's trace over one sampled trial; absent steps are drawn as absent, not as zero. */
-export function TrialTrace({ label, steps, boundaries, duration }: {
-  label: ShownText; steps: SignalSteps; boundaries: readonly number[]; duration: number;
+export function TrialTrace({ label, steps, boundaries, duration, step }: {
+  label: ShownText; steps: SignalSteps; boundaries: readonly number[]; duration: number; step?: number;
 }) {
   const count = steps.find((value) => value)?.length ?? 1;
   const { low, high } = range(steps.flatMap((value) => value ?? []));
   const y = (value: number) => height - (value - low) / (high - low) * height;
-  return <div className="grid gap-1">
+  return <PlotField>
     <Frame label={label} low={low} high={high} boundaries={boundaries} steps={steps.length}>
       {Array.from({ length: count }, (_, component) => <path key={component} d={path(steps.map((value) => value?.[component] ?? null), y)}
         fill="none" stroke="currentColor" strokeWidth={1.5} strokeDasharray={dashes[component]} vectorEffect="non-scaling-stroke" />)}
     </Frame>
-    <div className="mr-11 grid gap-1">
+    <div className={`${gutters} grid gap-1`}>
       <Presence share={steps.map((value) => value ? 1 : 0)} />
-      <Axis duration={duration} />
+      <Axis duration={duration} step={step} />
     </div>
     <Legend count={count} />
-  </div>;
+  </PlotField>;
 }
 
 /** A signal over a batch: each component's median with its 25–75 and 5–95 percentile bands; presence heavy where every trial has it. */
-export function BatchTrace({ label, aggregate, boundaries, duration }: {
-  label: ShownText; aggregate: SignalAggregate; boundaries: readonly number[]; duration: number;
+export function BatchTrace({ label, aggregate, boundaries, duration, step }: {
+  label: ShownText; aggregate: SignalAggregate; boundaries: readonly number[]; duration: number; step?: number;
 }) {
   const percentiles = aggregate.percentiles;
   const count = percentiles?.find((value) => value)?.length ?? 0;
   const { low, high } = range(percentiles?.flatMap((step) => step?.flatMap((value) => [value[0], value[4]]) ?? []) ?? []);
   const y = (value: number) => height - (value - low) / (high - low) * height;
   const at = (component: number, quantile: number) => percentiles!.map((step) => step?.[component][quantile] ?? null);
-  return <div className="grid gap-1">
+  return <PlotField>
     {count > 0 && <Frame label={label} low={low} high={high} boundaries={boundaries} steps={aggregate.presence.length}>
       {Array.from({ length: count }, (_, component) => <g key={component}>
         <path d={band(at(component, 0), at(component, 4), y)} fill="currentColor" fillOpacity={0.08} />
@@ -115,17 +129,18 @@ export function BatchTrace({ label, aggregate, boundaries, duration }: {
           strokeDasharray={dashes[component]} vectorEffect="non-scaling-stroke" />
       </g>)}
     </Frame>}
-    <div className="mr-11 grid gap-1">
+    <div className={`${gutters} grid gap-1`}>
       <Presence share={aggregate.presence} />
-      <Axis duration={duration} />
+      <Axis duration={duration} step={step} />
     </div>
     <Legend count={count} />
-  </div>;
+  </PlotField>;
 }
 
-function Axis({ duration }: { duration: number }) {
+function Axis({ duration, step }: { duration: number; step?: number }) {
+  const unit = useTimeUnit();
   return <div className="flex justify-between text-xs tabular-nums text-shell-muted" aria-hidden="true">
-    <span>{0}</span><span>{duration} {studioUnit('second')}</span>
+    <span>{timeText(0, step, unit, { bare: true })}</span><span>{timeText(duration, step, unit)}</span>
   </div>;
 }
 
@@ -142,13 +157,13 @@ export function TermTrace({ label, term, shown, stepSeconds }: {
       const values = recorded?.values;
       if (!recorded || !values) return null;
       const steps = values.map((value, step) => recorded.steps[step] ? [value] : null);
-      return <TrialTrace label={label} steps={steps} duration={steps.length * stepSeconds} boundaries={epochBoundaries(shown.record)} />;
+      return <TrialTrace label={label} steps={steps} duration={steps.length * stepSeconds} step={stepSeconds} boundaries={epochBoundaries(shown.record)} />;
     }
     case 'all': {
       const recorded = shown.aggregate.terms?.[term];
       const percentiles = recorded?.percentiles;
       if (!recorded || !percentiles) return null;
-      return <BatchTrace label={label} duration={recorded.steps.length * stepSeconds} boundaries={[]} aggregate={{
+      return <BatchTrace label={label} duration={recorded.steps.length * stepSeconds} step={stepSeconds} boundaries={[]} aggregate={{
         presence: recorded.steps, percentiles: percentiles.map((step) => step && [step]) as (Percentiles[] | null)[],
       }} />;
     }

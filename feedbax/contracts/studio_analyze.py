@@ -11,7 +11,7 @@ from feedbax.contracts.figure_document import ContinuousPalette, OrdinalPalette,
 from feedbax.contracts.jobs import StudioProjectWindowMapProblem, StudioSavedTrainKey
 from feedbax.contracts.operation import DatasetPort, OperationDefinition
 from feedbax.contracts.project import DocumentEdit, Pointer, Sha256
-from feedbax.contracts.project_inputs import NonemptyText, ProjectName
+from feedbax.contracts.project_inputs import DocumentInputReference, NonemptyText, ProjectName, StepReference
 from feedbax.contracts.stored_members import StoredMemberKey
 from feedbax.contracts.studio_project import CreateNamedDocument, StudioProjectFilePatch
 
@@ -23,6 +23,16 @@ class StudioAnalyzeWire(StrictModel):
     element: ProjectName
     role: ProjectName
     source: DatasetSource
+
+
+class StudioAnalyzeDeclare(StrictModel):
+    """Wire ``role`` of the operation ``element`` to an input of the document that the chosen steps bind to
+    ``binding``, declaring the input when none of the role's kind is bound to it."""
+
+    kind: Literal["declare"]
+    element: ProjectName
+    role: ProjectName
+    binding: StepReference | DocumentInputReference
 
 
 class StudioAnalyzeEdit(StrictModel):
@@ -55,7 +65,7 @@ class StudioAnalyzeAddFigureLayer(StrictModel):
 
 
 type StudioAnalyzeChange = Annotated[
-    StudioAnalyzeWire | StudioAnalyzeEdit | StudioAnalyzeRemove | StudioAnalyzeReset | StudioAnalyzeAddFigureLayer,
+    StudioAnalyzeWire | StudioAnalyzeDeclare | StudioAnalyzeEdit | StudioAnalyzeRemove | StudioAnalyzeReset | StudioAnalyzeAddFigureLayer,
     Field(discriminator="kind"),
 ]
 
@@ -94,6 +104,8 @@ class StudioAnalyzeAuthoring(StrictModel):
     """The ports of the run's operation outputs, by element and product, including carried or mapped stack coordinates."""
     sources: dict[ProjectName, dict[ProjectName, list[DatasetSource]]]
     """Compatible inputs and outputs of plannable operations, by receiving element and role."""
+    input_names: dict[ProjectName, NonemptyText] = Field(default_factory=dict)
+    """Each declared input's name: what the step binds it to, or its kind while it is unbound."""
     variables: dict[str, dict[str, list[str]]]
     """Each operation's parameter choices: the matching variables of a dataset selector, and the bound label
     dimensions of a parameter that lists the dimensions a port takes whole."""

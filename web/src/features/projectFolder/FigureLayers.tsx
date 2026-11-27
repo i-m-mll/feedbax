@@ -200,14 +200,14 @@ export function FigureLayers({ figure, values, fields, edit, addLayer, refusal }
       nodes={[
         ...Object.entries(figure.layers).flatMap(([key, item]) => values.layers[key] ? [{
           id: partId({ kind: 'layer', name: key }), name: values.layers[key].name, glyph: markGlyphs[item.mark],
-          trailing: <span>{studioName(item.mark)}</span>,
+          detail: studioName(item.mark),
         }] : []),
         ...Object.keys(scales).map((name) => ({
-          id: partId({ kind: 'scale', name }), name, glyph: <Palette />, trailing: <span>{studioName('colorScale')}</span>,
+          id: partId({ kind: 'scale', name }), name, glyph: <Palette />, detail: studioName('colorScale'),
         })),
         ...Object.entries(figure.layout).map(([key, item]) => ({
           id: partId({ kind: 'panel', name: key }), name: item.title || key, glyph: <LayoutPanelTop />,
-          trailing: <span>{studioName('panel')}</span>,
+          detail: studioName('panel'),
         })),
       ]}
       onSelectedChange={(ids) => { const id = ids.at(-1); setChosen(id === undefined ? undefined : partOf(id)); }}

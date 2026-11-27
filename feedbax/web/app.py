@@ -9,7 +9,6 @@ from functools import partial
 from pathlib import Path
 
 from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
 
 from feedbax.contracts.studio_api import StudioErrorReport
 from feedbax.examples import load_shipped_examples
@@ -40,7 +39,6 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from feedbax.web.services.remote_runs import StudioRemoteRuns
 
-STUDIO_DEV_ORIGINS = ["http://localhost:3008"]
 service_log = logging.getLogger("uvicorn.error")
 
 
@@ -89,7 +87,7 @@ def create_app(
         app.state.job_service = JobService(
             HostClient(), app.state.bootstrap_state.bundle,
             targets=targets, submit_session=submit_session,
-            automatic_run=automatic_run, quick_duration=quick_duration, environment_root=running_environment(),
+            automatic_run=automatic_run, quick_duration=quick_duration,
         )
         app.state.job_activity = JobActivity(app.state.job_service)
         app.state.remote_runs = remote_runs
@@ -130,14 +128,6 @@ def create_app(
         lifespan=_lifespan,
     )
     app.state.project_folders = ProjectFolderService(project_root, load_examples=load_shipped_examples)
-
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=STUDIO_DEV_ORIGINS,
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
 
     app.include_router(graphs.router, prefix="/api/graphs", tags=["graphs"])
     app.include_router(components.router, prefix="/api/components", tags=["components"])
