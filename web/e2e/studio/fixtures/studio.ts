@@ -327,18 +327,19 @@ const pickers = (page: Page) => [
 export type MemberLabels = (where?: string) => Promise<void>;
 
 /**
- * The port names the component types declare, as the Service's component read gives them. A leaf's port is named by
- * its type, not by a member key, so text that shows one is a name even where it equals some member's key.
+ * The port ids the component types register, as the Service's component read gives them, leaving out an id that is
+ * also some port's label. A port is named by its registered label, so text that shows its id is a leak.
  */
-async function typePortNames(origin: string) {
+async function registryPortIds(origin: string) {
   const response = await fetch(`${origin}/api/components`);
   if (!response.ok) throw new Error(`The component read failed: ${response.status} ${await response.text()}`);
   const { data } = await response.json() as ComponentListResponse;
-  return new Set(data.components.flatMap(({ input_ports, output_ports, port_types, dynamic_port_policy }) => [
-    ...input_ports ?? [], ...output_ports ?? [],
-    ...Object.keys(port_types?.inputs ?? {}), ...Object.keys(port_types?.outputs ?? {}),
-    ...dynamic_port_policy?.fixed_input_ports ?? [], ...dynamic_port_policy?.fixed_output_ports ?? [],
-  ]));
+  const types = data.components.flatMap(({ port_types, dynamic_port_policy }) => [
+    ...Object.entries(port_types?.inputs ?? {}), ...Object.entries(port_types?.outputs ?? {}),
+    ...dynamic_port_policy ? [['', dynamic_port_policy.dynamic_port_type] as const] : [],
+  ]);
+  const labels = new Set(types.map(([, { label }]) => label));
+  return new Set(types.map(([id]) => id).filter((id) => id && !labels.has(id)));
 }
 
 /** Reads the snapshots and plans the browser already requested, then checks the visible text in each open Studio page. */
@@ -381,9 +382,8 @@ async function checkMemberLabels({ context, studio }: { context: BrowserContext;
       const shown = url.searchParams.get('project');
       const members = url.origin === studio.origin && shown ? latest.get(shown)?.members : undefined;
       if (!members) continue;
-      ports ??= typePortNames(studio.origin);
-      const declared = await ports;
-      const keys = new Set(members.keys.filter((key) => !declared.has(key)));
+      ports ??= registryPortIds(studio.origin);
+      const keys = new Set([...members.keys, ...[...await ports].filter((id) => !members.labels.has(id))]);
       // A generated id that is also an authored key, such as a plain trial's, is held to the key's rule.
       const ids = [...generated.get(shown!) ?? []].filter((id) => !keys.has(id) && !members.labels.has(id));
       if (!keys.size && !ids.length) continue;

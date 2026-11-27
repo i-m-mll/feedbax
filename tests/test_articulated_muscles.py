@@ -23,8 +23,8 @@ pytestmark = [pytest.mark.optional_mjx, pytest.mark.usefixtures("enable_jax_x64"
 
 class InstantTension(Component):
     ports = Ports(
-        inputs={"excitation": PortType(dtype="scalar")},
-        outputs={"force": PortType(dtype="scalar")},
+        inputs={"excitation": PortType(label="Excitation", dtype="scalar")},
+        outputs={"force": PortType(label="Force", dtype="scalar")},
     )
 
     gain: float

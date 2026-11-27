@@ -45,11 +45,11 @@ class AffineFeedbackController(Component):
 
     ports: ClassVar[Ports] = Ports(
         inputs={
-            "feedback": PortType(dtype="vector"),
-            "reference": PortType(dtype="vector"),
-            "feedforward": PortType(dtype="vector"),
+            "feedback": PortType(label="Feedback", dtype="vector"),
+            "reference": PortType(label="Reference", dtype="vector"),
+            "feedforward": PortType(label="Feedforward", dtype="vector"),
         },
-        outputs={"command": PortType(dtype="vector")},
+        outputs={"command": PortType(label="Command", dtype="vector")},
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         prototype_depends_on_connected_inputs=True,

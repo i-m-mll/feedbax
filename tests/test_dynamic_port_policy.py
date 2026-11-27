@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 import feedbax.contracts as contracts
 from feedbax.component_registry import ComponentRegistry
+from feedbax.compiler.model_ports import ModelRegistryPorts
 from feedbax.contracts.component import (
     COMPONENT_DEFINITION_DYNAMIC_PORT_POLICY_MIGRATION_ID,
     COMPONENT_DEFINITION_PORT_KIND_MIGRATION_ID,
@@ -83,7 +84,7 @@ def test_dynamic_arity_derivation_is_policy_driven_for_external_component() -> N
         fixed_output_ports=["combined"],
         generated_name_template="channel_{index}",
         generated_index_origin=1,
-        dynamic_port_type=PortType(dtype="scalar"),
+        dynamic_port_type=PortType(label="Signal", dtype="scalar"),
     )
 
     assert derive_dynamic_port_layout(policy, {"channels": ["left", "right"]}).model_dump(
@@ -101,7 +102,7 @@ def test_dynamic_port_layout_validation_fails_closed() -> None:
         direction="output",
         fixed_input_ports=["input"],
         generated_name_template="result_{index}",
-        dynamic_port_type=PortType(dtype="vector"),
+        dynamic_port_type=PortType(label="Signal", dtype="vector"),
     )
 
     with pytest.raises(DynamicPortPolicyError, match="dynamic port layout mismatch"):
@@ -113,21 +114,21 @@ def test_dynamic_port_layout_validation_fails_closed() -> None:
         )
 
 
-def test_registry_exports_external_dynamic_port_policy_in_current_definition() -> None:
+def test_external_dynamic_ports_publish_the_declared_labels_after_resizing() -> None:
     module = ModuleType("test_dynamic_policy_owner")
 
     class VariableFanIn(Component):
         fan_in: int = 2
         ports: ClassVar = Ports(
             inputs={},
-            outputs={"output": PortType(dtype="vector")},
+            outputs={"output": PortType(label="Output", dtype="vector")},
             dynamic=DynamicPortPolicy(
                 count_param="fan_in",
                 count_mode="integer",
                 direction="input",
                 fixed_output_ports=["output"],
                 generated_name_template="source_{index}",
-                dynamic_port_type=PortType(dtype="vector"),
+                dynamic_port_type=PortType(label="Incoming sample", dtype="vector"),
             ),
         )
 
@@ -148,6 +149,16 @@ def test_registry_exports_external_dynamic_port_policy_in_current_definition() -
     assert payload["schema_version"] == COMPONENT_DEFINITION_SCHEMA_VERSION
     assert payload["dynamic_port_policy"]["count_param"] == "fan_in"
     assert ComponentDefinition.model_validate(payload) == definition
+    assert payload["port_types"]["inputs"]["source_0"]["label"] == "Incoming sample 1"
+    occurrence = {"type": definition.name, "fields": {}, "port_counts": {"fan_in": 3}}
+    port = ModelRegistryPorts(registry).port(occurrence, "input", "source_2")
+    assert port is not None and port.label == "Incoming sample 3"
+
+
+@pytest.mark.parametrize("label", [{}, {"label": "  "}])
+def test_plugin_cannot_declare_a_port_without_a_label(label) -> None:
+    with pytest.raises(ValidationError, match="label"):
+        PortType(dtype="vector", **label)
 
 
 def test_component_definition_v2_migrates_to_optional_dynamic_port_policy() -> None:
@@ -188,7 +199,7 @@ def test_policy_rejects_invalid_fixed_port_names(
             direction="output",
             fixed_input_ports=fixed_input_ports,
             generated_name_template="out_{index}",
-            dynamic_port_type=PortType(dtype="vector"),
+            dynamic_port_type=PortType(label="Signal", dtype="vector"),
         )
 
 
@@ -215,7 +226,7 @@ def test_policy_rejects_non_declarative_generated_name_templates(template: str) 
             count_mode="integer",
             direction="output",
             generated_name_template=template,
-            dynamic_port_type=PortType(dtype="vector"),
+            dynamic_port_type=PortType(label="Signal", dtype="vector"),
         )
 
 
@@ -226,7 +237,7 @@ def test_derivation_rejects_generated_fixed_name_collision() -> None:
         direction="input",
         fixed_input_ports=("in_0",),
         generated_name_template="in_{index}",
-        dynamic_port_type=PortType(dtype="vector"),
+        dynamic_port_type=PortType(label="Signal", dtype="vector"),
     )
 
     with pytest.raises(DynamicPortPolicyError, match="collide with fixed input"):
@@ -239,7 +250,7 @@ def test_derivation_defensively_rejects_duplicate_generated_names() -> None:
         count_mode="integer",
         direction="output",
         generated_name_template="out_{index}",
-        dynamic_port_type=PortType(dtype="vector"),
+        dynamic_port_type=PortType(label="Signal", dtype="vector"),
     ).model_copy(update={"generated_name_template": "same"})
 
     with pytest.raises(DynamicPortPolicyError, match="must be unique"):
@@ -252,7 +263,7 @@ def test_derivation_wraps_bypassed_template_formatting_errors() -> None:
         count_mode="integer",
         direction="output",
         generated_name_template="out_{index}",
-        dynamic_port_type=PortType(dtype="vector"),
+        dynamic_port_type=PortType(label="Signal", dtype="vector"),
     ).model_copy(update={"generated_name_template": None})
 
     with pytest.raises(DynamicPortPolicyError, match="only unformatted"):
@@ -276,7 +287,7 @@ def test_integer_count_derivation_rejects_invalid_values(
         count_mode="integer",
         direction="output",
         generated_name_template="out_{index}",
-        dynamic_port_type=PortType(dtype="vector"),
+        dynamic_port_type=PortType(label="Signal", dtype="vector"),
     )
 
     with pytest.raises(DynamicPortPolicyError, match=message):
@@ -290,7 +301,7 @@ def test_sequence_count_derivation_rejects_non_sequences(value: Any) -> None:
         count_mode="sequence_length",
         direction="output",
         generated_name_template="out_{index}",
-        dynamic_port_type=PortType(dtype="vector"),
+        dynamic_port_type=PortType(label="Signal", dtype="vector"),
     )
 
     with pytest.raises(DynamicPortPolicyError, match="must be a sequence"):
@@ -304,7 +315,7 @@ def test_count_derivation_enforces_minimum() -> None:
         direction="output",
         generated_name_template="out_{index}",
         minimum_count=2,
-        dynamic_port_type=PortType(dtype="vector"),
+        dynamic_port_type=PortType(label="Signal", dtype="vector"),
     )
 
     with pytest.raises(DynamicPortPolicyError, match="minimum is 2"):

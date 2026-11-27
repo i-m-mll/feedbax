@@ -16,7 +16,6 @@ from feedbax.contracts.domain import ACAUSAL_DOMAIN_ID
 from feedbax.contracts.acausal_interface import (
     conserving_port_type,
     signal_port_type,
-    FORCE_PAYLOAD,
 )
 
 
@@ -26,7 +25,7 @@ class ActuationInput(ComponentOwner):
 
     __post_init__ = validate_configuration
     component_options = ComponentOptions(domain=ACAUSAL_DOMAIN_ID)
-    ports = Ports({"u": FORCE_PAYLOAD.port_type(), "flange": conserving_port_type()}, {})
+    ports = Ports({"u": signal_port_type("Actuation"), "flange": conserving_port_type(label="Flange")}, {})
     port_name: str = "u"
     order: int = 0
     source_kind: Literal[
@@ -66,7 +65,7 @@ class SensorOutput(ComponentOwner):
     __post_init__ = validate_configuration
     component_options = ComponentOptions(domain=ACAUSAL_DOMAIN_ID)
     ports = Ports(
-        {"flange": conserving_port_type()}, {"y": signal_port_type()},
+        {"flange": conserving_port_type(label="Flange")}, {"y": signal_port_type("Measurement")},
         output_leaves=_sensor_signals,
     )
     port_name: str = "y"
@@ -83,6 +82,6 @@ class BoundaryPort(ComponentOwner):
 
     __post_init__ = validate_configuration
     component_options = ComponentOptions(domain=ACAUSAL_DOMAIN_ID)
-    ports = Ports({"flange": conserving_port_type()}, {})
+    ports = Ports({"flange": conserving_port_type(label="Flange")}, {})
     port_name: str = "port"
     order: int = 0

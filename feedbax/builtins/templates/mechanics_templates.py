@@ -214,6 +214,7 @@ class TwoLinkArm6MuscleConfig(_SolverConfig):
 class MassSpringDamper(GraphTemplate):
     """Executable grounded mass-spring-damper mechanics interior."""
 
+    output_port_labels = {"position": "Position", "velocity": "Velocity"}
     config = MassSpringDamperConfig
     component_options = ComponentOptions(
         domain=MECHANICS_DOMAIN_ID,
@@ -231,6 +232,8 @@ class MassSpringDamper(GraphTemplate):
 class PointMassWithMuscles(GraphTemplate):
     """Point mass driven by one antagonistic muscle pair."""
 
+    input_port_labels = {"flexor": "Flexor activation", "extensor": "Extensor activation"}
+    output_port_labels = {"position": "Position", "velocity": "Velocity"}
     config = PointMassWithMusclesConfig
     component_options = ComponentOptions(
         domain=MECHANICS_DOMAIN_ID,
@@ -248,6 +251,8 @@ class PointMassWithMuscles(GraphTemplate):
 class TwoLinkArm6Muscle(GraphTemplate):
     """Editable planar multibody arm with six rigid-tendon muscle paths."""
 
+    input_port_labels = {"excitation": "Excitation"}
+    output_port_labels = {"effector": "Effector", "state": "State"}
     config = TwoLinkArm6MuscleConfig
     component_options = ComponentOptions(
         domain=MECHANICS_DOMAIN_ID,

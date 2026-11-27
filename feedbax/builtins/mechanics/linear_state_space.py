@@ -179,8 +179,8 @@ class LinearStateSpacePlant(Component):
 
     model_facts = ModelFacts(states=(_PLANT_STATE,))
     ports = Ports(
-        inputs={"force": PortType(dtype="vector"), "epsilon": PortType(dtype="vector")},
-        outputs={"effector": PortType(dtype="state"), "state": PortType(dtype="vector")},
+        inputs={"force": PortType(label="Force", dtype="vector"), "epsilon": PortType(label="Disturbance", dtype="vector")},
+        outputs={"effector": PortType(label="Effector", dtype="state"), "state": PortType(label="State", dtype="vector")},
     )
     config_bindings = (ConfigBinding(path="state_index.init.vector", name="initial_state"),)
     component_options = ComponentOptions(
