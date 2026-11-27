@@ -2199,6 +2199,11 @@ export interface DomainCompileReport {
   summary?: Record<string, number>;
 }
 
+export interface ComponentHeadline {
+  name: string;
+  field?: string | null;
+}
+
 export interface ComponentDefinition {
   schema_id?: "feedbax.spec.component_definition";
   schema_version?: "feedbax.spec.component_definition.v4";
@@ -2887,6 +2892,11 @@ export type AuthoredFileAddress = {
   "id": string;
 };
 
+export type AuthoringRegistry_StudioAuthoringDeclaration_ = {
+  "entries": Array<StudioAuthoringDeclaration>;
+  "origins": Record<string, StudioAuthoringOrigin>;
+};
+
 export type Axis = NamedAxis | InputAxis | ListedAxis | RangeAxis | SampledAxis | CheckpointRuleAxis | SetAxis;
 
 export type AxisCondition = {
@@ -3021,11 +3031,6 @@ export type ColorEncoding = {
 };
 
 export type Combination = "cross" | "zip" | ManualCombination | GroupCombination;
-
-export type ComponentHeadline = {
-  "name": string;
-  "field"?: string | null;
-};
 
 export type ComputationChange = DriverChanged | StartsChanged | ProgramsChanged | StepCountChanged;
 
@@ -4785,29 +4790,42 @@ export type StudioAnalyzeWire = {
 export type StudioAuthoredDeclaration = {
   "revision": Sha256;
   "authored_revision": Sha256;
+};
+
+export type StudioAuthoredFile = {
+  "address": ReplayFileAddress | ReplayDeclarationAddress;
+  "revision": Sha256;
   "data": string;
 };
 
-export type StudioAuthoredDocumentFamily = {
-  "schema_id": string | null;
-  "payload_schema": Record<string, JsonValue>;
+export type StudioAuthoredFileRead = {
+  "address": ReplayFileAddress | ReplayDeclarationAddress;
+  "revision": Sha256;
 };
 
 export type StudioAuthoredFileRevision = {
   "address": AuthoredFileAddress;
   "revision": Sha256;
-  "data"?: string | null;
+};
+
+export type StudioAuthoredFileRevisionsUnavailable = {
+  "code": "file_revision_unavailable";
+  "addresses": Array<ReplayFileAddress | ReplayDeclarationAddress>;
+};
+
+export type StudioAuthoredFiles = {
+  "files": Array<StudioAuthoredFile>;
+};
+
+export type StudioAuthoredFilesRead = {
+  "files": Array<StudioAuthoredFileRead>;
 };
 
 export type StudioAuthoringCatalog = {
-  "project_grammar": Record<string, JsonValue>;
-  "step_grammar": Record<string, JsonValue>;
-  "step_payloads": Record<string, Record<string, JsonValue>>;
-  "document_families": Record<string, StudioAuthoredDocumentFamily>;
-  "registries": Record<string, StudioAuthoringRegistry>;
   "step_inputs": Record<string, Record<string, InputRole>>;
   "analyze_inputs": Record<string, InputRole>;
   "tasks": StudioTaskCatalog;
+  "registries": StudioAuthoringRegistries;
 };
 
 export type StudioAuthoringChange = {
@@ -4854,9 +4872,11 @@ export type StudioAuthoringOrigin = {
   "version": string;
 };
 
-export type StudioAuthoringRegistry = {
-  "entries": Array<ComponentDefinition | OperationDefinition | StudioAuthoringDeclaration | FunctionInfo>;
-  "origins": Record<string, StudioAuthoringOrigin>;
+export type StudioAuthoringRegistries = {
+  "training_methods": AuthoringRegistry_StudioAuthoringDeclaration_;
+  "synthesis_methods": AuthoringRegistry_StudioAuthoringDeclaration_;
+  "python_tasks": AuthoringRegistry_StudioAuthoringDeclaration_;
+  "figure_templates": AuthoringRegistry_StudioAuthoringDeclaration_;
 };
 
 export type StudioAuthoringSequence = {
@@ -10566,6 +10586,15 @@ export const DomainCompileReportSchema: z.ZodType<DomainCompileReport> = z.lazy(
     })
 ) as unknown as z.ZodType<DomainCompileReport>;
 
+export const ComponentHeadlineSchema: z.ZodType<ComponentHeadline> = z.lazy(() =>
+  z
+    .object({
+      "name": z.string(),
+      "field": z.string().nullable().optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<ComponentHeadline>;
+
 export const ComponentDefinitionSchema: z.ZodType<ComponentDefinition> = z.lazy(() =>
   z
     .object({
@@ -11654,6 +11683,13 @@ export const AuthoredFileAddressSchema: z.ZodType<AuthoredFileAddress> = z.lazy(
   }).strict()
 ) as unknown as z.ZodType<AuthoredFileAddress>;
 
+export const AuthoringRegistry_StudioAuthoringDeclaration_Schema: z.ZodType<AuthoringRegistry_StudioAuthoringDeclaration_> = z.lazy(() =>
+  z.object({
+    "entries": z.array(StudioAuthoringDeclarationSchema),
+    "origins": z.record(z.string(), StudioAuthoringOriginSchema),
+  }).strict()
+) as unknown as z.ZodType<AuthoringRegistry_StudioAuthoringDeclaration_>;
+
 export const AxisSchema: z.ZodType<Axis> = z.lazy(() =>
   z.union([NamedAxisSchema, InputAxisSchema, ListedAxisSchema, RangeAxisSchema, SampledAxisSchema, CheckpointRuleAxisSchema, SetAxisSchema])
 ) as unknown as z.ZodType<Axis>;
@@ -11842,13 +11878,6 @@ export const ColorEncodingSchema: z.ZodType<ColorEncoding> = z.lazy(() =>
 export const CombinationSchema: z.ZodType<Combination> = z.lazy(() =>
   z.union([z.union([z.literal("cross"), z.literal("zip")]), ManualCombinationSchema, GroupCombinationSchema])
 ) as unknown as z.ZodType<Combination>;
-
-export const ComponentHeadlineSchema: z.ZodType<ComponentHeadline> = z.lazy(() =>
-  z.object({
-    "name": z.string(),
-    "field": z.union([z.string(), z.null()]).optional(),
-  }).strict()
-) as unknown as z.ZodType<ComponentHeadline>;
 
 export const ComputationChangeSchema: z.ZodType<ComputationChange> = z.lazy(() =>
   z.union([DriverChangedSchema, StartsChangedSchema, ProgramsChangedSchema, StepCountChangedSchema])
@@ -14243,35 +14272,56 @@ export const StudioAuthoredDeclarationSchema: z.ZodType<StudioAuthoredDeclaratio
   z.object({
     "revision": Sha256Schema,
     "authored_revision": Sha256Schema,
-    "data": z.string(),
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoredDeclaration>;
 
-export const StudioAuthoredDocumentFamilySchema: z.ZodType<StudioAuthoredDocumentFamily> = z.lazy(() =>
+export const StudioAuthoredFileSchema: z.ZodType<StudioAuthoredFile> = z.lazy(() =>
   z.object({
-    "schema_id": z.union([z.string(), z.null()]),
-    "payload_schema": z.record(z.string(), jsonValueSchema),
+    "address": z.union([ReplayFileAddressSchema, ReplayDeclarationAddressSchema]),
+    "revision": Sha256Schema,
+    "data": z.string(),
   }).strict()
-) as unknown as z.ZodType<StudioAuthoredDocumentFamily>;
+) as unknown as z.ZodType<StudioAuthoredFile>;
+
+export const StudioAuthoredFileReadSchema: z.ZodType<StudioAuthoredFileRead> = z.lazy(() =>
+  z.object({
+    "address": z.union([ReplayFileAddressSchema, ReplayDeclarationAddressSchema]),
+    "revision": Sha256Schema,
+  }).strict()
+) as unknown as z.ZodType<StudioAuthoredFileRead>;
 
 export const StudioAuthoredFileRevisionSchema: z.ZodType<StudioAuthoredFileRevision> = z.lazy(() =>
   z.object({
     "address": AuthoredFileAddressSchema,
     "revision": Sha256Schema,
-    "data": z.union([z.string(), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoredFileRevision>;
 
+export const StudioAuthoredFileRevisionsUnavailableSchema: z.ZodType<StudioAuthoredFileRevisionsUnavailable> = z.lazy(() =>
+  z.object({
+    "code": z.literal("file_revision_unavailable"),
+    "addresses": z.array(z.union([ReplayFileAddressSchema, ReplayDeclarationAddressSchema])).min(1),
+  }).strict()
+) as unknown as z.ZodType<StudioAuthoredFileRevisionsUnavailable>;
+
+export const StudioAuthoredFilesSchema: z.ZodType<StudioAuthoredFiles> = z.lazy(() =>
+  z.object({
+    "files": z.array(StudioAuthoredFileSchema).min(1),
+  }).strict()
+) as unknown as z.ZodType<StudioAuthoredFiles>;
+
+export const StudioAuthoredFilesReadSchema: z.ZodType<StudioAuthoredFilesRead> = z.lazy(() =>
+  z.object({
+    "files": z.array(StudioAuthoredFileReadSchema).min(1),
+  }).strict()
+) as unknown as z.ZodType<StudioAuthoredFilesRead>;
+
 export const StudioAuthoringCatalogSchema: z.ZodType<StudioAuthoringCatalog> = z.lazy(() =>
   z.object({
-    "project_grammar": z.record(z.string(), jsonValueSchema),
-    "step_grammar": z.record(z.string(), jsonValueSchema),
-    "step_payloads": z.record(z.string(), z.record(z.string(), jsonValueSchema)),
-    "document_families": z.record(z.string(), StudioAuthoredDocumentFamilySchema),
-    "registries": z.record(z.string(), StudioAuthoringRegistrySchema),
     "step_inputs": z.record(z.string(), z.record(z.string(), InputRoleSchema)),
     "analyze_inputs": z.record(z.string(), InputRoleSchema),
     "tasks": StudioTaskCatalogSchema,
+    "registries": StudioAuthoringRegistriesSchema,
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoringCatalog>;
 
@@ -14333,12 +14383,14 @@ export const StudioAuthoringOriginSchema: z.ZodType<StudioAuthoringOrigin> = z.l
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoringOrigin>;
 
-export const StudioAuthoringRegistrySchema: z.ZodType<StudioAuthoringRegistry> = z.lazy(() =>
+export const StudioAuthoringRegistriesSchema: z.ZodType<StudioAuthoringRegistries> = z.lazy(() =>
   z.object({
-    "entries": z.array(z.union([ComponentDefinitionSchema, OperationDefinitionSchema, StudioAuthoringDeclarationSchema, FunctionInfoSchema])),
-    "origins": z.record(z.string(), StudioAuthoringOriginSchema),
+    "training_methods": AuthoringRegistry_StudioAuthoringDeclaration_Schema,
+    "synthesis_methods": AuthoringRegistry_StudioAuthoringDeclaration_Schema,
+    "python_tasks": AuthoringRegistry_StudioAuthoringDeclaration_Schema,
+    "figure_templates": AuthoringRegistry_StudioAuthoringDeclaration_Schema,
   }).strict()
-) as unknown as z.ZodType<StudioAuthoringRegistry>;
+) as unknown as z.ZodType<StudioAuthoringRegistries>;
 
 export const StudioAuthoringSequenceSchema: z.ZodType<StudioAuthoringSequence> = z.lazy(() =>
   z.object({
@@ -16375,7 +16427,10 @@ export const contractSchemas = {
   AuthoredFileAddress: AuthoredFileAddressSchema,
   RemoveProjectValue: RemoveProjectValueSchema,
   SetProjectValue: SetProjectValueSchema,
+  StudioAuthoredFileRevisionsUnavailable: StudioAuthoredFileRevisionsUnavailableSchema,
   StudioAuthoredFileRevision: StudioAuthoredFileRevisionSchema,
+  StudioAuthoredFiles: StudioAuthoredFilesSchema,
+  StudioAuthoredFilesRead: StudioAuthoredFilesReadSchema,
   StudioMemberCommand: StudioMemberCommandSchema,
   StudioMemberCommandResult: StudioMemberCommandResultSchema,
   StudioMemberName: StudioMemberNameSchema,
@@ -16584,7 +16639,10 @@ export interface ContractTypeMap {
   AuthoredFileAddress: AuthoredFileAddress;
   RemoveProjectValue: RemoveProjectValue;
   SetProjectValue: SetProjectValue;
+  StudioAuthoredFileRevisionsUnavailable: StudioAuthoredFileRevisionsUnavailable;
   StudioAuthoredFileRevision: StudioAuthoredFileRevision;
+  StudioAuthoredFiles: StudioAuthoredFiles;
+  StudioAuthoredFilesRead: StudioAuthoredFilesRead;
   StudioMemberCommand: StudioMemberCommand;
   StudioMemberCommandResult: StudioMemberCommandResult;
   StudioMemberName: StudioMemberName;

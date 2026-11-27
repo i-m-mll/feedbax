@@ -659,7 +659,7 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(host, tm
         assert next(row["label"] for row in projection["task_signals"] if row["id"] == "target_pos") == "Aim"
         jobs_before_undo = {job["id"] for job in host.jobs(project=project_id)}
         expect(client.post(f"{path}/history/replay", json=_replay_body(
-            snapshot, original_snapshot, ("document", "point-mass"),
+            client, snapshot, original_snapshot, ("document", "point-mass"), url=path,
         )))
         undone = expect(client.get(path))
         changed = undone["revision"]
@@ -716,7 +716,7 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(host, tm
 
         monkeypatch.setattr(ProjectValidity, "inspect", inspect_with_changed_train_source)
         expect(client.post(f"{path}/history/replay", json=_replay_body(
-            undone, snapshot, ("document", "point-mass"),
+            client, undone, snapshot, ("document", "point-mass"), url=path,
         )))
         restored_revision = expect(client.get(path))["revision"]
         assert restored_revision == revision

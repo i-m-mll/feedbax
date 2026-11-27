@@ -9,6 +9,9 @@ import type {
   ModelEditResponse,
   ModelUndoRequest,
   PresentationDocument,
+  StudioAuthoredFileRevisionsUnavailable,
+  StudioAuthoredFiles,
+  StudioAuthoredFilesRead,
   StudioMemberCommand,
   StudioMemberCommandResult,
   StudioMemberName,
@@ -35,6 +38,9 @@ import type { ModelChange } from '@/features/projectWindow/elementSelection';
 
 export interface ProjectEditTransport {
   read: (id: string, signal?: AbortSignal) => Promise<StudioProjectDocument>;
+  readFiles: (
+    id: string, body: StudioAuthoredFilesRead, signal?: AbortSignal,
+  ) => Promise<StudioAuthoredFiles | StudioAuthoredFileRevisionsUnavailable>;
   write: (id: string, body: StudioProjectPatch | StudioProjectPatchBatch, signal?: AbortSignal) => Promise<StudioProjectSnapshot>;
   replay: (id: string, body: StudioProjectReplay, signal?: AbortSignal) => Promise<StudioProjectSnapshot>;
   rename: (id: string, body: StudioProjectRename, signal?: AbortSignal) => Promise<StudioProjectDocument>;
@@ -105,6 +111,8 @@ interface History {
 interface OutsideBurst {
   readonly before: StudioProjectSnapshot;
   readonly history: History;
+  /** The bytes of `before`'s files read so far, by address and revision. */
+  readonly bytes: Map<string, string>;
 }
 
 /** How a queued edit ended: on disk, refused with the save's error, or discarded for the disk's version. */
@@ -231,43 +239,78 @@ function authoredFileContent(project: AuthoredProject, { kind, id }: ReplayFile[
   return JSON.stringify(file);
 }
 
-function changedFiles(
-  name: string, before: StudioProjectSnapshot, after: StudioProjectSnapshot, withPresentation = false,
-): ReplayGesture | null {
+type ReadFiles = (body: StudioAuthoredFilesRead) => Promise<StudioAuthoredFiles | StudioAuthoredFileRevisionsUnavailable>;
+
+/** A file revision an Undo entry restores: the revision whose bytes are read, and the one a replay expects to find. */
+interface ChangedSide {
+  readonly read: string;
+  readonly revision: string;
+  readonly content?: string;
+}
+
+interface ChangedFile {
+  readonly address: ReplayFile['address'];
+  readonly from: ChangedSide | null;
+  readonly to: ChangedSide | null;
+}
+
+const revisionKey = (address: ReplayFile['address'], revision: string) => `${addressKey(address)}@${revision}`;
+
+/**
+ * The Undo entry from `before` to `after`, with the bytes of each changed file read in one request, or null when an
+ * entry cannot restore them. `known` holds bytes of `before` already read, and gains the ones this read.
+ */
+async function changedFiles(
+  readFiles: ReadFiles, name: string, before: StudioProjectSnapshot, after: StudioProjectSnapshot,
+  withPresentation = false, known = new Map<string, string>(),
+): Promise<ReplayGesture | null> {
   const previous = new Map(before.file_revisions.map((file) => [addressKey(file.address), file]));
   const current = new Map(after.file_revisions.map((file) => [addressKey(file.address), file]));
-  const undo: ReplayTarget[] = [];
-  const redo: ReplayTarget[] = [];
+  const changes: ChangedFile[] = [];
   for (const key of new Set([...previous.keys(), ...current.keys()])) {
     const from = previous.get(key);
     const to = current.get(key);
     if (from?.revision === to?.revision) continue;
     const { kind, id } = (to ?? from)!.address;
-    if (kind === 'presentation' || kind === 'declaration' ||
-        (from && from.data == null) || (to && to.data == null)) return null;
+    if (kind === 'presentation' || kind === 'declaration') return null;
     const address = { kind, id };
-    undo.push({
-      address, data: from?.data ?? null, revision: from?.revision ?? null,
-      content: authoredFileContent(before.project, address),
-    });
-    redo.push({
-      address, data: to?.data ?? null, revision: to?.revision ?? null,
-      content: authoredFileContent(after.project, address),
-    });
+    const side = (file: typeof from, project: AuthoredProject) => file
+      ? { read: file.revision, revision: file.revision, content: authoredFileContent(project, address) } : null;
+    changes.push({ address, from: side(from, before.project), to: side(to, after.project) });
   }
   if (before.declaration?.authored_revision !== after.declaration?.authored_revision) {
     if (!before.declaration || !after.declaration) return null;
-    const target = ({ data, authored_revision }: NonNullable<StudioProjectSnapshot['declaration']>) =>
-      ({ address: declarationAddress, data, revision: authored_revision });
-    undo.push(target(before.declaration));
-    redo.push(target(after.declaration));
+    const side = ({ revision, authored_revision }: NonNullable<StudioProjectSnapshot['declaration']>) =>
+      ({ read: revision, revision: authored_revision });
+    changes.push({ address: declarationAddress, from: side(before.declaration), to: side(after.declaration) });
   }
-  if (!withPresentation || before.presentation_revision === after.presentation_revision) return { name, undo, redo };
-  if (!before.presentation || !after.presentation) return null;
+  const placement = withPresentation && before.presentation_revision !== after.presentation_revision;
+  if (placement && (!before.presentation || !after.presentation)) return null;
+
+  const bytes = new Map(known);
+  const wanted = new Map(changes.flatMap(({ address, from, to }) => [from, to].flatMap((side) =>
+    side && !bytes.has(revisionKey(address, side.read)) ? [[revisionKey(address, side.read), { address, revision: side.read }]] : [])));
+  if (wanted.size) {
+    const read = await readFiles({ files: [...wanted.values()] });
+    if ('code' in read) return null;
+    for (const { address, revision, data } of read.files) bytes.set(revisionKey(address, revision), data);
+  }
+  const target = (address: ReplayFile['address'], side: ChangedSide | null): ReplayTarget => {
+    if (!side) return { address, data: null, revision: null };
+    const data = bytes.get(revisionKey(address, side.read));
+    if (data === undefined) throw new Error('The Service did not return a requested file revision.');
+    return { address, data, revision: side.revision, ...(side.content === undefined ? {} : { content: side.content }) };
+  };
+  for (const { address, from } of changes) {
+    if (from) known.set(revisionKey(address, from.read), target(address, from).data!);
+  }
+  const undo = changes.map(({ address, from }) => target(address, from));
+  const redo = changes.map(({ address, to }) => target(address, to));
+  if (!placement) return { name, undo, redo };
   return {
     name, undo, redo, presentation: {
-      undo: { revision: before.presentation_revision, document: before.presentation },
-      redo: { revision: after.presentation_revision, document: after.presentation },
+      undo: { revision: before.presentation_revision, document: before.presentation! },
+      redo: { revision: after.presentation_revision, document: after.presentation! },
     },
   };
 }
@@ -295,13 +338,12 @@ function replayObserved(
   const expected = new Map(before.file_revisions.map(({ address, revision }) => [addressKey(address), revision]));
   const actual = new Map(observed.file_revisions.map((file) => [addressKey(file.address), file]));
   let declaration = before.declaration?.authored_revision;
-  for (const { address, data, revision } of targets) {
+  for (const { address, revision } of targets) {
     if (address.kind === 'declaration') {
       declaration = revision ?? undefined;
     } else {
       const key = addressKey(address);
-      const file = actual.get(key);
-      if (data === null ? file !== undefined : file?.data !== data) return false;
+      if ((actual.get(key)?.revision ?? null) !== revision) return false;
       expected.delete(key);
       actual.delete(key);
     }
@@ -403,6 +445,14 @@ export class ProjectEditController {
   }
 
   private get saved() { return this.document.snapshot; }
+
+  private changedFiles(
+    name: string, before: StudioProjectSnapshot, after: StudioProjectSnapshot, withPresentation = false,
+    known?: Map<string, string>,
+  ) {
+    const read: ReadFiles = (body) => this.transport.readFiles(before.project_id, body, this.signal);
+    return changedFiles(read, name, before, after, withPresentation, known);
+  }
 
   get signal() { return this.abort.signal; }
 
@@ -516,7 +566,7 @@ export class ProjectEditController {
       if (result.status === 'applied') {
         // An edit that wrote more than the shown document's file has no token; its entry is the files it changed.
         const gesture = typeof result.undo_token === 'string' ? { name, document, token: result.undo_token }
-          : changedFiles(name, before, result.snapshot, true);
+          : await this.changedFiles(name, before, result.snapshot, true);
         this.adopt({ ...this.document, snapshot: result.snapshot },
           gesture ? moveHistory(this.savedHistory, gesture, 'edit') : this.savedHistory);
       }
@@ -611,7 +661,7 @@ export class ProjectEditController {
             created: [...created],
             files: [...edit.files],
           }, this.signal);
-          const gesture = changedFiles(name, before, latest, true);
+          const gesture = await this.changedFiles(name, before, latest, true);
           if (!gesture) throw new ProjectEditConflictError();
           this.adopt({ ...this.document, snapshot: latest }, moveHistory(this.savedHistory, gesture, 'edit'));
         });
@@ -654,8 +704,8 @@ export class ProjectEditController {
   private async recordWithFollowing(
     name: string, before: StudioProjectSnapshot, done: StudioProjectSnapshot, use?: FollowingEdits,
   ): Promise<StudioProjectSnapshot> {
-    const record = (latest: StudioProjectSnapshot) => {
-      const gesture = changedFiles(name, before, latest, true);
+    const record = async (latest: StudioProjectSnapshot) => {
+      const gesture = await this.changedFiles(name, before, latest, true);
       if (!gesture) throw new ProjectEditConflictError();
       this.adopt({ ...this.document, snapshot: latest }, moveHistory(this.savedHistory, gesture, 'edit'));
     };
@@ -667,10 +717,10 @@ export class ProjectEditController {
       }
       this.signal.throwIfAborted();
     } catch (error) {
-      record(done);
+      await record(done);
       throw error;
     }
-    record(latest);
+    await record(latest);
     return latest;
   }
 
@@ -765,7 +815,7 @@ export class ProjectEditController {
         throw error;
       }
       this.abort.signal.throwIfAborted();
-      this.receive(result, created, true);
+      await this.receive(result, created, true);
       return result;
     });
   }
@@ -988,7 +1038,11 @@ export class ProjectEditController {
     this.publish();
   }
 
-  private receive(document: StudioProjectDocument, created?: NamedFileCreation, authored = false) {
+  /**
+   * Takes `document` as the saved project. An outside change is taken with its Undo entry once the entry's bytes are
+   * read, unless a newer revision was observed meanwhile, which supersedes it.
+   */
+  private async receive(document: StudioProjectDocument, created?: NamedFileCreation, authored = false): Promise<void> {
     const { snapshot: latest } = document;
     const unchanged = unchangedFiles(this.saved, latest);
     const added = created && isAcknowledgedAddition(this.saved, latest, unchanged, [created]);
@@ -1042,8 +1096,11 @@ export class ProjectEditController {
         this.savedHistory, unchanged, declarationUnchanged,
       ));
     } else {
-      const burst = this.outsideBurst ?? { before: this.saved, history: this.savedHistory };
-      const gesture = changedFiles(studioName('outsideChange'), burst.before, latest);
+      const burst = this.outsideBurst ?? { before: this.saved, history: this.savedHistory, bytes: new Map() };
+      this.outsideBurst = burst;
+      const gesture = await this.changedFiles(studioName('outsideChange'), burst.before, latest, false, burst.bytes);
+      if (this.observation && !versionsMatch(this.observation, latest)) return;
+      if (this.outsideBurst !== burst || this.queued.length) return this.receive(document, created, authored);
       if (!gesture) {
         this.adopt(document, withoutChangedFiles(this.savedHistory, unchanged, declarationUnchanged));
         return;
@@ -1058,7 +1115,7 @@ export class ProjectEditController {
   private async refresh(created?: NamedFileCreation) {
     try {
       const latest = await this.read();
-      this.receive(latest, created);
+      await this.receive(latest, created);
       return latest;
     } catch (error) {
       this.error = error;

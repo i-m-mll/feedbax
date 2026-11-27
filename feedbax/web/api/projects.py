@@ -32,6 +32,9 @@ from feedbax.contracts.studio_authoring import (
     StudioTrainStartRequest,
 )
 from feedbax.contracts.studio_project import (
+    StudioAuthoredFileRevisionsUnavailable,
+    StudioAuthoredFiles,
+    StudioAuthoredFilesRead,
     StudioMemberCommand,
     StudioMemberCommandResult,
     StudioMemberName,
@@ -66,6 +69,7 @@ from feedbax.contracts.studio_scene import (
 from feedbax.contracts.studio_field import ModelFieldRequest, ModelFieldResponse, TrainFieldRequest, TrainFieldResponse
 from feedbax.web.services.project_folder import (
     ProjectFileExists,
+    ProjectFileRevisionUnavailable,
     ProjectFolderInvalid,
     ProjectFolderNotFound,
     ProjectFolderService,
@@ -96,6 +100,9 @@ def _project_response[Result](response: Response, operation: Callable[[], Result
             detail={"code": "authored_file_exists", "message": f"An authored file already exists at {exc}."},
             headers=_NO_STORE,
         ) from exc
+    except ProjectFileRevisionUnavailable as exc:
+        detail = StudioAuthoredFileRevisionsUnavailable(code="file_revision_unavailable", addresses=exc.addresses)
+        raise HTTPException(409, detail=detail.model_dump(mode="json"), headers=_NO_STORE) from exc
     except OSError as exc:
         raise HTTPException(
             503,
@@ -118,11 +125,9 @@ def read_authoring_surface(request: Request, response: Response) -> StudioAuthor
 
 @router.get("/authoring/catalog")
 def read_authoring_catalog(request: Request, response: Response) -> StudioAuthoringCatalog:
-    from feedbax.studio.authoring import authoring_surface
+    from feedbax.studio.authoring import studio_authoring_catalog
 
-    return _project_response(response, lambda: authoring_surface(
-        request.app.state.bootstrap_state, catalog=True,
-    ))
+    return _project_response(response, lambda: studio_authoring_catalog(request.app.state.bootstrap_state))
 
 
 @router.post("/{project_id}/authoring/train/{step_id}")
@@ -557,6 +562,13 @@ def create_project_file(
     return _project_response(
         response, lambda: request.app.state.project_folders.create_file(project_id, body)
     )
+
+
+@router.post("/{project_id}/files/read")
+def read_project_files(
+    project_id: ProjectName, body: StudioAuthoredFilesRead, request: Request, response: Response,
+) -> StudioAuthoredFiles:
+    return _project_response(response, lambda: request.app.state.project_folders.read_files(project_id, body))
 
 
 @router.post("/{project_id}/members/name")
