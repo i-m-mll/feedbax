@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from feedbax.contracts.expression_values import SignalSpace
 
@@ -73,6 +73,7 @@ class ModelFacts:
     optional_state_flag: str | None = None
     trial_parameters: tuple[TrialParameter, ...] = ()
     trial_parameter_override_port: str | None = None
+    trial_step_limit: Callable[[Mapping[str, Any]], int | None] | None = None
 
     def is_fixed_configuration(self, node: ComponentSpec) -> bool:
         return (
