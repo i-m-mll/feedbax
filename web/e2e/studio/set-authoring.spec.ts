@@ -1,8 +1,14 @@
 import { expect, test } from './fixtures/studio';
 import { type Locator, type Page } from '@playwright/test';
-import type { StudioJobSnapshot, StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import { setDocumentSchemaId, type StudioJobSnapshot, type StudioProjectSnapshot, type StudioSavedTrainRuns } from '../../src/generated/studioContracts';
 import { chooseSweepValue, enter, mapStep, runProjectFixture, sweepLabel } from './fixtures/canonicalTrain';
 import { applyTo, modelEdit, outlineRow, placeFromLibrary } from './fixtures/controls';
+import { baseOf, documentLabelled, payloadOf, storedStep } from './fixtures/stored';
+
+/** The axis `axis` of step `step`'s sweep as stored. */
+const axisOf = (snapshot: StudioProjectSnapshot, step: string, axis: string) => storedStep(snapshot, step)?.sweep?.axes?.[axis];
+/** The keys of the entries of Set document `key`. */
+const entryKeys = (snapshot: StudioProjectSnapshot, key: string) => Object.keys(payloadOf(snapshot, key, setDocumentSchemaId).entries).sort();
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -148,10 +154,9 @@ test('authors a set across runs: Duplicate Run, Save Set, a set as a sweep, Inli
   await page.getByRole('menuitem', { name: 'Save Set', exact: true }).click();
   await expect(sweepLabel(card('pair'), 'Set')).toBeVisible();
   await saved();
-  const stored = (await snapshot()).project;
-  expect(stored.steps!.pair.sweep!.axes!.run).toEqual({ set: 'set', optional: true });
-  expect(Object.keys((stored.documents!.set as { payload: { entries: object } }).payload.entries).sort())
-    .toEqual(['run-2', 'run-3', 'run-4']);
+  const stored = await snapshot();
+  expect(axisOf(stored, 'pair', 'run')).toMatchObject({ set: 'set', optional: true });
+  expect(entryKeys(stored, 'set')).toEqual(['run-2', 'run-3', 'run-4']);
   expect(await evaluations('pair')).toEqual(edited);
 
   // A Train card's Add Sweep offers the set, and has one run per entry.
@@ -181,10 +186,11 @@ test('authors a set across runs: Duplicate Run, Save Set, a set as a sweep, Inli
     await expect(applyTo(page).getByRole('menuitem', { name: 'Selected Readers', exact: true }))
       .toHaveAccessibleDescription('Other');
   }, { chosen_steps: ['other'], axes: { set: ['run-4'] } }, 'Selected Readers');
-  const narrowed = (await snapshot()).project;
-  expect(narrowed.documents!['set-2']).toMatchObject({ base: { document: 'set' }, label: 'Set 2' });
-  expect(narrowed.steps!.other.sweep!.axes!.set).toEqual({ set: 'set-2' });
-  expect(narrowed.steps!.pair.sweep!.axes!.run).toEqual({ set: 'set', optional: true });
+  const narrowed = await snapshot();
+  const based = documentLabelled(narrowed, 'Set 2');
+  expect(baseOf(narrowed, based)).toBe('set');
+  expect(axisOf(narrowed, 'other', 'set')).toMatchObject({ set: based });
+  expect(axisOf(narrowed, 'pair', 'run')).toMatchObject({ set: 'set', optional: true });
   await sweepLabel(card('other'), 'Set 2').click();
   const listed = page.getByRole('menuitemradio');
   await expect(listed).toHaveText(['Set', 'Set 2']);
@@ -196,7 +202,8 @@ test('authors a set across runs: Duplicate Run, Save Set, a set as a sweep, Inli
   await page.getByRole('menuitem', { name: 'Inline Set', exact: true }).click();
   await expect(sweepLabel(card('pair'), 'Run')).toBeVisible();
   await saved();
-  expect((await snapshot()).project.steps!.pair.sweep!.axes!.run).toMatchObject({ optional: true, values: expect.any(Object) });
+  const inlined = axisOf(await snapshot(), 'pair', 'run');
+  expect(inlined && 'set' in inlined).toBe(false);
   expect(await evaluations('pair')).toEqual(edited);
 });
 
@@ -210,8 +217,7 @@ test('a required Set keeps its axis when its last entry is removed, marked until
   async function entries() {
     const response = await request.get('/api/projects/' + project);
     expect(response.ok(), await response.text()).toBe(true);
-    return Object.keys(((await response.json() as StudioProjectSnapshot).project.documents!.set as { payload: { entries: object } })
-      .payload.entries).sort();
+    return entryKeys(await response.json() as StudioProjectSnapshot, 'set');
   }
   async function removeEntry(entry: string) {
     await label().click();

@@ -185,7 +185,7 @@ def seal_repo_snapshot(
     commit = _head_commit(source_root)
     dirty = _is_dirty(source_root)
     if require_clean and dirty:
-        raise RepoSnapshotSourceFault("Commit the package's uncommitted changes before running remotely.")
+        raise RepoSnapshotSourceFault("Commit the project's uncommitted changes before running remotely.")
     tracked = _tracked_entries(source_root)
     gitlinks = {entry.path.as_posix() for entry in tracked if entry.mode == b"160000"}
     if gitlinks != set(exclude_gitlinks):

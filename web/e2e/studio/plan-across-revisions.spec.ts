@@ -1,6 +1,7 @@
 import { expect, test } from './fixtures/studio';
+import { pythonSeeds } from './fixtures/seeds/registry';
 import type { Page } from '@playwright/test';
-import { mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
+import { mapStep, seedManagedProject } from './fixtures/canonicalTrain';
 import { reveal } from './fixtures/controls';
 import { hold } from './fixtures/heldRequest';
 
@@ -56,8 +57,7 @@ const frames = (page: Page) => page.evaluate(() =>
  * Model view, the Evaluate inspector or the rail goes away or comes back. A gesture made meanwhile runs once, after.
  */
 test('a new revision\'s plan, while read, changes no control and holds a gesture until it is read', { tag: '@slow' }, async ({ page, request }) => {
-  const files = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.canonical_evaluate', 'scoped-series-files'));
-  const { snapshot, projectPath } = await seedManagedProject(request, files);
+  const { snapshot, projectPath } = await seedManagedProject(request, await pythonSeeds('web.e2e.studio.fixtures.canonical_evaluate', 'scoped-series-files'));
   const patches: string[] = [];
   page.on('request', (sent) => {
     if (sent.method() === 'PATCH' && new URL(sent.url()).pathname === projectPath) patches.push(sent.url());

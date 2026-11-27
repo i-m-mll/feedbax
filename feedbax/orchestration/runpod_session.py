@@ -23,7 +23,7 @@ from feedbax.host.client import HostClient, StdioAttachment
 from feedbax.host.io import private_directory
 from feedbax.host.protocol import HostError, JsonObject, SessionAccess
 from feedbax.orchestration import repo_tree, runpod_bootstrap
-from feedbax.orchestration.project_packages import ProjectPackagePin, pin_project_package
+from feedbax.orchestration.project_lock import REMOTE_GROUP, ProjectLock, seal_project_lock
 from feedbax.orchestration.repo_snapshot import (
     RepoSnapshotError, RepoSnapshotRecord, SealedRepoSnapshot, repo_snapshot_path, verify_repo_snapshot,
 )
@@ -36,7 +36,6 @@ from feedbax.orchestration.session import (
 from feedbax.orchestration.session_jobs import SessionJobs
 from feedbax.orchestration.venue_jobs import VenueJobs
 from feedbax.persistence.ssh_store import SSHStoreConnection
-from feedbax.plugins.declarations import DistributionSource
 
 
 type DependencyName = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")]
@@ -161,11 +160,23 @@ class RunPodSessionProvider:
             raise SessionError("The RunPod session names a different environment declaration.")
 
     @property
-    def _project_package_cache(self) -> Path:
-        return self.acquisition.root / "project-packages"
+    def _project_cache(self) -> Path:
+        return self.acquisition.root / "projects"
 
-    def pin_project_package(self, source: DistributionSource) -> ProjectPackagePin:
-        return pin_project_package(source, private_directory(self._project_package_cache))
+    def seal_project(self, root: Path) -> ProjectLock:
+        return seal_project_lock(root, private_directory(self._project_cache))
+
+    def _sync(self, project: ProjectLock | None) -> dict[str, object]:
+        """What the venue ships and syncs: the project's sealed repository, or this venue's own Feedbax."""
+        if project is None:
+            options = [option for group in self.environment.groups for option in ("--group", group)]
+            options += [option for extra in self.environment.extras for option in ("--extra", extra)]
+            record = self.environment.snapshot
+            return {"directory": ".", "sync_options": options, "feedbax": record.commit,
+                    "content_sha256": record.content_sha256, "file_count": record.file_count}
+        return {"directory": project.project_dir, "sync_options": ["--group", REMOTE_GROUP, "--no-editable"],
+                "feedbax": project.feedbax, "content_sha256": project.snapshot.content_sha256,
+                "file_count": project.snapshot.file_count}
 
     def inventory(self) -> tuple[ProviderResource, ...]:
         return tuple(self.acquisition.inventory())
@@ -272,8 +283,8 @@ class RunPodSessionProvider:
             bounded().run(native.proof_argv(resource, launch), b""), resource, launch,
         ) if native is not None else None
         realized = self._read(bounded(), layout)
-        pins = launch.request.project_packages
-        packages = [pin.model_dump(mode="json") for pin in pins]
+        project = launch.request.project
+        identity = project.model_dump(mode="json") if project is not None else None
         if realized is None:
             self._check_uv_binary()
             prepare: dict[str, object] = {}
@@ -290,14 +301,8 @@ class RunPodSessionProvider:
                     },
                 }
             prepare["uv_sha256"] = self.environment.uv_sha256
-            if packages:
-                prepare["project_packages"] = packages
             prepared = strict_json_loads(self._call(bounded(), layout, "prepare", prepare))
-            send_packages = set(prepared.get("send_packages", ()))
-            by_content = {pin.snapshot.content_sha256: pin for pin in pins}
-            if send_packages - by_content.keys():
-                raise SessionError("RunPod requested a project source outside the authorized launch.")
-            if prepared["send_uv"] or prepared["send"] or send_packages:
+            if prepared["send_uv"] or prepared["send"]:
                 opening("copying")
             if prepared["send_uv"]:
                 digest, binary = self.environment.uv_sha256, self._uv_binary
@@ -307,30 +312,23 @@ class RunPodSessionProvider:
                     "stage-uv", str(layout.root), digest,
                 ], binary)
             if prepared["send"]:
-                record = self.snapshot.record
-                verify_repo_snapshot(
-                    self.snapshot.staging_root, content_sha256=record.content_sha256, file_count=record.file_count,
+                record = self.snapshot.record if project is None else project.snapshot
+                local = self.snapshot.staging_root if project is None else repo_snapshot_path(
+                    self._project_cache, "project", record.content_sha256,
                 )
-                bounded().copy_tree(self.snapshot.staging_root, layout.root / "incoming")
-            for digest in sorted(send_packages):
-                pin = by_content[digest]
-                local = repo_snapshot_path(self._project_package_cache, pin.distribution, digest)
-                verify_repo_snapshot(local, content_sha256=digest, file_count=pin.snapshot.file_count)
-                bounded().copy_tree(local, layout.root / "project-packages" / (digest + ".incoming"))
+                verify_repo_snapshot(local, content_sha256=record.content_sha256, file_count=record.file_count)
+                bounded().copy_tree(local, layout.root / "incoming")
             opening("installing")
             install_seconds = remaining()
             probe = self._call(replace(connection, timeout_seconds=install_seconds), layout, "install", {
-                "content_sha256": self.environment.snapshot.content_sha256,
-                "file_count": self.environment.snapshot.file_count,
+                **self._sync(project),
                 "timeout": min(self._install_timeout, install_seconds),
                 "uv": self.environment.uv,
                 "uv_sha256": self.environment.uv_sha256,
                 "uv_version": self.environment.uv_version,
-                "groups": self.environment.groups,
-                "extras": self.environment.extras,
                 "backend": self.environment.backend,
                 "worker_env": self.environment.worker_environment,
-                "project_packages": packages,
+                "project": identity,
             })
             evidence = strict_json_loads(probe) | {"placement": placement}
             if self.environment.uv_sha256 is not None:
@@ -342,8 +340,8 @@ class RunPodSessionProvider:
             )
         if realized.launch != launch or realized.environment != self.environment.digest:
             raise SessionError("Existing RunPod realization identifies a different authorized launch.")
-        if realized.probe.get("project_packages", []) != packages:
-            raise SessionError("RunPod realization differs from the authorized project packages.")
+        if realized.probe.get("project") != identity:
+            raise SessionError("RunPod realization differs from the authorized project.")
         if native is not None:
             proof = native.read_proof(
                 bounded().run(native.proof_argv(resource, launch), b""), resource, launch,
@@ -393,9 +391,10 @@ class RunPodSessionProvider:
         if driver.provider is not self or resource is None:
             raise SessionError("Saved-plan submission requires this RunPod venue.")
         layout = self._layout(resource)
-        lock_root = "environment" if record.launch.request.project_packages else "repo"
+        project = record.launch.request.project
         return SessionJobs(driver, session_id, venue_jobs=VenueJobs(
-            self._connection(resource), python=layout.python, cwd=layout.root / lock_root,
+            self._connection(resource), python=layout.python,
+            cwd=layout.root / "repo" / (project.project_dir if project is not None else "."),
             host_root=layout.host, projects_root=layout.root / "projects", stores_root=layout.root / "stores",
             worker_environment=self.environment.worker_environment,
         ))

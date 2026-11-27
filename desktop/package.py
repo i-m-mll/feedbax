@@ -553,7 +553,7 @@ def main() -> None:
     wheels = sub.add_parser("wheels")
     wheels.add_argument("--cache", type=Path, required=True)
     native = sub.add_parser("native")
-    native.add_argument("--timeout", type=int, default=55)
+    native.add_argument("--timeout", type=int, default=180)
     bundle = sub.add_parser("bundle")
     bundle.add_argument("--output", type=Path, required=True)
     bundle.add_argument("--build-number", required=True)

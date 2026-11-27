@@ -21,7 +21,7 @@ import { Section } from '@/components/ui/Section';
 import { popupItem, popupSurface, primaryText, secondaryText } from '@/components/ui/styles';
 import { TextField, type TextTerm } from '@/components/ui/TextField';
 import {
-  callOf, callText, completions, drawCentre, drawOf, hasMark, kindEdit, kindOffers, shapeFrom, untilText, valueKind,
+  callOf, callText, completions, drawCentre, drawOf, hasMark, kindEdit, kindOffers, shapeFrom, untilParts, untilText, valueKind,
   type ChangeMark as FieldChangeMark, type ChangeSource, type Completion, type FieldEdit, type FieldModel, type FieldOption,
   type FieldRefusal, type ValueKind,
 } from './fieldModel';
@@ -280,6 +280,7 @@ function partsOf(model: FieldModel, draft: PartDraft | undefined) {
     case 'formula': return <FormulaParts model={model} call={draft.call} />;
     case 'shape': return <ShapeParts model={model} call={draft.call} />;
     case 'link': return <LinkParts model={model} opened />;
+    case 'until': return <UntilParts model={model} text={draft.text} />;
   }
   const value = model.structure?.value;
   if (!value) return undefined;
@@ -293,6 +294,36 @@ function partsOf(model: FieldModel, draft: PartDraft | undefined) {
     case 'link': return value.kind === 'name' && <LinkParts model={model} reference={value.reference} opened={false} />;
     default: return undefined;
   }
+}
+
+/**
+ * An Until's draft as its Condition and At Most. Each edit redrafts the Until's text; once both are filled the text is
+ * the field's edit.
+ */
+function UntilParts({ model, text }: { model: FieldModel; text: string }) {
+  const { commit } = model;
+  const names = model.kinds.find(({ kind }) => kind === 'until')?.names ?? model.names;
+  const [condition, limit] = untilParts(text);
+  async function write(next: string) {
+    if (!commit || untilParts(next).some((part) => !part)) {
+      setPartDraft(model.id, { kind: 'until', text: next });
+      return undefined;
+    }
+    const failure = await commit({ kind: 'text', text: next });
+    setPartDraft(model.id, failure ? { kind: 'until', text: next } : undefined);
+    return failure;
+  }
+  const part = (key: string, label: string, value: string, written: (edited: string) => string): FieldModel => ({
+    id: `${model.id}.${key}`, label, text: value, type: { kind: 'string' }, kind: 'value', kinds: [],
+    names, functions: model.functions,
+    commit: commit && ((edit) => edit.kind === 'text' ? write(written(edit.text)) : Promise.resolve(undefined)),
+  });
+  return <div className="grid gap-1">
+    {[
+      part('condition', studioName('condition'), condition, (edited) => untilText(edited, limit)),
+      part('limit', studioName('atMost'), limit, (edited) => untilText(condition, edited)),
+    ].map((field) => <ValueField key={field.id + field.text} model={field} />)}
+  </div>;
 }
 
 /**
@@ -391,12 +422,20 @@ function ValueText({ model, id, readOnly, describedBy, invalid, term, submit, cl
   /** A kind chosen in the kind menu that the field takes when the menu gives the keyboard back to it. */
   const chosen = useRef<ValueKind>();
   const drafted = usePartDraft(model.id);
-  const text = draft ?? model.text ?? '';
+  /** An Until's text, shared with the parts the Inspector draws for it, until it is written. */
+  const untilDraft = drafted?.kind === 'until' ? drafted.text : undefined;
+  const drafting = draft ?? untilDraft;
+  const text = drafting ?? model.text ?? '';
   const shownKind = pending ?? drafted?.kind ?? model.kind;
+  function edit(next: string) {
+    if (untilDraft !== undefined) setPartDraft(model.id, { kind: 'until', text: next });
+    else setDraft(next);
+  }
   /**
    * Replaces the value with `kind`'s form made from it: a Draw around it, a Formula holding its text with the caret in
    * it, a Shape of it, a Link's choice opened, a Draw's centre as the Value. Sweep is made by the text the field
-   * commits; Until by its text drafted with a Value's length as the limit and the caret where the condition goes; Rest
+   * commits; Until by its text drafted with a Value's length as the limit and the caret where the condition goes, its
+   * Condition and At Most drawn as parts; Rest
    * by its text; a sweep's Value by its own edit.
    */
   function choose(kind: ValueKind) {
@@ -413,7 +452,8 @@ function ValueText({ model, id, readOnly, describedBy, invalid, term, submit, cl
     switch (kind) {
       case 'sweep': chosen.current = kind; return;
       case 'until':
-        setDraft(untilText('', model.kind === 'value' ? text : ''));
+        setDraft(undefined);
+        setPartDraft(model.id, { kind: 'until', text: untilText('', model.kind === 'value' ? text : '') });
         chosen.current = kind;
         return;
       case 'rest': void submit({ kind: 'text', text: 'rest' }); return;
@@ -437,7 +477,7 @@ function ValueText({ model, id, readOnly, describedBy, invalid, term, submit, cl
         chosen.current = kind;
     }
   }
-  const offered = draft !== undefined && !dismissed && caret !== undefined
+  const offered = drafting !== undefined && !dismissed && caret !== undefined
     ? completions({ ...model, names: model.kinds.find(({ kind }) => kind === shownKind)?.names ?? model.names }, text.slice(0, caret))
     : { token: '', items: [] };
   const open = offered.items.length > 0;
@@ -448,7 +488,7 @@ function ValueText({ model, id, readOnly, describedBy, invalid, term, submit, cl
     const start = (caret ?? text.length) - offered.token.length;
     const next = text.slice(0, start) + item.insert + text.slice(caret ?? text.length);
     const position = start + item.insert.length;
-    setDraft(next);
+    edit(next);
     setCaret(position);
     setHighlight(0);
     placed.current = position;
@@ -487,9 +527,9 @@ function ValueText({ model, id, readOnly, describedBy, invalid, term, submit, cl
       clearReason();
       setMenu(false);
     }
-    if (event.key === 'Enter' && draft !== undefined) {
+    if (event.key === 'Enter' && drafting !== undefined) {
       event.preventDefault();
-      commit(draft);
+      commit(drafting);
     }
   }
   function commit(committed: string) {
@@ -498,6 +538,8 @@ function ValueText({ model, id, readOnly, describedBy, invalid, term, submit, cl
       if (saving.current === committed) saving.current = undefined;
       if (!done) return;
       setDraft((current) => current === committed ? undefined : current);
+      const held = partDraft(model.id);
+      if (held?.kind === 'until' && held.text === committed) setPartDraft(model.id, undefined);
       setPending(undefined);
     });
   }
@@ -507,15 +549,15 @@ function ValueText({ model, id, readOnly, describedBy, invalid, term, submit, cl
   return <>
     <TextField ref={input} id={id} type="text" value={text} leading={markMenu} trailing={changeMark} end={end} className="min-w-0"
       term={term && term.text === text ? term : undefined}
-      after={model.paired && pairedId && draft === undefined ? { text: model.paired, id: pairedId } : undefined}
+      after={model.paired && pairedId && drafting === undefined ? { text: model.paired, id: pairedId } : undefined}
       aria-label={parameterOf ? studioParameterLabel(...parameterOf) : undefined} size={end ? Math.max(6, text.length + 1) : undefined}
-      placeholder={model.text === null && draft === undefined ? studioName('mixed') : undefined}
+      placeholder={model.text === null && drafting === undefined ? studioName('mixed') : undefined}
       readOnly={readOnly || model.type.kind === 'readOnly'} invalid={invalid}
       aria-describedby={describedBy}
       role={open ? 'combobox' : undefined} aria-expanded={open || undefined}
       aria-controls={open ? listId : undefined} aria-autocomplete={model.names.length || model.functions.length ? 'list' : undefined}
       aria-activedescendant={open ? `${listId}-${highlight}` : undefined}
-      onValueChange={(value) => { setDraft(value); setDismissed(false); setHighlight(0); clearReason(); }}
+      onValueChange={(value) => { edit(value); setDismissed(false); setHighlight(0); clearReason(); }}
       onSelect={(event) => setCaret(event.currentTarget.selectionStart ?? undefined)}
       onFocus={() => {
         if (chosen.current) enter(chosen.current);
@@ -523,9 +565,11 @@ function ValueText({ model, id, readOnly, describedBy, invalid, term, submit, cl
       }}
       onBlur={(event) => {
         setDismissed(true);
-        if (draft === undefined) { setPending(undefined); return; }
+        if (drafting === undefined) { setPending(undefined); return; }
         const within = event.relatedTarget instanceof Node && event.currentTarget.parentElement?.contains(event.relatedTarget);
-        if (!within && draft !== saving.current) commit(draft);
+        // An Until with an empty part stays a draft, which its parts in the Inspector go on filling.
+        if (untilDraft !== undefined && untilParts(untilDraft).some((part) => !part)) return;
+        if (!within && drafting !== saving.current) commit(drafting);
       }}
       onKeyDown={onKeyDown} />
     {open && <CompletionList id={listId} anchor={input} items={offered.items} highlight={highlight} onChoose={accept} />}

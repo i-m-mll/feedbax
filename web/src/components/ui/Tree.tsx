@@ -13,6 +13,8 @@ export interface TreeNode {
   /** The row's name; a missing referent in it is drawn as missing. */
   name: ShownText;
   glyph?: ReactNode;
+  /** Secondary text after the name, cut before it. */
+  detail?: string;
   trailing?: ReactNode;
   children?: readonly TreeNode[];
   disabled?: boolean;
@@ -347,6 +349,7 @@ export const Tree = forwardRef<TreeHandle, TreeProps>(function Tree(
             expanded={open}
             onExpandedChange={(next, deep) => toggle(node, next, deep)}
             glyph={node.glyph}
+            detail={node.detail}
             trailing={node.trailing}
             selected={selectedSet.has(node.id)}
             holdsSelection={open === false && holders.has(node.id)}

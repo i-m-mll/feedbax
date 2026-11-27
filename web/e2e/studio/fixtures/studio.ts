@@ -9,8 +9,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startFixtureRunner } from './python';
+import { memberNames } from './stored';
 import {
-  analysisDocumentSchemaId, type AnalysisDocument, type StudioActivityJob, type StudioJobSnapshot, type StudioProjectSnapshot,
+  type StudioActivityJob, type StudioJobSnapshot, type StudioProjectSnapshot,
   type ComponentListResponse, type StudioProjectWindowMap, type StudioSavedTrainRuns,
 } from '../../../src/generated/studioContracts';
 
@@ -238,65 +239,6 @@ async function settleJobs(origin: string) {
 const snapshotRoute = /^\/api\/projects(?:\/[^/]+(?:\/(?:open|rename|files|history\/replay|members\/command|model\/(?:edit|undo)|loaded-models\/import))?)?$/;
 const planRoute = /^\/api\/projects\/([^/]+)\/train-runs$/;
 
-/** Collections whose members carry no label of their own, so that a walk for labelled members does not find them. */
-const unlabelledCollections = new Set(['wires']);
-
-/**
- * The member keys of a project: the key of every keyed member of its documents and steps (components, ports, wires,
- * Task variables, signals, epochs, Set entries, trials, Objective terms, Analysis operations and views, named index
- * values), found as the keys of a collection whose members have a label, and the keys of its documents and steps.
- */
-function memberNames(snapshot: StudioProjectSnapshot) {
-  const keys = new Set<string>();
-  const labels = new Set<string>();
-  const layerNames = new Set<string>();
-  function walk(value: unknown, collection?: string) {
-    if (Array.isArray(value)) {
-      for (const item of value) walk(item);
-      return;
-    }
-    if (!value || typeof value !== 'object') return;
-    for (const [key, member] of Object.entries(value)) {
-      if (member && typeof member === 'object' && !Array.isArray(member)) {
-        const { label } = member as { label?: unknown };
-        if (typeof label === 'string') {
-          keys.add(key);
-          labels.add(label);
-        } else if (collection !== undefined && unlabelledCollections.has(collection)) {
-          keys.add(key);
-        }
-      }
-      walk(member, key);
-    }
-  }
-  function analysisLayers(payload: unknown) {
-    const { views } = payload as AnalysisDocument;
-    for (const { figure } of Object.values(views ?? {})) {
-      if ('layers' in figure) for (const key of Object.keys(figure.layers)) layerNames.add(key);
-    }
-  }
-
-  walk(snapshot.project.documents);
-  walk(snapshot.project.steps);
-  walk(snapshot.composed);
-  for (const [key, document] of Object.entries(snapshot.project.documents ?? {})) {
-    if (document.schema !== analysisDocumentSchemaId) continue;
-    analysisLayers('payload' in document ? document.payload : snapshot.composed?.[key]);
-  }
-  for (const step of Object.values(snapshot.project.steps ?? {})) {
-    if (step.kind === 'analyze' && 'inline' in step.base) analysisLayers(step.base.inline);
-  }
-  // A variant can introduce members of its own and label existing ones differently.
-  for (const variant of Object.values(snapshot.variant_names)) {
-    for (const group of [variant.documents, variant.steps, ...Object.values(variant.elements)]) {
-      for (const [key, label] of Object.entries(group)) {
-        keys.add(key);
-        labels.add(label);
-      }
-    }
-  }
-  return { keys: [...keys].filter((key) => !labels.has(key)), labels, layerNames: [...layerNames] };
-}
 
 /**
  * The ids the plan generates for the members of families, which no document stores (trials and evaluation conditions),

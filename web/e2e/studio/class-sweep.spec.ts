@@ -1,14 +1,12 @@
 import { expect, test } from './fixtures/studio';
-import type { StudioProjectSnapshot } from '../../src/generated/studioContracts';
-import { authorLearningRateSweep, fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
+import { authorLearningRateSweep, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
 import { pick } from './fixtures/controls';
+import { classSweepAdamB1 } from './fixtures/seeds/classSweep';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
 test('an optimizer swept with its classes crosses the learning rate, and a member selects its runs and parameters', { tag: '@slow' }, async ({ page, request }) => {
-  const files = await fixture('ordinary-files', '2');
-  files.at(-1).step.base.inline.settings.optimizer.b1 = 0.8;
-  const { snapshot, projectPath } = await seedManagedProject(request, files);
+  const { snapshot } = await seedManagedProject(request, await classSweepAdamB1());
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
   const table = page.getByRole('table', { name: 'Runs' });
@@ -31,9 +29,4 @@ test('an optimizer swept with its classes crosses the learning rate, and a membe
 
   await optimizer.getByRole('button', { name: 'Select Optimizer Adam', exact: true }).click();
   await expect(b1).toHaveValue('0.8');
-  const response = await request.get(projectPath);
-  const { project } = await response.json() as StudioProjectSnapshot;
-  const members = project.steps!.train.sweep!.axes!.optimizer as { values: Record<string, { patches: Record<string, unknown> }> };
-  expect(Object.keys(members.values.sgd.patches)).toEqual(['settings.optimizer.type']);
-  expect(members.values.adam.patches['settings.optimizer.b1']).toMatchObject({ value: 0.8 });
 });

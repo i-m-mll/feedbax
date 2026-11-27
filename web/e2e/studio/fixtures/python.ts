@@ -32,7 +32,9 @@ function startRunner(): Runner {
   started.ready = next(started).then(() => undefined);
   started.ready.catch(() => undefined);
   child.unref();
-  for (const stream of [child.stdin, child.stderr, child.stdio[3]]) (stream as unknown as { unref?: () => void }).unref?.();
+  for (const stream of [child.stdin, child.stderr, child.stdio[3]]) {
+    if (stream && 'unref' in stream && typeof stream.unref === 'function') stream.unref();
+  }
   return started;
 }
 
