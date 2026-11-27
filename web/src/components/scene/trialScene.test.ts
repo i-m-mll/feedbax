@@ -6,9 +6,9 @@ import { recordedTracks } from './trialScene';
 const record = (outcome: 2 | 3): TrialRecord => ({
   id: 'trial:0', inits: {}, inputs: {}, present: {}, variables: {}, variable_defined: {},
   timeline: [
-    { epoch: 'hold', label: 'hold', start: 0, end: 2, outcome: 1 },
-    { epoch: 'reach', label: 'reach', start: 2, end: 5, outcome },
-    { epoch: 'rest', label: 'rest', start: 5, end: 8, outcome: 1 },
+    { epoch: 'hold', start: 0, end: 2, outcome: 1 },
+    { epoch: 'reach', start: 2, end: 5, outcome },
+    { epoch: 'rest', start: 5, end: 8, outcome: 1 },
   ],
   states: { hand: { frame: 'world', units: 'm', samples: Array.from({ length: 9 }, (_, frame) => [frame, 0]) } },
 });

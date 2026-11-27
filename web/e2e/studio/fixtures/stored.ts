@@ -41,6 +41,20 @@ export const storedStep = ({ project }: Snapshot, key: string): Step | undefined
 /** The project's documents and steps as stored, for a claim that an edit left them as they were. */
 export const storedMembers = ({ project }: Snapshot) => ({ documents: project.documents ?? {}, steps: project.steps ?? {} });
 
+/**
+ * The label of each `members` member of the project's Task documents, by key, from the payload a root document stores
+ * or a based one composes; the labels a spec finds a trial record's epochs and Mean's By and Align choices by.
+ */
+export function taskMemberLabels(snapshot: Pick<StudioProjectSnapshot, 'project' | 'composed'>, members: 'epochs' | 'variables') {
+  const labels = new Map<string, string>();
+  for (const [key, document] of Object.entries(snapshot.project.documents ?? {})) {
+    if (document.schema !== taskDocumentSchemaId) continue;
+    const task = ('payload' in document ? document.payload : snapshot.composed?.[key]) as StoredTaskDocument | undefined;
+    for (const [member, { label }] of Object.entries(task?.[members] ?? {})) labels.set(member, label);
+  }
+  return labels;
+}
+
 /** The key of the document labelled `label`. */
 export function documentLabelled({ project }: Snapshot, label: string) {
   const found = Object.entries(project.documents ?? {}).find(([, document]) => document.label === label);
