@@ -48,8 +48,12 @@ def _pair(delayed, *, grouped=False):
         return {"kind": "leaf", "name": name, "type": "feedbax." + name, "fields": fields}
 
     parts = {"plant": component(
-        "LinearStateSpace", A=A.tolist(), B=B.tolist(), initial_state=[.15, .25, -.4, .1],
+        "LinearStateSpace",
+        A=[[0, 1, 2, 0], [0, -.9, 0, 3], [0, 0, -1.8, 0], [1, 0, 0, -2.7]],
+        B=[[10, 0], [1, 2], [0, 10], [3, 0]],
+        discretization="euler", initial_state=[.15, .25, -.4, .1],
     )}
+    parts["plant"]["revision"] = 3
     wires = {"drive": wire("inputs.command", "plant.force"), "observe": wire("plant.state", "outputs.position")}
     if delayed:
         parts |= {"split": component("Split", sizes=[2, 2]), "sum": component("Sum")}
@@ -120,10 +124,10 @@ def test_linearize_authored_plant_and_delay(delayed, grouped):
         assert result.layout[1].shape == (3, 4) and "tap" in result.layout[1].key
     else:
         expected_a, expected_b = A, B
-    np.testing.assert_array_equal(result.A, expected_a)
-    np.testing.assert_array_equal(result.B, expected_b)
-    np.testing.assert_array_equal(result.C, expected_a[:4])
-    np.testing.assert_array_equal(result.D, B)
+    np.testing.assert_allclose(result.A, expected_a, atol=1e-15, rtol=0)
+    np.testing.assert_allclose(result.B, expected_b, atol=1e-15, rtol=0)
+    np.testing.assert_allclose(result.C, expected_a[:4], atol=1e-15, rtol=0)
+    np.testing.assert_allclose(result.D, B, atol=1e-15, rtol=0)
     assert result.A.dtype == np.dtype("float64")
 
 
@@ -137,7 +141,7 @@ def test_opening_replaces_the_nominal_driver_at_the_authored_target():
             openings=[wire], about=1,
         )
     assert isinstance(result, Linearization), result
-    np.testing.assert_array_equal(result.B, B)
+    np.testing.assert_allclose(result.B, B, atol=1e-15, rtol=0)
     np.testing.assert_allclose(result.outputs[0], A @ A @ np.array([.15, .25, -.4, .1]), rtol=0, atol=1e-15)
 
 

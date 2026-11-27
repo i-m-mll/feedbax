@@ -45,6 +45,7 @@ def test_model_edit_accepts_256_scalars_and_refuses_289_at_the_matrix_field(stud
             "ports": {},
             "interior": {"components": {"plant": {
                 "kind": "leaf", "label": "Plant", "type": "feedbax.LinearStateSpace",
+                "revision": 3,
                 "fields": {"A": _matrix(16), "B": [[1.0, 0.0]] * 16},
             }}},
         },
