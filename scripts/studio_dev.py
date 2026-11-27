@@ -157,7 +157,10 @@ def project_location(port: int, folder: Path) -> str:
 
 
 class Backend:
-    """The backend process on the listening socket this launcher holds, replaced when its runtime changes."""
+    """The backend process on the listening socket this launcher holds, replaced when its runtime changes.
+
+    ``command`` is the backend's command after its interpreter, which the runtime names.
+    """
 
     def __init__(self, scope: ExitStack, command: list[str], listener: socket.socket, runtime: Runtime, pid_file: Path):
         self.scope = scope
@@ -171,8 +174,8 @@ class Backend:
     def _spawn(self) -> subprocess.Popen:
         fd = self.listener.fileno()
         process = spawn(
-            self.scope, [*self.command, "--fd", str(fd)], cwd=self.runtime.cwd, pass_fds=(fd,),
-            env=os.environ | self.runtime.environment,
+            self.scope, [str(self.runtime.interpreter), *self.command, "--fd", str(fd)],
+            cwd=self.runtime.cwd, pass_fds=(fd,), env=os.environ | self.runtime.environment,
         )
         self.pid_file.write_text(f"{process.pid}\n")
         return process
@@ -245,7 +248,8 @@ class FolderLauncher:
         finally:
             self.dialog.release()
         if picked.returncode:
-            return launcher.Refused(reason=picked.stderr.strip() or f"The folder dialog exited with {picked.returncode}.")
+            reason = picked.stderr.strip() or f"The folder dialog exited with {picked.returncode}."
+            return launcher.Refused(reason=reason)
         chosen = picked.stdout.strip()
         return launcher.Chosen(folder=Path(chosen) if chosen else None)
 
@@ -382,7 +386,7 @@ def serve(home: Path, args: argparse.Namespace, scope: ExitStack, backend_app: s
     pid_file = paths.cache / "backend.pid"
     # The backend ends with this launcher however it ends, SIGKILL included.
     command = [
-        str(runtime.interpreter), "-B", "-m", "feedbax.web.serve", "--owner", str(os.getpid()), "--app", backend_app,
+        "-B", "-m", "feedbax.web.serve", "--owner", str(os.getpid()), "--app", backend_app,
         "--frontend-port", str(port), "--launcher", str(channel),
     ]
     folders.backend = Backend(scope, command, listener, runtime, pid_file)
