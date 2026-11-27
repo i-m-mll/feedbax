@@ -2888,6 +2888,11 @@ export type AuthoredFileAddress = {
   "id": string;
 };
 
+export type AuthoringRegistry_StudioAuthoringDeclaration_ = {
+  "entries": Array<StudioAuthoringDeclaration>;
+  "origins": Record<string, StudioAuthoringOrigin>;
+};
+
 export type Axis = NamedAxis | InputAxis | ListedAxis | RangeAxis | SampledAxis | CheckpointRuleAxis | SetAxis;
 
 export type AxisCondition = {
@@ -3022,11 +3027,6 @@ export type ColorEncoding = {
 };
 
 export type Combination = "cross" | "zip" | ManualCombination | GroupCombination;
-
-export type ComponentHeadline = {
-  "name": string;
-  "field"?: string | null;
-};
 
 export type ComputationChange = DriverChanged | StartsChanged | ProgramsChanged | StepCountChanged;
 
@@ -4759,11 +4759,6 @@ export type StudioAuthoredDeclaration = {
   "data": string;
 };
 
-export type StudioAuthoredDocumentFamily = {
-  "schema_id": string | null;
-  "payload_schema": Record<string, JsonValue>;
-};
-
 export type StudioAuthoredFileRevision = {
   "address": AuthoredFileAddress;
   "revision": Sha256;
@@ -4771,14 +4766,10 @@ export type StudioAuthoredFileRevision = {
 };
 
 export type StudioAuthoringCatalog = {
-  "project_grammar": Record<string, JsonValue>;
-  "step_grammar": Record<string, JsonValue>;
-  "step_payloads": Record<string, Record<string, JsonValue>>;
-  "document_families": Record<string, StudioAuthoredDocumentFamily>;
-  "registries": Record<string, StudioAuthoringRegistry>;
   "step_inputs": Record<string, Record<string, InputRole>>;
   "analyze_inputs": Record<string, InputRole>;
   "tasks": StudioTaskCatalog;
+  "registries": StudioAuthoringRegistries;
 };
 
 export type StudioAuthoringChange = {
@@ -4825,9 +4816,11 @@ export type StudioAuthoringOrigin = {
   "version": string;
 };
 
-export type StudioAuthoringRegistry = {
-  "entries": Array<ComponentDefinition | OperationDefinition | StudioAuthoringDeclaration | FunctionInfo>;
-  "origins": Record<string, StudioAuthoringOrigin>;
+export type StudioAuthoringRegistries = {
+  "training_methods": AuthoringRegistry_StudioAuthoringDeclaration_;
+  "synthesis_methods": AuthoringRegistry_StudioAuthoringDeclaration_;
+  "python_tasks": AuthoringRegistry_StudioAuthoringDeclaration_;
+  "figure_templates": AuthoringRegistry_StudioAuthoringDeclaration_;
 };
 
 export type StudioAuthoringSource = {
@@ -11564,6 +11557,13 @@ export const AuthoredFileAddressSchema: z.ZodType<AuthoredFileAddress> = z.lazy(
   }).strict()
 ) as unknown as z.ZodType<AuthoredFileAddress>;
 
+export const AuthoringRegistry_StudioAuthoringDeclaration_Schema: z.ZodType<AuthoringRegistry_StudioAuthoringDeclaration_> = z.lazy(() =>
+  z.object({
+    "entries": z.array(StudioAuthoringDeclarationSchema),
+    "origins": z.record(z.string(), StudioAuthoringOriginSchema),
+  }).strict()
+) as unknown as z.ZodType<AuthoringRegistry_StudioAuthoringDeclaration_>;
+
 export const AxisSchema: z.ZodType<Axis> = z.lazy(() =>
   z.union([NamedAxisSchema, InputAxisSchema, ListedAxisSchema, RangeAxisSchema, SampledAxisSchema, CheckpointRuleAxisSchema, SetAxisSchema])
 ) as unknown as z.ZodType<Axis>;
@@ -11752,13 +11752,6 @@ export const ColorEncodingSchema: z.ZodType<ColorEncoding> = z.lazy(() =>
 export const CombinationSchema: z.ZodType<Combination> = z.lazy(() =>
   z.union([z.union([z.literal("cross"), z.literal("zip")]), ManualCombinationSchema, GroupCombinationSchema])
 ) as unknown as z.ZodType<Combination>;
-
-export const ComponentHeadlineSchema: z.ZodType<ComponentHeadline> = z.lazy(() =>
-  z.object({
-    "name": z.string(),
-    "field": z.union([z.string(), z.null()]).optional(),
-  }).strict()
-) as unknown as z.ZodType<ComponentHeadline>;
 
 export const ComputationChangeSchema: z.ZodType<ComputationChange> = z.lazy(() =>
   z.union([DriverChangedSchema, StartsChangedSchema, ProgramsChangedSchema, StepCountChangedSchema])
@@ -14115,13 +14108,6 @@ export const StudioAuthoredDeclarationSchema: z.ZodType<StudioAuthoredDeclaratio
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoredDeclaration>;
 
-export const StudioAuthoredDocumentFamilySchema: z.ZodType<StudioAuthoredDocumentFamily> = z.lazy(() =>
-  z.object({
-    "schema_id": z.union([z.string(), z.null()]),
-    "payload_schema": z.record(z.string(), jsonValueSchema),
-  }).strict()
-) as unknown as z.ZodType<StudioAuthoredDocumentFamily>;
-
 export const StudioAuthoredFileRevisionSchema: z.ZodType<StudioAuthoredFileRevision> = z.lazy(() =>
   z.object({
     "address": AuthoredFileAddressSchema,
@@ -14132,14 +14118,10 @@ export const StudioAuthoredFileRevisionSchema: z.ZodType<StudioAuthoredFileRevis
 
 export const StudioAuthoringCatalogSchema: z.ZodType<StudioAuthoringCatalog> = z.lazy(() =>
   z.object({
-    "project_grammar": z.record(z.string(), jsonValueSchema),
-    "step_grammar": z.record(z.string(), jsonValueSchema),
-    "step_payloads": z.record(z.string(), z.record(z.string(), jsonValueSchema)),
-    "document_families": z.record(z.string(), StudioAuthoredDocumentFamilySchema),
-    "registries": z.record(z.string(), StudioAuthoringRegistrySchema),
     "step_inputs": z.record(z.string(), z.record(z.string(), InputRoleSchema)),
     "analyze_inputs": z.record(z.string(), InputRoleSchema),
     "tasks": StudioTaskCatalogSchema,
+    "registries": StudioAuthoringRegistriesSchema,
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoringCatalog>;
 
@@ -14201,12 +14183,14 @@ export const StudioAuthoringOriginSchema: z.ZodType<StudioAuthoringOrigin> = z.l
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoringOrigin>;
 
-export const StudioAuthoringRegistrySchema: z.ZodType<StudioAuthoringRegistry> = z.lazy(() =>
+export const StudioAuthoringRegistriesSchema: z.ZodType<StudioAuthoringRegistries> = z.lazy(() =>
   z.object({
-    "entries": z.array(z.union([ComponentDefinitionSchema, OperationDefinitionSchema, StudioAuthoringDeclarationSchema, FunctionInfoSchema])),
-    "origins": z.record(z.string(), StudioAuthoringOriginSchema),
+    "training_methods": AuthoringRegistry_StudioAuthoringDeclaration_Schema,
+    "synthesis_methods": AuthoringRegistry_StudioAuthoringDeclaration_Schema,
+    "python_tasks": AuthoringRegistry_StudioAuthoringDeclaration_Schema,
+    "figure_templates": AuthoringRegistry_StudioAuthoringDeclaration_Schema,
   }).strict()
-) as unknown as z.ZodType<StudioAuthoringRegistry>;
+) as unknown as z.ZodType<StudioAuthoringRegistries>;
 
 export const StudioAuthoringSourceSchema: z.ZodType<StudioAuthoringSource> = z.lazy(() =>
   z.object({
