@@ -108,7 +108,7 @@ class StoredObjectiveDocument(ValueRecord):
                     term.source_key if first else term.key,
                     family=term.source_key if term.coordinates and not first else None,
                 )
-                for term in expand_members(terms, first=first, label_placeholders=False)
+                for term in expand_members(terms, first=first)
             ),
         })
 

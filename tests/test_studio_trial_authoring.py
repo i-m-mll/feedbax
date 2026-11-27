@@ -1466,7 +1466,8 @@ def test_until_authoring_switches_and_refuses_a_limit_that_rounds_to_zero(tmp_pa
 
 
 def test_a_loaded_model_evaluate_keeps_its_model_when_its_task_does_not_lower(tmp_path):
-    """An Until whose limit is not yet a time is a draft refused at its limit, as on a Train, and not the Loaded Model."""
+    """An Until whose limit is not yet a time is a draft refused at its limit, as on a Train, and not the Loaded Model;
+    the Task's other fields read as they did before the draft."""
     from base64 import b64decode
 
     from web.e2e.studio.fixtures.canonical_train import (
@@ -1502,6 +1503,13 @@ def test_a_loaded_model_evaluate_keeps_its_model_when_its_task_does_not_lower(tm
             own = [choice.id for choice in offered.store_choices or () if choice.steps == [run["step"]]]
             return author(change, own[0]) if own else offered
 
+        def others(view):
+            return {field.path: field.text for field in view.fields
+                    if field.path.startswith(("/task/variables/", "/task/signals/", "/task/repeats/"))
+                    and "/args/" not in field.path}
+
+        original = author(None)
+        before, before_variables = others(original), list(original.task.variables)
         draft = until("true ≤ not a time")
         assert draft.files
         assert [problem.path for problem in draft.problems] == [("task", "epochs", epoch, "end", "limit")]
@@ -1515,6 +1523,24 @@ def test_a_loaded_model_evaluate_keeps_its_model_when_its_task_does_not_lower(tm
         limit = next(field for field in shown.fields if field.path == f"{end}/limit")
         assert limit.text == "not a time"
         assert limit.problems[0].path == ("task", "epochs", epoch, "end", "limit")
+        after = others(shown)
+        assert before and {path: (text, after.get(path)) for path, text in before.items() if after.get(path) != text} == {}
+        assert list(shown.task.variables) == before_variables
+
+
+def test_a_missing_loaded_model_is_named_by_its_use_and_not_its_key(tmp_path):
+    from web.e2e.studio.fixtures.canonical_train import hold_campaign_files, loaded_check_file
+
+    files = [*hold_campaign_files(), loaded_check_file()]
+    raw = {kind + "s": {file["id"]: file[kind] for file in files if file["kind"] == kind} for kind in ("document", "step")}
+    missing = raw["steps"]["loaded-check"]["inputs"]["subject"]["source"]["document"]
+    assert missing not in raw["documents"]
+    folders = ProjectFolderService(tmp_path)
+    _save_project(folders, "gone", Project.model_validate(raw))
+    plan = folders.read_plan("gone", revision=None).plan
+    [problem] = [item for item in plan.diagnostics if (item.step, item.path) == ("loaded-check", "inputs.subject")]
+    assert problem.missing_subject == missing
+    assert missing not in problem.detail
 
 
 def test_a_loaded_model_evaluate_names_its_components_by_their_labels(tmp_path):

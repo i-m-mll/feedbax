@@ -17,7 +17,7 @@ from feedbax.contracts.expression_storage import (
     StoredExpression, StoredTime, lower_expression, rename_expression_references, stored_expression_value, stored_reference, stored_set_reference,
 )
 from feedbax.contracts.expression_values import (
-    TIME, Level, LiteralValue, Problem, ProblemCode, ScopedValue, SequenceValue, Site, SweepList, SweepSample, TextSpan,
+    Level, LiteralValue, Problem, ProblemCode, ScopedValue, SequenceValue, Site, SweepList, SweepSample, TextSpan,
     UnresolvedValue, SetVariableOrigin, ValueBase, ValueType,
 )
 from feedbax.tasks.document import TrialSource, zero
@@ -113,12 +113,17 @@ from feedbax.web.services.trial_scope import (
 )
 
 
+_FAMILY_RULE_FIELDS = (("over",), ("combination",), ("label",), ("member_label",))
+
+
 @dataclass(frozen=True)
 class _InitialTrialDocuments:
     model: ModelDocument
     task_source: TaskDocument | PythonTaskSelection | StoredTaskDocument
     objective: ObjectiveDocument | None
     input_bindings: dict[str, str | None]
+    draft_additions: tuple[TaskAdditions, ...] = ()
+    """What a draft Task gains for the view once it is projected: its Set entries' variables."""
 
     @property
     def task(self) -> TaskDocument | None:
@@ -131,6 +136,8 @@ class _DraftTrialDocuments:
     task_source: StoredTaskDocument
     objective: ObjectiveDocument | None
     input_bindings: dict[str, str | None]
+    draft_additions: tuple[TaskAdditions, ...] = ()
+    """What the draft Task gains for the view once it is projected: its Set entries' variables."""
     task = None
 
 
@@ -173,7 +180,10 @@ def _project(
 
     task = documents.task_source
     if isinstance(task, StoredTaskDocument):
-        return _project_task_drafts(documents, task, show_objective)
+        return _project_task_drafts(
+            documents, bundle, task, show_objective=show_objective, graph_override=graph_override,
+            objective_use=objective_use,
+        )
     fields = {}
     if isinstance(task, PythonTaskSelection):
         resolved = resolve_python_task_instance(task, bundle.python_tasks)
@@ -253,33 +263,42 @@ def _project(
     )
 
 
-def _project_task_drafts(documents, task: StoredTaskDocument, show_objective: bool) -> _Projection:
-    """Keep authored Task fields visible while their draft has no executable form."""
-    variables = tuple(ScopedValue(id=key, name=value.label, type=value.type, level=Level.TRIAL)
-                      for key, value in task.variables.items())
-    signals = tuple(ScopedValue(id=key, name=value.label, type=value.type, level=Level.STEP)
-                    for key, value in task.signals.items())
-    epochs = tuple(StudioTrialEpoch(id=key, name=epoch.label, steps=None) for key, epoch in task.epochs.items())
-    time = ValueType(base=ValueBase.REAL, dimensions=TIME)
-    length = Site(expected=time, finest=Level.TRIAL, names=variables)
-    names = (*_declared_output_names(documents.model), *variables, *signals, *(
-        ScopedValue(id=key, name=key, type=time, level=Level.STEP) for key in ("time", "t")
-    ))
-    condition = Site(expected=ValueType(base=ValueBase.BOOLEAN), finest=Level.STEP, names=names)
-    fields = _unpaired_objective_sites(documents, signals, variables=variables) if show_objective and documents.objective else {}
+def _project_task_drafts(documents, bundle, task: StoredTaskDocument, **options) -> _Projection:
+    """Keep every authored Task field visible while a draft in it has no executable form: the Task's other fields are
+    projected as they are, with each draft replaced by a stand-in that lowers and whose own Problems are not shown."""
     problems = []
+    drafts = {}
     for key, epoch in task.epochs.items():
         if isinstance(epoch.end, StoredUntil) and isinstance(epoch.end.limit, UnresolvedValue):
-            path = ("task", "epochs", key, "end")
-            fields.update({(*path, "limit"): length, (*path, "length"): length, (*path, "condition"): condition})
-            problems.append(Problem(code=ProblemCode.MISSING_LIMIT, path=(*path, "limit"),
+            path = ("epochs", key, "end", "limit")
+            drafts[path] = epoch.end.model_copy(update={"limit": _STAND_IN_LIMIT})
+            problems.append(Problem(code=ProblemCode.MISSING_LIMIT, path=("task", *path),
                                     reason="An Until limit needs a literal time in seconds or steps."))
+    stand_in = task.model_copy(update={"epochs": {
+        key: epoch.model_copy(update={"end": drafts.get(("epochs", key, "end", "limit"), epoch.end)})
+        for key, epoch in task.epochs.items()
+    }})
     try:
-        task.lower(first=True)
+        lowered = stand_in.lower(first=True)
     except StoredTaskDraftError as error:
-        if error.path[:1] == ("validation_trials",) and error.path[2:3] not in (("over",), ("combination",), ("label",)):
+        assert error.path[:1] == ("validation_trials",), error
+        drafts[("validation_trials",)] = {}
+        if error.path[2:3] not in _FAMILY_RULE_FIELDS:
             problems.append(Problem(code=ProblemCode.STRUCTURE, path=error.path, reason=str(error)))
-    return _Projection(None, variables, signals, epochs, fields, tuple(problems), stored_task=task)
+        lowered = stand_in.model_copy(update={"validation_trials": {}}).lower(first=True)
+    projected = _project(_with_task(documents, add_to_task(lowered, documents.draft_additions)), bundle, **options)
+    shown = tuple(
+        problem for problem in projected.problems
+        if not any(problem.path[:len(draft)] == draft or problem.path[1:len(draft) + 1] == draft for draft in drafts)
+    )
+    added = {variable.id: StoredVariable.from_lowered(variable)
+             for additions in documents.draft_additions for variable in additions.task_variables}
+    return _Projection(
+        None, projected.variables, projected.signals,
+        tuple(epoch.model_copy(update={"steps": None}) for epoch in projected.epochs),
+        projected.fields, (*shown, *problems), resets=projected.resets,
+        stored_task=task.model_copy(update={"variables": task.variables | added}) if added else task,
+    )
 
 
 def _declared_output_names(model: ModelDocument) -> tuple[ScopedValue, ...]:
@@ -454,6 +473,7 @@ def _one_expression(text, site, functions, path):
 
 _STORED_EXPRESSION = TypeAdapter(StoredExpression)
 _STORED_TIME = TypeAdapter(StoredTime)
+_STAND_IN_LIMIT = _STORED_TIME.validate_python("1 st")
 
 
 def _set_spellings(names):
@@ -1062,7 +1082,7 @@ def _planned_family_problems(plan, key, families, preview):
         if (path, reason) not in held:
             found.append(Problem(code=ProblemCode.STRUCTURE, path=path, reason=reason, span=span))
             held.add((path, reason))
-        if path[3:4] in (("over",), ("combination",), ("label",)):
+        if path[3:4] in _FAMILY_RULE_FIELDS:
             family = pointer(path[:3])
             families.families[family] = families.families[family].model_copy(update={"member_count": None})
     return tuple(found)
@@ -1130,24 +1150,29 @@ def _authored_evaluate_documents(plan, key, definition, bundle, objective):
 
 
 def _trial_set_task(documents, origins):
-    """Add one authored representative's variables for editor field inference."""
-    if not isinstance(task := documents.task_source, TaskDocument):
+    """Add one authored representative's variables for editor field inference; a draft Task gains them when it is
+    projected."""
+    if not isinstance(task := documents.task_source, TaskDocument | StoredTaskDocument):
         return documents
-    variables = []
-    for id, item in origins.items():
-        if item.preview is None:
-            continue
-        source = item.preview.value
-        refs = {key: scoped_set_member_id(item.origin.axis, item.generated, key) for key in source.task_variables}
-        variable = source.task_variables[item.origin.variable].lower(id)
-        variables.append(variable.model_copy(update={
-            "name": id,
-            "value": rename_expression_references(variable.value, refs),
-            "count": rename_expression_references(variable.count, refs) if variable.count is not None else None,
-        }))
+    variables = [_set_entry_variable(id, item) for id, item in origins.items() if item.preview is not None]
     if not variables:
         return documents
-    return _with_task(documents, add_to_task(task, (TaskAdditions(task_variables=tuple(variables)),)))
+    additions = (TaskAdditions(task_variables=tuple(variables)),)
+    if isinstance(task, StoredTaskDocument):
+        return replace(documents, draft_additions=additions)
+    return _with_task(documents, add_to_task(task, additions))
+
+
+def _set_entry_variable(id: str, item: _SetVariableView) -> Variable:
+    """The variable ``id`` of a Set entry's authored representative, reading its entry's other variables by their ids."""
+    source = item.preview.value
+    refs = {key: scoped_set_member_id(item.origin.axis, item.generated, key) for key in source.task_variables}
+    variable = source.task_variables[item.origin.variable].lower(id)
+    return variable.model_copy(update={
+        "name": id,
+        "value": rename_expression_references(variable.value, refs),
+        "count": rename_expression_references(variable.count, refs) if variable.count is not None else None,
+    })
 
 
 def _pairing(plan, key, bundle, *, definition=None, first: bool = True):
@@ -1178,6 +1203,8 @@ def _pairing(plan, key, bundle, *, definition=None, first: bool = True):
             stored_task = StoredTaskDocument.from_lowered(
                 documents.task_source, validation_trials=stored_task.validation_trials,
             )
+        elif isinstance(documents.task_source, StoredTaskDocument):
+            stored_task = projected.stored_task
         projected = replace(projected, stored_task=stored_task, set_condition_variables=condition_variables)
         graph = None
     else:
@@ -2230,23 +2257,27 @@ def trial_authoring(
             return authored.expression
         document = _field_document(documents, path[0])
         if (path[:2] == ("task", "variables") and len(path) == 4 and path[3] in ("value", "count")
-                and (entry := projected.set_variables.get(path[2])) is not None and entry.source.over is not None):
-            value = getattr(entry.source.task_variables[entry.origin.variable], path[3])
-            return lower_expression(value) if value is not None else None
+                and (entry := projected.set_variables.get(path[2])) is not None):
+            if entry.source.over is not None:
+                value = getattr(entry.source.task_variables[entry.origin.variable], path[3])
+                return lower_expression(value) if value is not None else None
+            if isinstance(task, StoredTaskDocument) and entry.preview is not None:
+                return getattr(_set_entry_variable(path[2], entry), path[3])
         if path[0] == "objective" and stored_objective is not None:
             found = site_expression(stored_objective, tuple(map(str, path[1:])))
             return lower_expression(found) if found is not None else None
-        if document is None and path[0] == "task" and isinstance(task, StoredTaskDocument):
-            found = site_expression(task, tuple(map(str, path[1:])))
-            return lower_expression(found) if found is not None else None
-        if document is None:
-            return None
         raw_path = tuple(map(str, path[1:]))
-        if _epoch_end_field(path, "limit"):
-            stored_limit = at(document, raw_path)
-            if isinstance(stored_limit, TimeValue):
-                return LiteralValue(value=stored_limit.value, unit=stored_limit.unit)
-        found = site_expression(document, raw_path)
+        if document is None:
+            if path[0] != "task" or not isinstance(task, StoredTaskDocument):
+                return None
+            stored = site_expression(task, raw_path)
+            found = lower_expression(stored) if stored is not None else None
+        else:
+            if _epoch_end_field(path, "limit"):
+                stored_limit = at(document, raw_path)
+                if isinstance(stored_limit, TimeValue):
+                    return LiteralValue(value=stored_limit.value, unit=stored_limit.unit)
+            found = site_expression(document, raw_path)
         if found is None and path[0] == "task" and path[1] == "signals" and path[3:] == ("absent",):
             signal = authored_signals[path[2]]
             return zero(signal.type.base, signal.type.shape)

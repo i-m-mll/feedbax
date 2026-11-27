@@ -149,3 +149,9 @@ def test_shipped_trial_examples_plan_train_and_score_validation(tmp_path):
         retained = {paths[address]: value for address, value in result.retained.items()}
         assert retained.keys() == {("effector", "pos"), ("effector", "vel"), ("command",), ("activity",)}
         np.testing.assert_array_equal(retained["effector", "pos"][:, 0], result.trials.variables["start"])
+        if name == "delayed-reaches":
+            np.testing.assert_allclose(
+                result.trials.variables["target"][np.array([0, 2, 6, 7, 14, 21])],
+                [[.4, -.05], [-.21126046, .43746396], [.2117449, -.44091574], [.7, -.05], [.4, .2], [.7, .2]],
+                rtol=0, atol=1e-6,
+            )

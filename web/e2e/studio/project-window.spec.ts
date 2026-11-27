@@ -103,6 +103,41 @@ test('a failed Train run draws the Host\'s reason in its row', async ({ page, re
   await page.unrouteAll({ behavior: 'ignoreErrors' });
 });
 
+// Catches: a Run click that changes nothing in view while it is submitted, and a disabled Run that gives no reason.
+test('Run is acknowledged while it is submitted, and a disabled Run says why', async ({ page, request }) => {
+  const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  let refuse = false;
+  const reason = 'The fixture holds this run.';
+  await page.route((url) => url.pathname === projectPath + '/train-runs', async (route) => {
+    if (route.request().method() === 'POST') {
+      await released;
+      return route.fulfill({ status: 202, json: {
+        id: 'held', token: 'held', project_id: snapshot.project_id, items: [],
+      } satisfies StudioJobSubmission });
+    }
+    if (!refuse) return route.continue();
+    const plan = await (await route.fetch()).json() as StudioSavedTrainRuns;
+    const held = { status: 'cannot_run' as const, reason };
+    plan.rows = plan.rows.map((row) => ({ ...row, ...held }));
+    for (const row of plan.window_map?.rows ?? []) if (row.key.step === 'train') Object.assign(row, held);
+    await route.fulfill({ json: plan });
+  });
+  await page.goto('/?project=' + snapshot.project_id);
+  await mapStep(page, 'train').press('Enter');
+  const run = page.getByRole('tabpanel', { name: 'Runs', exact: true }).getByRole('button', { name: 'Run', exact: true }).first();
+  await expect(run).toBeEnabled();
+  await run.click();
+  await expect(run).toHaveAttribute('aria-busy', 'true');
+  refuse = true;
+  release();
+  await expect(run).not.toHaveAttribute('aria-busy');
+  await expect(run).toBeDisabled();
+  await expect(run).toHaveAccessibleDescription(new RegExp(reason));
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+});
+
 test('a real Model edit updates map, drawer, and Runs from the saved plan', { tag: '@round' }, async ({ page, request }, info) => {
   const { snapshot, projectPath, configuration } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
   const host = await request.get('/api/jobs');
