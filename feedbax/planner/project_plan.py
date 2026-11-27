@@ -81,6 +81,7 @@ from feedbax.contracts.project_inputs import (
 )
 from feedbax.contracts.project_resolution import (
     BaseReaders,
+    missing_document_detail,
     LoadedModelRead,
     ProjectDiagnostic,
     ResolutionCode,
@@ -5269,7 +5270,7 @@ class _Compiler:
                     ResolutionCode.BAD_REFERENCE, path, "Choose a Loaded Model document.", name,
                     missing_subject=reference.source.document if reference.source.unresolved else None,
                 )
-            document = compose_document(self.variants[variant].documents.get, reference.source.document, regions=self.regions)
+            document = compose_document(self.variants[variant].documents.get, reference.source.document, regions=self.regions, use="Loaded Model")
             if isinstance(document, ProjectDiagnostic):
                 return replace(document, path=path, step=name)
             try:
@@ -5326,10 +5327,12 @@ class _Compiler:
             subset_document = terms.subset
             if terms.unresolved:
                 return ProjectDiagnostic(
-                    ResolutionCode.MISSING_DOCUMENT, f"{path}.where", subset_document,
+                    ResolutionCode.MISSING_DOCUMENT, f"{path}.where", missing_document_detail("Subset"),
                     name, document=subset_document, missing_subject=subset_document,
                 )
-            document = compose_document(self.variants[variant].documents.get, subset_document, regions=self.regions)
+            document = compose_document(
+                self.variants[variant].documents.get, subset_document, regions=self.regions, use="Subset",
+            )
             if isinstance(document, ProjectDiagnostic):
                 return replace(document, path=f"{path}.where", step=name)
             try:
