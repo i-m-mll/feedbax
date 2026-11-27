@@ -254,7 +254,7 @@ def _prepare_weighted_rollout(
 ) -> PreparedRollout:
     imported = imported_subject_sha256 is not None
     resolved = resolve_rollout(
-        initial, task_source, objective, None if imported else slot.graph, params, registry=registry,
+        initial, task_source, objective, slot.graph, params, registry=registry,
         model_assets=slot.provider, input_bindings=input_bindings, source_driver=source_driver,
     )
     paired, variant, source_pair = resolved.paired, resolved.variant, resolved.source_pair

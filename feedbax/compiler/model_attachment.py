@@ -287,6 +287,7 @@ class LoweredEvaluateAttachments:
 def lower_evaluate_attachments(
     trained: ModelDocument, evaluated: ModelDocument, binding: StudioTaskBindingSpec | None,
     components: ComponentRegistry, differences: tuple[ModelDifference, ...], *, functions=None,
+    source_graph: GraphSpec | None = None,
     trained_task: TaskDocument | None = None, evaluated_task: TaskDocument | None = None,
     sets: tuple[Mapping[str, TrialSetField], Callable[[str], Document | None]] | None = None,
 ) -> LoweredEvaluateAttachments:
@@ -315,8 +316,12 @@ def lower_evaluate_attachments(
         )
     elif evaluated_task is not None:
         resolved, evaluated_task = lower_trial_interventions(resolved, evaluated_task, components)
-    before = lower_model_document(complete_model_fields(trained, components), components, binding)
-    after = lower_model_document(complete_model_fields(resolved, components), components, binding)
+    # Placement edits apply before Evaluate pairs the defaulted relays with its own Task.
+    supplied = frozenset(
+        name for name in source_graph.input_bindings if not is_trial_binding(name)
+    ) if source_graph is not None else frozenset()
+    before = lower_model_document(complete_model_fields(trained, components), components, binding, supplied_inputs=supplied)
+    after = lower_model_document(complete_model_fields(resolved, components), components, binding, supplied_inputs=supplied)
     try:
         derived = tuple(sorted(_graph_edits(before.graph, after.graph), key=lambda edit: edit.path))
     except ValueError as error:
