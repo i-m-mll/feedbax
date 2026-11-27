@@ -5,9 +5,9 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping
 from typing import Any
 
-from pydantic import Field, model_validator
+from pydantic import Field, ValidationError, model_validator
 
-from feedbax.contracts.base import StrictModel
+from feedbax.contracts.base import StrictModel, ValidationFailure, validation_failures
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.objective_document import ObjectiveDocument, StoredObjectiveDocument
 from feedbax.contracts.stored_model import ModelParameterModels, StoredModelDocument
@@ -102,6 +102,17 @@ class TrialDocuments(StrictModel):
         return self
 
 
+class TrialSlotsInvalid(ValueError):
+    """Train slots that are missing, by role, or whose stored documents fail validation, each at its own location."""
+
+    def __init__(self, missing: tuple[str, ...], failures: tuple[ValidationFailure, ...]):
+        self.missing = missing
+        self.failures = failures
+        from feedbax.contracts.project_resolution import missing_slot_detail
+
+        super().__init__(missing_slot_detail(missing[0]) if missing else failures[0].path() + ": " + failures[0].message)
+
+
 def lower_stored_trial_documents(
     value: object, *, components: ModelParameterModels | None = None, first: bool = False,
     objective: ObjectiveDocument | None = None,
@@ -111,9 +122,28 @@ def lower_stored_trial_documents(
         raise ValueError("Choose Model, Task and Objective documents for Train.")
     if "unplaced" in value:
         raise ValueError("Unplaced documents are derived from trial Set placements.")
-    task = value.get("task")
+    required = ("model", *(() if value.get("python_task") is not None else ("task",)),
+                *(() if objective is not None else ("objective",)))
+    missing = tuple(role for role in required if value.get(role) is None)
+    failures: list[ValidationFailure] = []
+
+    def stored(role, schema):
+        if value.get(role) is None:
+            return None
+        try:
+            return schema.model_validate(value[role])
+        except ValidationError as error:
+            failures.extend(validation_failures(error, role))
+            return None
+
+    model = stored("model", StoredModelDocument)
+    task = stored("task", StoredTaskDocument)
+    stored_objective = None if objective is not None else stored("objective", StoredObjectiveDocument)
+    if missing or failures:
+        raise TrialSlotsInvalid(missing, tuple(failures))
+    assert model is not None
     return TrialDocuments.model_validate(value | {
-        "model": StoredModelDocument.model_validate(value.get("model")).lower(components),
-        "task": StoredTaskDocument.model_validate(task).lower(first=first) if task is not None else None,
-        "objective": objective if objective is not None else StoredObjectiveDocument.model_validate(value.get("objective")).lower(first=first),
+        "model": model.lower(components),
+        "task": task.lower(first=first) if task is not None else None,
+        "objective": objective if objective is not None else stored_objective.lower(first=first),
     })

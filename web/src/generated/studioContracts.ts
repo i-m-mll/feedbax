@@ -4953,6 +4953,19 @@ export type StudioDensity = {
   "values": Array<number>;
 };
 
+export type StudioDocumentChoice = {
+  "revision": Sha256;
+  "files": Array<StudioProjectFilePatch>;
+};
+
+export type StudioDocumentChoiceRequest = {
+  "revision": Sha256;
+  "run": StudioSavedTrainKey;
+  "role": "model" | "task" | "objective" | "training";
+  "document": string;
+  "scope"?: StudioTrialStepScope | AxisValueRuns | ListedRuns | null;
+};
+
 export type StudioDrawValue = {
   "kind"?: "draw";
   "family": string;
@@ -5821,7 +5834,7 @@ export type StudioTrialAuthoring = {
 export type StudioTrialAuthoringRequest = {
   "revision": Sha256;
   "run": StudioSavedTrainKey;
-  "change"?: StudioTrialDocumentEdit | StudioTrialDocumentReset | StudioTrialBindingEdit | StudioTrialSelectDocument | StudioTrialExpressionEdit | StudioTrialStructureEdit | StudioTrialRelate | StudioTrialObjectiveTermAdd | null;
+  "change"?: StudioTrialDocumentEdit | StudioTrialDocumentReset | StudioTrialBindingEdit | StudioTrialExpressionEdit | StudioTrialStructureEdit | StudioTrialRelate | StudioTrialObjectiveTermAdd | null;
   "store_choice"?: Sha256 | null;
   "scope"?: StudioTrialStepScope | AxisValueRuns | ListedRuns | null;
 };
@@ -5927,12 +5940,6 @@ export type StudioTrialReset = {
   "type": ValueType;
   "finest": Level;
   "required": boolean;
-};
-
-export type StudioTrialSelectDocument = {
-  "kind": "select_document";
-  "role": "model" | "task" | "objective" | "training";
-  "document": string;
 };
 
 export type StudioTrialStepScope = {
@@ -14438,6 +14445,23 @@ export const StudioDensitySchema: z.ZodType<StudioDensity> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<StudioDensity>;
 
+export const StudioDocumentChoiceSchema: z.ZodType<StudioDocumentChoice> = z.lazy(() =>
+  z.object({
+    "revision": Sha256Schema,
+    "files": z.array(StudioProjectFilePatchSchema),
+  }).strict()
+) as unknown as z.ZodType<StudioDocumentChoice>;
+
+export const StudioDocumentChoiceRequestSchema: z.ZodType<StudioDocumentChoiceRequest> = z.lazy(() =>
+  z.object({
+    "revision": Sha256Schema,
+    "run": StudioSavedTrainKeySchema,
+    "role": z.union([z.literal("model"), z.literal("task"), z.literal("objective"), z.literal("training")]),
+    "document": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "scope": z.union([z.union([StudioTrialStepScopeSchema, AxisValueRunsSchema, ListedRunsSchema]), z.null()]).optional(),
+  }).strict()
+) as unknown as z.ZodType<StudioDocumentChoiceRequest>;
+
 export const StudioDrawValueSchema: z.ZodType<StudioDrawValue> = z.lazy(() =>
   z.object({
     "kind": z.literal("draw").optional(),
@@ -15539,7 +15563,7 @@ export const StudioTrialAuthoringRequestSchema: z.ZodType<StudioTrialAuthoringRe
   z.object({
     "revision": Sha256Schema,
     "run": StudioSavedTrainKeySchema,
-    "change": z.union([z.union([StudioTrialDocumentEditSchema, StudioTrialDocumentResetSchema, StudioTrialBindingEditSchema, StudioTrialSelectDocumentSchema, StudioTrialExpressionEditSchema, StudioTrialStructureEditSchema, StudioTrialRelateSchema, StudioTrialObjectiveTermAddSchema]), z.null()]).optional(),
+    "change": z.union([z.union([StudioTrialDocumentEditSchema, StudioTrialDocumentResetSchema, StudioTrialBindingEditSchema, StudioTrialExpressionEditSchema, StudioTrialStructureEditSchema, StudioTrialRelateSchema, StudioTrialObjectiveTermAddSchema]), z.null()]).optional(),
     "store_choice": z.union([Sha256Schema, z.null()]).optional(),
     "scope": z.union([z.union([StudioTrialStepScopeSchema, AxisValueRunsSchema, ListedRunsSchema]), z.null()]).optional(),
   }).strict()
@@ -15675,14 +15699,6 @@ export const StudioTrialResetSchema: z.ZodType<StudioTrialReset> = z.lazy(() =>
     "required": z.boolean(),
   }).strict()
 ) as unknown as z.ZodType<StudioTrialReset>;
-
-export const StudioTrialSelectDocumentSchema: z.ZodType<StudioTrialSelectDocument> = z.lazy(() =>
-  z.object({
-    "kind": z.literal("select_document"),
-    "role": z.union([z.literal("model"), z.literal("task"), z.literal("objective"), z.literal("training")]),
-    "document": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
-  }).strict()
-) as unknown as z.ZodType<StudioTrialSelectDocument>;
 
 export const StudioTrialStepScopeSchema: z.ZodType<StudioTrialStepScope> = z.lazy(() =>
   z.object({
@@ -16273,6 +16289,8 @@ export const contractSchemas = {
   StudioLoadedModelImportResult: StudioLoadedModelImportResultSchema,
   StudioTrialAuthoring: StudioTrialAuthoringSchema,
   StudioTrialAuthoringRequest: StudioTrialAuthoringRequestSchema,
+  StudioDocumentChoiceRequest: StudioDocumentChoiceRequestSchema,
+  StudioDocumentChoice: StudioDocumentChoiceSchema,
   StudioTrialExpressionMenuRequest: StudioTrialExpressionMenuRequestSchema,
   StudioTrialStructureRequest: StudioTrialStructureRequestSchema,
   StudioTrialStructureDraw: StudioTrialStructureDrawSchema,
@@ -16479,6 +16497,8 @@ export interface ContractTypeMap {
   StudioLoadedModelImportResult: StudioLoadedModelImportResult;
   StudioTrialAuthoring: StudioTrialAuthoring;
   StudioTrialAuthoringRequest: StudioTrialAuthoringRequest;
+  StudioDocumentChoiceRequest: StudioDocumentChoiceRequest;
+  StudioDocumentChoice: StudioDocumentChoice;
   StudioTrialExpressionMenuRequest: StudioTrialExpressionMenuRequest;
   StudioTrialStructureRequest: StudioTrialStructureRequest;
   StudioTrialStructureDraw: StudioTrialStructureDraw;

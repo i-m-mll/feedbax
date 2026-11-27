@@ -19,7 +19,7 @@ from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID, Stor
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_storage import stored_project_value
 from feedbax.planner.project_plan import ProjectPlanMemo, RunKey, compile_project
-from feedbax.contracts.studio_trials import StudioTrialAuthoring
+from feedbax.contracts.studio_trials import StudioDocumentChoice, StudioTrialAuthoring
 from feedbax.contracts.request_identity import decode_request
 from feedbax.application.composition import application_python_tasks
 from feedbax.examples import load_shipped_projects
@@ -304,6 +304,12 @@ def test_revision_bound_task_and_objective_edits_run_on_host(private_host, tmp_p
             assert response.status_code == 200, response.text
             return StudioTrialAuthoring.model_validate(response.json())
 
+        def choose(revision, document, *, selected=run, scope=None):
+            body = {"run": selected, "revision": revision, "role": "task", "document": document, "scope": scope}
+            response = client.post(f"/api/projects/{project}/authoring/documents/choose", json=body)
+            assert response.status_code == 200, response.text
+            return StudioDocumentChoice.model_validate(response.json())
+
         def save(view):
             response = client.patch(f"/api/projects/{project}", json={
                 "revision": view.revision,
@@ -397,11 +403,9 @@ def test_revision_bound_task_and_objective_edits_run_on_host(private_host, tmp_p
         }
         assert not choices["probe-task"]
         assert any("reach_target" in problem.reason for problem in choices["unbound-task"])
-        incompatible = author(revision, {"kind": "select_document", "role": "task", "document": "unbound-task"},
-                              selected=test_run, scope=scope)
+        incompatible = choose(revision, "unbound-task", selected=test_run, scope=scope)
         assert incompatible.files
-        revision = save(author(revision, {"kind": "select_document", "role": "task", "document": "test-task"},
-                               selected=test_run, scope=scope))
+        revision = save(choose(revision, "test-task", selected=test_run, scope=scope))
         chosen = author(revision, selected=test_run)
         assert chosen.task_document == "test-task"
         assert chosen.task.params["x"] == 0.31
@@ -410,8 +414,7 @@ def test_revision_bound_task_and_objective_edits_run_on_host(private_host, tmp_p
         ]}, selected=test_run, scope=scope))
         assert author(revision, selected=test_run).task.params["x"] == 0.38
         assert folders.read(project).project.documents["test-task"].payload["params"]["x"] == 0.31
-        revision = save(author(revision, {"kind": "select_document", "role": "task", "document": "probe-task"},
-                               selected=test_run, scope=scope))
+        revision = save(choose(revision, "probe-task", selected=test_run, scope=scope))
         probe = author(revision, selected=test_run)
         assert not probe.problems
         assert probe.objective_source.model_dump() == {"kind": "train", "step": "train"}
@@ -1189,13 +1192,12 @@ def test_an_evaluate_task_choice_in_a_variant_is_its_row_s_task_reference(tmp_pa
     saved_steps = folders.read("variants").project.steps
     before = folders.read_plan("variants", revision=None)
     with TestClient(create_app(projects_dir=tmp_path)) as client:
-        reply = client.post("/api/projects/variants/authoring/trials", json={
+        reply = client.post("/api/projects/variants/authoring/documents/choose", json={
             "revision": before.revision, "run": {"variant": "treated", "step": "baseline", "row": "default"},
-            "change": {"kind": "select_document", "role": "task", "document": "test-task"},
+            "role": "task", "document": "test-task",
         })
         assert reply.status_code == 200, reply.text
         view = reply.json()
-        assert not view["problems"], view["problems"]
         saved = client.patch("/api/projects/variants", json={"revision": before.revision, "files": view["files"]})
         assert saved.status_code == 200, saved.text
     project = folders.read("variants").project

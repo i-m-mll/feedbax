@@ -520,9 +520,9 @@ def test_an_evaluation_picks_a_model_document_and_one_unrelated_to_its_subjects_
     project = _Project(tmp_path, data)
 
     def pick(document):
-        response = project.client.post(f"{_URL}/authoring/trials", json={
+        response = project.client.post(f"{_URL}/authoring/documents/choose", json={
             "revision": project.snapshot()["revision"], "run": project.run("check"),
-            "change": {"kind": "select_document", "role": "model", "document": document}, "scope": {"kind": "step"},
+            "role": "model", "document": document, "scope": {"kind": "step"},
         })
         assert response.status_code == 200, response.text
         body = response.json()

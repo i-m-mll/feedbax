@@ -6,6 +6,8 @@ import {
   type ExpressionPartSite,
   type StudioAuthoringCatalog,
   type StudioCheckpointRuleRequest,
+  type StudioDocumentChoice,
+  type StudioDocumentChoiceRequest,
   type StudioRemovedRunsRequest,
   type StudioRunRuleRequest,
   type StudioSetEditRequest,
@@ -159,6 +161,21 @@ export async function readStudioTrialAuthoring(
       throw new Error('Trial authoring response does not match the selected revision and row');
     }
     return projection;
+  } catch (error) {
+    throw asApiRequestError(error, path);
+  }
+}
+
+/** The files that point a run's step at a document in one role. */
+export async function chooseStudioDocument(
+  projectId: string, body: StudioDocumentChoiceRequest, signal: AbortSignal,
+): Promise<StudioDocumentChoice> {
+  const path = '/api/projects/' + encodeURIComponent(projectId) + '/authoring/documents/choose';
+  try {
+    const response = await requestJson(path, {
+      method: 'POST', body: sentBody('StudioDocumentChoiceRequest', body, path), cache: 'no-store', signal,
+    });
+    return parseContract('StudioDocumentChoice', response);
   } catch (error) {
     throw asApiRequestError(error, path);
   }

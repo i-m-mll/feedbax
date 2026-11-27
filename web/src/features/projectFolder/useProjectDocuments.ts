@@ -1,6 +1,6 @@
 import { useState, useSyncExternalStore } from 'react';
 import { importLoadedModel } from '@/api/projectFolders';
-import { catalogEntries, readStudioTrialAuthoring, useAuthoringCatalog } from '@/api/studioAuthoring';
+import { catalogEntries, chooseStudioDocument, useAuthoringCatalog } from '@/api/studioAuthoring';
 import { landsOnGesture } from '@/api/request';
 import { shownError } from '@/api/shownErrors';
 import {
@@ -207,9 +207,7 @@ export function useProjectDocuments({ editor, documents: shown, stepId, run, sco
       return [{ address: { kind: 'step', id: stepId }, patches: [{ op: 'replace', path: '/base/document', value: document }] }];
     }
     if (!run || role === 'loaded_model') return [];
-    const result = await readStudioTrialAuthoring(projectId, {
-      revision, run, scope, change: { kind: 'select_document', role, document },
-    }, editor.signal);
+    const result = await chooseStudioDocument(projectId, { revision, run, scope, role, document }, editor.signal);
     return result.files;
   }
 
@@ -235,7 +233,18 @@ export function useProjectDocuments({ editor, documents: shown, stepId, run, sco
     await editor.flush();
   }
 
-  return (role: DocumentRole, document: string | undefined, sharing?: { lit: ReadonlySet<string>; users: ReadonlySet<string> }): DocumentPickerModel | undefined => {
+  /** The picker of a role whose slot names no document, which says why: ``absent``, the plan's problem at that slot. */
+  function missing(role: DocumentRole, absent: string): DocumentPickerModel {
+    const repoint = editable && !!stepId && selectable.has(role);
+    const kind = studioName(role);
+    return {
+      label: labels[role], document: undefined, name: studioName('none'), documents: documentTree(saved.project, role),
+      refusal: refused?.step === stepId && refused?.role === role ? refused.reason : absent,
+      choose: repoint ? (next) => { void attempt(role, () => point(studioAccessibleName('select', kind), role, next)); } : undefined,
+    };
+  }
+
+  const pick = (role: DocumentRole, document: string | undefined, sharing?: { lit: ReadonlySet<string>; users: ReadonlySet<string> }): DocumentPickerModel | undefined => {
     // A view still showing a revision the workspace has moved past can read a document no shown revision names; it gets
     // its picker once it shows the current one.
     if (!document || !(document in shown)) return undefined;
@@ -280,4 +289,5 @@ export function useProjectDocuments({ editor, documents: shown, stepId, run, sco
       } : undefined,
     };
   };
+  return Object.assign(pick, { missing });
 }

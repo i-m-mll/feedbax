@@ -274,6 +274,29 @@ test('an attachment a based Model document adds is marked as authored there, and
   await expect(delay(true)).toBeVisible();
 });
 
+test('a Train whose slots name only a Model takes another Model, and its missing Objective is on the Objective picker', async ({ page, request }) => {
+  const { snapshot } = await project(request, await documentMarksAttachment());
+  const projectPath = `/api/projects/${encodeURIComponent(snapshot.project_id)}`;
+  const emptied = await request.patch(projectPath, { data: {
+    revision: snapshot.revision, address: { kind: 'step', id: 'train' },
+    patches: [{ op: 'replace', path: '/base/inline/trial_documents', value: { model: { document: 'point-mass-3' } } }],
+  } });
+  expect(emptied.ok(), await emptied.text()).toBe(true);
+  const header = page.locator('[data-slot="primary"]').getByRole('tabpanel').locator('.studio-window-slot__header');
+  const picker = header.getByRole('button', { name: /^Model Document / });
+
+  await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
+  await mapStep(page, 'train').click();
+  await page.getByRole('tab', { name: 'Model', exact: true }).click();
+  await picker.click();
+  await documentChoice(page.getByRole('menu', { name: 'Model Document', exact: true }), 'point-mass-2').click();
+  await expect(picker).toHaveAttribute('data-document', 'point-mass-2');
+  await expect(header.getByRole('alert')).toHaveCount(0);
+  await page.getByRole('tab', { name: 'Objective', exact: true }).click();
+  await expect(header.getByRole('button', { name: /^Objective Document / })).toBeVisible();
+  await expect(header.getByRole('alert')).toHaveCount(1);
+});
+
 test('a based Training document marks the value it changes inside its field, and Reset on the mark gives it the base\'s', async ({ page, request }) => {
   const { snapshot, saved, requests } = await project(request, await documentMarksTraining(['train', 'sibling']));
   const primary = page.locator('[data-slot="primary"]').getByRole('tabpanel');
