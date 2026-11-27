@@ -278,9 +278,10 @@ def model_projection(folders, project_id, body, bundle):
         placed.update((address.to_text(), address.to_authored_text()) for address in _placed_addresses(authored))
     for item in (*ports, *physical_ports, *table.problems, *differences["base_differences"], *differences["value_differences"]):
         placed[item.address.to_text()] = item.address.to_authored_text()
+    step = model.step_seconds if isinstance(model.step_seconds, float) else None
     return ModelProjection(
-        address_texts=placed, ports=tuple(ports), physical_ports=tuple(physical_ports), problems=table.problems, task_signals=task_signals,
-        delay_steps=dict(_delay_steps(model, model.step_seconds if isinstance(model.step_seconds, float) else None)),
+        address_texts=placed, step_seconds=step, ports=tuple(ports), physical_ports=tuple(physical_ports), problems=table.problems, task_signals=task_signals,
+        delay_steps=dict(_delay_steps(model, step)),
         task_inputs=tuple(
             ModelTaskInput(composites=(), element=_boundary_port((), "input", port.id).element, signal_id=signal.id)
             for port, signal in bound

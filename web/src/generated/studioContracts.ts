@@ -1151,6 +1151,7 @@ export interface ModelProjection {
   address_texts: Record<string, string>;
   ports?: ModelPortProjection[];
   physical_ports?: ModelPhysicalPortProjection[];
+  step_seconds?: number | null;
   delay_steps?: Record<string, number | null>;
   task_signals?: ModelTaskSignal[];
   task_inputs?: ModelTaskInput[];
@@ -8607,6 +8608,7 @@ export const ModelProjectionSchema: z.ZodType<ModelProjection> = z.lazy(() =>
       "address_texts": z.record(z.string(), z.string()),
       "ports": z.array(ModelPortProjectionSchema).optional(),
       "physical_ports": z.array(ModelPhysicalPortProjectionSchema).optional(),
+      "step_seconds": z.number().finite().nullable().optional(),
       "delay_steps": z.record(z.string(), z.number().int().safe().nullable()).optional(),
       "task_signals": z.array(ModelTaskSignalSchema).optional(),
       "task_inputs": z.array(ModelTaskInputSchema).optional(),
