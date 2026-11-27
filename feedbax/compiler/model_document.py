@@ -122,7 +122,11 @@ def _constant_dtype(value: object) -> str | None:
         kind = np.asarray(value).dtype.kind
     except ValueError:
         return None
-    return {"b": "bool", "i": "int32", "u": "int32", "f": _model_float_dtype()}.get(kind)
+    if kind == "b":
+        return "bool"
+    # Authored JSON uses one representation for 1 and 1.0. Numeric Constants
+    # are real unless they explicitly declare a dtype.
+    return _model_float_dtype() if kind in "iuf" else None
 
 
 def declared_model_input_prototypes(model: ModelDocument) -> dict[str, ShapeDtypeStruct]:
@@ -185,6 +189,10 @@ def model_tau_seconds(tau: object, period: float) -> float:
 
 def _generated(role: str, *parts: str) -> str:
     return "_model_" + role + "_" + sha256(canonical_json_v2_bytes(list(parts))).hexdigest()
+
+
+def model_input_relay(port_id: str) -> str:
+    return _generated("input", port_id)
 
 
 def _named_physical_elements(
@@ -751,7 +759,7 @@ class _Lower:
 
         for port in ports.inputs:
             external = port.id if path else port.name
-            relay = _generated("input", port.id)
+            relay = model_input_relay(port.id)
             origin = {"kind": "port", "end": {"owner": "inputs", "port": port.id}}
             if port.default is not None and external not in available:
                 value = port.default.value
@@ -761,7 +769,10 @@ class _Lower:
                         path, "port", "A default requires a rectangular numeric array",
                         end={"owner": "inputs", "port": port.id},
                     )
-                params = {"value": value} if dtype is None else {"value": value, "dtype": dtype}
+                params = {"value": value}
+                if dtype is not None:
+                    # Canonical JSON uses the same number for 0 and 0.0. The port declares the sample dtype.
+                    params["dtype"] = _signal_dtype(port.type.base).name
                 add_generated(relay, "feedbax.Constant", params, origin=origin, inputs=())
             else:
                 add_generated(relay, "feedbax.Input", {}, origin=origin)

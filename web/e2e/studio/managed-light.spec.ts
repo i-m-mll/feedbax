@@ -217,28 +217,28 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
     await edit(() => chooseOption(page, select, label));
   }
   const roleField = (name: string) => inspector.getByRole('combobox', { name, exact: true });
-  await edit(() => chooseOption(page, roleField('States'), 'states'));
+  await edit(() => chooseOption(page, roleField('States'), 'Conditions'));
 
   await place('Trial summary');
   await selectElement('Trial summary');
   await edit(() => number(page, boundsScale, '1.5'));
   await edit(() => number(page, inspector.getByRole('textbox', { name: 'Ddof', exact: true }), '0'));
-  // A role offers only the sources that fit it, by keyboard too: typing `states` finds nothing for a velocity.
-  await tabTo(page, roleField('Velocity'));
+  // A role offers only the sources that fit it, by keyboard too: typing the saved states' name finds nothing for a velocity.
+  await tabTo(page, roleField('Aligned velocity'));
   await page.keyboard.press('ArrowDown');
   // The popup's search field takes focus after it opens; keys typed before then are lost.
-  await expect(page.locator('input').and(page.getByRole('combobox', { name: 'Velocity', exact: true }))).toBeFocused();
-  await page.keyboard.type('states');
+  await expect(page.locator('input').and(page.getByRole('combobox', { name: 'Aligned velocity', exact: true }))).toBeFocused();
+  await page.keyboard.type('Conditions');
   await expect(popupListbox(page).getByRole('option')).toHaveCount(0);
   await page.keyboard.press('Escape');
   // Closing the popup gives focus back to its field once it has closed; the next choice starts from there.
   await expect(popupListbox(page)).toBeHidden();
-  await expect(roleField('Velocity')).toBeFocused();
-  await edit(() => chooseOption(page, roleField('Velocity'), 'Aligned velocity · velocity'));
+  await expect(roleField('Aligned velocity')).toBeFocused();
+  await edit(() => chooseOption(page, roleField('Aligned velocity'), 'Aligned velocity · Aligned velocity'));
 
   await place('Velocity Summary');
   await selectElement('Velocity Summary');
-  const wired = await edit(() => chooseOption(page, roleField('Summary'), 'Trial summary · summary'));
+  const wired = await edit(() => chooseOption(page, roleField('Summary'), 'Trial summary · Velocity summary'));
   await expect(analysis.locator('.react-flow__edge')).toHaveCount(3);
   if (first) {
     expect(Object.values(payloadOf(wired, 'analysis', analysisDocumentSchemaId).operations ?? {})).toContainEqual(expect.objectContaining({

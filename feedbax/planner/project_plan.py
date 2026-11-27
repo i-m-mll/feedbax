@@ -174,7 +174,7 @@ from feedbax.contracts.task_document import (
     TaskAdditions, TaskDocument, Variable, add_to_task,
 )
 from feedbax.contracts.training import UnplacedTrialDocuments, lower_stored_trial_documents
-from feedbax.contracts.train_settings import normalize_train_method, setting_field_title
+from feedbax.contracts.train_settings import normalize_train_method, setting_field_title, settings_error_path
 from feedbax.planner.trial_names import TrialNameParts, numbered_trial_parts, trial_name_parts
 
 if TYPE_CHECKING:
@@ -635,6 +635,8 @@ class SelectedRunDefinition:
     input_documents: Mapping[str, RootDocument] = field(default_factory=dict)
     pinned_model: ModelDocument | None = None
     task_additions: tuple[TaskAdditions, ...] = ()
+    subject_model: ModelDocument | None = None
+    """The upstream row's unplaced Model with authored labels, for projecting Evaluate."""
 
 
 @dataclass(frozen=True)
@@ -1856,7 +1858,7 @@ def _synthesis_request(
         settings = method.declaration.settings_model.model_validate(authored.settings).model_dump(mode="json")
     except ValidationError as error:
         raise _PayloadProblems(tuple(
-            (".".join(("settings", *map(str, failure["loc"]))), failure["msg"])
+            (".".join(("settings", *settings_error_path(method.declaration.settings_model, failure["loc"]))), failure["msg"])
             for failure in error.errors(include_url=False, include_input=False)
         )) from error
     return SynthesisRequestSpec(
@@ -2071,8 +2073,9 @@ def _encode_row(
                 spec, method, _ = normalize_train_method(spec, training_methods)
                 metric_names = method.metric_names(spec)
             except ValidationError as error:
+                model = training_methods.resolve(spec.method).settings_model
                 raise _PayloadProblems(tuple(
-                    (".".join(("settings", *map(str, failure["loc"]))), failure["msg"])
+                    (".".join(("settings", *settings_error_path(model, failure["loc"]))), failure["msg"])
                     for failure in error.errors(include_url=False, include_input=False)
                 )) from error
         if isinstance(spec, EvaluationRequestSpec) and spec.evaluation_type == ROLLOUT_TYPE and "trials" in spec.params:
@@ -4689,6 +4692,13 @@ class _Compiler:
             return None
         definition = self.project_definition(template, key, row, inputs)
         if definition is not None:
+            subjects = inputs.get("subject", ())
+            if (
+                self.steps[key.variant, key.step].kind == "evaluate" and len(subjects) == 1
+                and (producer := subjects[0].producer) is not None
+                and (source := self.model_sources.get(producer)) is not None
+            ):
+                definition = replace(definition, subject_model=source.model)
             self.selected_definitions[key] = (
                 replace(definition, payload=deepcopy(definition.payload))
                 if self.previous is not None else definition

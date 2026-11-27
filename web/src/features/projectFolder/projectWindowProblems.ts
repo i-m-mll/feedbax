@@ -83,9 +83,8 @@ export function placeField(place: StudioPlace | null): { target?: string } | nul
   switch (place?.part) {
     case 'task': return place.initializes ? { target: initializesAnchor(place.initializes) }
       : place.start ? { target: startAnchor(addressKey(place.start.address)) } : null;
-    case 'training': return place.setting ? { target: `/training_config/${place.setting}` } : {};
-    // The inspector names each top-level setting's row; a nested setting is revealed at the row that holds it.
-    case 'method': return { target: place.setting ? authoredPointer(['settings', place.setting.split('.')[0]]) : '/method' };
+    case 'training': return place.setting ? { target: authoredPointer(['training_config', ...place.setting.split('.')]) } : {};
+    case 'method': return { target: place.setting ? authoredPointer(['settings', ...place.setting.split('.')]) : '/method' };
     case 'step': return place.field ? { target: `/${place.field}` } : null;
     default: return null;
   }

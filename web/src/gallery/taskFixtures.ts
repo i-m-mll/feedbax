@@ -64,11 +64,11 @@ const functions: FunctionInfo[] = [
     parameters: [{ name: 'mean', label: 'Mean' }, { name: 'sd', label: 'SD' }] },
   { id: 'bernoulli', signature: 'bernoulli(p)', label: 'Bernoulli', display_class: 'draw', min_args: 1, max_args: 1,
     parameters: [{ name: 'p', label: 'P' }] },
-  { id: 'polar', signature: 'polar(radius, angle)', display_class: 'math', min_args: 2, max_args: 2 },
-  { id: 'dist', signature: 'dist(a, b)', display_class: 'math', min_args: 2, max_args: 2 },
-  { id: 'held', signature: 'held(condition, duration)', display_class: 'math', min_args: 2, max_args: 2 },
-  { id: 'where', signature: 'where(condition, then, otherwise)', display_class: 'math', min_args: 3, max_args: 3 },
-  { id: 'minjerk', signature: 'minjerk(from, to)', display_class: 'shape', min_args: 2, max_args: 2 },
+  { id: 'polar', label: 'Polar', signature: 'polar(radius, angle)', display_class: 'math', min_args: 2, max_args: 2 },
+  { id: 'dist', label: 'Distance', signature: 'dist(a, b)', display_class: 'math', min_args: 2, max_args: 2 },
+  { id: 'held', label: 'Held', signature: 'held(condition, duration)', display_class: 'math', min_args: 2, max_args: 2 },
+  { id: 'where', label: 'Where', signature: 'where(condition, then, otherwise)', display_class: 'math', min_args: 3, max_args: 3 },
+  { id: 'minjerk', label: 'Minimum jerk', signature: 'minjerk(from, to)', display_class: 'shape', min_args: 2, max_args: 2 },
 ];
 
 /** The kind a text reads as, as the service would parse it. */
