@@ -6,11 +6,14 @@
       "spec": {
         "evaluation_type": "feedbax.rollout",
         "params": {
-          "seed": 7
+          "seed": 7,
+          "trial_set": {
+            "kind": "every_condition"
+          }
         }
       },
       "inputs": {},
-      "id": "evaluate:39fe7d61a59ff12c2ec443f6e3f635b7781d3fc9880ae72d1440d7afb3ad55c6"
+      "id": "evaluate:30873e8a6694d6d09b8842e802894f167a17c3cbe60d65c2b1da218b87a6b8b3"
     },
     {
       "kind": "evaluate",
@@ -25,13 +28,16 @@
         "params": {
           "seed": 731,
           "trial_policy": "paired",
-          "trials": [
-            "trial-1",
-            "trial-2"
-          ],
           "variation": [],
           "input_bindings": {
             "task-input": "target_pos"
+          },
+          "trial_set": {
+            "kind": "conditions",
+            "ids": [
+              "trial-1",
+              "trial-2"
+            ]
           }
         }
       },
@@ -70,7 +76,7 @@
           }
         ]
       },
-      "id": "evaluate:e80275df6498f8a5ed73fd06beb679c93adcf1d7b7faa2ca60c59952623a4b91"
+      "id": "evaluate:468892c4482937267eb9ee8f3048d5e629479a9465bc116a5b2262188a28a8d6"
     },
     {
       "kind": "analyze",
