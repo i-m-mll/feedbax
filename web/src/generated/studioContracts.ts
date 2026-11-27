@@ -4789,9 +4789,9 @@ export type StudioAuthoringDeclaration = {
 export type StudioAuthoringField = {
   "id": string;
   "label": string;
-  "value": string | number | null;
+  "value": string | number | Array<number> | null;
   "source": StudioAuthoringSource | null;
-  "control": StudioAuthoringChoice | StudioAuthoringNumber | null;
+  "control": StudioAuthoringChoice | StudioAuthoringNumber | StudioAuthoringSequence | null;
 };
 
 export type StudioAuthoringNumber = {
@@ -4815,6 +4815,10 @@ export type StudioAuthoringOrigin = {
 export type StudioAuthoringRegistry = {
   "entries": Array<ComponentDefinition | OperationDefinition | StudioAuthoringDeclaration | FunctionInfo>;
   "origins": Record<string, StudioAuthoringOrigin>;
+};
+
+export type StudioAuthoringSequence = {
+  "kind": "sequence";
 };
 
 export type StudioAuthoringSource = {
@@ -14141,9 +14145,9 @@ export const StudioAuthoringFieldSchema: z.ZodType<StudioAuthoringField> = z.laz
   z.object({
     "id": z.string(),
     "label": z.string(),
-    "value": z.union([z.string(), z.number().int().safe(), z.number().finite(), z.null()]),
+    "value": z.union([z.string(), z.number().int().safe(), z.number().finite(), z.array(z.union([z.number().int().safe(), z.number().finite()])), z.null()]),
     "source": z.union([StudioAuthoringSourceSchema, z.null()]),
-    "control": z.union([z.union([StudioAuthoringChoiceSchema, StudioAuthoringNumberSchema]), z.null()]),
+    "control": z.union([z.union([StudioAuthoringChoiceSchema, StudioAuthoringNumberSchema, StudioAuthoringSequenceSchema]), z.null()]),
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoringField>;
 
@@ -14177,6 +14181,12 @@ export const StudioAuthoringRegistrySchema: z.ZodType<StudioAuthoringRegistry> =
     "origins": z.record(z.string(), StudioAuthoringOriginSchema),
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoringRegistry>;
+
+export const StudioAuthoringSequenceSchema: z.ZodType<StudioAuthoringSequence> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("sequence"),
+  }).strict()
+) as unknown as z.ZodType<StudioAuthoringSequence>;
 
 export const StudioAuthoringSourceSchema: z.ZodType<StudioAuthoringSource> = z.lazy(() =>
   z.object({
