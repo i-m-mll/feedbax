@@ -171,7 +171,7 @@ from feedbax.contracts.request_specs import (
 from feedbax.contracts.synthesis import SynthesisStepPayload
 from feedbax.contracts.task_document import (
     PYTHON_TASK_SCHEMA_ID, STORED_TASK_DOCUMENT_SCHEMA_ID, PythonTaskSelection, StoredTaskDocument, StoredTaskDraftError,
-    TaskAdditions, TaskDocument, add_to_task,
+    TaskAdditions, TaskDocument, Variable, add_to_task,
 )
 from feedbax.contracts.training import UnplacedTrialDocuments, lower_stored_trial_documents
 from feedbax.contracts.train_settings import normalize_train_method, setting_field_title
@@ -520,6 +520,7 @@ class PlannedRun(PlannedRow):
     requires: tuple[str, ...]
     dataset_port: DatasetPort | None = None
     metric_names: frozenset[str] = frozenset()
+    task_variable_labels: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def admission_problem(self) -> RunProblem | None:
@@ -1527,6 +1528,7 @@ class _LoweredRow:
     dataset_port: DatasetPort | None = None
     metric_names: frozenset[str] = frozenset()
     trial_names: TrialNameParts | None = None
+    task_variable_labels: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -1571,6 +1573,14 @@ class _EvaluatePayload:
     problems: tuple[ProjectDiagnostic, ...] = ()
     dataset_port: DatasetPort | None = None
     trial_names: TrialNameParts | None = None
+    task_variable_labels: Mapping[str, str] = field(default_factory=dict)
+
+
+def _task_variable_labels(
+    variables: Iterable[Variable | ScopedValue], authored: StoredTaskDocument | None,
+) -> dict[str, str]:
+    stored = authored.variables if authored is not None else {}
+    return {var.id: stored[var.id].label if var.id in stored else var.name for var in variables}
 
 
 def _map_problem[T](
@@ -3380,8 +3390,10 @@ class _Compiler:
                 )
             refusals: tuple[RunProblem, ...] = ()
             dataset_port = None
+            task_variable_labels = {}
             if isinstance(payload, _EvaluatePayload):
                 dataset_port = payload.dataset_port
+                task_variable_labels = payload.task_variable_labels
                 trial_names = payload.trial_names
                 refusals = tuple(
                     RunProblem(problem.path, problem.detail, problem.model_address, problem.variation_target)
@@ -3419,7 +3431,7 @@ class _Compiler:
                 problems=self.locate_sweep_run_problems(
                     (*refusals, *_set_condition_problems(lowered.problems, condition_origins)), composition, key, row,
                 ),
-                dataset_port=dataset_port, trial_names=trial_names,
+                dataset_port=dataset_port, trial_names=trial_names, task_variable_labels=task_variable_labels,
             )
 
         if self.previous is None:
@@ -3937,8 +3949,13 @@ class _Compiler:
                         paired.task.interface.signals, settings.states_schema, None,
                         model_states=paired.model.retained_state_fields,
                         replicate=replica_coordinate(replica_ids) if len(replica_ids) > 1 else None,
+                        signal_labels={key: signal.label for key, signal in authored_task.signals.items()}
+                        if authored_task is not None else None,
                     ) if not isinstance(paired, tuple) and not paired.problems else None
                 ),
+                task_variable_labels=_task_variable_labels(
+                    paired.task.interface.variables, authored_task,
+                ) if not isinstance(paired, tuple) and not paired.problems else {},
             ), inputs
         except SetFieldProblem as error:
             problem = _evaluate_set_problem(key, error)
@@ -3995,6 +4012,7 @@ class _Compiler:
         common = None
         unpaired = None
         trial_names = None
+        variable_labels: set[tuple[str, str]] | None = None
         ports = []
         candidate_tasks = {}
         for producer, candidate in zip(subject.candidates, rank.candidates, strict=True):
@@ -4013,6 +4031,8 @@ class _Compiler:
             if isinstance(lowered, _EvaluatePayload):
                 if trial_names is None:
                     trial_names = lowered.trial_names
+                labels = set(lowered.task_variable_labels.items())
+                variable_labels = labels if variable_labels is None else variable_labels & labels
                 if lowered.problems:
                     unpaired = unpaired or replace(
                         lowered, problems=tuple(
@@ -4055,6 +4075,7 @@ class _Compiler:
             common, unpaired.problems if unpaired is not None else (),
             common_rollout_port(ports) if len(ports) == len(subject.candidates) else None,
             trial_names,
+            dict(variable_labels or ()),
         )
 
     def lower_evaluate_trials(
@@ -4121,9 +4142,12 @@ class _Compiler:
                     assert not isinstance(pairing, tuple)
                     paired_task = pairing.task
                     state_fields = pairing.model.retained_state_fields
+            variables: Iterable[Variable | ScopedValue] = ()
             if paired_task is not None:
+                variables = paired_task.interface.variables
                 conditions, signals = paired_task.condition_ids, paired_task.interface.signals
             elif isinstance(variant.task, TaskDocument):
+                variables = variant.task.variables
                 conditions, signals = variant.task.condition_ids, variant.task.signals
             else:
                 template = resolve_python_task(variant.task, self.python_tasks)
@@ -4162,9 +4186,12 @@ class _Compiler:
                 rollout_dataset_port(
                     signals, settings.states_schema, rollout_update_axis(reference),
                     model_states=state_fields, replicate=replicate,
+                    signal_labels={key: signal.label for key, signal in authored_task.signals.items()}
+                    if authored_task is not None else None,
                 ) if not refusals else None,
                 trial_name_parts(authored_task, variant.task, read)
                 if isinstance(variant.task, TaskDocument) else numbered_trial_parts(conditions),
+                _task_variable_labels(variables, authored_task),
             )
         except ValueError as error:
             return ProjectDiagnostic(
@@ -4736,6 +4763,7 @@ class _Compiler:
             train=lowered.train,
             dataset_port=lowered.dataset_port,
             metric_names=lowered.metric_names,
+            task_variable_labels=lowered.task_variable_labels,
             trial_names=lowered.trial_names,
         )
         self.rows[key] = run

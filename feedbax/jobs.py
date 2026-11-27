@@ -895,7 +895,9 @@ class JobService(PlanJobReader):
     ) -> AdmissionItem:
         from feedbax.host.light_jobs import AdmittedDeclaration, LightDelivery, validate_light_request
         from feedbax.contracts.model_input import decode_document_input
+        from feedbax.contracts.request_specs import ReportRequestSpec
         from feedbax.persistence.effective_success import store_document_inputs, store_request
+        from feedbax.planner.figure_names import figure_task_names
 
         if isinstance(row, (PlannedRun, PlannedAnalyzeRun)) and row.requires:
             raise ValueError("/requires: unresolved capabilities.")
@@ -939,7 +941,16 @@ class JobService(PlanJobReader):
         if isinstance(node, PlannedElement):
             data["label"] = f"{data['label']} · {node.label or node.key.name}"
         store_document_inputs(store, decoded.inputs, plan.documents.__getitem__)
+        report_figure_names = {}
+        if isinstance(decoded.spec, ReportRequestSpec):
+            elements = plan.elements
+            report_figure_names = {
+                role: figure_task_names(plan, (elements[element],))
+                for role, (binding,) in planned_input_groups(node).items()
+                if (element := binding.element) is not None
+            }
         payload = LightDelivery(
+            report_figure_names=report_figure_names,
             project_id=project, manifest_root=Path(store.root), request=store_request(store, encoded), excluded=excluded,
             declaration=AdmittedDeclaration.of(operation) if operation is not None else None,
         )
@@ -1154,6 +1165,10 @@ class JobService(PlanJobReader):
         result = _verified_evaluation_result(job, view)
         if result is None:
             raise JobConflict("The completed Evaluate receipt cannot be authenticated.")
+        try:
+            _evaluation_replicates(view.store, result.states)
+        except (OSError, ValueError) as error:
+            raise JobConflict(str(error)) from error
         return EvaluationResult(
             view.store.root, job["id"], job["request"], result.receipt, manifest_object=result.manifest_object,
         )
@@ -2102,7 +2117,14 @@ class JobService(PlanJobReader):
         if _is_light_request(job["request"]) or _is_collected_train(job):
             return _verified_store_result(view, job) is not None
         if job["request"].startswith("evaluate:"):
-            return _verified_evaluation_result(job, view, terminal_receipt=terminal_receipt) is not None
+            result = _verified_evaluation_result(job, view, terminal_receipt=terminal_receipt)
+            if result is None:
+                return False
+            try:
+                _evaluation_replicates(store, result.states)
+            except (OSError, ValueError):
+                return False
+            return True
         return _verified_training_receipt(job, root) is not None
 
     def _activity_rows(
@@ -2555,8 +2577,10 @@ def _verify_stored_evaluation(
 
 def _evaluation_replicates(store: ImmutableArtifactBlobProvider, states: DatasetProductRef) -> int | None:
     from feedbax.persistence.dataset import open_stored_dataset
+    from feedbax.persistence.evaluation_trial_records import read_trial_layout
 
     with open_stored_dataset(store, states) as dataset:
+        read_trial_layout(dataset.descriptor)
         count = dataset.descriptor.dimensions.get(REPLICATE_DIM)
         if count == 0:
             raise ValueError("The retained Evaluate has no replicate members.")

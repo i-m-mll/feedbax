@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.expression_registry import Evaluation
@@ -20,6 +20,7 @@ from feedbax.execution.trial_places import BoundTermPlaces, TrialPlacePlan, fini
 from feedbax.execution.trial_record import intervention_windows, trial_weight_values
 
 if TYPE_CHECKING:
+    from feedbax.contracts.dataset import DatasetDescriptor
     from feedbax.contracts.task_document import TaskDocument
     from feedbax.dataset import Dataset, Variable
     from feedbax.execution.trial_execution import TrialEvaluation
@@ -30,19 +31,27 @@ if TYPE_CHECKING:
 class RecordedTrialLayout(StrictModel):
     """Static field layout shared by all members of one evaluation."""
 
-    epochs: tuple[tuple[str, str], ...]
+    epochs: tuple[str, ...]
     positions: tuple[str, ...]
     configurations: tuple[str, ...]
-    discrete_variables: tuple[TrialClockChoice, ...] = ()
+    discrete_variables: tuple[str, ...] = ()
     observations: dict[str, str] = Field(default_factory=dict)
     """Model origin addresses and their dataset variables, including shared raw state."""
     term_places: dict[str, BoundTermPlaces] = Field(default_factory=dict)
 
     def mean_options(self) -> TrialMeanOptions:
         return TrialMeanOptions(
-            by=list(self.discrete_variables),
-            align=[TrialClockChoice(id=epoch, label=label) for epoch, label in dict(self.epochs).items()],
+            by=[TrialClockChoice(id=variable) for variable in self.discrete_variables],
+            align=[TrialClockChoice(id=epoch) for epoch in dict.fromkeys(self.epochs)],
         )
+
+
+def read_trial_layout(descriptor: DatasetDescriptor) -> RecordedTrialLayout:
+    """Require a retained trial layout understood by the current Store reader."""
+    try:
+        return RecordedTrialLayout.model_validate(descriptor.attrs.get("trial_record"))
+    except ValidationError as error:
+        raise ValueError("The retained trial layout is unreadable. Run Evaluate again.") from error
 
 
 def _task_field(facet: str, name: str) -> str:
@@ -59,7 +68,7 @@ def _point_field(term: str, index: int, facet: str) -> str:
 
 def trial_dataset_fields(
     task: TrialSource, evaluated: TrialEvaluation, layout: RawStateLayout, *,
-    leading: tuple[str, ...], labels: dict[str, str], document: TaskDocument | None = None,
+    leading: tuple[str, ...], document: TaskDocument | None = None,
     observation_origins: tuple[tuple[str, str], ...] = (),
     places: TrialPlacePlan | None = None,
 ) -> tuple[dict[str, Variable], dict[str, Variable], RecordedTrialLayout]:
@@ -100,7 +109,7 @@ def trial_dataset_fields(
         put(_task_field("initial", key), value, trial_axes)
     for key, value in trial.inputs.items():
         signal = signals[key]
-        name, descriptor = rollout_signal_field(key, signal.name, signal.type, leading)
+        name, descriptor = rollout_signal_field(key, signal.type, leading)
         array = np.asarray(value)
         fields[name] = Variable.from_field(
             array.reshape((1,) * len(leading) + array.shape), descriptor, descriptor.dims,
@@ -155,12 +164,11 @@ def trial_dataset_fields(
         # authored set of values in this evaluation, even for real-valued positions.
         choices.update(document.validation_trials[0].variables)
     return fields, coords, RecordedTrialLayout(
-        epochs=tuple((epoch, labels.get(epoch, epoch)) for epoch in task.epochs),
+        epochs=task.epochs,
         positions=tuple(value.field.key for value in layout.values if value.field.position),
         configurations=tuple(value.field.key for value in layout.values if value.field.configuration),
         discrete_variables=tuple(
-            TrialClockChoice(id=value.id, label=value.name)
-            for value in task.interface.variables
+            value.id for value in task.interface.variables
             if value.level < Level.STEP and (value.type.base != ValueBase.REAL or value.id in choices)
         ),
         observations=observations,
@@ -172,8 +180,8 @@ def read_trial_timeline(
     dataset: Dataset, selection: tuple[int, ...], layout: RecordedTrialLayout,
 ) -> list[TaskTimelineCue]:
     return [
-        TaskTimelineCue(epoch=epoch, label=label, start=start, end=end, outcome=outcome)
-        for (epoch, label), start, end, outcome in zip(
+        TaskTimelineCue(epoch=epoch, start=start, end=end, outcome=outcome)
+        for epoch, start, end, outcome in zip(
             layout.epochs,
             dataset.data("epoch_start", selection).tolist(),
             dataset.data("epoch_end", selection).tolist(),
@@ -190,8 +198,8 @@ def read_trial_clock(
     return TrialClockRecord(
         id=trial_id,
         values={
-            choice.id: dataset.data(_task_field("variable", choice.id), selection).tolist()
-            for choice in layout.discrete_variables
+            variable: dataset.data(_task_field("variable", variable), selection).tolist()
+            for variable in layout.discrete_variables
         },
         timeline=read_trial_timeline(dataset, selection, layout),
         state_time=dataset.data("state_time"),

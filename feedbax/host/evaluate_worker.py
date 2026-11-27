@@ -422,9 +422,8 @@ def rollout_dataset(
         variables["objective/total"] = Variable(expand(evaluated.objective.loss), leading)
         variables["objective/trial_loss"] = Variable(expand(evaluated.objective.trial_losses), (*leading, "trial"))
     document = variant.task if isinstance(variant.task, TaskDocument) else None
-    labels = {epoch.id: epoch.name for epoch in document.epochs} if document is not None else {}
     trial_fields, trial_coordinates, record_layout = trial_dataset_fields(
-        paired.execution.task, evaluated, layout, leading=leading, labels=labels, document=document,
+        paired.execution.task, evaluated, layout, leading=leading, document=document,
         observation_origins=paired.execution.observation_origins,
         places=prepared.scorer.places,
     )

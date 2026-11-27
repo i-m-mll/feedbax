@@ -134,7 +134,7 @@ def _bounds(values: list[float]) -> TrialBoundarySummary:
 
 
 def _mean_epochs(trials: Sequence[AlignedTrial]) -> list[TrialMeanEpoch]:
-    bounds: dict[tuple[str, int, str], tuple[list[float], list[float]]] = {}
+    bounds: dict[tuple[str, int], tuple[list[float], list[float]]] = {}
     for trial in trials:
         occurrences: Counter[str] = Counter()
         for cue in trial.record.timeline:
@@ -142,13 +142,13 @@ def _mean_epochs(trials: Sequence[AlignedTrial]) -> list[TrialMeanEpoch]:
             occurrences[cue.epoch] += 1
             if cue.start < 0:
                 continue
-            starts, ends = bounds.setdefault((cue.epoch, occurrence, cue.label), ([], []))
+            starts, ends = bounds.setdefault((cue.epoch, occurrence), ([], []))
             start, end = trial.times(trial.record.state_time[[cue.start, cue.end]])
             starts.append(float(start))
             ends.append(float(end))
     return [
-        TrialMeanEpoch(epoch=epoch, label=label, occurrence=occurrence, start=_bounds(starts), end=_bounds(ends))
-        for (epoch, occurrence, label), (starts, ends) in bounds.items()
+        TrialMeanEpoch(epoch=epoch, occurrence=occurrence, start=_bounds(starts), end=_bounds(ends))
+        for (epoch, occurrence), (starts, ends) in bounds.items()
     ]
 
 
