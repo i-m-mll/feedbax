@@ -205,7 +205,7 @@ function FormatField({ format, disabled, problem, onCommit }: {
 }) {
   const [refused, setRefused] = useState(false);
   return <label className="grid gap-1">{studioName('numberFormat')}
-    <TextField defaultValue={format ?? ''} disabled={disabled} placeholder={studioName('defaultNumberFormat')} invalid={refused || !!problem}
+    <TextField defaultValue={format ?? ''} disabled={disabled} invalid={refused || !!problem}
       onBlur={({ currentTarget }) => {
         const text = currentTarget.value.trim();
         if (text && !formatPattern.test(text)) { setRefused(true); return; }
