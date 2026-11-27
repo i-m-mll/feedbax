@@ -10,7 +10,7 @@ import type { ProjectEditController } from './projectEditController';
 import { savedRunId } from './projectWindowPlan';
 import { focusedResult } from './SavedResults';
 import { useTrialAuthoring } from './StudioTrialAuthoring';
-import { viewOffer } from './viewContent';
+import { planHolds, viewOffer } from './viewContent';
 import { useSyncExternalStore } from 'react';
 
 /** The views a slot can keep while another step is selected: those that show a step without editing it. */
@@ -53,7 +53,7 @@ export function usePinnedSubject({ editor, plan, shown, variant, pin, selectedSt
   const trial = useTrialAuthoring(editor, saved.project_id, saved.revision, namedRun, clocked && trialStep && namedRow?.resolved !== false,
     false, () => undefined, async () => false, async () => undefined);
   const offered = step ? viewOffer({
-    step, trainingForm: false, planRead: !!shown, run: !namedRow ? 'none' : namedRow.resolved === false ? 'unresolved' : 'resolved',
+    step, trainingForm: false, planRead: planHolds(shown, step.id), run: !namedRow ? 'none' : namedRow.resolved === false ? 'unresolved' : 'resolved',
     objective: authored?.kind !== 'evaluate' || scoredBy?.kind === 'steps' || scoredBy?.kind === 'document' && !!scoredBy.objective,
     model: stored?.value,
     scenePlaces: rest?.kind === 'ready' ? rest.geometry.mechanisms.length > 0 : undefined,
