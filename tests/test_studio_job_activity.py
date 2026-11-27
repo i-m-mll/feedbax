@@ -13,7 +13,7 @@ from unittest.mock import Mock
 from fastapi.testclient import TestClient
 
 from feedbax.host import HostError
-from feedbax.host.protocol import AdmissionItem
+from feedbax.host.records import AdmissionItem
 from feedbax.jobs import ActivityPage, ActivitySnapshot, JobService
 from feedbax.web.app import create_app
 from feedbax.web.services.job_activity import JobActivity

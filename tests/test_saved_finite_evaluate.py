@@ -13,7 +13,7 @@ from feedbax.contracts.project import Project
 from feedbax.contracts.request_identity import decode_request, effective_binding_id
 from feedbax.contracts.request_refs import BatchMember, BatchSetMember, CheckpointCadence
 from feedbax.persistence.canonical_evaluate import read_resolved_evaluation
-from feedbax.host.protocol import AdmissionItem, Job, Launch
+from feedbax.host import AdmissionItem, Job, Launch
 from feedbax.jobs import JobService
 from feedbax.persistence.array_container import ArrayContainerReader
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider

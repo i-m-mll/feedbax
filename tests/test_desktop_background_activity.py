@@ -20,7 +20,7 @@ from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.desktop.__main__ import _register_stop
 from feedbax.desktop.activity import register_activity
 from feedbax.host import HostClient, Job
-from feedbax.host.protocol import AdmissionItem
+from feedbax.host.records import AdmissionItem
 from feedbax.web.app import create_app
 from tests.support import minimal_worker
 from tests.support.managed_train_fixture import managed_train_project

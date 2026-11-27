@@ -20,7 +20,8 @@ from feedbax.contracts.request_refs import RequestId
 from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.host.client import HostClient
 from feedbax.host.plan_history import plan_run_key
-from feedbax.host.protocol import Event, EventPage, HostError, JsonObject, JobsSnapshot, StopMode
+from feedbax.host.protocol import Event, EventPage, HostError, JsonObject, StopMode
+from feedbax.host.records import JobsSnapshot
 from feedbax.jobs import JobConflict, JobService
 from feedbax.orchestration.session import (
     Digest, Nonnegative, SessionAuthorization, SessionDriver, SessionError, SessionModel,

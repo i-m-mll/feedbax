@@ -27,7 +27,8 @@ from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.host import HostClient, HostError
 from feedbax.persistence.completion import completion_file
 from feedbax.host.plan_history import plan_ref_key
-from feedbax.host.protocol import LIVE_STATES, JobsSnapshot
+from feedbax.host.protocol import LIVE_STATES
+from feedbax.host.records import JobsSnapshot
 from feedbax.jobs import _verified_evaluation_result, _verified_training_receipt
 from feedbax.persistence.artifact_custody import (
     ImmutableArtifactBlobProvider,
