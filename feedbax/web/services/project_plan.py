@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from functools import cache
+from functools import cache, cached_property
 from itertools import chain
 from math import isfinite, prod
 import json
@@ -212,6 +212,22 @@ class ProjectPlanRead:
     light: Mapping[RunKey | ElementKey, LightHistory]
     openings: Mapping[RunKey, ApprovedRowStatus] = field(default_factory=dict)
 
+    @cached_property
+    def upstream_edges(self) -> dict[RunKey, dict[RunKey, bool]]:
+        """Group prerequisites by consumer and mark the bindings already held by the current producer."""
+        plan = self.settled.plan
+        edges = {}
+        for row in plan.rows:
+            upstream = {}
+            for binding in _run_inputs(row):
+                for source in binding.sources:
+                    upstream[source] = upstream.get(source, True) and _settled_checkpoint(
+                        binding, plan.row(source), self.jobs,
+                    )
+            if upstream:
+                edges[row.key] = upstream
+        return edges
+
     def status_rows(self) -> Iterator[PlanStatusRow]:
         """Project saved attempt states and the compiler's refused rows and elements."""
         plan = self.settled.plan
@@ -374,8 +390,6 @@ class ProjectPlanRead:
         for key, status in statuses.items():
             if isinstance(key, RunKey) and status.status is not JobStatus.NOT_CHOSEN:
                 counts[key.variant, key.step][status.status.value] += 1
-
-        edge_keys = [(producer, row.key) for row in plan.rows for producer in _run_producers(row)]
 
         check_metric = _final_metric_check(self.settled, self.history)
 
@@ -591,8 +605,10 @@ class ProjectPlanRead:
                 StudioProjectWindowMapEdge(
                     from_key=StudioSavedTrainKey.model_validate(producer, from_attributes=True),
                     to_key=StudioSavedTrainKey.model_validate(consumer, from_attributes=True),
+                    settled=settled,
                 )
-                for producer, consumer in edge_keys if includes(consumer.variant)
+                for consumer, upstream in self.upstream_edges.items() if includes(consumer.variant)
+                for producer, settled in upstream.items()
             ],
             problems=problems,
             requests=[
@@ -760,17 +776,40 @@ class RunSelectionRow:
     live_target: TargetId | None
     label: str
     reason: str | None
+    prerequisites: tuple[RunKey, ...] = ()
 
 
-def _run_producers(row: PlannedRow | None) -> Iterator[RunKey]:
+def _run_inputs(row: PlannedRow) -> Iterable[PlannedInput]:
     if isinstance(row, PlannedRun):
-        members = row.inputs.values()
-    elif isinstance(row, (PlannedAnalyzeRun, BlockedRow)):
-        members = chain.from_iterable(row.inputs.values())
-    else:
-        return
-    for binding in members:
-        yield from binding.sources
+        return row.inputs.values()
+    if isinstance(row, (PlannedAnalyzeRun, BlockedRow)):
+        return chain.from_iterable(row.inputs.values())
+    return ()
+
+
+def _held_checkpoint_updates(jobs: PlanJobAttempts, request: RequestId) -> tuple[int, ...]:
+    return jobs.finished_checkpoints.get(request, jobs.retained_checkpoints.get(request, ()))
+
+
+def _settled_checkpoint(binding: PlannedInput, producer: PlannedRow | None, jobs: PlanJobAttempts) -> bool:
+    reference = binding.member.reference
+    if (
+        not isinstance(producer, PlannedRun) or producer.kind != "train"
+        or not isinstance(reference, ProductRef) or reference.role != "checkpoint"
+        or reference.request_id != producer.request_id
+    ):
+        return False
+    match reference.select:
+        case BatchMember(batch=update):
+            updates = (update,)
+        case BatchSetMember(batches=updates):
+            if not set(updates).issubset(jobs.checkpoint_catalogs.get(reference.request_id, ())):
+                return False
+        case UpdateSeriesMember(updates=updates):
+            pass
+        case _:
+            return False
+    return bool(updates) and set(updates).issubset(_held_checkpoint_updates(jobs, reference.request_id))
 
 
 def run_selection(read: ProjectPlanRead, targets: Collection[RunKey]) -> tuple[RunSelectionRow, ...]:
@@ -794,14 +833,15 @@ def run_selection(read: ProjectPlanRead, targets: Collection[RunKey]) -> tuple[R
             rows.append(RunSelectionRow(key, "cannot", key in selected, None, key.step,
                                         "No saved run matches the selection."))
             return
-        for producer in _run_producers(row):
+        prerequisites = tuple(producer for producer, settled in read.upstream_edges.get(key, {}).items() if not settled)
+        for producer in prerequisites:
             visit(producer)
         status = statuses[key]
         reason = status.reason
         if status.on_run == "cannot":
             reason = problems.get(key) or (row.problems[0].detail if row.problems else reason)
         rows.append(RunSelectionRow(
-            key, status.on_run, key in selected, read.live_target(key, status), status.label, reason,
+            key, status.on_run, key in selected, read.live_target(key, status), status.label, reason, prerequisites,
         ))
 
     for key in targets:
@@ -810,13 +850,12 @@ def run_selection(read: ProjectPlanRead, targets: Collection[RunKey]) -> tuple[R
 
 
 def run_refusals(
-    plan: ProjectPlan, rows: Sequence[RunSelectionRow], target: TargetId,
+    rows: Sequence[RunSelectionRow], target: TargetId,
     labels: Mapping[TargetId, str] | None = None,
 ) -> dict[RunKey, str]:
     refused: dict[RunKey, str] = {}
     for row in rows:
-        planned = plan.row(row.key)
-        upstream = next((refused[source] for source in _run_producers(planned) if source in refused), None)
+        upstream = next((refused[source] for source in row.prerequisites if source in refused), None)
         if upstream is not None:
             refused[row.key] = upstream
         elif row.action == "cannot":
@@ -835,7 +874,7 @@ def admit_run_selection(
 ) -> StudioJobSubmission:
     selected = run_selection(read, targets)
     labels = {option.profile.id: option.profile.label for option in jobs.execution_targets().targets}
-    refused = run_refusals(read.settled.plan, selected, LOCAL_TARGET_ID, labels)
+    refused = run_refusals(selected, LOCAL_TARGET_ID, labels)
     keys = tuple(row.key for row in selected)
     confirmed = set(start_trains).intersection(keys)
     trains = {row.key for row in read.settled.plan.runs if row.kind == "train"}
@@ -1629,10 +1668,10 @@ def _evaluation_row(
             can_run = set(producers) <= jobs.checkpoint_producers
         if not can_run and not sources:
             raise CannotRun("/inputs/subject", EVALUATION_SUBJECT_REQUIRED)
-        if can_run and isinstance(subject, ProductRef) and isinstance(subject.select, BatchSetMember) and not set(subject.select.batches) <= set(
-            jobs.checkpoint_catalogs.get(subject.request_id, ())
-        ):
-            raise CannotRun("/inputs/subject/checkpoint", "admitted Train catalogue omits requested batches")
+        if can_run and isinstance(subject, ProductRef) and isinstance(subject.select, BatchSetMember):
+            requested = set(subject.select.batches)
+            if not requested.issubset(jobs.checkpoint_catalogs.get(subject.request_id, ())):
+                raise CannotRun("/inputs/subject/checkpoint", "admitted Train catalogue omits requested batches")
         if (
             isinstance(subject, ProductRef) and isinstance(subject.select, BatchMember) and planned is not None
             and planned.producer is not None

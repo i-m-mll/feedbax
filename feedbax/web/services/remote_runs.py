@@ -176,7 +176,7 @@ class StudioRemoteRuns:
         reviewed = view.settled
         targets = tuple(RunKey(key.variant, key.step, key.row) for key in body.run_keys)
         expansion = run_selection(view, targets)
-        refused = run_refusals(reviewed.plan, expansion, body.target, self._labels)
+        refused = run_refusals(expansion, body.target, self._labels)
         keys = tuple(row.key for row in expansion if row.action == "submit" and row.key not in refused)
         if not keys:
             raise JobConflict(next(iter(refused.values()), "There are no saved rows to start."))
