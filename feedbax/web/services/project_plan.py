@@ -30,9 +30,9 @@ from feedbax.contracts.effective_success import (
 )
 from feedbax.contracts.expression_values import Expression
 from feedbax.contracts.figure_document import PLOTLY_FIGURE_ROLE, PlotlyFigurePort
+from feedbax.contracts.studio_figure import FigureTaskNames
 from feedbax.contracts.model_address import FieldElement
 from feedbax.contracts.objective_document import ObjectiveDocument
-from feedbax.contracts.operation import DatasetPort
 from feedbax.contracts.intent_diff import first_request_change
 from feedbax.contracts.jobs import (
     StudioActivityJob,
@@ -90,6 +90,7 @@ from feedbax.planner.project_plan import (
     RunProblem,
     authored_request_change, common_train_metrics, planned_input_groups,
 )
+from feedbax.planner.figure_names import figure_task_names
 from feedbax.planner.project_plan_io import run_key
 from feedbax.planner.trial_names import TrialNameParts, numbered_trial_parts
 from feedbax.contracts.project_resolution import ProjectDiagnostic
@@ -682,21 +683,13 @@ def _analysis_status(
     return PlanStatusRow(key, label, JobStatus.SUCCEEDED, None)
 
 
-def _figure_task_labels(
-    view: ProjectPlanRead, store: ImmutableArtifactBlobProvider, receipt: Success, spec: RenderRequestSpec, content: bytes,
-) -> bytes:
-    from feedbax.web.services.figure_labels import project_figure_task_labels
-
-    evaluations: dict[tuple[str, str], list[DatasetPort]] = defaultdict(list)
-    for run in view.settled.plan.runs:
-        row = view.evaluations.get(run.key)
-        result = row.result if row is not None else None
-        if (
-            result is not None and result.request_id is not None
-            and isinstance(run, PlannedRun) and run.dataset_port is not None
-        ):
-            evaluations[result.job_id, result.request_id].append(run.dataset_port)
-    return project_figure_task_labels(content, spec.document, receipt.inputs, store, evaluations)
+def _saved_figure_names(view: ProjectPlanRead, receipt: Success) -> dict[str, FigureTaskNames]:
+    plan = view.settled.plan
+    return figure_task_names(plan, (
+        element for key, element in plan.elements.items()
+        if element.request_id == receipt.request.id and (history := view.light.get(key)) is not None
+        and any(result is not None and result.job_id == receipt.attempt for result in (history.result, history.previous))
+    ))
 
 
 class ProjectPlanService:
@@ -776,7 +769,9 @@ class ProjectPlanService:
             request = read_effective_request(receipt, store.get_object)
             if not isinstance(request.spec, RenderRequestSpec):
                 raise ValueError("Expected a saved figure request.")
-            labelled = _figure_task_labels(view, store, receipt, request.spec, store.get_object(content))
+            from feedbax.plot.figure_labels import project_figure_task_labels
+
+            labelled = project_figure_task_labels(store.get_object(content), request.spec.document, _saved_figure_names(view, receipt))
             return SavedLightProduct(labelled, "application/json")
         except (OSError, TypeError, ValueError, KeyError) as error:
             raise JobConflict("The saved product could not be authenticated.") from error
@@ -824,9 +819,10 @@ class ProjectPlanService:
         view, store, receipt = self._saved_light_receipt(project, body.revision, body.job_id, PLOTLY_FIGURE_ROLE)
         try:
             request = read_effective_request(receipt, store.get_object)
-            content = render_saved_figure(store, request, receipt.inputs, mean=body.mean)
-            assert isinstance(request.spec, RenderRequestSpec)
-            return SavedLightProduct(_figure_task_labels(view, store, receipt, request.spec, content), "application/json")
+            content = render_saved_figure(
+                store, request, receipt.inputs, mean=body.mean, task_names=_saved_figure_names(view, receipt),
+            )
+            return SavedLightProduct(content, "application/json")
         except CannotRun as error:
             raise ProjectFolderInvalid(str(error)) from error
         except (OSError, TypeError, ValueError, KeyError) as error:

@@ -39,7 +39,7 @@ from feedbax.contracts.figure_document import (
 )
 from feedbax.contracts.member_stack import MEMBER
 from feedbax.contracts.rollout import CannotRun
-from feedbax.contracts.studio_figure import FigureRun, FigureTraceMeta
+from feedbax.contracts.studio_figure import FigureRun, FigureTaskNames, FigureTraceMeta
 from feedbax.contracts.trial_clock import TrialMeanOptions, TrialMeanSelection
 from feedbax.dataset import Dataset
 from feedbax.execution.trial_clock import (
@@ -191,7 +191,8 @@ class _Samples:
 
     @property
     def label(self) -> str:
-        title = self.field.label or self.field.quantity or self.name.replace("_", " ")
+        name = "Task signal" if self.name.startswith("/v1/task/output/") else self.name.replace("_", " ")
+        title = self.field.label or self.field.quantity or name
         return f"{title} ({self.field.units})" if self.field.units else title
 
 
@@ -520,6 +521,7 @@ def _trial_traces(
     rows: list[_TrialTrace],
     mean: TrialMeanSelection,
     legends: list[_MeanLegend],
+    variable_labels: Mapping[str, str],
 ) -> list[FigureTrace]:
     """Draw each trial and its clock-aligned summary on the same position axes."""
     nontrial: dict[tuple[tuple[str, Label], ...], list[_TrialTrace]] = defaultdict(list)
@@ -528,12 +530,14 @@ def _trial_traces(
     traces = []
     has_color = color_encoding(layer) is not None
     for coordinates, cohort in nontrial.items():
-        options = cohort[0].options
-        if any(row.options != options for row in cohort):
-            raise ValueError("Plotted trials disagree on the available By and Align choices.")
+        by = set.intersection(*({choice.id for choice in row.options.by} for row in cohort))
+        align = set.intersection(*({choice.id for choice in row.options.align} for row in cohort))
+        options = TrialMeanOptions(
+            by=[choice for choice in cohort[0].options.by if choice.id in by],
+            align=[choice for choice in cohort[0].options.align if choice.id in align],
+        )
         by_trial = {row.record.id: row for row in cohort}
         is_time = cohort[0].channels["x"].field.trial_time is not None
-        by_labels = {choice.id: choice.label for choice in options.by}
         for condition in align_trials((row.record for row in cohort), options, mean):
             colors = {by_trial[trial.record.id].color for trial in condition.trials}
             color = (
@@ -545,7 +549,9 @@ def _trial_traces(
             for name, value in condition.values.items():
                 key = f"task/{name}" if name == "trial" or name in group else name
                 group[key] = canonical_json_v2_bytes(value).decode() if isinstance(value, (list, dict)) else value
-                parts[key] = f"{by_labels[name]}={_by_value_label(value)}"
+                printed = _by_value_label(value)
+                label = variable_labels.get(name)
+                parts[key] = f"{label}={printed}" if label is not None else printed
             for trial in condition.trials:
                 row = by_trial[trial.record.id]
                 positions = {axis: row.channels[axis].values for axis in ("x", "y", "z") if axis in row.channels}
@@ -615,6 +621,7 @@ def render(
     mean: TrialMeanSelection | None = None,
     recorded_trials: Mapping[str, Sequence[FigureRecordedDataset]] | None = None,
     runs: Mapping[str, tuple[FigureRun, ...]] = MappingProxyType({}),
+    task_names: Mapping[str, FigureTaskNames] = MappingProxyType({}),
 ) -> go.Figure:
     """Render only the authored bindings and prepared values, printing ``names`` for the value IDs they cover."""
     sources = {
@@ -699,7 +706,10 @@ def render(
                         for trace in drawn:
                             trace.update(legendgroup=display)
                 if mean is not None and trial_rows and not isinstance(layer, PointsLayer):
-                    traces[layer.panel].extend(_trial_traces(layer, trial_rows, mean, mean_legends))
+                    labels = task_names.get(layer.role)
+                    traces[layer.panel].extend(_trial_traces(
+                        layer, trial_rows, mean, mean_legends, labels.variables if labels is not None else {},
+                    ))
                     if trial_rows[0].channels["x"].field.trial_time is not None:
                         mean_panel_times[layer.panel] = TrialFigureTime(zero_epoch=mean.align)
         except CannotRun:
