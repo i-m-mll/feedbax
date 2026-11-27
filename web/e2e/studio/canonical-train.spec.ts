@@ -569,13 +569,15 @@ test('Mounted field sweep continues exactly two Train rows with state', { tag: '
     await expect(results.getByRole('list', { name: 'Train steps' }).getByRole('listitem')).toHaveText([
       `${await mapName(page, 'train')} 1–2`, `${await mapName(page, childId)} 3–6`,
     ]);
+    // The continuation's readings arrive after the producer's; the plot is pointed once it draws the last of them.
+    await expect(results.getByRole('region', { name: 'Metric train_loss', exact: true }).locator('[aria-description="Last value at update 6"]')).toHaveText(
+      formatMetric(evidence[attempt.job_id].last_loss),
+    );
+    await expect.poll(() => loss.locator('polyline').evaluate((curve: SVGPolylineElement) => curve.points.numberOfItems)).toBe(6);
     const pointed = await pointedIntervals(loss);
     const last = (job: string) => pointed.filter((interval) => interval.attempt === job).at(-1)?.text;
     expect(last(producer.job_id)).toMatch(/Updates \d+–2 .*Local updates \d+–2/);
     expect(last(attempt.job_id)).toMatch(/Updates \d+–6 .*Local updates \d+–4/);
-    await expect(results.getByRole('region', { name: 'Metric train_loss', exact: true }).locator('[aria-description="Last value at update 6"]')).toHaveText(
-      formatMetric(evidence[attempt.job_id].last_loss),
-    );
   }
   const rail = page.getByRole('navigation', { name: 'Details', exact: true });
   await page.locator('[data-slot="secondary"]').getByRole('button', { name: 'Close Slot', exact: true }).click();

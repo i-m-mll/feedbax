@@ -1,10 +1,10 @@
 import { expect, test } from './fixtures/studio';
-import type { StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import type { StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { enter, fixture, mapStep, seedManagedProject, mapCard } from './fixtures/canonicalTrain';
 import { pick } from './fixtures/controls';
 import { authoredGradClip, seedsByBatches } from './fixtures/seeds/sharedTrainField';
 import { trainSettings } from './fixtures/serviceViews';
-import { mappedStep, storedStep } from './fixtures/stored';
+import { mappedStep, storedStep, trainPlan } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -23,11 +23,7 @@ test('the inspector edits the saved values for the step and its selected runs, a
     return await response.json() as StudioProjectSnapshot;
   }
   async function plan() {
-    const { revision } = await saved();
-    const response = await request.get(projectPath + '/train-runs?window_map=true&revision=' + revision);
-    if (response.status() === 409) return undefined;
-    expect(response.ok(), await response.text()).toBe(true);
-    const projection = await response.json() as StudioSavedTrainRuns;
+    const projection = await trainPlan(request, projectPath);
     expect(projection.window_map?.problems).toEqual([]);
     return projection;
   }
@@ -52,10 +48,10 @@ test('the inspector edits the saved values for the step and its selected runs, a
   await expect(card.getByRole('button', { name: 'Sweep Learning Rate 5', exact: true })).toBeVisible();
   await enter(rateText, '1e-3, 2e-3, 3e-3');
   await expect(card.getByRole('button', { name: 'Sweep Learning Rate 3', exact: true })).toBeVisible();
-  const before = (await plan())!.rows;
+  const before = (await plan()).rows;
   await enter(rateText, '0.001, 0.0025, 0.003');
-  await expect.poll(async () => (await plan())?.rows.filter((row, index) => row.request_id !== before[index].request_id).length).toBe(1);
-  const after = (await plan())!.rows;
+  await expect.poll(async () => (await plan()).rows.filter((row, index) => row.request_id !== before[index].request_id).length).toBe(1);
+  const after = (await plan()).rows;
   expect(after.map(({ key }) => key)).toEqual(before.map(({ key }) => key));
 
   await page.getByRole('tab', { name: 'Runs', exact: true }).click();
@@ -82,7 +78,7 @@ test('the inspector edits the saved values for the step and its selected runs, a
     };
   }
   await expect.poll(storedOnValue).toEqual({ exceptions: 0, batches: [Number(override)] });
-  const scoped = (await plan())!.rows;
+  const scoped = (await plan()).rows;
   expect(scoped.filter((row, index) => row.request_id !== after[index].request_id)).toHaveLength(1);
   // A draft is saved for the runs it was typed for when the selection moves away from them.
   await batchText.fill('77');
@@ -98,9 +94,9 @@ test('the inspector edits the saved values for the step and its selected runs, a
   await page.keyboard.press('Meta+Z');
   await expect.poll(storedOnValue).toEqual({ exceptions: 0, batches: [Number(override)] });
   await page.keyboard.press('Meta+Z');
-  await expect.poll(async () => (await plan())?.rows.map(({ request_id }) => request_id)).toEqual(after.map(({ request_id }) => request_id));
+  await expect.poll(async () => (await plan()).rows.map(({ request_id }) => request_id)).toEqual(after.map(({ request_id }) => request_id));
   await page.keyboard.press('Meta+Shift+Z');
-  await expect.poll(async () => (await plan())?.rows.map(({ request_id }) => request_id)).toEqual(scoped.map(({ request_id }) => request_id));
+  await expect.poll(async () => (await plan()).rows.map(({ request_id }) => request_id)).toEqual(scoped.map(({ request_id }) => request_id));
   await selectValue.click();
   await expect(batchText).toHaveValue(override);
   await page.getByRole('tabpanel', { name: 'Runs', exact: true }).focus();

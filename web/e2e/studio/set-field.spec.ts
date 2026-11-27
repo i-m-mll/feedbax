@@ -1,7 +1,7 @@
 import { expect, test } from './fixtures/studio';
 import { mapStep, seedManagedProject, sweepLabel } from './fixtures/canonicalTrain';
 import { setFieldLoads } from './fixtures/seeds/setField';
-import { mappedStep } from './fixtures/stored';
+import { mappedStep, storedStep } from './fixtures/stored';
 import { readSaved } from './fixtures/studioKeyboard';
 import { trialField } from './fixtures/trialFields';
 
@@ -47,6 +47,9 @@ test('To Field moves a Set into the run as a variable of the Task, its weights a
   await row.getByRole('textbox', { name: 'Weight None', exact: true }).press('Enter');
   await expect.poll(weights).toEqual(['1', '1', '3', '0']);
   await expect(page.getByText('Edited', { exact: true })).toBeHidden();
+  // Studio draws the weights before it saves them; a reload before the save lands would abort it.
+  await expect.poll(async () => storedStep(await readSaved(request, projectPath), 'train')?.set_fields?.load?.sampling)
+    .toEqual({ kind: 'weighted', weights: { heavy: 3 }, none: 0 });
   await page.reload();
   await mapStep(page, 'train').click();
   await page.getByRole('tab', { name: 'Task', exact: true }).click();

@@ -47,7 +47,8 @@ test('Repeat brackets the selected columns, its count repeats them on the shelf,
 
   const variables = primary.getByRole('table', { name: 'Variables', exact: true });
   const target = variables.getByRole('row').filter({ has: page.getByRole('textbox', { name: 'Rename target', exact: true }) });
-  await target.hover();
+  // The row's controls show on hover, focus-within or selection; focus holds them where a pointer can leave.
+  await target.getByRole('textbox', { name: 'Rename target', exact: true }).focus();
   await target.getByRole('button', { name: 'Variable target', exact: true }).click();
   await page.getByRole('menuitemcheckbox', { name: 'List', exact: true }).click();
   await expect(page.getByRole('menu', { name: 'Variable target', exact: true })).toHaveCount(0);
