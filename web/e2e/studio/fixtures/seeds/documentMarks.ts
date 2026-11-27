@@ -54,7 +54,7 @@ export const documentMarksAttachment = seed('document-marks-attachment', {
   bases: history,
   files: ([base]) => {
     const files = thaw(base!);
-    inline(files, 'train').trial_documents = { model: { document: 'point-mass-3' } };
+    (inline(files, 'train').trial_documents as Record<string, JsonValue>).model = { document: 'point-mass-3' };
     return documentsFirst([...files,
       { kind: 'document', id: 'point-mass-2', document: {
         schema: modelDocumentSchemaId, label: 'Point mass 2', base: { document: 'point-mass' }, differences: {

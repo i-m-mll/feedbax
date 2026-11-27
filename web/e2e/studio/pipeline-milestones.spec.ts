@@ -7,7 +7,7 @@ import type {
 import { appendManagedFiles, authorLearningRateSweep, chooseSweepValue, enter, fixture, mapStep, openResultsSlot, runName, shownRunLabel, runProjectFixture, seedManagedProject, mapCard } from './fixtures/canonicalTrain';
 import { runPythonProcess } from './fixtures/python';
 import { pythonSeeds } from './fixtures/seeds/registry';
-import { mappedStep } from './fixtures/stored';
+import { mappedStep, submittedFor } from './fixtures/stored';
 import { pick } from './fixtures/controls';
 import { chooseStepKind, palette, startProject } from './fixtures/studioKeyboard';
 
@@ -32,7 +32,7 @@ async function admit(page: Page, projectPath: string) {
   await runButton(page).click();
   const response = await posted;
   expect(response.status(), await response.text()).toBe(202);
-  const { items } = await response.json() as StudioJobSubmission;
+  const items = submittedFor((await response.json() as StudioJobSubmission).items, 'train');
   expect(items).toHaveLength(1);
   expect(items[0].disposition).toBe('admitted');
   return items[0];

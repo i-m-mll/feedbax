@@ -7,8 +7,10 @@ import numpy as np
 import pytest
 
 from feedbax.compiler.model_document import ResolvedModelInterface
+from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.expression_registry import FunctionRegistry
-from feedbax.contracts.task_document import StoredTaskDocument, StoredTaskDraftError, ValidationTrial
+from feedbax.contracts.member_family import expand_members
+from feedbax.contracts.task_document import StoredTaskDocument, StoredTaskDraftError, TaskDocument, ValidationTrial
 from feedbax.execution.trial_execution import sample_evaluation_trials
 from feedbax.expression_builtins import register_builtins
 from feedbax.runtime._graph_key_schedule import derive_key
@@ -129,8 +131,11 @@ def test_family_and_listed_trials_lower_and_run_identically_in_generated_order()
 
     family, listed = positions(family), positions(listed)
     expanded = family.lower()
+    assert len(expanded.validation_trials) == 1
     together = listed.lower()
-    assert expanded == together
+    assert len(expanded.validation_trials) == 1 and expanded.validation_trials[0].over
+    assert len(together.validation_trials) == 4 and not any(trial.over for trial in together.validation_trials)
+    assert expanded.condition_ids == together.condition_ids
     assert expanded.condition_ids == ("reach-0-0", "reach-0-1", "reach-1-0", "reach-1-1")
     assert family.validation_trial_families() == {"reach": expanded.condition_ids}
     assert family.lower(first=True).condition_ids == ("reach-0-0",)
@@ -146,12 +151,51 @@ def test_family_and_listed_trials_lower_and_run_identically_in_generated_order()
     np.testing.assert_array_equal(from_family.epochs.ends, from_rows.epochs.ends)
 
 
+def test_compact_rule_round_trip_preserves_authored_axis_and_named_value_order():
+    task = _task({"cohort": {
+        "label": "Check",
+        "member_label": "{z} {a}",
+        "over": {
+            "z": {
+                "west": {"value": 5, "label": "West"},
+                "east": {"value": 3, "label": "East"},
+            },
+            "a": "1..2",
+        },
+        "combination": "zip",
+        "variables": {"assigned": "z + a"},
+        "epoch_steps": {"prep": "a"},
+    }})
+    lowered = task.lower()
+    recalled = TaskDocument.model_validate_json(canonical_json_v2_bytes(lowered.model_dump(mode="json")))
+    assert recalled == lowered
+    assert recalled.condition_ids == ("cohort-west-1", "cohort-east-2")
+    assert recalled.validation_trial_families() == {"cohort": recalled.condition_ids}
+    assert list(task.validation_trial_labels().items()) == [
+        ("cohort-west-1", "West 1"), ("cohort-east-2", "East 2"),
+    ]
+    expanded = task.model_copy(update={"validation_trials": {
+        member.key: member.value for member in expand_members(task.validation_trials)
+    }}).lower()
+    program, reference = _compile(recalled), _compile(expanded)
+    assert isinstance(program, DocumentTask), program
+    assert isinstance(reference, DocumentTask), reference
+    assert program.validation_trial_families() == recalled.validation_trial_families()
+    sampled, expected = (compiled.validation(TaskParameters(), jr.key(9)) for compiled in (program, reference))
+    assert program.condition_ids == reference.condition_ids
+    jax.tree.map(np.testing.assert_array_equal, sampled, expected)
+    np.testing.assert_array_equal(sampled.variables["assigned"], [6, 5])
+    np.testing.assert_array_equal(sampled.epochs.ends[:, 0], [1, 2])
+
+
 def test_structural_error_uses_the_authored_member_and_its_failing_combination():
     task = _task({"check": {"label": "Check", "over": {"k": "1..2"}, "epoch_steps": {"prep": "4 % (k - 2)"}}})
     assert task.lower(first=True).validation_trials[0].epoch_steps == {"prep": 0}
-    with pytest.raises(StoredTaskDraftError, match=r"zero.*k=2") as error:
-        task.lower()
-    assert error.value.path == ("validation_trials", "check", "epoch_steps", "prep")
+    problems = _compile(task.lower())
+    assert not isinstance(problems, DocumentTask)
+    (error,) = problems
+    assert "zero" in error.reason and "k=2" in error.reason
+    assert error.path == ("validation_trials", "check", "epoch_steps", "prep")
 
 
 def test_authored_trial_rule_size_only_changes_with_the_count_digits():

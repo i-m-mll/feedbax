@@ -7,7 +7,7 @@ import { enter, mapStep } from './fixtures/canonicalTrain';
 import { post, readSaved, startProject } from './fixtures/studioKeyboard';
 import { keyLabelled } from './fixtures/members';
 import { modelField } from './fixtures/serviceViews';
-import { payloadOf } from './fixtures/stored';
+import { payloadOf, submittedFor } from './fixtures/stored';
 import { stateLinkKey, trialView } from './fixtures/trialFields';
 
 test.use({ viewport: { width: 1440, height: 900 } });
@@ -203,7 +203,7 @@ test('authors a Model with the pointer and trains it @round', async ({ page, req
   await runs.getByRole('button', { name: 'Run', exact: true }).click();
   const response = await submitted;
   expect(response.status(), await response.text()).toBe(202);
-  const { items } = await response.json() as StudioJobSubmission;
+  const items = submittedFor((await response.json() as StudioJobSubmission).items, 'train');
   expect(items).toEqual([expect.objectContaining({ disposition: 'admitted', job_id: expect.any(String) })]);
   await expect.poll(async () => (await reviewed()).rows[0]?.attempts[0]?.status, { timeout: jobTimeout }).toBe('succeeded');
   expect((await reviewed()).rows[0].attempts[0]).toMatchObject({

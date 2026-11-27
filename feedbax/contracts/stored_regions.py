@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import cache
-from typing import Annotated, Any, Protocol
+from typing import Any, Protocol
 
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from pydantic_core import to_jsonable_python
@@ -18,7 +18,7 @@ from feedbax.contracts.report_document import ReportDocument
 from feedbax.contracts.request_specs import (
     AnalysisRequestSpec, DocumentTrainingRequestSpec, EvaluationRequestSpec, ReportRequestSpec,
 )
-from feedbax.contracts.rollout import ROLLOUT_TYPE, EveryCondition, RolloutSettings, SampleTrials, SelectedConditions
+from feedbax.contracts.rollout import ROLLOUT_TYPE, RolloutSettings, RolloutTrialSet
 from feedbax.contracts.stored_model import StoredModelDocument
 from feedbax.contracts.synthesis import SynthesisStepPayload
 from feedbax.contracts.task_document import PythonTaskSelection, StoredTaskDocument
@@ -46,7 +46,7 @@ class StoredEvaluateInline(EvaluationRequestSpec):
 
 
 class StoredRolloutSettings(RolloutSettings):
-    trial_set: Annotated[EveryCondition | SelectedConditions | SampleTrials, Field(discriminator="kind")] | None = None
+    trial_set: RolloutTrialSet | None = None
 
 
 _STEP_MODELS = {

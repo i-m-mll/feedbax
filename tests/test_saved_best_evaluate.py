@@ -1,5 +1,7 @@
 """Saved Best evaluates exact ranked Train results through Plan, Host and Store."""
 
+from dataclasses import replace
+
 import pytest
 
 from feedbax.contracts.jobs import JobReceipt
@@ -104,6 +106,9 @@ def test_saved_best_binds_and_freezes_ordered_ranks(host, tmp_path, monkeypatch)
     jobs = JobService(host, new_application_registry_bundle())
     service = ProjectPlanService(folders, jobs)
     raw = authored_best()
+    task = raw["documents"]["task"]["payload"]
+    selected = list(task["validation_trials"])[:2]
+    raw["steps"]["baseline"]["base"]["inline"]["params"]["trial_set"] = {"kind": "conditions", "ids": selected}
     _save_project(folders, project, Project.model_validate(raw))
     saved = folders.read_plan(project, revision=None)
     plan = saved.plan
@@ -177,8 +182,12 @@ def test_saved_best_binds_and_freezes_ordered_ranks(host, tmp_path, monkeypatch)
             evaluation_subject_objects(
                 view.store, decoded, decoded.inputs["subject"][0], bound.model_copy(update={"evaluation_subject": changed}),
             )
+        changed_rule = decoded.spec.model_copy(update={"params": decoded.spec.params | {"trial_set": {"kind": "every_condition"}}})
+        with pytest.raises(ValueError, match="authored selection"):
+            evaluation_subject_objects(view.store, replace(decoded, spec=changed_rule), decoded.inputs["subject"][0], bound)
         with jobs.read_evaluation_result(project=saved.project_id, store=saved.store_path, job_id=job_id).open_states() as states:
-            assert states.data("trial").tolist() == decoded.spec.params["trials"]
+            assert states.data("trial").tolist() == selected
+            assert states.data("trial").tolist() == list(run.evaluation_trials)
         successes.append(success)
 
     restart(host)

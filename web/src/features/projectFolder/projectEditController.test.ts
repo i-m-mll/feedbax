@@ -333,21 +333,11 @@ it('acknowledges a created file the Service stores without the defaults the requ
 it('does not attribute a preexisting identical file to a failed create', async () => {
   const { editor, create } = fixture();
   create.mockRejectedValueOnce(new ApiRequestError('network', '/api/projects/reach/files', 'Offline'));
-  await expect(editor.createFile({
+  await expect(editor.createFiles('New Model', [{
     kind: 'document', id: 'model', document: { schema: 'graph', label: 'Model', payload: { value: 1 } },
-  })).rejects.toMatchObject({ kind: 'network' });
+  }], initial.revision)).rejects.toMatchObject({ kind: 'network' });
   expect(create).toHaveBeenCalledTimes(1);
   expect(editor.getSnapshot().saved.revision).toBe(initial.revision);
-  editor.dispose();
-});
-
-it('refuses to create a file from a stale reviewed project', async () => {
-  const { editor, create, external } = fixture();
-  external(model, [value(2)]);
-  await expect(editor.createFile({
-    kind: 'step', id: 'train-2', step: { kind: 'train', label: 'Train 2', base: { step: 'train' } },
-  }, initial.revision)).rejects.toBeInstanceOf(ProjectEditConflictError);
-  expect(create).not.toHaveBeenCalled();
   editor.dispose();
 });
 

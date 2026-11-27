@@ -145,7 +145,7 @@ def test_recorded_relation_uses_the_drawn_anchor_and_computed_point(project, tmp
         refs[role], raw = encode_document_input(document)
         store.store_object(raw)
     trials = task.condition_ids[:1]
-    params = RolloutParameters(trials=trials, seed=12, trial_policy="paired", variation=())
+    params = RolloutParameters(trial_set={"kind": "conditions", "ids": trials}, seed=12, trial_policy="paired", variation=())
     prepared = _prepare_initial_rollout(refs, params, registry=load_application().bundle, store=store)
     result = _rollouts(
         prepared, params, lambda: False, update_axis=None,

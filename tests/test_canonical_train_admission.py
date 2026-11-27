@@ -21,7 +21,7 @@ from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_refs import ContentRef, NamedMember, ProductRef
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef, read_store_closure_ref
-from feedbax.contracts.studio_project import StudioProjectCreateFile, StudioProjectPatch
+from feedbax.contracts.studio_project import StudioProjectCreateFiles, StudioProjectPatch
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.host import HostError, Job, Launch
 from feedbax.persistence.completion import CompletionFileError
@@ -52,12 +52,12 @@ def test_completed_short_train_metrics_plot_exact_updates(host, tmp_path, monkey
         folders = client.app.state.project_folders
         snapshot = folders.new("metric-history").snapshot
         project = snapshot.project_id
-        snapshot = folders.create_file(project, StudioProjectCreateFile.model_validate({
+        snapshot = folders.create_files(project, StudioProjectCreateFiles.model_validate({
             "revision": snapshot.revision,
-            "file": {
+            "files": [{
                 "kind": "step", "id": "train",
                 "step": {"label": "Train", "kind": "train", "base": {"inline": managed_stored_train_payload(batches=3)}},
-            },
+            }],
         })).snapshot
         gate = run_job(token("metric-history-gate"), held_until_released(release), project=project)
         admit(host, token("metric-history-gate-admission"), gate)
@@ -170,16 +170,16 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
     project = snapshot.project_id
     payload = managed_stored_train_payload()
     for name in ("train", "stable"):
-        snapshot = folders.create_file(
+        snapshot = folders.create_files(
             project,
-            StudioProjectCreateFile.model_validate(
+            StudioProjectCreateFiles.model_validate(
                 {
                     "revision": snapshot.revision,
-                    "file": {
+                    "files": [{
                         "kind": "step",
                         "id": name,
                         "step": {"label": "Step", "kind": "train", "base": {"inline": payload}},
-                    },
+                    }],
                 }
             ),
         ).snapshot
@@ -443,12 +443,12 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
 
 
 def _saved_step(folders, snapshot, name, step):
-    return folders.create_file(
+    return folders.create_files(
         snapshot.project_id,
-        StudioProjectCreateFile.model_validate(
+        StudioProjectCreateFiles.model_validate(
             {
                 "revision": snapshot.revision,
-                "file": {"kind": "step", "id": name, "step": step},
+                "files": [{"kind": "step", "id": name, "step": step}],
             }
         ),
     ).snapshot

@@ -5220,11 +5220,6 @@ export type StudioPresentationWrite = {
   "presentation": PresentationDocument;
 };
 
-export type StudioProjectCreateFile = {
-  "revision": Sha256;
-  "file": NamedFileCreation;
-};
-
 export type StudioProjectCreateFiles = {
   "revision": Sha256;
   "files": Array<NamedFileCreation>;
@@ -6076,6 +6071,7 @@ export type TaskDocument = {
   "links"?: Array<Link>;
   "fixed_steps"?: number | null;
   "validation_trials"?: Array<ValidationTrialV2>;
+  "validation_set_axes"?: Array<string>;
 };
 
 export type TaskDocumentReference_DocumentReference_ = {
@@ -6173,6 +6169,8 @@ export type UpdateRule = UpdateCadence | Array<UpdateCheckpoint>;
 
 export type ValidCheckpointRule = "last" | BestCheckpoint | BatchCheckpoint | BarrierCheckpoint | CheckpointBatches | CheckpointCadence | UpdateRule;
 
+export type ValidationIndex = SequenceValue | Array<[IndexName, Expression]>;
+
 export type ValidationPlacement = {
   "location": "live" | "ordinary";
   "reason": "within_budget" | "late" | "unqualified" | "unmeasured" | "over_budget" | "driver_occupied";
@@ -6183,6 +6181,9 @@ export type ValidationTrialV2 = {
   "id"?: string | null;
   "variables"?: Record<string, Expression>;
   "epoch_steps"?: Record<string, number>;
+  "epoch_rules"?: Record<string, Expression>;
+  "over"?: Array<[IndexName, ValidationIndex]>;
+  "combination"?: "cross" | "zip";
 };
 
 export type ValidityAcceptance = {
@@ -14784,13 +14785,6 @@ export const StudioPresentationWriteSchema: z.ZodType<StudioPresentationWrite> =
   }).strict()
 ) as unknown as z.ZodType<StudioPresentationWrite>;
 
-export const StudioProjectCreateFileSchema: z.ZodType<StudioProjectCreateFile> = z.lazy(() =>
-  z.object({
-    "revision": Sha256Schema,
-    "file": NamedFileCreationSchema,
-  }).strict()
-) as unknown as z.ZodType<StudioProjectCreateFile>;
-
 export const StudioProjectCreateFilesSchema: z.ZodType<StudioProjectCreateFiles> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
@@ -15869,6 +15863,7 @@ export const TaskDocumentSchema: z.ZodType<TaskDocument> = z.lazy(() =>
     "links": z.array(LinkSchema).optional(),
     "fixed_steps": z.union([z.number().int().safe().min(0), z.null()]).optional(),
     "validation_trials": z.array(ValidationTrialV2Schema).min(1).optional(),
+    "validation_set_axes": z.array(z.string()).optional(),
   }).strict()
 ) as unknown as z.ZodType<TaskDocument>;
 
@@ -16001,6 +15996,10 @@ export const ValidCheckpointRuleSchema: z.ZodType<ValidCheckpointRule> = z.lazy(
   z.union([z.literal("last"), BestCheckpointSchema, BatchCheckpointSchema, BarrierCheckpointSchema, CheckpointBatchesSchema, CheckpointCadenceSchema, UpdateRuleSchema])
 ) as unknown as z.ZodType<ValidCheckpointRule>;
 
+export const ValidationIndexSchema: z.ZodType<ValidationIndex> = z.lazy(() =>
+  z.union([SequenceValueSchema, z.array(z.tuple([IndexNameSchema, ExpressionSchema])).min(1)])
+) as unknown as z.ZodType<ValidationIndex>;
+
 export const ValidationPlacementSchema: z.ZodType<ValidationPlacement> = z.lazy(() =>
   z.object({
     "location": z.union([z.literal("live"), z.literal("ordinary")]),
@@ -16014,6 +16013,9 @@ export const ValidationTrialV2Schema: z.ZodType<ValidationTrialV2> = z.lazy(() =
     "id": z.union([z.string().min(1), z.null()]).optional(),
     "variables": z.record(z.string(), ExpressionSchema).optional(),
     "epoch_steps": z.record(z.string(), z.number().int().safe().min(0)).optional(),
+    "epoch_rules": z.record(z.string(), ExpressionSchema).optional(),
+    "over": z.array(z.tuple([IndexNameSchema, ValidationIndexSchema])).optional(),
+    "combination": z.union([z.literal("cross"), z.literal("zip")]).optional(),
   }).strict()
 ) as unknown as z.ZodType<ValidationTrialV2>;
 
@@ -16323,7 +16325,6 @@ export const contractSchemas = {
   StudioMemberName: StudioMemberNameSchema,
   StudioMemberNameRequest: StudioMemberNameRequestSchema,
   StudioPresentationWrite: StudioPresentationWriteSchema,
-  StudioProjectCreateFile: StudioProjectCreateFileSchema,
   StudioProjectCreateFiles: StudioProjectCreateFilesSchema,
   StudioProjectDocument: StudioProjectDocumentSchema,
   StudioProjectExamples: StudioProjectExamplesSchema,
@@ -16530,7 +16531,6 @@ export interface ContractTypeMap {
   StudioMemberName: StudioMemberName;
   StudioMemberNameRequest: StudioMemberNameRequest;
   StudioPresentationWrite: StudioPresentationWrite;
-  StudioProjectCreateFile: StudioProjectCreateFile;
   StudioProjectCreateFiles: StudioProjectCreateFiles;
   StudioProjectDocument: StudioProjectDocument;
   StudioProjectExamples: StudioProjectExamples;

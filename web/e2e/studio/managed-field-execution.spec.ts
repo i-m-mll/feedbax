@@ -3,6 +3,7 @@ import type {
   StudioJobSubmission, StudioProjectDocument, StudioSavedTrainRuns,
 } from '../../src/generated/studioContracts';
 import { enter, mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
+import { submittedFor } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -94,7 +95,7 @@ test('saves and runs managed optimizer and attachment sweeps', { tag: '@round' }
   await runs.getByRole('button', { name: 'Run', exact: true }).click();
   const admitted = await response;
   expect(admitted.status(), await admitted.text()).toBe(202);
-  const { items } = await admitted.json() as StudioJobSubmission;
+  const items = submittedFor((await admitted.json() as StudioJobSubmission).items, first.key.step);
   expect(items).toEqual([expect.objectContaining({
     run_key: JSON.stringify([first.key.variant, first.key.step, first.key.row]),
     disposition: 'admitted', job_id: expect.any(String),

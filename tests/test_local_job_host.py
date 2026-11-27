@@ -994,11 +994,11 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
                             f"/api/projects/{folder}/files",
                             json={
                                 "revision": revision,
-                                "file": {
+                                "files": [{
                                     "kind": "step",
                                     "id": "observe",
                                     "step": {"label": "Step", "kind": "train", "base": {"inline": {}}},
-                                },
+                                }],
                             },
                         )
                         assert edit.status_code == 201, edit.text
