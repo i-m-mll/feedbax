@@ -701,6 +701,7 @@
     "stepRun": "{step} · {run}",
     "stepReason": "{step}: {reason}",
     "waitingOnMachine": "Waiting for {step} on {machine}.",
+    "waitingForStep": "Waiting for {step}.",
     "lastRunTook": "Last run took {duration}",
     "notRunBefore": "Not run before",
     "waitingForCheckpoint": "Waiting for {step} update {update}.",

@@ -16,13 +16,13 @@ export type RunBlock =
   | { readonly kind: 'machine'; readonly machine: string }
   /** Nothing to start, as a run left out cannot run; `step` names its step when it is not a target. */
   | { readonly kind: 'cannot'; readonly run: PlanRunView; readonly step?: string }
-  /** Nothing to start, as a run left out is live on a machine other than the Run's. */
-  | { readonly kind: 'elsewhere'; readonly step: string; readonly machine: string }
+  /** Nothing to start, as a run left out is live where the Run cannot join it; `machine` is undefined for This Mac. */
+  | { readonly kind: 'elsewhere'; readonly step: string; readonly machine?: string }
   /** Nothing to start: the first live target, or none when every target is Done. */
   | { readonly kind: 'settled'; readonly run?: PlanRunView };
 
 export interface RunReadiness {
-  /** The runs that cannot run or are live on another machine, and every run downstream of one, producers first. */
+  /** The runs that cannot run or are live where the Run cannot join them, and every run downstream of one, producers first. */
   readonly leftOut: readonly PlannedRun[];
   /** The other runs Run would start, producers first. */
   readonly start: readonly PlannedRun[];
@@ -52,8 +52,8 @@ export function runExpansion(plan: PlanView, targets: readonly RunAddress[]): Pl
 
 /**
  * What Run would do with the runs `planned` expands its targets to, on its machine, `rented` when that is not This
- * Mac. A target runs only with its whole upstream: a run that cannot run or is live on another machine is left out
- * with everything downstream of it, and the rest is started, joined or kept as the plan's `onRun` says. Run is
+ * Mac. A target runs only with its whole upstream: a run that cannot run, or is live where the Run cannot join it, is
+ * left out with everything downstream of it, and the rest is started, joined or kept as the plan's `onRun` says. Run is
  * enabled exactly when nothing blocks it.
  */
 export function runReadiness({ planned, rented, quoted, unreadyMachine, machineLabel }: {
@@ -63,10 +63,12 @@ export function runReadiness({ planned, rented, quoted, unreadyMachine, machineL
   readonly quoted: boolean;
   /** The chosen machine's name, when it is not ready. */
   readonly unreadyMachine?: string;
-  /** The name of the machine a run is live on, This Mac's when `id` is undefined. */
-  readonly machineLabel: (id: string | undefined) => string;
+  /** The name of the rented machine a run is live on. */
+  readonly machineLabel: (id: string) => string;
 }): RunReadiness {
-  const cause = ({ run }: PlannedRun) => run.onRun === 'cannot' || run.onRun === 'live' && run.liveTarget !== rented;
+  /** Only a run live on This Mac is joined, and only by a Run on This Mac: each rented session has its own Host. */
+  const cause = ({ run }: PlannedRun) => run.onRun === 'cannot' ||
+    run.onRun === 'live' && (run.liveTarget !== undefined || rented !== undefined);
   const left = new Set<string>();
   for (const entry of planned) {
     if (cause(entry) || entry.producers.some((id) => left.has(id))) left.add(entry.run.id);
@@ -82,7 +84,8 @@ export function runReadiness({ planned, rented, quoted, unreadyMachine, machineL
     if (start.length) return undefined;
     const first = leftOut[0];
     if (first?.run.onRun === 'cannot') return { kind: 'cannot', run: first.run, step: first.target ? undefined : first.step.label };
-    if (first) return { kind: 'elsewhere', step: first.step.label, machine: machineLabel(first.run.liveTarget) };
+    const live = first?.run.liveTarget;
+    if (first) return { kind: 'elsewhere', step: first.step.label, machine: live === undefined ? undefined : machineLabel(live) };
     return { kind: 'settled', run: planned.find(({ run, target }) => target && run.onRun === 'live')?.run };
   }
 }
@@ -97,7 +100,8 @@ export function runBlockReason(block: RunBlock) {
       const named = reason && block.step ? studioFormat('stepReason', { step: block.step, reason }) : reason;
       return named ? studioFormat('reasonedName', { name: status, reason: named }) : status;
     }
-    case 'elsewhere': return studioFormat('waitingOnMachine', { step: block.step, machine: block.machine });
+    case 'elsewhere': return block.machine === undefined ? studioFormat('waitingForStep', { step: block.step })
+      : studioFormat('waitingOnMachine', { step: block.step, machine: block.machine });
     case 'settled': return studioRunStatus(block.run?.state ?? 'succeeded');
   }
 }

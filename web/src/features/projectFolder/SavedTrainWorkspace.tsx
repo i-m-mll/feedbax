@@ -648,8 +648,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     profile.id === remoteMachine && availability.state === 'ready');
   /** Whether the chosen machine's catalog is still being read, which leaves the workspace unsettled. */
   const machinePending = !!remoteMachine && machineCatalog.isFetching;
-  const machineLabel = (id: string | undefined) => id === undefined ? studioName('thisMac')
-    : machineCatalog.data?.targets.find(({ profile }) => profile.id === id)?.profile.label ?? studioName('machine');
+  const machineLabel = (id: string) =>
+    machineCatalog.data?.targets.find(({ profile }) => profile.id === id)?.profile.label ?? studioName('machine');
   const readiness = shown ? runReadiness({
     planned: plannedRuns, rented: remoteMachine, quoted: !!machineQuote,
     unreadyMachine: remoteMachine && !machinePending && !machineReady ? machineLabel(remoteMachine) : undefined,

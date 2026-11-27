@@ -19,7 +19,7 @@ function chain(...steps: readonly [string, ...Written][]): PlanView {
   };
 }
 
-const machineLabel = (id: string | undefined) => id === undefined ? 'This Mac' : `Machine ${id}`;
+const machineLabel = (id: string) => `Machine ${id}`;
 
 /** Chains side by side, unrelated to each other. */
 const apart = (...plans: readonly PlanView[]): PlanView =>
@@ -93,7 +93,18 @@ it('leaves out what is downstream of a run live on another machine', () => {
   expect(local.reason).toContain('train step');
   expect(local.reason).toContain('Machine cloud');
   expect(readiness(apart(plan, sound()), ['analyze', 'check'])).toMatchObject({ start: ['other', 'check'], block: undefined });
-  expect(readiness(plan, ['analyze'], 'cloud')).toMatchObject({ leftOut: [], start: ['evaluate', 'analyze'], block: undefined });
+  // A rented Run on the same kind of machine opens its own session, which cannot join the live one.
+  expect(readiness(plan, ['analyze'], 'cloud')).toMatchObject({ leftOut: ['train', 'evaluate', 'analyze'], start: [] });
+});
+
+// Catches: a rented Run queuing a row behind a run on This Mac, whose Host is not the rented session's.
+it('leaves out a run live on This Mac under a rented Run, and joins it under a local one', () => {
+  const plan = chain(['train', 'train', 'live', 'running'], ['evaluate', 'evaluate', 'submit', 'not_run']);
+  const rented = readiness(plan, ['evaluate'], 'cloud');
+  expect(rented).toMatchObject({ leftOut: ['train', 'evaluate'], start: [], block: { kind: 'elsewhere' } });
+  expect(rented.reason).toContain('train step');
+  expect(rented.reason).not.toContain('Machine');
+  expect(readiness(plan, ['evaluate'])).toMatchObject({ leftOut: [], start: ['evaluate'], block: undefined });
 });
 
 // Catches: a quote awaiting approval or an unready machine hidden behind the runs' own states.
