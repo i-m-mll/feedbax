@@ -11,7 +11,7 @@ import { authorWalkthroughSweep, selectModelComponent, verifyWalkthroughSuccesso
 import { activate, chooseOption, chooseStepKind, createdFiles, number, openView, palette, tabTo, typeValue } from './fixtures/studioKeyboard';
 
 import { applyTo, pick, popupListbox } from './fixtures/controls';
-import { mappedStep, payloadOf, storedStep, storedSweep, trainField } from './fixtures/stored';
+import { mappedStep, payloadOf, storedStep, storedSweep, submittedFor, trainField } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -100,7 +100,8 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
     expect(response.status(), await response.text()).toBe(202);
     const { items } = await response.json() as StudioJobSubmission;
     expect(items.filter(({ disposition }) => disposition === 'rejected')).toEqual([]);
-    return items.filter(({ disposition }) => disposition === 'admitted').map(({ job_id }) => job_id!);
+    return [...submittedFor(items, 'analyze'), ...submittedFor(items, 'report')]
+      .filter(({ disposition }) => disposition === 'admitted').map(({ job_id }) => job_id!);
   }
   /** Run with every target Done and current: disabled, so nothing is submitted. */
   async function expectRunSettled() {
@@ -123,7 +124,7 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
     const response = await admitted;
     expect(response.status(), await response.text()).toBe(202);
     if (expected) expect(response.request().postDataJSON().run_keys).toEqual(expected);
-    const { items } = await response.json() as StudioJobSubmission;
+    const items = submittedFor((await response.json() as StudioJobSubmission).items, step);
     expect(items.map(({ disposition, reason }) => [disposition, reason ?? null])).toEqual(
       Array.from({ length: expected?.length ?? doneCount }, () => ['admitted', null]),
     );
@@ -529,7 +530,7 @@ test('authors a paired Analyze and shared successors from the primary variant', 
     await page.getByRole('tabpanel', { name: 'Runs', exact: true }).getByRole('button', { name: 'Run', exact: true }).click();
     const response = await admitted;
     expect(response.status(), await response.text()).toBe(202);
-    const { items } = await response.json() as StudioJobSubmission;
+    const items = submittedFor((await response.json() as StudioJobSubmission).items, step);
     expect(items.map(({ disposition }) => disposition)).toEqual(Array(count).fill('admitted'));
     await expect(table.getByText('Done', { exact: true })).toHaveCount(count, { timeout: jobTimeout });
   }

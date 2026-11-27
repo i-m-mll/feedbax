@@ -2,7 +2,7 @@ import { expect, test, jobTimeout } from './fixtures/studio';
 import type { Locator, Page } from '@playwright/test';
 import type { StudioJobSubmission, StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
-import { replacingStep, stepKeys, storedStep } from './fixtures/stored';
+import { replacingStep, stepKeys, storedStep, submittedFor } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -33,7 +33,8 @@ test('renaming a Train step labels it, keeps its runs and its Evaluate reader Do
     await page.getByRole('button', { name: 'Run', exact: true }).click();
     const accepted = await response;
     expect(accepted.status(), await accepted.text()).toBe(202);
-    expect((await accepted.json() as StudioJobSubmission).items.map(({ disposition }) => disposition)).toEqual(['admitted']);
+    const items = submittedFor((await accepted.json() as StudioJobSubmission).items, step);
+    expect(items.map(({ disposition }) => disposition)).toEqual(['admitted']);
     await expect(runs(page).getByText('Done', { exact: true })).toBeVisible({ timeout: jobTimeout });
   }
 
