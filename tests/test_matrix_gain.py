@@ -5,11 +5,15 @@ import pytest
 
 from feedbax.application.composition import load_application
 from feedbax.compiler.serialization import graph_to_spec
+from feedbax.contracts.model_address import ComponentPortAddress, ModelAddress, PortElement
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.stored_model import StoredModelDocument
 from feedbax.contracts.task_document import TaskDocument
 from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
 from feedbax.host.model_checkpoint import ModelParameterLayout
+from feedbax.linear import Linearization, linearize
+from feedbax.runtime.raw_state import bind_raw_state
+from feedbax.tasks.document import TaskParameters
 
 
 def _compile(gain, steps=3):
@@ -104,6 +108,37 @@ def test_encoded_matrix_gain_rolls_out_without_losing_its_array_declaration():
     np.testing.assert_array_equal(values, [[21.0], [21.0], [21.0]])
     restored = graph_to_spec(built.executable.graph, load_application().bundle.components)
     assert restored.nodes["gain"].params["gain"] == gain
+
+
+@pytest.mark.parametrize("gain", [
+    [[1, 0]],
+    [[[1, 0]], [[0, -2]], [[3, -1]]],
+])
+def test_evaluate_rolls_out_matrix_gain_without_recording_a_clock(gain):
+    built = _compile(gain)
+    assert isinstance(built, PreparedTrialExecution), built
+    graph = built.executable.graph
+    layout = bind_raw_state(graph, built.executable.resolved.graph)
+    evaluated = built.execution.evaluate(
+        graph, None, TaskParameters(), key=jax.random.key(1), trial_ids=("one",), capture_state=layout.capture,
+    )
+    assert evaluated.history == {}
+
+
+def test_linearize_scheduled_gain_uses_the_matrix_at_each_nominal_step():
+    gains = [[[1, 0]], [[0, -2]], [[3, -1]]]
+    built = _compile(gains)
+    assert isinstance(built, PreparedTrialExecution), built
+    drive, response = (
+        ModelAddress(composites=(), element=PortElement(kind="port", end=ComponentPortAddress(
+            owner="component", component="gain", port=port, direction=port,
+        )))
+        for port in ("input", "output")
+    )
+    result = linearize(built, inputs=[drive], outputs=[response])
+    assert isinstance(result, Linearization), result
+    assert not result.layout
+    np.testing.assert_array_equal(result.D, gains)
 
 
 @pytest.mark.parametrize("gain", [

@@ -125,6 +125,7 @@ class MatrixGain(Component):
     )
     model_facts = ModelFacts(
         values=(ModelValue("gain", "parameter_gain", "parameter"),),
+        configuration_slots=("step_index",),
         trial_step_limit=_trial_limit,
     )
 
