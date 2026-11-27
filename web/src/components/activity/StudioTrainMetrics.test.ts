@@ -1,5 +1,6 @@
+import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
-import type { StudioEvaluationObjectiveSeries, StudioJobEvent } from '@/generated/studioContracts';
+import { StudioTrainMetricHistorySchema, type StudioEvaluationObjectiveSeries, type StudioJobEvent } from '@/generated/studioContracts';
 import { heldOutTracks } from './heldOutObjective';
 import { studioRunHistory } from './StudioTrainMetrics';
 
@@ -120,4 +121,29 @@ it('plots a retained attempt and the live attempt it resumes from as one metric'
   expect(metrics[0].points.map(({ jobId, start, end, elements: [reading] }) => [jobId, start, end, reading?.value])).toEqual([
     ['first', 0, 2, 9], ['latest', 2, 3, 3], ['latest', 3, 5, 4.5],
   ]);
+});
+
+it('maps the shared interval reply to one reading per interval and element', () => {
+  const { reply } = JSON.parse(
+    readFileSync(new URL('../../../../tests/fixtures/train_metric_intervals.json', import.meta.url), 'utf8'),
+  ) as { reply: unknown };
+  const history = StudioTrainMetricHistorySchema.parse(reply);
+  const attempt = { job_id: history.job_id, continues: null };
+
+  const { metrics } = studioRunHistory(attempt, [attempt], [], new Map([[attempt.job_id, history]]));
+  expect(metrics.map(({ name, vector, points }) => [name, vector, points.map(({ start, end, elements }) => [start, end,
+    elements.map((reading) => reading && [reading.value, reading.interval?.count, reading.interval?.min, reading.interval?.max, reading.last])])]))
+    .toEqual([
+      ['count', false, [
+        [5, 8, [[4, 3, 2, 6, undefined]]], [8, 10, [[1.5, 2, 1, 2, undefined]]], [10, 11, [[12, 1, 12, 12, 12]]],
+      ]],
+      ['diagnostic.signal.with.dot', true, [
+        [5, 8, [[2, 3, 1, 3, undefined], null]],
+        [8, 10, [[0, 2, -2, 2, undefined], [6, 2, 4, 8, undefined]]],
+        [10, 11, [[9, 1, 9, 9, 9], null]],
+      ]],
+      ['loss', false, [
+        [5, 8, [[2.2, 3, 1.1, 3.3, undefined]]], [8, 10, [[6.6, 2, 5.5, 7.7, undefined]]], [10, 11, [null]],
+      ]],
+    ]);
 });
