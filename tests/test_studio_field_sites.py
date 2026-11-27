@@ -10,7 +10,7 @@ from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.planner.project_plan import compile_project
 from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web.app import create_app
-from feedbax.web.services import trial_authoring
+from feedbax.web.services import authored_scope, trial_authoring
 from tests.test_document_train_pair import authored_documents, document_project
 
 
@@ -124,7 +124,7 @@ def test_a_warm_task_view_reuses_choices_and_compiles_one_field_edit(tmp_path, m
         return source
 
     monkeypatch.setattr(project_folder, "compile_project", counted_compile)
-    monkeypatch.setattr(trial_authoring, "compile_project", counted_compile)
+    monkeypatch.setattr(authored_scope, "compile_project", counted_compile)
     monkeypatch.setattr(trial_authoring, "_project", counted_project)
     monkeypatch.setattr(trial_authoring, "_sweep_source", counted_sweep_source)
     with TestClient(app) as client:

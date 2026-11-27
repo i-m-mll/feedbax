@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from copy import deepcopy
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from enum import StrEnum
 from functools import cached_property, partial
 from typing import TYPE_CHECKING, Any, cast
@@ -262,6 +262,9 @@ class ResolvedImportedModel:
     replica_ids: tuple[str, ...]
 
 
+_NOT_AN_INPUT = {"input": False}
+
+
 @dataclass(frozen=True)
 class BaseReaders:
     """Read exact historical payloads and external bytes from caller-owned sources.
@@ -274,13 +277,21 @@ class BaseReaders:
     Step bases and named Analyze figures use separate read-only authorities.
     """
 
-    run: Callable[[str], Payload | None] | None = None
+    run: Callable[[str], Payload | None] | None = field(default=None, metadata=_NOT_AN_INPUT)
     external: Callable[[str], bytes | None] | None = None
-    row: Callable[[ResolvedStep, str], SelectedRow | None] | None = None
+    row: Callable[[ResolvedStep, str], SelectedRow | None] | None = field(default=None, metadata=_NOT_AN_INPUT)
     figure_external: Callable[[str], bytes | None] | None = None
     terminal_train: Callable[[str], TerminalTrainSource | None] | None = None
     imported_model: Callable[[LoadedModelRead], ResolvedImportedModel] | None = None
-    stored_regions: StoredRegionResolver | None = None
+    stored_regions: StoredRegionResolver | None = field(default=None, metadata=_NOT_AN_INPUT)
+
+    def inputs(self) -> dict[str, Callable[[Any], Any]]:
+        """The readers of what a compile reads from outside the project, by field: every reader but those marked
+        as selecting rows (``run``, ``row``) or declaring regions (``stored_regions``, part of a compile's authority)."""
+        return {
+            item.name: reader for item in fields(self)
+            if item.metadata.get("input", True) and (reader := getattr(self, item.name)) is not None
+        }
 
 
 def _at_sweep_origin(problem: ProjectDiagnostic, source: ValueSource) -> ProjectDiagnostic:

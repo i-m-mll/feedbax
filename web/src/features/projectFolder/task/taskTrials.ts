@@ -80,6 +80,12 @@ function useDrawn<Shown>(source: SampledRun | undefined, draw: Draw, enabled: bo
     queryFn: async ({ signal }) => read((await sampleTaskTrials(body!, signal)).drawn),
     enabled: enabled && !!body,
     staleTime: Infinity,
+    // An edit's new revision draws the trials of the one before until its own are read.
+    placeholderData: (previous, query) => {
+      const before = query?.queryKey[1] as typeof body;
+      return before && body && JSON.stringify({ ...before, revision: '' }) === JSON.stringify({ ...body, revision: '' })
+        ? previous : undefined;
+    },
   });
 }
 
