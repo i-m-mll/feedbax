@@ -2,13 +2,14 @@ import { useSyncExternalStore } from 'react';
 import type { CallDraft, DrawDraft } from './fieldModel';
 
 /**
- * A value's parts that are not yet a value: a draw or a call with an argument unfilled, or a Link whose name is not
- * chosen. Nothing is written for one until its parts are filled.
+ * A value's parts that are not yet a value: a draw or a call with an argument unfilled, a Link whose name is not
+ * chosen, or an Until's text while its condition or limit is empty. Nothing is written for one until its parts are filled.
  */
 export type PartDraft =
   | { readonly kind: 'draw'; readonly draw: DrawDraft }
   | { readonly kind: 'formula' | 'shape'; readonly call: CallDraft }
-  | { readonly kind: 'link' };
+  | { readonly kind: 'link' }
+  | { readonly kind: 'until'; readonly text: string };
 
 /**
  * Drafts by field id. Kept outside the field, since a table cell's kind menu starts the draft whose parts the

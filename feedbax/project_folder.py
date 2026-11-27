@@ -93,9 +93,9 @@ from feedbax.project_model_assets import (
 )
 from feedbax.persistence.reachability import DEFAULT_SUPERSEDED_DAYS
 from feedbax.project_members import (
-    change_member_key, duplicate_document_name, duplicate_step, fresh_element_keys, generated_name,
+    duplicate_document_name, duplicate_step, fresh_element_keys, generated_name,
     allocate_member_name, label_member, merge_cards, new_document_name, new_step_name,
-    preserve_dangling_member, preserve_loaded_archive_paths, regroup_refused, split_card,
+    preserve_dangling_member, regroup_refused, split_card,
 )
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.examples import ShippedExample
@@ -1261,33 +1261,43 @@ class ProjectFolder:
     def open(self, project_id: str) -> StudioProjectDocument:
         return self._open_folder(self._folder(project_id))
 
-    def list_projects(self) -> StudioProjectList:
-        """List valid home projects without opening them or recovering pending writes."""
+    def list_projects(self, opened: Iterable[Path] = (), *, open_folder: bool = False) -> StudioProjectList:
+        """List valid home projects, then the valid folders ``opened`` in place, without opening them or recovering
+        pending writes."""
         try:
             children = tuple(self.root.iterdir())
         except FileNotFoundError:
             children = ()
         except OSError as error:
             raise ProjectFolderInvalid(str(error)) from error
-        projects = []
-        for child in children:
-            try:
-                if not child.is_dir(follow_symlinks=False):
-                    continue
-                location = ProjectFolderLocation.selected(child)
-                text = self._load(location.path)
-                stamps = (text_file_stamp(location.path / name, location.path) for name in text.files)
-                modified_ns = max(mtime_ns for _, _, _, _, mtime_ns, _ in stamps)
-                if ProjectFolderLocation.selected(child) != location:
-                    continue
-            except (OSError, ProjectFolderInvalid, ProjectReadError):
-                continue
-            projects.append(StudioProjectListEntry(
-                project_id=location.project_id, name=text.configuration.project,
-                folder=str(location.path), step_count=len(text.project.steps),
-                modified=datetime.fromtimestamp(modified_ns / 1_000_000_000, tz=timezone.utc),
-            ))
-        return StudioProjectList(projects=sorted(projects, key=lambda project: (project.name, project.project_id)))
+        home = (entry for child in children if (entry := self._list_entry(child, "home")) is not None)
+        projects = {entry.project_id: entry for entry in home}
+        for folder in opened:
+            entry = self._list_entry(folder, "opened")
+            if entry is not None:
+                projects.setdefault(entry.project_id, entry)
+        return StudioProjectList(
+            projects=sorted(projects.values(), key=lambda project: (project.name, project.project_id)),
+            open_folder=open_folder,
+        )
+
+    def _list_entry(self, folder: Path, place: Literal["home", "opened"]) -> StudioProjectListEntry | None:
+        try:
+            if not folder.is_dir(follow_symlinks=False):
+                return None
+            location = ProjectFolderLocation.selected(folder)
+            text = self._load(location.path)
+            stamps = (text_file_stamp(location.path / name, location.path) for name in text.files)
+            modified_ns = max(mtime_ns for _, _, _, _, mtime_ns, _ in stamps)
+            if ProjectFolderLocation.selected(folder) != location:
+                return None
+        except (OSError, ProjectFolderInvalid, ProjectReadError):
+            return None
+        return StudioProjectListEntry(
+            project_id=location.project_id, name=text.configuration.project,
+            folder=str(location.path), step_count=len(text.project.steps),
+            modified=datetime.fromtimestamp(modified_ns / 1_000_000_000, tz=timezone.utc), place=place,
+        )
 
     def represented_declaration(self, project_id: str, identity: tuple[int, int]) -> Path:
         location = self._folder(project_id)
@@ -1666,7 +1676,7 @@ class ProjectFolder:
                 for card in (member, *(command.others if command.kind == "merge" else ())):
                     if card not in text.project.steps:
                         raise ProjectFolderNotFound(f"steps/{card}.json")
-            elif command.kind in ("rename", "change_key") and command.family == "elements":
+            elif command.kind == "rename" and command.family == "elements":
                 document = command.document
                 assert document is not None
                 if document not in text.project.documents:
@@ -1707,20 +1717,11 @@ class ProjectFolder:
             elif command.kind == "rename":
                 name = member
                 project = label_member(source, command.family, member, command.label, document=command.document)
-            elif command.kind == "change_key" and command.family == "elements":
-                name = command.key
-                if name in element_keys():
-                    raise ProjectFolderInvalid(f"An operation or figure already holds the key {name}.")
-                project, shown = change_member_key(
-                    source, shown, "elements", member, name, document=command.document,
-                )
             else:
                 family = command.family
                 members = getattr(text.project, family)
                 copy_label = None
-                if command.kind == "change_key":
-                    name = command.key
-                elif family == "documents":
+                if family == "documents":
                     name, copy_label = duplicate_document_name(text.project.documents, member, command.name)
                 else:
                     step = text.project.steps[member]
@@ -1728,26 +1729,21 @@ class ProjectFolder:
                     name, copy_label = command.name or copy.id, copy.label
                 if name in members:
                     raise ProjectFileExists(f"{family}/{name}.json")
-                if command.kind == "change_key":
-                    project, shown = change_member_key(source, shown, family, member, name)
-                    if family == "documents" and members[member].schema_id == LOADED_MODEL_SCHEMA_ID:
-                        preserve_loaded_archive_paths(text.project.documents, project["documents"], member, name)
+                source = preserve_dangling_member(source, family, name)
+                if family == "steps":
+                    assert copy_label is not None
+                    project, shown = duplicate_step(source, shown, member, name, copy_label)
                 else:
-                    source = preserve_dangling_member(source, family, name)
-                    if family == "steps":
-                        assert copy_label is not None
-                        project, shown = duplicate_step(source, shown, member, name, copy_label)
-                    else:
-                        copy = composed(member)
-                        copy["label"] = copy_label
-                        if copy["schema"] == ANALYSIS_SCHEMA:
-                            copy["payload"] = fresh_element_keys(copy["payload"], element_keys())
-                        elif copy["schema"] == LOADED_MODEL_SCHEMA_ID:
-                            loaded = LoadedModelDocument.model_validate(copy["payload"])
-                            copy["payload"]["archive"] = loaded.archive_path(member)
-                        project = {**source, "documents": {**source["documents"], name: copy}}
-                        if member in shown.get("documents", {}):
-                            shown["documents"] = {**shown["documents"], name: shown["documents"][member]}
+                    copy = composed(member)
+                    copy["label"] = copy_label
+                    if copy["schema"] == ANALYSIS_SCHEMA:
+                        copy["payload"] = fresh_element_keys(copy["payload"], element_keys())
+                    elif copy["schema"] == LOADED_MODEL_SCHEMA_ID:
+                        loaded = LoadedModelDocument.model_validate(copy["payload"])
+                        copy["payload"]["archive"] = loaded.archive_path(member)
+                    project = {**source, "documents": {**source["documents"], name: copy}}
+                    if member in shown.get("documents", {}):
+                        shown["documents"] = {**shown["documents"], name: shown["documents"][member]}
             try:
                 validated = Project.model_validate(project)
                 presentation = PresentationDocument.model_validate(shown)

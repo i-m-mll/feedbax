@@ -21,13 +21,13 @@ export function synthesisPayload(step: Step | null | undefined) {
   return { method, settings: values, hasSettings: settings !== undefined };
 }
 
-/** `plan` with each Synthesize step's method label, as the authoring catalog names it. */
+/** `plan` with each Synthesize step's method, named as the authoring catalog names it. */
 export function withMethodLabels(plan: PlanView, project: Project, catalog: StudioAuthoringCatalog | undefined): PlanView {
   const labels = new Map(catalogEntries(catalog, 'synthesis_methods').map(({ key, label }) => [key, label]));
   if (!plan.steps.some(({ kind }) => kind === 'synthesize')) return plan;
   return { ...plan, steps: plan.steps.map((step) => {
     const method = step.kind === 'synthesize' ? synthesisPayload(project.steps?.[step.id])?.method : undefined;
-    return method ? { ...step, method: labels.get(method) ?? method } : step;
+    return method ? { ...step, detail: { name: 'method', value: labels.get(method) ?? method } } : step;
   }) };
 }
 

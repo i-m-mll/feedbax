@@ -1,7 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { BookOpen, FolderOpen, Plus, Search } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
-import { createProjectFolder, deleteProjectFolder, listProjectExamples, listProjectFolders } from '@/api/projectFolders';
+import {
+  createProjectFolder, deleteProjectFolder, listProjectExamples, listProjectFolders, openFolderInPlace, removeFromList,
+} from '@/api/projectFolders';
 import { shownError } from '@/api/shownErrors';
 import {
   studioAccessibleName, studioDateTime, studioFormat, studioName, studioReason, type StudioNameId,
@@ -18,10 +20,18 @@ import { ProjectlessWindow } from './ProjectWindow';
 
 const projectsKey = ['studio-home-projects'];
 
-/** The desktop start window's native host: it chooses a folder, whose project window then replaces this one. */
+/** What chooses a folder, whose project window then replaces this one: the desktop shell, or the Service. */
 interface StartHost {
   openFolder(): Promise<void>;
 }
+
+/** The Service's host, which shows the system's folder dialog from the process that launched Studio. */
+const serviceStartHost: StartHost = {
+  async openFolder() {
+    const location = await openFolderInPlace();
+    if (location !== undefined) window.location.assign(location);
+  },
+};
 
 declare global {
   interface Window {
@@ -134,8 +144,14 @@ export function StartPage() {
   const [filter, setFilter] = useState('');
   const [naming, setNaming] = useState<Naming>();
   const [deleting, setDeleting] = useState<StudioProjectListEntry>();
-  const startHost = window.__FEEDBAX_STUDIO_START__;
-  const rows = [...projects.data ?? []].filter((project) => matches(project, filter))
+  const startHost = window.__FEEDBAX_STUDIO_START__ ?? (projects.data?.open_folder ? serviceStartHost : undefined);
+  const openFolder = useMutation({ mutationFn: () => startHost!.openFolder() });
+  const queries = useQueryClient();
+  const unlist = useMutation({
+    mutationFn: (project: StudioProjectListEntry) => removeFromList(project.project_id),
+    onSettled: () => queries.invalidateQueries({ queryKey: projectsKey }),
+  });
+  const rows = [...projects.data?.projects ?? []].filter((project) => matches(project, filter))
     .sort((a, b) => Date.parse(b.modified) - Date.parse(a.modified));
   const actions: StartAction[] = [
     { name: 'newProject', glyph: <Plus aria-hidden="true" />, invoke: () => setNaming({ name: '' }) },
@@ -148,16 +164,18 @@ export function StartPage() {
         )),
     },
     ...startHost ? [{
-      name: 'openFolder', glyph: <FolderOpen aria-hidden="true" />,
-      invoke: () => void startHost.openFolder(),
+      name: 'openFolder', glyph: <FolderOpen aria-hidden="true" />, disabled: openFolder.isPending,
+      invoke: () => openFolder.mutate(),
     } satisfies StartAction] : [],
   ];
   return <>
     <ProjectlessWindow pending={false} />
     <Dialog ariaLabel={studioName('studio')} manageFocus closeOnBackdrop={false} closeOnEscape={false} onClose={() => {}}
       panelClassName="grid h-[min(36rem,88vh)] w-[min(60rem,94vw)] grid-cols-[11rem_minmax(0,1fr)] gap-3">
-      <nav aria-label={studioName('studio')} className="grid content-start gap-1">
+      <nav aria-label={studioName('studio')} className="grid min-w-0 content-start gap-1">
         {actions.map((action) => <ActionButton key={action.name} action={action} />)}
+        {openFolder.isError && <p role="alert" className="[overflow-wrap:anywhere]">{shownError(openFolder.error)}</p>}
+        {unlist.isError && <p role="alert" className="[overflow-wrap:anywhere]">{shownError(unlist.error)}</p>}
       </nav>
       <div className="grid min-h-0 grid-rows-[auto_minmax(0,1fr)] gap-2">
         <TextField aria-label={studioName('filter')} placeholder={studioName('filter')} leading={<Search />}
@@ -177,7 +195,9 @@ export function StartPage() {
             <tbody>{rows.map((project) => (
               <TableRow key={project.project_id} menu={{
                 label: studioAccessibleName('project', project.name),
-                items: <MenuItem onClick={() => setDeleting(project)}>{studioName('delete')}</MenuItem>,
+                items: project.place === 'home'
+                  ? <MenuItem onClick={() => setDeleting(project)}>{studioName('delete')}</MenuItem>
+                  : <MenuItem onClick={() => unlist.mutate(project)}>{studioFormat('removeFrom', { name: studioName('list') })}</MenuItem>,
               }}>
                 <TableRowHeader><a href={projectHref(project.project_id)} className="block truncate">{project.name}</a></TableRowHeader>
                 <TableCell className="tabular-nums text-shell-muted">{studioDateTime(Date.parse(project.modified))}</TableCell>

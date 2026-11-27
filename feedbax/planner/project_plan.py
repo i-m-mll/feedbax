@@ -81,6 +81,7 @@ from feedbax.contracts.project_inputs import (
 )
 from feedbax.contracts.project_resolution import (
     BaseReaders,
+    missing_document_detail,
     LoadedModelRead,
     ProjectDiagnostic,
     ResolutionCode,
@@ -1016,7 +1017,7 @@ def _identified(
 ) -> tuple[_Members, dict[tuple[str, LabelName], str]]:
     """Give each step-valued label value an ID that digests the references of the members sharing it.
 
-    The ID names no step, so Change Key and Rename leave every request alone, while members from one step still
+    The ID names no step, so a new step key or label leaves every request alone, while members from one step still
     share one value. Two values whose members are the same requests, such as a step and its duplicate, are told
     apart by their order. A ``labelled`` role's members carry the IDs as labels, ahead of their other labels.
     """
@@ -1630,12 +1631,12 @@ def _trial_place(problem: Problem) -> tuple[str, tuple[str, ...]]:
 
 
 def _family_origins(
-    members: Mapping[str, StoredFamilyMember], keys: set[str], *, label_placeholders: bool,
+    members: Mapping[str, StoredFamilyMember], keys: set[str],
 ) -> dict[str, tuple[str, Mapping[str, str]]]:
     if not any(member.over for member in members.values()):
         return {}
     origins = {}
-    for member in expand_members(members, label_placeholders=label_placeholders):
+    for member in expand_members(members):
         if member.key in keys:
             if member.coordinates:
                 origins[member.key] = member.source_key, member.coordinate_names
@@ -1669,7 +1670,7 @@ def _authored_family_problems(
                     sources = {key: key.partition(f"--{axis}=")[0] for key in keys}
         else:
             members = StoredObjectiveDocument.model_validate(authored).terms
-        found = _family_origins(members, set(sources.values()), label_placeholders=role == "task")
+        found = _family_origins(members, set(sources.values()))
         origins[role, collection] = {key: found[source] for key, source in sources.items() if source in found}
 
     placed = []
@@ -1841,6 +1842,13 @@ def _unregistered_component(payload: Payload, components: ComponentRegistry) -> 
     model = payload.get(slot[0])
     if len(slot) == 2:
         model = model.get(slot[1]) if isinstance(model, dict) else None
+    return _unregistered_leaf(model, slot, components)
+
+
+def _unregistered_leaf(
+    model: object, slot: tuple[str, ...], components: ComponentRegistry,
+) -> tuple[str, str] | None:
+    """The dotted path, under ``slot``, and type of the first leaf component of ``model`` that no package registers."""
 
     def walk(owner: object, at: tuple[str, ...]) -> tuple[str, str] | None:
         interior = owner.get("interior") if isinstance(owner, dict) else None
@@ -2184,7 +2192,7 @@ class _PlanWork:
     external_reads: dict[str, dict[object, object]] = field(default_factory=dict)
 
 
-_EXTERNAL_READERS = ("external", "figure_external")
+_EXTERNAL_READERS = ("external", "figure_external", "imported_model")
 
 
 def observe_plan_input[Key, T](reader: Callable[[Key], T], observations: dict[Key, object], name: Key) -> T:
@@ -3743,6 +3751,7 @@ class _Compiler:
         components = self.components or _builtin_model_registry()
         followed = frozenset()
         replica_ids = ()
+        pinned = None
         try:
             if resolved.payload.get("evaluation_type") != ROLLOUT_TYPE:
                 raise ValueError("An initial Model subject requires a rollout Evaluate")
@@ -3754,6 +3763,7 @@ class _Compiler:
                 assert isinstance(source, ImportedModelSource)
                 imported = self.read_imported_model(subject_ref, subject_document, source)
                 model, replica_ids = imported.model, imported.replica_ids
+                pinned = model
                 navigation = LoadedModelDocument.model_validate(subject_document.payload).model
                 if (
                     EVALUATION_MODEL not in document_ids and not navigation.unresolved and navigation.pointer is None
@@ -3765,6 +3775,14 @@ class _Compiler:
                     document_uses |= followed
             else:
                 assert isinstance(subject_ref, InitialModelReference)
+                if (unregistered := _unregistered_leaf(subject_document.payload, ("inputs", "subject"), components)):
+                    place, type_key = unregistered
+                    document, document_path = _payload_document(place, document_ids, {})
+                    return _LoweredRow(None, (ProjectDiagnostic(
+                        ResolutionCode.INVALID_PAYLOAD, place, missing_declaration("component", type_key), key.step,
+                        row=key.row, variant=key.variant, document=document, document_path=document_path,
+                        missing_key=type_key,
+                    ),)), {}
                 source = self.initial_model_source(subject_ref, subject_document, differences)
                 model = source.document
                 differences = ()
@@ -3804,7 +3822,7 @@ class _Compiler:
                     # The Task's conditions are unknown, so its trial rule does not lower to a request.
                     return _LoweredRow(
                         None, (), problems=_trial_problems(unresolved, None, initial=True),
-                        document_ids=document_ids, document_uses=document_uses,
+                        document_ids=document_ids, document_uses=document_uses, pinned_model=pinned,
                     ), {}
             task = authored_document_input(task_ref, resolved.input_documents["task"], python_tasks=tasks)
             assert isinstance(task, (TaskDocument, PythonTaskSelection))
@@ -3821,7 +3839,7 @@ class _Compiler:
             if not isinstance(raw, dict) or "trial_set" not in raw or "trials" in raw:
                 raise ValueError("Declare a trial-set rule for managed Evaluate")
             if problem := _authored_graph_variation_problem(key, payload):
-                return _LoweredRow(None, (problem,)), {}
+                return _LoweredRow(None, (problem,), pinned_model=pinned), {}
             stored_task = (
                 StoredTaskDocument.model_validate(task_document.payload) if isinstance(task, TaskDocument) else None
             )
@@ -3887,7 +3905,7 @@ class _Compiler:
             return replace(
                 narrowed, document_ids=document_ids, document_uses=document_uses,
                 problems=self.locate_sweep_run_problems(problems, template, key, row),
-                pinned_model=model if isinstance(subject_ref, LoadedModelReference) else None,
+                pinned_model=pinned,
                 followed_documents=followed,
                 trial_names=(
                     trial_name_parts(authored_task, effective_task, documents.get)
@@ -3906,30 +3924,30 @@ class _Compiler:
             return _LoweredRow(
                 None, (), problems=(RunProblem(problem.path, problem.detail),),
                 document_ids=document_ids, document_uses=document_uses,
-                pinned_model=model if isinstance(subject_ref, LoadedModelReference) else None,
+                pinned_model=pinned,
                 followed_documents=followed,
             ), {}
         except ModelCompilationProblem as error:
             problems = _trial_problems(model_compilation_problems(error), None, initial=True)
             return _LoweredRow(
                 None, (), problems=self.locate_sweep_run_problems(problems, template, key, row),
-                document_ids=document_ids, document_uses=document_uses,
+                document_ids=document_ids, document_uses=document_uses, pinned_model=pinned,
             ), {}
         except StoredTaskDraftError as error:
             return _LoweredRow(None, (_task_draft_problem(
                 key, error, "inputs.task", document_ids, resolved.document_pointers,
-            ),), document_ids=document_ids, document_uses=document_uses), {}
+            ),), document_ids=document_ids, document_uses=document_uses, pinned_model=pinned), {}
         except FamilyProblem as error:
             return _LoweredRow(None, (_objective_family_problem(
                 key, error, "inputs.objective", document_ids, resolved.document_pointers,
-            ),), document_ids=document_ids, document_uses=document_uses), {}
+            ),), document_ids=document_ids, document_uses=document_uses, pinned_model=pinned), {}
         except (KeyError, OSError, ValueError) as error:
             return _LoweredRow(None, (ProjectDiagnostic(
                 ResolutionCode.INVALID_PAYLOAD,
                 error.path if isinstance(error, CannotRun) else path,
                 error.reason if isinstance(error, CannotRun) else str(error),
                 key.step, row=key.row, variant=key.variant, document=resolved.document_ids.get(path),
-            ),), document_ids=document_ids, document_uses=document_uses), {}
+            ),), document_ids=document_ids, document_uses=document_uses, pinned_model=pinned), {}
 
     def read_imported_model(
         self, reference: LoadedModelReference, document: RootDocument, source: ImportedModelSource,
@@ -5252,7 +5270,7 @@ class _Compiler:
                     ResolutionCode.BAD_REFERENCE, path, "Choose a Loaded Model document.", name,
                     missing_subject=reference.source.document if reference.source.unresolved else None,
                 )
-            document = compose_document(self.variants[variant].documents.get, reference.source.document, regions=self.regions)
+            document = compose_document(self.variants[variant].documents.get, reference.source.document, regions=self.regions, use="Loaded Model")
             if isinstance(document, ProjectDiagnostic):
                 return replace(document, path=path, step=name)
             try:
@@ -5309,10 +5327,12 @@ class _Compiler:
             subset_document = terms.subset
             if terms.unresolved:
                 return ProjectDiagnostic(
-                    ResolutionCode.MISSING_DOCUMENT, f"{path}.where", subset_document,
+                    ResolutionCode.MISSING_DOCUMENT, f"{path}.where", missing_document_detail("Subset"),
                     name, document=subset_document, missing_subject=subset_document,
                 )
-            document = compose_document(self.variants[variant].documents.get, subset_document, regions=self.regions)
+            document = compose_document(
+                self.variants[variant].documents.get, subset_document, regions=self.regions, use="Subset",
+            )
             if isinstance(document, ProjectDiagnostic):
                 return replace(document, path=f"{path}.where", step=name)
             try:

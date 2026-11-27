@@ -270,6 +270,7 @@ def test_a_projected_delay_carries_its_conversion_to_the_other_time_unit(tmp_pat
         projected = client.post(url + "/model/projection", json={"revision": revision, "document": "reach-model"})
         assert projected.status_code == 200, projected.text
         assert projected.json()["delay_steps"][ModelAddress.model_validate(owner).to_text()] == delay_steps
+        assert projected.json()["step_seconds"] == {"0.02 s": 0.02, "0.01 s": 0.01}[step]
 
 
 def test_intervention_window_field_edits_and_sweeps_in_the_authored_unit(tmp_path):

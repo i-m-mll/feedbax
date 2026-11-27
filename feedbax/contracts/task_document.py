@@ -15,7 +15,7 @@ from feedbax.contracts.expression_storage import (
 from feedbax.contracts.expression_values import (
     ANGLE, LENGTH, TIME, Expression, LiteralValue, UnresolvedValue, ValueBase, ValueRecord, ValueType,
 )
-from feedbax.contracts.member_family import ExpandedFamilyMember, FamilyProblem, StoredFamilyMember, expand_members
+from feedbax.contracts.member_family import ExpandedFamilyMember, FamilyProblem, StoredNamedFamilyMember, expand_members
 from feedbax.contracts.model_address import ModelAddress
 
 from feedbax.contracts.stored_members import (
@@ -309,8 +309,7 @@ class ValidationTrialV2(ValueRecord):
 ValidationTrial = ValidationTrialV2
 
 
-class StoredValidationTrial(StoredFamilyMember):
-    label: str = Field(min_length=1)
+class StoredValidationTrial(StoredNamedFamilyMember):
     variables: dict[StoredMemberKey, StoredExpression] = Field(default_factory=dict)
     epoch_steps: dict[StoredMemberKey, StoredExpression] = Field(default_factory=dict)
 

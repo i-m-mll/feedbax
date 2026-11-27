@@ -15,11 +15,10 @@ import { Inspector } from '@/components/ui/Inspector';
 import { Section } from '@/components/ui/Section';
 import { editedElement } from '@/components/ui/ChoiceMenu';
 import { MenuItem } from '@/components/ui/Menu';
-import { Tree, type TreeHandle, type TreeNode } from '@/components/ui/Tree';
 import {
   evaluateChange, reasonOf, type ChangeMark, type ChangeSource, type FieldModel, type FieldRefusal, type PartMenus,
 } from '@/components/values/fieldModel';
-import { Drawer, DrawerSection, focusField, type DrawerSections } from '@/features/projectWindow/DrawerForms';
+import { focusField, type DrawerSections } from '@/features/projectWindow/DrawerForms';
 import {
   Table, TableCell, TableFieldCell, TableHeaderCell, TableHeaderRow, TableRow, TableRowHeader, type TableColumn,
 } from '@/components/ui/Table';
@@ -325,12 +324,10 @@ export function TrialTaskInspector({ view, commit, selected, shown }: {
     const aggregate = shown?.kind === 'all' && value ? signalAggregate(shown.aggregate, value.id) : undefined;
     const period = view.period_seconds;
     return value ? <Inspector name={humanizeLabel(value.name)} type={value.type.shape?.join(' × ') || value.type.base}>
-      {period != null && record && steps && <section aria-label={studioName('plot')} className="grid gap-1">
-        <TrialTrace label={value.name} steps={steps} duration={steps.length * period} boundaries={epochBoundaries(record)} />
-      </section>}
-      {period != null && aggregate && <section aria-label={studioName('plot')} className="grid gap-1">
-        <BatchTrace label={value.name} aggregate={aggregate} duration={aggregate.presence.length * period} boundaries={[]} />
-      </section>}
+      {period != null && record && steps
+        && <TrialTrace label={value.name} steps={steps} duration={steps.length * period} step={period} boundaries={epochBoundaries(record)} />}
+      {period != null && aggregate
+        && <BatchTrace label={value.name} aggregate={aggregate} duration={aggregate.presence.length * period} step={period} boundaries={[]} />}
     </Inspector> : null;
   }
   if (kind === 'epoch') {
@@ -637,7 +634,7 @@ export function TrialObjectiveTable({ view, commit, addTerm, selected, select, r
     setAdded(answer.term);
   };
   return <Table aria-label={studioName('objectiveTerms')} held={1} heldEnd columns={columns.map((id) => columnWidths[id])}
-    box={{ ref: box, axis: 'both', className: 'h-full min-h-0 [--fade-inset-top:var(--row-height)]' }}
+    box={{ ref: box, axis: 'both', className: 'h-full min-h-0' }}
     moveRow={move}
     addRow={{ label: studioName('addTerm'), disabled: !addTerm || !sources.length, items: sources.map((source) =>
       <MenuItem key={source.id} onClick={() => { void add(source); }}>{humanizeLabel(source.name)}</MenuItem>) }}>
@@ -697,45 +694,6 @@ export function TrialObjectiveTable({ view, commit, addTerm, selected, select, r
   </Table>;
 }
 
-export function TrialObjectiveOutline({ sections, view, commit, selected, select }: {
-  sections: DrawerSections; view: StudioTrialAuthoring; commit?: Commit; selected?: string; select(term: string | null): void;
-}) {
-  const [error, setError] = useState<string>();
-  const tree = useRef<TreeHandle>(null);
-  const terms = view.objective?.terms ?? {};
-  const keys = Object.keys(terms);
-  const save = async (name: string, edit: ProjectValueEdit, removes?: boolean) =>
-    setError(reasonOf(await commit?.(name, { kind: 'objective', edits: [edit] }, removes)));
-  const nodes: TreeNode[] = Object.entries(terms).map(([key, term], index) => ({
-    id: key, name: termName(term, index), muted: term.enabled === false,
-    trailing: term.over && <FamilyCount count={familyFacts(view, 'objective', ['terms', key])?.member_count} />,
-  }));
-  return <Drawer>
-    <DrawerSection sections={sections} id="objective.outline" name={studioName('outline')}>
-      <Tree ref={tree} aria-label={studioName('objectiveTerms')} nodes={nodes} selected={selected ? [selected] : []}
-        onSelectedChange={(ids) => select(ids.at(-1) ?? null)}
-        onRename={commit && ((id, name) => {
-          const term = terms[id];
-          if (!term || !name.trim()) return false;
-          void save(studioAccessibleName('set', studioName('name')), write(termPath(id, 'label'), name.trim(), has(term, 'label')));
-        })}
-        menu={commit && ((node) => {
-          const index = keys.indexOf(node.id);
-          return <>
-            <MenuItem onClick={() => tree.current?.rename(node.id)}>{studioName('rename')}</MenuItem>
-            <MenuItem disabled={index <= 0} onClick={() => {
-              void save(studioName('moveEarlier'), reorderTerms(terms, node.id, index - 1));
-            }}>{studioName('moveEarlier')}</MenuItem>
-            <MenuItem onClick={() => { void save(studioAccessibleName('remove', studioName('term')), { op: 'remove', path: termPath(node.id) }, true); }}>
-              {studioName('remove')}
-            </MenuItem>
-          </>;
-        })} />
-      {error && <p role="alert" className="px-2">{error}</p>}
-    </DrawerSection>
-  </Drawer>;
-}
-
 /**
  * The Inspector of the selected term: a Weight that is a Shape draws its curve in the trial the clock shows, and where
  * what is shown recorded the term's value per step, its plot.
@@ -755,9 +713,7 @@ export function TrialObjectiveInspector({ view, commit, selected, runs, shown }:
   const name = termName(term, Object.keys(terms).indexOf(key));
   const period = view.period_seconds;
   return <Inspector name={name} type={term.label ? studioName('term') : undefined}>
-    {shown && period != null && <section aria-label={studioName('plot')} className="grid gap-1 empty:hidden">
-      <TermTrace label={name} term={key} shown={shown} stepSeconds={period} />
-    </section>}
+    {shown && period != null && <TermTrace label={name} term={key} shown={shown} stepSeconds={period} />}
     {order.map((field) => field === 'window'
       ? <FieldRow key="window" label={studioName('window')} labelId={windowLabel} actions={windowHost.changed && <ChangedMark
         tip={changeTip(windowHost.changed.from)} reset={windowHost.changed.reset && (() => { void windowHost.changed!.reset!(); })} />}>

@@ -1,4 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
+import { LoaderCircle } from "lucide-react";
 import { appTip } from "@window-shell/browser/tooltip";
 import type { RuleChoice } from "@/features/projectWindow/elementSelection";
 import { StudioRegion, StudioRegionBoundary, useRegionPending, type StudioRegionState } from "@/components/activity/StudioRegion";
@@ -138,7 +139,7 @@ function StudioRunPivot({ step, state, onSelectionChange, rows, related, runMenu
       </div>
         <Table aria-label={studioName("pivot")} held={1}
           columns={[{ least: "6rem", greatest: "16rem" }, ...x.values.map(() => ({ least: "6rem" }))]}
-          box={{ axis: "both", className: "max-h-96 rounded-surface border border-shell-divider [--fade-inset-top:var(--row-height)]" }}>
+          box={{ axis: "both", className: "max-h-96 rounded-surface border border-shell-divider" }}>
           <thead><tr>
             <TableHeaderCell scope="col">{y.label}</TableHeaderCell>
             {x.values.map((value) => <TableHeaderCell key={value.id} scope="col">{value.label}</TableHeaderCell>)}
@@ -206,12 +207,10 @@ export interface RunMention {
  * them, then under a hairline the rows of what attaches to the step (exceptions, inputs) and the steps the runs relate to.
  */
 export function StudioStepInspector({
-  plan, step, state, detail, fields, attachments, revealed, upstreamDetail, onReveal, onChooseStep, stepMenu, stepKey,
+  plan, step, state, detail, fields, attachments, revealed, upstreamDetail, onReveal, onChooseStep, stepMenu,
 }: Pick<RunSelectionProps, "step" | "state"> & {
   plan: PlanView;
   stepMenu?: StepMenu;
-  /** The step's key under its name. */
-  stepKey?: ReactNode;
   /** What a single chosen run's result adds to its reasons. */
   detail?: ReactNode;
   fields?: ReactNode;
@@ -271,7 +270,6 @@ export function StudioStepInspector({
         </li>)}
       </ul> : null}
     </div>
-    {stepKey}
     {validity.size > 0 && <ul aria-label={studioName("reason")} className="divide-y divide-shell-divider border-y border-shell-divider">
       {[...validity].map(([key, { state, rows: { title, changes } }]) => <li key={key} className="py-1 text-xs">
         <div className="flex min-h-row items-center gap-1.5">
@@ -315,16 +313,18 @@ function namedByStep({ place, problem }: RunMention) {
 const lowRunCommands = new Set<StudioCommandId>(["openRun", "pivot"]);
 
 /** The Runs header: Run and Stop are pinned, the Machine picker is normal, Open Run and Pivot are low. */
-export function StudioRunControls({ commands = [], machine, combination, pivotCommand, pivotActive, reason }: {
+export function StudioRunControls({ commands = [], machine, combination, pivotCommand, pivotActive, sending = false }: {
   commands?: readonly StudioCommand[];
   machine?: BarControl;
   /** The Cross or Zip of the step's axes. */
   combination?: BarControl;
   pivotCommand?: StudioCommand;
   pivotActive?: boolean;
-  reason?: string;
+  /** Whether a Run is being submitted, until the plan that shows it is read. */
+  sending?: boolean;
 }) {
-  const run = commands.find(({ id }) => id === "run");
+  const found = commands.find(({ id }) => id === "run");
+  const run = found && sending ? { ...found, glyph: LoaderCircle } : found;
   const stop = commands.find(({ id }) => id === "stop");
   const rest = [...commands.filter((command) => command !== run && command !== stop), ...pivotCommand ? [pivotCommand] : []];
   const leading: BarEntry<StudioCommand>[] = [
@@ -342,7 +342,8 @@ export function StudioRunControls({ commands = [], machine, combination, pivotCo
       ...(command.id === "run" ? {
         focusableWhenDisabled: true,
         tabIndex: command.enabled ? undefined : -1,
-        "aria-description": command.enabled ? undefined : reason,
+        "aria-busy": sending || undefined,
+        "data-run-sending": sending ? "" : undefined,
       } : {}),
     })} />;
 }

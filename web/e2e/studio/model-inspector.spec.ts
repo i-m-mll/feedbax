@@ -2,17 +2,17 @@ import { expect, test } from './fixtures/studio';
 import type { Page } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { StoredModelDocument as ModelDocument, StudioProjectSnapshot } from '../../src/generated/studioContracts';
+import { modelDocumentSchemaId, type StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { fixture, mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
 import { readSaved } from './fixtures/studioKeyboard';
-import { rootPayload } from './fixtures/rootPayload';
+import { payloadOf } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
 const inspector = (page: Page) => page.locator('[data-studio-focus-region="inspector"]:visible');
 
 function components(saved: StudioProjectSnapshot, document: string) {
-  return Object.entries((rootPayload(saved.project.documents?.[document]) as unknown as ModelDocument).interior.components ?? {});
+  return Object.entries(payloadOf(saved, document, modelDocumentSchemaId).interior.components ?? {});
 }
 
 test('the Model inspector frames the document, one component and two', { tag: '@slow' }, async ({ page, request }) => {

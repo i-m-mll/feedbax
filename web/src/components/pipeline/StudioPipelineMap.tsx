@@ -1,3 +1,4 @@
+import clsx from 'clsx';
 import { ChevronRight, Plus } from 'lucide-react';
 import { ReactFlowProvider, ViewportPortal, useReactFlow } from '@xyflow/react';
 import {
@@ -18,6 +19,7 @@ import { appTip } from '@window-shell/browser/tooltip';
 import { useRegionPending } from '@/components/activity/StudioRegion';
 import { Card, CardHead, cardTint, type CardStatus } from '@/components/ui/Card';
 import { ScrollFade } from '@/components/ui/ScrollFade';
+import { primaryText } from '@/components/ui/styles';
 import { StepKindMark } from './StepKindMark';
 import { StatusMark, worstStatus } from '@/components/ui/StatusMark';
 import {
@@ -42,6 +44,7 @@ import { useElementSize } from '@/hooks/useElementSize';
 import type { PlanStepView, PlanView, RunAddress } from '@/features/pipeline/planView';
 import {
   extendsSelection,
+  emptyPipelineSelection,
   selectionButton,
   indexPlanLineage,
   lineageRoots,
@@ -251,7 +254,7 @@ function StepName({ step, rename }: { step: PlanStepView; rename?: MapStepRename
   return (
     <span className="studio-card__title flex min-w-0 items-center gap-1.5">
       <span className="studio-card__glyph"><StepKindMark kind={step.kind} /></span>
-      {rename ? <StepNameEdit step={step} rename={rename} /> : <span data-step-name className="truncate font-medium">{step.label}</span>}
+      {rename ? <StepNameEdit step={step} rename={rename} /> : <span data-step-name className={clsx(primaryText, 'font-medium')}>{step.label}</span>}
     </span>
   );
 }
@@ -422,7 +425,9 @@ export const StepCard = memo(function StepCard({
         {related > 0 && <span aria-hidden="true" className="block border-t-[1.5px] border-dotted border-shell-foreground"
           style={{ width: `${100 * related / step.runs.length}%` }} />}
       </div> : <>
-      {step.method && <p className="-mt-1 truncate px-3 pb-1 text-xs text-shell-muted">{step.method}</p>}
+      {step.detail && <p data-map-detail className="-mt-1 truncate px-3 pb-1 text-xs">
+        <span className="text-shell-muted">{studioName(step.detail.name)}</span> {step.detail.value}
+      </p>}
       <div className="space-y-2 px-3 pb-2 empty:hidden">
         <PipelineRunMarks
           step={step}
@@ -480,7 +485,7 @@ function MapDiagram({
   layout,
   card,
   fullSteps,
-  clearFocus,
+  clearSelection,
   strongEdges,
   viewportRef,
   fitReady,
@@ -490,7 +495,8 @@ function MapDiagram({
   card: (step: PlanStepView, compact: boolean) => ReactNode;
   /** In compact density, the steps whose cards stay full: the primary step, and the step whose runs a rule is picking. */
   fullSteps: ReadonlySet<string>;
-  clearFocus: () => void;
+  /** Choosing empty space clears the selection. */
+  clearSelection: () => void;
   strongEdges: ReadonlySet<string>;
   viewportRef?: Ref<CanvasViewport>;
   fitReady?: boolean;
@@ -590,7 +596,7 @@ function MapDiagram({
     <div ref={ref} className="min-h-0 min-w-0 flex-1" data-map-canvas>
       <StudioCanvas contentBounds={bounds} viewportRef={viewportRef} navigateContent minZoom={0.02} refit="overflow"
         fitReady={fitReady !== false && geometry?.compact === compact && !!width && !!height}
-        elementsSelectable={false} nodesFocusable={false} edgesFocusable={false} onPaneClick={clearFocus}>
+        elementsSelectable={false} nodesFocusable={false} edgesFocusable={false} onPaneClick={clearSelection}>
         <ViewportPortal>
           <div ref={setGrid} {...wireEvents} className="pointer-events-none relative isolate"
             style={{ width: placement.width, height: placement.height }}>
@@ -748,7 +754,7 @@ function AddingCard({ step, compact }: { step: PlanStepView; compact: boolean })
     <CardHead className="relative flex items-center gap-2 px-3 py-2">
       <span aria-hidden="true" data-map-anchor={mapAnchor(step.id, 'in')} className="pointer-events-none absolute -left-px top-1/2" />
       <Icon aria-hidden="true" className="size-4 shrink-0" />
-      <span className="truncate font-medium">{step.label}</span>
+      <span className={clsx(primaryText, 'font-medium')}>{step.label}</span>
     </CardHead>
   </Card>;
 }
@@ -867,6 +873,9 @@ export function StudioPipelineMap({
   const clearFocus = useCallback(() => {
     if (current.current.focus) onSelectionChange({ ...current.current, focus: null });
   }, [onSelectionChange]);
+  const clearSelection = useCallback(() => {
+    if (current.current.selection || current.current.focus) onSelectionChange(emptyPipelineSelection);
+  }, [onSelectionChange]);
   const layout = useMemo(() => layoutPipelineMap(plan), [plan]);
   const root = useRef<HTMLElement>(null);
   useRenameFocus(rename, root);
@@ -945,7 +954,7 @@ export function StudioPipelineMap({
               stepMenu={stepMenu}
             />
           )}
-          <ReactFlowProvider><MapDiagram layout={layout} clearFocus={clearFocus} fullSteps={fullSteps}
+          <ReactFlowProvider><MapDiagram layout={layout} clearSelection={clearSelection} fullSteps={fullSteps}
             strongEdges={strongEdges} viewportRef={viewportRef} fitReady={fitReady} wiring={wiring}
             card={(step, compact) => step.adding ? <AddingCard step={step} compact={compact} /> : (
               <StepCard

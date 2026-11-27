@@ -2,6 +2,7 @@ import { expect, test, jobTimeout } from './fixtures/studio';
 import { type Locator, type Page } from '@playwright/test';
 import type { StudioProjectDocument, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
+import { stepKeys } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -72,7 +73,7 @@ test('splits an Analyze card into three and merges it back, recomputing nothing'
     await expect(frame.locator('[data-report-source] svg.main-svg').first()).toBeVisible();
   }
   async function split(card: string, chosen: readonly string[]) {
-    const before = Object.keys((await snapshot()).project.steps ?? {});
+    const before = stepKeys(await snapshot());
     await mapStep(page, card).click();
     await tab(page, 'Analysis').click();
     for (const [index, name] of chosen.entries()) {
@@ -80,7 +81,7 @@ test('splits an Analyze card into three and merges it back, recomputing nothing'
     }
     await fromMenu(element(chosen.at(-1)!), 'Split');
     // The Split waits for anything the workspace is still settling, then saves the new card.
-    const added = async () => Object.keys((await snapshot()).project.steps ?? {}).filter((id) => !before.includes(id));
+    const added = async () => stepKeys(await snapshot()).filter((id) => !before.includes(id));
     await expect.poll(added).toHaveLength(1);
     await saved();
     const [created] = await added();
@@ -110,8 +111,8 @@ test('splits an Analyze card into three and merges it back, recomputing nothing'
       from_key: expect.objectContaining({ step: from }), to_key: expect.objectContaining({ step: to }),
     }));
   }
-  const cut = (await snapshot()).project.steps![last].inputs!;
-  expect(cut).toEqual({ summary: { step: middle, element: 'summarize', product: 'summary' } });
+  const cut = three.map.steps.find(({ step_id, variant }) => step_id === last && variant === three.map.variants[0])!.inputs;
+  expect(cut.map(({ id, source_step_id }) => ({ id, source_step_id }))).toEqual([{ id: 'summary', source_step_id: middle }]);
   // The input bound across cards reads as the source card's operation output.
   await mapStep(page, last).click();
   await tab(page, 'Analysis').click();
@@ -137,9 +138,9 @@ test('splits an Analyze card into three and merges it back, recomputing nothing'
   await reportShowsFigure();
 
   // A card whose document a second card reads cannot be split.
-  const unsplit = Object.keys((await snapshot()).project.steps ?? {}).length;
+  const unsplit = stepKeys(await snapshot()).length;
   await fromMenu(mapStep(page, 'analyze'), 'Duplicate Step');
-  await expect.poll(async () => Object.keys((await snapshot()).project.steps ?? {}).length).toBe(unsplit + 1);
+  await expect.poll(async () => stepKeys(await snapshot()).length).toBe(unsplit + 1);
   await saved();
   await expect.poll(async () => (await windowMap()).regroup_refused).toContain('analyze');
   await mapStep(page, 'analyze').click();

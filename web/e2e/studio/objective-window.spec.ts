@@ -1,20 +1,13 @@
 import { expect, test } from './fixtures/studio';
-import { enter, fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
+import { enter, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
+import { objectiveWindowPulse } from './fixtures/seeds/objectiveWindow';
 
 test.use({ viewport: { width: 1440, height: 900 } });
-
-const target = 'sqnorm(target_pos)';
-const squared = { base: 'real', dimensions: { length: 2 } };
 
 // Catches a Window cell whose interval is stored closed (21 samples), anchored at the wrong edge of its epoch, or with
 // offsets the shelf does not apply: `[move + 0.1 s, move + 0.3 s)` at a Step of 0.01 s is 20 samples from move + 0.1 s.
 test("a term's interval, authored in its Window cell, applies on the shelf over its half-open span", { tag: '@slow' }, async ({ page, request }) => {
-  const files = await fixture('delayed-reaches-files') as { document?: { payload: Record<string, any> } }[];
-  for (const file of files) {
-    const payload = file.document?.payload;
-    if (payload?.terms) payload.terms.pulse = { label: 'pulse', measure: target, measure_type: squared };
-  }
-  const { snapshot } = await seedManagedProject(request, files);
+  const { snapshot } = await seedManagedProject(request, await objectiveWindowPulse());
   const clock = page.locator('footer.studio-window-bottom').getByRole('group', { name: 'Clock', exact: true });
   const shelf = page.getByRole('region', { name: 'Shelf', exact: true });
   const row = (name: string) => shelf.getByRole('group', { name, exact: true });

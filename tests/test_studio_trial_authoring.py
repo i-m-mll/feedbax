@@ -1418,6 +1418,84 @@ def test_until_authoring_switches_and_refuses_a_limit_that_rounds_to_zero(tmp_pa
         assert_empty_condition(change("length", "rest"), "rest")
 
 
+def test_a_loaded_model_evaluate_keeps_its_model_when_its_task_does_not_lower(tmp_path):
+    """An Until whose limit is not yet a time is a draft refused at its limit, as on a Train, and not the Loaded Model;
+    the Task's other fields read as they did before the draft."""
+    from base64 import b64decode
+
+    from web.e2e.studio.fixtures.canonical_train import (
+        HOLD_CAMPAIGN_LOADED, HOLD_CAMPAIGN_MODEL, hold_campaign_archive, hold_campaign_files, loaded_check_file,
+    )
+
+    files = [*hold_campaign_files(), loaded_check_file()]
+    raw = {kind + "s": {file["id"]: file[kind] for file in files if file["kind"] == kind} for kind in ("document", "step")}
+    project = "loaded-until"
+    url = f"/api/projects/{project}"
+    run = {"variant": "default", "step": "loaded-check", "row": "default"}
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        folders = client.app.state.project_folders
+        _save_project(folders, project, Project.model_validate(raw))
+        response = client.post(f"{url}/loaded-models/import", params={
+            "revision": folders.read(project).revision, "name": HOLD_CAMPAIGN_LOADED, "model": HOLD_CAMPAIGN_MODEL,
+        }, content=b64decode(hold_campaign_archive()), headers={"Content-Type": "application/octet-stream"})
+        assert response.status_code == 201, response.text
+        revision = folders.read(project).revision
+        epoch = next(iter(raw["documents"][raw["steps"]["loaded-check"]["inputs"]["task"]["source"]["document"]]["payload"]["epochs"]))
+        end = f"/task/epochs/{epoch}/end"
+
+        def author(change, store_choice=None):
+            response = client.post(f"{url}/authoring/trials", json={
+                "revision": revision, "run": run, "change": change, "store_choice": store_choice,
+            })
+            assert response.status_code == 200, response.text
+            return StudioTrialAuthoring.model_validate(response.json())
+
+        def until(text):
+            change = {"kind": "expression", "path": f"{end}/length", "edit": {"kind": "text", "text": text}}
+            offered = author(change)
+            own = [choice.id for choice in offered.store_choices or () if choice.steps == [run["step"]]]
+            return author(change, own[0]) if own else offered
+
+        def others(view):
+            return {field.path: field.text for field in view.fields
+                    if field.path.startswith(("/task/variables/", "/task/signals/", "/task/repeats/"))
+                    and "/args/" not in field.path}
+
+        original = author(None)
+        before, before_variables = others(original), list(original.task.variables)
+        draft = until("true ≤ not a time")
+        assert draft.files
+        assert [problem.path for problem in draft.problems] == [("task", "epochs", epoch, "end", "limit")]
+        saved = client.patch(url, json={
+            "revision": revision, "files": [file.model_dump(mode="json") for file in draft.files],
+            "created": [item.model_dump(mode="json", by_alias=True) for item in draft.created],
+        })
+        assert saved.status_code == 200, saved.text
+        revision = saved.json()["revision"]
+        shown = author(None)
+        limit = next(field for field in shown.fields if field.path == f"{end}/limit")
+        assert limit.text == "not a time"
+        assert limit.problems[0].path == ("task", "epochs", epoch, "end", "limit")
+        after = others(shown)
+        assert before and {path: (text, after.get(path)) for path, text in before.items() if after.get(path) != text} == {}
+        assert list(shown.task.variables) == before_variables
+
+
+def test_a_missing_loaded_model_is_named_by_its_use_and_not_its_key(tmp_path):
+    from web.e2e.studio.fixtures.canonical_train import hold_campaign_files, loaded_check_file
+
+    files = [*hold_campaign_files(), loaded_check_file()]
+    raw = {kind + "s": {file["id"]: file[kind] for file in files if file["kind"] == kind} for kind in ("document", "step")}
+    missing = raw["steps"]["loaded-check"]["inputs"]["subject"]["source"]["document"]
+    assert missing not in raw["documents"]
+    folders = ProjectFolderService(tmp_path)
+    _save_project(folders, "gone", Project.model_validate(raw))
+    plan = folders.read_plan("gone", revision=None).plan
+    [problem] = [item for item in plan.diagnostics if (item.step, item.path) == ("loaded-check", "inputs.subject")]
+    assert problem.missing_subject == missing
+    assert missing not in problem.detail
+
+
 def test_editing_a_draw_bound_replaces_the_authored_expression(tmp_path):
     project = "draw-bound"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:

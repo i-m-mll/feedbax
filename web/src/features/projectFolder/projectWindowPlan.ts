@@ -1,11 +1,11 @@
 import { studioFormat, studioName, studioOpeningStage, studioOpeningStep, type StudioResultState } from '@/components/activity/studioVocabulary';
 import { statusCounted } from '@/components/ui/StatusMark';
 import {
-  runResultState, type PlanResultView, type PlanRunView, type PlanStepView, type PlanSweepValueView, type PlanSweepView, type PlanView,
+  runResultState, type PlanEvaluationRecord, type PlanResultView, type PlanRunView, type PlanStepView, type PlanSweepValueView, type PlanSweepView, type PlanView,
 } from '@/features/pipeline/planView';
 import type {
   AxisSelectionClause, Project, SelectedAxisValue, StudioProjectWindowMapAxis, StudioProjectWindowMapProblem, StudioProjectWindowMapRow, StudioSavedLightResult,
-  StudioBestRankGroup, StudioBoundBestSubject, StudioProjectWindowMapSubset, StudioSavedTrainRuns,
+  StudioBestRankGroup, StudioBoundBestSubject, StudioProjectWindowMapSubset, StudioSavedEvaluationResult, StudioSavedTrainRuns,
   SubsetTerms,
 } from '@/generated/studioContracts';
 import { labelOf, nameIn, variantNames, type VariantNames } from './memberLabels';
@@ -128,6 +128,15 @@ function subsetTerms(terms: SubsetTerms): string[] {
 
 function savedResult(result: { request_id: string; job_id: string; validity?: PlanResultView['validity'] | null } | null | undefined) {
   return result?.validity ? [{ requestId: result.request_id, jobId: result.job_id, validity: result.validity }] : [];
+}
+
+function evaluationRecord(result: StudioSavedEvaluationResult | null | undefined): PlanEvaluationRecord | undefined {
+  if (!result) return undefined;
+  const { trials, replicates, provenance, size_bytes } = result;
+  return {
+    trials: trials?.length, replicates: replicates ?? undefined, sizeBytes: size_bytes,
+    span: provenance ? { startMs: Date.parse(provenance.started_at), endMs: Date.parse(provenance.ended_at) } : undefined,
+  };
 }
 
 const noChecks: ReadonlySet<string> = new Set();
@@ -401,7 +410,7 @@ export function projectWindowPlan(
       openingErrors: openingErrors.length ? openingErrors : undefined,
       progress: training?.attempts.at(-1)?.progress ?? undefined,
       collectionProgress: row.collection_progress ?? undefined,
-      sizeBytes: (evaluation?.result ?? evaluation?.previous)?.size_bytes,
+      record: evaluationRecord(evaluation?.result ?? evaluation?.previous),
     });
   }
   const source = map

@@ -195,12 +195,13 @@ export function useTrialClock({
   const rows = pick && (drawn && step != null ? rowsOf(drawn, pick, shown, step, mean) : shown && []);
   const epochs = rows?.find((row) => row.kind === 'segments');
   const timeline: ClockTimeline = replayTimeline
-    ? { ...replayTimeline, bands: [] }
+    ? { ...replayTimeline, bands: [], step: step ?? undefined }
     : {
       start: 0,
       duration: drawn?.duration ?? 0,
       frameTimes: view?.n_steps && period != null ? frames(view.n_steps, period) : [],
       bands: epochs?.kind === 'segments' ? epochs.segments : [],
+      step: period ?? undefined,
     };
   /** The playhead is kept across trials of one time axis, so it is brought within the shown trial's time. */
   const time = timeline.duration > 0 ? Math.min(Math.max(heldTime, timeline.start), timeline.start + timeline.duration) : heldTime;
@@ -259,7 +260,7 @@ export function useTrialClock({
       timeline={timeline} time={time} onTimeChange={setTime} axis={axis} shelfOpen={open}
       onShelfChange={(next) => shelfView && change({ ...clock, shelf: { ...clock.shelf, [shelfView]: next } })} />,
     shelf: pick && open && timeline.duration > 0 && (rows
-      ? <Shelf rows={rows} start={timeline.start} duration={timeline.duration} stepSeconds={replayTimeline ? undefined : period ?? undefined} time={time}
+      ? <Shelf rows={rows} start={timeline.start} duration={timeline.duration} stepSeconds={timeline.step} time={time}
         onTimeChange={setTime} axis={axis} selected={selected} onSelect={(address) => selectElement(elements, address)}
         unavailable={unavailable || undefined}
         trailing={trails || undefined} />

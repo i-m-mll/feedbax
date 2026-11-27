@@ -1,23 +1,23 @@
 import { expect, test } from './fixtures/studio';
-import type { StoredModelDocument as ModelDocument, ModelEditResponse } from '../../src/generated/studioContracts';
+import { modelDocumentSchemaId, type ModelEditResponse } from '../../src/generated/studioContracts';
 import { fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
 import { expectVisibleFocus } from './fixtures/studioAccessibility';
-import { rootPayload } from './fixtures/rootPayload';
+import { driveAttachments, timedDrive, unwiredTask } from './fixtures/seeds/modelKeyboardConnection';
+import { payloadOf, thaw } from './fixtures/seeds/registry';
+import { payloadOf as storedPayload } from './fixtures/stored';
 import { palette } from './fixtures/studioKeyboard';
 import { keyLabelled } from './fixtures/members';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
+const modelId = 'point-mass';
+
 test('connects the saved Model task signal from the keyboard', async ({ page, request }) => {
-  const files = await fixture('ordinary-files', '2');
-  const modelFile = files.find((file: { id: string }) => file.id === 'point-mass');
-  const definition = modelFile.document.payload as ModelDocument;
-  const firstWire = definition.interior.wires?.target;
+  const ordinary = payloadOf(thaw(await fixture('ordinary-files', '2')), modelId, modelDocumentSchemaId);
+  const firstWire = ordinary.interior.wires?.target;
   if (!firstWire) throw new Error('Expected the saved task wire in the managed fixture');
   const signal = firstWire.source.port;
-  delete definition.interior.wires!.target;
-  definition.ports.inputs = {};
-  const { snapshot, projectPath } = await seedManagedProject(request, files);
+  const { snapshot, projectPath } = await seedManagedProject(request, await unwiredTask());
   const model = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: 'Model', exact: true });
   const source = model.locator(`[data-handleid="output:@task:${signal}"]`);
   const input = model.locator('[data-id="cell"] [data-handleid="input:input"]');
@@ -69,7 +69,7 @@ test('connects the saved Model task signal from the keyboard', async ({ page, re
   const { result } = await applied.json() as ModelEditResponse;
   expect(applied.ok(), JSON.stringify(result)).toBe(true);
   if (result.status !== 'applied') throw new Error(JSON.stringify(result));
-  const saved = rootPayload(result.snapshot.project.documents![modelFile.id]) as unknown as ModelDocument;
+  const saved = storedPayload(result.snapshot, modelId, modelDocumentSchemaId);
   // The new input takes the name of the Task signal it reads.
   const taskPort = keyLabelled(saved.ports.inputs, 'target position');
   expect(taskPort).toBeDefined();
@@ -80,20 +80,15 @@ test('connects the saved Model task signal from the keyboard', async ({ page, re
 });
 
 test('a wire drawn to an occupied input of another type replaces its wire, keeping its attachment and waypoint', { tag: '@slow' }, async ({ page, request }) => {
-  const files = await fixture('ordinary-files', '2');
-  const modelFile = files.find((file: { id: string }) => file.id === 'point-mass');
-  const definition = modelFile.document.payload as ModelDocument;
   // The Model's output takes seconds, so a wire to it from the metre input differs in type.
-  Object.values(definition.ports.outputs!)[0].type = { shape: [2], unit: 's' };
-  const drive = definition.interior.wires!.command;
+  const drive = payloadOf(thaw(await fixture('ordinary-files', '2')), modelId, modelDocumentSchemaId).interior.wires!.command!;
   const original = drive.source;
-  drive.attachments = { gain: { kind: 'intervention', operation: 'scale', operands: { factor: { kind: 'value', value: 2 } } } };
-  const seeded = await seedManagedProject(request, files);
+  const seeded = await seedManagedProject(request, await timedDrive());
   const { projectPath } = seeded;
   const wire = { composites: [], element: { kind: 'wire', id: 'command' } } as const;
   const waypoint = { x: 600, y: 300 };
   const routed = await request.post(`${projectPath}/model/edit`, { data: {
-    revision: seeded.snapshot.revision, presentation_revision: seeded.snapshot.presentation_revision, document: modelFile.id,
+    revision: seeded.snapshot.revision, presentation_revision: seeded.snapshot.presentation_revision, document: modelId,
     command: { operation: { op: 'route_wire', address: wire, waypoints: [waypoint] } },
   } });
   expect(routed.ok(), await routed.text()).toBe(true);
@@ -106,10 +101,10 @@ test('a wire drawn to an occupied input of another type replaces its wire, keepi
   const storedDrive = (response: ModelEditResponse) => {
     if (response.result.status !== 'applied') throw new Error(JSON.stringify(response.result));
     const snapshot = response.result.snapshot;
-    const saved = rootPayload(snapshot.project.documents![modelFile.id]) as unknown as ModelDocument;
-    const key = Object.keys(snapshot.presentation?.documents?.[modelFile.id]?.waypoints ?? {})
+    const saved = storedPayload(snapshot, modelId, modelDocumentSchemaId);
+    const key = Object.keys(snapshot.presentation?.documents?.[modelId]?.waypoints ?? {})
       .find((address) => address.includes('command'));
-    return { wire: saved.interior.wires?.command, waypoints: key && snapshot.presentation?.documents?.[modelFile.id]?.waypoints?.[key] };
+    return { wire: saved.interior.wires?.command, waypoints: key && snapshot.presentation?.documents?.[modelId]?.waypoints?.[key] };
   };
 
   await page.goto(`/?project=${seeded.snapshot.project_id}`);
@@ -141,14 +136,14 @@ test('a wire drawn to an occupied input of another type replaces its wire, keepi
   const edited = post('edit');
   await page.mouse.up();
   const replaced = storedDrive(await (await edited).json() as ModelEditResponse);
-  expect(replaced.wire).toMatchObject({ source: { owner: 'inputs', port: 'target_pos' }, target: drive.target, attachments: drive.attachments });
+  expect(replaced.wire).toMatchObject({ source: { owner: 'inputs', port: 'target_pos' }, target: drive.target, attachments: driveAttachments });
   expect(replaced.waypoints).toEqual([waypoint]);
 
   await model.focus();
   const undone = post('undo');
   await page.keyboard.press('Meta+Z');
   const restored = storedDrive(await (await undone).json() as ModelEditResponse);
-  expect(restored.wire).toMatchObject({ source: original, attachments: drive.attachments });
+  expect(restored.wire).toMatchObject({ source: original, attachments: driveAttachments });
   expect(restored.waypoints).toEqual([waypoint]);
   const redone = post('undo');
   await page.keyboard.press('Meta+Shift+Z');

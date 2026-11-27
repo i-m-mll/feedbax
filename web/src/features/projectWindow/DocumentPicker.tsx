@@ -10,7 +10,6 @@ import {
   Menu, MenuContent, MenuItem, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuSubmenu, MenuTrigger,
 } from '@/components/ui/Menu';
 import { StatusMark } from '@/components/ui/StatusMark';
-import { keyUnavailable } from '@/features/projectFolder/projectMemberName';
 
 /** What the slot header can do with the document its view shows. An absent command is not offered. */
 export interface DocumentPickerModel {
@@ -31,8 +30,6 @@ export interface DocumentPickerModel {
   readonly duplicate?: () => Promise<string | undefined>;
   /** Sets the document's label; its key is the clearing value. */
   readonly rename?: (label: string) => void;
-  /** `held` is every key a project document has, which Change Key cannot take. */
-  readonly changeKey?: { readonly commit: (key: string) => void; readonly held: ReadonlySet<string> };
   readonly detach?: () => void;
   /** Imports a model archive as a Loaded Model of the shown Model. */
   readonly load?: (archive: File) => void;
@@ -79,44 +76,32 @@ function DocumentMarks({ python, loaded, problem }: { python?: boolean; loaded?:
   </>;
 }
 
-/** The document whose name or key the slot header is editing. */
-export interface DocumentEditing {
-  readonly document: string;
-  readonly part: 'name' | 'key';
-}
-
 /**
- * `editing` names the document whose name or key is being edited. Its owner outlives the picker, because the view
+ * `editing` names the document whose name is being edited. Its owner outlives the picker, because the view
  * can stop drawing its header while the document it has just created or copied loads.
  */
 export function DocumentPicker({ model, editing, setEditing }: {
   model: DocumentPickerModel;
-  editing: DocumentEditing | undefined;
-  setEditing: (editing: DocumentEditing | undefined) => void;
+  editing: string | undefined;
+  setEditing: (editing: string | undefined) => void;
 }) {
-  const { label, document, name, documents, templates, count, refusal, choose, create, duplicate, rename, changeKey, detach, load, unfit } = model;
+  const { label, document, name, documents, templates, count, refusal, choose, create, duplicate, rename, detach, load, unfit } = model;
   const [trigger, setTrigger] = useState<HTMLElement | null>(null);
   const shown = documents.find((entry) => entry.key === document);
   const edit = (start?: () => Promise<string | undefined>) => start && (async () => {
     const created = await start();
-    setEditing(created === undefined ? undefined : { document: created, part: 'name' });
+    setEditing(created);
   });
-  // Rename and Change Key replace the menu's trigger with a field, so the closing menu must not return focus elsewhere.
+  // Rename replaces the menu's trigger with a field, so the closing menu must not return focus elsewhere.
   const renaming = useRef(false);
-  const field = editing?.document === document ? editing.part : undefined;
   const close = (next: boolean) => { if (!next) setEditing(undefined); };
 
-  if (field === 'name' && rename) {
+  if (editing === document && rename) {
     return <InlineEdit value={name} editing className="studio-window-slot__document"
       aria-label={studioAccessibleName('rename', name)} onEditingChange={close}
       onCommit={rename} />;
   }
-  if (field === 'key' && changeKey) {
-    return <InlineEdit value={document} editing className="studio-window-slot__document font-mono"
-      aria-label={studioAccessibleName('changeKey', name)} onEditingChange={close}
-      unavailable={(key) => keyUnavailable(key, (key) => changeKey.held.has(key))} onCommit={changeKey.commit} />;
-  }
-  const start = (part: DocumentEditing['part']) => () => { renaming.current = true; setEditing({ document, part }); };
+  const startRename = () => { renaming.current = true; setEditing(document); };
   return <><Menu onOpenChange={(open) => { if (open) renaming.current = false; }}>
     <MenuTrigger ref={(element: HTMLElement | null) => setTrigger(element)} render={<Button variant="ghost" className="min-w-0 gap-1 px-1" />}
       aria-label={studioAccessibleName(label, name)} data-document={document}>
@@ -145,8 +130,7 @@ export function DocumentPicker({ model, editing, setEditing }: {
         : <MenuItem disabled={!create} onClick={edit(create && (() => create()))}>{studioName('new')}</MenuItem>}
       <MenuItem disabled={!duplicate} onClick={edit(duplicate)}>{studioName('duplicate')}</MenuItem>
       {load && <MenuItem onClick={() => { void chooseFile().then((file) => { if (file) load(file); }); }}>{studioName('load')}</MenuItem>}
-      <MenuItem disabled={!rename} onClick={start('name')}>{studioName('rename')}</MenuItem>
-      <MenuItem disabled={!changeKey} onClick={start('key')}>{studioName('changeKey')}</MenuItem>
+      <MenuItem disabled={!rename} onClick={startRename}>{studioName('rename')}</MenuItem>
       {detach && <MenuItem onClick={detach}>{studioName('detach')}</MenuItem>}
     </MenuContent>
   </Menu>

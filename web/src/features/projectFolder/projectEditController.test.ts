@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApiRequestError } from '@/api/request';
-import type { AuthoredFileAddress, ProjectValueEdit, StudioAuthoringCatalog, StudioProjectDocument, StudioProjectFilePatch, StudioProjectSnapshot, StudioSavedTrainRuns } from '@/generated/studioContracts';
+import type { AuthoredFileAddress, ProjectValueEdit, StudioProjectDocument, StudioProjectFilePatch, StudioProjectSnapshot, StudioSavedTrainRuns } from '@/generated/studioContracts';
 import { addressKey, applyAuthoredEdits, declarationAddress, presentationAddress } from './authoredEdits';
 import { ProjectEditConflictError, ProjectEditController, type ProjectEditTransport, type StoredEdit } from './projectEditController';
 import { createCheckpointTrain } from './createCheckpointTrain';
@@ -125,18 +125,18 @@ function fixture(settleMs = 400, start = initial) {
     if (body.revision !== current.revision) throw new ApiRequestError('http', '/members/command', 'Changed', { status: 409 });
     const { member: from, kind } = body.command;
     if (kind === 'detach') throw new Error('The fake transport does not detach');
-    const to = (kind === 'change_key' ? body.command.key : kind === 'duplicate' ? body.command.name : undefined) ?? `${from}-2`;
+    const to = (kind === 'duplicate' ? body.command.name : undefined) ?? `${from}-2`;
     const source = current.file_revisions.find(({ address }) => address.kind === 'document' && address.id === from)!;
-    const { [from]: moved, ...others } = current.project.documents ?? {};
+    const { [from]: moved } = current.project.documents ?? {};
     const shown = current.presentation?.documents ?? {};
     current = {
       ...current,
       revision: hex(sequence++),
       presentation_revision: hex(sequence++),
-      project: { ...current.project, documents: kind === 'change_key' ? { ...others, [to]: moved } : { ...current.project.documents, [to]: moved } },
-      presentation: { ...current.presentation, documents: { ...(kind === 'change_key' ? {} : shown), [to]: shown[from] } },
+      project: { ...current.project, documents: { ...current.project.documents, [to]: moved } },
+      presentation: { ...current.presentation, documents: { ...shown, [to]: shown[from] } },
       file_revisions: [
-        ...current.file_revisions.filter((file) => kind !== 'change_key' || file !== source),
+        ...current.file_revisions,
         { ...source, address: { kind: 'document', id: to } },
       ],
     };
@@ -216,10 +216,7 @@ it('creates a Synthesize step whose payload names its documents and method, with
     } },
   });
   const create = vi.spyOn(editor, 'createFiles').mockResolvedValue(initial);
-  const catalog = { registries: { synthesis_methods: { entries: [
-    { key: 'feedbax.constant_parameters', label: 'Constant parameters', settings_schema: {} },
-  ], origins: {} } } } as unknown as StudioAuthoringCatalog;
-  await createSynthesize(editor, initial.revision, catalog);
+  await createSynthesize(editor, initial.revision, 'feedbax.constant_parameters');
   expect(create).toHaveBeenCalledWith('New Step', [{ kind: 'step', id: 'named-synthesize', step: {
     kind: 'synthesize', label: 'Named synthesize', base: { inline: {
       model: { document: 'a-model' }, task: { document: 'a-task' }, objective: { document: 'an-objective' },
