@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from inspect import Parameter, signature
-from typing import Annotated, Literal, get_args, get_origin, get_type_hints
+from typing import TYPE_CHECKING, Annotated, Literal, get_args, get_origin, get_type_hints
 
 from pydantic import BaseModel
 
@@ -21,6 +21,11 @@ from feedbax.plugins.declarations import (
 )
 from feedbax.component_registry.declarations import settings_schema
 from feedbax.tasks.registry import PythonTaskInstance
+
+
+if TYPE_CHECKING:
+    from feedbax.execution.trial_execution import TrialExecution
+    from feedbax.execution.trial_resolution import PreparedTrialExecution
 
 
 @dataclass(frozen=True)
@@ -59,7 +64,7 @@ class RegisteredOperation:
     parameter_model: type[BaseModel]
     definition: OperationDefinition
     task_parameters: type[BaseModel] | None
-    prepared_task_role: str | None = None
+    prepared_task: tuple[str, type[TrialExecution] | type[PreparedTrialExecution]] | None = None
 
 
 def _port_annotation(annotation: object) -> tuple[object, object]:
@@ -82,14 +87,16 @@ def _input_port(value_type: object, metadata: object) -> tuple[OperationInputPor
     if isinstance(metadata, TaskPort):
         from feedbax.execution.trial_execution import TrialExecution
 
-        if metadata.task_key is None and value_type in (TaskDocument, TrialExecution):
+        from feedbax.execution.trial_resolution import PreparedTrialExecution
+
+        if metadata.task_key is None and value_type in (TaskDocument, TrialExecution, PreparedTrialExecution):
             return metadata, None
         if metadata.task_key is not None and get_origin(value_type) is PythonTaskInstance:
             validate_declaration_key(metadata.task_key)
             (settings,) = get_args(value_type)
             if isinstance(settings, type) and issubclass(settings, BaseModel):
                 return metadata, settings
-        raise TypeError("a task input must take a TaskDocument or a declared PythonTaskInstance")
+        raise TypeError("a task input must take a TaskDocument, TrialExecution, PreparedTrialExecution, or declared PythonTaskInstance")
     raise TypeError("expected a Dataset, ModelPort, or TaskPort annotation")
 
 
@@ -111,7 +118,7 @@ class OperationRegistry:
             raise TypeError("operation params annotation must match its declared settings model")
         inputs = {}
         task_parameters = None
-        prepared_task_role = None
+        prepared_task = None
         for name, parameter in parameters.items():
             if (
                 parameter.kind not in (Parameter.POSITIONAL_OR_KEYWORD, Parameter.KEYWORD_ONLY)
@@ -126,16 +133,17 @@ class OperationRegistry:
                     task_parameters = settings
                 if isinstance(port, TaskPort):
                     from feedbax.execution.trial_execution import TrialExecution
+                    from feedbax.execution.trial_resolution import PreparedTrialExecution
 
-                    if value_type is TrialExecution:
-                        prepared_task_role = name
+                    if value_type is TrialExecution or value_type is PreparedTrialExecution:
+                        prepared_task = name, value_type
         if not inputs:
             raise TypeError("operation requires a named input")
         if sum(isinstance(port, ModelPort) for port in inputs.values()) > 1:
             raise TypeError("operation accepts at most one model input")
         if sum(isinstance(port, TaskPort) for port in inputs.values()) > 1:
             raise TypeError("operation accepts at most one task input")
-        if prepared_task_role is not None and not any(isinstance(port, ModelPort) for port in inputs.values()):
+        if prepared_task is not None and not any(isinstance(port, ModelPort) for port in inputs.values()):
             raise TypeError("a prepared Task input requires a model input")
         if declaration.numerical is None and any(isinstance(port, ModelPort) for port in inputs.values()):
             raise TypeError("a model-consuming operation requires a numerical worker declaration")
@@ -169,7 +177,7 @@ class OperationRegistry:
             numerical=declaration.numerical,
         )
         self._entries.add(
-            key, source, function, RegisteredOperation(model, definition, task_parameters, prepared_task_role),
+            key, source, function, RegisteredOperation(model, definition, task_parameters, prepared_task),
             renamed_from=declaration.renamed_from,
         )
 

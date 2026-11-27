@@ -198,6 +198,13 @@ class ObjectiveExecutor(eqx.Module):
         values = self._member_values(retained, trial, run_key, trial_key)
         return sum((_contribution(term) for term in values.values()), jnp.asarray(0.0))
 
+    def uncovered_terms(self, retained, trial: Trial, run_key, trial_key) -> tuple[str, ...]:
+        """Name each authored member absent from the loss for one materialized trial."""
+        return tuple(
+            term for term, value in self._member_values(retained, trial, run_key, trial_key).items()
+            if not bool(value.covered)
+        )
+
     def _member_values(self, retained, trial, run_key, trial_key, *, parameters=None) -> dict[str, TermValue]:
         return {
             term: trace.reduced for term, trace in

@@ -23,6 +23,7 @@ class StationaryGain:
     frequency: float
     iterations: int
     upper: float
+    spectral_radius: float
 
 
 @jax.jit
@@ -66,7 +67,9 @@ def trajectory_gain(
 ) -> TrajectoryGain:
     """Return the zero-initial-state gain and unit-energy input over the specified steps."""
     iterations, worst, gamma, residual, _ = _power(A, B, C, D, rtol, max_iterations)
-    return TrajectoryGain(float(gamma), np.asarray(worst), int(iterations), float(residual))
+    witness = np.asarray(worst)
+    pivot = witness.flat[np.argmax(np.abs(witness))]
+    return TrajectoryGain(float(gamma), witness * np.sign(pivot), int(iterations), float(residual))
 
 
 def _crossings(A, B, C, D, gamma):
@@ -97,8 +100,11 @@ def stationary_gain(
     rtol: float, max_iterations: int,
 ) -> StationaryGain:
     """Bracket the peak gain of a stable LTI system by discrete Hamiltonian bisection."""
-    if A.size and np.max(np.abs(eigvals(A))) >= 1:
-        raise ValueError("Stationary induced gain requires a stable transition matrix.")
+    radius = float(np.max(np.abs(eigvals(A)))) if A.size else 0.
+    if radius >= 1:
+        return StationaryGain(
+            np.inf, np.full(B.shape[1], complex(np.nan, np.nan)), np.nan, 0, np.inf, radius,
+        )
 
     def response(omega):
         return D + C @ np.linalg.solve(np.exp(1j * omega) * identity - A, B)
@@ -116,9 +122,11 @@ def stationary_gain(
         bounds = np.unique(np.r_[0., crossings, np.pi])
         return peak(np.r_[bounds, (bounds[:-1] + bounds[1:]) / 2])
 
+    if D.shape[0] == 0:
+        return StationaryGain(0., np.eye(1, D.shape[1], dtype=complex)[0], 0., 0, 0., radius)
     if not np.any(B) or not np.any(C):
         _, values, vh = np.linalg.svd(D, full_matrices=False)
-        return StationaryGain(float(values[0]), vh[0].conj(), 0., 0, float(values[0]))
+        return StationaryGain(float(values[0]), _phase(vh[0]), 0., 0, float(values[0]), radius)
 
     lower, frequency = peak((0., np.pi))
     scale = max(lower, np.linalg.norm(B, 2) * np.linalg.norm(C, 2), np.linalg.norm(D, 2))
@@ -144,4 +152,10 @@ def stationary_gain(
         else:
             upper = middle
     _, _, vh = np.linalg.svd(response(frequency), full_matrices=False)
-    return StationaryGain(lower, vh[0].conj(), frequency, iterations, upper)
+    return StationaryGain(lower, _phase(vh[0]), frequency, iterations, upper, radius)
+
+
+def _phase(right_row: np.ndarray) -> np.ndarray:
+    input_vector = right_row.conj()
+    pivot = input_vector[np.argmax(np.abs(input_vector))]
+    return input_vector * (pivot.conj() / abs(pivot))

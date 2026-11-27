@@ -5,6 +5,9 @@ import numpy as np
 import pytest
 
 from feedbax.analysis.induced_gain import stationary_gain, trajectory_gain
+from feedbax.analysis.linear_dataset import linearization_dataset
+from feedbax.builtins.linear_operations import PeakGainParameters, peak_gain
+from feedbax.linear import Linearization
 
 
 def test_trajectory_gain_reverses_the_causal_state_and_feedthrough():
@@ -49,3 +52,23 @@ def test_stationary_gain_finds_an_interior_resonance_and_its_input_phase():
     assert result.frequency == pytest.approx(angle, abs=2e-5)
     assert np.linalg.norm(result.worst_input) == pytest.approx(1)
     np.testing.assert_allclose(rotation @ result.worst_input, np.exp(1j * angle) * result.worst_input, atol=2e-5)
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_peak_preserves_unstable_results_and_refuses_the_first_changed_step(changed):
+    matrix = np.ones((1, 1))
+    model = Linearization(
+        A=np.array([1.02, 1.10 if changed else 1.02]).reshape(2, 1, 1), B=matrix, C=matrix, D=matrix,
+        layout=(), states=np.zeros((2, 1)), outputs=np.zeros((2, 1)), steps=(4, 5), dt=0.1,
+        input_coordinates=("Drive",), output_coordinates=("Response",),
+    )
+    data = linearization_dataset(model)
+    if changed:
+        with pytest.raises(ValueError, match="first differ at step 5"):
+            peak_gain(data, PeakGainParameters())
+    else:
+        product = peak_gain(data, PeakGainParameters())
+        assert product.data("spectral_radius").item() == pytest.approx(1.02)
+        assert product.data("gamma").item() == float("inf")
+        assert np.isnan(product.data("frequency").item())
+        assert np.isnan(product.data("worst_input")).all()
