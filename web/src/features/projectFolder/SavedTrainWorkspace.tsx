@@ -1365,7 +1365,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const objectiveRole = stepInputs?.evaluate?.objective;
   const producedObjective = evaluatedSubject?.kind === 'steps'
     ? trainDocuments(evaluatedSubject.selections[0]?.step).objective : undefined;
-  const objectiveEditor = step && evaluateInputs && objectiveRole && <InputEditor key={inputEditorKey} label={studioName('objective')}
+  const objectiveEditor = step && evaluateInputs && objectiveRole && editors.includes('objective') && <InputEditor key={`${inputEditorKey}:objective`} label={studioName('objective')}
     role={objectiveRole} binding={evaluateInputs.inputs?.objective} self={step.id} steps={plan.steps} project={saved.project}
     documents={namedDocuments} picking={elements} refusal={refusedAt('objective') ?? inputProblems('objective', 0)?.picker}
     absent={producedObjective === undefined ? undefined : documentChoice(namedDocuments, 'objective', producedObjective)}

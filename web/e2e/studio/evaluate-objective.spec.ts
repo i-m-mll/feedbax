@@ -121,5 +121,5 @@ test('an Evaluate of a checkpoint states its own Objective, and states none agai
   await tab(page, 'Objective').click();
   const effort = terms(page).locator('tbody tr').filter({ has: page.getByRole('rowheader') });
   await expect(effort).toHaveCount(1);
-  await expect(effort.getByRole('alert')).toBeVisible();
+  await expect(effort.getByRole('textbox', { name: 'Measure', exact: true })).toHaveAttribute('aria-invalid', 'true');
 });

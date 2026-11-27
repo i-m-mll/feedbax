@@ -179,6 +179,26 @@ def test_saved_evaluate_scores_its_own_objective_on_the_train_checkpoint(host, t
     assert {run.key for run in changed.runs if run.request_id != before[run.key]} == {check_key}
 
 
+# Catches a plan reread after an edit that reuses an Evaluate's lowered row when only its stated Objective changed,
+# so Studio shows the finished run Done although its request is another.
+def test_stating_an_objective_is_a_new_request_of_the_evaluate_alone(tmp_path):
+    from tests.test_document_train_pair import authored_documents, document_project
+
+    folders = ProjectFolderService(tmp_path / "projects")
+    raw = document_project(authored_documents(), evaluation=True)
+    raw["documents"]["check-score"] = raw["documents"]["objective"] | {"label": "Check score"}
+    _save_project(folders, "stated", Project.model_validate(raw))
+    before = {run.key: run.request_id for run in folders.read_plan("stated", revision=None).plan.runs}
+    raw["steps"]["baseline"]["inputs"] = raw["steps"]["baseline"]["inputs"] | {
+        "objective": {"kind": "objective", "source": {"document": "check-score"}},
+    }
+    _save_project(folders, "stated", Project.model_validate(raw))
+    warm = {run.key: run.request_id for run in folders.read_plan("stated", revision=None).plan.runs}
+    cold = {run.key: run.request_id for run in ProjectFolderService(folders.root).read_plan("stated", revision=None).plan.runs}
+    assert warm == cold
+    assert {key.step for key in warm if warm[key] != before[key]} == {"baseline"}
+
+
 def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
