@@ -67,6 +67,12 @@ export type ValueKind = FieldKind | 'until' | 'rest';
 /** The text of an epoch End that is Until: its condition, then its limit. */
 export const untilText = (condition: string, limit: string) => `${condition} ≤ ${limit}`;
 
+/** An Until's text as its condition and its limit, split at its last `≤`; a text without one is all condition. */
+export function untilParts(text: string): readonly [condition: string, limit: string] {
+  const at = text.lastIndexOf('≤');
+  return at < 0 ? [text.trim(), ''] : [text.slice(0, at).trim(), text.slice(at + 1).trim()];
+}
+
 export interface FieldKindOffer {
   readonly kind: ValueKind;
   readonly enabled: boolean;

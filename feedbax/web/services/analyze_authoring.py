@@ -100,6 +100,35 @@ def _catalog_analysis(project: Project, document: str) -> AnalysisDocument | Non
         return None
 
 
+_KIND_NAMES = {"dataset": "Dataset", "model": "Model", "task": "Task"}
+
+
+def _input_names(project: Project, step: str, analysis: AnalysisDocument | None) -> dict[str, str]:
+    """Each declared input's name: the steps, card outputs or document the step binds it to, or its kind."""
+    if analysis is None:
+        return {}
+    inputs = project.steps[step].inputs
+
+    def read(reference) -> str | None:
+        if isinstance(reference, StepReference):
+            card = member_name(project.steps, reference.step)
+            if reference.element is None or reference.product is None:
+                return card
+            base = project.steps[reference.step].base if reference.step in project.steps else None
+            source = _catalog_analysis(project, base.document) if isinstance(base, DocumentReference) else None
+            operation = member_name(source.operations, reference.element) if source is not None else reference.element
+            return " · ".join((card, operation, reference.product))
+        source = getattr(reference, "source", None)
+        return member_name(project.documents, source.document) if isinstance(source, DocumentReference) else None
+
+    names = {}
+    for name, declaration in analysis.inputs.items():
+        bound = inputs.get(name)
+        read_names = [read(reference) for reference in (bound if isinstance(bound, list) else [bound] if bound else [])]
+        names[name] = ", ".join(read_names) if read_names and None not in read_names else _KIND_NAMES[declaration.kind]
+    return names
+
+
 def _figure_layer_values(figure: StoredFigureDocument) -> dict[str, StudioFigureLayerValues]:
     names = set()
     values = {}
@@ -676,6 +705,7 @@ def analyze_authoring(
         variable_names=_variable_names(variables, states, models, task_names),
         figure=StoredFigureDocument.from_lowered(VelocitySummary(VelocitySummarySettings())),
         figure_values=_figure_values(analysis),
+        input_names=_input_names(project, key.step, analysis),
         created_layer=created_layer if stored.files or stored.created else None,
         changed=changed_from_base(project, saved_document),
         files=stored.files,

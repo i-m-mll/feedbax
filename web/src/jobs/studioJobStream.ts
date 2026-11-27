@@ -361,10 +361,9 @@ let hub: JobStreamHub | undefined;
 
 /**
  * Hands the stream on before a native window closes: a closed window's page is not unloaded, so it would otherwise keep
- * the lock. `rejoin` is for a close that did not happen.
+ * the lock.
  */
 export const leaveJobStream = () => hub?.hide();
-export const rejoinJobStream = () => hub?.show();
 export const retryJobStream = () => hub?.retry();
 
 /** Opens a subscriber's port to the window's job stream. */

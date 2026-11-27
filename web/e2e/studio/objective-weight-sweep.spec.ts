@@ -39,8 +39,9 @@ test("a Weight cell's sweep is an axis on the Train step, listed in the Inspecto
   const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
   await expect(inspector.getByRole('button', { name: /^Select Weight / })).toHaveText(['0.1', '1', '10']);
 
-  const outline = page.getByRole('complementary', { name: 'Details Drawer' }).getByRole('tree', { name: 'Objective Terms' });
-  await outline.getByRole('treeitem', { name: 'Speed', exact: true }).click({ button: 'right' });
+  const speed = table.getByRole('row').nth(2);
+  await speed.hover();
+  await speed.getByRole('button', { name: 'Term Speed', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Move Earlier', exact: true }).click();
   await expect(table.getByRole('row').nth(1).getByRole('textbox', { name: /^Rename / })).toHaveValue('Speed');
   await expect(card.locator('[data-status-mark="not_run"]')).toHaveCount(3);

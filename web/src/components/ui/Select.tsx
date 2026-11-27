@@ -2,7 +2,7 @@ import { Select as BaseSelect } from '@base-ui/react/select';
 import clsx from 'clsx';
 import { Check, ChevronsUpDown } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { disabledLook, focusRing, glyph, leadingSlot, popupItem, popupSurface } from './styles';
+import { disabledLook, focusRing, glyph, leadingSlot, popupItem, popupSurface, primaryText } from './styles';
 import { usePopupLayer } from './popupLayer';
 
 export interface Option<Value extends string> {
@@ -61,7 +61,7 @@ export function Select<Value extends string>(
         {...aria}
       >
         {leading ? <span aria-hidden="true" className={leadingSlot}>{leading}</span> : null}
-        <BaseSelect.Value className="min-w-0 flex-1 truncate text-left data-[placeholder]:text-shell-muted" placeholder={placeholder} />
+        <BaseSelect.Value className={clsx(primaryText, 'text-left data-[placeholder]:text-shell-muted')} placeholder={placeholder} />
         {selectedMark}
         {trailing ? <span aria-hidden="true" className="size-[1.5em] shrink-0" /> : null}
         <BaseSelect.Icon className="flex text-shell-muted"><ChevronsUpDown /></BaseSelect.Icon>
