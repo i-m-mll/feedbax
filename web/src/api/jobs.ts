@@ -1,6 +1,7 @@
-import { asApiRequestError, requestJson, requestResponse, sentBody } from '@/api/request';
+import { ApiRequestError, asApiRequestError, requestJson, requestResponse, sentBody } from '@/api/request';
 import {
   parseContract,
+  StudioRunRefusalSchema,
   type ContractName,
   type ContractTypeMap,
   type StudioJobEvent,
@@ -8,6 +9,7 @@ import {
   type StudioSavedEvaluationRead,
   type StudioSavedEvaluationReplayRequest,
   type StudioSavedMachineQuoteRequest,
+  type StudioRunRefusal,
   type StudioSavedTrainRunRequest,
   type StudioVenueStream,
   type TargetOption,
@@ -37,8 +39,25 @@ export function fetchSavedTrainRuns(project: string, revision: string, signal?: 
   return readContract(`${savedTrainRunsPath(project)}?${query}`, 'StudioSavedTrainRuns', { signal });
 }
 
+/** What the Service did with a Run: its answer, or the refusal for which it admitted nothing. */
+export type RunAnswer<T> =
+  | { readonly refused: false; readonly answer: T }
+  | { readonly refused: true; readonly refusal: StudioRunRefusal };
+
+async function runAnswer<T>(read: Promise<T>): Promise<RunAnswer<T>> {
+  try {
+    return { refused: false, answer: await read };
+  } catch (error) {
+    const refusal = error instanceof ApiRequestError && error.status === 409
+      ? StudioRunRefusalSchema.safeParse(error.detail) : undefined;
+    if (refusal?.success) return { refused: true, refusal: refusal.data };
+    throw error;
+  }
+}
+
 export function runSavedTrain(project: string, input: StudioSavedTrainRunRequest) {
-  return readContract(savedTrainRunsPath(project), 'StudioJobSubmission', undefined, { contract: 'StudioSavedTrainRunRequest', body: input });
+  return runAnswer(readContract(savedTrainRunsPath(project), 'StudioJobSubmission', undefined,
+    { contract: 'StudioSavedTrainRunRequest', body: input }));
 }
 
 export function fetchExecutionTargets(kinds: readonly TargetOption['run_kinds'][number][], signal?: AbortSignal) {
@@ -47,7 +66,8 @@ export function fetchExecutionTargets(kinds: readonly TargetOption['run_kinds'][
 }
 
 export function quoteSavedRun(project: string, input: StudioSavedMachineQuoteRequest) {
-  return readContract(`${savedTrainRunsPath(project)}/quote`, 'StudioMachineQuote', undefined, { contract: 'StudioSavedMachineQuoteRequest', body: input });
+  return readContract(`${savedTrainRunsPath(project)}/quote`, 'StudioMachineQuote', undefined,
+    { contract: 'StudioSavedMachineQuoteRequest', body: input });
 }
 
 export function approveSavedRun(project: string, input: StudioMachineApproval) {

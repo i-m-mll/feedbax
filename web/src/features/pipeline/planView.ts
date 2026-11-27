@@ -1,6 +1,6 @@
 import type { StudioNameId, StudioResultState, StudioRunStatusId } from "@/components/activity/studioVocabulary";
 import type {
-  ReceiptValidity, StepKind, StudioActivityJob, StudioDefinitionChange, StudioProjectWindowMapProblem, StudioSavedTrainChange,
+  ReceiptValidity, RunAction, StepKind, StudioActivityJob, StudioDefinitionChange, StudioProjectWindowMapProblem, StudioSavedTrainChange,
 } from "@/generated/studioContracts";
 
 export interface RunAddress {
@@ -58,6 +58,10 @@ export interface PlanRunView {
   /** What an Evaluate run's retained result records. */
   readonly record?: PlanEvaluationRecord;
   readonly variant?: string;
+  /** What Run does with the run: start it, join its live attempt, keep its result, or nothing, as it cannot run. */
+  readonly onRun: RunAction;
+  /** The rented machine the run's live attempt is on. */
+  readonly liveTarget?: string;
 }
 
 /** What an Evaluate result records of the attempt that made it. */
