@@ -52,11 +52,10 @@ export function Select<Value extends string>(
         id={id}
         data-field-box=""
         className={clsx(
-          'flex h-control min-w-0 select-none items-center gap-1 rounded-control border border-shell-field bg-shell-surface pr-control-inline text-shell-foreground',
+          'flex h-control min-w-0 select-none items-center gap-1 rounded-control border border-shell-field bg-shell-surface pr-control-inline text-shell-foreground flex-1',
           leading ? null : 'pl-control-inline',
-          trailing && 'flex-1',
           'hover:[&:not([data-disabled])]:bg-shell-hover data-[popup-open]:bg-shell-hover',
-          focusRing, glyph, disabledLook, className,
+          focusRing, glyph, disabledLook,
         )}
         {...aria}
       >
@@ -88,10 +87,10 @@ export function Select<Value extends string>(
       </BaseSelect.Portal>
     </BaseSelect.Root>
   );
-  if (!trailing) return select;
-  // The trigger is a button, so the control is drawn over the place the trigger keeps for it rather than inside it.
+  // The trigger is a button, so a trailing control is drawn over the place the trigger keeps for it rather than inside
+  // it. The tree is the same with and without one: a mark that comes or goes must not remount the focused trigger.
   return <div className={clsx('relative flex min-w-0', className)}>
     {select}
-    <span className="absolute inset-y-0 right-[calc(var(--control-padding-inline)+1.15em+0.25rem)] flex items-center">{trailing}</span>
+    {trailing ? <span className="absolute inset-y-0 right-[calc(var(--control-padding-inline)+1.15em+0.25rem)] flex items-center">{trailing}</span> : null}
   </div>;
 }
