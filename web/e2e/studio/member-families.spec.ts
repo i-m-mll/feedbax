@@ -44,7 +44,7 @@ test('an Objective term family and a validation trial family each read as one me
 
   await openTrial();
   await expect(trials.getByRole('treeitem')).toHaveCount(1);
-  await expect(trials.getByRole('treeitem')).toContainText('Reach {direction} {side}');
+  await expect(trials.getByRole('treeitem')).toContainText('Reach grid');
   await expect(trials.getByRole('treeitem')).toContainText('× 8');
   await expect(over.getByRole('textbox', { name: 'direction', exact: true })).toHaveValue('0..3');
   await enter(over.getByRole('textbox', { name: 'Right', exact: true }), '2');
@@ -86,7 +86,7 @@ test('a Set entry family is one entry with its count, weighed as one', { tag: '@
   const entries = row.getByRole('listitem');
   await expect(entries).toHaveCount(3);
   await expect(entries.nth(0)).not.toContainText('×');
-  await expect(entries.nth(1)).toHaveText(/^Load \{k\}\s*× 3/);
+  await expect(entries.nth(1)).toHaveText(/^Load\s*× 3/);
 
   const weight = entries.nth(1).getByRole('textbox', { name: /^Weight / });
   await enter(weight, '3');
