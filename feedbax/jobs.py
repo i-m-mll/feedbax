@@ -102,7 +102,7 @@ from feedbax.persistence.canonical_train import (
 
 if TYPE_CHECKING:
     from feedbax.contracts.artifact_custody import ContentObjectRef
-    from feedbax.contracts.effective_success import RequestObject, Success
+    from feedbax.contracts.effective_success import BoundMember, RequestObject, Success
     from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
     from feedbax.validity.project_admission import ObservedReceiptValidity, ProjectValidity
     from feedbax.persistence.store_sync import StoreEndpoint
@@ -273,6 +273,7 @@ class _VerifiedEvaluation:
     checkpoint_gaps: tuple[StudioEvaluationCheckpointGap, ...] | None
     placement: Literal["ordinary", "live"]
     manifest_object: ContentObjectRef
+    subject_input: BoundMember
     checkpoint_source: StudioTrainCheckpointSource | None = None
     checkpoint_sources: tuple[StudioTrainCheckpointSource, ...] = ()
     bound_subject: StudioBoundBestSubject | None = None
@@ -1171,6 +1172,7 @@ class JobService(PlanJobReader):
             raise JobConflict(str(error)) from error
         return EvaluationResult(
             view.store.root, job["id"], job["request"], result.receipt, manifest_object=result.manifest_object,
+            subject_input=result.subject_input,
         )
 
     def _training_item(
@@ -2507,7 +2509,7 @@ def _verified_evaluation_result(
         return _VerifiedEvaluation(
             receipt=receipt, states=states_ref(manifest), checkpoint_gaps=gaps,
             placement="live" if "live_evaluation_points" in binding else "ordinary",
-            manifest_object=manifest_object,
+            manifest_object=manifest_object, subject_input=bound,
             checkpoint_sources=_selected_checkpoint_sources(job),
             bound_subject=_best_subject(job),
             trials=_evaluation_trials(manifest),
@@ -2529,12 +2531,12 @@ def _verify_stored_evaluation(
     manifest, subject = decode_evaluation_manifest(
         store, store.get_object(manifest_object), manifest_object, success.attempt, success.request.id, receipt,
     )
+    (bound,) = success.inputs["subject"]
     if isinstance(subject, ContentRef) or is_synthesized_model_product(subject):
         return _VerifiedEvaluation(
-            receipt, states_ref(manifest), None, "ordinary", manifest_object,
+            receipt, states_ref(manifest), None, "ordinary", manifest_object, bound,
             trials=_evaluation_trials(manifest), loaded_model=manifest.loaded_model, model_origin=manifest.model_origin,
         )
-    (bound,) = success.inputs["subject"]
     source = bound.evaluation_subject
     assert source is not None
     value = EvaluationSubjectValue.model_validate(bound.descriptor)
@@ -2567,7 +2569,7 @@ def _verify_stored_evaluation(
     return _VerifiedEvaluation(
         receipt=receipt, states=states_ref(manifest), checkpoint_gaps=gaps,
         placement="live" if manifest.metadata.get("placement") == "live" else "ordinary",
-        manifest_object=manifest_object,
+        manifest_object=manifest_object, subject_input=bound,
         checkpoint_source=checkpoint_source,
         checkpoint_sources=() if single else checkpoints,
         bound_subject=best,
