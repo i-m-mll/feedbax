@@ -253,6 +253,25 @@ export interface StudioSavedEvaluationRead {
   job_id: string;
 }
 
+export interface ReplayTrial {
+  kind: "trial";
+  id: string;
+}
+
+export interface ReplayTrials {
+  kind: "trials";
+}
+
+export interface ReplayAggregate {
+  kind: "aggregate";
+}
+
+export interface ReplayMean {
+  by?: string[] | null;
+  align?: string | null;
+  kind: "mean";
+}
+
 export interface StudioSavedEvaluationReplayRequest {
   revision: string;
   key: StudioSavedTrainKey;
@@ -2368,6 +2387,11 @@ export interface FigureProduct {
   data: PlotlyTrace[];
   layout: PlotlyLayout;
   frames?: Record<string, JsonValue>[] | null;
+}
+
+export interface TrialReplayMean {
+  kind: "mean";
+  mean: TrialMean;
 }
 
 export interface StudioTrialReplayResponse {
@@ -7169,6 +7193,41 @@ export const StudioSavedEvaluationReadSchema: z.ZodType<StudioSavedEvaluationRea
     .strict()
 ) as unknown as z.ZodType<StudioSavedEvaluationRead>;
 
+export const ReplayTrialSchema: z.ZodType<ReplayTrial> = z.lazy(() =>
+  z
+    .object({
+      "kind": z.literal("trial"),
+      "id": z.string(),
+    })
+    .strict()
+) as unknown as z.ZodType<ReplayTrial>;
+
+export const ReplayTrialsSchema: z.ZodType<ReplayTrials> = z.lazy(() =>
+  z
+    .object({
+      "kind": z.literal("trials"),
+    })
+    .strict()
+) as unknown as z.ZodType<ReplayTrials>;
+
+export const ReplayAggregateSchema: z.ZodType<ReplayAggregate> = z.lazy(() =>
+  z
+    .object({
+      "kind": z.literal("aggregate"),
+    })
+    .strict()
+) as unknown as z.ZodType<ReplayAggregate>;
+
+export const ReplayMeanSchema: z.ZodType<ReplayMean> = z.lazy(() =>
+  z
+    .object({
+      "by": z.array(z.string()).nullable().optional(),
+      "align": z.string().nullable().optional(),
+      "kind": z.literal("mean"),
+    })
+    .strict()
+) as unknown as z.ZodType<ReplayMean>;
+
 export const StudioSavedEvaluationReplayRequestSchema: z.ZodType<StudioSavedEvaluationReplayRequest> = z.lazy(() =>
   z
     .object({
@@ -10806,6 +10865,15 @@ export const FigureProductSchema: z.ZodType<FigureProduct> = z.lazy(() =>
     })
     .strict()
 ) as unknown as z.ZodType<FigureProduct>;
+
+export const TrialReplayMeanSchema: z.ZodType<TrialReplayMean> = z.lazy(() =>
+  z
+    .object({
+      "kind": z.literal("mean"),
+      "mean": TrialMeanSchema,
+    })
+    .strict()
+) as unknown as z.ZodType<TrialReplayMean>;
 
 export const StudioTrialReplayResponseSchema: z.ZodType<StudioTrialReplayResponse> = z.lazy(() =>
   z
@@ -16193,6 +16261,10 @@ export const contractSchemas = {
   StudioJobStopRequest: StudioJobStopRequestSchema,
   StudioJobSubmission: StudioJobSubmissionSchema,
   StudioSavedEvaluationRead: StudioSavedEvaluationReadSchema,
+  ReplayTrial: ReplayTrialSchema,
+  ReplayTrials: ReplayTrialsSchema,
+  ReplayAggregate: ReplayAggregateSchema,
+  ReplayMean: ReplayMeanSchema,
   StudioSavedEvaluationReplayRequest: StudioSavedEvaluationReplayRequestSchema,
   StudioEvaluationObjectiveSeries: StudioEvaluationObjectiveSeriesSchema,
   StudioEvaluationObjectivePoint: StudioEvaluationObjectivePointSchema,
@@ -16402,6 +16474,10 @@ export interface ContractTypeMap {
   StudioJobStopRequest: StudioJobStopRequest;
   StudioJobSubmission: StudioJobSubmission;
   StudioSavedEvaluationRead: StudioSavedEvaluationRead;
+  ReplayTrial: ReplayTrial;
+  ReplayTrials: ReplayTrials;
+  ReplayAggregate: ReplayAggregate;
+  ReplayMean: ReplayMean;
   StudioSavedEvaluationReplayRequest: StudioSavedEvaluationReplayRequest;
   StudioEvaluationObjectiveSeries: StudioEvaluationObjectiveSeries;
   StudioEvaluationObjectivePoint: StudioEvaluationObjectivePoint;
