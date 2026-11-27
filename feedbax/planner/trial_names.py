@@ -4,6 +4,7 @@ from collections.abc import Callable, Iterable, Mapping
 
 from feedbax.contracts.member_family import member_selections
 from feedbax.contracts.project import Document
+from feedbax.contracts.project_sweep import DEFAULT_SWEEP_ROW
 from feedbax.contracts.set_document import read_set
 from feedbax.contracts.task_document import StoredTaskDocument, TaskDocument
 
@@ -32,7 +33,8 @@ def trial_name_parts(
     for number, member in enumerate(task.validation_members(), 1):
         if member.id is None:
             continue
-        base_label = base_names.get(member.base_id, "Trial 1" if member.base_id is None else f"Trial {number}")
+        base_label = base_names.get(member.base_id, "Trial 1" if member.base_id in (None, DEFAULT_SWEEP_ROW)
+                                    else f"Trial {number}")
         parts = (base_label, *(labels[axis][entry] for axis, entry in sorted(member.set_entries.items())))
         names[member.id] = parts
     return names

@@ -150,6 +150,16 @@ def _index_values(rule: IndexRule) -> tuple[int, Iterator[_IndexValue]]:
     return len(rule), named_values()
 
 
+def family_coordinate_names(member: StoredFamilyMember, coordinates: Mapping[str, str]) -> dict[str, str]:
+    """Read the authored names of known member coordinates for diagnostics."""
+    assert member.over is not None
+    names = {}
+    for axis, key in coordinates.items():
+        _, values = _index_values(member.over[axis])
+        names[axis] = next(value.label for value in values if value.key == key)
+    return names
+
+
 def _bind(value, bindings: Mapping[str, Expression]):
     if isinstance(value, NameValue):
         return bindings.get(value.reference, value)
