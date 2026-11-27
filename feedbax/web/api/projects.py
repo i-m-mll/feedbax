@@ -53,8 +53,7 @@ from feedbax.contracts.studio_project import (
 )
 from feedbax.contracts.studio_sets import StudioSetEdit, StudioSetEditRequest, StudioSetsOffered, StudioSetsOfferedRequest
 from feedbax.contracts.studio_trials import (
-    StudioTrialAuthoring, StudioTrialAuthoringRequest, StudioTrialExpressionMenuRequest, StudioTrialStructureDraw,
-    StudioTrialStructureRequest,
+    StudioTrialAuthoring, StudioTrialAuthoringRequest, StudioTrialExpressionMenuRequest,
 )
 from feedbax.contracts.studio_checkpoint_rule import StudioCheckpointRuleEdit, StudioCheckpointRuleRequest
 from feedbax.contracts.studio_subset import (
@@ -123,7 +122,7 @@ def read_authoring_catalog(request: Request, response: Response) -> StudioAuthor
 
     return _project_response(response, lambda: authoring_surface(
         request.app.state.bootstrap_state, catalog=True,
-    ))
+    ).model_copy(update={"rules": request.app.state.rules}))
 
 
 @router.post("/{project_id}/authoring/train/{step_id}")
@@ -291,7 +290,7 @@ def read_trial_authoring(
 
 def _trial_view_unavailable() -> HTTPException:
     return HTTPException(
-        409, detail={"code": "trial_view_unavailable", "message": "Reload trial authoring before asking of its view again."},
+        409, detail={"code": "trial_view_unavailable", "message": "Reload trial authoring before requesting another expression menu."},
         headers=_NO_STORE,
     )
 
@@ -310,21 +309,6 @@ def read_trial_expression_menu(
         return part
 
     return _project_response(response, read)
-
-
-@router.post("/{project_id}/authoring/trials/structure")
-async def draw_trial_structure(
-    project_id: ProjectName, body: StudioTrialStructureRequest, request: Request, response: Response,
-) -> StudioTrialStructureDraw:
-    from feedbax.web.services.trial_authoring import trial_structure_draw
-
-    def draw() -> StudioTrialStructureDraw:
-        drawn = trial_structure_draw(request.app.state.project_folders, project_id, body)
-        if drawn is None:
-            raise _trial_view_unavailable()
-        return drawn
-
-    return _project_response(response, draw)
 
 
 @router.post("/{project_id}/authoring/analyze")

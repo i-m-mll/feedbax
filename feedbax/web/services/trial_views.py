@@ -1,4 +1,4 @@
-"""Keep recently prepared trial-authoring views: their expression scopes and the task their structure changes start from."""
+"""Keep the expression scopes of recently prepared trial-authoring views."""
 
 from collections import OrderedDict
 from collections.abc import Mapping
@@ -11,7 +11,6 @@ from feedbax.contracts.expression_site import ExpressionPartSite, project_expres
 from feedbax.contracts.expression_values import Expression, Site
 from feedbax.contracts.project_resolution import RunKey
 from feedbax.contracts.studio_trials import StudioTrialExpressionMenuRequest
-from feedbax.contracts.task_document import StoredTaskDocument, StoredVariable, TaskDocument
 from feedbax.project_folder import ProjectFolderInvalid
 
 
@@ -22,23 +21,11 @@ class TrialExpressionField:
 
 
 @dataclass(frozen=True)
-class TrialTaskStructure:
-    """What a structure change of the view's task starts from: the lowered task, its stored form, the spellings of its
-    Set entries' variables, and the values the view shows for its scoped Set variables."""
-
-    task: TaskDocument
-    stored: StoredTaskDocument
-    spellings: Mapping[str, str]
-    scoped: Mapping[str, StoredVariable]
-
-
-@dataclass(frozen=True)
 class PreparedTrialView:
     project: str
     revision: str
     run: RunKey
     fields: Mapping[str, TrialExpressionField]
-    structure: TrialTaskStructure | None
 
 
 class TrialViews:

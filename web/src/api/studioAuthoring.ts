@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { asApiRequestError, isHttpConflict, requestJson, sentBody } from '@/api/request';
+import { ApiRequestError, asApiRequestError, isHttpConflict, requestJson, sentBody } from '@/api/request';
 import type { CatalogEntry } from '@/components/ui/CatalogPicker';
 import {
   parseContract,
@@ -181,22 +181,32 @@ export async function readTrialExpressionMenu(
   }
 }
 
-/** The task of a trial authoring view once structure changes are stored, drawn by the service without a compile. */
+/** The task of a trial authoring read once structure changes are stored, as the rules process at `rules` draws it. */
 export async function drawTrialStructure(
-  projectId: string, body: StudioTrialStructureRequest, signal: AbortSignal,
+  rules: string, body: StudioTrialStructureRequest, signal: AbortSignal,
 ): Promise<StudioTrialStructureDraw> {
-  const path = '/api/projects/' + encodeURIComponent(projectId) + '/authoring/trials/structure';
+  const path = rules + '/structure';
+  const sent = sentBody('StudioTrialStructureRequest', body, path);
+  let response: Response;
   try {
-    const response = await requestJson(path, {
-      method: 'POST', body: sentBody('StudioTrialStructureRequest', body, path), cache: 'no-store', signal,
+    response = await fetch(path, { method: 'POST', body: sent, headers: { 'Content-Type': 'application/json' }, signal });
+  } catch (error) {
+    if (signal.aborted) throw error;
+    throw new ApiRequestError('network', path, 'The rules process did not answer.', { cause: error, method: 'POST' });
+  }
+  if (!response.ok) {
+    throw new ApiRequestError('http', path, `The rules process refused the draw with status ${response.status}.`, {
+      status: response.status, method: 'POST',
     });
-    return parseContract('StudioTrialStructureDraw', response);
+  }
+  try {
+    return parseContract('StudioTrialStructureDraw', await response.json());
   } catch (error) {
     throw asApiRequestError(error, path);
   }
 }
 
-/** The trial authoring view a menu or draw was asked of is no longer held by the service. */
+/** The trial authoring view a menu was asked of is no longer held by the service. */
 export const isExpiredTrialView = (error: unknown) => isHttpConflict(error) &&
   typeof error.detail === 'object' && error.detail !== null && 'code' in error.detail &&
   error.detail.code === 'trial_view_unavailable';

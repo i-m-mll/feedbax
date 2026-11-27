@@ -19,11 +19,12 @@ from feedbax.host.platform import end_with
 from feedbax.plugins.bootstrap import installed_packages
 from feedbax.project_environment import editable_source
 from feedbax.web.launcher import LAUNCHER_VARIABLE, LauncherChannel
-from feedbax.web.origin import StudioOrigin
+from feedbax.web.origin import StudioOrigin, frontend_origins
 
 OWNER_VARIABLE = "FEEDBAX_STUDIO_OWNER"
 APP_VARIABLE = "FEEDBAX_STUDIO_APP"
 FRONTEND_VARIABLE = "FEEDBAX_STUDIO_FRONTEND_PORT"
+RULES_VARIABLE = "FEEDBAX_STUDIO_RULES"
 STUDIO_APP = "feedbax.web.serve:studio_app"
 
 
@@ -36,7 +37,7 @@ def studio_app() -> ASGIApp:
     from feedbax.web.app import create_app
 
     channel = os.environ.get(LAUNCHER_VARIABLE)
-    return create_app(launcher=LauncherChannel(Path(channel)) if channel else None)
+    return create_app(launcher=LauncherChannel(Path(channel)) if channel else None, rules=os.environ[RULES_VARIABLE])
 
 
 def served_app() -> ASGIApp:
@@ -44,7 +45,7 @@ def served_app() -> ASGIApp:
     _end_with_owner()
     target = os.environ[APP_VARIABLE]
     app = studio_app() if target == STUDIO_APP else import_from_string(target)
-    return StudioOrigin(app, frontend_port=int(os.environ[FRONTEND_VARIABLE]))
+    return StudioOrigin(app, origins=frontend_origins(int(os.environ[FRONTEND_VARIABLE])))
 
 
 def project_package_sources() -> list[Path]:
@@ -66,10 +67,12 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--launcher", type=Path, help="the launcher's private channel, which holds the opened folders")
     parser.add_argument("--app", default=STUDIO_APP, help="serve this application instead of Studio's")
     parser.add_argument("--frontend-port", type=int, required=True, help="accept browser requests from this port only")
+    parser.add_argument("--rules", required=True, help="the origin of the rules process the launcher started")
     args = parser.parse_args(argv)
     os.environ[OWNER_VARIABLE] = str(args.owner)
     os.environ[APP_VARIABLE] = args.app
     os.environ[FRONTEND_VARIABLE] = str(args.frontend_port)
+    os.environ[RULES_VARIABLE] = args.rules
     if args.launcher is not None:
         os.environ[LAUNCHER_VARIABLE] = str(args.launcher)
     _end_with_owner()

@@ -110,6 +110,8 @@ class StudioAuthoringCatalog(StrictModel):
     analyze_inputs: dict[str, InputRole]
     """The input an Analyze document's declaration of each kind gives its step."""
     tasks: StudioTaskCatalog
+    rules: str | None = None
+    """The origin of the rules process, which draws a Task's structure changes; None when Studio started none."""
 
 
 class StudioAuthoringOption(StrictModel):

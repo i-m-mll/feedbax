@@ -4779,6 +4779,7 @@ export type StudioAuthoringCatalog = {
   "step_inputs": Record<string, Record<string, InputRole>>;
   "analyze_inputs": Record<string, InputRole>;
   "tasks": StudioTaskCatalog;
+  "rules"?: string | null;
 };
 
 export type StudioAuthoringChange = {
@@ -5761,6 +5762,7 @@ export type StudioTrialAuthoring = {
   "task_document": string | null;
   "objective_document": string | null;
   "task": StoredTaskDocument | PythonTaskSelection;
+  "structure"?: StudioTrialTaskStructure | null;
   "task_source"?: StudioEvaluateValueSource | null;
   "task_field_sources"?: Record<string, StudioEvaluateValueSource>;
   "task_changed"?: Array<Pointer>;
@@ -5934,10 +5936,15 @@ export type StudioTrialStructureRefused = {
 };
 
 export type StudioTrialStructureRequest = {
-  "revision": Sha256;
-  "run": StudioSavedTrainKey;
-  "view": string;
+  "structure": StudioTrialTaskStructure;
   "changes": Array<TaskStructureChange>;
+};
+
+export type StudioTrialTaskStructure = {
+  "task": TaskDocument;
+  "stored": StoredTaskDocument;
+  "spellings"?: Record<string, string>;
+  "scoped"?: Record<string, StoredVariable>;
 };
 
 export type StudioTrialUnresolvedLink = {
@@ -14159,6 +14166,7 @@ export const StudioAuthoringCatalogSchema: z.ZodType<StudioAuthoringCatalog> = z
     "step_inputs": z.record(z.string(), z.record(z.string(), InputRoleSchema)),
     "analyze_inputs": z.record(z.string(), InputRoleSchema),
     "tasks": StudioTaskCatalogSchema,
+    "rules": z.union([z.string(), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoringCatalog>;
 
@@ -15421,6 +15429,7 @@ export const StudioTrialAuthoringSchema: z.ZodType<StudioTrialAuthoring> = z.laz
     "task_document": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]),
     "objective_document": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]),
     "task": z.union([StoredTaskDocumentSchema, PythonTaskSelectionSchema]),
+    "structure": z.union([StudioTrialTaskStructureSchema, z.null()]).optional(),
     "task_source": z.union([StudioEvaluateValueSourceSchema, z.null()]).optional(),
     "task_field_sources": z.record(z.string(), StudioEvaluateValueSourceSchema).optional(),
     "task_changed": z.array(PointerSchema).optional(),
@@ -15638,12 +15647,19 @@ export const StudioTrialStructureRefusedSchema: z.ZodType<StudioTrialStructureRe
 
 export const StudioTrialStructureRequestSchema: z.ZodType<StudioTrialStructureRequest> = z.lazy(() =>
   z.object({
-    "revision": Sha256Schema,
-    "run": StudioSavedTrainKeySchema,
-    "view": z.string(),
+    "structure": StudioTrialTaskStructureSchema,
     "changes": z.array(TaskStructureChangeSchema).min(1),
   }).strict()
 ) as unknown as z.ZodType<StudioTrialStructureRequest>;
+
+export const StudioTrialTaskStructureSchema: z.ZodType<StudioTrialTaskStructure> = z.lazy(() =>
+  z.object({
+    "task": TaskDocumentSchema,
+    "stored": StoredTaskDocumentSchema,
+    "spellings": z.record(z.string(), z.string()).optional(),
+    "scoped": z.record(z.string(), StoredVariableSchema).optional(),
+  }).strict()
+) as unknown as z.ZodType<StudioTrialTaskStructure>;
 
 export const StudioTrialUnresolvedLinkSchema: z.ZodType<StudioTrialUnresolvedLink> = z.lazy(() =>
   z.object({

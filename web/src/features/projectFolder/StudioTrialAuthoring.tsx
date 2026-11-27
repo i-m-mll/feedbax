@@ -2,7 +2,8 @@ import clsx from 'clsx';
 import { Fragment, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { queryOptions, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import {
-  catalogEntries, drawTrialStructure, isExpiredTrialView, readStudioTrialAuthoring, readTrialExpressionMenu, useAuthoringCatalog,
+  authoringCatalogQuery, catalogEntries, drawTrialStructure, isExpiredTrialView, readStudioTrialAuthoring, readTrialExpressionMenu,
+  useAuthoringCatalog,
 } from '@/api/studioAuthoring';
 import { newestRead } from '@/api/queryClient';
 import { shownError } from '@/api/shownErrors';
@@ -121,7 +122,7 @@ export function useTrialAuthoring(
       (key) => JSON.stringify(key[3]) === JSON.stringify(run)),
   });
   const { project: authored } = useSyncExternalStore(editor.subscribe, editor.getSnapshot).saved;
-  const drawing = useStructureDraw(project, run, query.data);
+  const drawing = useStructureDraw(query.data);
   const data = useMemo(() => query.data && drawing.task
     ? { ...query.data, task: drawing.task } : query.data, [query.data, drawing.task]);
   /** An Evaluate step's documents change the values it reads; another step's differ from their documents' bases. */
@@ -202,41 +203,41 @@ export function useTrialAuthoring(
     const answer = await send(studioName('addTerm'), { kind: 'add_objective_term', term });
     return typeof answer === 'string' ? { refused: answer } : answer?.created_term ? { term: answer.created_term } : undefined;
   });
-  return { view, error: query.error, retry: () => { void query.refetch(); }, commit, relate, addTerm };
+  return {
+    view, error: query.error ?? drawing.error, retry: () => { void query.refetch(); drawing.retry(); }, commit, relate, addTerm,
+  };
 }
 
 /**
- * The task of `shown`, the read on view, once the structure changes sent and not yet settled are stored, as the
- * service draws it from the view it holds; undefined while none is pending, before the first draw answers, or when
- * the service refuses the changes.
+ * The task of `shown`, the read on view, once the structure changes sent and not yet settled are stored, as the rules
+ * process draws it from the structure the read answered with; undefined while none is pending, before the first draw
+ * answers, or when the changes are refused. `error` is a draw that failed.
  */
-function useStructureDraw(project: string, run: StudioSavedTrainKey | undefined, shown: StudioTrialAuthoring | undefined) {
+function useStructureDraw(shown: StudioTrialAuthoring | undefined) {
   const queryClient = useQueryClient();
-  const [task, setTask] = useState<StoredTaskDocument>();
+  const [drawn, setDrawn] = useState<{ task?: StoredTaskDocument; error?: unknown }>({});
   const pending = useRef<(readonly TaskStructureChange[])[]>([]);
   const asked = useRef<AbortController>(undefined);
   const latest = useRef(shown);
   latest.current = shown;
   const ask = () => {
     asked.current?.abort();
-    const view = latest.current;
+    const structure = latest.current?.structure;
     const changes = pending.current.flat();
-    if (!changes.length || !view || !run) {
+    if (!changes.length || !structure) {
       asked.current = undefined;
-      setTask(undefined);
+      setDrawn({});
       return;
     }
     const controller = new AbortController();
     asked.current = controller;
-    const draw = (of: StudioTrialAuthoring) =>
-      drawTrialStructure(project, { revision: of.revision, run, view: of.view, changes }, controller.signal);
-    void draw(view).catch(async (error) => {
-      if (!isExpiredTrialView(error)) throw error;
-      return draw(await queryClient.fetchQuery({ ...trialAuthoringQuery(project, view.revision, run), staleTime: 0 }));
+    void queryClient.fetchQuery(authoringCatalogQuery).then(({ rules }) => {
+      if (!rules) throw new Error('Studio started no rules process.');
+      return drawTrialStructure(rules, { structure, changes }, controller.signal);
     }).then((answer) => {
-      if (asked.current === controller) setTask(answer.kind === 'drawn' ? answer.task : undefined);
-    }, () => {
-      if (asked.current === controller) setTask(undefined);
+      if (asked.current === controller) setDrawn(answer.kind === 'drawn' ? { task: answer.task } : {});
+    }, (error: unknown) => {
+      if (asked.current === controller) setDrawn({ error });
     });
   };
   /** Draws `changes` after those pending; `settle` ends them, and a refused one is drawn away from those that remain. */
@@ -250,7 +251,7 @@ function useStructureDraw(project: string, run: StudioSavedTrainKey | undefined,
       },
     };
   };
-  return { task, send };
+  return { ...drawn, send, retry: ask };
 }
 
 export function TrialTaskForm({ view, commit }: { view: TrialView; commit?: Commit }) {

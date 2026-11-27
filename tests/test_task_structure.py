@@ -7,9 +7,10 @@ import pytest
 
 from feedbax.contracts.expression_values import CallValue, LiteralValue, ValueType
 from feedbax.contracts.model_address import ModelAddress
-from feedbax.contracts.studio_trials import StudioTrialAuthoring, StudioTrialStructureDraw
+from feedbax.contracts.studio_trials import StudioTrialAuthoring, StudioTrialStructureDraw, StudioTrialStructureRequest
 from feedbax.contracts.task_document import BLANK_STORED_TASK, Marker, StoredTaskDocument
 from feedbax.web.app import create_app
+from feedbax.web.rules import create_rules_app
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
 from tests.test_model_document_edits import _URL, _Project
 from tests.test_task_document_fields import _save
@@ -410,10 +411,15 @@ def test_a_variable_with_problems_marks_each_field_that_reads_it_where_it_reads_
         assert field.text[problem.span.start:problem.span.end] == "catch", (field.text, problem)
 
 
-def _drawn(project, view: StudioTrialAuthoring, changes: list):
-    response = project.client.post(f"{_URL}/authoring/trials/structure", json={
-        "revision": view.revision, "run": view.run.model_dump(mode="json"), "view": view.view, "changes": changes,
-    })
+_STUDIO = "http://127.0.0.1:3008"
+_RULES = TestClient(create_rules_app(frozenset({_STUDIO})), base_url="http://127.0.0.1:9")
+
+
+def _drawn(view: StudioTrialAuthoring, changes: list):
+    assert view.structure is not None
+    response = _RULES.post("/structure", headers={"Origin": _STUDIO}, content=StudioTrialStructureRequest(
+        structure=view.structure, changes=changes,
+    ).model_dump_json(by_alias=True))
     assert response.status_code == 200, response.text
     return StudioTrialStructureDraw.model_validate(response.json()).root
 
@@ -440,11 +446,21 @@ def test_a_drawn_structure_change_is_the_task_the_read_shows_once_it_is_stored(t
             [{"op": "absent", "signal": "extra", "cell": "hold"}],
             [{"op": "link", "address_text": LINKED.to_authored_text(), "variable": "target"}],
         ):
-            view = _change(project, None)
-            drawn = _drawn(project, view, changes)
+            drawn = _drawn(_change(project, None), changes)
             assert drawn.kind == "drawn", (changes, drawn)
             stored = _change(project, changes)
             assert stored.files, (changes, stored.problems)
             _save(project, stored)
             assert drawn.task == _change(project, None).task, changes
 
+
+
+def test_the_rules_process_refuses_a_page_of_another_site():
+    """Catches a rules process that answers, or lets a browser read, a draw another site's page asked for."""
+    body = {"structure": {"task": {}, "stored": {}}, "changes": []}
+    refused = _RULES.post("/structure", headers={"Origin": "http://example.com"}, json=body)
+    assert refused.status_code == 403
+    preflight = _RULES.options("/structure", headers={
+        "Origin": "http://example.com", "Access-Control-Request-Method": "POST",
+    })
+    assert "access-control-allow-origin" not in preflight.headers

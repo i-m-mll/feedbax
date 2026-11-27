@@ -23,7 +23,7 @@ from feedbax.contracts.studio_refinements import validate_cross_field_refinement
 from feedbax.contracts.studio_scene import ScenePoint
 from feedbax.contracts.studio_scope import StudioStoreChoice
 from feedbax.contracts.member_family import IndexName, StoredFamilyMember
-from feedbax.contracts.task_document import EpochSteps, PythonTaskSelection, StoredTaskDocument
+from feedbax.contracts.task_document import EpochSteps, PythonTaskSelection, StoredTaskDocument, StoredVariable, TaskDocument
 from feedbax.contracts.task_structure import TaskStructureChange
 from feedbax.contracts.trial_record import TrialAnchorPlace, TrialSignalPlace, TrialVariablePlace
 
@@ -186,13 +186,22 @@ class StudioTrialExpressionMenuRequest(StrictModel):
     """The relative path of the part in the expression. The root path is empty."""
 
 
-class StudioTrialStructureRequest(StrictModel):
-    """Structure changes, in order, to the task of a prepared trial view."""
+class StudioTrialTaskStructure(StrictModel):
+    """What a structure draw of an authoring read's task starts from, sent back by the Interface as the read gave it."""
 
-    revision: Sha256
-    run: StudioSavedTrainKey
-    view: str
-    """The token trial authoring answered with for this view."""
+    task: TaskDocument
+    stored: StoredTaskDocument
+    """The stored form of ``task``, before scoped Set variables show their entries' values."""
+    spellings: dict[str, str] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """How each Set entry's variable is written in the stored task."""
+    scoped: dict[str, StoredVariable] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """The value each scoped Set variable shows."""
+
+
+class StudioTrialStructureRequest(StrictModel):
+    """Structure changes, in order, to the task an authoring read drew."""
+
+    structure: StudioTrialTaskStructure
     changes: list[TaskStructureChange] = Field(min_length=1)
 
 
@@ -301,11 +310,13 @@ class StudioTrialAuthoring(StudioFieldSiteTables):
     revision: Sha256
     run: StudioSavedTrainKey
     view: str
-    """Identifies the prepared view for its expression menus and structure draws."""
+    """Identifies the prepared view for subsequent expression menu requests."""
     model: ProjectName | None
     task_document: ProjectName | None
     objective_document: ProjectName | None
     task: StoredTaskDocument | PythonTaskSelection
+    structure: StudioTrialTaskStructure | None = Field(default=None, exclude_if=lambda value: value is None)
+    """What a structure draw of ``task`` starts from; None for a Python task."""
     task_source: StudioEvaluateValueSource | None = None
     task_field_sources: dict[str, StudioEvaluateValueSource] = Field(default_factory=dict)
     task_changed: list[Pointer] = Field(default_factory=list)
