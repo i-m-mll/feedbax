@@ -941,13 +941,6 @@ async fn flush_window(window: WebviewWindow) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
-fn resume_window_preferences(window: &WebviewWindow) {
-    if let Err(error) = window.eval("window.__FEEDBAX_FLUSH_WINDOW_PREFERENCES__?.(false)") {
-        eprintln!("{error}");
-    }
-}
-
-#[cfg(target_os = "macos")]
 fn request_quit(app: &AppHandle) {
     let windows = app.state::<Mutex<Windows>>();
     let mut state = windows.lock().unwrap();
@@ -983,26 +976,26 @@ fn request_quit(app: &AppHandle) {
             state.flushing_exit = false;
             let result =
                 problem.map_or_else(|| state.save().map_err(|error| error.to_string()), Err);
-            match result {
-                Ok(()) => {
-                    state.quitting = true;
-                    drop(state);
-                    callback.exit(0);
-                }
-                Err(error) => {
-                    drop(state);
-                    for window in &open {
-                        resume_window_preferences(window);
-                    }
-                    if let Err(error) = status(
-                        &callback,
-                        "Could not save the Studio window session.",
-                        &error,
-                    ) {
+            state.quitting = true;
+            drop(state);
+            let Err(error) = result else {
+                callback.exit(0);
+                return;
+            };
+            for (label, window) in callback.webview_windows() {
+                if label != "status" {
+                    if let Err(error) = window.destroy() {
                         eprintln!("{error}");
                     }
-                    drain_entries(&callback);
                 }
+            }
+            if let Err(error) = status(
+                &callback,
+                "Could not save the Studio window session.",
+                &error,
+            ) {
+                eprintln!("{error}");
+                callback.exit(1);
             }
         }) {
             eprintln!("{error}");
