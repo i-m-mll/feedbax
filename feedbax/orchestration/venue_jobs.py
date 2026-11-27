@@ -34,6 +34,7 @@ from feedbax.host.client import HostClient
 from feedbax.host.io import private_directory
 from feedbax.host.protocol import HostError, SessionAccess
 from feedbax.jobs import JobService
+from feedbax.project_environment import WorkerRuntime
 from feedbax.orchestration.session import Nonempty, SessionError, SessionModel
 from feedbax.orchestration.session_jobs import Delegation, admit_saved_delegation
 from feedbax.persistence.ssh_store import RemoteStore, SSHStoreConnection
@@ -191,7 +192,7 @@ def _serve(args: argparse.Namespace, call: _Admission) -> StudioJobSubmission:
         call.delegation, location, private_directory(args.stores_root) / call.delegation.project, bundle,
     )
     return admit_saved_delegation(
-        JobService(host, bundle, environment_root=args.cwd), folders, call.delegation, token=call.token,
+        JobService(host, bundle, runtime=WorkerRuntime(Path(sys.executable), args.cwd)), folders, call.delegation, token=call.token,
         placement=call.placement,
     )
 
