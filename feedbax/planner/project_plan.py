@@ -1934,6 +1934,7 @@ def _encode_row(
     pairing_problems: tuple[RunProblem, ...] = ()
     preparation: _TrainPreparation | None = None
     unresolved_task: tuple[Problem, ...] = ()
+    early_prepared: _TrainPreparation | tuple[Problem, ...] | None = None
     stored_trial = payload.get("trial_documents")
     input_driver = None
     if prepared_train is not None:
@@ -1957,6 +1958,15 @@ def _encode_row(
                 else:
                     authored = authored.model_copy(update={"python_task": resolved.selection()})
             payload = payload | {"trial_documents": authored}
+            method_key = payload.get("method")
+            registered_method = None
+            if training_methods is not None and isinstance(method_key, str):
+                try:
+                    registered_method = training_methods.resolve(method_key)
+                except UnknownDeclaration:
+                    registered_method = None  # The request validation below reports the missing method.
+            if registered_method is None or not registered_method.driven_inputs:
+                early_prepared = unresolved_task or prepare_trial(authored)
         except StoredTaskDraftError as error:
             return _LoweredRow(None, (_task_draft_problem(
                 key, error, EVALUATION_TASK, document_ids, document_pointers,
@@ -2063,7 +2073,7 @@ def _encode_row(
             if prepared_train is None or prepared_train.input_driver != input_driver:
                 assert model_source is not None and isinstance(stored_trial, dict)
                 documents = spec.trial_documents
-                prepared = unresolved_task or prepare_trial(documents, input_driver=input_driver)
+                prepared = early_prepared or unresolved_task or prepare_trial(documents, input_driver=input_driver)
                 if isinstance(prepared, tuple):
                     problems = _authored_family_problems(
                         prepared, task=stored_trial.get("task"), objective=stored_trial.get("objective"),
