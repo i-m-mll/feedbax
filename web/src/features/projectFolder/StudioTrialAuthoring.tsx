@@ -1,6 +1,6 @@
 import clsx from 'clsx';
 import { Fragment, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
+import { queryOptions, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import {
   catalogEntries, isExpiredExpressionContext, readStudioTrialAuthoring, readTrialExpressionMenu, useAuthoringCatalog,
 } from '@/api/studioAuthoring';
@@ -103,6 +103,11 @@ const trialAuthoringQuery = (project: string, revision: string, run: StudioSaved
   queryKey: ['trial-authoring', project, revision, run] as const,
   queryFn: ({ signal }) => readStudioTrialAuthoring(project, { revision, run: run! }, signal),
 });
+
+/** Reads the Trial authoring of `run` at `revision` before the step is selected. */
+export function prefetchTrialAuthoring(queries: QueryClient, project: string, revision: string, run: StudioSavedTrainKey) {
+  void queries.prefetchQuery(trialAuthoringQuery(project, revision, run));
+}
 
 export function useTrialAuthoring(
   editor: ProjectEditController, project: string, revision: string, run: StudioSavedTrainKey | undefined,

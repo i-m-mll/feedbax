@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, type QueryClient } from '@tanstack/react-query';
 import { isRefusal } from '@/api/request';
 import { shownError } from '@/api/shownErrors';
 import { StudioRegion, studioReadState } from '@/components/activity/StudioRegion';
@@ -98,14 +98,39 @@ function runSelection(
   };
 }
 
+/** The read of a step's definition for the runs `scope` names. */
+const trainAuthoringQuery = (
+  editor: ProjectEditController, projectId: string, stepId: string, revision: string, scope: RunSelection,
+) => ({
+  queryKey: ['train-authoring', projectId, stepId, revision, scope],
+  ...projectRead(editor, revision, (signal) => readStudioTrainAuthoring(projectId, stepId, { revision, ...scope }, signal)),
+});
+
+/** The read of a step's numeric fields for the runs `body` names. */
+const trainFieldsQuery = (
+  editor: ProjectEditController, projectId: string, stepId: string | undefined, body: TrainFieldRequest,
+) => ({
+  queryKey: ['train-fields', projectId, stepId, body],
+  ...projectRead(editor, body.revision, (signal) => projectTrainFields(projectId, stepId!, body, signal)),
+});
+
+/** Reads the definition and fields the form shows when the whole step is selected, its `run` named. */
+export function prefetchStepForm(
+  queries: QueryClient, editor: ProjectEditController, stepId: string, run: StudioSavedTrainKey,
+) {
+  const { project_id: projectId, revision } = editor.getSnapshot().saved;
+  const scope = runSelection(run);
+  void queries.prefetchQuery(trainAuthoringQuery(editor, projectId, stepId, revision, scope));
+  void queries.prefetchQuery(trainFieldsQuery(editor, projectId, stepId, { revision, ...scope }));
+}
+
 function useTrainFieldsQuery(
   editor: ProjectEditController, stepId: string | undefined, selection: RunSelection = {}, runPending = false,
 ) {
   const { project_id: projectId, revision } = useSyncExternalStore(editor.subscribe, editor.getSnapshot).saved;
   const body = { revision, ...selection };
   return { body, fields: useQuery({
-    queryKey: ['train-fields', projectId, stepId, body],
-    ...projectRead(editor, revision, (signal) => projectTrainFields(projectId, stepId!, body, signal)),
+    ...trainFieldsQuery(editor, projectId, stepId, body),
     enabled: stepId !== undefined && !runPending,
     placeholderData: (previous, query) => query?.queryKey[1] === projectId && query.queryKey[2] === stepId ? previous : undefined,
   }) };
@@ -232,8 +257,7 @@ function useTrainForm(props: Props) {
   const scope = runSelection(props.run, props.fieldRows, props.fieldAxes, props.chosen, props.step);
   const shows = (id: string) => !props.trainingDocument || inTrainingDocument(id);
   const definition = useQuery({
-    queryKey: ['train-authoring', projectId, stepId, revision, scope],
-    ...projectRead(editor, revision, (signal) => readStudioTrainAuthoring(projectId, stepId, { revision, ...scope }, signal)),
+    ...trainAuthoringQuery(editor, projectId, stepId, revision, scope),
     enabled: !props.runPending,
     placeholderData: (previous) => previous?.project_id === projectId && previous.step_id === stepId ? previous : undefined,
   });

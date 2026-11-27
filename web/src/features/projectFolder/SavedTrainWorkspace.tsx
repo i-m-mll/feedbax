@@ -88,7 +88,7 @@ import {
 } from './evaluateAuthoring';
 import { bindProjectEditor } from './openProjectEditor';
 import type { ProjectEditController } from './projectEditController';
-import { axisProblems, bestRankGroups, projectWindowPlan, planVariants, savedRunId, stepSourceRows, unvalued } from './projectWindowPlan';
+import { axisProblems, bestRankGroups, projectWindowPlan, planVariants, savedRunId, stepSourceRows, unvalued, withAuthoredSteps } from './projectWindowPlan';
 import { placeField, placeMember, placeView, removeGraphVariation, type Reveal } from './projectWindowProblems';
 import { settledWindowSelection, useProjectWindowSelection } from './projectWindowSelection';
 import { planWithRefusal, problemKey, type GestureFailures, type Refusal } from './refusals';
@@ -107,10 +107,10 @@ import { saveFile } from '@/components/ui/chooseFile';
 import { filesRemoval, RunRemovalContext, useRunRemovalDialog } from './runRemoval';
 import { AskStoreContext, askStoreWith, sendWithStore } from './storeChoice';
 import {
-  jsonPointerPath, StudioStepField, StudioTrainAuthoringForm, SweepFieldItems, useTrainClassFields, useTrainFieldLabels,
+  jsonPointerPath, prefetchStepForm, StudioStepField, StudioTrainAuthoringForm, SweepFieldItems, useTrainClassFields, useTrainFieldLabels,
 } from './StudioTrainAuthoringForm';
 import {
-  TrialSweepItems, TrialObjectiveInspector, measureAnchor, TrialObjectiveOutline, TrialObjectiveTable, type TrialRuns, TrialTaskForm, TrialTaskInspector, TrialTaskOutline, useTrialAuthoring,
+  TrialSweepItems, TrialObjectiveInspector, measureAnchor, TrialObjectiveOutline, TrialObjectiveTable, type TrialRuns, TrialTaskForm, TrialTaskInspector, TrialTaskOutline, prefetchTrialAuthoring, useTrialAuthoring,
   type TrialChangeScope,
 } from './StudioTrialAuthoring';
 import { inGrid, TrialGridInspector } from './task/trialGrid';
@@ -312,8 +312,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   /** The plan shown is of an earlier revision while the shown revision's plan is read, which its regions mark. */
   const planPending = !!shown && !plans.current;
   useEffect(() => {
-    if (adding && edits === 0 && plans.current) setAdding(undefined);
-  }, [adding, edits, plans.current]);
+    if (adding && edits === 0 && (plans.current || saved.revision !== adding.revision)) setAdding(undefined);
+  }, [adding, edits, plans.current, saved.revision]);
   const refetchPlan = plans.refetch;
   const refreshProjection = useCallback(() => refetchPlan(), [refetchPlan]);
   const validity = useResultValidity({
@@ -325,8 +325,28 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const primaryVariant = variant !== null && variant === variants[0];
   /** Whether a command of the primary variant applies: until a plan names the variants it may, and a gesture waits. */
   const variantApplies = shown ? primaryVariant : true;
-  const plan = useMemo(() => withMethodLabels(projectWindowPlan(plans.project, plans.names, shown, variant, validity.checking),
-    plans.project, authoringCatalog), [plans.project, plans.names, shown, variant, validity.checking, authoringCatalog]);
+  const prefetched = useRef<string>();
+  useEffect(() => {
+    // Each step's inspector reads are made once its revision's plan is read, so selecting a step draws at once.
+    const rows = plans.current ? shown?.window_map?.rows : undefined;
+    const at = `${saved.revision}/${variant}`;
+    if (!rows || prefetched.current === at) return;
+    prefetched.current = at;
+    for (const [stepId, authored] of Object.entries(saved.project.steps ?? {})) {
+      const row = rows.find(({ key }) => key.step === stepId && key.variant === variant);
+      if (!row) continue;
+      if (primaryVariant && ownDefinition(saved.project, stepId, true) !== null || authored.kind === 'train') {
+        prefetchStepForm(queries, editor, stepId, row.key);
+      }
+      if (['train', 'synthesize', 'evaluate'].includes(authored.kind) && row.resolved !== false) {
+        prefetchTrialAuthoring(queries, saved.project_id, saved.revision, row.key);
+      }
+    }
+  }, [plans.current, shown, saved, variant, primaryVariant, queries, editor]);
+  const plan = useMemo(() => {
+    const read = projectWindowPlan(plans.project, plans.names, shown, variant, validity.checking);
+    return withMethodLabels(plans.current ? read : withAuthoredSteps(read, saved.project), plans.project, authoringCatalog);
+  }, [plans.project, plans.names, plans.current, saved.project, shown, variant, validity.checking, authoringCatalog]);
   const shownPlan = useMemo(() => planWithRefusal(planWithRefusal(plan, readRefusal), refusal), [plan, readRefusal, refusal]);
   const activityResultState = useMemo<ActivityResultState>(() => {
     const states = new Map(plan.steps.flatMap(({ runs }) => runs.flatMap(({ state, results }) =>
