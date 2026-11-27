@@ -105,6 +105,9 @@ def test_synthesize_resolves_model_sweeps_and_trial_set_fields():
         documents = spec.trial_documents
         assert documents.model.interior.components["plant"].fields["mass"] == run.coordinates["mass"].value
         assert any(variable.set_choices is not None for variable in documents.task.variables)
+        product = documents.product_documents()
+        assert product.model.interior.components["plant"].fields["mass"] == run.coordinates["mass"].value
+        assert all(variable.set_choices is None for variable in product.task.variables)
 
 
 def test_served_synthesis_documents_bind_in_trials_and_model_view(host, tmp_path, monkeypatch):
