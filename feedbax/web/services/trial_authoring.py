@@ -817,7 +817,10 @@ def _initial_trial_documents(plan, key, definition, bundle, *, first: bool, obje
     )
 
 
-def _product_documents(plan, key, objective, *, authored_model: ModelDocument | None = None):
+def _product_documents(
+    plan, key, objective, *, authored_model: ModelDocument | None = None,
+    authored_task: StoredTaskDocument | None,
+):
     subject = plan.row(key)
     raw = plan.requests.get(subject.request_id) if isinstance(subject, PlannedRun) else None
     if raw is None:
@@ -834,7 +837,10 @@ def _product_documents(plan, key, objective, *, authored_model: ModelDocument | 
             "objective": objective if objective is not None else documents.objective,
         })
     if subject.train is not None:
-        documents = _with_task(documents, _with_authored_task_details(documents.task_source, subject.train.task))
+        task = subject.train.task
+    else:
+        task = _authoring_task(authored_task) if authored_task is not None else None
+    documents = _with_task(documents, _with_authored_task_details(documents.task_source, task))
     return documents
 
 
@@ -854,7 +860,10 @@ def _evaluation_product_preview(plan, key, definition) -> RunKey | None:
 def _evaluate_documents(plan, key, definition, bundle, *, first: bool, objective):
     upstream = _evaluation_product_preview(plan, key, definition)
     if upstream:
-        documents = _product_documents(plan, upstream, objective, authored_model=definition.subject_model if first else None)
+        documents = _product_documents(
+            plan, upstream, objective, authored_model=definition.subject_model if first else None,
+            authored_task=definition.subject_task,
+        )
     elif "subject" in definition.input_documents:
         documents = _initial_trial_documents(plan, key, definition, bundle, first=first, objective=objective)
     else:
@@ -1002,6 +1011,8 @@ def _effective_task_payload(plan, definition, *, include_variation=True):
     slots, _ = trial_document_slots(definition.payload)
     if task := slots.get("task"):
         return task
+    if definition.subject_task is not None:
+        return definition.subject_task.model_dump(mode="json", by_alias=True, exclude_unset=True)
     if not (upstream := evaluate_subject(definition)):
         return None
     if parent := plan.selected_definitions.get(upstream[0]):
@@ -1091,7 +1102,9 @@ def _authored_evaluate_documents(plan, key, definition, bundle, objective):
         documents = _initial_trial_documents(plan, key, definition, bundle, first=True, objective=objective)
         stored_task = stored_trial_task_slot(definition.input_documents["task"].payload)
     else:
-        documents = _product_documents(plan, upstream, objective, authored_model=definition.subject_model)
+        documents = _product_documents(
+            plan, upstream, objective, authored_model=definition.subject_model, authored_task=definition.subject_task,
+        )
         stored_task = _stored_task_view(plan, definition, documents.task_source, include_variation=False)
         own, _ = trial_document_slots(definition.payload)
         model = documents.model
