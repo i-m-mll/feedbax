@@ -27,6 +27,16 @@ class _ModelPath(StrictModel):
     path: list[ModelElementId]
 
 
+class _Pin(StrictModel):
+    stepId: str
+    runId: str | None = None
+
+
+class _RunAddress(StrictModel):
+    stepId: str
+    runId: str
+
+
 class WindowArrangement(StrictModel):
     mode: Literal["map", "both", "details"]
     primaryView: _View
@@ -40,6 +50,11 @@ class WindowArrangement(StrictModel):
     inspectorWidth: FiniteFloat = Field(gt=0)
     secondaryWidth: FiniteFloat = Field(gt=0)
     modelPaths: dict[_Slot, _ModelPath] = Field(default_factory=dict)
+    sections: dict[str, bool] = Field(default_factory=dict)
+    pins: dict[_Slot, _Pin] = Field(default_factory=dict)
+    stepId: str | None = None
+    focus: _RunAddress | None = None
+    clock: dict[str, JsonValue] | None = None
 
 
 def _legacy_bindings(settings: Path, alias: str) -> list[object]:
@@ -97,7 +112,7 @@ def register_preferences(app: FastAPI, path: Path) -> Callable[[str, ProjectFold
         preferences["app"] = settings
         save(preferences)
 
-    @app.get("/api/desktop/preferences/windows/{project_id}")
+    @app.get("/api/desktop/preferences/windows/{project_id}", response_model_exclude_unset=True)
     async def get_arrangement(project_id: ProjectName) -> WindowArrangement | None:
         value = read().get("windows", {}).get(project_id)
         return WindowArrangement.model_validate(value) if value is not None else None
@@ -105,7 +120,7 @@ def register_preferences(app: FastAPI, path: Path) -> Callable[[str, ProjectFold
     @app.put("/api/desktop/preferences/windows/{project_id}", status_code=204)
     async def set_arrangement(project_id: ProjectName, arrangement: WindowArrangement) -> None:
         preferences = read()
-        preferences.setdefault("windows", {})[project_id] = arrangement.model_dump(mode="json")
+        preferences.setdefault("windows", {})[project_id] = arrangement.model_dump(mode="json", exclude_unset=True)
         save(preferences)
 
     return rebind_arrangement
