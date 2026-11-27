@@ -1735,9 +1735,9 @@ class _Training:
 
     def choose(self, step, document):
         row = min(row.key.row for row in self.plan().rows if row.key.step == step)
-        return self.client.post(f"{_URL}/authoring/trials", json={
+        return self.client.post(f"{_URL}/authoring/documents/choose", json={
             "revision": self.revision, "run": {"variant": "default", "step": step, "row": row},
-            "change": {"kind": "select_document", "role": "training", "document": document},
+            "role": "training", "document": document,
         })
 
 

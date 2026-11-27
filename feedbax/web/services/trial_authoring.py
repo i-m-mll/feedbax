@@ -7,11 +7,11 @@ from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import cache, partial
 
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 from pydantic_core import to_json
 
 from feedbax.application.stored_regions import compose_document
-from feedbax.contracts.base import sha256_bytes
+from feedbax.contracts.base import sha256_bytes, validation_failures
 from feedbax.execution.trial_resolution import TrialPair, compile_unpaired_task, pair_trial_source
 from feedbax.contracts.expression_storage import (
     StoredExpression, StoredTime, lower_expression, rename_expression_references, stored_expression_value, stored_reference, stored_set_reference,
@@ -40,7 +40,7 @@ from feedbax.contracts.project import (
     OrderDocumentMembers, OrderProjectValue, base_chain, json_pointer_parts, member_name,
 )
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
-from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCode, compose_step, resolve_step
+from feedbax.contracts.project_resolution import ProjectDiagnostic, compose_step, resolve_step
 from feedbax.contracts.project_sweep import SetAxis
 from feedbax.contracts.set_document import SetEntry, read_set
 from feedbax.planner.project_plan import (
@@ -62,11 +62,11 @@ from feedbax.studio.authoring import training_document_choice
 from feedbax.studio.field_sites import FieldSiteIndex
 from feedbax.training.evaluation_variant import resolve_evaluation_variant
 from feedbax.contracts.studio_trials import (
-    StudioObjectiveTermValues, StudioTaskChoice, StudioTaskType, StudioTrialAuthoring, StudioTrialAuthoringRequest, StudioTrialBindingEdit,
+    StudioDocumentChoice, StudioDocumentChoiceRequest, StudioObjectiveTermValues, StudioTaskChoice, StudioTaskType, StudioTrialAuthoring, StudioTrialAuthoringRequest, StudioTrialBindingEdit,
     StudioTrialDocumentEdit, StudioTrialDocumentReset, StudioTrialEpoch, StudioTrialEpochInstance,
     StudioTrialExpressionEdit, StudioTrialField,
     StudioSetVariableOrigin, StudioTrialInput, StudioTrialObjectiveSource, StudioTrialObjectiveTermAdd,
-    StudioTrialOutput, StudioTrialRelate, StudioTrialReset, StudioTrialSelectDocument, StudioTrialStepScope,
+    StudioTrialOutput, StudioTrialRelate, StudioTrialReset, StudioTrialStepScope,
     StudioTrialStructureEdit, StudioTrialTaskStructure, StudioTrialUnresolvedLink, StudioTrialVariable,
 )
 from feedbax.contracts.task_document import (
@@ -742,28 +742,6 @@ def _task_selection_writes(definition, value):
 
 def _producer_trial_writes(change, project, definition, documents, projection):
     raw, prefix = trial_document_slots(definition.payload)
-    if isinstance(change, StudioTrialSelectDocument) and change.role != "task":
-        if change.role not in _DOCUMENT_SCHEMAS:
-            raise ProjectFolderInvalid("Choose the step's Model, Task or Objective document.")
-        _chosen_document(project, change.document, change.role)
-        return [_override(f"{prefix}{change.role}", "replace" if change.role in raw else "add",
-                          {"document": change.document})]
-    if isinstance(change, StudioTrialSelectDocument):
-        task = _chosen_task(project, change.document)
-        if not prefix:
-            return [_override("task", "replace" if "task" in raw else "add", {"document": change.document})]
-        field = _task_field(task)
-        if field == "python_task":
-            return [
-                _override("trial_documents.task", "replace" if "task" in raw else "add", None),
-                _override("trial_documents.python_task", "replace" if "python_task" in raw else "add",
-                          {"document": change.document}),
-            ]
-        writes = [_override("trial_documents.task", "replace" if "task" in raw else "add",
-                            {"document": change.document})]
-        if "python_task" in raw:
-            writes.append(_override("trial_documents.python_task", "remove"))
-        return writes
     if isinstance(change, StudioTrialBindingEdit):
         row = next((row for row in _input_rows(documents, projection) if row.id == change.input_id), None)
         if row is None:
@@ -1622,31 +1600,12 @@ def _prepare_edits(
 
     def store_for(target, members, *, step_id=key.step, selected_view=view):
         if step.kind == "evaluate":
-            if isinstance(change, StudioTrialSelectDocument):
-                role = change.role
-                if role == "task":
-                    _chosen_task(project, change.document)
-                elif role == "model" and whole:
-                    _chosen_document(project, change.document, role)
-                else:
-                    raise ProjectFolderInvalid("An Evaluate reads its Objective and Training from its subject.")
-                reference = {"document": change.document}
-                if isinstance(target, StudioTrialStepScope | VariantRuns):
-                    slots = (authored_payload(selected_view, step_id) or {}).get("trial_documents")
-                    writes = [
-                        _override(f"trial_documents.{role}", "replace" if role in slots else "add", reference)
-                        if isinstance(slots, dict) else _override("trial_documents", "add", {role: reference}),
-                    ]
-                else:
-                    writes = _task_selection_writes(definition, reference)
-            elif evaluate_field and isinstance(target, StudioTrialStepScope | VariantRuns):
+            if evaluate_field and isinstance(target, StudioTrialStepScope | VariantRuns):
                 return _evaluate_task_write(project, plan, key, members, change, variant)
             elif evaluate_field:
                 return _evaluate_field_files(project, key, target, change, stored_task)
             else:
                 raise ProjectFolderInvalid("Evaluate authoring edits the task variation.")
-        elif step.kind == "train" and isinstance(change, StudioTrialSelectDocument) and change.role == "training":
-            writes = training_document_choice(project, step_id, bundle.training_methods, change.document)
         else:
             writes = _producer_trial_writes(change, project, definition, documents, projected)
         return scoped_file(
@@ -2120,6 +2079,101 @@ def _objective_term_add(project, definition, step, objective, term):
     return key, StudioTrialDocumentEdit(kind="objective", edits=[op])
 
 
+def _stored_choice(project, document, role):
+    """The document ``document`` chosen as ``role``, refused unless it is a document of that role valid as stored."""
+    if role == "task":
+        return _chosen_task(project, document)
+    _chosen_document(project, document, role)
+    entry = compose_document(project.documents.get, document)
+    if isinstance(entry, ProjectDiagnostic):
+        raise ProjectFolderInvalid(entry.detail)
+    schema = StoredModelDocument if role == "model" else StoredObjectiveDocument
+    try:
+        schema.model_validate(entry.payload)
+    except ValidationError as error:
+        (failure, *_) = validation_failures(error)
+        raise ProjectFolderInvalid(
+            f"{member_name(project.documents, document)} is not valid at {failure.path()}: {failure.message}"
+        ) from error
+    return None
+
+
+def _choice_writes(project, step_kind, step_id, role, document, slots, prefix, bundle):
+    """The writes that point a Train or Synthesize step's ``role`` slot, in ``slots`` at ``prefix``, at ``document``."""
+    if role == "training":
+        if step_kind != "train":
+            raise ProjectFolderInvalid("Only a Train step reads a Training document.")
+        return training_document_choice(project, step_id, bundle.training_methods, document)
+    task = _stored_choice(project, document, role)
+    reference = {"document": document}
+    if role != "task":
+        return [_override(f"{prefix}{role}", "replace" if role in slots else "add", reference)]
+    if not prefix:
+        return [_override("task", "replace" if "task" in slots else "add", reference)]
+    if _task_field(task) == "python_task":
+        return [
+            _override("trial_documents.task", "replace" if "task" in slots else "add", None),
+            _override("trial_documents.python_task", "replace" if "python_task" in slots else "add", reference),
+        ]
+    writes = [_override("trial_documents.task", "replace" if "task" in slots else "add", reference)]
+    if "python_task" in slots:
+        writes.append(_override("trial_documents.python_task", "remove"))
+    return writes
+
+
+def document_choice(
+    folders: ProjectFolderService, project_id: str, body: StudioDocumentChoiceRequest,
+    bundle: ApplicationRegistryBundle,
+) -> StudioDocumentChoice:
+    """The files that point a run's step at a document in one role, computed from the authored step without pairing.
+
+    A choice is refused only for the chosen document; what it does to the rest of the step is a problem of the plan.
+    """
+    key = RunKey(body.run.variant, body.run.step, body.run.row)
+    snapshot = folders.read(project_id, revision=body.revision)
+    settled = folders.read_plan(project_id, revision=snapshot.revision, source_runs=(key,))
+    plan = settled.plan
+    step = plan.steps.get((key.variant, key.step))
+    if step is None or step.kind not in ("train", "evaluate", "synthesize"):
+        raise ProjectFolderInvalid("The selected run has no authored trial pairing.")
+    project = snapshot.project
+    scope = body.scope or StudioTrialStepScope(kind="step")
+    whole = isinstance(scope, StudioTrialStepScope)
+    variant = None if key.variant == plan.variants[0] else key.variant
+    view = variant_view(plan, project, variant if whole else None)
+    target = VariantRuns(kind="variant", variant=variant) if whole and variant else scope
+    definition = plan.selected_definitions.get(key)
+    if definition is None:
+        authored = resolve_step(plan.variant_projects[key.variant], key.step, readers=settled.readers)
+        definition = None if isinstance(authored, ProjectDiagnostic) else authored
+    payload = definition.payload if definition is not None else authored_payload(view, key.step) or {}
+    try:
+        if step.kind == "evaluate":
+            if body.role == "task" or body.role == "model" and whole:
+                _stored_choice(project, body.document, body.role)
+            else:
+                raise ProjectFolderInvalid("An Evaluate reads its Objective and Training from its subject.")
+            reference = {"document": body.document}
+            if whole:
+                slots = (authored_payload(view, key.step) or {}).get("trial_documents")
+                writes = [
+                    _override(f"trial_documents.{body.role}", "replace" if body.role in slots else "add", reference)
+                    if isinstance(slots, dict) else _override("trial_documents", "add", {body.role: reference}),
+                ]
+            else:
+                writes = _task_selection_writes(definition or _definition(plan, key), reference)
+        else:
+            slots, prefix = trial_document_slots(payload)
+            writes = _choice_writes(project, step.kind, key.step, body.role, body.document, slots, prefix, bundle)
+        stored = scoped_file(
+            project, key.step, target, writes, chosen={key.step},
+            users=lambda name: plan.document_users(key.variant, name), view=view,
+        ) if writes else StoredEdit([])
+    except (ValueError, TypeError, KeyError) as error:
+        raise ProjectFolderInvalid(str(error)) from error
+    return StudioDocumentChoice(revision=snapshot.revision, files=stored.files)
+
+
 def trial_authoring(
     folders: ProjectFolderService, project_id: str, body: StudioTrialAuthoringRequest,
     bundle: ApplicationRegistryBundle,
@@ -2135,19 +2189,6 @@ def trial_authoring(
         project = snapshot.project
         definition = plan.selected_definitions.get(key)
         change = body.change
-        if (
-            definition is None and step.kind == "train"
-            and isinstance(change, StudioTrialSelectDocument) and change.role == "training"
-            and (body.scope is None or isinstance(body.scope, StudioTrialStepScope))
-            and any(
-                item.code == ResolutionCode.INVALID_SWEEP and item.step == key.step and item.row == key.row
-                and item.variant == key.variant for item in plan.diagnostics
-            )
-        ):
-            # The Training document can be replaced from the authored step even when a sweep row no longer resolves.
-            base = resolve_step(plan.variant_projects[key.variant], key.step, readers=settled.readers)
-            if not isinstance(base, ProjectDiagnostic):
-                definition = base
         if definition is None:
             definition = _definition(plan, key)
         sweep_source = cache(partial(_sweep_source, project, plan, key, definition))

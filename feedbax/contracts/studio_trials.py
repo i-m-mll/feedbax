@@ -104,12 +104,6 @@ class StudioTrialDocumentReset(StrictModel):
     paths: list[Pointer] = Field(min_length=1)
 
 
-class StudioTrialSelectDocument(StrictModel):
-    kind: Literal["select_document"]
-    role: Literal["model", "task", "objective", "training"]
-    document: ProjectName
-
-
 class StudioTrialBindingEdit(StrictModel):
     kind: Literal["binding"]
     input_id: str
@@ -162,7 +156,7 @@ class StudioTrialAuthoringRequest(StrictModel):
     revision: Sha256
     run: StudioSavedTrainKey
     change: Annotated[
-        StudioTrialDocumentEdit | StudioTrialDocumentReset | StudioTrialBindingEdit | StudioTrialSelectDocument
+        StudioTrialDocumentEdit | StudioTrialDocumentReset | StudioTrialBindingEdit
         | StudioTrialExpressionEdit | StudioTrialStructureEdit | StudioTrialRelate | StudioTrialObjectiveTermAdd,
         Field(discriminator="kind"),
     ] | None = None
@@ -171,6 +165,26 @@ class StudioTrialAuthoringRequest(StrictModel):
         StudioTrialStepScope | AxisValueRuns | ListedRuns,
         Field(discriminator="kind"),
     ] | None = None
+
+
+class StudioDocumentChoiceRequest(StrictModel):
+    """Point the step of ``run`` at ``document`` in ``role``, for the runs ``scope`` selects (the whole step if none)."""
+
+    revision: Sha256
+    run: StudioSavedTrainKey
+    role: Literal["model", "task", "objective", "training"]
+    document: ProjectName
+    scope: Annotated[
+        StudioTrialStepScope | AxisValueRuns | ListedRuns,
+        Field(discriminator="kind"),
+    ] | None = None
+
+
+class StudioDocumentChoice(StrictModel):
+    """The files that store a document choice, against ``revision``."""
+
+    revision: Sha256
+    files: list[StudioProjectFilePatch]
 
 
 class StudioTrialExpressionMenuRequest(StrictModel):

@@ -21,7 +21,7 @@ from feedbax.plugins.declarations import UnknownDeclaration, missing_declaration
 from feedbax.contracts import request_identity
 from feedbax.contracts._request_codec import same_typed_value
 from feedbax.contracts.analysis_document import AnalyzeDatasetInput, AnalyzeInput, AnalyzeModelInput, AnalyzeTaskInput
-from feedbax.contracts.base import sha256_bytes
+from feedbax.contracts.base import sha256_bytes, validation_failures
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import replica_coordinate
 from feedbax.contracts.expression_values import Level, Problem, ProblemCode, ScopedValue, TextSpan, UnresolvedValue, ValueBase
@@ -86,6 +86,7 @@ from feedbax.contracts.project_inputs import (
 from feedbax.contracts.project_resolution import (
     BaseReaders,
     missing_document_detail,
+    missing_slot_detail,
     LoadedModelRead,
     ProjectDiagnostic,
     ResolutionCode,
@@ -178,7 +179,7 @@ from feedbax.contracts.task_document import (
     PYTHON_TASK_SCHEMA_ID, STORED_TASK_DOCUMENT_SCHEMA_ID, PythonTaskSelection, StoredTaskDocument, StoredTaskDraftError,
     TaskAdditions, TaskDocument, Variable, add_to_task,
 )
-from feedbax.contracts.training import UnplacedTrialDocuments, lower_stored_trial_documents
+from feedbax.contracts.training import TrialSlotsInvalid, UnplacedTrialDocuments, lower_stored_trial_documents
 from feedbax.contracts.train_settings import normalize_train_method, setting_field_title, settings_error_path
 from feedbax.planner.trial_names import TrialNameParts, numbered_trial_parts, trial_name_parts
 
@@ -1863,8 +1864,8 @@ def _synthesis_request(
         settings = method.declaration.settings_model.model_validate(authored.settings).model_dump(mode="json")
     except ValidationError as error:
         raise _PayloadProblems(tuple(
-            (".".join(("settings", *settings_error_path(method.declaration.settings_model, failure["loc"]))), failure["msg"])
-            for failure in error.errors(include_url=False, include_input=False)
+            (".".join(("settings", *settings_error_path(method.declaration.settings_model, failure.loc))), failure.message)
+            for failure in validation_failures(error)
         )) from error
     return SynthesisRequestSpec(
         trial_documents=_place_trial(documents, placed), method=method.key, settings=settings, target=authored.target,
@@ -1979,6 +1980,17 @@ def _encode_row(
             return _LoweredRow(None, (_objective_family_problem(
                 key, error, "payload.trial_documents.objective", document_ids, document_pointers,
             ),), lowering_stamp)
+        except TrialSlotsInvalid as error:
+            return _LoweredRow(None, (
+                *(ProjectDiagnostic(
+                    ResolutionCode.MISSING_DOCUMENT, f"payload.trial_documents.{role}", missing_slot_detail(role),
+                    key.step, row=key.row, variant=key.variant,
+                ) for role in error.missing),
+                *(ProjectDiagnostic(
+                    ResolutionCode.INVALID_PAYLOAD, failure.path("payload", "trial_documents"), failure.message,
+                    key.step, row=key.row, variant=key.variant,
+                ) for failure in error.failures),
+            ), lowering_stamp)
         except ValueError as error:
             return _LoweredRow(None, (ProjectDiagnostic(
                 ResolutionCode.INVALID_PAYLOAD, "payload.trial_documents", str(error), key.step,
@@ -2143,10 +2155,7 @@ def _encode_row(
             )
             encoded_spec = spec if lowering_stamp is not None else None
     except ValidationError as error:
-        problems = tuple(
-            (".".join(map(str, failure["loc"])), failure["msg"])
-            for failure in error.errors(include_url=False, include_input=False)
-        )
+        problems = tuple((failure.path(), failure.message) for failure in validation_failures(error))
     except _PayloadProblems as error:
         problems = error.problems
         missing_key = error.missing_key

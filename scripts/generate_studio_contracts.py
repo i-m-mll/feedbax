@@ -471,6 +471,7 @@ from feedbax.contracts.task_document import (
     StoredTaskDocument, TaskDocument,
 )
 from feedbax.contracts.studio_trials import (
+    StudioDocumentChoice, StudioDocumentChoiceRequest,
     StudioRelatePoint, StudioRelatePort, StudioTrialAuthoring, StudioTrialAuthoringRequest,
     StudioTrialExpressionMenuRequest, StudioTrialRelate, StudioTrialStructureDraw, StudioTrialStructureRequest,
 )
@@ -572,6 +573,8 @@ AUTHORED_CONTRACT_MODELS = (
     StudioLoadedModelImportResult,
     StudioTrialAuthoring,
     StudioTrialAuthoringRequest,
+    StudioDocumentChoiceRequest,
+    StudioDocumentChoice,
     StudioTrialExpressionMenuRequest,
     StudioTrialStructureRequest,
     StudioTrialStructureDraw,

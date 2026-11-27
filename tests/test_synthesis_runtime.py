@@ -150,8 +150,8 @@ def test_served_synthesis_documents_bind_in_trials_and_model_view(host, tmp_path
         for role, document in (
             ("model", "extra-model"), ("task", "delayed-reaches-task"), ("objective", "delayed-reaches-objective"),
         ):
-            response = client.post(f"{route}/authoring/trials", json=body | {
-                "change": {"kind": "select_document", "role": role, "document": document},
+            response = client.post(f"{route}/authoring/documents/choose", json=body | {
+                "role": role, "document": document,
             })
             assert response.status_code == 200, response.text
             files = response.json()["files"]

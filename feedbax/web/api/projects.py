@@ -52,7 +52,7 @@ from feedbax.contracts.studio_project import (
 )
 from feedbax.contracts.studio_sets import StudioSetEdit, StudioSetEditRequest, StudioSetsOffered, StudioSetsOfferedRequest
 from feedbax.contracts.studio_trials import (
-    StudioTrialAuthoring, StudioTrialAuthoringRequest, StudioTrialExpressionMenuRequest,
+    StudioDocumentChoice, StudioDocumentChoiceRequest, StudioTrialAuthoring, StudioTrialAuthoringRequest, StudioTrialExpressionMenuRequest,
 )
 from feedbax.contracts.studio_checkpoint_rule import StudioCheckpointRuleEdit, StudioCheckpointRuleRequest
 from feedbax.contracts.studio_subset import (
@@ -282,6 +282,18 @@ def read_trial_authoring(
     from feedbax.web.services.trial_authoring import trial_authoring
 
     return _project_response(response, lambda: trial_authoring(
+        request.app.state.project_folders, project_id, body,
+        request.app.state.bootstrap_state.bundle,
+    ))
+
+
+@router.post("/{project_id}/authoring/documents/choose")
+def choose_document(
+    project_id: ProjectName, body: StudioDocumentChoiceRequest, request: Request, response: Response,
+) -> StudioDocumentChoice:
+    from feedbax.web.services.trial_authoring import document_choice
+
+    return _project_response(response, lambda: document_choice(
         request.app.state.project_folders, project_id, body,
         request.app.state.bootstrap_state.bundle,
     ))

@@ -2082,6 +2082,12 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
           }
           if ((view === 'task' || view === 'objective') && trialStep) {
             if (!namedRun) return { body: <StudioRegion state={{ kind: 'loading' }} /> };
+            // A slot that names no document is chosen in its picker, which carries the plan's problem with it.
+            const slotPath = `${step?.kind === 'synthesize' ? 'payload.' : 'payload.trial_documents.'}${view}`;
+            const absent = shown?.window_map?.problems.find((problem) => problem.code === 'missing_document' &&
+              problem.step === step?.id && problem.path === slotPath && (problem.variant === null || problem.variant === variant) &&
+              (!problem.row || problem.row === namedRun.row));
+            if (absent) return { picker: pickDocument.missing(view, absent.detail), body: null };
             if (trial.error || !trial.view) return { body: withProblem(
               <StudioRegion state={trial.error
                 ? { kind: 'failed', issue: studioRegionIssue(view, trial.error), retry: trial.retry }
