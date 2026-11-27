@@ -1,5 +1,7 @@
 """Stored trial members retain scientific identities through validation."""
 
+import jax
+import jax.numpy as jnp
 import jax.random as jr
 import numpy as np
 import pytest
@@ -9,6 +11,7 @@ from feedbax.contracts.expression_registry import FunctionRegistry
 from feedbax.contracts.task_document import StoredTaskDocument, StoredTaskDraftError, ValidationTrial
 from feedbax.execution.trial_execution import sample_evaluation_trials
 from feedbax.expression_builtins import register_builtins
+from feedbax.runtime._graph_key_schedule import derive_key
 from feedbax.tasks.document import DocumentTask, TaskParameters, compile_task
 
 
@@ -63,6 +66,19 @@ def test_listed_trial_draws_follow_ids_and_distinguish_epoch_lengths():
     np.testing.assert_array_equal(evaluated.epochs.ends[:, 0], [1, 3])
     np.testing.assert_array_equal(selected.variables["drawn"], evaluated.variables["drawn"][1:])
     np.testing.assert_array_equal(selected.epochs.ends[:, 0], [3])
+
+
+@pytest.mark.parametrize("implementation", ["threefry2x32", "rbg", "unsafe_rbg"])
+def test_evaluate_trial_keys_match_the_scalar_schedule(implementation):
+    program = _compile(_task({
+        name: {"label": name} for name in ("right", "left", "north-8")
+    }).lower())
+    assert isinstance(program, DocumentTask), program
+    ids = ("north-8", "right", "left")
+    key = jr.key(19, impl=implementation)
+    expected = jnp.stack([derive_key(key, "evaluate-trial", name) for name in ids])
+    actual = jax.jit(lambda key: sample_evaluation_trials(program, TaskParameters(), key=key, trial_ids=ids)[1])(key)
+    np.testing.assert_array_equal(jr.key_data(actual), jr.key_data(expected))
 
 
 def test_empty_trial_member_retains_its_key_but_the_default_is_sampled():
