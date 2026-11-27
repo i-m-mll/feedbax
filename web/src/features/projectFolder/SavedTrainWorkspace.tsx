@@ -71,7 +71,7 @@ import { useTrialClock } from './useTrialClock';
 import { declaredEvaluation, FigureClockContext } from './figureClock';
 import { drawnVariables } from './task/trialSample';
 import { usePlayheadStore } from '@/components/timeline/trialClock';
-import { viewOffer, viewsByKind } from './viewContent';
+import { planHolds, viewOffer, viewsByKind } from './viewContent';
 import {
   choosePick, clearSelection, isModelAddress, selectElement, useChoosing, useElementSelectionStore, usePick, type PickTarget,
 } from '@/features/projectWindow/elementSelection';
@@ -483,7 +483,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const operationProducts = step?.kind === 'analyze' && !!namedRun && (shown?.window_map?.analysis_elements ?? [])
     .some(({ key, kind, requests }) => kind === 'analyze' && savedRunId(key) === savedRunId(namedRun) && requests.some(holdsProducts));
   const views = !step ? noViews : viewOffer({
-    step, trainingForm: !!trainingDocument && !!authoring, planRead: !!shown, run: !namedRow ? 'none' : namedRow.resolved === false ? 'unresolved' : 'resolved',
+    step, trainingForm: !!trainingDocument && !!authoring, planRead: planHolds(shown, step.id), run: !namedRow ? 'none' : namedRow.resolved === false ? 'unresolved' : 'resolved',
     objective: scored, model: stored?.value,
     scenePlaces: restGeometry?.kind === 'ready' ? restGeometry.geometry.mechanisms.length > 0 : undefined,
     runProblems: (namedRun && step.runs.find(({ id }) => id === savedRunId(namedRun))?.problems) ?? [],

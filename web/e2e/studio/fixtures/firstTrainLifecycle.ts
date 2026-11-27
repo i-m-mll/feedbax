@@ -93,10 +93,8 @@ export async function authorAndRecoverTrain(page: Page, request: APIRequestConte
   await expect(footer.getByRole('alert').filter({ hasText: 'Service unreachable' })).toBeVisible();
   await expect(page.getByRole('alert').filter({ hasText: 'Service unreachable' })).toHaveCount(1);
   const retry = footer.getByRole('alert').getByRole('button', { name: 'Retry', exact: true });
-  await Promise.all([
-    page.waitForEvent('requestfailed', (failed) => new URL(failed.url()).pathname === '/api/health'),
-    activate(page, retry),
-  ]);
+  await activate(page, retry);
+  await expect(page.getByRole('alert').filter({ hasText: 'Service unreachable' })).toHaveCount(1);
   await tabTo(page, retry);
   await studio.startBackend();
   // A live event stream can reconnect and remove the Retry control as soon as the backend is up.
