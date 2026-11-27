@@ -4057,9 +4057,10 @@ export type SetDocumentValue = {
 export type SetEntry = {
   "over"?: Record<string, IndexRule> | null;
   "combination"?: "cross" | "zip";
+  "label": string;
+  "member_label"?: string | null;
   "task_variables"?: StoredMembers_StoredVariable_;
   "task_links"?: StoredAddressedMembers_StoredMemberKey_;
-  "label": string;
   "differences"?: EditDifferences;
 };
 
@@ -4616,6 +4617,7 @@ export type StoredValidationTrial = {
   "over"?: Record<string, IndexRule> | null;
   "combination"?: "cross" | "zip";
   "label": string;
+  "member_label"?: string | null;
   "variables"?: Record<string, StoredExpression>;
   "epoch_steps"?: Record<string, StoredExpression>;
 };
@@ -13142,9 +13144,10 @@ export const SetEntrySchema: z.ZodType<SetEntry> = z.lazy(() =>
   z.object({
     "over": z.union([z.record(IndexNameSchema, IndexRuleSchema).refine((entries) => Object.keys(entries).length >= 1, { message: 'expected at least 1 entries' }), z.null()]).optional(),
     "combination": z.union([z.literal("cross"), z.literal("zip")]).optional(),
+    "label": z.string().min(1),
+    "member_label": z.union([z.string().min(1), z.null()]).optional(),
     "task_variables": StoredMembers_StoredVariable_Schema.optional(),
     "task_links": StoredAddressedMembers_StoredMemberKey_Schema.optional(),
-    "label": z.string().min(1),
     "differences": EditDifferencesSchema.optional(),
   }).strict()
 ) as unknown as z.ZodType<SetEntry>;
@@ -13915,6 +13918,7 @@ export const StoredValidationTrialSchema: z.ZodType<StoredValidationTrial> = z.l
     "over": z.union([z.record(IndexNameSchema, IndexRuleSchema).refine((entries) => Object.keys(entries).length >= 1, { message: 'expected at least 1 entries' }), z.null()]).optional(),
     "combination": z.union([z.literal("cross"), z.literal("zip")]).optional(),
     "label": z.string().min(1),
+    "member_label": z.union([z.string().min(1), z.null()]).optional(),
     "variables": z.record(StoredMemberKeySchema, StoredExpressionSchema).optional(),
     "epoch_steps": z.record(StoredMemberKeySchema, StoredExpressionSchema).optional(),
   }).strict()
