@@ -51,6 +51,7 @@ def test_installed_package_appears_in_cli_and_studio_catalogs(installed_site, mo
     app.include_router(router)
     app.include_router(figure_router, prefix="/api/figures")
     app.state.bootstrap_state = state
+    app.state.rules = None
 
     client = TestClient(app)
     response = client.get("/api/projects/authoring/catalog")

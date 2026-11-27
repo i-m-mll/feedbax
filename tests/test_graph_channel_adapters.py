@@ -202,7 +202,8 @@ def test_input_additive_channel_adapter_binds_direct_model_input() -> None:
             "mechanics": ComponentSpec(
                 type=f"feedbax.{LinearStateSpace.__name__}",
                 params={
-                    "A": [[1.0, 0.0], [0.0, 1.0]],
+                    # Continuous dynamics over the default one-second step: a pure integrator of its inputs.
+                    "A": [[0.0, 0.0], [0.0, 0.0]],
                     "B": [[1.0], [0.0]],
                     "B_w": [[0.0], [2.0]],
                     "initial_state": [0.0, 0.0],
