@@ -140,7 +140,7 @@ class FamilyEditor:
         """Prepare the authored rules and one representative scope."""
         key = path[-1]
         try:
-            preview = next(expand_family(key, member, first=True, label_placeholders=path[0] == "task"))
+            preview = next(expand_family(key, member, first=True))
         except FamilyProblem as error:
             self.problems.append(family_problem(error, path))
             preview = None
@@ -261,8 +261,10 @@ def _remove_family_rule(raw: Payload, path: FieldPath) -> list[ProjectValueEdit]
         return _remove_family_rule(raw, path[:-1])
     if len(path) == 3 or len(path) == 4 and len(rules) == 1:
         remove = [RemoveProjectValue(op="remove", path=pointer((*member_path, "over")))]
-        if "combination" in member:
-            remove.append(RemoveProjectValue(op="remove", path=pointer((*member_path, "combination"))))
+        remove.extend(
+            RemoveProjectValue(op="remove", path=pointer((*member_path, name)))
+            for name in ("combination", "member_label") if name in member
+        )
         return remove
     return [RemoveProjectValue(op="remove", path=pointer(path))]
 
