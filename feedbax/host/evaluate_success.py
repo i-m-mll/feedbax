@@ -16,7 +16,7 @@ from feedbax.contracts.manifest import canonical_manifest_path
 from feedbax.contracts.request_refs import ContentRef, ProductRef, UpdateSeriesMember, is_synthesized_model_product
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.persistence.checkpoint_selection import verify_dependency_files
-from feedbax.host.model_checkpoint_input import checkpoint_producer, retain_checkpoint, retain_checkpoint_model
+from feedbax.host.model_checkpoint_input import retain_checkpoint, retain_checkpoint_model
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.array_container import open_array_container
 from feedbax.persistence.effective_success import SuccessView
@@ -27,7 +27,7 @@ from feedbax.persistence.canonical_evaluate import (
     BoundEvaluationJobInput, RolloutParameters, evaluation_checkpoint_coordinates,
     exact_evaluation_subject, states_product, states_ref, verify_evaluation_receipt,
 )
-from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
+from feedbax.persistence.canonical_train import StoredTrainBinding
 from feedbax.persistence.evidence import read_execution_evidence, release_staged_evidence, verify_execution_replay
 
 
@@ -257,10 +257,9 @@ def _files(publication: dict) -> dict[str, tuple[str, int]]:
 
 
 def _producer(store: ImmutableArtifactBlobProvider, publication: dict, ref: ContentObjectRef) -> RequestObject:
-    launch = BoundStudioTrainingJobInput.model_validate_json(store.get_object(ref))
-    if (
-        launch.canonical_request is None or launch.request_id != publication["request_id"]
-        or launch.project_id != publication["project_id"] or launch.manifest_root != store.root
+    binding = StoredTrainBinding.model_validate_json(store.get_object(ref))
+    if (binding.request_id, binding.project_id, str(store.root)) != (
+        publication["request_id"], publication["project_id"], publication["manifest_root"],
     ):
         raise ValueError("Checkpoint lacks its canonical Train request")
-    return checkpoint_producer(launch)
+    return binding.request

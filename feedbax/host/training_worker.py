@@ -7,7 +7,6 @@ from dataclasses import asdict, dataclass
 from hashlib import sha256
 import json
 import os
-import re
 import time
 import traceback
 from collections.abc import Callable, Mapping, Sequence
@@ -162,12 +161,6 @@ class _Events:
             data["stopped_checkpoints"] = result.stopped_checkpoints.model_dump(mode="json")
         self.append("result", data, sync=True)
         return int(result.outcome == "failed")
-
-
-def _attempt_root(manifest_root: Path, job_id: str) -> Path:
-    if re.fullmatch(r"[A-Za-z0-9_-]+", job_id) is None:
-        raise ValueError("job id must be a single identifier")
-    return manifest_root / "checkpoints" / job_id
 
 
 def _error(exc: Exception, phase: str) -> dict[str, str]:
@@ -463,7 +456,8 @@ def _run(
     from feedbax.persistence.train_metrics import MetricDelta, latest_metrics as read_latest_metrics, materialize_metrics, read_metric_prefix
     from feedbax.runtime._graph_key_schedule import derive_key
     from feedbax.persistence.canonical_train import (
-        BoundStudioTrainingJobInput, PinnedTrainCheckpoint, read_collected_train_job, resolve_training_request_binding,
+        BoundStudioTrainingJobInput, PinnedTrainCheckpoint, StoredTrainBinding, read_collected_train_job,
+        resolve_training_request_binding, train_attempt_path,
     )
     from feedbax.execution.trial_execution import sample_trial
     from feedbax.tasks.document import TaskParameters
@@ -495,7 +489,7 @@ def _run(
     config = spec.training_config
     target = spec.target_total
     replica_ids = tuple(map(str, range(config.replicates)))
-    checkpoint_root = _attempt_root(manifest_root, job_id)
+    checkpoint_root = train_attempt_path(manifest_root, job_id)
     binding_path = training_binding_path(manifest_root, job_id)
     if launch.checkpoint_input is not None:
         raise ValueError("The Host delivery owns the resolved Train checkpoint input.")
@@ -541,17 +535,18 @@ def _run(
     elif dependencies:
         raise CompletionFileError("Train delivery has an undeclared predecessor.")
 
+    stored = StoredTrainBinding.from_launch(launch)
     if resume is not None and launch.collected_resume is None:
         events.current_phase = "restoring"
-        parent_root = _attempt_root(manifest_root, resume.pointer.run_id)
+        parent_root = train_attempt_path(manifest_root, resume.pointer.run_id)
         if resume.checkpoint_root != parent_root or parent_root == checkpoint_root:
             raise ValueError("Resume source lies outside the original attempt's custody.")
-        parent_binding = BoundStudioTrainingJobInput.model_validate_json((parent_root / "binding.json").read_bytes())
-        if launch.model_dump(exclude={"resume"}) != parent_binding.model_dump(exclude={"resume"}):
+        parent_binding = StoredTrainBinding.model_validate_json((parent_root / "binding.json").read_bytes())
+        if stored.model_dump(exclude={"resume"}) != parent_binding.model_dump(exclude={"resume"}):
             raise ValueError("Resume inputs differ from the original attempt's binding.")
 
     events.current_phase = "binding"
-    write_bytes_atomic(binding_path, launch.model_dump_json(exclude_none=True).encode(), replace=False)
+    write_bytes_atomic(binding_path, canonical_json_v2_bytes(stored.model_dump(mode="json", exclude_none=True)), replace=False)
     binding_sha256 = sha256_file(binding_path)
     events.append("binding", {
         "binding_path": str(binding_path), "binding_sha256": binding_sha256,

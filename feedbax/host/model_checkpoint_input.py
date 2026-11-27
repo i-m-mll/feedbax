@@ -17,7 +17,6 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.checkpoint_publication import checkpoint_model_objects, model_product, read_retained_checkpoint
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.method_checkpoint import method_checkpoint_files
-from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
 
 
 def _publication_files(publication: dict) -> dict[str, tuple[str, int]]:
@@ -41,13 +40,6 @@ def retain_checkpoint(
         transaction=store._store_file(transaction, sha256=digest, size_bytes=size),
         train_binding=store._store_file(launch, sha256=launch_digest, size_bytes=launch_size),
     )
-
-
-def checkpoint_producer(launch: BoundStudioTrainingJobInput) -> RequestObject:
-    canonical = launch.canonical_request
-    if canonical is None:
-        raise ValueError("Checkpoint lacks its canonical Train request")
-    return RequestObject(id=launch.request_id, object=canonical.request, documents=canonical.documents)
 
 
 def retain_checkpoint_model(
@@ -93,7 +85,7 @@ def bind_managed_inputs(
         coordinates=(reference.select.batch,), project=project,
     )
     (publication,) = binding["checkpoint_selection"]["members"]
-    producer = checkpoint_producer(launch)
+    producer = launch.request
     with store._exclusive_lock():
         evidence = retain_checkpoint(store, checkpoint, publication)
         product = retain_checkpoint_model(store, checkpoint, publication, evidence, producer)

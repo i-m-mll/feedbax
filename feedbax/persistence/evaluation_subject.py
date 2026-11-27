@@ -17,7 +17,7 @@ from feedbax.contracts.request_refs import (
     is_synthesized_model_product,
 )
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec, EvaluationRequestSpec
-from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
+from feedbax.persistence.canonical_train import StoredTrainBinding
 from feedbax.contracts.rollout import ROLLOUT_TYPE, RolloutParameters
 from feedbax.contracts.jobs import JobReceipt
 from feedbax.persistence.canonical_evaluate import (
@@ -163,11 +163,10 @@ def evaluation_subject_objects(
             if transaction.clock.completed_updates != spec.target_total:
                 raise ValueError("Best score is detached from its admitted Train execution")
             if receipt.inherited_terminal_checkpoint is not None:
-                launch = BoundStudioTrainingJobInput.model_validate_json(store.get_object(checkpoint.train_binding))
-                resume = launch.resume
+                resume = StoredTrainBinding.model_validate_json(store.get_object(checkpoint.train_binding)).resume
                 if (
                     resume is None or resume.completed_updates != spec.target_total
-                    or (resume.pointer.run_id, resume.pointer.transaction_id, resume.pointer.manifest_sha256)
+                    or (resume.run_id, resume.transaction_id, resume.manifest_sha256)
                     != (checkpoint.occurrence.run_id, checkpoint.occurrence.transaction_id, checkpoint.occurrence.manifest_sha256)
                 ):
                     raise ValueError("Best receipt inherited a different terminal checkpoint")

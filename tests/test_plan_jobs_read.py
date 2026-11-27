@@ -22,7 +22,7 @@ from feedbax.planner.project_plan import RunKey
 from feedbax.host import HostError
 from feedbax.host.job_completion import verify_bound_training_completion
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
+from feedbax.persistence.canonical_train import StoredTrainBinding
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectRevisionConflict
 from tests.support.host import admit, held_until_released, run_job, token, wait_until
@@ -384,10 +384,10 @@ def test_plan_joins_exact_train_attempts_and_receipts_across_reload(host, tmp_pa
             path = canonical_manifest_path("TrainingRunManifest", receipt.manifest_id, root=store)
             raw = path.read_bytes()
             assert sha256(raw).hexdigest() == receipt.manifest_sha256
-            worker_binding = BoundStudioTrainingJobInput.model_validate_json(
+            worker_binding = StoredTrainBinding.model_validate_json(
                 (store / "checkpoints" / attempt_id / "binding.json").read_bytes()
             )
-            assert (worker_binding.project_id, worker_binding.manifest_root) == (opened["project_id"], store)
+            assert worker_binding.project_id == opened["project_id"]
             assert worker_binding.request_id == request_id
             provider = ImmutableArtifactBlobProvider(store)
             assert provider.get_object(worker_binding.canonical_request.request) == request_bytes

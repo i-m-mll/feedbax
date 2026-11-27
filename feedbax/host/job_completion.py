@@ -24,8 +24,11 @@ from feedbax.persistence.checkpoint_selection import selected_coordinates, verif
 from feedbax.persistence.completion import CompletionFileError, completion_file, read_completion_bindings, verify_completion_files
 from feedbax.persistence.canonical_train import (
     BoundStudioTrainingJobInput,
+    StoredTrainBinding,
+    train_attempt_path,
     verify_training_request_binding,
 )
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.method_checkpoint import method_checkpoint_files, read_method_checkpoint_manifest
 from feedbax.plugins.declarations import DistributionSource
 
@@ -43,13 +46,17 @@ class CompletionUnavailable(ValueError):
 
 
 def training_binding_path(root: Path, job_id: str) -> Path:
-    return root / "checkpoints" / job_id / "binding.json"
+    return train_attempt_path(root, job_id) / "binding.json"
+
+
+def read_stored_training_binding(root: Path, attempt: str, digest: str) -> StoredTrainBinding:
+    return StoredTrainBinding.model_validate_json(
+        _read_exact(root, training_binding_path(root, attempt), digest),
+    )
 
 
 def read_training_binding(root: Path, attempt: str, digest: str) -> BoundStudioTrainingJobInput:
-    return BoundStudioTrainingJobInput.model_validate_json(
-        _read_exact(root, training_binding_path(root, attempt), digest),
-    )
+    return read_stored_training_binding(root, attempt, digest).launch(ImmutableArtifactBlobProvider(root))
 
 
 def _read_exact(root: Path, path: Path, digest: str) -> bytes:
@@ -148,7 +155,7 @@ def verify_training_completion(
             raise CompletionFileError("Completion receipt id does not identify this attempt.")
         binding_path = training_binding_path(root, producer_job_id)
         binding_raw = _read_exact(root, binding_path, binding_sha256)
-        if BoundStudioTrainingJobInput.model_validate_json(binding_raw) != launch:
+        if StoredTrainBinding.model_validate_json(binding_raw) != StoredTrainBinding.from_launch(launch):
             raise CompletionFileError("Completion does not match the producer's admitted input.")
         receipt_path = canonical_manifest_path("TrainingRunManifest", expected_id, root=root)
         raw = _read_exact(root, receipt_path, receipt["manifest_sha256"])
