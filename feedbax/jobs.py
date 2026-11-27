@@ -234,6 +234,7 @@ class PlanRunAdmission:
     targets: Collection[RunKey]
     confirmed_trains: Collection[RunKey]
     refused: Mapping[RunKey, str]
+    trains_to_confirm: tuple[RunKey, ...]
 
 
 @dataclass(frozen=True)
@@ -657,7 +658,7 @@ class JobService(PlanJobReader):
             command["reuse_completed"] = True
         if automatic:
             command["automatic"] = True
-        if expanded is not None:
+        if expanded is not None and (tuple(targets) != tuple(run_keys) or expanded.confirmed_trains):
             command["targets"] = [plan_attempt_key(key) for key in targets]
             command["start_trains"] = sorted(plan_attempt_key(key) for key in expanded.confirmed_trains)
         if light:
@@ -669,10 +670,17 @@ class JobService(PlanJobReader):
             command["checkpoint_catalog"] = list(checkpoint_catalog)
         if previous := self._retry(token, project=project, continues=None, command=command, placement=placement):
             return previous
+        if expanded is not None and expanded.trains_to_confirm:
+            raise TrainsUnconfirmed(expanded.trains_to_confirm)
 
-        if reuse_completed and not automatic:
-            for request in directly_selected:
-                self._check_before_run(reviewed, request)
+        if not automatic and (reuse_completed or expanded is not None):
+            reusable = (
+                directly_selected if reuse_completed
+                else _selected_requests(reviewed.plan, set(run_keys) - refused.keys())
+            )
+            for request in reusable:
+                if reuse_completed or request not in directly_selected:
+                    self._check_before_run(reviewed, request)
 
         items = {plan_attempt_key(key): _rejected(plan_attempt_key(key), reason) for key, reason in refused.items()}
         runs = {}
@@ -1432,9 +1440,12 @@ class JobService(PlanJobReader):
         from feedbax.persistence.canonical_evaluate import EvaluationRequestBinding
 
         terminal_inputs = {}
-        for item in candidates if reuse_completed else ():
+        for item in candidates:
             job = item.job
-            if job is not None and job.request.startswith("evaluate:"):
+            if (
+                job is not None and job.request.startswith("evaluate:")
+                and (reuse_completed or job.request not in directly_selected)
+            ):
                 binding = EvaluationRequestBinding.model_validate(job.launch.payload["canonical_request"])
                 checkpoint = binding.checkpoint
                 if isinstance(checkpoint, ProductRef) and isinstance(checkpoint.select, LastMember):

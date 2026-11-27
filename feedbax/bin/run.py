@@ -18,6 +18,7 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
         help="Project declaration file or directory. Use . before selectors for the current project.",
     )
     parser.add_argument("runs", nargs="*", metavar="step[@row][:axis=value,...]")
+    parser.add_argument("--start-trains", action="store_true", help="Confirm starting upstream Trains.")
     parser.add_argument(
         "--label", default=os.environ.get("FEEDBAX_ACTOR_LABEL"),
         help="Label the submission (default: FEEDBAX_ACTOR_LABEL).",
@@ -48,7 +49,7 @@ def _enter_project_environment(root: Path, args: argparse.Namespace, output: Com
     assert not isinstance(environment, StudioRuntime)
     argv = [
         "run", str(args.project_dir), *args.runs, *(("--label", args.label) if args.label is not None else ()),
-        *(("--json",) if args.json else ()),
+        *(("--start-trains",) if args.start_trains else ()), *(("--json",) if args.json else ()),
     ]
     interpreter = str(environment.interpreter)
     os.execve(
@@ -64,9 +65,10 @@ def run_saved_project(args: argparse.Namespace, output: CommandOutput) -> int:
     from feedbax.planner.project_plan import PlannedAnalyzeRun, PlannedRun
     from feedbax.contracts.result_address import ResultAddress, row_names, selects
     from feedbax.host import HostClient, HostError, require_matching_host
-    from feedbax.jobs import JobConflict, JobService
+    from feedbax.jobs import JobConflict, JobService, TrainsUnconfirmed
     from feedbax.plugins.bootstrap import BootstrapError
     from feedbax.project_folder import ProjectFolder, ProjectFolderInvalid, ProjectFolderLocation
+    from feedbax.web.services.project_plan import admit_run_selection, read_settled_project_plan
 
     try:
         root, declaration = locate_text_project(args.project_dir)
@@ -77,8 +79,8 @@ def run_saved_project(args: argparse.Namespace, output: CommandOutput) -> int:
         folders = ProjectFolder(
             root.parent, operations=registries.operations, components=registries.components,
             functions=registries.expression_functions, python_tasks=registries.python_tasks,
-            figure_templates=registries.figure_templates,
-            local_folder=location,
+            figure_templates=registries.figure_templates, training_methods=registries.training_methods,
+            synthesis_methods=registries.synthesis_methods, local_folder=location,
         )
         reviewed = folders.read_plan(location.project_id, revision=None, declaration=declaration)
         if reviewed.plan.diagnostics:
@@ -113,11 +115,15 @@ def run_saved_project(args: argparse.Namespace, output: CommandOutput) -> int:
         host = HostClient(interpreter=Path(sys.executable))
         require_matching_host(host)
         jobs = JobService(host, registries)
-        submission = jobs.admit_plan(
-            folders, reviewed, run_keys=tuple(selected),
-            token=uuid4().hex, actor=StudioSubmissionActor(client="cli", label=args.label),
-            reuse_completed=not args.runs,
+        view = read_settled_project_plan(reviewed, jobs)
+        confirmed = [row.key for row in reviewed.plan.runs if row.kind == "train"] if args.start_trains else []
+        submission = admit_run_selection(
+            view, tuple(selected), folders, jobs, token=uuid4().hex, start_trains=confirmed,
+            rerun_targets=bool(args.runs), actor=StudioSubmissionActor(client="cli", label=args.label),
         )
+    except TrainsUnconfirmed as error:
+        output.error("trains_unconfirmed", f"{error}. Pass --start-trains to start them.", path="/runs", address="/runs")
+        return 2
     except (BootstrapError, HostError, JobConflict, OSError, ProjectFolderInvalid, ProjectReadError) as error:
         output.failure(error, path=args.project_dir)
         return 2

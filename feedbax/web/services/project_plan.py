@@ -40,6 +40,7 @@ from feedbax.contracts.jobs import (
     StudioActivityJob,
     StudioBoundBestSubject,
     StudioJobSubmission,
+    StudioSubmissionActor,
     JobStatus,
     RunAction,
     StudioBestRankGroup,
@@ -139,6 +140,7 @@ from feedbax.jobs import (
     saved_request_status,
 )
 from feedbax.orchestration.session_jobs import ApprovedRowStatus
+from feedbax.project_folder import SavedProjectPlans
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.store_damage import inspect_without_recording
@@ -753,7 +755,7 @@ class RunSelectionRow:
     reason: str | None
 
 
-def _run_producers(row: PlannedRow) -> Iterator[RunKey]:
+def _run_producers(row: PlannedRow | None) -> Iterator[RunKey]:
     if isinstance(row, PlannedRun):
         members = row.inputs.values()
     elif isinstance(row, (PlannedAnalyzeRun, BlockedRow)):
@@ -789,8 +791,8 @@ def run_selection(read: ProjectPlanRead, targets: Collection[RunKey]) -> tuple[R
             visit(producer)
         status = statuses[key]
         reason = status.reason
-        if status.on_run == "cannot" and reason is None:
-            reason = problems.get(key) or (row.problems[0].detail if row.problems else "This row cannot run.")
+        if status.on_run == "cannot":
+            reason = problems.get(key) or (row.problems[0].detail if row.problems else reason)
         rows.append(RunSelectionRow(
             key, status.on_run, key in selected, read.live_target(key, status), status.label, reason,
         ))
@@ -806,31 +808,39 @@ def run_refusals(
 ) -> dict[RunKey, str]:
     refused: dict[RunKey, str] = {}
     for row in rows:
-        if row.action == "cannot":
+        planned = plan.row(row.key)
+        upstream = next((refused[source] for source in _run_producers(planned) if source in refused), None)
+        if upstream is not None:
+            refused[row.key] = upstream
+        elif row.action == "cannot":
             refused[row.key] = row.reason or "This row cannot run."
         elif row.action == "live" and (target != LOCAL_TARGET_ID or row.live_target is not None):
             live = row.live_target or LOCAL_TARGET_ID
             machine = "This Mac" if live == LOCAL_TARGET_ID else (labels or {}).get(live, live)
             refused[row.key] = f"Waiting for {row.label} on {machine}."
-        elif (planned := plan.row(row.key)) is not None:
-            for source in _run_producers(planned):
-                if source in refused:
-                    refused[row.key] = refused[source]
-                    break
     return refused
 
 
 def admit_run_selection(
-    read: ProjectPlanRead, targets: Sequence[RunKey], folders: ProjectFolderService, jobs: JobService, *,
+    read: ProjectPlanRead, targets: Sequence[RunKey], folders: SavedProjectPlans, jobs: JobService, *,
     token: str, start_trains: Collection[RunKey] = (), rerun_targets: bool = False,
+    actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"),
 ) -> StudioJobSubmission:
     selected = run_selection(read, targets)
     labels = {option.profile.id: option.profile.label for option in jobs.execution_targets().targets}
     refused = run_refusals(read.settled.plan, selected, LOCAL_TARGET_ID, labels)
+    keys = tuple(row.key for row in selected)
+    confirmed = set(start_trains).intersection(keys)
+    trains = {row.key for row in read.settled.plan.runs if row.kind == "train"}
+    trains_to_confirm = tuple(
+        row.key for row in selected
+        if row.action == "submit" and not row.target
+        and row.key in trains and row.key not in refused and row.key not in confirmed
+    )
     return jobs.admit_plan(
-        folders, read.settled, run_keys=tuple(row.key for row in selected), token=token,
+        folders, read.settled, run_keys=keys, token=token, actor=actor,
         reuse_completed=not rerun_targets,
-        expanded=PlanRunAdmission(targets, start_trains, refused),
+        expanded=PlanRunAdmission(targets, confirmed, refused, trains_to_confirm),
     )
 
 
