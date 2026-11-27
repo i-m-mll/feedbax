@@ -1,6 +1,6 @@
 import { joinText, referentName, type ShownText } from '@/components/ui/ShownText';
 import type {
-  AddComponent, ComponentDefinition, ModelAddress, ModelPhysicalConnection, RegisteredComponent, ModelRemovedElement, PortElement, PortType, SignalType,
+  AddComponent, ComponentDefinition, DynamicPortPolicy, ModelAddress, ModelPhysicalConnection, RegisteredComponent, ModelRemovedElement, PortElement, PortType, SignalType,
   StoredCompositeComponent, StoredDelayAttachment, StoredGraphInterior, StoredHoldAttachment, StoredInterventionAttachment,
   StoredLeafComponent, StoredModelDocument, StoredModelPorts, StoredModelWire, StoredPhysicalInterior, StoredProbeAttachment,
 } from '@/generated/studioContracts';
@@ -151,8 +151,26 @@ export function newEquations(entry: LibraryEntry & { equations: EquationsDomain 
   };
 }
 
-function signalType(type: PortType | undefined): SignalType {
-  return { base: type?.dtype, shape: type?.shape };
+function signalType(type: PortType): SignalType {
+  return { base: type.dtype, shape: type.shape };
+}
+
+/** The `index`th port a counted dynamic policy generates, labelled by its ordinal as the Service labels it. */
+function generated(policy: DynamicPortPolicy, index: number) {
+  const ordinal = index + (policy.generated_index_origin ?? 0);
+  return {
+    port: policy.generated_name_template!.replace('{index}', String(ordinal)),
+    type: { ...policy.dynamic_port_type, label: `${policy.dynamic_port_type.label} ${index + 1}` },
+  };
+}
+
+/** The ports `definition` registers in `direction`, each with the label the Service registers for it. */
+export function registeredPorts(definition: ComponentDefinition, direction: 'inputs' | 'outputs') {
+  return ((direction === 'inputs' ? definition.input_ports : definition.output_ports) ?? []).map((port) => {
+    const type = definition.port_types?.[direction]?.[port];
+    if (!type) throw new Error(`${definition.name} registers no type for its ${direction} port ${port}`);
+    return { port, type, label: type.label };
+  });
 }
 
 function leafPorts(id: string, component: StoredLeafComponent, definition: ComponentDefinition | undefined): Port[] {
@@ -160,35 +178,36 @@ function leafPorts(id: string, component: StoredLeafComponent, definition: Compo
   const policy = definition.dynamic_port_policy;
   const fields = { ...definition.default_params, ...component.fields };
   return (['input', 'output'] as const).flatMap((direction) => {
-    let names = (direction === 'input' ? definition.input_ports : definition.output_ports) ?? [];
     const types = direction === 'input' ? definition.port_types?.inputs : definition.port_types?.outputs;
     const fixed = (direction === 'input' ? policy?.fixed_input_ports : policy?.fixed_output_ports) ?? [];
+    const registered = (port: string) => {
+      const type = types?.[port];
+      if (!type) throw new Error(`${definition.name} registers no type for its ${direction} port ${port}`);
+      return { port, type };
+    };
+    let ports: { port: string; type: PortType }[] = registeredPorts(definition, `${direction}s`);
     if (policy?.count_mode === 'names') {
       const keys = (direction === 'input' ? policy.input_name_params : policy.output_name_params) ?? [];
-      names = [...new Set<string>([...fixed, ...keys.flatMap((key): string[] => {
+      const named = [...new Set<string>(keys.flatMap((key): string[] => {
         const value = fields[key];
         if (typeof value === 'string') return [value];
         if (!Array.isArray(value)) return [];
         return (value as unknown[]).filter((name): name is string => typeof name === 'string');
-      })])];
+      }))].filter((name) => !fixed.includes(name));
+      ports = [...fixed.map(registered), ...named.map((port) => ({ port, type: types?.[port] ?? { ...policy.dynamic_port_type, label: port } }))];
     } else if (policy?.direction === direction && policy.count_param && policy.generated_name_template) {
       const value = component.port_counts?.[policy.count_param] ?? fields[policy.count_param];
       const count = Array.isArray(value) ? value.length : typeof value === 'number' ? value : policy.minimum_count ?? 0;
-      const template = policy.generated_name_template;
-      names = [...fixed, ...Array.from({ length: count }, (_, index) =>
-        template.replace('{index}', String(index + (policy.generated_index_origin ?? 0))))];
+      ports = [...fixed.map(registered), ...Array.from({ length: count }, (_, index) => generated(policy, index))];
     }
     const grow = direction === 'input' && policy?.direction === 'input' && policy.auto_resize_minimum != null &&
-      policy.generated_name_template ? policy.generated_name_template.replace(
-        '{index}', String(names.length - fixed.length + (policy.generated_index_origin ?? 0)),
-      ) : undefined;
-    return (grow ? [...names, grow] : names).map((port) => {
-      const type = types?.[port] ?? policy?.dynamic_port_type;
-      const kind = type?.kind === 'conserving' ? 'physical' : direction;
+      policy.generated_name_template ? generated(policy, ports.length - fixed.length) : undefined;
+    return (grow ? [...ports, grow] : ports).map(({ port, type }) => {
+      const kind = type.kind === 'conserving' ? 'physical' : direction;
       return {
         end: { owner: 'component', component: id, direction: kind, port },
-        direction: kind, name: grow === port ? studioName('addInput') : port, growing: grow === port,
-        type: kind === 'physical' ? type?.physical_domain ?? '' : signalType(type),
+        direction: kind, name: grow?.port === port ? studioName('addInput') : type.label, growing: grow?.port === port,
+        type: kind === 'physical' ? type.physical_domain ?? '' : signalType(type),
       } satisfies Port;
     });
   }).filter((port, index, all) => port.direction !== 'physical' || all.findIndex((item) =>

@@ -33,3 +33,15 @@ export const seedsByBatches = seed('shared-train-field-seeds-by-batches', {
     return files;
   },
 });
+
+/** The ordinary project, its Train trained by the test plugin's method whose Prices hold a sequence of Knots. */
+export const sequencePrices = seed('shared-train-field-sequence-prices', {
+  bases: () => [canonical('ordinary-files', '2')],
+  files: ([ordinary]) => {
+    const files = thaw(ordinary!);
+    const train = inlineTrain(files);
+    train.method = 'sequence_method.priced';
+    train.settings = { prices: { knots: [0.5, 1] } };
+    return files;
+  },
+});

@@ -398,7 +398,9 @@ def prepare_set_entry_task(project: Project, name: str, command: SetEntryTask, c
     entries = content["entries"]
     if command.entry not in entries:
         raise ProjectFolderInvalid("That Set entry is no longer available.")
-    additions = command.model_dump(mode="json", include={"task_variables", "task_links"}, exclude_none=True)
+    additions = command.model_dump(
+        mode="json", include={"task_variables", "task_links"}, exclude_none=True, exclude_unset=True,
+    )
     entry = SetEntry.model_validate(entries[command.entry] | additions)
     changed = content | {"entries": entries | {command.entry: entry.model_dump(mode="json", exclude_unset=True)}}
     return set_document_write(
