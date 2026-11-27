@@ -117,7 +117,7 @@ def test_curl_placement_publishes_the_ordinary_product_and_can_resume_exactly(tm
 
     product_cohort = documents.product_documents().task.condition_ids
     evaluated = _prepare_model_rollout(
-        documents, RolloutParameters(trials=product_cohort[:1], seed=8), slot, 1,
+        documents, RolloutParameters(trial_set={"kind": "conditions", "ids": product_cohort[:1]}, seed=8), slot, 1,
         seed=3, registry=new_application_registry_bundle(),
     )
     assert evaluated.paired.execution.task.condition_ids == product_cohort

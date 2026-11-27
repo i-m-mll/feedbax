@@ -44,10 +44,13 @@ from feedbax.contracts.task_document import (
     Signal as Signal,
     TaskDocument as TaskDocument,
     ValidationTrial as ValidationTrial,
+    ValidationTrialMember,
+    ValidationTrialProblem,
     Variable as Variable,
 )
 from feedbax.contracts.expression_check import Checked, check, dependency_order, references
 from feedbax.contracts.expression_sequence import structural_integer
+from feedbax.contracts.member_family import FamilyProblem, bind_family_expression, family_reason
 from feedbax.contracts.expression_text import resolve_expression
 from feedbax.expression_compile import Compiled, Inputs, compile_expression
 from feedbax.contracts.expression_registry import FunctionRegistry
@@ -210,8 +213,9 @@ class DocumentTask:
     length_fields: tuple[_Field | None, ...]
     bounds: tuple[int, ...]
     signals: tuple[_Signal, ...]
-    validation_rows: tuple[TaskParameters, ...]
+    validation_rows: TaskParameters
     condition_ids: tuple[str, ...]
+    condition_families: Mapping[str, tuple[str, ...]]
     input_bindings: tuple[tuple[str, str], ...]
     step_counts: tuple[EpochSteps, ...]
     epoch_repeats: tuple[int | None, ...]
@@ -436,20 +440,21 @@ class DocumentTask:
         final, samples = jax.lax.scan(step, state, jnp.arange(self.n_steps))
         return self.finish(parameters, variables, final, samples, {})
 
+    def validation_trial_families(self) -> Mapping[str, tuple[str, ...]]:
+        return self.condition_families
+
     def validation(self, parameters, key) -> Trial | PendingTrial:
-        keys = validation_trial_keys(key, len(self.validation_rows), ids=self.condition_ids)
+        keys = validation_trial_keys(key, len(self.condition_ids) or 1, ids=self.condition_ids)
         return self._sample_rows(self.validation_rows, parameters, key, keys)
 
     def evaluation(self, parameters, key, trial_ids, trial_keys) -> Trial | PendingTrial:
-        indices = trial_indices(trial_ids, self.condition_ids)
-        rows = tuple(self.validation_rows[i] for i in indices)
-        return self._sample_rows(rows, parameters, key, trial_keys)
+        indices = np.asarray(trial_indices(trial_ids, self.condition_ids), dtype=np.intp)
+        batch = jax.tree.map(lambda column: column[indices], self.validation_rows)
+        return self._sample_rows(batch, parameters, key, trial_keys)
 
-    def _sample_rows(self, rows, parameters, key, trial_keys) -> Trial | PendingTrial:
-        if not rows[0].variables and not rows[0].epoch_steps:
+    def _sample_rows(self, batch, parameters, key, trial_keys) -> Trial | PendingTrial:
+        if not batch.variables and not batch.epoch_steps:
             return map_trial_samples(lambda trial_key: self.sample(parameters, key, trial_key), trial_keys, trial_keys)
-        # Pack authored constants on the host so the trace sees one array per field.
-        batch = jax.tree.map(lambda *samples: np.stack(samples), *rows)
         return map_trial_samples(
             lambda item: self.sample(item[0]._replace(fields=parameters.fields), key, item[1]),
             (batch, trial_keys), trial_keys,
@@ -665,7 +670,7 @@ def compile_task(
     fixed_values = {}
     fixed_key = jax.random.key(0) if count_references else None
     fixed = _Prepared(fixed_values, None, None, fixed_key, fixed_key)
-    variable_overrides = set().union(*(row.variables for row in document.validation_trials))
+    variable_overrides = set(document.validation_set_axes).union(*(rule.variables for rule in document.validation_trials))
     def resolve_count(tree, path):
         if sites is not None:
             sites[path] = count_site
@@ -970,75 +975,128 @@ def compile_task(
                 ProblemCode.STRUCTURE, "The Model needs this value at the start of each trial.", ("links", address),
                 model_address=field.address,
             )
-    rows = []
+    try:
+        selections = tuple(document.validation_members())
+        set_choices = document.validation_set_choices()
+    except FamilyProblem as error:
+        problem(ProblemCode.STRUCTURE, family_reason(str(error), error.coordinates),
+                ("validation_trials", error.source_key, *error.path))
+        return tuple(problems)
+    except ValueError as error:
+        problem(ProblemCode.STRUCTURE, str(error), ("validation_trials",))
+        return tuple(problems)
+
+    integer_dtype = np.int64 if jax.config.jax_enable_x64 else np.int32
+    variable_columns: dict[str, list[np.ndarray]] = {}
+    epoch_columns: dict[str, list[np.ndarray]] = {}
+    condition_families: dict[str, list[str]] = {}
+    set_values = {axis: {entry: index for index, entry in enumerate(entries, 1)} for axis, entries in set_choices.items()}
     first = document.validation_trials[0]
-    for row in document.validation_trials:
-        path = ("validation_trials", row.id or 0)
-        if (
-            row.variables.keys() != first.variables.keys()
-            or row.epoch_steps.keys() != first.epoch_steps.keys()
-        ):
+    variable_keys = first.variables.keys() | set_values.keys()
+    epoch_keys = first.epoch_steps.keys() | first.epoch_rules.keys()
+
+    def evaluate_constant(value, expected, path):
+        code = lower(value, expected, Level.RUN, (), path, structural=True)
+        if code is None:
+            return None
+        inputs = Inputs(code.code.parameters, {}, None, None)
+        run = code.code.evaluate_run(inputs)
+        evaluated, _ = code.code.evaluate_step(inputs, code.code.with_trial(inputs, run))
+        sample = np.asarray(evaluated.value)
+        if not np.all(evaluated.defined) or not np.all(np.isfinite(sample)):
+            problem(ProblemCode.STRUCTURE, "A validation trial needs a defined, finite constant.", path)
+            return None
+        return sample
+
+    def evaluate_steps(value, bound, path):
+        try:
+            steps = value if isinstance(value, int) else structural_integer(value)
+            if steps < 0:
+                raise ValueError("Validation epoch step count must be non-negative.")
+        except ValueError as error:
+            problem(ProblemCode.STRUCTURE, str(error), path)
+            return None
+        if steps > bound:
+            problem(ProblemCode.LENGTH_BUDGET, "Validation epoch step count must fit a bounded length.", path)
+            return None
+        return np.asarray(steps, dtype=integer_dtype)
+
+    def validation_column(members: tuple[ValidationTrialMember, ...], value, path, evaluate):
+        reads = tuple(sorted(references(value) & members[0].indices.keys())) if not isinstance(value, int) else ()
+        variants = {}
+        samples = []
+        positions = []
+        for member in members if reads else members[:1]:
+            binding = tuple(member.coordinates[name] for name in reads)
+            if binding not in variants:
+                bound = bind_family_expression(value, {name: member.indices[name] for name in reads}) if reads else value
+                before = len(problems)
+                sample = evaluate(bound)
+                if sample is None:
+                    if member.coordinates and len(problems) > before:
+                        first_problem = problems[before]
+                        problems[before:] = [ValidationTrialProblem.model_validate(first_problem.model_dump() | {
+                            "path": path, "reason": family_reason(first_problem.reason, member.coordinates),
+                            "coordinates": dict(member.coordinates), "expression_reason": first_problem.reason,
+                        })]
+                    return None
+                variants[binding] = len(samples)
+                samples.append(sample)
+            positions.append(variants[binding])
+        if reads:
+            return np.stack(samples)[positions]
+        sample = samples[0]
+        return np.broadcast_to(sample, (len(members), *sample.shape))
+
+    for _, group in groupby(selections, key=lambda member: member.rule.id):
+        members = tuple(group)
+        rule = members[0].rule
+        path = ("validation_trials", rule.id or (members[0].id if set_choices else 0))
+        if rule.over:
+            assert rule.id is not None
+            condition_families[rule.id] = [member.id for member in members if member.id is not None]
+        if rule.variables.keys() | set_values.keys() != variable_keys or rule.epoch_steps.keys() | rule.epoch_rules.keys() != epoch_keys:
             problem(ProblemCode.STRUCTURE, "Validation rows must assign the same fields.", path)
             continue
-        row_values = {}
-        for key, value in row.variables.items():
-            variable = scope.get(key)
-            if key in broken:
+        for axis, values in set_values.items():
+            variable_columns.setdefault(axis, []).append(np.asarray(
+                [values[member.set_entries[axis]] for member in members], dtype=integer_dtype,
+            ))
+        for name, value in rule.variables.items():
+            if name in broken or name in set_values:
                 continue
+            at = (*path, "variables", name)
+            variable = scope.get(name)
             if variable is None or variable.level == Level.STEP:
-                problem(
-                    ProblemCode.OUT_OF_SCOPE,
-                    "Validation needs a run or trial variable.",
-                    (*path, "variables", key),
-                )
+                problem(ProblemCode.OUT_OF_SCOPE, "Validation needs a run or trial variable.", at)
                 continue
-            code = lower(
-                value,
-                variable.type if variable.list_count is None else variable.type.model_copy(
-                    update={"shape": (variable.list_count, *variable.type.shape)}
-                ),
-                Level.RUN,
-                (),
-                (*path, "variables", key),
-                structural=True,
+            expected = variable.type if variable.list_count is None else variable.type.model_copy(
+                update={"shape": (variable.list_count, *variable.type.shape)},
             )
-            if code is not None:
-                literal_inputs = Inputs(code.code.parameters, {}, None, None)
-                run = code.code.evaluate_run(literal_inputs)
-                evaluated, _ = code.code.evaluate_step(literal_inputs, code.code.with_trial(literal_inputs, run))
-                if not np.all(evaluated.defined) or not np.all(np.isfinite(evaluated.value)):
-                    problem(
-                        ProblemCode.STRUCTURE, "A validation trial needs a defined, finite constant.",
-                        (*path, "variables", key),
-                    )
-                else:
-                    row_values[key] = evaluated.value
-        row_steps = {}
-        for key, value in row.epoch_steps.items():
-            epoch_index = indexes.get(key)
+            column = validation_column(members, value, at, lambda value: evaluate_constant(value, expected, at))
+            if column is not None:
+                variable_columns.setdefault(name, []).append(column)
+        for name, value in (rule.epoch_steps | rule.epoch_rules).items():
+            at = (*path, "epoch_steps", name)
+            epoch_index = indexes.get(name)
             if epoch_index is not None and isinstance(document.epochs[epoch_index].end, Until):
-                problem(
-                    ProblemCode.STRUCTURE, "Validation cannot replace a condition-ended epoch with a fixed length.",
-                    (*path, "epoch_steps", key),
-                )
+                problem(ProblemCode.STRUCTURE, "Validation cannot replace a condition-ended epoch with a fixed length.", at)
                 continue
-            if key in unread:
+            if name in unread:
                 continue
-            if (
-                epoch_index is None
-                or lengths[epoch_index] is None
-                or not 0 <= value <= bounds[epoch_index]
-            ):
-                problem(
-                    ProblemCode.LENGTH_BUDGET,
-                    "Validation epoch step count must fit a bounded length.",
-                    (*path, "epoch_steps", key),
-                )
+            if epoch_index is None or lengths[epoch_index] is None:
+                problem(ProblemCode.LENGTH_BUDGET, "Validation epoch step count must fit a bounded length.", at)
                 continue
-            row_steps[key] = jnp.asarray(value)
-        rows.append(TaskParameters(variables=row_values, epoch_steps=row_steps))
+            column = validation_column(members, value, at, lambda value: evaluate_steps(value, bounds[epoch_index], at))
+            if column is not None:
+                epoch_columns.setdefault(name, []).append(column)
     if problems:
         return tuple(problems)
+
+    def compile_columns(columns):
+        return {name: arrays[0] if len(arrays) == 1 else np.concatenate(arrays) for name, arrays in columns.items()}
+
+    validation_rows = TaskParameters(variables=compile_columns(variable_columns), epoch_steps=compile_columns(epoch_columns))
     groups = []
     for span, members in groupby(range(len(epochs)), key=repeat_spans.get):
         members = tuple(members)
@@ -1118,8 +1176,9 @@ def compile_task(
         tuple(lengths[index] for index in instances),
         tuple(bounds[index] for index in instances),
         tuple(signals),
-        tuple(rows),
-        document.condition_ids,
+        validation_rows,
+        tuple(member.id for member in selections if member.id is not None),
+        {key: tuple(ids) for key, ids in condition_families.items()},
         tuple(bindings),
         tuple(counts[index] for index in instances),
         repeat_indices,

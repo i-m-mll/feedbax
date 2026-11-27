@@ -2,6 +2,8 @@
 
 from copy import deepcopy
 
+import pytest
+
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.project_sweep import model_field_path
 from feedbax.contracts.project import Project, diff
@@ -14,21 +16,21 @@ from tests.support.managed_train_fixture import managed_evaluation_step, managed
 # Request identities for the shipped point-mass fixture, with Model defaults filled and keyed Task trials.
 # These witnesses hold the same changes expressed on the Evaluate step or in its Model and Task documents.
 FEE = "train:52d8987cbf9cea9e6706ab37025a8b6d00c1063bd6f73cef8ba46ba0d1f6feec"
-DEFAULT = "evaluate:514c6ccf4b7b76dd3af60b5ed619de36ead2e541e865c933a4597778b5388694"
-FIELD_CHANGED = "evaluate:86580f29b2edcad563ddcdf7af55bd40ee65f0a175b433cb1062137283822774"
-ATTACHMENT_ADDED = "evaluate:4957f6e7585d7c1a725c6ac7e2ce5f84b62f21d9fb750e78402d80859cad7805"
+DEFAULT = "evaluate:3df75616b37814c3233353cf9894dfe2adad20aff59a26d1edda606a29a26cd3"
+FIELD_CHANGED = "evaluate:dc3a7deaeae779907c839bf1db85118a46619a36c9c68cb51dc139954f0989b5"
+ATTACHMENT_ADDED = "evaluate:0d3043d5b9f990e0f1faac92d60f5e812f2d2e359a78a04aa8ddbf1ea706084a"
 # The replacement Task now pairs target_pos by stable ID without a generated override.
-FEWER_CONDITIONS = "evaluate:6bff30ca35c87f7a9c4db2dccc3875a42dc5500005c0c4ead5b6d72d0c5f371d"
+FEWER_CONDITIONS = "evaluate:727af35b67c5ab15a0df5de0dab320288d9ad8efc74b5786f250f2e4f251794e"
 SWEPT_PUSHED = (
     ("trained==347a995705cde9b16ee3a665dede47e6594d0c1158f3809255731f622a8fbe30",
-     "evaluate:489ba0f6bb0478121871baab6c167d474ac28e35dc70474630ac94b9dece99eb"),
+     "evaluate:7cb0a3e667b77c0646b03a5627ff43e48af489d3ad5bfc4ad8658d33edc30de8"),
     ("trained==abb0ffe5124ac74b8d431462660c668b987dd969c5bf76fc07a20894a2b46eea",
-     "evaluate:337ed9ae58ac63a634efda4cd1a0f5c0307aa8b78636602e6975fc617038ce0e"),
+     "evaluate:24148d02532f18d50f7c43d46fe783b4acd63dcf74557ea7143858df38e023b6"),
 )
 NEAREST_SHARED = {
     "fee": "train:f917ec7c972f5c6905bb219c09b774bc7cf919de5cd19b0a9e6654c16ddf20bc",
     "other": FEE,
-    "check": "evaluate:18ba9ba2989d3cc138878c9c0d96605512ad2b16fc769681cfd8ff908fd056ae",
+    "check": "evaluate:ea6b877594456e10f4360a3a55ab5c2d5734679bd064b867dfd76d2419e53f99",
 }
 UNPAIRED_TASK = "Model input 'target_pos' needs a Task signal."
 
@@ -83,6 +85,56 @@ def _plan(data):
 
 def _ids(data):
     return {run.key.step: run.request_id for run in _plan(data).runs}
+
+
+@pytest.mark.parametrize("trial_set", [{"kind": "every_condition"}, {"kind": "conditions", "ids": ["reach"]}])
+def test_plan_and_requests_keep_a_crossed_validation_rule_compact(monkeypatch, trial_set):
+    from feedbax.contracts import _request_codec, request_identity
+    from feedbax.tasks import document as task_runtime
+    from tests.test_document_train_pair import authored_documents, document_project
+
+    compile_expression = task_runtime.compile_expression
+    encode_node = _request_codec.encode
+
+    def measure(draw_end, expected_trials):
+        raw = document_project(authored_documents(), evaluation=True)
+        raw["documents"]["task"]["payload"]["validation_trials"] = {"reach": {
+            "label": "Reach",
+            "over": {"direction": "100..101", "draw": f"100..{draw_end}"},
+            "variables": {"start": "polar(0.1 m, (direction - 100) * 45°)"},
+            "epoch_steps": {"hold": 2},
+        }}
+        raw["documents"]["bank"] = {"label": "Bank", "schema": "feedbax.set_document.v2", "payload": {
+            "entries": {"first": {"label": "First"}, "second": {"label": "Second"}},
+        }}
+        evaluate = raw["steps"]["baseline"]
+        evaluate["set_fields"] = {"bank": {"axis": {"set": "bank"}, "sampling": {"kind": "listed"}}}
+        evaluate["base"]["inline"]["params"]["trial_set"] = trial_set
+        expression_calls = codec_nodes = 0
+
+        def count_expression(*args, **kwargs):
+            nonlocal expression_calls
+            expression_calls += 1
+            return compile_expression(*args, **kwargs)
+
+        def count_node(*args, **kwargs):
+            nonlocal codec_nodes
+            codec_nodes += 1
+            return encode_node(*args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(task_runtime, "compile_expression", count_expression)
+            patch.setattr(_request_codec, "encode", count_node)
+            patch.setattr(request_identity, "encode", count_node)
+            plan = _plan(raw)
+        assert not plan.diagnostics, plan.diagnostics
+        train, evaluate = plan.runs
+        assert (train.kind, evaluate.kind) == ("train", "evaluate")
+        assert len(evaluate.trial_names) == expected_trials
+        return expression_calls, codec_nodes, len(plan.requests[train.request_id]), len(plan.requests[evaluate.request_id])
+
+    small, large = measure(101, 8), measure(227, 512)
+    assert small == large, (small, large)
 
 
 def test_a_change_held_in_a_document_gives_the_ids_of_the_change_stored_on_the_step():
@@ -182,7 +234,8 @@ def test_an_evaluation_keeps_its_subjects_swept_value_under_its_documents_change
         assert checkpoint.role == "checkpoint" and checkpoint.select == LastMember(kind="last")
         paired = trained[checkpoint.request_id].trial_documents
         measured.add(paired.model.interior.components["plant"].fields["mass"])
-        assert request.spec.params["trials"] == list(paired.task.condition_ids)
+        assert request.spec.params["trial_set"] == {"kind": "every_condition"}
+        assert run.evaluation_trials == paired.task.condition_ids
         variation = request.spec.params["variation"]
         assert all("mass" not in edit["path"] for edit in variation)
         (push,) = [edit for edit in variation if edit["path"].startswith("graph.nodes.")]
@@ -294,7 +347,9 @@ def test_a_task_document_replaces_the_subjects_task_unless_it_holds_the_same_con
     assert {run.key.step: run.request_id for run in plan.runs} == {"fee": FEE, "check": FEWER_CONDITIONS}
     request = decode_request(plan.requests[FEWER_CONDITIONS], plan.documents.__getitem__)
     assert request.inputs["subject"][0].reference.request_id == FEE
-    assert request.spec.params["trials"] == list(shorter["validation_trials"])
+    assert request.spec.params["trial_set"] == {"kind": "every_condition"}
+    check = next(run for run in plan.runs if run.key.step == "check")
+    assert check.evaluation_trials == tuple(shorter["validation_trials"])
 
     shorter["validation_trials"] = deepcopy(data["documents"][TASK]["payload"]["validation_trials"])
     del shorter["signals"]["target_pos"]

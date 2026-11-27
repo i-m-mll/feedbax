@@ -102,8 +102,9 @@ def test_managed_plan_resolves_task_owned_trial_ids():
     plan = compile_project(Project.model_validate(raw))
     baseline = next(run for run in plan.runs if run.key.step == "baseline")
     spec = decode_request(plan.requests[baseline.request_id], plan.documents.__getitem__).spec
-    assert spec.params["trials"] == selected
-    assert "trial_set" not in spec.params
+    assert spec.params["trial_set"] == {"kind": "conditions", "ids": selected}
+    assert "trials" not in spec.params
+    assert baseline.evaluation_trials == tuple(selected)
     params["trial_set"]["ids"] = ["does-not-exist"]
     plan = compile_project(Project.model_validate(raw))
     assert not any(run.key.step == "baseline" for run in plan.runs)

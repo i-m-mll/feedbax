@@ -85,7 +85,7 @@ def initial_rollout(tmp_path):
         refs[role], raw = encode_document_input(document)
         store.store_object(raw)
     params = RolloutParameters(
-        trials=task.condition_ids[:2], seed=29, trial_policy="paired", variation=(),
+        trial_set={"kind": "conditions", "ids": task.condition_ids[:2]}, seed=29, trial_policy="paired", variation=(),
         input_bindings={"task-input": "target_pos"},
     )
 
@@ -124,11 +124,12 @@ def placed_trial_rollout(tmp_path):
         refs[role], encoded = encode_document_input(document)
         store.store_object(encoded)
     params = RolloutParameters(
-        trials=documents.task.condition_ids, seed=29, trial_policy="paired", variation=(),
+        trial_set={"kind": "every_condition"}, seed=29, trial_policy="paired", variation=(),
         input_bindings=dict(documents.input_bindings),
     )
-    assert len(params.trials) == 64
-    return store, _prepare_initial_rollout(refs, params, registry=load_application().bundle, store=store)
+    prepared = _prepare_initial_rollout(refs, params, registry=load_application().bundle, store=store)
+    assert len(prepared.member.trials) == 64
+    return store, prepared
 
 
 def test_placed_trial_rollout_program_has_the_same_operation_count_for_eight_and_sixty_four_trials(
@@ -168,8 +169,10 @@ def test_mapped_evaluate_preserves_exact_rollout_values_but_changes_the_recorded
     def scalar_sampling(task, parameters, *, key, trial_ids):
         assert isinstance(task, DocumentTask)
         keys = jnp.stack([derive_key(key, "evaluate-trial", trial) for trial in trial_ids])
-        rows = tuple(task.validation_rows[task.condition_ids.index(trial)] for trial in trial_ids)
-        batch = jax.tree.map(lambda *values: jnp.stack(values), *rows)
+        indices = tuple(task.condition_ids.index(trial) for trial in trial_ids)
+        batch = jax.tree.map(
+            lambda column: jnp.stack([jnp.asarray(column[index]) for index in indices]), task.validation_rows,
+        )
         trials = map_trial_samples(
             lambda item: task.sample(item[0]._replace(fields=parameters.fields), key, item[1]),
             (batch, keys), keys,
@@ -204,8 +207,11 @@ def test_recorded_trial_matches_preview_and_its_weighted_steps_reduce(initial_ro
     objective = objective.model_copy(update={
         "terms": tuple(term.model_copy(update={"weight": ramp}) for term in objective.terms),
     })
+    prepared = prepare(objective_override=objective)
+    assert params.condition_id() == "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+    assert prepared.member.task == "d0bc2f7ab24dfb2abbf18eb272d1b4f32552f637daf0a326a5d2eb7c97c94f11"
     result = _rollouts(
-        prepare(objective_override=objective), params, lambda: False, update_axis=None,
+        prepared, params, lambda: False, update_axis=None,
         computation=EvaluationComputation(store), executables=RolloutExecutables(),
     )
     assert result is not None
@@ -224,7 +230,7 @@ def test_recorded_trial_matches_preview_and_its_weighted_steps_reduce(initial_ro
             assert response.status_code == 200, response.text
             return [TrialRecord.model_validate(row) for row in response.json()["drawn"]["trials"]]
 
-        previews = sample({"evaluation_trials": list(params.trials)})
+        previews = sample({"evaluation_trials": list(prepared.member.trials)})
         (nominal,) = sample({"nominal": True})
 
     def check_weight_on_clock(trial):
@@ -342,7 +348,7 @@ def test_measures_share_post_step_velocity_and_record_its_origin_once(tmp_path):
         refs[role], blob = encode_document_input(document)
         store.store_object(blob)
     params = RolloutParameters(
-        trials=task.condition_ids[:2], seed=29, trial_policy="paired", variation=(),
+        trial_set={"kind": "conditions", "ids": task.condition_ids[:2]}, seed=29, trial_policy="paired", variation=(),
         input_bindings={"target_pos": "target_pos"},
     )
     bundle = load_application().bundle
@@ -368,7 +374,7 @@ def test_measures_share_post_step_velocity_and_record_its_origin_once(tmp_path):
         layout = RecordedTrialLayout.model_validate(recorded.descriptor.attrs["trial_record"])
         assert layout.observations == {addr: field}
         assert not any(name.startswith("/v1/model/output/") for name in recorded.descriptor.variables)
-        for index, trial in enumerate(params.trials):
+        for index, trial in enumerate(prepared.member.trials):
             selection = (0, index)
             restored = read_trial_record(recorded, trial, selection, layout)
             raw_velocity = recorded.data(field, selection)
@@ -512,7 +518,7 @@ def test_equal_rollout_check_preserves_protected_wrapper_staleness(tmp_path, ini
 
 def test_live_checkpoint_preserves_the_replica_coordinate_and_mean(tmp_path):
     store = ImmutableArtifactBlobProvider(tmp_path)
-    params = RolloutParameters(trials=("0",), seed=17, trial_policy="paired", variation=())
+    params = RolloutParameters(trial_set={"kind": "sample", "count": 1}, seed=17, trial_policy="paired", variation=())
     dataset = Dataset.from_arrays(
         {"objective/total": Variable(np.asarray([[[1.0], [3.0]]]), ("update", "replicate", "condition"))},
         coords={
@@ -523,7 +529,7 @@ def test_live_checkpoint_preserves_the_replica_coordinate_and_mean(tmp_path):
     )
     states = publish_dataset(store, dataset)
     member = ResolvedRolloutMember(
-        coordinate=4, model_tree="1" * 64, model="2" * 64, task="3" * 64, trials=params.trials,
+        coordinate=4, model_tree="1" * 64, model="2" * 64, task="3" * 64, trials=("0",),
         replica_ids=("A", "B"),
     )
     point = ScoredEvaluationPoint(

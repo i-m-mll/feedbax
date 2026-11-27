@@ -8,7 +8,6 @@ from fastapi.testclient import TestClient
 from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import ProjectConfiguration
-from feedbax.contracts.request_identity import decode_request
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.test_canonical_evaluate_admission import _save_project
@@ -100,8 +99,7 @@ def test_evaluate_condition_domain_matches_the_accepted_trial_rule(tmp_path, sub
         def trials(plan):
             [run] = [row for row in plan.runs if row.key.step == step]
             assert run.admission_problem is None
-            spec = decode_request(plan.requests[run.request_id], plan.documents.__getitem__).spec
-            return spec.params["trials"]
+            return list(run.evaluation_trials)
 
         every = folders.read_plan(project, revision=None)
         response = client.get(f"{url}/train-runs", params={"revision": every.revision, "window_map": True})

@@ -2468,7 +2468,9 @@ def _collected_train_checkpoint_source(view: SuccessView, result: Success) -> St
 def _verified_evaluation_result(
     job: dict[str, Any], view: SuccessView, *, terminal_receipt: ContentObjectRef | None = None,
 ) -> _VerifiedEvaluation | None:
-    from feedbax.persistence.canonical_evaluate import states_product, states_ref, verify_evaluation_receipt
+    from feedbax.persistence.canonical_evaluate import (
+        read_resolved_evaluation, recorded_rollout_trials, states_product, states_ref, verify_evaluation_receipt,
+    )
 
     try:
         outcome = job.get("outcome") or {}
@@ -2499,7 +2501,7 @@ def _verified_evaluation_result(
             return _verify_stored_evaluation(view.store, success, receipt, manifest_object)
 
         binding, = _pinned_dependencies(job)
-        manifest, params, subject = verify_evaluation_receipt(
+        manifest, _, subject = verify_evaluation_receipt(
             view.store.root, attempt=job["id"], request_id=job["request"], project=job["project"],
             receipt=receipt, binding=binding, manifest_object=manifest_object,
         )
@@ -2515,7 +2517,7 @@ def _verified_evaluation_result(
             manifest_object=manifest_object,
             checkpoint_sources=_selected_checkpoint_sources(job),
             bound_subject=_best_subject(job),
-            trials=params.trials,
+            trials=recorded_rollout_trials(read_resolved_evaluation(view.store, manifest)),
         )
     except (OSError, TypeError, ValueError, KeyError):
         return None
@@ -2527,17 +2529,19 @@ def _verify_stored_evaluation(
     from feedbax.contracts.effective_success import EvaluationSubjectValue
     from feedbax.persistence.evaluation_subject import verify_evaluation_success_evidence
     from feedbax.persistence.canonical_evaluate import (
-        decode_evaluation_manifest, evaluation_checkpoint_coordinates, states_ref,
+        decode_evaluation_manifest, evaluation_checkpoint_coordinates, read_resolved_evaluation,
+        recorded_rollout_trials, states_ref,
     )
 
     verify_evaluation_success_evidence(store, success, verify_bound_closure=False)
-    manifest, params, subject = decode_evaluation_manifest(
+    manifest, _, subject = decode_evaluation_manifest(
         store, store.get_object(manifest_object), manifest_object, success.attempt, success.request.id, receipt,
     )
+    trials = recorded_rollout_trials(read_resolved_evaluation(store, manifest))
     if isinstance(subject, ContentRef) or is_synthesized_model_product(subject):
         return _VerifiedEvaluation(
             receipt, states_ref(manifest), None, "ordinary", manifest_object,
-            trials=params.trials, loaded_model=manifest.loaded_model, model_origin=manifest.model_origin,
+            trials=trials, loaded_model=manifest.loaded_model, model_origin=manifest.model_origin,
         )
     (bound,) = success.inputs["subject"]
     source = bound.evaluation_subject
@@ -2576,7 +2580,7 @@ def _verify_stored_evaluation(
         checkpoint_source=checkpoint_source,
         checkpoint_sources=() if single else checkpoints,
         bound_subject=best,
-        trials=params.trials,
+        trials=trials,
     )
 
 
