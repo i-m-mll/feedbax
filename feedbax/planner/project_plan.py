@@ -1809,6 +1809,13 @@ def _unregistered_component(payload: Payload, components: ComponentRegistry) -> 
     model = payload.get(slot[0])
     if len(slot) == 2:
         model = model.get(slot[1]) if isinstance(model, dict) else None
+    return _unregistered_leaf(model, slot, components)
+
+
+def _unregistered_leaf(
+    model: object, slot: tuple[str, ...], components: ComponentRegistry,
+) -> tuple[str, str] | None:
+    """The dotted path, under ``slot``, and type of the first leaf component of ``model`` that no package registers."""
 
     def walk(owner: object, at: tuple[str, ...]) -> tuple[str, str] | None:
         interior = owner.get("interior") if isinstance(owner, dict) else None
@@ -3662,6 +3669,14 @@ class _Compiler:
                     document_uses |= followed
             else:
                 assert isinstance(subject_ref, InitialModelReference)
+                if (unregistered := _unregistered_leaf(subject_document.payload, ("inputs", "subject"), components)):
+                    place, type_key = unregistered
+                    document, document_path = _payload_document(place, document_ids, {})
+                    return _LoweredRow(None, (ProjectDiagnostic(
+                        ResolutionCode.INVALID_PAYLOAD, place, missing_declaration("component", type_key), key.step,
+                        row=key.row, variant=key.variant, document=document, document_path=document_path,
+                        missing_key=type_key,
+                    ),)), {}
                 source = self.initial_model_source(subject_ref, subject_document, differences)
                 model = source.document
                 differences = ()
