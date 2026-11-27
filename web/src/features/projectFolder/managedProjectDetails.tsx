@@ -134,24 +134,20 @@ export type RecordedTrialRead =
   | { readonly kind: 'empty' }
   | { readonly kind: 'failed'; readonly issue: StudioRegionIssue; readonly retry: () => void };
 
-/**
- * What one replay reads for `showing`: the picked trial; every trial (All); every trial with each condition's Mean for
- * `mean` (Mean). Every reply carries the By and Align the trials offer; Mean's carries its summaries beside every
- * trial's record.
- */
-function replayRequest(showing: TrialShowing, trials: readonly StudioTrialName[], mean: TrialMeanSelection):
-  Pick<StudioSavedEvaluationReplayRequest, 'trial' | 'mean'> {
-  switch (showing.kind) {
-    case 'one': return { trial: trials[showing.index]?.id };
-    case 'all': return { trial: null };
-    case 'mean': return { trial: null, mean };
-  }
+type ReplaySelection = StudioSavedEvaluationReplayRequest['show'];
+
+/** The trial records a replay reads for `showing`: the picked trial, or every trial (All and Mean). */
+function recordsShown(showing: TrialShowing, trials: readonly StudioTrialName[]): ReplaySelection | undefined {
+  if (showing.kind !== 'one') return { kind: 'trials' };
+  const id = trials[showing.index]?.id;
+  return id === undefined ? undefined : { kind: 'trial', id };
 }
 
 /**
  * The trials the saved evaluation recorded as `showing` shows them (the picked one; all of them with their aggregate;
  * all of them with each condition's Mean for `mean`), and their time on the window's playhead: the trial's time, or
- * under Mean the time from Align's epoch.
+ * under Mean the time from Align's epoch. All and Mean read the same records; a changed By or Align reads only the
+ * Mean.
  */
 export function useSavedEvaluationScene(projectId: string, revision: string, evaluation: StudioSavedEvaluationRow | undefined,
   showing: TrialShowing | undefined, mean: TrialMeanSelection, playhead: PlayheadStore, pickedReplicate: number | undefined) {
@@ -164,31 +160,30 @@ export function useSavedEvaluationScene(projectId: string, revision: string, eva
   const chosen = chosenCheckpoint?.jobId === jobId ? chosenCheckpoint?.coordinate : undefined;
   const checkpoint = chosen !== undefined && coordinates?.includes(chosen) ? chosen : coordinates?.[0];
   const all = showing?.kind === 'all';
-  const request = jobId && drawn && showing ? replayRequest(showing, drawn.trials, mean) : undefined;
-  const readable = request?.trial !== undefined && (!evaluation?.checkpoint_series || checkpoint !== undefined);
-  const read = (aggregate: boolean) => ({ signal }: { signal: AbortSignal }) => {
-    if (!evaluation || !jobId || !request) throw new Error('Select a saved Evaluate trial.');
-    return fetchSavedEvaluationReplay(projectId,
-      { revision, key: evaluation.key, job_id: jobId, ...request, checkpoint, aggregate, ...replicate !== undefined && { replicate } }, signal);
-  };
-  const key = ['saved-evaluation-replay', projectId, revision, evaluation?.key, jobId, request?.trial, checkpoint, replicate];
+  const averaging = showing?.kind === 'mean';
+  const shown = jobId && drawn && showing ? recordsShown(showing, drawn.trials) : undefined;
+  const readable = !!shown && (!evaluation?.checkpoint_series || checkpoint !== undefined);
+  const replayKey = replayQueryKey(projectId, revision, evaluation, jobId, checkpoint, replicate);
+  const read = replayReader(projectId, revision, evaluation, jobId, checkpoint, replicate);
+  const meanShown: ReplaySelection = { kind: 'mean', ...mean };
+  const replay = useQuery({ queryKey: [...replayKey, shown], queryFn: read(shown!), enabled: readable });
   // A changed By or Align keeps the Mean drawn, and its fields open, until the new Mean is read.
-  const replay = useQuery({
-    queryKey: request?.mean ? [...key, 'mean', request.mean] : key, queryFn: read(false), enabled: readable,
-    placeholderData: request?.mean ? keepPreviousData : undefined,
+  const averages = useQuery({
+    queryKey: [...replayKey, meanShown], queryFn: read(meanShown), enabled: readable && averaging, placeholderData: keepPreviousData,
   });
-  const aggregate = useQuery({ queryKey: [...key, 'aggregate'], queryFn: read(true), enabled: readable && all });
+  const aggregate = useQuery({ queryKey: [...replayKey, aggregateShown], queryFn: read(aggregateShown), enabled: readable && all });
   const records = replay.data?.drawn.kind === 'trials' ? replay.data.drawn.trials : undefined;
   const picked = records?.[showing && showing.kind !== 'one' ? showing.index : 0];
-  const state: RecordedTrialRead = replay.error
-    ? { kind: 'failed', issue: studioRegionIssue('scene', replay.error), retry: () => { void replay.refetch(); } }
+  const failed = replay.error ?? (averaging ? averages.error : null);
+  const state: RecordedTrialRead = failed
+    ? { kind: 'failed', issue: studioRegionIssue('scene', failed), retry: () => { void replay.refetch(); if (averaging) void averages.refetch(); } }
     : replay.data && records && picked
       ? { kind: 'read', records, picked, stateTime: replay.data.state_time }
       : { kind: replay.isFetching ? 'loading' : 'empty' };
   const batch = aggregate.data?.drawn.kind === 'aggregate' ? aggregate.data.drawn : undefined;
-  const averaged: TrialMean | undefined = request?.mean ? replay.data?.mean ?? undefined : undefined;
-  const meanOptions: TrialMeanOptions | undefined = replay.data?.mean_options ?? undefined;
-  const timeScope = JSON.stringify(['recorded', jobId, request?.mean?.align ?? null]);
+  const averaged: TrialMean | undefined = averaging && averages.data?.drawn.kind === 'mean' ? averages.data.drawn.mean : undefined;
+  const meanOptions: TrialMeanOptions | undefined = replay.data?.mean_options;
+  const timeScope = JSON.stringify(['recorded', jobId, averaging ? mean.align ?? null : null]);
   const replicates = result?.replicates != null && result.replicates > 1 && replicate !== undefined
     ? { count: result.replicates, selected: replicate } : undefined;
   const [time, setTime] = usePlayhead(playhead, timeScope);
@@ -206,6 +201,24 @@ export function useSavedEvaluationScene(projectId: string, revision: string, eva
   };
 }
 
+const aggregateShown: ReplaySelection = { kind: 'aggregate' };
+
+/** The query key of a saved evaluation's replays at `checkpoint` and `replicate`, before the trials they show. */
+function replayQueryKey(projectId: string, revision: string, evaluation: StudioSavedEvaluationRow | undefined,
+  jobId: string | undefined, checkpoint: number | undefined, replicate: number | undefined) {
+  return ['saved-evaluation-replay', projectId, revision, evaluation?.key, jobId, checkpoint, replicate] as const;
+}
+
+/** The read of a saved evaluation's replay of `show` at `checkpoint` and `replicate`. */
+function replayReader(projectId: string, revision: string, evaluation: StudioSavedEvaluationRow | undefined,
+  jobId: string | undefined, checkpoint: number | undefined, replicate: number | undefined) {
+  return (show: ReplaySelection) => ({ signal }: { signal: AbortSignal }) => {
+    if (!evaluation || !jobId) throw new Error('Select a saved Evaluate trial.');
+    return fetchSavedEvaluationReplay(projectId,
+      { revision, key: evaluation.key, job_id: jobId, show, checkpoint, ...replicate !== undefined && { replicate } }, signal);
+  };
+}
+
 /**
  * The Objective terms over every trial the saved evaluation recorded at `checkpoint`: each term's mean value over the
  * trials it covers and the share it covers, when `enabled` and the evaluation has a result.
@@ -216,10 +229,8 @@ export function useRecordedTerms(projectId: string, revision: string, evaluation
   const jobId = result?.job_id;
   const replicate = shownReplicate(pickedReplicate, result?.replicates);
   const query = useQuery({
-    queryKey: ['saved-evaluation-replay', projectId, revision, evaluation?.key, jobId, null, checkpoint, replicate, 'aggregate'],
-    queryFn: ({ signal }) => fetchSavedEvaluationReplay(projectId, {
-      revision, key: evaluation!.key, job_id: jobId!, trial: null, aggregate: true, checkpoint, ...replicate !== undefined && { replicate },
-    }, signal),
+    queryKey: [...replayQueryKey(projectId, revision, evaluation, jobId, checkpoint, replicate), aggregateShown],
+    queryFn: replayReader(projectId, revision, evaluation, jobId, checkpoint, replicate)(aggregateShown),
     enabled: enabled && !!jobId && (!evaluation?.checkpoint_series || checkpoint !== undefined),
   });
   return query.data?.drawn.kind === 'aggregate' ? query.data.drawn.terms ?? {} : undefined;

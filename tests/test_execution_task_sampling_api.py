@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from feedbax.examples import load_shipped_projects
 from feedbax.web.app import create_app
+from tests.support.trial_replay import trial_rows
 from tests.test_document_task_parity import _model_payload, _pair_model, example
 from feedbax.contracts.expression_values import LENGTH, CallValue, NameValue, ValueBase, ValueType
 from feedbax.contracts.model_address import ModelAddress
@@ -53,8 +54,8 @@ def test_sample_task_trials_returns_the_authored_trial(client, expression_functi
     assert result == second.json()
     assert result["task"] == kind
     assert result["n_steps"] == 80
-    assert len(result["drawn"]["trials"]) == 4
-    trial = result["drawn"]["trials"][0]
+    assert len(trial_rows(result["drawn"])) == 4
+    trial = trial_rows(result["drawn"])[0]
     assert len(trial["inputs"]["target_pos"]) == result["n_steps"]
     assert list(trial["inits"].values()) == [trial["variables"]["start"]]
     assert trial["timeline"][0]["start"] == 0
@@ -99,7 +100,7 @@ def test_preview_returns_active_samples_at_the_source_intervention_address(clien
     }]}}
     response = client.post("/api/execution/task-trials/sample", json=payload)
     assert response.status_code == 200, response.text
-    (trial,) = response.json()["drawn"]["trials"]
+    (trial,) = trial_rows(response.json()["drawn"])
     first = next(epoch["start"] for epoch in trial["timeline"] if epoch["epoch"] == "move") + 2
     assert np.flatnonzero(trial["intervention_windows"][address]).tolist() == list(range(first, first + 3))
 
@@ -138,7 +139,7 @@ def test_a_saved_evaluate_sample_uses_its_own_window(tmp_path):
         sampled = studio.post(route, json=body)
         assert sampled.status_code == 200, sampled.text
         assert studio.post(route, json=body | {"revision": "0" * 64}).status_code == 409
-    trial, = sampled.json()["drawn"]["trials"]
+    trial, = trial_rows(sampled.json()["drawn"])
     address = ModelAddress.model_validate(owner | {
         "element": {"kind": "attachment", "id": "pulse", "parent": owner["element"]},
     }).to_text()
@@ -150,7 +151,7 @@ def test_a_binding_problem_does_not_hide_the_trial(client, expression_functions)
     payload["input_bindings"] = {"task-input": "target_vel"}
     response = client.post("/api/execution/task-trials/sample", json=payload)
     assert response.status_code == 200, response.text
-    trial = response.json()["drawn"]["trials"][0]
+    trial = trial_rows(response.json()["drawn"])[0]
     assert trial["inputs"]["target_pos"]
 
 
@@ -163,7 +164,7 @@ def test_a_link_to_a_missing_model_field_does_not_hide_the_trial(client, express
     payload["task"]["links"].append({"model_field": missing, "variable": "start"})
     response = client.post("/api/execution/task-trials/sample", json=payload)
     assert response.status_code == 200, response.text
-    trial = response.json()["drawn"]["trials"][0]
+    trial = trial_rows(response.json()["drawn"])[0]
     assert list(trial["inits"].values()) == [trial["variables"]["start"]]
     assert missing not in trial["inits"]
 
@@ -188,7 +189,7 @@ def test_delayed_reaches_term_applies_where_move_and_target_overlap(client, expr
     )).model_dump(mode="json")
     response = client.post("/api/execution/task-trials/sample", json=payload)
     assert response.status_code == 200, response.text
-    trial = response.json()["drawn"]["trials"][0]
+    trial = trial_rows(response.json()["drawn"])[0]
     (move,) = [cue for cue in trial["timeline"] if cue["epoch"] == "move"]
     expected = [present and move["start"] <= step < move["end"]
                 for step, present in enumerate(trial["present"]["target_pos"])]
@@ -206,7 +207,7 @@ def test_nominal_trial_uses_representative_values_and_the_same_task_timeline(cli
     changed_controls = client.post("/api/execution/task-trials/sample", json=payload | {"seed": 2, "count": 10})
     assert response.status_code == changed_controls.status_code == 200, response.text
     assert response.json() == changed_controls.json()
-    (trial,) = response.json()["drawn"]["trials"]
+    (trial,) = trial_rows(response.json()["drawn"])
     assert trial["id"] == "nominal"
     assert trial["variables"]["start"] == pytest.approx([0.05, 0.075])
     assert trial["variables"]["catch"] is False
@@ -229,7 +230,7 @@ def test_shipped_nominal_reach_has_a_target_apart_from_the_hand(client, kind):
         "nominal": True, "seed": 0, "count": 1,
     })
     assert response.status_code == 200, response.text
-    (trial,) = response.json()["drawn"]["trials"]
+    (trial,) = trial_rows(response.json()["drawn"])
     start, target = (trial["variables"][name] for name in ("start", "target"))
     assert start == pytest.approx([0.05, 0.075])
     assert target == pytest.approx([0.35, 0.075])
@@ -252,7 +253,7 @@ def test_term_preview_distinguishes_compile_problem_from_empty_window(client, ex
         response = client.post("/api/execution/task-trials/sample", json=payload | controls)
         assert response.status_code == 200, response.text
         drawn = response.json()["drawn"]
-        records = [drawn] if drawn["kind"] == "aggregate" else drawn["trials"]
+        records = [drawn] if drawn["kind"] == "aggregate" else trial_rows(drawn)
         for record in records:
             broken = record["terms"]["bad-measure"]
             absent = record["terms"]["valid-without-coverage"]

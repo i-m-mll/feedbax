@@ -1,9 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
-import { sampleTaskTrials } from '@/api/studioAuthoring';
+import { sampleTaskTrials, type TaskTrialSample } from '@/api/studioAuthoring';
 import { studioAccessibleName } from '@/components/activity/studioVocabulary';
 import type {
   StoredModelDocument, StoredTaskDocument, StudioRunTaskTrialSampleRequest, StudioSavedTrainKey, StudioTrialAuthoring,
-  TaskTrialSampleResponse,
 } from '@/generated/studioContracts';
 import { entryKey, type EpochBounds } from './taskModel';
 import type { ShelfTask } from './shelfRows';
@@ -58,7 +57,7 @@ export function shelfTask(view: StudioTrialAuthoring, document: string, objectiv
   };
 }
 
-type Drawn = TaskTrialSampleResponse['drawn'];
+type Drawn = TaskTrialSample['drawn'];
 
 /** The route's answer as `kind`, or the Problems it answered with instead. */
 function drawnAs<Kind extends 'trials' | 'aggregate'>(drawn: Drawn, kind: Kind): Extract<Drawn, { kind: Kind }> | TrialsUnavailable {

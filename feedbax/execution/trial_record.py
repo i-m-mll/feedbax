@@ -7,10 +7,13 @@ from math import prod
 from typing import TYPE_CHECKING
 
 import numpy as np
+from pydantic import JsonValue
+
+from feedbax.contracts._request_codec import same_typed_value
 
 from feedbax.contracts.trial_record import (
     TaskEpochShare, TaskSignalAggregate, TaskTimelineCue, TaskVariableRange, TrialAggregate, TrialRecord,
-    TrialTerm, TrialTermAggregate,
+    TrialRecords, TrialTerm, TrialTermAggregate,
 )
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.task_document import SetInterventionKey
@@ -42,6 +45,40 @@ def trial_record(
         terms=terms,
         intervention_windows={address: mask.tolist() for address, mask in intervention_windows(trial.inputs, document).items()},
     )
+
+
+def shared_trial_records(trials: Sequence[TrialRecord]) -> TrialRecords:
+    """Take the common leaves out of each serialized record, leaving its ID in place."""
+    records = [trial.model_dump(mode="json") for trial in trials]
+    ids = [record.pop("id") for record in records]
+    shared = _take_common_leaves(records)
+    return TrialRecords(
+        kind="trials", shared=shared,
+        trials=[{"id": id, **record} for id, record in zip(ids, records, strict=True)],
+    )
+
+
+def _take_common_leaves(records: list[dict[str, JsonValue]]) -> dict[str, JsonValue]:
+    if not records:
+        return {}
+    shared = {}
+    for key, first in list(records[0].items()):
+        if any(key not in record for record in records[1:]):
+            continue
+        values = [record[key] for record in records]
+        if isinstance(first, dict) and first:
+            if all(isinstance(value, dict) and value for value in values):
+                objects = [value for value in values if isinstance(value, dict)]
+                if common := _take_common_leaves(objects):
+                    shared[key] = common
+                    for record, remaining in zip(records, objects, strict=True):
+                        if not remaining:
+                            del record[key]
+        elif all(same_typed_value(first, value) for value in values[1:]):
+            shared[key] = first
+            for record in records:
+                del record[key]
+    return shared
 
 
 def intervention_windows(inputs: Mapping[str, object], document: TaskDocument | None) -> dict[str, np.ndarray]:

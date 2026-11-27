@@ -8,7 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 from feedbax.contracts.effective_success import EvaluationSubjectValue
-from feedbax.contracts.jobs import JobStatus
+from feedbax.contracts.jobs import JobStatus, ReplayTrial
 from feedbax.contracts.project import Project
 from feedbax.contracts.request_identity import decode_request, effective_binding_id
 from feedbax.contracts.request_refs import BatchMember, BatchSetMember, CheckpointCadence
@@ -23,6 +23,7 @@ from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.contracts.rollout import CannotRun
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
+from tests.support.trial_replay import trial_rows
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_document_train_pair import authored_documents, document_project
 from tests.support.host import admit, held_until_released, job_row, restart, run_job, token, wait_until
@@ -188,9 +189,9 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
             )
         trials = [trial.id for trial in settled.evaluations[by_step[name].key].trials]
         with pytest.raises(CannotRun, match="choose a retained checkpoint"):
-            result.replay(trials[0])
+            result.replay(ReplayTrial(kind="trial", id=trials[0]))
         with pytest.raises(CannotRun, match="absent from the retained set"):
-            result.replay(trials[0], checkpoint=3)
+            result.replay(ReplayTrial(kind="trial", id=trials[0]), checkpoint=3)
         reads = []
         read_slice = ArrayContainerReader.read_unverified_slice
 
@@ -200,12 +201,12 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
 
         with monkeypatch.context() as context:
             context.setattr(ArrayContainerReader, "read_unverified_slice", observed)
-            replay = result.replay(trials[1], checkpoint=4)
+            replay = result.replay(ReplayTrial(kind="trial", id=trials[1]), checkpoint=4)
         selection = (coordinates.index(4), 0, 1)
         assert (position, selection) in reads
         assert all(index == selection for field, index in reads if field not in {"checkpoint", "state_time"})
-        assert replay.drawn.trials[0].id == trials[1]
-        np.testing.assert_allclose(replay.drawn.trials[0].states[replay.position].samples, trajectories[-1][coordinates.index(4), 0, 1])
+        assert replay.drawn.trials[0]["id"] == trials[1]
+        np.testing.assert_allclose(trial_rows(replay.drawn)[0]["states"][replay.position]["samples"], trajectories[-1][coordinates.index(4), 0, 1])
     assert not np.array_equal(trajectories[0][0], trajectories[0][1])
     np.testing.assert_array_equal(trajectories[0], trajectories[1][::-1])
     first, second = effective_bindings
@@ -401,7 +402,7 @@ def test_saved_exact_stopped_checkpoint_is_distinct_from_last(host, tmp_path, mo
     with result.open_states() as dataset:
         assert dataset.data("checkpoint").tolist() == [3]
     trial = settled.evaluations[by_step["exact"].key].trials[0].id
-    assert result.replay(trial).drawn.trials[0].id == trial
+    assert result.replay(ReplayTrial(kind="trial", id=trial)).drawn.trials[0]["id"] == trial
 
     # A Train that finished without update 3: it ran outside the finite gate, which would hold it at 3, before
     # anything read it, so 3 was neither demanded nor on its cadence of 2.

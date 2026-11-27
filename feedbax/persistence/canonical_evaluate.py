@@ -16,7 +16,8 @@ from feedbax.contracts.base import ParentRef, Provenance, StrictModel
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE as STATES_MEDIA_TYPE, REPLICATE_DIM, DatasetProductRef
 from feedbax.contracts.effective_success import TerminalTrainSubject
 from feedbax.contracts.jobs import (
-    JobReceipt, StudioEvaluationCheckpoint, StudioEvaluationCheckpointGap,
+    JobReceipt, ReplayAggregate, ReplayMean, ReplaySelection, ReplayTrial,
+    StudioEvaluationCheckpoint, StudioEvaluationCheckpointGap,
     StudioEvaluationObjectivePoint, StudioEvaluationObjectiveSeries, StudioEvaluationObjectiveTerm,
 )
 from feedbax.contracts.loaded_model import (
@@ -54,7 +55,7 @@ from feedbax.contracts.rollout import (
 from feedbax.contracts.semantic_values import model_state_address, semantic_key
 from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.contracts.trial_clock import TrialMeanSelection
-from feedbax.contracts.trial_record import StudioTrialReplayResponse, TrialAggregate, TrialRecords
+from feedbax.contracts.trial_record import StudioTrialReplayResponse, TrialReplayMean
 from feedbax.persistence.evaluation_trial_records import read_linear_state_track, read_trial_layout, read_trial_record
 from feedbax.persistence.checkpoint_selection import selected_coordinates
 from feedbax.persistence.best_selection import completion_score
@@ -594,16 +595,15 @@ class EvaluationResult:
             yield dataset
 
     def replay(
-        self, trial: str | None = None, *, checkpoint: int | None = None, replicate: int | None = None,
-        aggregate: bool = False,
-        mean: TrialMeanSelection | None = None,
+        self, show: ReplaySelection, *, checkpoint: int | None = None, replicate: int | None = None,
         components: ComponentRegistry | None = None,
     ) -> StudioTrialReplayResponse:
         """Read trial records for one retained replicate and checkpoint."""
         from feedbax.dataset_replicates import select_replicate
+        from feedbax.execution.trial_clock import mean_trial_paths
+        from feedbax.execution.trial_record import aggregate_trials, shared_trial_records
 
-        if mean is not None and trial is not None:
-            raise CannotRun("/mean", "Mean requires all recorded trials")
+        trial = show.id if isinstance(show, ReplayTrial) else None
         with self.open_states() as dataset:
             replicates = dataset.descriptor.dimensions.get(REPLICATE_DIM)
             if replicates is not None:
@@ -656,18 +656,16 @@ class EvaluationResult:
                 records.append(record)
             if position is None and points:
                 position = points[0][0]
-            mean_options = layout.mean_options() if trials else None
-            mean_result = None
-            if mean is not None and mean_options is not None:
-                from feedbax.execution.trial_clock import mean_trial_paths
-
-                mean_result = mean_trial_paths(records, state_time, mean_options, mean)
-
-            drawn: TrialRecords | TrialAggregate = TrialRecords(kind="trials", trials=records)
-            if aggregate:
-                from feedbax.execution.trial_record import aggregate_trials
-
+            mean_options = layout.mean_options()
+            if isinstance(show, ReplayMean):
+                mean_selection = TrialMeanSelection(by=show.by, align=show.align)
+                drawn = TrialReplayMean(
+                    kind="mean", mean=mean_trial_paths(records, state_time, mean_options, mean_selection),
+                )
+            elif isinstance(show, ReplayAggregate):
                 drawn = aggregate_trials(records, n_steps)
+            else:
+                drawn = shared_trial_records(records)
             return StudioTrialReplayResponse(
                 n_steps=n_steps,
                 state_time=state_time.tolist(),
@@ -675,7 +673,6 @@ class EvaluationResult:
                 receipt=self.receipt,
                 drawn=drawn,
                 mean_options=mean_options,
-                mean=mean_result,
             )
 
     def objective_series(self, requested: list[int], *, objective: ObjectiveDocument) -> StudioEvaluationObjectiveSeries:

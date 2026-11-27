@@ -193,13 +193,32 @@ class StudioSavedEvaluationRead(StrictModel):
     job_id: str
 
 
+class ReplayTrial(StrictModel):
+    kind: Literal["trial"]
+    id: str
+
+
+class ReplayTrials(StrictModel):
+    kind: Literal["trials"]
+
+
+class ReplayAggregate(StrictModel):
+    kind: Literal["aggregate"]
+
+
+class ReplayMean(TrialMeanSelection):
+    kind: Literal["mean"]
+
+
+type ReplaySelection = Annotated[
+    ReplayTrial | ReplayTrials | ReplayAggregate | ReplayMean, Field(discriminator="kind"),
+]
+
+
 class StudioSavedEvaluationReplayRequest(StudioSavedEvaluationRead):
-    trial: str | None = None
-    """When absent, select every retained trial at the checkpoint."""
-    aggregate: bool = False
+    show: ReplaySelection
     checkpoint: int | None = Field(default=None, ge=0)
     replicate: int | None = Field(default=None, ge=0)
-    mean: TrialMeanSelection | None = None
 
 
 class StudioEvaluationCheckpoint(StudioTrainCheckpointSource):

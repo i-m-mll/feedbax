@@ -1,6 +1,10 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
-import type { Locator, Page } from '@playwright/test';
-import type { StudioJobSubmission, StudioProjectSnapshot, StudioSavedTrainRuns, StudioTrialReplayResponse, TrialMean } from '../../src/generated/studioContracts';
+import type { Locator, Page, Request, Response } from '@playwright/test';
+import type {
+  StudioJobSubmission, StudioProjectSnapshot, StudioSavedEvaluationReplayRequest, StudioSavedTrainRuns, TrialMean,
+} from '../../src/generated/studioContracts';
+import type { TrialReplay } from '../../src/api/jobs';
+import { replayOf } from './fixtures/replay';
 import { fixture, mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
 import { sceneTrialBatch } from './fixtures/seeds/sceneTrial';
 import { alignMean, pick, showTrials, trialPicker, trialPopup } from './fixtures/controls';
@@ -173,12 +177,27 @@ test('All on a Done evaluation draws every trial\'s path, the picked one heavier
     .toEqual(Array(8).fill(1));
 });
 
+type Shown = StudioSavedEvaluationReplayRequest['show'];
+
+const isReplay = (response: Response | Request) => new URL(response.url()).pathname.split('/').at(-1) === 'evaluate-replay';
+const shownBy = (request: Request) => (request.postDataJSON() as StudioSavedEvaluationReplayRequest).show;
+
 /** The next evaluate-replay reply that answers a Mean request for `align`, with its request. */
 const meanReply = (page: Page, align: string | null) => page.waitForResponse((response) => {
-  if (new URL(response.url()).pathname.split('/').at(-1) !== 'evaluate-replay') return false;
-  const body = response.request().postDataJSON() as { mean?: { align?: string | null } | null };
-  return !!body.mean && (body.mean.align ?? null) === align;
-}).then(async (response) => ({ request: response.request().postDataJSON(), reply: await response.json() as StudioTrialReplayResponse }));
+  if (!isReplay(response)) return false;
+  const show = shownBy(response.request());
+  return show.kind === 'mean' && (show.align ?? null) === align;
+}).then(async (response) => ({ request: response.request().postDataJSON(), reply: await replayOf(response) }));
+
+/** The next evaluate-replay reply that answers a request for every trial. */
+const trialsReply = (page: Page) => page.waitForResponse((response) => isReplay(response) && shownBy(response.request()).kind === 'trials')
+  .then(replayOf);
+
+/** The Mean a reply holds. */
+function meanOf(reply: TrialReplay): TrialMean {
+  if (reply.drawn.kind !== 'mean') throw new Error(`Mean answered ${reply.drawn.kind}.`);
+  return reply.drawn.mean;
+}
 
 /** Each condition's distinct world-frame mean paths, as the Scene draws them once each. */
 const meanPathCount = (mean: TrialMean) => mean.conditions
@@ -202,15 +221,20 @@ test('Mean by condition aligned to an epoch draws one mean path with its spread 
   const oneTrialRows = await rows.evaluateAll((groups) => groups.map((group) => group.getAttribute('aria-label')));
   expect(oneTrialRows.length).toBeGreaterThan(1);
   const opened = meanReply(page, null);
+  const read = trialsReply(page);
   await showTrials(page, 'Mean');
   const { reply: first } = await opened;
-  const options = first.mean_options!;
+  const trials = await read;
+  if (trials.drawn.kind !== 'trials') throw new Error('All trials answered without their records.');
+  expect(first.drawn.kind).toBe('mean');
+  const options = first.mean_options;
   const epoch = options.align.at(-1)!;
   const aligned = meanReply(page, epoch.id);
   await alignMean(page, epochLabels.get(epoch.id)!);
   const { reply } = await aligned;
-  const mean = reply.mean!;
+  const mean = meanOf(reply);
   expect(mean.conditions.length).toBeGreaterThan(1);
+  await expect(scene(page).locator('[data-scene-track]')).toHaveCount(trials.drawn.trials.length);
   await expect(scene(page).locator('[data-scene-mean]')).toHaveCount(meanPathCount(mean));
   await expect(scene(page).locator('[data-scene-spread]')).toHaveCount(meanPathCount(mean));
   await expect(scene(page).locator('[data-scene-layer="bodies"]')).toHaveCount(0);
@@ -223,24 +247,29 @@ test('Mean by condition aligned to an epoch draws one mean path with its spread 
   await expect.poll(() => rows.evaluateAll((groups) => groups.map((group) => group.getAttribute('aria-label')))).toEqual(oneTrialRows);
   for (const name of oneTrialRows.slice(1)) await expect(shelf.getByRole('group', { name: name!, exact: true }).locator('[data-share]')).not.toHaveCount(0);
 
-  if (reply.drawn.kind !== 'trials') throw new Error('Mean answered without the trials.');
-  const records = new Map(reply.drawn.trials.map((record) => [record.id, record]));
+  const records = new Map(trials.drawn.trials.map((record) => [record.id, record]));
   const [address, summary] = Object.entries(mean.conditions[0].states)[0];
   const at = mean.conditions[0].time.findIndex((time) => Math.abs(time) < 1e-9);
   const samples = Object.entries(mean.conditions[0].trials).map(([id, { origin }]) => {
-    const frame = reply.state_time.findIndex((time) => Math.abs(time - origin) < 1e-9);
+    const frame = trials.state_time.findIndex((time) => Math.abs(time - origin) < 1e-9);
     return records.get(id)!.states![address].samples[frame] as number[];
   });
   const reference = [0, 1].map((axis) => samples.reduce((sum, sample) => sum + sample[axis], 0) / samples.length);
   expect(summary.mean[at][0]).toBeCloseTo(reference[0], 9);
   expect(summary.mean[at][1]).toBeCloseTo(reference[1], 9);
 
-  const pooled = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith('/evaluate-replay') &&
-    (response.request().postDataJSON() as { mean?: { by?: string[] } }).mean?.by?.length === 0);
+  const shown: Shown[] = [];
+  page.on('request', (request) => { if (isReplay(request)) shown.push(shownBy(request)); });
+  const pooled = page.waitForResponse((response) => {
+    if (!isReplay(response)) return false;
+    const show = shownBy(response.request());
+    return show.kind === 'mean' && show.by?.length === 0;
+  });
   const byMenu = trialPopup(page).getByRole('group', { name: 'By', exact: true });
   await trialPicker(page).click();
   for (const { id } of options.by) await byMenu.getByRole('checkbox', { name: variableLabels.get(id)!, exact: true }).click();
-  const pooledMean = (await (await pooled).json() as StudioTrialReplayResponse).mean!;
+  const pooledMean = meanOf(await replayOf(await pooled));
+  expect(shown.map(({ kind }) => kind), 'Each By change reads only the Mean').toEqual(options.by.map(() => 'mean'));
   expect(pooledMean.conditions).toHaveLength(1);
   await expect(scene(page).locator('[data-scene-mean]')).toHaveCount(meanPathCount(pooledMean));
 
@@ -271,7 +300,7 @@ test('under Mean a figure draws the Service\'s Mean rendering for the clock\'s B
   expect(oneTrialRows.length).toBeGreaterThan(1);
   const opened = meanReply(page, null);
   await showTrials(page, 'Mean');
-  const epoch = (await opened).reply.mean_options!.align.at(-1)!;
+  const epoch = (await opened).reply.mean_options.align.at(-1)!;
   const aligned = meanReply(page, epoch.id);
   await alignMean(page, epochLabels.get(epoch.id)!);
   await aligned;
