@@ -42,8 +42,16 @@ test('saves and runs managed optimizer and attachment sweeps', { tag: '@round' }
     }
     return values;
   };
-  await enter(rate, 'geomspace(0.001, 0.004, 2)');
-  await expect.poll(async () => (await swept())['learning-rate']).toEqual([0.001, 0.004]);
+  /** Acts, then waits for the project write the action makes, so the next read sees it. */
+  const saving = async (action: () => Promise<unknown>) => {
+    const written = page.waitForResponse((response) =>
+      response.request().method() === 'PATCH' && new URL(response.url()).pathname === projectPath);
+    await action();
+    const response = await written;
+    expect(response.ok(), await response.text()).toBe(true);
+  };
+  await saving(() => enter(rate, 'geomspace(0.001, 0.004, 2)'));
+  expect((await swept())['learning-rate']).toEqual([0.001, 0.004]);
 
   const model = page.getByRole('tabpanel', { name: 'Model', exact: true });
   const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
@@ -64,11 +72,11 @@ test('saves and runs managed optimizer and attachment sweeps', { tag: '@round' }
   await inspector.getByRole('button', { name: 'Factor kind: Value', exact: true }).click();
   await page.getByRole('menuitemradio', { name: 'Sweep', exact: true }).click();
   const factorEdit = fieldResponse(true);
-  await enter(factor, 'linspace(0.5, 1, 2)');
+  await saving(() => enter(factor, 'linspace(0.5, 1, 2)'));
   const prepared = await factorEdit;
   expect(prepared.ok(), await prepared.text()).toBe(true);
   expect((await prepared.json()).problems ?? []).toEqual([]);
-  await expect.poll(async () => Object.entries(await swept()).filter(([axis]) => axis !== 'learning-rate').map(([, values]) => values))
+  expect(Object.entries(await swept()).filter(([axis]) => axis !== 'learning-rate').map(([, values]) => values))
     .toEqual([[0.5, 1]]);
 
   const saved = await save();
