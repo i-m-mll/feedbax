@@ -71,13 +71,11 @@ DECLARATION_ADDRESS = AuthoredFileAddress(kind="declaration", id="declaration")
 class StudioAuthoredFileRevision(StrictModel):
     address: AuthoredFileAddress
     revision: Sha256
-    data: str | None = None
 
 
 class StudioAuthoredDeclaration(StrictModel):
     revision: Sha256
     authored_revision: Sha256
-    data: str
 
 
 class StudioProjectMemberNames(StrictModel):
@@ -149,6 +147,31 @@ class ReplayFileAddress(StrictModel):
 class ReplayDeclarationAddress(StrictModel):
     kind: Literal["declaration"]
     id: Literal["declaration"]
+
+
+class StudioAuthoredFileRead(StrictModel):
+    """The exact revision of an authored file to read."""
+
+    address: ReplayFileAddress | ReplayDeclarationAddress
+    revision: Sha256
+
+
+class StudioAuthoredFilesRead(StrictModel):
+    files: list[StudioAuthoredFileRead] = Field(min_length=1)
+
+
+class StudioAuthoredFile(StudioAuthoredFileRead):
+    data: str
+    """Base64 of the authored bytes whose digest is `revision`."""
+
+
+class StudioAuthoredFiles(StrictModel):
+    files: list[StudioAuthoredFile] = Field(min_length=1)
+
+
+class StudioAuthoredFileRevisionsUnavailable(StrictModel):
+    code: Literal["file_revision_unavailable"]
+    addresses: list[ReplayFileAddress | ReplayDeclarationAddress] = Field(min_length=1)
 
 
 class StudioReplayFile(StrictModel):

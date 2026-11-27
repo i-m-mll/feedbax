@@ -44,6 +44,8 @@ from feedbax.contracts.request_identity import REQUEST_KINDS, decode_request
 from feedbax.contracts.request_specs import DocumentTrainingConfig, DocumentTrainingRequestSpec, TrainContinuation
 from feedbax.contracts.request_refs import LastMember, ProductRef
 from feedbax.contracts.studio_authoring import (
+    AuthoringCatalog,
+    AuthoringRegistry,
     StudioAuthoredDocumentFamily,
     StudioLibraryDocument,
     StudioNamedValueType,
@@ -56,7 +58,7 @@ from feedbax.contracts.studio_authoring import (
     StudioAuthoringNumber,
     StudioAuthoringOption,
     StudioAuthoringOrigin,
-    StudioAuthoringRegistry,
+    StudioAuthoringRegistries,
     StudioAuthoringSource,
     StudioAuthoringSurface,
     StudioClassField,
@@ -68,9 +70,8 @@ from feedbax.contracts.studio_field import FieldResetEdit, TrainFieldRequest, Tr
 from feedbax.contracts.studio_project import AuthoredFileAddress, StudioProjectFilePatch
 from feedbax.contracts.expression_registry import FunctionRegistry
 from feedbax.application.bundle import (
-    COMPONENTS, EXPRESSION_FUNCTIONS, FIGURE_TEMPLATES, OPERATIONS, PYTHON_TASKS, SYNTHESIS_METHODS, TRAINING_METHODS,
+    COMPONENTS, EXPRESSION_FUNCTIONS, OPERATIONS, ApplicationRegistryBundle, BootstrapState,
 )
-from feedbax.application.bundle import BootstrapState
 from feedbax.plugins.declarations import ResolvedDeclaration
 from feedbax.studio.authoring_sweeps import SelectedValues, SweepTarget, FieldSweeps
 from feedbax.studio.class_fields import ClassField, edit_class_sweep
@@ -120,41 +121,88 @@ def _family(
     return StudioAuthoredDocumentFamily(schema_id=schema_id, payload_schema=model.model_json_schema())
 
 
+def _declarations[T](
+    records: Iterable[ResolvedDeclaration[T]], describe: Callable[[T], StudioAuthoringDeclaration],
+) -> AuthoringRegistry[StudioAuthoringDeclaration]:
+    entries = tuple(records)
+    return AuthoringRegistry[StudioAuthoringDeclaration](
+        entries=[describe(record.value) for record in entries], origins=_origins(entries),
+    )
+
+
+def _method_registries(bundle: ApplicationRegistryBundle) -> tuple[
+    AuthoringRegistry[StudioAuthoringDeclaration], AuthoringRegistry[StudioAuthoringDeclaration],
+]:
+    training = _declarations(
+        (bundle.training_methods.declaration_record(key) for key in bundle.training_methods.keys()),
+        lambda method: StudioAuthoringDeclaration(
+            key=method.key,
+            settings_schema=method.settings_model.model_json_schema(),
+            label=method.label or method.key,
+            renamed_from=method.renamed_from,
+        ),
+    )
+    synthesis = _declarations(
+        (bundle.synthesis_methods.declaration_record(key) for key in bundle.synthesis_methods.keys()),
+        lambda entry: StudioAuthoringDeclaration(
+            key=entry.key, label=entry.declaration.label or entry.key,
+            renamed_from=entry.declaration.renamed_from,
+            settings_schema=entry.declaration.settings_model.model_json_schema(),
+            outputs=dict(entry.declaration.outputs),
+        ),
+    )
+    return training, synthesis
+
+
+def _studio_catalog(
+    bundle: ApplicationRegistryBundle,
+    training: AuthoringRegistry[StudioAuthoringDeclaration],
+    synthesis: AuthoringRegistry[StudioAuthoringDeclaration],
+) -> StudioAuthoringCatalog:
+    registries = StudioAuthoringRegistries(
+        training_methods=training,
+        synthesis_methods=synthesis,
+        python_tasks=_declarations(
+            (bundle.python_tasks.declaration_record(key) for key in bundle.python_tasks.keys()),
+            lambda task: StudioAuthoringDeclaration(
+                key=task.key, label=task.label,
+                renamed_from=task.renamed_from, settings_schema=task.parameters.model_json_schema(),
+            ),
+        ),
+        figure_templates=_declarations(
+            (bundle.figure_templates.declaration_record(key) for key in bundle.figure_templates.keys()),
+            lambda entry: StudioAuthoringDeclaration(
+                key=entry.key, label=entry.label,
+                renamed_from=entry.renamed_from, settings_schema=entry.settings_model.model_json_schema(),
+            ),
+        ),
+    )
+    return StudioAuthoringCatalog(
+        step_inputs=step_input_roles(),
+        analyze_inputs=analyze_input_roles(),
+        tasks=_task_catalog(),
+        registries=registries,
+    )
+
+
+def studio_authoring_catalog(state: BootstrapState) -> StudioAuthoringCatalog:
+    return _studio_catalog(state.bundle, *_method_registries(state.bundle))
+
+
 @overload
 def authoring_surface(state: BootstrapState, *, catalog: Literal[False] = False) -> StudioAuthoringSurface: ...
 
 
 @overload
-def authoring_surface(state: BootstrapState, *, catalog: Literal[True]) -> StudioAuthoringCatalog: ...
+def authoring_surface(state: BootstrapState, *, catalog: Literal[True]) -> AuthoringCatalog: ...
 
 
 def authoring_surface(
     state: BootstrapState, *, catalog: bool = False,
-) -> StudioAuthoringSurface | StudioAuthoringCatalog:
+) -> StudioAuthoringSurface | AuthoringCatalog:
     """Describe authored shapes and registry declarations from one bootstrap state."""
     bundle = state.bundle
-    method_records = [bundle.training_methods.declaration_record(key) for key in bundle.training_methods.keys()]
-    methods = [
-        StudioAuthoringDeclaration(
-            key=method.key,
-            settings_schema=method.settings_model.model_json_schema(),
-            label=method.label or method.key,
-            renamed_from=method.renamed_from,
-        )
-        for record in method_records
-        for method in (record.value,)
-    ]
-    synthesis_records = [bundle.synthesis_methods.declaration_record(key) for key in bundle.synthesis_methods.keys()]
-    synthesis_methods = [
-        StudioAuthoringDeclaration(
-            key=entry.key, label=entry.declaration.label or entry.key,
-            renamed_from=entry.declaration.renamed_from,
-            settings_schema=entry.declaration.settings_model.model_json_schema(),
-            outputs=dict(entry.declaration.outputs),
-        )
-        for record in synthesis_records
-        for entry in (record.value,)
-    ]
+    training, synthesis = _method_registries(bundle)
     project_grammar = Project.model_json_schema(by_alias=True)
     train_documents = {
         name: (schema, model.model_json_schema())
@@ -165,7 +213,7 @@ def authoring_surface(
             project_grammar=project_grammar,
             step_payloads={"train": _TRAIN.model_json_schema(), "synthesize": SynthesisStepPayload.model_json_schema()},
             document_schemas=dict(train_documents.values()),
-            training_methods=methods, synthesis_methods=synthesis_methods,
+            training_methods=training.entries, synthesis_methods=synthesis.entries,
         )
 
     documents = {
@@ -180,9 +228,8 @@ def authoring_surface(
         "report": _family(ReportDocument, ReportDocument.model_fields["schema_version"].default),
         "subset": _family(SubsetTerms, "subset"),
     }
-    task_records = [bundle.python_tasks.declaration_record(key) for key in bundle.python_tasks.keys()]
-    figure_records = [bundle.figure_templates.declaration_record(key) for key in bundle.figure_templates.keys()]
-    return StudioAuthoringCatalog(
+    editor = _studio_catalog(bundle, training, synthesis)
+    return AuthoringCatalog(
         project_grammar=project_grammar,
         step_grammar=Step.model_json_schema(by_alias=True),
         step_payloads={
@@ -194,42 +241,28 @@ def authoring_surface(
             for kind in get_args(StepKind.__value__) if kind != "synthesize"
         } | {"synthesize": SynthesisStepPayload.model_json_schema()},
         document_families=documents,
-        step_inputs=step_input_roles(),
-        analyze_inputs=analyze_input_roles(),
-        tasks=_task_catalog(),
+        step_inputs=editor.step_inputs,
+        analyze_inputs=editor.analyze_inputs,
+        tasks=editor.tasks,
         registries={
-            COMPONENTS.family: StudioAuthoringRegistry(
+            **dict(editor.registries),
+            COMPONENTS.family: AuthoringRegistry(
                 entries=[
                     with_model_placement_reason(definition, bundle.components)
                     for definition in sorted(bundle.components.list_all(), key=lambda definition: definition.name)
                 ],
                 origins=_origins(bundle.components.declaration_record(key) for key in bundle.components.names()),
             ),
-            OPERATIONS.family: StudioAuthoringRegistry(
+            OPERATIONS.family: AuthoringRegistry(
                 entries=list(bundle.operations.definitions()),
                 origins=_origins(bundle.operations.resolve(key) for key in bundle.operations.keys()),
             ),
-            EXPRESSION_FUNCTIONS.family: StudioAuthoringRegistry(
+            EXPRESSION_FUNCTIONS.family: AuthoringRegistry(
                 entries=list(bundle.expression_functions.definitions()),
                 origins={},
             ),
-            TRAINING_METHODS.family: StudioAuthoringRegistry(entries=methods, origins=_origins(method_records)),
-            SYNTHESIS_METHODS.family: StudioAuthoringRegistry(
-                entries=synthesis_methods, origins=_origins(synthesis_records),
-            ),
-            PYTHON_TASKS.family: StudioAuthoringRegistry(
-                entries=[
-                    StudioAuthoringDeclaration(
-                        key=task.key, label=task.label,
-                        renamed_from=task.renamed_from, settings_schema=task.parameters.model_json_schema(),
-                    )
-                    for record in task_records
-                    for task in (record.value,)
-                ],
-                origins=_origins(task_records),
-            ),
             **{
-                family: StudioAuthoringRegistry(
+                family: AuthoringRegistry(
                     entries=[
                         StudioAuthoringDeclaration(
                             key=entry.key, label=entry.label, renamed_from=(),
@@ -241,17 +274,6 @@ def authoring_surface(
                 )
                 for family, entries in (("optimizers", OPTIMIZERS), ("schedules", SCHEDULES))
             },
-            FIGURE_TEMPLATES.family: StudioAuthoringRegistry(
-                entries=[
-                    StudioAuthoringDeclaration(
-                        key=entry.key, label=entry.label,
-                        renamed_from=entry.renamed_from, settings_schema=entry.settings_model.model_json_schema(),
-                    )
-                    for record in figure_records
-                    for entry in (record.value,)
-                ],
-                origins=_origins(figure_records),
-            ),
         },
     )
 
