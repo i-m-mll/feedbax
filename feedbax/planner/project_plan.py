@@ -984,6 +984,9 @@ _ROLES = {
     ),
 }
 _ANALYZE_TASK_ROLE = InputRole(required=True, gathers=False, producers=[], documents=["task"], checkpoint_sets=False)
+_EVALUATE_OBJECTIVE_ROLE = InputRole(
+    required=False, gathers=False, producers=[], documents=["objective"], checkpoint_sets=False,
+)
 
 
 def _analyze_role(name: str, declaration: AnalyzeInput) -> _Role | None:
@@ -999,7 +1002,9 @@ def _analyze_role(name: str, declaration: AnalyzeInput) -> _Role | None:
 
 def step_input_roles() -> dict[str, dict[str, InputRole]]:
     """Each step kind's inputs by name, as the planner resolves them."""
-    return {kind: {role.name: role.entry} for kind, role in _ROLES.items()}
+    roles = {kind: {role.name: role.entry} for kind, role in _ROLES.items()}
+    roles["evaluate"]["objective"] = _EVALUATE_OBJECTIVE_ROLE
+    return roles
 
 
 def analyze_input_roles() -> dict[str, InputRole]:
