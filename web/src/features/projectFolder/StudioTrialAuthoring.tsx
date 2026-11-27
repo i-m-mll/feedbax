@@ -1,9 +1,10 @@
 import clsx from 'clsx';
 import { Fragment, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
+import { queryOptions, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import {
   catalogEntries, isExpiredExpressionContext, readStudioTrialAuthoring, readTrialExpressionMenu, useAuthoringCatalog,
 } from '@/api/studioAuthoring';
+import { newestRead } from '@/api/queryClient';
 import { shownError } from '@/api/shownErrors';
 import {
   studioAccessibleName, studioCountOf, studioDefinitionStatus, studioEvaluateValueSource, studioFormat, studioName, evaluateOrigin, type EvaluateOrigin,
@@ -34,10 +35,11 @@ import { partMenuKey } from '@/components/values/partMenu';
 import { humanizeLabel } from '@/components/values/humanizeLabel';
 import type {
   IndexRule, JsonValue, ProjectValueEdit, StoredObjectiveDocument, StoredObjectiveTerm, StudioObjectiveTerm, StudioSavedTrainKey, StudioTrialAuthoring, StudioTrialAuthoringRequest,
-  StudioEvaluateValueSource, StudioTrialField, TrialTermAggregate,
+  StudioEvaluateValueSource, StudioTrialField, TaskStructureChange, TrialTermAggregate,
 } from '@/generated/studioContracts';
 import { authoredPointer } from './authoredEdits';
 import { hasMember } from './memberKeys';
+import { restructured } from './task/restructured';
 import { addressKey } from './model/modelGraph';
 import { BatchTrace, TermTrace, TrialTrace } from './task/SignalTrace';
 import { epochBoundaries, signalAggregate, signalSteps, type TrialShown } from './task/trialSample';
@@ -103,6 +105,11 @@ const trialAuthoringQuery = (project: string, revision: string, run: StudioSaved
   queryFn: ({ signal }) => readStudioTrialAuthoring(project, { revision, run: run! }, signal),
 });
 
+/** Reads the Trial authoring of `run` at `revision` before the step is selected. */
+export function prefetchTrialAuthoring(queries: QueryClient, project: string, revision: string, run: StudioSavedTrainKey) {
+  void queries.prefetchQuery(trialAuthoringQuery(project, revision, run));
+}
+
 export function useTrialAuthoring(
   editor: ProjectEditController, project: string, revision: string, run: StudioSavedTrainKey | undefined,
   enabled: boolean, editable: boolean, scope: TrialChangeScope, confirmRemoval: ConfirmRunRemoval, askStore: AskStore,
@@ -111,11 +118,14 @@ export function useTrialAuthoring(
   const query = useQuery({
     ...trialAuthoringQuery(project, revision, run),
     enabled: enabled && !!run,
-    placeholderData: (previous, previousQuery) => previousQuery?.queryKey[1] === project &&
-      JSON.stringify(previousQuery.queryKey[3]) === JSON.stringify(run) ? previous : undefined,
+    placeholderData: () => newestRead<StudioTrialAuthoring>(queryClient, ['trial-authoring', project],
+      (key) => JSON.stringify(key[3]) === JSON.stringify(run)),
   });
   const { project: authored } = useSyncExternalStore(editor.subscribe, editor.getSnapshot).saved;
-  const data = query.data;
+  /** The structure changes sent and not yet settled, drawn on the task until the service answers or refuses them. */
+  const [sent, setSent] = useState<readonly TaskStructureChange[]>([]);
+  const data = useMemo(() => query.data && sent.length && 'variables' in query.data.task
+    ? { ...query.data, task: restructured(query.data.task, sent) } : query.data, [query.data, sent]);
   /** An Evaluate step's documents change the values it reads; another step's differ from their documents' bases. */
   const view: TrialView | undefined = useMemo(() => {
     if (!data || !run) return undefined;
@@ -151,6 +161,8 @@ export function useTrialAuthoring(
   /** Stores a change, answering with what the service made of it, or why the write was refused. */
   const send = editable && run && query.data ? (name: string, change: Change, removes?: boolean) => {
     const committedFrom = document.activeElement;
+    const drawn = change.kind === 'structure' ? change.changes : [];
+    if (drawn.length) setSent((before) => [...before, ...drawn]);
     return editor.command(async (saved) => {
       const request = { revision: saved.revision, run, change, scope: scope(change) };
       // An edit that reaches beyond the selection waits here, holding later commands, until a store is chosen.
@@ -175,7 +187,9 @@ export function useTrialAuthoring(
         await queryClient.prefetchQuery(trialAuthoringQuery(project, editor.getSnapshot().saved.revision, run));
       }
       return result;
-    }).catch(shownError);
+    }).catch(shownError).finally(() => {
+      if (drawn.length) setSent((before) => before.filter((each) => !drawn.includes(each)));
+    });
   } : undefined;
   const commit: Commit | undefined = send && (async (name, change, removes) => {
     const answer = await send(name, change, removes);

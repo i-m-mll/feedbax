@@ -21,3 +21,15 @@ export function createStudioQueryClient() {
     },
   });
 }
+
+/** The data most recently read by a query under `prefix` that `matches`, drawn while a newer revision's read is pending. */
+export function newestRead<T>(
+  queries: QueryClient, prefix: readonly unknown[], matches: (key: readonly unknown[]) => boolean = () => true,
+): T | undefined {
+  let newest: { at: number; data: T } | undefined;
+  for (const query of queries.getQueryCache().findAll({ queryKey: prefix })) {
+    const { data, dataUpdatedAt } = query.state;
+    if (data !== undefined && matches(query.queryKey) && (!newest || dataUpdatedAt > newest.at)) newest = { at: dataUpdatedAt, data: data as T };
+  }
+  return newest?.data;
+}

@@ -99,7 +99,8 @@ const unlabelledCollections = new Set(['wires']);
 /**
  * The member keys of a project: the key of every keyed member of its documents and steps (components, ports, wires,
  * Task variables, signals, epochs, Set entries, trials, Objective terms, Analysis operations and views, named index
- * values), found as the keys of a collection whose members have a label, and the keys of its documents and steps.
+ * values), found as the keys of a collection whose members have a label, and the keys of its documents and steps. A
+ * named index value with no label is shown by its key, the one key Studio shows, so it is not among them.
  */
 export function memberNames(snapshot: Pick<StudioProjectSnapshot, 'project' | 'composed' | 'variant_names'>) {
   const keys = new Set<string>();

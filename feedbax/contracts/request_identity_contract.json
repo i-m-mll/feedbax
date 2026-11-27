@@ -1659,6 +1659,10 @@
         ]
       }
     },
+    "feedbax.contracts.task_document.SetEntryRef": {
+      "axis": {},
+      "entry": {}
+    },
     "feedbax.contracts.task_document.SetVariableChoices": {
       "entries": {},
       "set": {}
@@ -1681,6 +1685,9 @@
         "absent": null
       },
       "name": {},
+      "set_entry": {
+        "absent": null
+      },
       "type": {},
       "window": {
         "absent": null

@@ -8,6 +8,7 @@ import sys
 
 from fastapi.testclient import TestClient
 
+from tests.support.launcher import OpenedInPlace
 from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web.app import create_app
 from tests.support.environment_project import (
@@ -77,7 +78,9 @@ def test_a_project_without_an_environment_is_told_so(host, tmp_path, monkeypatch
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     folder = write_project(tmp_path / "loose", rollout_project(OPERATION))
     assert not any((directory / "pyproject.toml").exists() for directory in (folder, *folder.parents))
-    with TestClient(create_app(projects_dir=tmp_path / "projects", automatic_run="off", open_folder=folder)) as client:
+    with TestClient(create_app(
+        projects_dir=tmp_path / "projects", automatic_run="off", launcher=OpenedInPlace(folder),
+    )) as client:
         problems = _window_map(client, ProjectFolderLocation.selected(folder).project_id)["window_map"]["problems"]
     (unavailable,) = [problem for problem in problems if problem["code"] == "package_unavailable"]
     assert "pyproject.toml" in unavailable["detail"] and str(folder) in unavailable["detail"]

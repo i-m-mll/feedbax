@@ -2,10 +2,10 @@ import { referentName } from '@/components/ui/ShownText';
 import { createElement } from 'react';
 import { studioName } from '@/components/activity/studioVocabulary';
 import type { ShelfBar, ShelfRow, ShelfSegment } from '@/components/timeline/Shelf';
-import type { NamedElementAddress } from '@/features/projectWindow/elementSelection';
+import type { ElementAddress, NamedElementAddress } from '@/features/projectWindow/elementSelection';
 import { viewGlyphs } from '@/features/projectWindow/ProjectWindow';
-import type { EpochBounds } from './taskModel';
-import { ModelAddressSchema, type Problem, type TrialAggregate, type TrialMean, type TrialRecord } from '@/generated/studioContracts';
+import { entryKey, type EpochBounds } from './taskModel';
+import { ModelAddressSchema, SetInterventionKeySchema, type Problem, type TrialAggregate, type TrialMean, type TrialRecord } from '@/generated/studioContracts';
 import { endedBy, signalSteps } from './trialSample';
 import { addressKey, type ModelIntervention } from '../model/modelGraph';
 
@@ -30,6 +30,8 @@ export interface ShelfTask {
     readonly document: string;
     readonly terms: readonly { readonly id: string; readonly name: string }[];
   };
+  /** The name of each Set entry the trials read, by `entryKey`: a row of an entry's intervention reads it. */
+  readonly entries?: ReadonlyMap<string, { readonly name: string }>;
   /** The Model's interventions, and the Model document whose elements their rows select. */
   readonly interventions?: {
     readonly document: string;
@@ -114,21 +116,29 @@ function termRows(task: ShelfTask, drawn: (term: string) => { bars: ShelfBar[]; 
 }
 
 /**
- * One row per intervention, with the bars `drawn` gives of its steps' mask, keyed by its address: each of the Model's,
- * then each one only the records name, which a run's own Model (a Set entry's) adds.
+ * One row per intervention, with the bars `drawn` gives of its steps' mask, keyed as the records key it: each of the
+ * Model's, then each a Set entry the trials read adds, named by its entry and selecting it, then each other one only
+ * the records name, which a run's own Model (a Set entry's) adds.
  */
 function interventionRows(task: ShelfTask, recorded: readonly string[], drawn: (key: string) => ShelfBar[]): ShelfRow[] {
   const interventions = task.interventions;
   if (!interventions) return [];
-  const known = new Map(interventions.items.map((item) => [addressKey(item.address), item]));
-  const added = [...new Set(recorded)].filter((key) => !known.has(key)).flatMap((key) => {
-    const parsed = ModelAddressSchema.safeParse(JSON.parse(key));
-    return parsed.success && parsed.data.element.kind === 'attachment' ? [[key, { address: parsed.data, name: studioName('intervention') }] as const] : [];
-  });
   const glyph = createElement('span', { 'aria-hidden': true, className: 'shrink-0 text-xs' }, '◇');
-  return [...known, ...added].map(([key, { address, name }]): ShelfRow => ({
-    kind: 'bars', key: `intervention:${key}`, name, glyph, selects: { document: interventions.document, address }, bars: drawn(key),
-  }));
+  const row = (key: string, name: ShelfRow['name'], selects: ElementAddress): ShelfRow =>
+    ({ kind: 'bars', key: `intervention:${key}`, name, glyph, selects, bars: drawn(key) });
+  const known = new Map(interventions.items.map((item) => [addressKey(item.address), item]));
+  const added = [...new Set(recorded)].filter((key) => !known.has(key)).flatMap((key): ShelfRow[] => {
+    const parsed: unknown = JSON.parse(key);
+    const entry = SetInterventionKeySchema.safeParse(parsed);
+    if (entry.success) {
+      const id = entryKey(entry.data.axis, entry.data.entry);
+      return [row(key, referentName(task.entries?.get(id), entry.data.entry), named(task.document, `entry:${id}`))];
+    }
+    const address = ModelAddressSchema.safeParse(parsed);
+    return address.success && address.data.element.kind === 'attachment'
+      ? [row(key, studioName('intervention'), { document: interventions.document, address: address.data })] : [];
+  });
+  return [...[...known].map(([key, { address, name }]) => row(key, name, { document: interventions.document, address })), ...added];
 }
 
 /** The rows one trial's record gives beyond its epochs and signals: each term where it applies, each intervention where it acts. */

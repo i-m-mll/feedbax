@@ -13,7 +13,7 @@ export const memberFamiliesTermsAndTrials = seed('member-families-terms-and-tria
     const [term] = Object.values(objective.terms ?? {});
     objective.terms = { 'effort-k': { ...term!, label: 'Reach effort', over: { k: '0..5' }, weight: 'k + 1' } };
     payloadOf(files, 'simple-reaches-task', taskDocumentSchemaId).validation_trials = { 'reach-grid': {
-      label: 'Reach {direction} {side}',
+      label: 'Reach grid',
       over: { direction: '0..3', side: { side_neg: { value: -1, label: 'Left' }, side_pos: { value: 1, label: 'Right' } } },
       variables: { start: '[0.1 * side, -0.05]', target: '[0.1 * side + 0.1 * direction, 0.2]' },
     } };
@@ -28,7 +28,7 @@ export const memberFamiliesLoads = seed('member-families-loads', {
     const files = thaw(reaches!);
     stepOf(files, 'train').sweep = { axes: { load: { set: 'loads' } } };
     return [...files, rootDocument('loads', setDocumentSchemaId, 'Loads', {
-      entries: { light: { label: 'Light' }, loaded: { label: 'Load {k}', over: { k: '1..3' } } },
+      entries: { light: { label: 'Light' }, loaded: { label: 'Load', over: { k: '1..3' } } },
     })];
   },
 });

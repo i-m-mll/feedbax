@@ -210,13 +210,13 @@ def test_each_inline_step_has_a_parsimonious_file(tmp_path, kind):
         "label": "Sample", "type": {"base": "real"}, "value": None,
     }}}, ("variables", "sample", "value"), "choice({rule})", id="sequence-expression"),
     pytest.param(STORED_TASK_DOCUMENT_SCHEMA_ID, _TASK | {"validation_trials": {"reach": {
-        "label": "Reach {k}", "over": {"k": None},
+        "label": "Reach", "over": {"k": None},
     }}}, ("validation_trials", "reach", "over", "k"), "{rule}", id="trial-family"),
     pytest.param(STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID, {"id": "score", "terms": {"effort": {
         "label": "Effort", "measure": "k", "over": {"k": None},
     }}}, ("terms", "effort", "over", "k"), "{rule}", id="objective-family"),
     pytest.param(SET_DOCUMENT_SCHEMA_ID, {"entries": {"shift": {
-        "label": "Shift {k}", "over": {"k": None},
+        "label": "Shift", "over": {"k": None},
     }}}, ("entries", "shift", "over", "k"), "{rule}", id="set-family"),
 ])
 def test_rule_storage_grows_only_with_count_digits(tmp_path, schema, payload, path, expression, sequence):
