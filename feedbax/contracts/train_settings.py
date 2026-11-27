@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from copy import copy
 from functools import cache, partial
-from types import UnionType
-from typing import TYPE_CHECKING, Annotated, Protocol, TypeAliasType, Union, get_args, get_origin
+from types import NoneType, UnionType
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol, TypeAliasType, Union, get_args, get_origin
 
 from pydantic import (
     BaseModel, JsonValue, ValidationError, ValidationInfo, ValidatorFunctionWrapHandler,
@@ -124,6 +124,59 @@ def validate_train_settings(model: type[BaseModel], raw: JsonValue) -> BaseModel
             raise
     expanded = authored.model_validate(raw, context=_LOWER_SEQUENCE_RULES, extra="forbid")
     return model.model_validate(expanded.model_dump(exclude_unset=True), by_name=True, extra="forbid")
+
+
+def _members(annotation: Any) -> tuple[Any, ...]:
+    """A union's members other than None; any other annotation alone."""
+    if get_origin(annotation) not in (Union, UnionType):
+        return (annotation,)
+    return tuple(_bare(member) for member in get_args(annotation) if member is not NoneType)
+
+
+def _tagged(member: Any, part: str) -> bool:
+    """Whether ``part`` is the value of one of the class ``member``'s fixed fields: its tag in a discriminated union."""
+    return isinstance(member, type) and issubclass(member, BaseModel) and any(
+        get_origin(_bare(field.annotation)) is Literal and part in get_args(_bare(field.annotation))
+        for field in member.model_fields.values()
+    )
+
+
+def _label(member: Any) -> str:
+    """The label pydantic gives a member of a plain union, for the members it labels by their type."""
+    return member.__name__ if isinstance(member, type) else str(member).removeprefix("typing.")
+
+
+def settings_error_path(model: type[BaseModel], loc: tuple[int | str, ...]) -> tuple[str, ...]:
+    """The path below the settings of the value a validation error of ``model`` is about.
+
+    Pydantic's ``loc`` also names the member of a union it validated against, by its tag in a discriminated union and
+    by a label of its type otherwise. Those segments name no setting, so the path leaves them out. A number sequence is
+    one setting, so the path ends at it.
+    """
+    path: list[str] = []
+    annotation: Any = model
+    for part in map(str, loc):
+        members = _members(_bare(annotation))
+        if len(members) > 1:
+            annotation = next((member for member in members if _tagged(member, part) or _label(member) == part), None)
+            continue
+        annotation = members[0]
+        path.append(part)
+        if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+            field = annotation.model_fields.get(part)
+            annotation = field.annotation if field is not None else None
+        elif get_origin(annotation) in (list, Sequence):
+            annotation = get_args(annotation)[0] if get_args(annotation) else None
+        elif get_origin(annotation) is tuple:
+            args = [arg for arg in get_args(annotation) if arg is not Ellipsis]
+            annotation = args[0] if args else None
+        elif get_origin(annotation) in (dict, Mapping):
+            annotation = get_args(annotation)[1] if get_args(annotation) else None
+        else:
+            annotation = None
+        if any(map(_number_sequence, _members(_bare(annotation)))):
+            break
+    return tuple(path)
 
 
 def normalize_train_method[MethodT: TrainMethodSettings](
