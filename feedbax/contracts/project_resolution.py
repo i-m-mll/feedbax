@@ -16,7 +16,6 @@ from pydantic_core import to_json, to_jsonable_python
 from feedbax.contracts.base import sha256_bytes
 from feedbax.contracts.expression_values import TextSpan
 from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID, is_figure_document_pin
-from feedbax.contracts.graph import GraphSpec
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.loaded_model import ImportedModelSource
@@ -261,7 +260,6 @@ class LoadedModelRead:
 class ResolvedImportedModel:
     model: ModelDocument
     replica_ids: tuple[str, ...]
-    graph: GraphSpec
 
 
 _NOT_AN_INPUT = {"input": False}

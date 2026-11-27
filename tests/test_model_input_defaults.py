@@ -350,7 +350,9 @@ def test_method_driven_input_defaults_overrides_and_native_evaluate(driven_port_
     np.testing.assert_array_equal(rollout(replay.paired, replay.graph)[0], expected)
 
 
-@pytest.mark.parametrize("source_binding", ["method", "train-task", "evaluate-task", "loaded-model"])
+@pytest.mark.parametrize("source_binding", [
+    "method", "train-task", "evaluate-task", "loaded-model-defaulted", "loaded-model-fed",
+])
 def test_placed_evaluate_uses_its_tasks_binding_of_a_defaulted_input(driven_port_project, source_binding, tmp_path):
     registry, raw, train, train_task, _, signal = driven_port_project
     if source_binding != "method":
@@ -358,9 +360,10 @@ def test_placed_evaluate_uses_its_tasks_binding_of_a_defaulted_input(driven_port
         train["method"] = "feedbax.supervised_gradient"
     signal["cells"]["move"]["value"] = "[0.4, 0.15]"
     check_task = deepcopy(train_task)
-    if source_binding in {"train-task", "loaded-model"}:
+    check_feeds_input = source_binding in {"evaluate-task", "loaded-model-fed"}
+    if source_binding in {"train-task", "loaded-model-defaulted"}:
         train_task["signals"]["target_pos"] = signal
-    elif source_binding == "evaluate-task":
+    elif check_feeds_input:
         check_task["signals"]["target_pos"] = signal
 
     store = ImmutableArtifactBlobProvider(tmp_path)
@@ -411,7 +414,8 @@ def test_placed_evaluate_uses_its_tasks_binding_of_a_defaulted_input(driven_port
     check = raw["steps"]["check"] = managed_evaluation_step("train")
     placement = {"axis": {"set": "bank"}, "sampling": {"kind": "listed"}}
     check["set_fields"] = {"perturbation": placement}
-    if source_binding == "loaded-model":
+    loaded_subject = source_binding in {"loaded-model-defaulted", "loaded-model-fed"}
+    if loaded_subject:
         archive = ImportedModelSource(
             kind="imported", model=store.store_object(encode_imported_model_document(source.model)),
             weights=weights.tree, encoding=weights.encoding,
@@ -433,11 +437,13 @@ def test_placed_evaluate_uses_its_tasks_binding_of_a_defaulted_input(driven_port
     assert not row.problems, row.problems
     run = next(run for run in plan.runs if run.key == row.key)
     assert not run.admission_problem, run.admission_problem
+    if source_binding == "loaded-model-defaulted":
+        assert run.request_id == "evaluate:6e840afb33dda96e0730ebf7842c7e9b2a9cb52f3bcce5d4452005121dcaf760"
     decoded = decode_request(plan.requests[run.request_id], plan.documents.__getitem__)
     assert isinstance(decoded.spec, EvaluationRequestSpec)
     params = RolloutParameters.model_validate(decoded.spec.params)
     assert any(edit.path == "graph.input_ports" for edit in params.variation)
-    if source_binding == "loaded-model":
+    if loaded_subject:
         refs = {role: members[0].reference for role, members in decoded.inputs.items()}
         for ref in refs.values():
             store.store_object(plan.documents[ref.sha256])
@@ -464,7 +470,7 @@ def test_placed_evaluate_uses_its_tasks_binding_of_a_defaulted_input(driven_port
         )
         return observed.history["position"]
 
-    assert ("target_pos" in replay.graph.input_ports) == (source_binding == "evaluate-task")
+    assert ("target_pos" in replay.graph.input_ports) == check_feeds_input
     np.testing.assert_array_equal(readout(replay.graph), values)
     np.testing.assert_array_equal(
         trace(replay.paired, replay.graph), trace(expected, use_weights(expected.executable.graph, values)),

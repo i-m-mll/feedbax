@@ -51,7 +51,7 @@ def imported_model_reader(store_path: Path) -> Callable[[LoadedModelRead], Resol
 
 def resolve_imported_model(store: ImmutableArtifactBlobProvider, source: ImportedModelSource) -> ResolvedImportedModel:
     model, tree = read_imported_model(store, source)
-    return ResolvedImportedModel(model, tuple(replica.descriptor.id for replica in tree.replicas), tree.graph)
+    return ResolvedImportedModel(model, tuple(replica.descriptor.id for replica in tree.replicas))
 
 
 def read_imported_model(

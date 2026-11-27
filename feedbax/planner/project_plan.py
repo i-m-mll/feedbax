@@ -3807,7 +3807,6 @@ class _Compiler:
         followed = frozenset()
         replica_ids = ()
         pinned = None
-        source_graph = None
         try:
             if resolved.payload.get("evaluation_type") != ROLLOUT_TYPE:
                 raise ValueError("An initial Model subject requires a rollout Evaluate")
@@ -3819,7 +3818,6 @@ class _Compiler:
                 assert isinstance(source, ImportedModelSource)
                 imported = self.read_imported_model(subject_ref, subject_document, source)
                 model, replica_ids = imported.model, imported.replica_ids
-                source_graph = imported.graph
                 pinned = model
                 navigation = LoadedModelDocument.model_validate(subject_document.payload).model
                 if (
@@ -3913,8 +3911,7 @@ class _Compiler:
                 runtime_model, task, components, functions,
                 python_tasks=tasks, input_bindings=settings.input_bindings, keyed_root_ports=True,
             )
-            if source_graph is None and not isinstance(paired, tuple):
-                source_graph = paired.lowered.graph
+            source_graph = None if isinstance(paired, tuple) else paired.lowered.graph
             condition_origins = {}
             if fields or differences or effective_model != model:
                 payload, attached = self.evaluate_model_variation(
