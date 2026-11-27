@@ -84,7 +84,7 @@ export type ModelEdgeData = {
     id: string; label: string; description: string; mark: string; delay: boolean; select(): void; drag?: ModelLocation;
     /**
      * The output whose signal a delay's Initial reads at the trial's start: its card and handle, and its name, which a stub
-     * under the delay's square shows. The line from the output is drawn while the delay is selected.
+     * under the delay's square shows. While the delay is selected the line from the output is drawn in the stub's place.
      */
     initial?: { card: string; handle: string; name: string; drawn: boolean };
     ghost?: boolean; change?: ChangeMarkProps;
@@ -336,7 +336,7 @@ const Wire = memo(function Wire({ id, data, type, source, target, sourceX, sourc
   });
   const initialPath = initialFrom && (() => {
     const [x, y] = initialFrom.split(',').map(Number);
-    return getBezierPath({ sourceX: x, sourceY: y, sourcePosition: Position.Right, targetX: mid.x, targetY: mid.y + 17, targetPosition: Position.Bottom })[0];
+    return getBezierPath({ sourceX: x, sourceY: y, sourcePosition: Position.Right, targetX: mid.x, targetY: mid.y + 9, targetPosition: Position.Bottom })[0];
   })();
   /** Solid from the source to the delay's square, dashed from it to the target. */
   const dash = delayed && place
@@ -375,7 +375,7 @@ const Wire = memo(function Wire({ id, data, type, source, target, sourceX, sourc
             onPointerDown={attachment.drag ? (event) => carry(event, attachmentCarry, { wire: id, attachment }) : undefined}
             onClick={(event) => { event.stopPropagation(); attachment.select(); }}>{attachment.mark}</Button>
           {attachment.change && <ChangeMark {...attachment.change} />}
-          {attachment.initial && <span className="studio-model-delay-start">{attachment.initial.name}</span>}
+          {attachment.initial && !attachment.initial.drawn && <span className="studio-model-delay-start">{attachment.initial.name}</span>}
         </span>)}
       </div>
     </EdgeLabelRenderer> : null}
