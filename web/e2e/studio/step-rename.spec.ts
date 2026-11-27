@@ -2,13 +2,13 @@ import { expect, test, jobTimeout } from './fixtures/studio';
 import type { Locator, Page } from '@playwright/test';
 import type { StudioJobSubmission, StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
-import { mappedStep, replacingStep, stepKeys, storedStep } from './fixtures/stored';
+import { replacingStep, stepKeys, storedStep } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
 const runs = (page: Page) => page.getByRole('table', { name: 'Runs', exact: true });
 
-test('renaming a Train step labels it, changing its key keeps its runs and its Evaluate reader Done, and one Undo restores it', { tag: '@round' }, async ({ page, request, studio }) => {
+test('renaming a Train step labels it, keeps its runs and its Evaluate reader Done, and one Undo restores it', { tag: '@round' }, async ({ page, request, studio }) => {
   const projectId: string = JSON.parse(await runProjectFixture(
     'web.e2e.studio.fixtures.canonical_evaluate', 'seed-step-rename', studio.home, 'step-rename',
   ));
@@ -72,34 +72,6 @@ test('renaming a Train step labels it, changing its key keeps its runs and its E
   expect(await statuses()).toEqual({ train: 'succeeded', baseline: 'succeeded' });
   await command('Undo');
   await expect.poll(async () => (await saved()).project).toEqual(before.project);
-
-  await mapStep(page, 'train').click({ button: 'right' });
-  await page.getByRole('menuitem', { name: 'Change Key', exact: true }).click();
-  const key = page.getByRole('complementary', { name: 'Inspector', exact: true })
-    .getByRole('textbox', { name: 'Change Key Train', exact: true });
-  await expect(key).toBeFocused();
-  await key.fill('fit');
-  await key.press('Enter');
-
-  await expect.poll(async () => stepKeys(await saved()).sort()).toEqual(['baseline', 'fit']);
-  const renamed = await saved();
-  expect(renamed.file_revisions.filter(({ address }) => address.kind === 'step').map(({ address }) => address.id).sort())
-    .toEqual(['baseline', 'fit']);
-  expect(storedStep(renamed, 'fit')?.group).toBe('fitting');
-  expect((await mappedStep(request, projectPath, renamed.revision, 'baseline')).inputs.find(({ id }) => id === 'subject')?.source_step_id)
-    .toBe('fit');
-  expect(renamed.presentation?.steps).toEqual({ fit: before.presentation!.steps!.train });
-  expect(await statuses()).toEqual({ fit: 'succeeded', baseline: 'succeeded' });
-  await expect(runs(page).getByText('Done', { exact: true })).toBeVisible();
-  await mapStep(page, 'baseline').click();
-  await expect(runs(page).getByText('Done', { exact: true })).toBeVisible();
-
-  await command('Undo');
-  await expect(mapStep(page, 'train')).toBeFocused();
-  const restored = await saved();
-  expect(restored.project).toEqual(before.project);
-  expect(restored.presentation).toEqual(before.presentation);
-  expect(await statuses()).toEqual({ train: 'succeeded', baseline: 'succeeded' });
 
   await mapStep(page, 'train').click();
   await command('Rename Step Train');

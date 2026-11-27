@@ -1,6 +1,7 @@
 """A warm worker serves deliveries one after another until a retirement rule ends it."""
 
 from pathlib import Path
+import sys
 
 import pytest
 
@@ -74,7 +75,7 @@ def test_reused_worker_trains_the_same_checkpoints_as_a_fresh_one(reusing_host, 
     earlier = train(reusing_host, "earlier")
     reused = train(reusing_host, "reused")
     monkeypatch.setenv(FRESH_WORKERS_ENV, "1")
-    fresh = train(HostClient(private_hosts / "fresh"), "fresh")
+    fresh = train(HostClient(private_hosts / "fresh", interpreter=Path(sys.executable)), "fresh")
     assert reused["worker_pid"] == earlier["worker_pid"] and reused["delivery"] == 1
     assert fresh["worker_pid"] != reused["worker_pid"]
     assert blobs("reused") and blobs("reused") == blobs("fresh")

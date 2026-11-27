@@ -18,7 +18,7 @@ function submitted(page: Page, path: string) {
     response.request().method() === 'POST' && new URL(response.url()).pathname === path);
 }
 
-test('the slot header switches, creates, duplicates, renames and re-keys a step\'s documents in place, and Activity follows a run\'s label', { tag: '@round' }, async ({ page, request }) => {
+test('the slot header switches, creates, duplicates, and renames a step\'s documents in place, and Activity follows a run\'s label', { tag: '@round' }, async ({ page, request }) => {
   const { snapshot, projectPath, configuration } = await seedManagedProject(request, await fixture('history-files'));
   const runsPath = `${projectPath}/train-runs`;
   const table = page.getByRole('table', { name: 'Runs' });
@@ -117,7 +117,6 @@ test('the slot header switches, creates, duplicates, renames and re-keys a step\
   await page.keyboard.press('End');
   await page.keyboard.press('ArrowUp');
   await page.keyboard.press('ArrowUp');
-  await page.keyboard.press('ArrowUp');
   await expect(objectiveMenu.getByRole('menuitem', { name: 'New', exact: true })).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(rename).toBeFocused();
@@ -135,7 +134,6 @@ test('the slot header switches, creates, duplicates, renames and re-keys a step\
   const menu = await openMenu('Model');
   await expect(menu.getByRole('menuitemradio')).toHaveText(['Point mass']);
   await page.keyboard.press('End');
-  await page.keyboard.press('ArrowUp');
   await expect(menu.getByRole('menuitem', { name: 'Rename', exact: true })).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(rename).toBeFocused();
@@ -145,7 +143,6 @@ test('the slot header switches, creates, duplicates, renames and re-keys a step\
   const requests = (await rows()).rows.map(({ request_id }) => request_id);
   await openMenu('Model');
   await page.keyboard.press('End');
-  await page.keyboard.press('ArrowUp');
   await page.keyboard.press('Enter');
   await page.keyboard.type('arm');
   await page.keyboard.press('Enter');
@@ -154,23 +151,6 @@ test('the slot header switches, creates, duplicates, renames and re-keys a step\
   expect([(await uses('train')).model, (await uses('sibling')).model]).toEqual(['point-mass', 'point-mass']);
   expect((await rows()).rows.map(({ request_id }) => request_id)).toEqual(requests);
 
-  await openMenu('Model');
-  await page.keyboard.press('End');
-  await expect(menu.getByRole('menuitem', { name: 'Change Key', exact: true })).toBeFocused();
-  await page.keyboard.press('Enter');
-  await expect(rename).toBeFocused();
-  await expect(rename).toHaveValue('point-mass');
-  await page.keyboard.type((await uses('train')).task!);
-  await expect(rename).toHaveAttribute('aria-invalid', 'true');
-  await page.keyboard.press('Enter');
-  await expect(rename).toBeFocused();
-  await page.keyboard.type('arm-model');
-  await page.keyboard.press('Enter');
-  await expect(picker('Model')).toHaveText('arm');
-  await expect.poll(async () => [(await uses('train')).model, (await uses('sibling')).model])
-    .toEqual(['arm-model', 'arm-model']);
-  expect(storedDocument(await saved(), 'arm-model')?.label).toBe('arm');
-  expect((await rows()).rows.map(({ request_id }) => request_id)).toEqual(requests);
   expect((await rows()).window_map?.problems).toEqual([]);
   await page.reload();
   await mapStep(page, 'train').click();
@@ -482,51 +462,4 @@ test('a narrowed edit in the Model view makes a document based on the shown one,
   await page.keyboard.press('Meta+Z');
   await expect.poll(async () => (await saved()).project).toEqual(files.project);
   await expect(picker).toHaveText('Point mass1 of 2');
-});
-
-test('Change Key takes a key only a dangling reference spells: its bound reader follows and the dangling reader keeps its Problem', async ({ page, request }) => {
-  const { snapshot, projectPath } = await seedManagedProject(request, await danglingObjective());
-  const primary = page.locator('[data-slot="primary"]').getByRole('tabpanel');
-  const header = primary.locator('.studio-window-slot__header');
-  const picker = (label: string) => header.getByRole('button', { name: new RegExp(`^${label} Document `) });
-  const key = header.getByRole('textbox');
-  async function saved() {
-    const response = await request.get(projectPath);
-    expect(response.ok()).toBe(true);
-    return await response.json() as StudioProjectSnapshot;
-  }
-  const objectiveOf = async (step: string) => (await stepDocuments(request, projectPath, (await saved()).revision, step)).objective;
-  async function problems(step: string) {
-    const { revision } = await saved();
-    const response = await request.get(`${projectPath}/train-runs?window_map=true&revision=${revision}`);
-    expect(response.ok(), await response.text()).toBe(true);
-    return (await response.json() as StudioSavedTrainRuns).window_map!.problems.filter((problem) => problem.step === step);
-  }
-  const objective = (await objectiveOf('train'))!;
-  expect(await problems('sibling')).not.toEqual([]);
-  expect(await problems('train')).toEqual([]);
-
-  await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
-  await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Objective', exact: true }).click();
-  await picker('Objective').click();
-  await page.getByRole('menu', { name: 'Objective Document', exact: true })
-    .getByRole('menuitem', { name: 'Change Key', exact: true }).click();
-  await expect(key).toHaveValue(objective);
-  await key.fill('missing');
-  await expect(key).not.toHaveAttribute('aria-invalid', 'true');
-  await key.press('Enter');
-  await expect.poll(() => objectiveOf('train')).toBe('missing');
-  expect(await problems('train')).toEqual([]);
-  expect(await problems('sibling')).not.toEqual([]);
-
-  await expect(page.getByRole('button', { name: /^Problems [1-9]/ })).toBeVisible();
-  await expect(picker('Objective')).toHaveText('Simple reaches');
-  await mapStep(page, 'sibling').click();
-  await expect(page.getByRole('tab', { name: 'Objective', exact: true })).toHaveAttribute('aria-disabled', 'true');
-
-  await page.getByRole('button', { name: 'Command Palette', exact: true }).click();
-  await page.getByRole('dialog', { name: 'Command Palette' }).getByRole('option', { name: /^Undo\b/ }).click();
-  await expect.poll(() => objectiveOf('train')).toBe(objective);
-  expect(await problems('sibling')).not.toEqual([]);
 });

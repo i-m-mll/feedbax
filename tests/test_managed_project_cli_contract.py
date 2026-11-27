@@ -75,7 +75,7 @@ def test_check_advises_on_unrolled_families_without_writing_files(tmp_path, caps
             "high": entry("High", "4 * bias"),
             "other_target": entry("Other target", "6 * bias", target="other"),
             "other_difference": entry("Other difference", "6 * bias", scale=2),
-            "family": entry("Gain {k}", "k * bias") | {"over": {"k": "1..10"}},
+            "family": entry("Gain", "k * bias") | {"over": {"k": "1..10"}},
         }}),
         "cohort": document(STORED_TASK_DOCUMENT_SCHEMA_ID, "Cohort", {
             "id": "cohort",
@@ -88,7 +88,7 @@ def test_check_advises_on_unrolled_families_without_writing_files(tmp_path, caps
                 "far": trial("Far", "[3, 5]"),
                 "other_epoch": trial("Other epoch", "[4, 5]", epoch="hold"),
                 "other_shape": trial("Other shape", "[4, 5, 6]"),
-                "family": trial("Trial {k}", "[k, 0]") | {"over": {"k": "1..10"}},
+                "family": trial("Trial", "[k, 0]") | {"over": {"k": "1..10"}},
             },
         }),
     }

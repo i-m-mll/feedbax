@@ -9,8 +9,14 @@ import {
   type Attachment, type AttachmentChain, type Component, type GraphOwner, type ModelWire, type Port, type Registry,
 } from './modelGraph';
 
+/** The Outline's groups of the root graph's elements, in its order. */
+export type OutlineGroup = 'ports' | 'components' | 'wires';
+
 export interface ModelOutline {
-  nodes: TreeNode[];
+  /** The root graph's elements by group, each group with elements; a composite's row holds its interior. */
+  groups: readonly { group: OutlineGroup; nodes: TreeNode[] }[];
+  /** The group each row is drawn in, by row id. */
+  groupOf: ReadonlyMap<string, OutlineGroup>;
   /** Each row's element, by row id. */
   addresses: ReadonlyMap<string, ModelAddress>;
   /** The rows with rows inside them. */
@@ -62,22 +68,29 @@ export function modelOutline({ model, effective, registry, attachmentName, trail
       return [row(address, port.name, <CircleDot />, attached(address, list))];
     });
 
-  const graphRows = (path: readonly string[]): TreeNode[] => {
+  const graphRows = (path: readonly string[]): Record<OutlineGroup, TreeNode[]> => {
     const owner = modelPath(model, path).owner;
     const applied = effective ? modelPath(effective, path).owner.interior : owner.interior;
     const graph: ModelAddress = { composites: [...path], element: { kind: 'graph' } };
     const components = Object.entries(owner.interior.components ?? {}).map(([id, component]: [string, Component]) => {
       const address = at(graph, { kind: 'component', id });
       const ports = portRows(graph, componentPorts(id, component, registry), applied.components?.[id]?.attachments);
-      const inside = component.kind === 'composite' ? graphRows([...path, id]) : [];
+      const inside = component.kind === 'composite' ? Object.values(graphRows([...path, id])).flat() : [];
       return row(address, component.label, component.kind === 'composite' ? <Boxes /> : <Box />, [...ports, ...inside], true);
     });
     const wires = Object.entries(owner.interior.wires ?? {}).map(([id, wire]) => {
       const address = at(graph, { kind: 'wire', id });
       return row(address, joinText([endName(owner, wire.source, registry), endName(owner, wire.target, registry)], ' → '), <Spline />, attached(address, applied.wires?.[id]?.attachments));
     });
-    return [...portRows(graph, boundaryPorts(owner.ports), applied.attachments), ...components, ...wires];
+    return { ports: portRows(graph, boundaryPorts(owner.ports), applied.attachments), components, wires };
   };
 
-  return { nodes: graphRows([]), addresses, parents };
+  const root = graphRows([]);
+  const groupOf = new Map<string, OutlineGroup>();
+  const groups = (['ports', 'components', 'wires'] as const).flatMap((group) => {
+    const walk = (nodes: readonly TreeNode[]) => nodes.forEach((node) => { groupOf.set(node.id, group); walk(node.children ?? []); });
+    walk(root[group]);
+    return root[group].length ? [{ group, nodes: root[group] }] : [];
+  });
+  return { groups, groupOf, addresses, parents };
 }

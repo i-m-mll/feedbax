@@ -9,13 +9,13 @@ from importlib import metadata
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
 from feedbax.contracts.strict_json import strict_json_loads
+from feedbax.host.source import HostSource, host_source
 from feedbax.plugins.bootstrap import PackageLoadFailure
 from feedbax.plugins.declarations import DistributionSource, declaration_package
 
@@ -53,6 +53,7 @@ class EnvironmentFault(StrEnum):
     SYNC_FAILED = "sync_failed"
     NO_FEEDBAX = "no_feedbax"
     NO_UV = "no_uv"
+    FEEDBAX_DIFFERS = "feedbax_differs"
 
 
 @dataclass(frozen=True)
@@ -68,6 +69,9 @@ class EnvironmentFailure:
             EnvironmentFault.SYNC_FAILED: f"Fix {self.root / 'pyproject.toml'} until `uv sync --locked` succeeds there.",
             EnvironmentFault.NO_FEEDBAX: f"Add `feedbax[web]` to the dependencies in {self.root / 'pyproject.toml'}.",
             EnvironmentFault.NO_UV: "Install uv: https://docs.astral.sh/uv/",
+            EnvironmentFault.FEEDBAX_DIFFERS: (
+                f"Lock {self.root / 'pyproject.toml'} to the Feedbax in use, or use the Feedbax the project locks."
+            ),
         }[self.fault]
         return f"Studio cannot make the environment of {self.root / 'pyproject.toml'}.\n{self.reason}\n{fix}"
 
@@ -80,13 +84,16 @@ def environment_root(folder: Path) -> Path | None:
     return None
 
 
-def project_environment(folder: Path) -> ProjectEnvironment | EnvironmentFailure:
-    """Sync the folder's uv project exactly as locked and find its interpreter; the lock is never rewritten."""
+def project_environment(folder: Path, *, uv: str | None, feedbax: HostSource) -> ProjectEnvironment | EnvironmentFailure:
+    """Sync the folder's uv project exactly as locked with ``uv`` and find its interpreter; the lock is never rewritten.
+
+    ``feedbax`` is the Feedbax source the environment must hold: the process asking computes with it, so an
+    environment of another Feedbax is refused rather than used in its place.
+    """
     folder = folder.resolve()
     root = environment_root(folder)
     if root is None:
         return StudioRuntime()
-    uv = shutil.which("uv")
     if uv is None:
         return EnvironmentFailure(EnvironmentFault.NO_UV, root, "No `uv` command is on PATH.")
     environment = {key: value for key, value in os.environ.items() if key != "VIRTUAL_ENV"}
@@ -106,12 +113,17 @@ def project_environment(folder: Path) -> ProjectEnvironment | EnvironmentFailure
     probe = subprocess.run(
         [str(interpreter), "-I", "-c", _FEEDBAX_PROBE], capture_output=True, text=True, check=True,
     )
-    feedbax = json.loads(probe.stdout)
-    if feedbax is None:
+    located = json.loads(probe.stdout)
+    if located is None:
         return EnvironmentFailure(
             EnvironmentFault.NO_FEEDBAX, root, f"{interpreter} cannot import feedbax with its web dependencies.",
         )
-    return UvProject(root, interpreter, Path(feedbax))
+    if host_source(Path(located)) != feedbax:
+        return EnvironmentFailure(
+            EnvironmentFault.FEEDBAX_DIFFERS, root,
+            f"The project's environment uses Feedbax at {located}; this process uses {feedbax['package']}.",
+        )
+    return UvProject(root, interpreter, Path(located))
 
 
 def running_environment() -> Path | None:
@@ -133,17 +145,6 @@ class WorkerRuntime:
     def running(cls) -> WorkerRuntime:
         """This process's environment, for a process its launcher started in the environment its jobs run in."""
         return cls(Path(sys.executable), running_environment())
-
-
-def project_runtime(folder: Path) -> WorkerRuntime | EnvironmentFailure:
-    """The runtime of the project in ``folder``, whatever environment the asking process runs in."""
-    match project_environment(folder):
-        case UvProject(root=root, interpreter=interpreter):
-            return WorkerRuntime(interpreter, root)
-        case StudioRuntime():
-            return WorkerRuntime(Path(sys.executable), None)
-        case EnvironmentFailure() as failure:
-            return failure
 
 
 def editable_source(distribution: str) -> Path | None:
@@ -207,6 +208,6 @@ class PackageAvailability:
             )
             return (
                 f"Package {package!r} is not available: this Studio runs in {running}, not in the project's "
-                f"environment {root / 'pyproject.toml'}. Open the project with `scripts/dev.sh --project {folder}`."
+                f"environment {root / 'pyproject.toml'}."
             )
         return f"Package {package!r} is not installed in the project's environment {root / 'pyproject.toml'}."
