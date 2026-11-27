@@ -182,7 +182,8 @@ def test_an_evaluation_keeps_its_subjects_swept_value_under_its_documents_change
         assert checkpoint.role == "checkpoint" and checkpoint.select == LastMember(kind="last")
         paired = trained[checkpoint.request_id].trial_documents
         measured.add(paired.model.interior.components["plant"].fields["mass"])
-        assert request.spec.params["trials"] == list(paired.task.condition_ids)
+        assert request.spec.params["trial_set"] == {"kind": "every_condition"}
+        assert tuple(run.trial_names) == paired.task.condition_ids
         variation = request.spec.params["variation"]
         assert all("mass" not in edit["path"] for edit in variation)
         (push,) = [edit for edit in variation if edit["path"].startswith("graph.nodes.")]
@@ -294,7 +295,9 @@ def test_a_task_document_replaces_the_subjects_task_unless_it_holds_the_same_con
     assert {run.key.step: run.request_id for run in plan.runs} == {"fee": FEE, "check": FEWER_CONDITIONS}
     request = decode_request(plan.requests[FEWER_CONDITIONS], plan.documents.__getitem__)
     assert request.inputs["subject"][0].reference.request_id == FEE
-    assert request.spec.params["trials"] == list(shorter["validation_trials"])
+    assert request.spec.params["trial_set"] == {"kind": "every_condition"}
+    check = next(run for run in plan.runs if run.key.step == "check")
+    assert tuple(check.trial_names) == tuple(shorter["validation_trials"])
 
     shorter["validation_trials"] = deepcopy(data["documents"][TASK]["payload"]["validation_trials"])
     del shorter["signals"]["target_pos"]
