@@ -5,10 +5,13 @@ from typing import Annotated, Literal
 from pydantic import Field, model_validator
 
 from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
-from feedbax.contracts.base import StrictModel, sha256_bytes
+from feedbax.contracts.base import sha256_bytes
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.model_checkpoint import SemanticModelEncoding
 from feedbax.contracts.request_refs import Name, ReferenceValue, RequestId, Sha256
+
+TRAIN_METRIC_HISTORY_MEDIA_TYPE = "application/vnd.feedbax.train-metric-prefix+json"
+TRAIN_METRIC_HISTORY_NAME = "history"
 
 METHOD_EXTRA_MEDIA_TYPE = "application/vnd.feedbax.method-extra+safetensors"
 TransactionId = Annotated[str, Field(pattern=r"^tx-[0-9a-f]{32}$")]
@@ -51,13 +54,14 @@ class MethodCheckpointExtra(ReferenceValue):
 class TrainMetricPrefix(ReferenceValue):
     start_exclusive: int = Field(ge=0, strict=True)
     end_inclusive: int = Field(gt=0, strict=True)
-    rows: ContentObjectRef
+    container: ContentObjectRef
+    descriptor_sha256: Sha256
     previous: ContentObjectRef | None = None
 
     @model_validator(mode="after")
     def _ordered_chunk(self) -> "TrainMetricPrefix":
-        if self.end_inclusive <= self.start_exclusive or not self.rows.size_bytes:
-            raise ValueError("A metric history chunk must advance the completed Train coordinate")
+        if self.end_inclusive <= self.start_exclusive or not self.container.size_bytes:
+            raise ValueError("A metric history segment must advance the completed Train coordinate")
         return self
 
 

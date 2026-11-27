@@ -54,7 +54,6 @@ from feedbax.contracts.jobs import (
     StudioSubmissionActor,
     StudioSubmissionItem,
     StudioTrainCheckpointSource,
-    StudioTrainMetricHistory,
     StudioVenueStream,
 )
 from feedbax.contracts.loaded_model import ImportedModelProvenance
@@ -101,6 +100,7 @@ from feedbax.persistence.canonical_train import (
 if TYPE_CHECKING:
     from feedbax.contracts.artifact_custody import ContentObjectRef
     from feedbax.contracts.effective_success import RequestObject, Success
+    from feedbax.persistence.train_metric_intervals import TrainMetricIntervalHistory
     from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
     from feedbax.validity.project_admission import ObservedReceiptValidity, ProjectValidity
     from feedbax.persistence.store_sync import StoreEndpoint
@@ -1008,9 +1008,8 @@ class JobService(PlanJobReader):
         from feedbax.persistence.effective_success import store_document_inputs
 
         root = store.root
-        if isinstance(subject, ContentRef):
-            decoded = decode_request(raw, documents.__getitem__)
-            store_document_inputs(store, decoded.inputs, documents.__getitem__)
+        decoded = decode_request(raw, documents.__getitem__)
+        store_document_inputs(store, decoded.inputs, documents.__getitem__)
         payload = BoundEvaluationJobInput(
             project_id=project,
             request_id=request_id,
@@ -1041,10 +1040,11 @@ class JobService(PlanJobReader):
 
     def read_train_metric_history(
         self, *, project: str, job_id: str, intervals: int,
-    ) -> StudioTrainMetricHistory:
+    ) -> TrainMetricIntervalHistory:
         """Read the retained metric product of one successful Train attempt."""
         from feedbax.persistence.effective_success import SuccessView
-        from feedbax.persistence.train_metrics import read_train_metric_updates
+        from feedbax.persistence.train_metric_intervals import metric_interval_history
+        from feedbax.persistence.train_metrics import read_metric_prefix, train_metrics_ref
 
         rows = self.host.jobs_snapshot(job_id=job_id, project=project, start_host=False)["jobs"]
         if not rows:
@@ -1066,10 +1066,15 @@ class JobService(PlanJobReader):
                 raise ValueError("Train metrics differ from the accepted result.")
             if not receipt.products.get("metrics"):
                 raise JobNotFound(job_id)
-            updates = read_train_metric_updates(store, receipt)
+            if receipt.continuation is None:
+                raise ValueError("The exact Train receipt has no final update coordinate")
+            clock = receipt.continuation.clock
+            history = read_metric_prefix(
+                store, train_metrics_ref(receipt), completed=clock.completed_updates, origin=clock.segment_start,
+            )
+            return metric_interval_history(store, history, job_id=job_id, intervals=intervals)
         except (KeyError, OSError, TypeError, ValueError) as exc:
             raise JobConflict("The completed Train metric history is unreadable.") from exc
-        return StudioTrainMetricHistory(job_id=job_id, start_exclusive=updates[0].update - 1, updates=updates)
 
     def read_evaluation_result(self, *, project: str, store: Path, job_id: str) -> EvaluationResult:
         """Locate an authenticated Evaluate result by exact project and attempt."""

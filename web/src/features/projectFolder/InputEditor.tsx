@@ -136,7 +136,8 @@ export function InputEditor({ label, role, binding, self, steps, project, docume
     ...role.producers.length ? [stepGroup(producers)] : [],
     ...offered.length ? [{ label: studioName('operations'), choices: offered.map(outputChoice) }] : [],
   ];
-  const documentGroups = role.documents.length ? [documentGroup(project, role.documents)] : [];
+  const documentGroups = role.documents.length ? [documentGroup(project, role.documents)]
+    .map((group) => ({ ...group, choices: group.choices.filter(({ id }) => id !== absent?.id) })) : [];
   const selections = stepSelections(binding);
   const document = documentOf(binding);
   const reads = (choice: ReferenceChoice): Pick<StepReference, 'step' | 'element' | 'product'> | undefined => {

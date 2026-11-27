@@ -81,7 +81,11 @@ export async function authorFirstTrain(
     const activation = inspector.getByRole('combobox', { name: 'Activation', exact: true });
     await pick(activation, new RegExp(`^${forceComparison.activation}$`, 'i'));
     await expect(activation).toHaveText(new RegExp(forceComparison.activation, 'i'));
-    await expect.poll(() => linearField('Activation')).toMatch(new RegExp(forceComparison.activation, 'i'));
+    // The Service views only numeric Model fields; a class choice is a stored fact.
+    await expect.poll(async () => {
+      const component = payloadOf(await savedProject(), 'model', modelDocumentSchemaId).interior.components?.[linearId!];
+      return component?.kind === 'leaf' ? component.fields?.activation : undefined;
+    }).toBe(forceComparison.activation);
   }
   await page.keyboard.press('Meta+2');
   const plant = await add('PointMass', 'Mechanics');

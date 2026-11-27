@@ -226,7 +226,7 @@ def test_saved_grouped_best_binds_and_freezes_each_group(host, tmp_path, monkeyp
         attempt = ids[run.key]
         receipt = JobReceipt.model_validate(job_row(host, attempt)["outcome"]["receipt"])
         path = canonical_manifest_path("TrainingRunManifest", receipt.manifest_id, root=saved.store_path)
-        scores[run.key] = rank_train_metric(path.read_bytes(), receipt, attempt, "train_loss")
+        scores[run.key] = rank_train_metric(ImmutableArtifactBlobProvider(saved.store_path), path.read_bytes(), receipt, attempt, "train_loss").value
 
     restart(host)
     response = service.response(service.read(project, revision=saved.revision), include_window_map=True)
