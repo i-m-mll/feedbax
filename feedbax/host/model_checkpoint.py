@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping, Sequence, Set
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from operator import attrgetter
 from pathlib import Path
 from typing import Literal, TYPE_CHECKING
@@ -13,6 +13,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from feedbax.compiler.checkpoint_fit import CheckpointProjection, Misfit, checkpoint_projection
 from feedbax.compiler.model_assets import model_asset_refs
 from feedbax.contracts.artifact_custody import (
     ArtifactBlobCustodyError,
@@ -96,11 +97,19 @@ def effective_model_graph(authored: GraphSpec, model: Graph) -> GraphSpec:
 
 
 @dataclass(frozen=True)
+class _ProductCheckpoint:
+    graph: GraphSpec
+    template: Graph
+    owners: CheckpointProjection
+
+
+@dataclass(frozen=True)
 class SemanticModelWriter:
     """The candidate writer is selected only for a fully declared Studio graph."""
 
     graph: GraphSpec
     assets: ArtifactBlobProvider | None
+    product: _ProductCheckpoint | None = None
 
     @classmethod
     def for_graph(
@@ -109,6 +118,18 @@ class SemanticModelWriter:
         if not graph.nodes or model_owner_problem(graph, "checkpoint", components) is not None:
             return None
         return cls(graph, assets)
+
+    def with_product_template(
+        self, graph: GraphSpec, template: Graph, *, components: ComponentRegistry,
+    ) -> SemanticModelWriter:
+        """Prove that the product can publish independent of trial Set placement."""
+        owners = checkpoint_projection(self.graph, graph, components)
+        if isinstance(owners, Misfit):
+            path = semantic_key("model", "value", owners.path[:-1], owners.path[-1])
+            raise ModelCheckpointError(path, owners.reason)
+        graph = effective_model_graph(graph, template)
+        _refuse_projected_values(graph, template, owners.product_only)
+        return replace(self, product=_ProductCheckpoint(graph, template, owners))
 
     def publish(
         self, transaction: Path, models: Sequence[Graph], *,
@@ -127,18 +148,29 @@ class SemanticModelWriter:
     ) -> MethodCheckpointModel:
         if not len(models) == len(templates) == len(replica_ids) or not replica_ids:
             raise ModelCheckpointError("/model", "models must match a nonempty ordered list of unique replicas")
-        graph = effective_model_graph(self.graph, models[0])
-        input_arrays = models[0].input_arrays
+        placed_graph = effective_model_graph(self.graph, models[0])
+        placed_inputs = models[0].input_arrays
+        product = self.product
+        graph = placed_graph if product is None else product.graph
+        input_arrays = placed_inputs if product is None else product.template.input_arrays
         members = {
             _GRAPH: store.store_object(canonical_json_v2_bytes(graph.model_dump(mode="json"))),
         }
         replicas = []
         for index, (replica_id, model, template) in enumerate(zip(replica_ids, models, templates, strict=True)):
             path = model_replica_array_path(index)
-            if effective_model_graph(self.graph, model) != graph or model.input_arrays != input_arrays:
+            if effective_model_graph(self.graph, model) != placed_graph or model.input_arrays != placed_inputs:
                 raise ModelCheckpointError(path, "replicas do not share one effective graph")
-            arrays, declarations = _describe(graph, model)
-            _verify_exact_model(model, _restore_model(graph, template, arrays, declarations))
+            if product is None:
+                arrays, declarations = _describe(graph, model)
+                restored = _restore_model(graph, template, arrays, declarations)
+            else:
+                _refuse_projected_values(placed_graph, model, product.owners.placed_only)
+                arrays, declarations = _describe(placed_graph, model, retained=product.owners.retained)
+                restored = _restore_model(
+                    graph, product.template, arrays, declarations, ModelRestoreTarget(placed_graph, template, {}),
+                )
+            _verify_exact_model(model, restored)
             try:
                 encoded = encode_array_container(
                     {address: np.asarray(array) for address, array in arrays.items()},
@@ -167,6 +199,13 @@ class SemanticModelWriter:
         )
         encoding = SemanticModelEncoding(descriptor_sha256=members[_MANIFEST].sha256)
         return MethodCheckpointModel(tree=tree, encoding=encoding)
+
+
+def _refuse_projected_values(graph: GraphSpec, model: Graph, removed: Set[tuple[str, ...]]) -> None:
+    if removed:
+        tensors, _ = _describe(graph, model, retained=removed)
+        if tensors:
+            raise ModelCheckpointError(min(tensors), "Trial Set placement cannot discard a checkpoint value.")
 
 
 @dataclass(frozen=True)

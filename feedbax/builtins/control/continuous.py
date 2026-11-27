@@ -57,7 +57,7 @@ class Integrator(Component):
     config: ClassVar[type[BaseModel]] = _IntegratorConfig
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"input": PortType(dtype="vector")}, outputs={"output": PortType(dtype="vector")}
+        inputs={"input": PortType(label="Input", dtype="vector")}, outputs={"output": PortType(label="Output", dtype="vector")}
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         output_prototype_fn=partial(_control_output_prototype, port="input"),
@@ -125,7 +125,7 @@ class Derivative(Component):
     config: ClassVar[type[BaseModel]] = _DerivativeConfig
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"input": PortType(dtype="vector")}, outputs={"output": PortType(dtype="vector")}
+        inputs={"input": PortType(label="Input", dtype="vector")}, outputs={"output": PortType(label="Output", dtype="vector")}
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         output_prototype_fn=partial(_control_output_prototype, port="input"),
@@ -197,7 +197,7 @@ class StateSpace(Component):
     config: ClassVar[type[BaseModel]] = _StateSpaceConfig
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"input": PortType(dtype="vector")}, outputs={"output": PortType(dtype="vector")}
+        inputs={"input": PortType(label="Input", dtype="vector")}, outputs={"output": PortType(label="Output", dtype="vector")}
     )
 
     A: Array  # [n, n]
@@ -268,7 +268,7 @@ class TransferFunction(Component):
     config: ClassVar[type[BaseModel]] = _TransferFunctionConfig
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"input": PortType(dtype="vector")}, outputs={"output": PortType(dtype="vector")}
+        inputs={"input": PortType(label="Input", dtype="vector")}, outputs={"output": PortType(label="Output", dtype="vector")}
     )
 
     _ss: StateSpace

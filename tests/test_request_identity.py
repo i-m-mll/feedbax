@@ -38,6 +38,7 @@ from feedbax.contracts.request_specs import (
     DocumentTrainingConfig,
     DocumentTrainingRequestSpec,
 )
+from feedbax.contracts.training import UnplacedTrialDocuments
 from feedbax.planner.project_plan import compile_project
 from tests.support.managed_train_fixture import managed_train_project
 
@@ -67,6 +68,35 @@ def test_managed_light_request_identity_corpus_round_trips():
         stored = decode_request(request.data, request.documents.__getitem__)
         assert stored.id == request.id == row["id"], row["source"]
         assert encode_request(stored.spec, stored.inputs) == request
+
+
+def test_only_a_placing_train_carries_the_product_task_in_its_request():
+    spec = _managed_train()
+    ordinary = encode_request(spec, {})
+    assert "unplaced" not in json.loads(ordinary.data)["spec"]["trial_documents"]
+    documents = spec.trial_documents
+    task = documents.task
+    assert task is not None and len(task.condition_ids) > 1
+    member = task.validation_trials[0]
+    unplaced = UnplacedTrialDocuments(
+        model=documents.model, task=task.model_copy(update={"validation_trials": (member,)}),
+    )
+    with_placement = spec.model_copy(update={"trial_documents": documents.model_copy(update={"unplaced": unplaced})})
+    placing = encode_request(with_placement, {})
+    assert placing.id != ordinary.id
+    restored = decode_request(placing.data, placing.documents.__getitem__).spec
+    assert isinstance(restored, DocumentTrainingRequestSpec)
+    assert restored.trial_documents.task.condition_ids == task.condition_ids
+    assert restored.trial_documents.product_documents().task.condition_ids == (member.id,)
+
+    renamed = deepcopy(with_placement)
+    product = renamed.trial_documents.unplaced
+    next(iter(product.model.interior.components.values())).name = "A renamed owner"
+    first, *others = product.task.variables
+    product.task = product.task.model_copy(update={
+        "variables": (first.model_copy(update={"name": "A renamed variable"}), *others),
+    })
+    assert encode_request(renamed, {}).id == placing.id
 
 
 def test_factored_document_reuse_keeps_current_values_and_input_bindings():

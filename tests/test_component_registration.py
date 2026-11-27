@@ -29,7 +29,7 @@ from feedbax.contracts.representation import REPRESENTATION_SCHEMA_VERSION
 
 
 class _PrototypeSource(Component):
-    ports = Ports({}, {"signal": PortType(dtype="any")})
+    ports = Ports({}, {"signal": PortType(label="Signal", dtype="any")})
     component_options = ComponentOptions(
         output_prototype_fn=lambda params, inputs: {"signal": jnp.zeros((params["width"],))}
     )
@@ -148,7 +148,7 @@ def test_unimplemented_projection_placeholders_are_not_registered() -> None:
 
 
 class _PluginGain(Component):
-    ports = Ports({"input": PortType(dtype="any")}, {"output": PortType(dtype="any")})
+    ports = Ports({"input": PortType(label="Input", dtype="any")}, {"output": PortType(label="Output", dtype="any")})
     gain: float
 
     def __init__(self, gain: Annotated[float, Field(gt=0)] = 2.0):

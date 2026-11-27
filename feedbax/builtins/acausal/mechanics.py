@@ -40,6 +40,7 @@ class RigidTendonHillMuscle(AcausalElement, ComponentOwner):
         super().__init__(name=name)
         self.ports["flange"] = AcausalPort(
             name="flange",
+            label="Flange",
             domain=Domain.TRANSLATIONAL,
             across_vars=("pos", "vel"),
             through_var="force",

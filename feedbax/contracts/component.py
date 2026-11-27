@@ -97,6 +97,16 @@ def migrate_component_definition_v3_to_v4_payload(
         default_params=resolved.params,
         migrations=[item.model_dump(mode="json") for item in resolved.meta.migrations],
     )
+    if resolved.meta.port_types is not None and isinstance(port_types := migrated.get("port_types"), dict):
+        migrated["port_types"] = {
+            direction: {
+                port: payload | {"label": declarations[port].label}
+                for port, payload in port_types.get(direction, {}).items()
+            }
+            for direction, declarations in (
+                ("inputs", resolved.meta.port_types.inputs), ("outputs", resolved.meta.port_types.outputs),
+            )
+        }
     return migrated
 
 
@@ -115,6 +125,7 @@ class PortType(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    label: str = Field(pattern=r"\S")
     dtype: str = "scalar"
     shape: Optional[List[int]] = None
     rank: Optional[int] = None
@@ -157,9 +168,19 @@ class DynamicPortPolicy(BaseModel):
     generated_name_template: str | None = Field(default=None, min_length=1)
     generated_index_origin: int = 0
     minimum_count: int = Field(default=1, ge=0)
-    dynamic_port_type: PortType = Field(default_factory=PortType)
+    dynamic_port_type: PortType
     auto_resize_minimum: int | None = Field(default=None, ge=0)
     concatenate_to_output: str | None = None
+
+    def port_type_at(self, layout: DynamicPortLayout, direction: Literal["input", "output"], port: str) -> PortType:
+        if self.count_mode == "names":
+            return self.dynamic_port_type
+        ports, fixed = (
+            (layout.input_ports, self.fixed_input_ports) if direction == "input"
+            else (layout.output_ports, self.fixed_output_ports)
+        )
+        ordinal = ports.index(port) - len(fixed) + 1
+        return self.dynamic_port_type.model_copy(update={"label": f"{self.dynamic_port_type.label} {ordinal}"})
 
     @model_validator(mode="after")
     def validate_port_namespace(self) -> "DynamicPortPolicy":

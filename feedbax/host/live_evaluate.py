@@ -234,10 +234,13 @@ def live_objective_series(
 def _unchanged_rollout_semantics(source: BoundStudioTrainingJobInput) -> tuple[str, str]:
     from feedbax.compiler.graph import resolve_graph_schedule
     from feedbax.application.composition import load_application
-    from feedbax.persistence.canonical_train import resolve_training_request_binding
+    from feedbax.persistence.canonical_train import _resolve_trial, resolve_training_request_binding
 
     registry = load_application().bundle
     trial = resolve_training_request_binding(source, registries=registry).trial
+    documents = source.spec.trial_documents
+    if documents.unplaced is not None:
+        trial = _resolve_trial(documents.product_documents(), registry)
     graph = trial.graph.graph
     _, key_schedule = resolve_graph_schedule(graph)
     return rollout_semantics(graph, key_schedule, trial.task_source, trial.execution.input_bindings, {})
