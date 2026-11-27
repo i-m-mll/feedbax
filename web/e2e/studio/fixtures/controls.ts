@@ -39,7 +39,7 @@ export async function placeFromLibrary(page: Page, name: string) {
 /** A row of the Model drawer's Outline, by its element's name; a row's Problems count follows the name. */
 export function outlineRow(page: Page, name: string) {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return detailsDrawer(page).getByRole('tree', { name: 'Outline', exact: true })
+  return detailsDrawer(page).getByRole('region', { name: 'Outline', exact: true })
     .getByRole('treeitem', { name: new RegExp(`^${escaped}( Problems \\d+)?$`) });
 }
 

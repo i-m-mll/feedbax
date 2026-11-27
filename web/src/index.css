@@ -145,7 +145,10 @@
 @media (prefers-reduced-motion: no-preference) {
   * { transition: --scrollbar-thumb 240ms ease-out; }
   [data-scrolling] { transition-duration: 80ms; }
+  [data-run-sending] svg { animation: studio-run-sending 1s linear infinite; }
 }
+
+@keyframes studio-run-sending { to { transform: rotate(360deg); } }
 
 @supports selector(::-webkit-scrollbar) {
   * { scrollbar-width: auto; scrollbar-color: auto; }

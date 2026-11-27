@@ -91,7 +91,7 @@ def test_set_entry_family_variable_edits_the_authored_value(tmp_path, placement)
     raw = document_project(authored_documents())
     raw["documents"]["bank"] = {
         "label": "Bank", "schema": SET_DOCUMENT_SCHEMA_ID, "payload": {"entries": {
-            "pulse": {"label": "Pulse {k}", "over": {"k": "0..1"}, "task_variables": {
+            "pulse": {"label": "Pulse family", "over": {"k": "0..1"}, "task_variables": {
                 "amount": {"label": "Amount", "type": {"base": "real"}, "value": "1 + k"},
             }},
         }},
@@ -121,7 +121,7 @@ def test_set_entry_family_variable_edits_the_authored_value(tmp_path, placement)
             assert owned["set_entry"]["entry"] == "pulse"
             assert view["set_fields"] == []
         assert owned["name"] == "Amount"
-        assert owned["set_entry"]["label"] == "Pulse {k}"
+        assert owned["set_entry"]["label"] == "Pulse family"
         assert owned["set_entry"]["member_count"] == 2
         path = f"/task/variables/{owned['id']}/value"
         field = _field(view, path)
@@ -140,7 +140,8 @@ def test_validation_trial_family_projects_and_edits_existing_members(tmp_path):
     task["variables"]["catch"]["label"] = "Catch trial"
     task["epochs"]["hold"]["label"] = "Hold still"
     task["validation_trials"] = {"cohort": {
-        "label": "Validation {k} · {load}",
+        "label": "Validation block",
+        "member_label": "Pass {k} · {load}",
         "over": {"k": "0..1", "load": {"small": 1, "big": {"value": 3, "label": "Heavy"}}},
         "variables": {"catch": "k > 0"}, "epoch_steps": {"hold": "5 + load"},
     }}
@@ -158,6 +159,16 @@ def test_validation_trial_family_projects_and_edits_existing_members(tmp_path):
         view = _post(client, body)
         assert not view["problems"], view["problems"]
         assert list(view["task"]["validation_trials"]) == ["cohort"]
+        assert view["task"]["validation_trials"]["cohort"]["label"] == "Validation block"
+        response = client.get("/api/projects/families/train-runs", params={"revision": body["revision"], "window_map": True})
+        assert response.status_code == 200, response.text
+        row = next(row for row in response.json()["window_map"]["rows"] if row["key"] == body["run"])
+        assert {trial["id"]: trial["name"] for trial in row["evaluation_conditions"]} == {
+            "cohort-0-small": "Pass 0 · small",
+            "cohort-0-big": "Pass 0 · Heavy",
+            "cohort-1-small": "Pass 1 · small",
+            "cohort-1-big": "Pass 1 · Heavy",
+        }
         assert view["families"][path] == {
             "member_count": 4,
             "indices": {"k": {"count": 2}, "load": {"count": 2, "values": [
@@ -184,7 +195,7 @@ def test_validation_trial_family_projects_and_edits_existing_members(tmp_path):
         body = _save(client, body, _post(client, body, change(
             {"op": "add", "path": "/validation_trials/cohort/over/load/small/label", "value": "Light"},
             {"op": "add", "path": "/validation_trials/cohort/combination", "value": "zip"},
-            {"op": "replace", "path": "/validation_trials/cohort/label", "value": "Renamed {k} · {load}"},
+            {"op": "replace", "path": "/validation_trials/cohort/label", "value": "Renamed block"},
         )))
         body = _save(client, body, _post(client, body, _edit(path + "/variables/catch", "k > 1")))
         body = _save(client, body, _post(client, body, _edit(path + "/epoch_steps/hold", "6 + load")))
@@ -195,7 +206,7 @@ def test_validation_trial_family_projects_and_edits_existing_members(tmp_path):
         assert _field(reopened, path + "/variables/catch")["text"] == "k > 1"
         assert _field(reopened, path + "/epoch_steps/hold")["text"] == "6 + load"
         trial = reopened["task"]["validation_trials"]["cohort"]
-        assert trial["label"] == "Renamed {k} · {load}"
+        assert trial["label"] == "Renamed block"
         assert trial["over"]["load"] == {
             "small": {"value": 1, "label": "Light"}, "big": {"value": 4, "label": "Heavy"},
         }
@@ -220,6 +231,7 @@ def test_validation_trial_family_projects_and_edits_existing_members(tmp_path):
         assert trial["label"] == "Plain trial"
         assert "over" not in trial
         assert "combination" not in trial
+        assert "member_label" not in trial
 
 
 @pytest.mark.parametrize("role", ["objective", "task"])
@@ -233,7 +245,7 @@ def test_family_problem_from_later_combination_uses_authored_path(tmp_path, role
         path = "/objective/terms/effort/weight"
     else:
         raw["documents"]["task"]["payload"]["validation_trials"] = {"cohort": {
-            "label": "Trial {k}",
+            "label": "Trial",
             "over": {"k": {"passing": True, "failing": {"value": 0, "label": "Later choice"}}},
             "variables": {"catch": "k"},
         }}
@@ -255,7 +267,7 @@ def test_family_problem_from_later_combination_uses_authored_path(tmp_path, role
 def test_validation_trial_draft_problem_starts_at_the_section(tmp_path):
     raw = document_project(authored_documents())
     raw["documents"]["task"]["payload"]["validation_trials"] = {"cohort": {
-        "label": "Trial {k}", "over": {"k": "0..1"}, "epoch_steps": {"hold": "1 % k"},
+        "label": "Trial", "over": {"k": "0..1"}, "epoch_steps": {"hold": "1 % k"},
     }}
     app = create_app(projects_dir=tmp_path)
     folders = app.state.project_folders
@@ -283,7 +295,7 @@ def test_task_view_size_tracks_authored_validation_and_objective_families(tmp_pa
             rule = f"0..{count - 1}"
             task["validation_trials"] = {
                 "reference": {"label": "Reference", "variables": {"catch": False}},
-                "grid": {"label": "Trial {k}", "over": {"k": rule}, "variables": {"catch": "k > 0"}},
+                "grid": {"label": "Trial", "over": {"k": rule}, "variables": {"catch": "k > 0"}},
             }
             term.update(over={"k": rule}, weight="1 + k")
             _save_project(folders, "families", Project.model_validate(raw))
@@ -320,7 +332,7 @@ def test_task_view_fields_track_authored_set_entries(tmp_path):
         "operands": {"factor": {"kind": "task", "variable": "amount"}},
     }}}}
     entry = {
-        "label": "Pulse {k}", "differences": differences,
+        "label": "Pulse", "differences": differences,
         "task_variables": {"amount": {"label": "Amount", "type": {"base": "real"}, "value": "1 + k"}},
     }
     raw["documents"]["bank"] = {

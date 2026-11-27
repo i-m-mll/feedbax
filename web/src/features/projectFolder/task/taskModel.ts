@@ -65,11 +65,16 @@ export interface TaskVariable {
   readonly entry?: EntryName;
 }
 
-/** A Set entry as the Task view names it: its stored label, and for a family the count the service gives. */
+/** A Set entry as the Task view names it: its identity, its stored label, and for a family the count the service gives. */
 export interface EntryName {
+  /** Which entry of which axis, as `entryKey` writes it. */
+  readonly key: string;
   readonly label: string;
   readonly members?: number;
 }
+
+/** A Set entry's identity in the Task view: the axis that places its Set and the entry's key. */
+export const entryKey = (axis: string, entry: string) => JSON.stringify([axis, entry]);
 
 /** A Set entry the step's trials read: its own Task variables and links, and the store of new ones. */
 export interface EntryTask {
@@ -187,7 +192,7 @@ export type TaskView = TaskDocumentView | TaskPythonView;
 
 /** What is selected in the Task view, which the Inspector shows. */
 export type TaskSelection =
-  | { readonly kind: 'variable' | 'epoch' | 'end' | 'signal' | 'repeat'; readonly id: string }
+  | { readonly kind: 'variable' | 'epoch' | 'end' | 'signal' | 'repeat' | 'entry'; readonly id: string }
   | { readonly kind: 'cell'; readonly signal: string; readonly id: string };
 
 export const sameSelection = (a: TaskSelection | undefined, b: TaskSelection | undefined) =>
@@ -207,6 +212,6 @@ export function selectionOf(key: string | undefined): TaskSelection | undefined 
     const [signal, cell] = JSON.parse(id) as [string, string];
     return { kind, signal, id: cell };
   }
-  return kind === 'variable' || kind === 'epoch' || kind === 'end' || kind === 'signal' || kind === 'repeat'
+  return kind === 'variable' || kind === 'epoch' || kind === 'end' || kind === 'signal' || kind === 'repeat' || kind === 'entry'
     ? { kind, id } : undefined;
 }

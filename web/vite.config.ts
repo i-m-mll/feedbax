@@ -153,10 +153,6 @@ export default defineConfig({
               });
             },
           },
-          '/ws': {
-            target: `ws://${apiAddress}`,
-            ws: true,
-          },
         },
   },
 });
