@@ -37,7 +37,9 @@ from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
 from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.model_input import DocumentInput, InitialModelSource, authored_document_input, encode_document_input
-from feedbax.contracts.member_family import FamilyProblem, StoredFamilyMember, expand_members, family_reason
+from feedbax.contracts.member_family import (
+    FamilyProblem, StoredFamilyMember, family_coordinate_names, family_reason, member_selections,
+)
 from feedbax.contracts.objective_document import (
     STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID, ObjectiveDocument, StoredObjectiveDocument, objective_weight_title,
 )
@@ -172,6 +174,7 @@ from feedbax.contracts.request_specs import (
 )
 from feedbax.contracts.synthesis import SynthesisStepPayload
 from feedbax.contracts.task_document import (
+    ValidationTrialProblem,
     PYTHON_TASK_SCHEMA_ID, STORED_TASK_DOCUMENT_SCHEMA_ID, PythonTaskSelection, StoredTaskDocument, StoredTaskDraftError,
     TaskAdditions, TaskDocument, Variable, add_to_task,
 )
@@ -1686,7 +1689,7 @@ def _family_origins(
     if not any(member.over for member in members.values()):
         return {}
     origins = {}
-    for member in expand_members(members):
+    for member in member_selections(members):
         if member.key in keys:
             if member.coordinates:
                 origins[member.key] = member.source_key, member.coordinate_names
@@ -1698,14 +1701,23 @@ def _family_origins(
 
 def _authored_family_problems(
     problems: tuple[Problem, ...], *, task: object = None, objective: object = None,
-    runtime_task: TaskDocument | PythonTaskSelection | None = None,
 ) -> tuple[Problem, ...]:
-    """Relocate generated Objective terms after pairing; Task rules report their authored field."""
+    """Relocate generated Objective terms and present validation coordinates with authored names."""
+    authored_task = None
+    if task is not None and any(isinstance(problem, ValidationTrialProblem) for problem in problems):
+        authored_task = task if isinstance(task, StoredTaskDocument) else StoredTaskDocument.model_validate(task)
     locations = tuple(_trial_place(problem) for problem in problems)
     keys = {path[1] for role, path in locations if role == "objective" and path[:1] == ("terms",) and len(path) > 1}
     origins = _family_origins(StoredObjectiveDocument.model_validate(objective).terms, keys) if objective is not None and keys else {}
     placed = []
     for problem, (role, path) in zip(problems, locations, strict=True):
+        if isinstance(problem, ValidationTrialProblem) and authored_task is not None:
+            rule = authored_task.validation_trials.get(path[1])
+            if rule is not None and rule.over is not None:
+                coordinates = family_coordinate_names(rule, problem.coordinates)
+                problem = problem.model_copy(update={
+                    "path": ("task", *path), "reason": family_reason(problem.expression_reason, coordinates),
+                })
         key = origins.get(path[1]) if role == "objective" and path[:1] == ("terms",) and len(path) > 1 else None
         if key is not None:
             source, coordinates = key
@@ -2047,7 +2059,6 @@ def _encode_row(
             if isinstance(prepared, tuple):
                 problems = _authored_family_problems(
                     prepared, task=payload.get("task"), objective=payload.get("objective"),
-                    runtime_task=documents.task_source,
                 )
                 pairing_problems = _trial_problems(problems, documents.model, synthesis=True)
             else:
@@ -2096,8 +2107,7 @@ def _encode_row(
                 if isinstance(prepared, tuple):
                     problems = _authored_family_problems(
                         prepared, task=stored_trial.get("task"), objective=stored_trial.get("objective"),
-                        runtime_task=documents.task_source,
-                    )
+                        )
                     pairing_problems = _trial_problems(problems, documents.model)
                     preparation = None
                     checkpoint_problem = None
@@ -3985,7 +3995,7 @@ class _Compiler:
                     if isinstance(paired, tuple) or paired.problems:
                         problems = paired if isinstance(paired, tuple) else paired.problems
                         authored_problems = _authored_family_problems(
-                            problems, task=authored_task, runtime_task=variant.task,
+                            problems, task=authored_task,
                         )
                         refusals = tuple(
                             RunProblem(
@@ -4206,7 +4216,7 @@ class _Compiler:
                 problems = pairing if isinstance(pairing, tuple) else pairing.problems
                 if problems:
                     authored_problems = _authored_family_problems(
-                        problems, task=authored_task, runtime_task=variant.task,
+                        problems, task=authored_task,
                     )
                     refusals = tuple(
                         ProjectDiagnostic(

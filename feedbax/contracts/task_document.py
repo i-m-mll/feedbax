@@ -17,7 +17,7 @@ from feedbax.contracts.expression_storage import (
 )
 from feedbax.contracts.expression_units import UNITS
 from feedbax.contracts.expression_values import (
-    ANGLE, LENGTH, TIME, Expression, LiteralValue, SequenceValue, UnresolvedValue, ValueBase, ValueRecord, ValueType,
+    ANGLE, LENGTH, TIME, Expression, LiteralValue, Problem, SequenceValue, UnresolvedValue, ValueBase, ValueRecord, ValueType,
 )
 from feedbax.contracts.member_family import (
     ExpandedFamilyMember, FamilyProblem, FamilySelection, IndexName, IndexRule, NamedIndexValue, StoredFamilyMember,
@@ -347,7 +347,7 @@ class StoredTaskAdditions(StrictModel):
         })
 
 
-type ValidationIndex = SequenceValue | tuple[tuple[IndexName, Expression], ...]
+type ValidationIndex = SequenceValue | Annotated[tuple[tuple[IndexName, Expression], ...], Field(min_length=1)]
 
 
 def _lower_validation_index(index: IndexRule) -> ValidationIndex:
@@ -372,6 +372,9 @@ class ValidationTrialV2(ValueRecord):
         if self.over:
             if self.epoch_steps or len({name for name, _ in self.over}) != len(self.over):
                 raise ValueError("A trial family needs distinct indices and states its epoch steps as rules.")
+            if any(isinstance(index, tuple) and len({key for key, _ in index}) != len(index)
+                   for _, index in self.over):
+                raise ValueError("A trial family index needs distinct value IDs.")
         elif self.epoch_rules or self.combination != "cross":
             raise ValueError("A combination and epoch rules need family indices.")
         return self
@@ -388,6 +391,13 @@ class ValidationTrialMember:
     coordinates: Mapping[str, str]
     indices: Mapping[str, Expression]
     set_entries: Mapping[str, str]
+
+
+class ValidationTrialProblem(Problem):
+    """A lowered rule's failure with presentation-neutral coordinates for authoring."""
+
+    coordinates: dict[str, str] = Field(exclude=True)
+    expression_reason: str = Field(exclude=True)
 
 
 class StoredValidationTrial(StoredNamedFamilyMember):
@@ -505,6 +515,8 @@ class TaskDocument(ValueRecord):
 
     @model_validator(mode="after")
     def _validation_trial_ids(self) -> "TaskDocument":
+        if len(set(self.validation_set_axes)) != len(self.validation_set_axes):
+            raise ValueError("A listed Set axis may occur once in the validation rule.")
         if self.validation_trials == (ValidationTrial(),):
             return self
         ids = tuple(rule.id for rule in self.validation_trials if rule.id is not None)

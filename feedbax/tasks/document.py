@@ -45,6 +45,7 @@ from feedbax.contracts.task_document import (
     TaskDocument as TaskDocument,
     ValidationTrial as ValidationTrial,
     ValidationTrialMember,
+    ValidationTrialProblem,
     Variable as Variable,
 )
 from feedbax.contracts.expression_check import Checked, check, dependency_order, references
@@ -1034,8 +1035,9 @@ def compile_task(
                 if sample is None:
                     if member.coordinates and len(problems) > before:
                         first_problem = problems[before]
-                        problems[before:] = [first_problem.model_copy(update={
+                        problems[before:] = [ValidationTrialProblem.model_validate(first_problem.model_dump() | {
                             "path": path, "reason": family_reason(first_problem.reason, member.coordinates),
+                            "coordinates": dict(member.coordinates), "expression_reason": first_problem.reason,
                         })]
                     return None
                 variants[binding] = len(samples)
