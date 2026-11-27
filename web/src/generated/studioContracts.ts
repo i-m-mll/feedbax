@@ -5153,6 +5153,10 @@ export type StudioObjectiveTermValues = {
   "reduction": Reduction;
 };
 
+export type StudioOpenedFolder = {
+  "location": string;
+};
+
 export type StudioOperationDatasetPage = {
   "field": Name;
   "offset": DimensionSize;
@@ -5203,6 +5207,7 @@ export type StudioProjectFilePatch = {
 
 export type StudioProjectList = {
   "projects": Array<StudioProjectListEntry>;
+  "open_folder": boolean;
 };
 
 export type StudioProjectListEntry = {
@@ -5211,6 +5216,7 @@ export type StudioProjectListEntry = {
   "folder": string;
   "modified": string;
   "step_count": number;
+  "place": "home" | "opened";
 };
 
 export type StudioProjectMemberNames = {
@@ -14612,6 +14618,12 @@ export const StudioObjectiveTermValuesSchema: z.ZodType<StudioObjectiveTermValue
   }).strict()
 ) as unknown as z.ZodType<StudioObjectiveTermValues>;
 
+export const StudioOpenedFolderSchema: z.ZodType<StudioOpenedFolder> = z.lazy(() =>
+  z.object({
+    "location": z.string(),
+  }).strict()
+) as unknown as z.ZodType<StudioOpenedFolder>;
+
 export const StudioOperationDatasetPageSchema: z.ZodType<StudioOperationDatasetPage> = z.lazy(() =>
   z.object({
     "field": NameSchema,
@@ -14681,6 +14693,7 @@ export const StudioProjectFilePatchSchema: z.ZodType<StudioProjectFilePatch> = z
 export const StudioProjectListSchema: z.ZodType<StudioProjectList> = z.lazy(() =>
   z.object({
     "projects": z.array(StudioProjectListEntrySchema),
+    "open_folder": z.boolean(),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectList>;
 
@@ -14691,6 +14704,7 @@ export const StudioProjectListEntrySchema: z.ZodType<StudioProjectListEntry> = z
     "folder": z.string(),
     "modified": z.string().datetime({ offset: true }),
     "step_count": z.number().int().safe().min(0),
+    "place": z.union([z.literal("home"), z.literal("opened")]),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectListEntry>;
 
@@ -16125,6 +16139,7 @@ export const contractSchemas = {
   StudioProjectDocument: StudioProjectDocumentSchema,
   StudioProjectExamples: StudioProjectExamplesSchema,
   StudioProjectList: StudioProjectListSchema,
+  StudioOpenedFolder: StudioOpenedFolderSchema,
   StudioProjectNew: StudioProjectNewSchema,
   StudioProjectPlanChanged: StudioProjectPlanChangedSchema,
   StudioProjectWindowMap: StudioProjectWindowMapSchema,
@@ -16328,6 +16343,7 @@ export interface ContractTypeMap {
   StudioProjectDocument: StudioProjectDocument;
   StudioProjectExamples: StudioProjectExamples;
   StudioProjectList: StudioProjectList;
+  StudioOpenedFolder: StudioOpenedFolder;
   StudioProjectNew: StudioProjectNew;
   StudioProjectPlanChanged: StudioProjectPlanChanged;
   StudioProjectWindowMap: StudioProjectWindowMap;
