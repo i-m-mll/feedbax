@@ -48,7 +48,7 @@ test('a wire from the root Inputs card\'s empty handle adds the input it feeds',
     await page.mouse.up();
   });
   await expect(ports).toHaveCount(before + 1);
-  await expect(inputs.getByRole('button', { name: 'Port input', exact: true })).toBeVisible();
+  await expect(inputs.getByRole('button', { name: 'Port Input', exact: true })).toBeVisible();
 });
 
 /** Wiring to the Outputs card's empty handle adds an output, wired from the wire's source. */

@@ -27,7 +27,7 @@ from feedbax.examples import load_shipped_projects
 from feedbax.studio.model_undo import apply_delta, inverse_delta
 from feedbax.web.app import create_app
 
-SCALAR = Port(SignalType(base="scalar", shape=()))
+SCALAR = Port(SignalType(base="scalar", shape=()), label="Signal")
 
 
 def _address(scope=(), kind="graph", **fields):
@@ -44,7 +44,7 @@ def _leaf(type_="leaf", **fields):
 
 def _ports(component, direction, port):
     if component["type"] == "mass":
-        return Port("translational") if direction == "physical" and port == "flange" else None
+        return Port("translational", label="Flange") if direction == "physical" and port == "flange" else None
     return SCALAR if (direction, port) in {("input", "in"), ("output", "out")} else None
 
 
@@ -92,7 +92,7 @@ def test_boundary_growth_reviews_and_stores_a_port(scope, grow_source):
     wire = next(wire for wire in wires if wire[side]["owner"] == empty["owner"])
     port = next(port for port in saved["ports"][empty["owner"]] if port["id"] == wire[side]["port"])
     assert port["id"] != empty["port"]
-    assert port["name"] == ("in" if grow_source else "Output")
+    assert port["name"] == (SCALAR.label if grow_source else "Output")
     expected = SCALAR.type if grow_source else SignalType()
     assert port["type"] == expected.model_dump(mode="json")
 
