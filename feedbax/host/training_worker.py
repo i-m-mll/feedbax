@@ -246,7 +246,7 @@ def _prepare_train(
     from feedbax.training.method_runtime import TrainingLoop, initialize_method, stack_replicas
     from feedbax.host.model_checkpoint import SemanticModelSlot, SemanticModelWriter
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-    from feedbax.persistence.canonical_train import _resolve_trial
+    from feedbax.persistence.canonical_train import _resolve_trial, train_input_driver
     from feedbax.training.train_driver import TrainSchedule, carries_method_state, train_start_clock
     from feedbax.validity.recording import numerical_work
 
@@ -314,7 +314,7 @@ def _prepare_train(
     product_trial = trial
     if product_documents is not spec.trial_documents:
         with numerical_work():
-            product_trial = _resolve_trial(product_documents, registries)
+            product_trial = _resolve_trial(product_documents, registries, input_driver=binding.input_driver)
     model_assets = restored.model.provider if restored is not None else (
         synthesized_slot.provider if synthesized is not None else (
             imported_slot.provider if imported is not None else model_artifact_provider(graph)
@@ -335,11 +335,12 @@ def _prepare_train(
     models = templates
     if restored is not None:
         source_spec = source_spec or spec
+        source_driver = binding.input_driver if source_spec is spec else train_input_driver(source_spec, registries)
         documents = source_spec.trial_documents.product_documents()
         source_graph = product_trial.graph
-        if documents != product_documents:
+        if documents != product_documents or source_driver != binding.input_driver:
             with numerical_work():
-                source_graph = _resolve_trial(documents, registries).graph
+                source_graph = _resolve_trial(documents, registries, input_driver=source_driver).graph
         variant = trial.graph if source_graph.graph != trial.graph.graph else None
         model_source = CheckpointModelSource(
             tree=restored.model.tree,
@@ -667,7 +668,9 @@ def _run(
             from feedbax.host.live_evaluate_worker import live_evaluation_callback
 
             try:
-                evaluate_checkpoint = live_evaluation_callback(launch, events, registry=registries)
+                evaluate_checkpoint = live_evaluation_callback(
+                    launch, events, registry=registries, source_driver=trial_binding.input_driver,
+                )
             except (OSError, ValueError) as error:
                 events.append("live_evaluate_error", _error(error, "live_evaluate"), sync=True)
 
