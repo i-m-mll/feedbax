@@ -20,7 +20,7 @@ test('a Model value edit changes only its authored variant and keeps exact share
     const response = await request.get(`${trainPath}?revision=${revision}&window_map=true`);
     expect(response.ok(), await response.text()).toBe(true);
     const plan = await response.json() as StudioSavedTrainRuns;
-    expect(plan.window_map?.variants).toEqual(['base', 'compare', 'control']);
+    expect(plan.window_map?.variants.map(({ id }) => id)).toEqual(['base', 'compare', 'control']);
     expect(plan.rows.map(({ key }) => key)).toEqual(['base', 'compare', 'control'].map((variant) =>
       ({ variant, step: 'train', row: 'default' })));
     return Object.fromEntries(plan.rows.map((row) => [row.key.variant, row]));
@@ -36,7 +36,7 @@ test('a Model value edit changes only its authored variant and keeps exact share
   // After a reload both restored slots can show the Model; either one selects the same element.
   const selectPlant = () => plant.first().locator('header').click();
   await page.goto(url);
-  await expect(variants).toHaveText('base');
+  await expect(variants).toHaveText('Baseline');
   await mapStep(page, 'train').click();
   const admission = page.waitForResponse((response) => response.request().method() === 'POST'
     && new URL(response.url()).pathname === trainPath);
@@ -52,12 +52,12 @@ test('a Model value edit changes only its authored variant and keeps exact share
     expect(initial[variant].result).toEqual(initial.base.result);
   }
 
-  await pick(variants, 'compare');
+  await pick(variants, 'Comparison');
   await expect(runs.getByText('Done', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Back', exact: true }).click();
-  await expect(variants).toHaveText('base');
+  await expect(variants).toHaveText('Baseline');
   await page.getByRole('button', { name: 'Forward', exact: true }).click();
-  await expect(variants).toHaveText('compare');
+  await expect(variants).toHaveText('Comparison');
 
   await page.getByRole('button', { name: 'Split Details', exact: true }).click();
   await page.getByRole('navigation', { name: 'Details', exact: true }).getByRole('tab', { name: 'Model', exact: true }).click();
@@ -102,8 +102,8 @@ test('a Model value edit changes only its authored variant and keeps exact share
   await expect(mass).toHaveValue(/^2(?:\.0)?$/);
 
   await page.reload();
-  await expect(variants).toHaveText('base');
-  await pick(variants, 'compare');
+  await expect(variants).toHaveText('Baseline');
+  await pick(variants, 'Comparison');
   await mapStep(page, 'train').click();
   await page.getByRole('navigation', { name: 'Details', exact: true }).getByRole('tab', { name: 'Model', exact: true }).click();
   await selectPlant();

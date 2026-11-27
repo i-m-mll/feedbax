@@ -17,6 +17,7 @@ from feedbax.contracts.stored_model import StoredLeafComponent, model_leaf_expre
 from feedbax.contracts.stored_regions import StoredRegion, StoredRegionResolver, StoredTrainInline, declared_stored_region
 from feedbax.contracts.synthesis import SynthesisStepPayload
 from feedbax.contracts.task_document import PythonTaskSelection
+from feedbax.contracts.train_settings import authored_train_settings_model
 from feedbax.contracts.training_document import TrainingDocument
 
 
@@ -49,7 +50,7 @@ class StoredRegionRegistries:
         try:
             if isinstance(owner, (StoredTrainInline, TrainingDocument)) and field == "settings":
                 method = getattr(owner, "method", None)
-                return StoredRegion(self._registry("training_methods").resolve(method).settings_model
+                return StoredRegion(authored_train_settings_model(self._registry("training_methods").resolve(method).settings_model)
                                     if isinstance(method, str) else None)
             if isinstance(owner, SynthesisStepPayload) and field == "settings":
                 method = getattr(owner, "method", None)

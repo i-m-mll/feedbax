@@ -1828,6 +1828,13 @@
       "python_task": {
         "absent": null
       },
+      "task": {},
+      "unplaced": {
+        "absent": null
+      }
+    },
+    "feedbax.contracts.training.UnplacedTrialDocuments": {
+      "model": {},
       "task": {}
     },
     "feedbax.contracts.window.Window": {

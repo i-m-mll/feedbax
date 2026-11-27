@@ -56,7 +56,7 @@ async function wiredPair(page: Page) {
   await wire(page, handle(first, 'output:output'), handle(second, 'input:input'));
   expect(errors).toEqual([]);
   const passesBehind = async () => {
-    const points = await route(model, '.output → ');
+    const points = await route(model, '.Output → ');
     const cards = [await inside(first), await inside(second)];
     return points.filter((point) => cards.some((within) => within(point)));
   };
@@ -96,8 +96,8 @@ test('wires from a card back to itself nest with the lowest ports innermost', as
   const handle = (id: string) => gru.locator(`[data-handleid="${id}"]`);
   await wire(page, handle('output:output'), handle('input:input'));
   await wire(page, handle('output:hidden'), handle('input:hidden'));
-  const outer = await route(model, '.output → ');
-  const inner = await route(model, '.hidden → ');
+  const outer = await route(model, '.Output → ');
+  const inner = await route(model, '.Hidden state → ');
   const lowest = (points: readonly Point[]) => Math.max(...points.map(({ y }) => y));
   const [output, hidden] = [(await handle('output:output').boundingBox())!, (await handle('output:hidden').boundingBox())!];
   expect(hidden.y).toBeGreaterThan(output.y);

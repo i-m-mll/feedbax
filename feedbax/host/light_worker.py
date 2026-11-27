@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import ExitStack
 from dataclasses import asdict
 from functools import cache, lru_cache
 import os
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -31,7 +32,7 @@ from feedbax.contracts.request_specs import (
     SynthesisRequestSpec,
 )
 from feedbax.contracts.strict_json import strict_json_loads
-from feedbax.contracts.studio_figure import FigureRun
+from feedbax.contracts.studio_figure import FigureRun, FigureTaskNames
 from feedbax.contracts.trial_clock import TrialMeanOptions, TrialMeanSelection
 from feedbax.contracts.table_document import TABLE_MEDIA_TYPE, TableDocument
 from feedbax.dataset import Dataset
@@ -54,9 +55,10 @@ from feedbax.host.light_jobs import (
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset, publish_dataset
 from feedbax.persistence.effective_success import SuccessView
-from feedbax.persistence.evaluation_trial_records import RecordedTrialLayout, read_trial_clock
+from feedbax.persistence.evaluation_trial_records import read_trial_clock, read_trial_layout
 from feedbax.plot.dataset_figure import render as render_figure
 from feedbax.plot.figure_trial_clock import FigureRecordedDataset
+from feedbax.plot.figure_labels import project_figure_task_labels
 
 if TYPE_CHECKING:
     from feedbax.analysis.operations import RegisteredOperation
@@ -119,10 +121,11 @@ def _dataset_inputs(
 
 def _figure_recorded_dataset(dataset: Dataset, member_keys: frozenset[str]) -> FigureRecordedDataset:
     descriptor = dataset.descriptor
+    layout = read_trial_layout(descriptor)
+    options = layout.mean_options()
 
     def read_trial(trial: str, indices: tuple[int, ...]) -> tuple[TrialClockRecord, TrialMeanOptions]:
-        layout = RecordedTrialLayout.model_validate(descriptor.attrs["trial_record"])
-        return read_trial_clock(dataset, trial, indices, layout), layout.mean_options()
+        return read_trial_clock(dataset, trial, indices, layout), options
 
     return FigureRecordedDataset(dataset, member_keys, descriptor.variables["epoch_start"].dims[:-1], read_trial)
 
@@ -167,6 +170,7 @@ def render_saved_figure(
     bindings: Bindings,
     *,
     mean: TrialMeanSelection | None = None,
+    task_names: Mapping[str, FigureTaskNames] = MappingProxyType({}),
 ) -> bytes:
     """Draw directly from exact bound datasets, with no publication or job submission."""
     spec = request.spec
@@ -181,11 +185,11 @@ def render_saved_figure(
             recorded = _recorded_figure_trials(success, roles, bindings, stack)
         figure = render_figure(
             spec.document, datasets, names=spec.names, mean=mean, recorded_trials=recorded,
-            runs=figure_source_runs(success, bindings),
+            runs=figure_source_runs(success, bindings), task_names=task_names,
         )
         document = figure.to_json()
         assert document is not None
-        return document.encode()
+        return project_figure_task_labels(document.encode(), spec.document, task_names)
 
 
 def _retain_staged_object(
@@ -241,6 +245,7 @@ def _compute(
     attempt: str,
     role: str,
     operation: ResolvedDeclaration[RegisteredOperation] | None,
+    report_figure_names: Mapping[str, Mapping[str, FigureTaskNames]] = MappingProxyType({}),
 ) -> Product:
     spec = request.spec
     if operation is not None:
@@ -284,7 +289,7 @@ def _compute(
             _retain_staged_object(store, content, attempt)
         return Product(name=role, content=content)
     if isinstance(spec, ReportRequestSpec):
-        documents, members = report_artifacts(store, spec, bindings)
+        documents, members = report_artifacts(store, spec, bindings, report_figure_names)
         with store._exclusive_lock():
             members.update({path: store.store_object(raw) for path, raw in documents.items()})
             tree, _ = store.publish_rooted_tree(
@@ -305,12 +310,14 @@ def check_light_environment(
     bindings: Bindings,
     products: Products,
     attempt: str,
+    *,
+    report_figure_names: Mapping[str, Mapping[str, FigureTaskNames]] = MappingProxyType({}),
 ) -> bool:
     """Replay the ordinary operation without publishing a successful receipt."""
     from feedbax.validity.light_products import light_product_matches
 
     role, operation = validate_light_request(request, registry=operation_application())
-    candidate = _compute_products(store, request, bindings, attempt, role, operation)
+    candidate = _compute_products(store, request, bindings, attempt, role, operation, report_figure_names)
     try:
         return candidate.keys() == products.keys() and all(
             len(products[name]) == 1 and light_product_matches(store, products[name][0], items[0])
@@ -323,9 +330,10 @@ def check_light_environment(
 def _compute_products(
     store: ImmutableArtifactBlobProvider, request: DecodedRequest, bindings: Bindings,
     attempt: str, role: str, operation: LightDeclaration | None,
+    report_figure_names: Mapping[str, Mapping[str, FigureTaskNames]],
 ) -> Products:
     if not isinstance(spec := request.spec, SynthesisRequestSpec):
-        return {role: (_compute(store, request, bindings, attempt, role, operation),)}
+        return {role: (_compute(store, request, bindings, attempt, role, operation, report_figure_names),)}
 
     from feedbax.host.synthesis import synthesize_model
 
@@ -375,7 +383,7 @@ def main(_argv: list[str]) -> int:
     with bind_managed_inputs(
         view, delivery.request, origins=exact.origins, checkpoint_bindings=exact.bindings, project=delivery.project_id,
     ) as (_, bindings, _):
-        products = _compute_products(store, request, bindings, attempt, role, operation)
+        products = _compute_products(store, request, bindings, attempt, role, operation, delivery.report_figure_names)
     result = {"outcome": "succeeded", "products": {
         name: [product.model_dump(mode="json") for product in items] for name, items in products.items()
     }}

@@ -367,6 +367,7 @@ def test_background_interrupt_retires_owned_host_and_resumes_exact_train(tmp_pat
     from feedbax.jobs import JobService
     from feedbax.application.bundle import new_application_registry_bundle
     from feedbax.host.method_checkpoint import read_method_checkpoint
+    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.web.services.project_folder import ProjectFolderService
 
     root = private_hosts / "host"
@@ -397,7 +398,10 @@ def test_background_interrupt_retires_owned_host_and_resumes_exact_train(tmp_pat
 
             before = wait_until(checkpointed)
             source = PublishedTrainingCheckpoint.model_validate(before["checkpoint"])
-            model = read_method_checkpoint(source.checkpoint_root, source.pointer, components=new_application_registry_bundle().components).model
+            model = read_method_checkpoint(
+                source.checkpoint_root, source.pointer, components=new_application_registry_bundle().components,
+                model_store=ImmutableArtifactBlobProvider(plan.store_path),
+            ).model
             assert model is not None
             model.provider.verify_object(model.replicas[0].arrays)
             before_cursor = host.events()["head"]

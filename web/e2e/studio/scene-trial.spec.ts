@@ -8,6 +8,7 @@ import { replayOf } from './fixtures/replay';
 import { fixture, mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
 import { sceneTrialBatch } from './fixtures/seeds/sceneTrial';
 import { alignMean, pick, showTrials, trialPicker, trialPopup } from './fixtures/controls';
+import { taskMemberLabels } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -88,6 +89,13 @@ async function doneEvaluationScene(page: Page, home: string, seed: string, scena
   await plans.getByRole('button', { name: /^\d+ Baseline$/ }).click();
   await tab(page, 'Scene').click();
   return projectId;
+}
+
+/** The labels project `projectId`'s Task documents give their `members`, by key. */
+async function taskLabels(page: Page, projectId: string, members: 'epochs' | 'variables') {
+  const response = await page.request.get(`/api/projects/${encodeURIComponent(projectId)}`);
+  expect(response.ok(), await response.text()).toBe(true);
+  return taskMemberLabels(await response.json() as StudioProjectSnapshot, members);
 }
 
 // Catches a recorded trial drawn at its initial pose rather than at the playhead's recorded state, a recorded pose
@@ -202,7 +210,9 @@ const meanPathCount = (mean: TrialMean) => mean.conditions
 // Align that Escape leaves open, an Align control left on the bar, a clock that overflows the bottom bar of a narrow
 // window, and an Evaluate bar whose buttons share the scrubber's line.
 test('Mean by condition aligned to an epoch draws one mean path with its spread per condition, on time from that epoch', { tag: '@round' }, async ({ page, studio }) => {
-  await doneEvaluationScene(page, studio.home, 'seed-mean-conditions', 'scene-mean');
+  const projectId = await doneEvaluationScene(page, studio.home, 'seed-mean-conditions', 'scene-mean');
+  const epochLabels = await taskLabels(page, projectId, 'epochs');
+  const variableLabels = await taskLabels(page, projectId, 'variables');
   const clock = footer(page).getByRole('group', { name: 'Clock', exact: true });
   await footer(page).getByRole('button', { name: 'Shelf', exact: true }).click();
   const shelf = page.getByRole('region', { name: 'Shelf', exact: true });
@@ -220,7 +230,7 @@ test('Mean by condition aligned to an epoch draws one mean path with its spread 
   const options = first.mean_options;
   const epoch = options.align.at(-1)!;
   const aligned = meanReply(page, epoch.id);
-  await alignMean(page, epoch.label);
+  await alignMean(page, epochLabels.get(epoch.id)!);
   const { reply } = await aligned;
   const mean = meanOf(reply);
   expect(mean.conditions.length).toBeGreaterThan(1);
@@ -233,7 +243,7 @@ test('Mean by condition aligned to an epoch draws one mean path with its spread 
   expect(start).toBeLessThan(0);
   await expect(footer(page).getByRole('slider', { name: 'Playback Position' })).toHaveAttribute('min', String(start));
   const epochs = shelf.getByRole('group', { name: 'Epochs', exact: true });
-  await expect(epochs.getByRole('button', { name: epoch.label, exact: true })).toHaveAttribute('data-start', '0');
+  await expect(epochs.getByRole('button', { name: epochLabels.get(epoch.id)!, exact: true })).toHaveAttribute('data-start', '0');
   await expect.poll(() => rows.evaluateAll((groups) => groups.map((group) => group.getAttribute('aria-label')))).toEqual(oneTrialRows);
   for (const name of oneTrialRows.slice(1)) await expect(shelf.getByRole('group', { name: name!, exact: true }).locator('[data-share]')).not.toHaveCount(0);
 
@@ -257,7 +267,7 @@ test('Mean by condition aligned to an epoch draws one mean path with its spread 
   });
   const byMenu = trialPopup(page).getByRole('group', { name: 'By', exact: true });
   await trialPicker(page).click();
-  for (const { label } of options.by) await byMenu.getByRole('checkbox', { name: label, exact: true }).click();
+  for (const { id } of options.by) await byMenu.getByRole('checkbox', { name: variableLabels.get(id)!, exact: true }).click();
   const pooledMean = meanOf(await replayOf(await pooled));
   expect(shown.map(({ kind }) => kind), 'Each By change reads only the Mean').toEqual(options.by.map(() => 'mean'));
   expect(pooledMean.conditions).toHaveLength(1);
@@ -280,7 +290,8 @@ test('Mean by condition aligned to an epoch draws one mean path with its spread 
 // that closes, or that Escape leaves open, while the figure is drawn again, a clock whose span is not the figure's
 // aligned data, and a hover label whose text is hard to read on its box.
 test('under Mean a figure draws the Service\'s Mean rendering for the clock\'s By and Align', { tag: '@round' }, async ({ page, studio }) => {
-  await doneEvaluationScene(page, studio.home, 'seed-mean-figure', 'figure-mean', ['analyze']);
+  const projectId = await doneEvaluationScene(page, studio.home, 'seed-mean-figure', 'figure-mean', ['analyze']);
+  const epochLabels = await taskLabels(page, projectId, 'epochs');
   await footer(page).getByRole('button', { name: 'Shelf', exact: true }).click();
   const shelf = page.getByRole('region', { name: 'Shelf', exact: true });
   const rows = shelf.locator('[data-shelf-rows] > [role="group"]');
@@ -291,7 +302,7 @@ test('under Mean a figure draws the Service\'s Mean rendering for the clock\'s B
   await showTrials(page, 'Mean');
   const epoch = (await opened).reply.mean_options.align.at(-1)!;
   const aligned = meanReply(page, epoch.id);
-  await alignMean(page, epoch.label);
+  await alignMean(page, epochLabels.get(epoch.id)!);
   await aligned;
 
   const meanFigure = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith('/figures/mean'));

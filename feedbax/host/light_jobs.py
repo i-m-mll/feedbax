@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from pydantic import Field, TypeAdapter, field_validator
@@ -25,6 +26,7 @@ from feedbax.contracts.effective_success import (
     Product,
     Products,
     RequestObject,
+    read_effective_request,
     success_content_ref,
 )
 from feedbax.contracts.execution_target import AttemptTarget, LOCAL_TARGET
@@ -43,6 +45,7 @@ from feedbax.contracts.request_specs import (
     SynthesisRequestSpec,
 )
 from feedbax.contracts.strict_json import strict_json_loads
+from feedbax.contracts.studio_figure import FigureTaskNames
 from feedbax.contracts.synthesis import SynthesisMethodExecution
 from feedbax.contracts.table_document import TABLE_ROLE, TableContent, TableDocument, TableProduct
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -86,6 +89,8 @@ class LightDelivery(StrictModel):
     excluded: dict[RequestId, ExcludedProduct] = Field(default_factory=dict, exclude_if=lambda value: not value)
     declaration: AdmittedDeclaration | None = Field(default=None, exclude_if=lambda value: value is None)
     """The admitted operation or synthesis method; a Figure or Report delivery has none."""
+    report_figure_names: dict[str, dict[str, FigureTaskNames]] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """Current Task display names by Report figure role and Figure data role."""
 
     @field_validator("manifest_root")
     @classmethod
@@ -269,11 +274,16 @@ def report_artifacts(
     store: ImmutableArtifactBlobProvider,
     spec: ReportRequestSpec,
     bindings: Bindings,
+    figure_names: Mapping[str, Mapping[str, FigureTaskNames]],
 ) -> tuple[dict[str, bytes], dict[str, ContentObjectRef]]:
+    from feedbax.plot.figure_labels import project_figure_task_labels
+
     documents = {}
     script_digest = None
     figures = {}
     tables = {}
+    projected = {}
+    view = SuccessView(store)
     for role, kind in spec.document.product_roles.items():
         (member,) = bindings[role]
         if kind == TABLE_ROLE:
@@ -281,24 +291,39 @@ def report_artifacts(
             reference = success_content_ref(product.content)
             assert isinstance(reference, ContentObjectRef)
             tables[role] = TableContent.model_validate(strict_json_loads(store.get_object(reference)))
-        else:
-            figures[role] = PlotlyFigureProduct(content=member.content)
+            continue
+        content = member.content
+        names = figure_names.get(role)
+        if names and any(source.axes for source in names.values()) and member.selection is not None:
+            receipt = view.read_receipt(member.selection.receipt)
+            figure = read_effective_request(receipt, store.get_object).spec
+            if not isinstance(figure, RenderRequestSpec) or not isinstance(figure.document, FigureDocument):
+                raise ValueError("Report figure names require a bound Figure request.")
+            ref = success_content_ref(content)
+            assert isinstance(ref, ContentObjectRef)
+            original = store.get_object(ref)
+            labelled = project_figure_task_labels(original, figure.document, names)
+            if labelled != original:
+                digest = sha256(labelled).hexdigest()
+                content = content.model_copy(update={"sha256": digest, "size": len(labelled)})
+                projected[digest] = labelled
+        figures[role] = PlotlyFigureProduct(content=content)
     if figures:
         from plotly.offline import get_plotlyjs  # pyright: ignore[reportMissingTypeStubs]
 
         script = get_plotlyjs().encode()
         documents[PLOTLY_SCRIPT_NAME] = script
         script_digest = sha256(script).hexdigest()
-    report = render_report(
-        spec.document,
-        figures, tables, plotly_script_sha256=script_digest,
-    )
+    report = render_report(spec.document, figures, tables, plotly_script_sha256=script_digest)
     documents.update({REPORT_HTML_NAME: report.html.encode(), "report.md": report.markdown.encode()})
     assets = {}
     for path, content in report.figures.items():
-        ref = success_content_ref(content)
-        assert isinstance(ref, ContentObjectRef)  # PlotlyFigureProduct requires a blob.
-        assets[path] = ref
+        if (local := projected.get(content.sha256)) is not None:
+            documents[path] = local
+        else:
+            ref = success_content_ref(content)
+            assert isinstance(ref, ContentObjectRef)  # PlotlyFigureProduct requires a blob.
+            assets[path] = ref
     return documents, assets
 
 
@@ -332,6 +357,8 @@ def _verify_staged_product(
     bindings: Bindings,
     product: Product,
     definition: LightDefinition | None,
+    *,
+    report_figure_names: Mapping[str, Mapping[str, FigureTaskNames]] = MappingProxyType({}),
 ) -> None:
     spec = request.spec
     ref = success_content_ref(product.content)
@@ -366,17 +393,17 @@ def _verify_staged_product(
         and isinstance(ref, ContentTreeRef)
         and product.content.media_type is None
     ):
-        documents, figures = report_artifacts(store, spec, bindings)
+        documents, figures = report_artifacts(store, spec, bindings, report_figure_names)
         tree = store.get_tree(ref)
         expected = {path: (sha256(raw).hexdigest(), len(raw)) for path, raw in documents.items()}
         expected.update({path: (ref.sha256, ref.size_bytes) for path, ref in figures.items()})
         actual = {
             file.relative_path: (file.object.sha256, file.object.size_bytes) for file in tree.files
         }
-        directories = tuple(sorted({PurePosixPath(path).parent.as_posix() for path in figures}))
+        directories = tuple(sorted({PurePosixPath(path).parent.as_posix() for path in expected if "/" in path}))
         if actual != expected or tree.directories != directories:
             raise ValueError(
-                "Managed Report tree differs from the document and its exact bound views"
+                "Managed Report tree differs from the document and its labelled views"
             )
         return
     raise ValueError("Managed product differs from the authored output type")
@@ -393,7 +420,7 @@ def publish_light_success(
     provider: object = None,
     target: AttemptTarget = LOCAL_TARGET,
     execution_evidence: ContentObjectRef | None = None,
-) -> dict:
+) -> list[str | int]:
     """Bind the same exact inputs independently and commit the Host-accepted attempt."""
     from feedbax.host.model_checkpoint_input import bind_managed_inputs
 
@@ -428,7 +455,9 @@ def publish_light_success(
                 if root.targets != tuple(light_staging_target(success_content_ref(product.content)) for product in ordered):
                     raise ValueError("Managed product differs from the exact staged attempt output")
                 for product in ordered:
-                    _verify_staged_product(store, request, bindings, product, definition)
+                    _verify_staged_product(
+                        store, request, bindings, product, definition, report_figure_names=delivery.report_figure_names,
+                    )
             success = view.publish_bound(
                 delivery.request, attempt=job_id, products=result, bindings=bindings,
                 provider=provider_trace, target=target,

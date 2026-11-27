@@ -14,7 +14,6 @@ from feedbax.contracts.trial_clock import TrialMean, TrialMeanOptions
 
 class TaskTimelineCue(BaseModel):
     epoch: str
-    label: str
     start: int
     end: int
     outcome: EpochEnd
@@ -104,7 +103,6 @@ class TaskEpochShare(BaseModel):
     """Per step, the share of trials that are in the epoch."""
 
     epoch: str
-    label: str
     share: list[float]
 
 

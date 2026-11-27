@@ -351,7 +351,7 @@ CROSS_FIELD_REFINEMENTS.update(
                 "Object.values(value.nodes ?? {}).some((node) => Object.values(node.params ?? {}).some(containsArrayValueEnvelope))",
             ),
         ),
-        "ContentObjectRef": (
+        "PortableContentObjectRef": (
             _typescript_refinement(
                 "content-object.identity",
                 "content object id does not match its SHA-256",
@@ -550,7 +550,7 @@ REGISTERED_CONSTRAINT_VALIDATORS: dict[str, frozenset[str]] = {
     "AcausalConnectionSpec": frozenset({"validate_and_canonicalize"}),
     "TaskTrialSampleRequest": frozenset({"_one_task"}),
     "TrialDocuments": frozenset({"_one_task"}),
-    "ContentObjectRef": frozenset({"_validate_identity"}),
+    "PortableContentObjectRef": frozenset({"_validate_identity"}),
     "AcausalGraphSpec": frozenset(
         {"validate_subgraph_family", "reject_component_param_array_values"}
     ),

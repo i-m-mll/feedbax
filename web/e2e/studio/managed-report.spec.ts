@@ -64,7 +64,7 @@ test('authors an ordered shared Report from a planned Analyze figure', { tag: '@
 
   await page.goto(mounted);
   const variants = page.getByRole('combobox', { name: 'Variant', exact: true });
-  await expect(variants).toHaveText('base');
+  await expect(variants).toHaveText('Baseline');
   await mapStep(page, 'analyze').click();
   await page.getByRole('tab', { name: 'Figures', exact: true }).click();
   await expect(figures.getByText('Reach-aligned velocity', { exact: true })).toBeVisible();
@@ -89,12 +89,12 @@ test('authors an ordered shared Report from a planned Analyze figure', { tag: '@
   expect(original.report.base).toMatch(/^report:/);
   expect(original.report.compare).toBe(original.report.base);
 
-  await pick(variants, 'compare');
+  await pick(variants, 'Comparison');
   await mapStep(page, 'report').click();
   await page.getByRole('tab', { name: 'Document', exact: true }).click();
   await expect(document.getByRole('textbox', { name: 'Report Title' })).toHaveValue('Velocity profile');
   await expect(document.getByRole('textbox', { name: 'Report Title' })).toBeDisabled();
-  await pick(variants, 'base');
+  await pick(variants, 'Baseline');
   await mapStep(page, 'report').click();
   await page.getByRole('tab', { name: 'Document', exact: true }).click();
 

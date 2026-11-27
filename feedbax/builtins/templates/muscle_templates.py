@@ -203,6 +203,8 @@ _PRESENTATION_SOURCES = (
 class Arm6MuscleRigidTendon(GraphTemplate):
     """Six-muscle arm with Thelen rigid tendon."""
 
+    input_port_labels = {"excitation": "Excitation"}
+    output_port_labels = {"torques": "Torques", "forces": "Forces", "activations": "Activations"}
     component_presentation = PresentationOverride(
         representation=_two_link_muscle_representation(
             source="feedbax.mechanics.geometry.TwoLinkArmMuscleGeometry.default_six_muscle",
@@ -227,6 +229,8 @@ class Arm6MuscleRigidTendon(GraphTemplate):
 class PointMass8MuscleRelu(GraphTemplate):
     """Eight-muscle point mass with ReLU actuators."""
 
+    input_port_labels = {"excitation": "Excitation"}
+    output_port_labels = {"force_2d": "Net force", "forces": "Muscle forces", "activations": "Activations"}
     component_presentation = PresentationOverride(
         representation=_point_mass_muscle_representation()
     )

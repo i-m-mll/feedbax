@@ -19,7 +19,7 @@ export async function authorAndRecoverTrain(page: Page, request: APIRequestConte
     JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.managed_lifecycle', action, home, project, ...args));
   const declared = await observe('declare-variants', saved.revision);
   await page.reload();
-  await expect(page.getByRole('combobox', { name: 'Variant', exact: true })).toHaveText('base');
+  await expect(page.getByRole('combobox', { name: 'Variant', exact: true })).toHaveText('Baseline');
   const current = await savedProject();
   expect(current.revision).toBe(declared.revision);
   expect(storedMembers(current)).toEqual(storedMembers(saved));

@@ -30,14 +30,14 @@ def rollout_leading(update_axis: UpdateAxis | None) -> tuple[str, ...]:
 
 
 def rollout_signal_field(
-    signal_id: str, name: str, type_: ValueType, leading: tuple[str, ...],
+    signal_id: str, type_: ValueType, leading: tuple[str, ...],
 ) -> tuple[str, FieldDescriptor]:
     key = semantic_key("task", "output", (), signal_id)
     axes = (*leading, "trial", "transition")
     if type_.shape == (2,) and type_.dimensions == LENGTH:
-        return key, FieldDescriptor(dims=(*axes, "xy"), dtype=_SIGNAL_DTYPES[type_.base], units="m", frame="world", label=name)
+        return key, FieldDescriptor(dims=(*axes, "xy"), dtype=_SIGNAL_DTYPES[type_.base], units="m", frame="world")
     components = tuple(f"{key}:axis{index}" for index in range(len(type_.shape)))
-    return key, FieldDescriptor(dims=(*axes, *components), dtype=_SIGNAL_DTYPES[type_.base], label=name)
+    return key, FieldDescriptor(dims=(*axes, *components), dtype=_SIGNAL_DTYPES[type_.base])
 
 
 def rollout_coordinates(update_axis: UpdateAxis | None) -> dict[str, FieldDescriptor]:
@@ -56,9 +56,14 @@ def rollout_coordinates(update_axis: UpdateAxis | None) -> dict[str, FieldDescri
 def rollout_dataset_port(
     signals: Iterable[ScopedValue | Signal], schema: str, update_axis: UpdateAxis | None,
     *, model_states: Sequence[RetainedStateField] = (), replicate: FieldDescriptor | None = None,
+    signal_labels: Mapping[str, str] | None = None,
 ) -> DatasetPort:
     leading = rollout_leading(update_axis)
-    fields = dict(rollout_signal_field(signal.id, signal.name, signal.type, leading) for signal in signals)
+    fields = {}
+    for signal in signals:
+        key, descriptor = rollout_signal_field(signal.id, signal.type, leading)
+        label = signal_labels.get(signal.id, signal.name) if signal_labels is not None else signal.name
+        fields[key] = descriptor.model_copy(update={"label": label})
     fields.update({state.key: state.descriptor((*leading, "trial")) for state in model_states})
     coordinates = rollout_coordinates(update_axis) | {
         axis: FieldDescriptor(dims=(axis,)) for state in model_states for axis in state.axes

@@ -143,6 +143,10 @@ class StudioAuthoringNumber(StrictModel):
     step: int | None = None
 
 
+class StudioAuthoringSequence(StrictModel):
+    kind: Literal["sequence"]
+
+
 class StudioAuthoringSource(StrictModel):
     kind: Literal["document", "step", "variant"]
     name: str
@@ -152,10 +156,13 @@ class StudioAuthoringSource(StrictModel):
 class StudioAuthoringField(StrictModel):
     id: str
     label: str
-    value: str | int | float | None
+    value: str | int | float | list[int | float] | None
     source: StudioAuthoringSource | None
     control: (
-        Annotated[StudioAuthoringChoice | StudioAuthoringNumber, Field(discriminator="kind")] | None
+        Annotated[
+            StudioAuthoringChoice | StudioAuthoringNumber | StudioAuthoringSequence,
+            Field(discriminator="kind"),
+        ] | None
     )
 
 

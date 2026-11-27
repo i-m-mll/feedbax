@@ -33,8 +33,8 @@ _PRESENTATION_SOURCES = (
 
 def _mechanics_ports(states: tuple[StateValue, ...]) -> Ports:
     return Ports(
-        inputs={"force": PortType(dtype="vector")},
-        outputs={"effector": PortType(dtype="state"), "state": PortType(dtype="state")},
+        inputs={"force": PortType(label="Force", dtype="vector")},
+        outputs={"effector": PortType(label="Effector", dtype="state"), "state": PortType(label="State", dtype="state")},
         input_leaves={("force",): SignalProperties(unit="N", space="free")},
         output_leaves={
             path: StateSignal(state.symbol) for state in states for path in state.output_leaves

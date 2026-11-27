@@ -307,6 +307,13 @@ def test_analyze_authoring_returns_the_sources_and_changes_of_a_narrowed_edit(ho
         initial = client.post(f"{url}/authoring/analyze", json=body)
         assert initial.status_code == 200, initial.text
         before = initial.json()
+        catalog = {item["key"]: item for item in before["operations"]}
+        align = catalog["feedbax.aligned_velocity"]
+        roots = catalog["feedbax.fixed_points"]
+        assert align["inputs"]["states"]["label"] == "States"
+        assert align["outputs"]["velocity"]["label"] == "Aligned velocity"
+        assert {role: port["label"] for role, port in roots["inputs"].items()} == {"model": "Model", "task": "Task"}
+        assert before["operation_outputs"]["align"]["velocity"]["label"] == "Aligned velocity"
         assert before["states"] is None
         assert before["sources"]["profile"]["speed"] == []
         assert before["sources"]["summarize"]["velocity"] == [{"element": "align", "product": "velocity"}]
@@ -400,6 +407,8 @@ def test_analyze_projects_effective_styles_without_adding_them_to_the_figure(hos
         response = client.post(f"{url}/authoring/analyze", json=body)
         assert response.status_code == 200, response.text
         values = response.json()["figure_values"]["profile"]
+        # A data role is named by its kind and place in the figure, never by its key ("summary").
+        assert response.json()["figure_roles"]["profile"] == {"summary": "Data"}
         assert values == {
             "layers": {"bounds": {"name": "Band"}, "hold": {"name": "Span", "fill_alpha": 0.15},
                        "hidden": {"name": "Span 2", "fill_alpha": 0}},

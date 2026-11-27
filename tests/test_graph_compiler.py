@@ -310,7 +310,7 @@ def test_migrated_component_semantics_are_the_executed_graph(nested: bool) -> No
     class ScaledGain(Component):
         gain: float
         ports: ClassVar = Ports(
-            {"input": PortType(dtype="any")}, {"output": PortType(dtype="any")}
+            {"input": PortType(label="Input", dtype="any")}, {"output": PortType(label="Output", dtype="any")}
         )
         component_options: ClassVar = ComponentOptions(
             output_prototype_fn=lambda params, inputs: {"output": inputs.get("input", jnp.zeros(()))}
@@ -386,7 +386,7 @@ def test_migrated_component_semantics_are_the_executed_graph(nested: bool) -> No
 def test_migrations_precede_inference_and_defaults_follow_derived_dimensions() -> None:
     class VectorSource(Component):
         width: int = 3
-        ports: ClassVar = Ports({}, {"output": PortType(dtype="vector")})
+        ports: ClassVar = Ports({}, {"output": PortType(label="Output", dtype="vector")})
         component_options: ClassVar = ComponentOptions(
             output_prototype_fn=lambda params, inputs: {"output": jnp.ones(params["width"])}
         )
@@ -469,7 +469,7 @@ def test_parameter_normalization_is_applied_once_before_runtime_construction() -
         gain: float
         config: ClassVar = GainParams
         ports: ClassVar = Ports(
-            {"input": PortType(dtype="any")}, {"output": PortType(dtype="any")}
+            {"input": PortType(label="Input", dtype="any")}, {"output": PortType(label="Output", dtype="any")}
         )
         component_options: ClassVar = ComponentOptions(
             output_prototype_fn=lambda params, inputs: {"output": inputs.get("input", jnp.zeros(()))}

@@ -6,6 +6,7 @@ import json
 import math
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from types import UnionType
 from typing import Annotated, Any, Literal, Union, get_args, get_origin, overload
 
@@ -15,7 +16,10 @@ from pydantic.fields import FieldInfo
 
 from feedbax.application.stored_regions import StoredRegionRegistries, compose_document
 from feedbax.compiler.model_templates import with_model_placement_reason
-from feedbax.contracts.train_settings import setting_schema_node
+from feedbax.contracts.train_settings import (
+    authored_train_settings_model, is_train_sequence_schema, setting_schema_node, settings_error_path,
+    validate_train_settings,
+)
 from feedbax.contracts.migrations import default_spec_registry
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
 from feedbax.contracts.task_document import BLANK_STORED_TASK, STORED_TASK_DOCUMENT_SCHEMA_ID, VALUE_TYPES, StoredTaskDocument
@@ -59,6 +63,7 @@ from feedbax.contracts.studio_authoring import (
     StudioAuthoringOption,
     StudioAuthoringOrigin,
     StudioAuthoringRegistries,
+    StudioAuthoringSequence,
     StudioAuthoringSource,
     StudioAuthoringSurface,
     StudioClassField,
@@ -137,7 +142,7 @@ def _method_registries(bundle: ApplicationRegistryBundle) -> tuple[
         (bundle.training_methods.declaration_record(key) for key in bundle.training_methods.keys()),
         lambda method: StudioAuthoringDeclaration(
             key=method.key,
-            settings_schema=method.settings_model.model_json_schema(),
+            settings_schema=authored_train_settings_model(method.settings_model).model_json_schema(),
             label=method.label or method.key,
             renamed_from=method.renamed_from,
         ),
@@ -353,7 +358,8 @@ def _effective(payload: dict[str, JsonValue], registry: TrainingMethodRegistry) 
     effective = {key: value for key, value in payload.items() if key != "trial_documents"}
     method = payload.get("method")
     if isinstance(method, str) and method in registry.keys():
-        settings = _read(registry.resolve(method).settings_model, payload.get("settings"))
+        model = authored_train_settings_model(registry.resolve(method).settings_model)
+        settings = _read(model, payload.get("settings"))
         if settings is not None:
             effective["settings"] = settings.model_dump(mode="json")
     config = payload.get("training_config")
@@ -508,8 +514,8 @@ class _StepFields:
         self,
         path: _Path,
         label: str,
-        value: _Scalar | None,
-        control: StudioAuthoringChoice | StudioAuthoringNumber | None,
+        value: _Scalar | list[int | float] | None,
+        control: StudioAuthoringChoice | StudioAuthoringNumber | StudioAuthoringSequence | None,
         write: Callable[[_Scalar], _Edit],
         *,
         source: ValueSource | None = None,
@@ -653,7 +659,7 @@ class _StepFields:
 
         def method_change(selected: _Scalar) -> _Edit:
             chosen = registrations[selected]
-            patches = self.choose_class(("settings",), chosen.settings_model)
+            patches = self.choose_class(("settings",), authored_train_settings_model(chosen.settings_model))
             return [self.set(("method",), selected), *patches]
 
         self.field(
@@ -689,7 +695,7 @@ class _StepFields:
         raw = self.payload.get("settings")
         if not isinstance(raw, dict):
             return
-        schema = registration.settings_model.model_json_schema()
+        schema = authored_train_settings_model(registration.settings_model).model_json_schema()
         seen = self.shown.get("settings")
 
         def fields(
@@ -706,7 +712,15 @@ class _StepFields:
                 record = held.get(name, leaf)
                 props = setting_schema_node(schema, declared, record)
                 inner = anchor if present or anchor is not None else (site, leaf)
-                if isinstance(record, dict):
+                if is_train_sequence_schema(declared):
+                    value = leaf if isinstance(leaf, str) or (
+                        isinstance(leaf, list) and all(type(item) in (int, float) for item in leaf)
+                    ) else None
+                    self.field(
+                        site, _title(declared, name), value, StudioAuthoringSequence(kind="sequence"),
+                        lambda value, site=site: [self.set_setting(site, value)],
+                    )
+                elif isinstance(record, dict):
                     # A chosen class's parameter is named by the field holding the class, and by its own
                     # name only when the class has several: a constant rate is the rate.
                     tag = declared.get("discriminator", {}).get("propertyName")
@@ -870,8 +884,10 @@ def project_train_fields(
     if change is not None:
         field = definition.fields.get(change.field)
         patches: _Edit = []
-        if field is None:
+        if field is None or isinstance(field.view.control, StudioAuthoringSequence):
             patches = _settings_edit(definition, change)
+            if field is not None and patches:
+                documents.update(field.documents)
         else:
             control = field.view.control
             if control is None:
@@ -892,6 +908,7 @@ def project_train_fields(
                     if (ref := _read(DocumentReference, patch.value)) is not None
                 )
         if patches:
+            _validate_train_edit(definition, tuple(json_pointer_parts(change.field)), patches)
             stored = selection.store(patches)
     coordinates = selection.row.coordinates if selection.row is not None else {}
     return TrainProjection(
@@ -968,7 +985,7 @@ def _class_choice_at(
 
 
 def _settings_edit(definition: _StepFields, change: StudioAuthoringChange) -> _Edit:
-    """Write one value under ``/settings`` when the method's settings model accepts the result.
+    """Write one value under ``/settings``.
 
     At a class-valued field, or at a class's tag, the value is the key of the class chosen in place of the current one.
     """
@@ -993,36 +1010,44 @@ def _settings_edit(definition: _StepFields, change: StudioAuthoringChange) -> _E
         swept = definition.classes.get(pointer(("settings", *below)))
         if swept is not None and swept.covered:
             raise ValueError(f"{swept.label} is swept; its classes are the sweep's members")
-        edit = definition.choose_class(("settings", *below), chosen)
+        return definition.choose_class(("settings", *below), authored_train_settings_model(chosen))
     else:
         parent = _get(effective, path[1:-1])
         if isinstance(parent, dict) and parent.get(path[-1], _MISSING) == change.value:
             return []
-        edit = [definition.set_setting(path, change.value)]
-    if isinstance(edit, list):
-        before = {_error_key(error) for error in _setting_errors(method.settings_model, settings)}
-        edited = apply_override_patches({"settings": settings}, edit)["settings"]
-        refused = next((
-            error for error in _setting_errors(method.settings_model, edited)
-            if error["type"] != "missing" and _error_key(error) not in before
-        ), None)
-        if refused is not None:
-            location = ".".join(str(part) for part in refused["loc"]) or path[-1]
-            raise ValueError(f"{location}: {refused['msg']}")
-    return edit
+        return [definition.set_setting(path, change.value)]
 
 
-def _error_key(error) -> tuple:
-    return tuple(error["loc"]), error["type"], error["msg"]
+def _train_edit_errors(
+    payload: dict[str, JsonValue], registry: TrainingMethodRegistry,
+) -> Iterator[tuple[_Path, str, str]]:
+    def errors(root: str, model: type[BaseModel], validate: Callable, value: JsonValue):
+        try:
+            validate(value)
+        except ValidationError as error:
+            for item in error.errors(include_url=False, include_input=False):
+                if item["type"] != "missing":
+                    message = str(item.get("ctx", {}).get("error", item["msg"]))
+                    yield (root, *settings_error_path(model, item["loc"])), item["type"], message
+
+    if (config := payload.get("training_config")) is not None:
+        yield from errors("training_config", DocumentTrainingConfig, DocumentTrainingConfig.model_validate, config)
+    if isinstance(key := payload.get("method"), str) and key in registry.keys():
+        model = registry.resolve(key).settings_model
+        yield from errors("settings", model, partial(validate_train_settings, model), payload.get("settings", {}))
 
 
-def _setting_errors(model: type[BaseModel], settings: JsonValue) -> list:
-    """The validation errors of ``settings``; a required field without a value is the plan's to report."""
-    try:
-        model.model_validate(settings)
-    except ValidationError as error:
-        return error.errors()
-    return []
+def _validate_train_edit(definition: _StepFields, field: _Path, patches: _Edit) -> None:
+    if not patches or definition.step.kind != "train" or field[0] not in ("method", "settings", "training_config"):
+        return
+    edited = apply_override_patches(definition.current, patches)
+    before = set(_train_edit_errors(definition.current, definition.registry))
+    for error in _train_edit_errors(edited, definition.registry):
+        path, _, reason = error
+        if path[:len(field)] == field:
+            raise ValueError(reason)
+        if error not in before:
+            raise ValueError(f"{definition.field_label(path)} · {reason}" if len(path) > 1 else reason)
 
 
 def project_numeric_fields(
@@ -1109,7 +1134,12 @@ def project_numeric_fields(
     else:
         assert not isinstance(result, LiteralValue)
         definition.current = selection.current if selection.current is not None else definition.payload
-        stored = selection.store(field.number_write(result))
+        writes = field.number_write(result)
+        try:
+            _validate_train_edit(definition, tuple(json_pointer_parts(body.field)), writes)
+        except ValueError as error:
+            return TrainFieldResponse(problems=[Problem(code=ProblemCode.STRUCTURE, reason=str(error))])
+        stored = selection.store(writes)
     return TrainFieldResponse(
         files=stored.files, created=list(stored.created), dependencies=list(field.documents),
         removed_values=prepared.removed,

@@ -321,8 +321,8 @@ class SignalChannel(GraphNode):
     """A noisy delay line."""
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"input": PortType(dtype="any")},
-        outputs={"output": PortType(dtype="any")},
+        inputs={"input": PortType(label="Input", dtype="any")},
+        outputs={"output": PortType(label="Output", dtype="any")},
         output_leaves={("output",): PassedSignal(("input",), "type")},
     )
 

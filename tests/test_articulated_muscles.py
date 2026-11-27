@@ -5,6 +5,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from feedbax.contracts.artifact_custody import PortableContentObjectRef
 from feedbax.compiler import GraphDocument, compile_graph
 from feedbax.compiler.serialization import graph_to_spec
 from feedbax.component_registry import ComponentRegistry
@@ -23,8 +24,8 @@ pytestmark = [pytest.mark.optional_mjx, pytest.mark.usefixtures("enable_jax_x64"
 
 class InstantTension(Component):
     ports = Ports(
-        inputs={"excitation": PortType(dtype="scalar")},
-        outputs={"force": PortType(dtype="scalar")},
+        inputs={"excitation": PortType(label="Excitation", dtype="scalar")},
+        outputs={"force": PortType(label="Force", dtype="scalar")},
     )
 
     gain: float
@@ -51,7 +52,7 @@ def _document(asset):
     interior = AcausalGraphSpec.model_validate({
         "physical_domain": "spatial_multibody",
         "mujoco_asset": {
-            "asset": asset.model_dump(),
+            "asset": PortableContentObjectRef.from_ref(asset).model_dump(),
             "effector_site": "insertion",
             "paths": {
                 "hill": {

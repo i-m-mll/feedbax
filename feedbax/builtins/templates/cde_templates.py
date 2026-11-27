@@ -8,13 +8,11 @@ from typing import Any
 import jax.numpy as jnp
 
 from feedbax.contracts.graph import (
-    CanvasPositionSpec,
     ComponentSpec,
     GraphSpec,
-    GraphUIState,
-    NodeUIState,
     WireSpec,
 )
+from feedbax.contracts.portable import ComponentOptions, GraphTemplate, expansion_configuration
 
 
 def _node(type_: str, inputs: list[str], outputs: list[str], **params) -> ComponentSpec:
@@ -218,9 +216,6 @@ def cde_controller_spec(
     )
 
 
-from pydantic import Field
-from feedbax.contracts.portable import GraphTemplate, ComponentOptions, expansion_configuration
-
 _CDEConfig = expansion_configuration(cde_step_spec)
 
 
@@ -239,6 +234,10 @@ class _HybridConfig(_DecayConfig):
 class CDEStandard(GraphTemplate):
     """CDE update from observation increments with a sigmoid action readout."""
 
+    input_port_labels = {
+        "obs": "Observation", "obs_prev": "Previous observation", "h_prev": "Previous hidden state",
+    }
+    output_port_labels = {"h_new": "Hidden state", "action": "Action"}
     config = _CDEConfig
     component_options = ComponentOptions(
         is_composite=True, template_id="feedbax.templates.cde_standard", template_kind="executable"
