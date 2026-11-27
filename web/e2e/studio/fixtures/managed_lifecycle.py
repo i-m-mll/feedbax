@@ -149,7 +149,7 @@ def main():
     root = Path(home).resolve(strict=True)
     paths = AppPaths.resolve(instance_root=root)
     paths.configure_studio(desktop=False)
-    host = HostClient(paths.host)
+    host = HostClient(paths.host, interpreter=None)
     record = ACTIONS[action].command(paths, host, project, attempt, *args)
     print(json.dumps(record, allow_nan=False))
 

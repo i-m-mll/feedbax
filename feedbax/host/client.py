@@ -140,11 +140,13 @@ def owned_host(root: Path, interpreter: Path, *, mode: ShutdownMode = "interrupt
 
 class HostClient:
     def __init__(
-        self, root: Path | None = None, *, interpreter: Path | None = None,
+        self, root: Path | None = None, *, interpreter: Path | None,
         attachment: StdioAttachment | None = None, session: SessionAccess | None = None,
     ):
-        """``interpreter`` is the Python this client starts a Host with when none answers; without one it starts
-        none at its root."""
+        """Start a local Host with ``interpreter`` when none answers, or pass None to require an existing Host.
+
+        An attachment controls startup at its own venue.
+        """
         self.root = (root or default_root()).resolve()
         self.interpreter = interpreter
         self.address = socket_path(self.root)

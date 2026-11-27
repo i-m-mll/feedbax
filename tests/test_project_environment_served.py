@@ -104,7 +104,7 @@ def test_studio_opened_on_a_uv_project_runs_its_package(tmp_path):
         cwd=REPO, env=os.environ | {OWNER_ENV: str(os.getpid())}, stdout=log, stderr=log,
     )
     studio = _Studio(backend, ProjectFolderLocation.selected(folder).project_id)
-    host = HostClient(AppPaths.resolve(instance_root=home).host)
+    host = HostClient(AppPaths.resolve(instance_root=home).host, interpreter=None)
     try:
         wait_until(lambda: studio.answering() or launcher.poll() is not None)
         assert launcher.poll() is None, (tmp_path / "launcher.log").read_text()

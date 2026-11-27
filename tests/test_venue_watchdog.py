@@ -62,7 +62,7 @@ def start_venue(bootstrap: Path, *, ends_at_ms: int):
         host_root, session_id="venue", operator="tester", expires_at=ends_at_ms / 1000,
         adoption_token="adoption_" * 4, controller_token=token,
     )
-    client = HostClient(host_root, session=SessionAccess("venue", 0, token))
+    client = HostClient(host_root, interpreter=None, session=SessionAccess("venue", 0, token))
     (bootstrap / "ready").touch(mode=0o600)
 
     def ping():

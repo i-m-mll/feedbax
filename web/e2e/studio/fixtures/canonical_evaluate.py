@@ -331,7 +331,7 @@ def seed_series_variants(home: str):
 
 
 def train_measures(home: str, project: str, metric: str, *attempts: str):
-    host = HostClient(AppPaths.resolve(instance_root=Path(home)).host)
+    host = HostClient(AppPaths.resolve(instance_root=Path(home)).host, interpreter=None)
     jobs = {job["id"]: job for job in host.jobs_snapshot(project=project, start_host=False)["jobs"]}
     values = {}
     for attempt in attempts:
@@ -348,7 +348,7 @@ def train_measures(home: str, project: str, metric: str, *attempts: str):
 def observe(home: str, project: str, revision: str, trial_index: str):
     paths = AppPaths.resolve(instance_root=Path(home))
     folders = ProjectFolderService(paths.web / "projects")
-    jobs = JobService(HostClient(paths.host), new_application_registry_bundle())
+    jobs = JobService(HostClient(paths.host, interpreter=None), new_application_registry_bundle())
     view = ProjectPlanService(folders, jobs).read(project, revision=revision)
     variable = state_key("plant", "effector/position")
     trial = int(trial_index)

@@ -133,7 +133,7 @@ def run(args: argparse.Namespace, output: CommandOutput) -> int:
         from feedbax.host import HostClient
         from feedbax.project_retention import inspect_project_retention
 
-        report = inspect_project_retention(text, HostClient())
+        report = inspect_project_retention(text, HostClient(interpreter=None))
     except (ValueError, OSError) as error:
         output.failure(error, path=args.project_dir)
         return 2

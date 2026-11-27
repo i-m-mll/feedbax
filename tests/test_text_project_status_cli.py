@@ -136,7 +136,7 @@ def test_cli_and_studio_verify_saved_status_and_authored_history(host, tmp_path,
 
     monkeypatch.setattr(HostClient, "jobs_snapshot", snapshot_rpc)
     monkeypatch.chdir(root / "steps")
-    service = ProjectPlanService(folders, JobService(HostClient(), registries))
+    service = ProjectPlanService(folders, JobService(HostClient(interpreter=None), registries))
 
     def compare(state):
         before = _files(root)
@@ -240,7 +240,7 @@ def test_status_displays_failed_element_with_valid_siblings(tmp_path, monkeypatc
     registries = new_application_registry_bundle()
     registries.seal()
     service = ProjectPlanService(
-        ProjectFolderService(root.parent, operations=registries.operations), JobService(HostClient(), registries)
+        ProjectFolderService(root.parent, operations=registries.operations), JobService(HostClient(interpreter=None), registries)
     )
     mounted = service.read(root.name, revision=read_text_project_snapshot(root).revision).window_map()
     (analyze,) = (row for row in mounted.rows if row.key.step == "analyze")

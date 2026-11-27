@@ -151,7 +151,7 @@ def test_bundled_cold_cli_preserves_bundle_contents(desktop_package, tmp_path):
             destination = project / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
-        host = HostClient(root / "host")
+        host = HostClient(root / "host", interpreter=None)
         host.prohibit_start()
         assert not host.root.exists()
         env = {

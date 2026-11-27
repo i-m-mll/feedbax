@@ -409,7 +409,7 @@ def run_status(args: argparse.Namespace, output: CommandOutput) -> int:
         settled = SettledProjectPlan.from_text(location, text, plan)
         view = read_settled_project_plan(
             settled,
-            PlanJobReader(HostClient(), registries=load_application().bundle),
+            PlanJobReader(HostClient(interpreter=None), registries=load_application().bundle),
         )
     except HostError as error:
         output.failure(

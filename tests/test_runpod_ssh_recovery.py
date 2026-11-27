@@ -112,7 +112,7 @@ def test_silent_runpod_ssh_stall_expires_and_replays_the_same_stream(tmp_path, m
                 sys.executable, "-I", "-c",
                 f"import os; from pathlib import Path; Path({str(ready)!r}).touch(); os.execv({attach[0]!r}, {attach!r})",
             ]
-        return HostClient(attachment=StdioAttachment(lambda _: connection.command(attach)),
+        return HostClient(interpreter=None, attachment=StdioAttachment(lambda _: connection.command(attach)),
                           session=driver.session_access(request.id))
 
     try:
