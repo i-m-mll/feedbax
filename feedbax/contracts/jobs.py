@@ -6,7 +6,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Annotated, Literal
 from uuid import UUID
 
-from pydantic import ConfigDict, Field, FiniteFloat, JsonValue
+from pydantic import ConfigDict, Field, FiniteFloat, JsonValue, model_validator
 
 from feedbax.contracts.artifact_custody import StoreTransferProgress
 from feedbax.contracts.base import StrictModel
@@ -14,7 +14,6 @@ from feedbax.contracts.code_validity import AttemptProvenance
 from feedbax.contracts.execution_target import AttemptTarget, LOCAL_TARGET, LOCAL_TARGET_ID, OpeningObservation, OpeningStep, TargetId
 from feedbax.contracts.expression_values import TextSpan
 from feedbax.contracts.loaded_model import ImportedModelProvenance
-from feedbax.contracts.method_checkpoint import TrainMetricUpdate
 from feedbax.contracts.receipt_validity import ReceiptValidity
 from feedbax.contracts.project import StepKind
 from feedbax.contracts.request_refs import RequestKind
@@ -24,6 +23,7 @@ from feedbax.contracts.project_inputs import CheckpointRule
 from feedbax.contracts.project_sources import SourceKind, ValueSource
 from feedbax.contracts.project_sweep import SweepException
 from feedbax.contracts.studio_place import StudioPlace, definition_place, path_parts
+from feedbax.contracts.studio_refinements import validate_cross_field_refinements
 from feedbax.contracts.trial_clock import TrialMeanSelection
 from feedbax.contracts.validation_placement import ValidationPlacement
 
@@ -756,13 +756,30 @@ class StudioJobEventHistory(StrictModel):
     events: list[StudioJobEvent]
 
 
+type TrainMetricValue = int | FiniteFloat | None | list[TrainMetricValue]
+MAX_TRAIN_METRIC_INTERVALS = 1024
+
+
+class StudioTrainMetricSeries(StrictModel):
+    path: list[str] = Field(min_length=1)
+    mean: list[TrainMetricValue]
+    min: list[TrainMetricValue]
+    max: list[TrainMetricValue]
+    final: TrainMetricValue
+
+
 class StudioTrainMetricHistory(StrictModel):
-    """The retained, per-update metrics of a successful Train attempt."""
+    """Checkpoint-bounded intervals of a successful Train attempt's retained metrics."""
 
     job_id: str
     start_exclusive: int = Field(ge=0)
-    """The update before the first retained row, including any resumed prefix."""
-    updates: list[TrainMetricUpdate] = Field(min_length=1)
+    ends: list[int] = Field(min_length=1)
+    metrics: list[StudioTrainMetricSeries]
+
+    @model_validator(mode="after")
+    def _intervals(self) -> StudioTrainMetricHistory:
+        validate_cross_field_refinements("StudioTrainMetricHistory", self)
+        return self
 
 
 class StudioEventWatermark(StrictModel):

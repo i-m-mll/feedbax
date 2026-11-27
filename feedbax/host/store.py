@@ -414,7 +414,8 @@ class Store:
             synthesized = ContentObjectRef.model_validate(binding["model_receipt"]) if "model_receipt" in binding else None
             inputs = bind_train_inputs(view, request, self._train_predecessor(row, payload), synthesized=synthesized)
         from feedbax.contracts.manifest import TrainingRunManifest, canonical_manifest_path, load_manifest_bytes
-        from feedbax.host.job_completion import _read_exact, training_metric_file
+        from feedbax.host.job_completion import _read_exact
+        from feedbax.persistence.train_metrics import manifest_metric_history
 
         receipt = outcome["receipt"]
         root = Path(payload["manifest_root"])
@@ -425,14 +426,12 @@ class Store:
             or manifest.status != "cancelled" or manifest.completed_batches != stopped.completed_updates
         ):
             raise ValueError("Stop receipt differs from its accepted Train boundary")
-        metric_file = training_metric_file(root, row["id"], manifest)
-        with view.store._exclusive_lock():
-            metrics = None if metric_file is None else view.store._store_file(
-                root / metric_file["path"], sha256=metric_file["sha256"], size_bytes=metric_file["size_bytes"],
-            )
-            return publish_train_job(view.store, TrainJobEntry(
-                attempt=row["id"], request=request, inputs=inputs, checkpoints=checkpoints, metrics=metrics,
-            ))
+        history = manifest_metric_history(manifest)
+        if (history[0] if history is not None else None) != checkpoints[-1].metrics_prefix:
+            raise ValueError("Stop receipt metrics differ from the accepted checkpoint prefix")
+        return publish_train_job(view.store, TrainJobEntry(
+            attempt=row["id"], request=request, inputs=inputs, checkpoints=checkpoints,
+        ))
 
 
     def mirror_collected_train(
