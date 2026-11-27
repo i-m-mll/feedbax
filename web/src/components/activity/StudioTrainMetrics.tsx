@@ -5,7 +5,7 @@ import { z } from 'zod';
 import type { StudioActivityJob, StudioJobEvent, StudioTrainMetricHistory, TrainMetricValue } from '@/generated/studioContracts';
 import { useElementSize } from '@/hooks/useElementSize';
 import type { ObjectiveTrack } from './heldOutObjective';
-import { PlotTrack, formatMetric } from './studioPlot';
+import { PlotTrack, formatMetric, trackMarkRadius } from './studioPlot';
 import { studioAccessibleName, studioFormat, studioMetricSample, studioName, studioReason } from './studioVocabulary';
 
 type Attempt = Pick<StudioActivityJob, 'job_id' | 'continues'>;
@@ -489,7 +489,8 @@ type Pointed = { sample: PlotSample; element: number | undefined };
 
 /**
  * The sample nearest the pointer over a plot, drawn as one mark and described by the app's tooltip: nearest update
- * first, then the line whose mean is nearest.
+ * first, then the line whose mean is nearest. The pointer is read over every drawn mark, so an extreme sample is pointed
+ * anywhere on its mark.
  */
 function PointedInterval({ area, tracks, x, y, color, describe }: {
   area: { left: number; right: number; top: number; bottom: number };
@@ -518,7 +519,8 @@ function PointedInterval({ area, tracks, x, y, color, describe }: {
   };
   return (
     <>
-      <rect x={area.left} y={area.top} width={area.right - area.left} height={area.bottom - area.top}
+      <rect x={area.left - trackMarkRadius} y={area.top - trackMarkRadius}
+        width={area.right - area.left + 2 * trackMarkRadius} height={area.bottom - area.top + 2 * trackMarkRadius}
         fill="none" pointerEvents="all" {...appTip(pointed ? studioMetricSample(describe(pointed.sample, pointed.element)) : undefined)}
         onPointerOver={(event) => flushSync(() => point(event))} onPointerMove={point}
         onPointerLeave={() => setPointed(null)} />
