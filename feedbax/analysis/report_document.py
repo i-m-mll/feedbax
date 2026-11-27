@@ -81,6 +81,16 @@ def _literal_markdown(value: str) -> str:
     return re.sub(r"([\\\x60*_~\[\]()#<>&])", r"\\\1", " ".join(value.splitlines()))
 
 
+# The report draws its text and figures in the browser's own type; a table keeps that type and adds only the rules and
+# spacing that make its columns legible.
+_TABLE_STYLE = (
+    "table{border-collapse:collapse}"
+    "th,td{padding:.25em .75em;text-align:left}"
+    "th{font-weight:600;border-bottom:1px solid}"
+    "table .numeric{text-align:right;font-variant-numeric:tabular-nums}"
+)
+
+
 def _table_html(table: TableContent, caption: str | None) -> list[str]:
     def cells(tag: str, values: tuple[str, ...]) -> str:
         entries = []
@@ -152,7 +162,7 @@ def render(
         '<html lang="en"><head><meta charset="utf-8">',
         '<meta name="viewport" content="width=device-width, initial-scale=1">',
         f"<title>{title}</title>"
-        + ('<style>table .numeric{text-align:right}</style>' if table_roles else "")
+        + (f"<style>{_TABLE_STYLE}</style>" if table_roles else "")
         + "</head><body>",
         f"<main><h1>{title}</h1>",
     ]
