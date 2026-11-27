@@ -12,7 +12,9 @@ import {
   ProjectValueEditSchema, ReportDocumentSchema, StepReferenceSchema, type ReportDocument, type StudioProjectFilePatch,
   type StepReference, type StudioSavedTrainKey, type StudioSavedTrainRuns,
 } from '@/generated/studioContracts';
-import { isReportFigureSource, reportFigureRole, type ReportFigureSource } from './createManagedStep';
+import {
+  isReportViewSource, reportViewBlock, reportViewKind, reportViewRole, type ReportViewKind, type ReportViewSource,
+} from './createManagedStep';
 import type { ProjectEditController, ProjectEditSnapshot } from './projectEditController';
 import { labelOf, nameIn, variantNames, type VariantNames } from './memberLabels';
 import { elementLabel } from './analysisElements';
@@ -24,10 +26,10 @@ type Block = ReportDocument['blocks'][number];
 type BlockAction = Extract<StudioCommandId, 'moveEarlier' | 'moveLater' | 'remove'>;
 
 /**
- * A figure a Report can take, named as the plan's revision labels its variant, `names`: its step (unless `withStep` is
+ * A view a Report can take, named as the plan's revision labels its variant, `names`: its step (unless `withStep` is
  * false), its own label, and its run when the step has several.
  */
-export function figureName(names: VariantNames, plan: PlanView, { key, name }: ReportFigureSource, withStep = true) {
+export function viewName(names: VariantNames, plan: PlanView, { key, name }: ReportViewSource, withStep = true) {
   const named = variantNames(names, key.variant);
   const step = plan.steps.find(({ id }) => id === key.step);
   if (!step) throw new Error(`The plan has no step ${key.step}.`);
@@ -37,12 +39,15 @@ export function figureName(names: VariantNames, plan: PlanView, { key, name }: R
     ...run ? [run.label] : []);
 }
 
-function figureAddress({ key, name, figure }: ReportFigureSource) {
-  return JSON.stringify([key.variant, key.step, key.row, name, figure.product]);
+function viewAddress({ key, name, view }: ReportViewSource) {
+  return JSON.stringify([key.variant, key.step, key.row, name, view.product]);
 }
 
-/** A figure pin's IDs, independent of the displayed value labels. */
-function figurePin(where: StepReference['where']) {
+/** The role a figure or table block places. */
+const blockRole = (block: Block) => 'figure' in block ? block.figure : 'table' in block ? block.table : undefined;
+
+/** A view pin's IDs, independent of the displayed value labels. */
+function viewPin(where: StepReference['where']) {
   if (where && ('subset' in where || where.rule || where.bound_ranks)) return undefined;
   return (where?.clauses ?? []).map((clause) => Object.entries(clause).sort(([left], [right]) => left.localeCompare(right))
     .map(([axis, values]) => [axis, values.map(({ id }) => id).sort()]));
@@ -87,8 +92,8 @@ export function useManagedReport({
   const retained = planned?.light?.result ?? planned?.light?.previous;
   const previewUrl = retained?.products.report;
   const scope = JSON.stringify([saved.project_id, variant, stepId, document]);
-  const [dialog, setDialog] = useState<{ scope: string; revision: string; kind: 'text' | 'figure' }>();
-  const [figureChoice, setFigureChoice] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<{ scope: string; revision: string; kind: 'text' | ReportViewKind }>();
+  const [viewChoice, setViewChoice] = useState<string | null>(null);
   const [selection, setSelection] = useState<{ scope: string; index: number }>();
   /** A refused gesture's reason, on the field, block or open dialog it was made in. */
   const [refusal, setRefusal] = useState<{ scope: string; at: Place; reason: string }>();
@@ -98,12 +103,13 @@ export function useManagedReport({
   /** Whether its commands apply; a gesture made while the workspace is unsettled waits for it. */
   const applies = !!report && !!document && wholeStep && direct && !outside && !shared;
   const editable = applies && !pending;
-  const figures = projection?.window_map?.analysis_elements?.filter(isReportFigureSource)
+  const views = projection?.window_map?.analysis_elements?.filter(isReportViewSource)
     .filter(({ key }) => key.variant === variant) ?? [];
+  const viewsOf = (kind: ReportViewKind) => views.filter((source) => reportViewKind(source) === kind);
   const inputs = step?.inputs ?? {};
   const opened = dialog?.scope === scope && dialog.revision === saved.revision && focused ? dialog.kind : undefined;
   const selected = selection?.scope === scope ? selection.index : undefined;
-  /** A figure input's source; an unresolved one names no member, and reads by its spelling. */
+  /** A view input's source; an unresolved one names no member, and reads by its spelling. */
   const referenceName = (step: string, element: string, unresolved?: true | null) => unresolved ? outputName(step, element)
     : outputName(labelOf(draft.steps, step), elementLabel(draft, saved.composed, step, element));
 
@@ -155,10 +161,11 @@ export function useManagedReport({
       }
       const remaining = blocks.filter((_, position) => position !== index);
       let nextInputs: typeof inputs | undefined;
-      if ('figure' in block && Object.prototype.hasOwnProperty.call(inputs, block.figure) &&
-          !remaining.some((item) => 'figure' in item && item.figure === block.figure)) {
+      const role = blockRole(block);
+      if (role !== undefined && Object.prototype.hasOwnProperty.call(inputs, role) &&
+          !remaining.some((item) => blockRole(item) === role)) {
         nextInputs = { ...inputs };
-        delete nextInputs[block.figure];
+        delete nextInputs[role];
       }
       if (setBlocks(studioName(id), `block:${index}`, remaining, nextInputs)) {
         setSelection(remaining.length ? { scope, index: Math.min(index, remaining.length - 1) } : undefined);
@@ -174,45 +181,49 @@ export function useManagedReport({
     setRefusal(undefined);
     setDialog({ scope, revision: saved.revision, kind: 'text' });
   }, { enabled: applies });
-  const addFigure = bindStudioCommand('addFigure', () => {
-    setFigureChoice(null);
+  const addView = (kind: ReportViewKind) => bindStudioCommand(kind === 'table' ? 'addTable' : 'addFigure', () => {
+    setViewChoice(null);
     setRefusal(undefined);
-    setDialog({ scope, revision: saved.revision, kind: 'figure' });
+    setDialog({ scope, revision: saved.revision, kind });
   }, {
-    enabled: applies && figures.length > 0,
+    enabled: applies && viewsOf(kind).length > 0,
   });
+  const addFigure = addView('figure');
+  const addTable = addView('table');
   const commands = focused && report ? [
-    addText, addFigure,
+    addText, addFigure, addTable,
     ...(selected === undefined ? [] : blockActions.map((id) => blockCommand(id, selected))),
   ] : [];
+
+  const adding = opened === 'table' ? addTable : opened === 'figure' ? addFigure : addText;
 
   function addBlock(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!opened || !report) return;
-    const value = opened === 'text' ? new FormData(event.currentTarget).get('block') : figureChoice;
+    const value = opened === 'text' ? new FormData(event.currentTarget).get('block') : viewChoice;
     if (typeof value !== 'string' || !value.trim()) return;
     let accepted: boolean;
     if (opened === 'text') {
       accepted = setBlocks(addText.label, 'dialog', [...report.blocks, { markdown: value }]);
     } else {
-      const source = figures.find((figure) => figureAddress(figure) === value);
+      const source = viewsOf(opened).find((view) => viewAddress(view) === value);
       if (!source) return;
       const existing = Object.entries(inputs).find(([, binding]) => {
         const reference = StepReferenceSchema.safeParse(binding);
         if (!reference.success) return false;
         const { step, element, product, where, checkpoint, variants } = reference.data;
-        const pin = figurePin(where);
-        return step === source.figure.step && element === source.figure.element &&
-          product === source.figure.product && checkpoint == null && variants == null && pin !== undefined &&
-          JSON.stringify(pin) === JSON.stringify(figurePin(source.figure.where));
+        const pin = viewPin(where);
+        return step === source.view.step && element === source.view.element &&
+          product === source.view.product && checkpoint == null && variants == null && pin !== undefined &&
+          JSON.stringify(pin) === JSON.stringify(viewPin(source.view.where));
       });
-      const prefix = reportFigureRole(source);
+      const prefix = reportViewRole(source);
       let role = existing?.[0] ?? prefix;
       if (!existing) {
         for (let suffix = 2; Object.prototype.hasOwnProperty.call(inputs, role); suffix += 1) role = prefix + '-' + suffix;
       }
-      accepted = setBlocks(addFigure.label, 'dialog', [...report.blocks, { figure: role }], existing ? undefined : {
-        ...inputs, [role]: source.figure,
+      accepted = setBlocks(adding.label, 'dialog', [...report.blocks, reportViewBlock(opened, role)], existing ? undefined : {
+        ...inputs, [role]: source.view,
       });
     }
     if (accepted) {
@@ -261,7 +272,8 @@ export function useManagedReport({
     </div>
     <ol className="grid gap-3" key={scope}>
       {report.blocks.map((block, index) => {
-        const reference = 'figure' in block ? StepReferenceSchema.safeParse(inputs[block.figure]) : undefined;
+        const role = blockRole(block);
+        const reference = role !== undefined ? StepReferenceSchema.safeParse(inputs[role]) : undefined;
         return <li key={index} className="grid gap-2 rounded-surface border border-shell-divider p-3"
           onFocus={() => setSelection({ scope, index })}>
           {'markdown' in block ? <label className="grid gap-1">{studioName('text')}
@@ -273,13 +285,13 @@ export function useManagedReport({
               }} />
           </label> : <>
             <span className="font-medium">{reference?.success && reference.data.element
-              ? referenceName(reference.data.step, reference.data.element, reference.data.unresolved) : block.figure}</span>
+              ? referenceName(reference.data.step, reference.data.element, reference.data.unresolved) : role}</span>
             <label className="grid gap-1">{studioName('caption')}
               <TextField defaultValue={block.caption ?? ''} key={block.caption ?? ''} disabled={!editable}
                 onBlur={({ currentTarget }) => {
                   const caption = currentTarget.value.trim() || null;
                   currentTarget.value = caption ?? '';
-                  if (caption !== (block.caption ?? null)) changeBlock(index, { figure: block.figure, caption });
+                  if (caption !== (block.caption ?? null)) changeBlock(index, { ...block, caption });
                 }}
                 onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
             </label>
@@ -289,21 +301,21 @@ export function useManagedReport({
         </li>;
       })}
     </ol>
-    <div className="flex gap-2">{action(addText)}{action(addFigure)}</div>
+    <div className="flex gap-2">{action(addText)}{action(addFigure)}{action(addTable)}</div>
   </div>;
-  const overlay = opened && <Dialog ariaLabel={opened === 'text' ? addText.label : addFigure.label}
+  const overlay = opened && <Dialog ariaLabel={adding.label}
     manageFocus panelClassName="grid w-[min(28rem,90vw)] gap-3" onClose={() => setDialog(undefined)}>
     {refusalAt('dialog')}
     <form className="grid gap-2" onSubmit={addBlock}>
       {opened === 'text' ? <label className="grid gap-1">{studioName('text')}
         <TextArea name="block" required data-dialog-autofocus />
-      </label> : <label className="grid gap-1">{studioName('figures')}
-        <Select aria-label={studioName('figures')} value={figureChoice} onValueChange={setFigureChoice}
-          items={figures.map((source) => ({ value: figureAddress(source), label: figureName(names, plan, source) }))} />
+      </label> : <label className="grid gap-1">{studioName(opened === 'table' ? 'tables' : 'figures')}
+        <Select aria-label={studioName(opened === 'table' ? 'tables' : 'figures')} value={viewChoice} onValueChange={setViewChoice}
+          items={viewsOf(opened).map((source) => ({ value: viewAddress(source), label: viewName(names, plan, source) }))} />
       </label>}
       <Button type="submit" className="justify-self-end"
-        disabled={!editable || opened === 'figure' && (!addFigure.enabled || figureChoice === null)}>
-        {opened === 'text' ? addText.label : addFigure.label}
+        disabled={!editable || opened !== 'text' && (!adding.enabled || viewChoice === null)}>
+        {adding.label}
       </Button>
     </form>
   </Dialog>;

@@ -76,7 +76,7 @@ import {
   choosePick, clearSelection, isModelAddress, selectElement, useChoosing, useElementSelectionStore, usePick, type PickTarget,
 } from '@/features/projectWindow/elementSelection';
 import { createCheckpointTrain } from './createCheckpointTrain';
-import { analyzeInput, createAnalyze, createReport, isReportFigureSource, type ReportFigureSource } from './createManagedStep';
+import { analyzeInput, createAnalyze, createReport, isReportViewSource, type ReportViewSource } from './createManagedStep';
 import { createSynthesize, createTrain } from './createModelStep';
 import { runBlock, runBlockReason } from './runReadiness';
 import { trainingDocumentId } from './trainingDocument';
@@ -118,7 +118,7 @@ import { documentFamily, fittedModel, useProjectDocuments, type DocumentRole } f
 import { LoadedModelFacts } from './LoadedModelFacts';
 import { useManagedAnalyze } from './useManagedAnalyze';
 import { useSavedPlan } from './useSavedPlan';
-import { figureName, stepReport, useManagedReport } from './useManagedReport';
+import { viewName, stepReport, useManagedReport } from './useManagedReport';
 import { ScrollFade } from '@/components/ui/ScrollFade';
 import type { AxisMenu } from '@/components/pipeline/PipelineRunMarks';
 import { OfferedSets, setAuthoring } from './setAuthoring';
@@ -302,7 +302,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const latestRevision = useRef(saved.revision);
   latestRevision.current = saved.revision;
   const [resultAttempt, setResultAttempt] = useState<{ runId: string; jobId: string }>();
-  const [reportChoices, setReportChoices] = useState<{ revision: string; figures: ReportFigureSource[] }>();
+  const [reportChoices, setReportChoices] = useState<{ revision: string; figures: ReportViewSource[] }>();
   const [sweepStep, setSweepStep] = useState<string>();
   const submission = useRef<{ intent: string; token: string }>();
   const [runSending, setRunSending] = useState(false);
@@ -1631,7 +1631,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     });
   }
 
-  function chooseReportFigure(revision: string, figure: ReportFigureSource) {
+  function chooseReportFigure(revision: string, figure: ReportViewSource) {
     setReportChoices(undefined);
     if (!primaryVariant || !ready || revision !== saved.revision) return;
     void perform(async () => {
@@ -1676,11 +1676,11 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     }
     if (sourceStep?.kind === 'analyze' && known) {
       const rows = new Set((source.selection ? selectedRuns(sourceStep, source.selection) : sourceStep.runs).map(({ id }) => id));
-      const figures = (known.window_map?.analysis_elements ?? []).filter(isReportFigureSource)
+      const figures = (known.window_map?.analysis_elements ?? []).filter(isReportViewSource)
         .filter(({ key }) => rows.has(savedRunId(key)));
       if (!figures.length) return undefined;
       const selected = step?.id === sourceStep.id && namedRun && figures.find(({ key, name }) =>
-        savedRunId(key) === savedRunId(namedRun) && name === analyze.selectedFigure);
+        savedRunId(key) === savedRunId(namedRun) && name === analyze.selectedView);
       return { kinds: { report: () => {
         const choice = selected || (figures.length === 1 ? figures[0] : undefined);
         if (choice) chooseReportFigure(saved.revision, choice);
@@ -2007,7 +2007,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
             {reportChoices.figures.map((figure) => <Button variant="ghost" align="start"
               key={JSON.stringify([figure.key, figure.name])}
               onClick={() => chooseReportFigure(reportChoices.revision, figure)}>
-              {figureName(plans.names, plan, figure, false)}
+              {viewName(plans.names, plan, figure, false)}
             </Button>)}
           </Dialog>}
           {insertMenu.menu}

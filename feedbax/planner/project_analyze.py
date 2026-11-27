@@ -20,6 +20,7 @@ from feedbax.contracts.analysis_document import (
     OperationDataset,
     OperationElement,
     StepInput,
+    TableElement,
 )
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.figure_document import (
@@ -33,6 +34,7 @@ from feedbax.contracts.figure_document import (
     is_figure_document_pin,
     layer_encodings,
     validate_figure_bindings,
+    VariableBinding,
 )
 from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, replica_coordinate
 from feedbax.contracts.member_stack import MEMBER, labelled_members, stack_layout
@@ -63,6 +65,7 @@ from feedbax.contracts.request_specs import (
 )
 from feedbax.contracts.rollout import ROLLOUT_TYPE, RolloutParameters, authored_variation
 from feedbax.contracts.rollout_dataset import common_rollout_port
+from feedbax.contracts.table_document import TABLE_ROLE, TableBindingError, TableDocument, TablePort, validate_table_bindings
 from feedbax.plugins.declarations import UnknownDeclaration, missing_declaration
 
 if TYPE_CHECKING:
@@ -114,10 +117,19 @@ def _condition_label(params: RolloutParameters) -> str | None:
     ) or None
 
 
-def _printed_labels(figure: FigureDocument) -> set[str]:
-    """The coordinates a figure splits or selects by, whose names it therefore prints or matches."""
+def _printed_labels(document: FigureDocument | TableDocument) -> set[str]:
+    """The coordinates the rendered view prints or matches by their display names."""
+    if isinstance(document, TableDocument):
+        labels = set(document.select)
+        for column in document.columns:
+            if isinstance(value := column.value, VariableBinding):
+                labels.update(value.select)
+                labels.add(value.variable)
+            else:
+                labels.add(value)
+        return labels
     used = set()
-    for layer in figure.layers:
+    for layer in document.layers:
         used.update(layer.group, layer.select)
         for channel, encoding in layer_encodings(layer):
             used.update(getattr(encoding, "select", {}))
@@ -478,7 +490,7 @@ class _Lowerer:
         name: str,
         spec: AnalysisRequestSpec | RenderRequestSpec,
         inputs: Mapping[str, tuple[PlannedInput, ...]],
-        outputs: Mapping[str, DatasetPort | PlotlyFigurePort],
+        outputs: Mapping[str, DatasetPort | PlotlyFigurePort | TablePort],
         label: str | None,
         names: Mapping[str, Mapping[str, LabelName]],
         *,
@@ -690,7 +702,28 @@ class _Lowerer:
         except ValueError as error:
             self.problem(path, str(error), name)
 
-    def view(self, name: str, element: FigureElement[JsonValue]) -> None:
+    def table_view(self, name: str, element: TableElement) -> None:
+        path = f"payload.views.{name}"
+        ((role, source),) = element.inputs.items()
+        try:
+            bindings, schema, entries = self._input(source, f"inputs.{role}")
+        except _ElementIssue as error:
+            self.problem(f"{path}.{error.path}", str(error), name, code=ResolutionCode.BAD_REFERENCE)
+            return
+        table = TableDocument(dataset=role, **element.table.model_dump())
+        inputs = {role: bindings}
+        try:
+            stacked = tuple(stack_layout(entries).dimensions) if entries else ()
+            validate_table_bindings(table, schema, stacked=stacked)
+        except TableBindingError as error:
+            self.problem(f"{path}.table.{error.path}", str(error), name)
+            return
+        self._record(
+            name, RenderRequestSpec(document=table), inputs, {TABLE_ROLE: TablePort()}, element.label,
+            self._names(inputs),
+        )
+
+    def figure_view(self, name: str, element: FigureElement[JsonValue]) -> None:
         path = f"payload.views.{name}"
         figure_path = path + ".figure"
         document = self.document_ids.get(figure_path)
@@ -839,7 +872,11 @@ def lower_analyze(
         )
     refused = {problem.element for problem in document_problems}
     for name, element in sorted(document.views.items()):
-        if name not in refused:
-            lower.view(name, element)
+        if name in refused:
+            continue
+        if isinstance(element, TableElement):
+            lower.table_view(name, element)
+        else:
+            lower.figure_view(name, element)
     inputs, outputs = lower.dataset_ports()
     return lower.planned, lower.encoded, lower.problems, lower.figures, inputs, outputs

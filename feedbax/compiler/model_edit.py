@@ -1398,6 +1398,34 @@ def review_model_connections(
     )
 
 
+def _place_cards(edit: ModelEditDraft, operation: edits.PlaceCards) -> ModelAddress:
+    primary = operation.placements[0].address
+    for placement in operation.placements:
+        address = placement.address
+        if address.composites != primary.composites:
+            raise _Refusal(address, "select components of one graph")
+        if address.element.kind in ("inputs", "outputs"):
+            if placement.flipped:
+                raise _Refusal(address, "Inputs and Outputs are not flipped")
+            edit.context(address)
+        else:
+            edit.component(address)
+        key = address.to_text()
+        if placement.position is not None:
+            edit.positions[key] = placement.position
+        if placement.flipped is True:
+            edit.flipped[key] = True
+        elif placement.flipped is False:
+            edit.flipped.pop(key, None)
+        edit.changed.append(address)
+    for wire in operation.rerouted:
+        _, graph = edit.context(wire)
+        if wire.composites != primary.composites or wire.element.kind != "wire" or wire.element.id not in graph["wires"]:
+            raise _Refusal(wire, "Wire does not exist")
+        edit.waypoints.pop(wire.to_text(), None)
+    return primary
+
+
 def apply_model_edit(
     state: edits.ModelEditState,
     command: edits.ModelEditCommand,
@@ -1421,6 +1449,9 @@ def apply_model_edit(
     clipboard = None
     primary = _address((), "graph")
     try:
+        if command.arrangement is not None:
+            _place_cards(edit, command.arrangement)
+            edit.changed.clear()
         match operation:
             case edits.AddComponent(graph=primary) | edits.InsertComponentOnWire(address=primary):
                 if isinstance(component := operation.component, edits.RegisteredComponent):
@@ -1433,24 +1464,8 @@ def apply_model_edit(
                     edit.add_component(operation, definition)
                 else:
                     edit.insert_component(operation, definition)
-            case edits.MoveCards(placements=placements):
-                primary = placements[0].address
-                for placement in placements:
-                    address = placement.address
-                    if address.composites != primary.composites:
-                        raise _Refusal(address, "select components of one graph")
-                    if address.element.kind in ("inputs", "outputs"):
-                        edit.context(address)
-                    else:
-                        edit.component(address)
-                    edit.positions[address.to_text()] = placement.position
-                    edit.changed.append(address)
-            case edits.FlipComponent(address=primary):
-                edit.component(primary)
-                key = primary.to_text()
-                if not edit.flipped.pop(key, False):
-                    edit.flipped[key] = True
-                edit.changed.append(primary)
+            case edits.PlaceCards():
+                primary = _place_cards(edit, operation)
             case edits.CollapseGraph(graph=primary, collapsed=collapsed):
                 edit.graph(primary)
                 if collapsed:

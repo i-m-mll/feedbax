@@ -941,23 +941,20 @@ export interface PasteComponents {
 
 export interface PlaceCard {
   address: ModelAddress;
-  position: ModelPosition;
+  position?: ModelPosition | null;
+  flipped?: boolean | null;
 }
 
-export interface MoveCards {
-  op: "move_cards";
+export interface PlaceCards {
+  op: "place_cards";
   placements: PlaceCard[];
+  rerouted?: ModelAddress[];
 }
 
 export interface CollapseGraph {
   op: "collapse_graph";
   graph: ModelAddress;
   collapsed: boolean;
-}
-
-export interface FlipComponent {
-  op: "flip_component";
-  address: ModelAddress;
 }
 
 export interface InsertComponentOnWire {
@@ -1017,7 +1014,8 @@ export interface ResetDifference {
 }
 
 export interface ModelEditCommand {
-  operation: AddComponent | MoveCards | FlipComponent | CollapseGraph | RouteWire | DeleteElements | ConnectSignal | ConnectTaskSignal | ConnectPhysical | AddPort | RemovePort | RenameElement | MovePort | SetField | SetModelAttachment | MoveWireAttachment | InsertComponentOnWire | InsertComponentOnPhysicalConnection | BringSignalIn | CopyComponents | CutComponents | DuplicateComponents | PasteComponents | GroupComponents | UngroupComposite | ResetDifference;
+  arrangement?: PlaceCards | null;
+  operation: AddComponent | PlaceCards | CollapseGraph | RouteWire | DeleteElements | ConnectSignal | ConnectTaskSignal | ConnectPhysical | AddPort | RemovePort | RenameElement | MovePort | SetField | SetModelAttachment | MoveWireAttachment | InsertComponentOnWire | InsertComponentOnPhysicalConnection | BringSignalIn | CopyComponents | CutComponents | DuplicateComponents | PasteComponents | GroupComponents | UngroupComposite | ResetDifference;
 }
 
 export interface ModelEditProblem {
@@ -2851,7 +2849,7 @@ export type AddSetEntry = {
 export type AnalysisDocument = {
   "inputs"?: Record<string, AnalyzeDatasetInput | AnalyzeModelInput | AnalyzeTaskInput>;
   "operations"?: Record<string, OperationElement>;
-  "views"?: Record<string, FigureElement>;
+  "views"?: Record<string, FigureElement | TableElement>;
 };
 
 export type AnalyzeDatasetInput = {
@@ -3260,8 +3258,11 @@ export type ExternalBase = {
   "pointer"?: Pointer | null;
 };
 
+export type FieldDType = "bool" | "int" | "float" | "complex" | "text";
+
 export type FieldDescriptor = {
   "dims": Array<Name>;
+  "dtype"?: FieldDType | null;
   "units"?: string | null;
   "quantity"?: string | null;
   "label"?: string | null;
@@ -3924,15 +3925,22 @@ export type ReplayFileAddress = {
   "id": string;
 };
 
+export type ReportBlock = ReportText | ReportFigure | ReportTable;
+
 export type ReportDocument = {
   "schema_version"?: "feedbax.report_document.v1";
   "title": string;
-  "blocks": Array<ReportText | ReportFigure>;
+  "blocks": Array<ReportBlock>;
   "completeness"?: "complete" | "allow_omissions";
 };
 
 export type ReportFigure = {
   "figure": string;
+  "caption"?: string | null;
+};
+
+export type ReportTable = {
+  "table": string;
   "caption"?: string | null;
 };
 
@@ -4596,6 +4604,12 @@ export type StoredSpanLayer = {
   "style"?: SpanStyle;
 };
 
+export type StoredTable = {
+  "rows": Array<Name>;
+  "columns": Array<TableColumn>;
+  "select"?: Record<string, string | number | boolean | IndexSelection | null>;
+};
+
 export type StoredTaskDocument = {
   "id": string;
   "variables": StoredMembers_StoredVariable_;
@@ -4697,6 +4711,7 @@ export type StudioAnalyzeAuthoring = {
   "variable_names"?: Record<string, string>;
   "figure": StoredFigureDocument;
   "figure_values": Record<string, StudioAnalyzeFigureValues>;
+  "table_values": Record<string, StudioAnalyzeTableValues>;
   "created_layer"?: StoredMemberKey | null;
   "changed"?: Array<Pointer>;
   "files"?: Array<StudioProjectFilePatch>;
@@ -4751,6 +4766,15 @@ export type StudioAnalyzeStep = {
   "requires"?: Array<PatchPath>;
   "note"?: StepNote | null;
   "group"?: string | null;
+};
+
+export type StudioAnalyzeTableColumnValues = {
+  "header": string | null;
+  "format": string | null;
+};
+
+export type StudioAnalyzeTableValues = {
+  "columns": Array<StudioAnalyzeTableColumnValues>;
 };
 
 export type StudioAnalyzeWire = {
@@ -5347,7 +5371,7 @@ export type StudioProjectWindowMapElement = {
   "kind": "analyze" | "render";
   "status": JobStatus;
   "reason"?: string | null;
-  "figure"?: StepReference | null;
+  "view"?: StepReference | null;
   "requests": Array<StudioProjectWindowMapRequest>;
 };
 
@@ -6011,6 +6035,43 @@ export type SynthesizedModelOrigin = {
   "job_id": string;
   "request_id": string;
   "kind": "synthesized";
+};
+
+export type TableColumn = {
+  "value": Name | VariableBinding;
+  "header"?: string | null;
+  "format"?: string | null;
+};
+
+export type TableContent = {
+  "columns": Array<TableContentColumn>;
+  "rows": Array<Array<string>>;
+};
+
+export type TableContentColumn = {
+  "header": string;
+  "numeric": boolean;
+};
+
+export type TableDocument = {
+  "rows": Array<Name>;
+  "columns": Array<TableColumn>;
+  "select"?: Record<string, string | number | boolean | IndexSelection | null>;
+  "dataset": Name;
+};
+
+export type TableElement = {
+  "table": StoredTable;
+  "label": string;
+  "inputs": Record<string, StepInput | OperationDataset>;
+};
+
+export type TablePort = {
+  "kind"?: "table";
+};
+
+export type TableProduct = {
+  "content": ContentRef;
 };
 
 export type Takes = "all" | "one" | WholeDimensions;
@@ -8292,19 +8353,29 @@ export const PlaceCardSchema: z.ZodType<PlaceCard> = z.lazy(() =>
   z
     .object({
       "address": ModelAddressSchema,
-      "position": ModelPositionSchema,
+      "position": ModelPositionSchema.nullable().optional(),
+      "flipped": z.boolean().nullable().optional(),
     })
     .strict()
+    .superRefine((value, ctx) => {
+      if (value.position == null && value.flipped == null) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "A placement gives a position, a flip, or both",
+        });
+      }
+    })
 ) as unknown as z.ZodType<PlaceCard>;
 
-export const MoveCardsSchema: z.ZodType<MoveCards> = z.lazy(() =>
+export const PlaceCardsSchema: z.ZodType<PlaceCards> = z.lazy(() =>
   z
     .object({
-      "op": z.literal("move_cards"),
+      "op": z.literal("place_cards"),
       "placements": z.array(PlaceCardSchema).min(1),
+      "rerouted": z.array(ModelAddressSchema).optional(),
     })
     .strict()
-) as unknown as z.ZodType<MoveCards>;
+) as unknown as z.ZodType<PlaceCards>;
 
 export const CollapseGraphSchema: z.ZodType<CollapseGraph> = z.lazy(() =>
   z
@@ -8315,15 +8386,6 @@ export const CollapseGraphSchema: z.ZodType<CollapseGraph> = z.lazy(() =>
     })
     .strict()
 ) as unknown as z.ZodType<CollapseGraph>;
-
-export const FlipComponentSchema: z.ZodType<FlipComponent> = z.lazy(() =>
-  z
-    .object({
-      "op": z.literal("flip_component"),
-      "address": ModelAddressSchema,
-    })
-    .strict()
-) as unknown as z.ZodType<FlipComponent>;
 
 export const InsertComponentOnWireSchema: z.ZodType<InsertComponentOnWire> = z.lazy(() =>
   z
@@ -8416,7 +8478,8 @@ export const ResetDifferenceSchema: z.ZodType<ResetDifference> = z.lazy(() =>
 export const ModelEditCommandSchema: z.ZodType<ModelEditCommand> = z.lazy(() =>
   z
     .object({
-      "operation": z.union([AddComponentSchema, MoveCardsSchema, FlipComponentSchema, CollapseGraphSchema, RouteWireSchema, DeleteElementsSchema, ConnectSignalSchema, ConnectTaskSignalSchema, ConnectPhysicalSchema, AddPortSchema, RemovePortSchema, RenameElementSchema, MovePortSchema, SetFieldSchema, SetModelAttachmentSchema, MoveWireAttachmentSchema, InsertComponentOnWireSchema, InsertComponentOnPhysicalConnectionSchema, BringSignalInSchema, CopyComponentsSchema, CutComponentsSchema, DuplicateComponentsSchema, PasteComponentsSchema, GroupComponentsSchema, UngroupCompositeSchema, ResetDifferenceSchema]),
+      "arrangement": PlaceCardsSchema.nullable().optional(),
+      "operation": z.union([AddComponentSchema, PlaceCardsSchema, CollapseGraphSchema, RouteWireSchema, DeleteElementsSchema, ConnectSignalSchema, ConnectTaskSignalSchema, ConnectPhysicalSchema, AddPortSchema, RemovePortSchema, RenameElementSchema, MovePortSchema, SetFieldSchema, SetModelAttachmentSchema, MoveWireAttachmentSchema, InsertComponentOnWireSchema, InsertComponentOnPhysicalConnectionSchema, BringSignalInSchema, CopyComponentsSchema, CutComponentsSchema, DuplicateComponentsSchema, PasteComponentsSchema, GroupComponentsSchema, UngroupCompositeSchema, ResetDifferenceSchema]),
     })
     .strict()
 ) as unknown as z.ZodType<ModelEditCommand>;
@@ -11521,7 +11584,7 @@ export const AnalysisDocumentSchema: z.ZodType<AnalysisDocument> = z.lazy(() =>
   z.object({
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([AnalyzeDatasetInputSchema, AnalyzeModelInputSchema, AnalyzeTaskInputSchema])).optional(),
     "operations": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), OperationElementSchema).optional(),
-    "views": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), FigureElementSchema).optional(),
+    "views": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([FigureElementSchema, TableElementSchema])).optional(),
   }).strict()
 ) as unknown as z.ZodType<AnalysisDocument>;
 
@@ -12089,9 +12152,14 @@ export const ExternalBaseSchema: z.ZodType<ExternalBase> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<ExternalBase>;
 
+export const FieldDTypeSchema: z.ZodType<FieldDType> = z.lazy(() =>
+  z.union([z.literal("bool"), z.literal("int"), z.literal("float"), z.literal("complex"), z.literal("text")])
+) as unknown as z.ZodType<FieldDType>;
+
 export const FieldDescriptorSchema: z.ZodType<FieldDescriptor> = z.lazy(() =>
   z.object({
     "dims": z.array(NameSchema),
+    "dtype": z.union([FieldDTypeSchema, z.null()]).optional(),
     "units": z.union([z.string(), z.null()]).optional(),
     "quantity": z.union([z.string(), z.null()]).optional(),
     "label": z.union([z.string(), z.null()]).optional(),
@@ -12989,11 +13057,15 @@ export const ReplayFileAddressSchema: z.ZodType<ReplayFileAddress> = z.lazy(() =
   }).strict()
 ) as unknown as z.ZodType<ReplayFileAddress>;
 
+export const ReportBlockSchema: z.ZodType<ReportBlock> = z.lazy(() =>
+  z.union([ReportTextSchema, ReportFigureSchema, ReportTableSchema])
+) as unknown as z.ZodType<ReportBlock>;
+
 export const ReportDocumentSchema: z.ZodType<ReportDocument> = z.lazy(() =>
   z.object({
     "schema_version": z.literal("feedbax.report_document.v1").optional(),
     "title": z.string().min(1),
-    "blocks": z.array(z.union([ReportTextSchema, ReportFigureSchema])),
+    "blocks": z.array(ReportBlockSchema),
     "completeness": z.union([z.literal("complete"), z.literal("allow_omissions")]).optional(),
   }).strict()
 ) as unknown as z.ZodType<ReportDocument>;
@@ -13004,6 +13076,13 @@ export const ReportFigureSchema: z.ZodType<ReportFigure> = z.lazy(() =>
     "caption": z.union([z.string().min(1), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<ReportFigure>;
+
+export const ReportTableSchema: z.ZodType<ReportTable> = z.lazy(() =>
+  z.object({
+    "table": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "caption": z.union([z.string().min(1), z.null()]).optional(),
+  }).strict()
+) as unknown as z.ZodType<ReportTable>;
 
 export const ReportTextSchema: z.ZodType<ReportText> = z.lazy(() =>
   z.object({
@@ -13917,6 +13996,14 @@ export const StoredSpanLayerSchema: z.ZodType<StoredSpanLayer> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<StoredSpanLayer>;
 
+export const StoredTableSchema: z.ZodType<StoredTable> = z.lazy(() =>
+  z.object({
+    "rows": z.array(NameSchema).min(1),
+    "columns": z.array(TableColumnSchema).min(1),
+    "select": z.record(NameSchema, z.union([z.string(), z.number().int().safe(), z.number().finite(), z.boolean(), IndexSelectionSchema, z.null()])).optional(),
+  }).strict()
+) as unknown as z.ZodType<StoredTable>;
+
 export const StoredTaskDocumentSchema: z.ZodType<StoredTaskDocument> = z.lazy(() =>
   z.object({
     "id": z.string(),
@@ -14047,6 +14134,7 @@ export const StudioAnalyzeAuthoringSchema: z.ZodType<StudioAnalyzeAuthoring> = z
     "variable_names": z.record(z.string(), z.string()).optional(),
     "figure": StoredFigureDocumentSchema,
     "figure_values": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioAnalyzeFigureValuesSchema),
+    "table_values": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioAnalyzeTableValuesSchema),
     "created_layer": z.union([StoredMemberKeySchema, z.null()]).optional(),
     "changed": z.array(PointerSchema).optional(),
     "files": z.array(StudioProjectFilePatchSchema).optional(),
@@ -14119,6 +14207,19 @@ export const StudioAnalyzeStepSchema: z.ZodType<StudioAnalyzeStep> = z.lazy(() =
     "group": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioAnalyzeStep>;
+
+export const StudioAnalyzeTableColumnValuesSchema: z.ZodType<StudioAnalyzeTableColumnValues> = z.lazy(() =>
+  z.object({
+    "header": z.union([z.string(), z.null()]),
+    "format": z.union([z.string().regex(new RegExp("^\\.(\\d|1\\d)[efg%]$")), z.null()]),
+  }).strict()
+) as unknown as z.ZodType<StudioAnalyzeTableColumnValues>;
+
+export const StudioAnalyzeTableValuesSchema: z.ZodType<StudioAnalyzeTableValues> = z.lazy(() =>
+  z.object({
+    "columns": z.array(StudioAnalyzeTableColumnValuesSchema),
+  }).strict()
+) as unknown as z.ZodType<StudioAnalyzeTableValues>;
 
 export const StudioAnalyzeWireSchema: z.ZodType<StudioAnalyzeWire> = z.lazy(() =>
   z.object({
@@ -14897,7 +14998,7 @@ export const StudioProjectWindowMapElementSchema: z.ZodType<StudioProjectWindowM
     "kind": z.union([z.literal("analyze"), z.literal("render")]),
     "status": JobStatusSchema,
     "reason": z.union([z.string(), z.null()]).optional(),
-    "figure": z.union([StepReferenceSchema, z.null()]).optional(),
+    "view": z.union([StepReferenceSchema, z.null()]).optional(),
     "requests": z.array(StudioProjectWindowMapRequestSchema).min(1),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectWindowMapElement>;
@@ -15732,6 +15833,57 @@ export const SynthesizedModelOriginSchema: z.ZodType<SynthesizedModelOrigin> = z
   }).strict()
 ) as unknown as z.ZodType<SynthesizedModelOrigin>;
 
+export const TableColumnSchema: z.ZodType<TableColumn> = z.lazy(() =>
+  z.object({
+    "value": z.union([NameSchema, VariableBindingSchema]),
+    "header": z.union([z.string().min(1), z.null()]).optional(),
+    "format": z.union([z.string().regex(new RegExp("^\\.(\\d|1\\d)[efg%]$")), z.null()]).optional(),
+  }).strict()
+) as unknown as z.ZodType<TableColumn>;
+
+export const TableContentSchema: z.ZodType<TableContent> = z.lazy(() =>
+  z.object({
+    "columns": z.array(TableContentColumnSchema),
+    "rows": z.array(z.array(z.string())),
+  }).strict()
+) as unknown as z.ZodType<TableContent>;
+
+export const TableContentColumnSchema: z.ZodType<TableContentColumn> = z.lazy(() =>
+  z.object({
+    "header": z.string(),
+    "numeric": z.boolean(),
+  }).strict()
+) as unknown as z.ZodType<TableContentColumn>;
+
+export const TableDocumentSchema: z.ZodType<TableDocument> = z.lazy(() =>
+  z.object({
+    "rows": z.array(NameSchema).min(1),
+    "columns": z.array(TableColumnSchema).min(1),
+    "select": z.record(NameSchema, z.union([z.string(), z.number().int().safe(), z.number().finite(), z.boolean(), IndexSelectionSchema, z.null()])).optional(),
+    "dataset": NameSchema,
+  }).strict()
+) as unknown as z.ZodType<TableDocument>;
+
+export const TableElementSchema: z.ZodType<TableElement> = z.lazy(() =>
+  z.object({
+    "table": StoredTableSchema,
+    "label": z.string().min(1),
+    "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([StepInputSchema, OperationDatasetSchema])).refine((entries) => Object.keys(entries).length >= 1, { message: 'expected at least 1 entries' }).refine((entries) => Object.keys(entries).length <= 1, { message: 'expected at most 1 entries' }),
+  }).strict()
+) as unknown as z.ZodType<TableElement>;
+
+export const TablePortSchema: z.ZodType<TablePort> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("table").optional(),
+  }).strict()
+) as unknown as z.ZodType<TablePort>;
+
+export const TableProductSchema: z.ZodType<TableProduct> = z.lazy(() =>
+  z.object({
+    "content": ContentRefSchema,
+  }).strict()
+) as unknown as z.ZodType<TableProduct>;
+
 export const TakesSchema: z.ZodType<Takes> = z.lazy(() =>
   z.union([z.union([z.literal("all"), z.literal("one")]), WholeDimensionsSchema])
 ) as unknown as z.ZodType<Takes>;
@@ -16169,6 +16321,10 @@ export const contractSchemas = {
   Problem: ProblemSchema,
   RangeValues: RangeValuesSchema,
   ReportDocument: ReportDocumentSchema,
+  TableContent: TableContentSchema,
+  TableDocument: TableDocumentSchema,
+  TablePort: TablePortSchema,
+  TableProduct: TableProductSchema,
   SampleValues: SampleValuesSchema,
   SiteProjection: SiteProjectionSchema,
   StudioAnalyzeAuthoring: StudioAnalyzeAuthoringSchema,
@@ -16375,6 +16531,10 @@ export interface ContractTypeMap {
   Problem: Problem;
   RangeValues: RangeValues;
   ReportDocument: ReportDocument;
+  TableContent: TableContent;
+  TableDocument: TableDocument;
+  TablePort: TablePort;
+  TableProduct: TableProduct;
   SampleValues: SampleValues;
   SiteProjection: SiteProjection;
   StudioAnalyzeAuthoring: StudioAnalyzeAuthoring;

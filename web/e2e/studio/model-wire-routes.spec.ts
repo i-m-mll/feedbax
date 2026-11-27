@@ -105,3 +105,48 @@ test('wires from a card back to itself nest with the lowest ports innermost', as
   expect(lowest(inner)).toBeLessThan(lowest(outer));
   expect(errors).toEqual([]);
 });
+
+/** A card held over a wire mid-drag has the wire run around it at once, not after it is dropped. */
+test('a wire routes around a card while it is dragged across it', async ({ page }) => {
+  const { model, first, second } = await wiredPair(page);
+  const third = await add(page, model, 'Linear');
+  // Leave room between the wired cards for the held card and a wire's clearance on either side of it.
+  const start = (await second.locator('header').boundingBox())!;
+  await edited(page, async () => {
+    await page.mouse.move(start.x + 20, start.y + start.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(start.x + 420, start.y + start.height / 2, { steps: 8 });
+    await page.mouse.up();
+  });
+  const [from, to] = [(await first.boundingBox())!, (await second.boundingBox())!];
+  const line = (await route(model, '.output → '))[40];
+  const header = (await third.locator('header').boundingBox())!;
+  const body = (await third.boundingBox())!;
+  await page.mouse.move(header.x + 20, header.y + header.height / 2);
+  await page.mouse.down();
+  // Centre the held card on the middle of the wire, between its two cards.
+  const dx = line.x - (body.x + body.width / 2), dy = line.y - (body.y + body.height / 2);
+  await page.mouse.move(header.x + 20 + dx, header.y + header.height / 2 + dy, { steps: 12 });
+  const held = await inside(third);
+  expect(held(line), 'the held card covers where the wire ran').toBe(true);
+  expect((await third.boundingBox())!.x).toBeGreaterThan(from.x);
+  expect((await third.boundingBox())!.x).toBeLessThan(to.x);
+  await expect.poll(async () => (await route(model, '.output → ')).filter(held).length).toBe(0);
+  await edited(page, () => page.mouse.up());
+});
+
+/** Two wires returning under the same card are drawn apart, so each can be followed. */
+test('two return wires sharing a channel are drawn apart', async ({ page }) => {
+  const model = await newModel(page);
+  const gru = await add(page, model, 'GRU');
+  const handle = (id: string) => gru.locator(`[data-handleid="${id}"]`);
+  await wire(page, handle('output:output'), handle('input:input'));
+  await wire(page, handle('output:hidden'), handle('input:hidden'));
+  const runs = async (label: string) => {
+    const points = await route(model, label);
+    return points.slice(1).flatMap((point, index) => Math.abs(point.y - points[index].y) < 0.5 ? [point.y] : []);
+  };
+  const [outer, inner] = [await runs('.output → '), await runs('.hidden → ')];
+  const closest = Math.min(...outer.flatMap((a) => inner.map((b) => Math.abs(a - b))));
+  expect(closest).toBeGreaterThanOrEqual(3);
+});
