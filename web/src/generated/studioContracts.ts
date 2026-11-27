@@ -5449,7 +5449,7 @@ export type StudioProjectWindowMapStep = {
   "status_counts": Record<string, number>;
   "axes"?: Array<StudioProjectWindowMapAxis>;
   "rule_metrics"?: Array<string>;
-  "editors"?: Array<"trials" | "subject_runs">;
+  "editors"?: Array<"trials" | "subject_runs" | "objective">;
 };
 
 export type StudioProjectWindowMapSubset = {
@@ -15030,7 +15030,7 @@ export const StudioProjectWindowMapStepSchema: z.ZodType<StudioProjectWindowMapS
     "status_counts": z.record(z.string(), z.number().int().safe()),
     "axes": z.array(StudioProjectWindowMapAxisSchema).optional(),
     "rule_metrics": z.array(z.string()).optional(),
-    "editors": z.array(z.union([z.literal("trials"), z.literal("subject_runs")])).optional(),
+    "editors": z.array(z.union([z.literal("trials"), z.literal("subject_runs"), z.literal("objective")])).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectWindowMapStep>;
 

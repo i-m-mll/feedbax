@@ -15,7 +15,7 @@ def test_a_loaded_model_evaluate_has_trials_and_no_subject_runs():
         {"seed": 0, "trial_set": {"kind": "conditions", "ids": ["hold"]}, "variation": [{"path": "task.x", "value": 1}]},
         inputs={"subject": {"kind": "loaded_model", "source": {"document": "weights"}}},
     )
-    assert step_editors(step) == ["trials"]
+    assert step_editors(step) == ["objective", "trials"]
 
 
 # Catches an Evaluate whose stored form omits its default variation losing its Runs and Trials editors.
@@ -25,10 +25,10 @@ def test_a_swept_step_subject_evaluate_has_both_editors():
         sweep={"axes": {"subject": {"input": "subject"}}},
         inputs={"subject": {"step": "train", "where": {"rule": "seed=7"}, "checkpoint": "last"}},
     )
-    assert step_editors(step) == ["trials", "subject_runs"]
+    assert step_editors(step) == ["objective", "trials", "subject_runs"]
 
 
 # Catches a Trials field drawn over a step whose stored trials it would not change.
 def test_an_evaluate_with_stored_trials_has_no_trials_editor():
     step = _evaluate({"trials": ["a"]}, inputs={"subject": {"kind": "loaded_model", "source": {"document": "weights"}}})
-    assert step_editors(step) == []
+    assert step_editors(step) == ["objective"]

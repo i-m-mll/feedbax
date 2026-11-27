@@ -1321,6 +1321,69 @@ def test_initial_model_evaluate_uses_and_edits_its_own_objective(tmp_path):
         assert author("evaluate")["objective"]["terms"]["effort"]["label"] == "Command effort"
 
 
+@pytest.mark.parametrize("subject", ["train", "synthesize", "best"])
+def test_evaluate_edits_its_own_objective_and_refuses_an_unresolved_term(tmp_path, subject):
+    from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
+    from tests.test_saved_best_evaluate import authored_best
+    from tests.test_synthesis_runtime import synthesis_project
+
+    if subject == "best":
+        raw = authored_best()
+    elif subject == "synthesize":
+        raw = synthesis_project()
+    else:
+        raw = document_project(authored_documents(), evaluation=True)
+    raw["documents"]["check-score"] = {
+        "label": "Check score", "schema": STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID,
+        "payload": {"id": "check-score", "terms": {"specific": {"measure": 2}}},
+    }
+    raw["steps"]["baseline"]["inputs"]["objective"] = {
+        "kind": "objective", "source": {"document": "check-score"},
+    }
+    project = "check"
+    app = create_app(projects_dir=tmp_path)
+    with TestClient(app) as client:
+        folders = app.state.project_folders
+        _save_project(folders, project, Project.model_validate(raw))
+        before = folders.read_plan(project, revision=None)
+        assert not before.plan.diagnostics, before.plan.diagnostics
+        run = next(row for row in before.plan.runs if row.key.step == "baseline")
+        assert not run.problems, run.problems
+        url = f"/api/projects/{project}"
+        body = {
+            "revision": before.revision,
+            "run": {"variant": run.key.variant, "step": run.key.step, "row": run.key.row},
+            "change": {"kind": "objective", "edits": [
+                {"op": "replace", "path": "/terms/specific/measure", "value": 3},
+            ]},
+        }
+        response = client.post(f"{url}/authoring/trials", json=body)
+        assert response.status_code == 200, response.text
+        view = response.json()
+        assert view["objective_source"] == {"kind": "own", "step": "baseline"}
+        assert view["objective_document"] == "check-score"
+        (edit,) = view["files"]
+        assert edit["address"] == {"kind": "document", "id": "check-score"}
+        response = client.patch(url, json={"revision": before.revision, "files": [edit]})
+        assert response.status_code == 200, response.text
+        edited = response.json()
+        changed = folders.read_plan(project, revision=edited["revision"])
+        assert not changed.plan.row(run.key).problems
+        assert changed.plan.row(run.key).request_id != run.request_id
+
+        response = client.patch(url, json={
+            "revision": edited["revision"], "address": edit["address"], "patches": [
+                {"op": "replace", "path": "/payload/terms/specific/measure", "value": "missing_signal"},
+            ],
+        })
+        assert response.status_code == 200, response.text
+        refused = folders.read_plan(project, revision=response.json()["revision"]).plan.row(run.key)
+        assert any(
+            problem.path == "/inputs/objective/terms/specific/measure" and "missing_signal" in problem.detail
+            for problem in refused.problems
+        ), refused.problems
+
+
 @pytest.mark.parametrize(("condition", "boundary", "outcome", "weight"), [
     ("true", 0, 2, 2.0),
     ("held(dist(effector.pos, point(0.01 m, 0 m)) < 0.00999 m, 0.1 s)", 12, 2, 2.0),
