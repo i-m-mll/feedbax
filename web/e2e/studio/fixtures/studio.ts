@@ -1,4 +1,4 @@
-import { expect, test as base, type BrowserContext, type Page, type Response } from '@playwright/test';
+import { expect, test as base, type BrowserContext, type Page, type Response, type TestInfo } from '@playwright/test';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -261,15 +261,17 @@ function generatedIds(map: StudioProjectWindowMap) {
   }));
 }
 
-type ShownNames = { keys: string[]; layerNames: string[]; generated: string[] };
+type ShownNames = { keys: string[]; ports: string[]; layerNames: string[]; generated: string[] };
 
 /**
  * The visible text and tooltips in `page` that show a member key or a generated id as a name: text that equals a key,
- * or contains a generated id or a lowered Set member's id (`set-<hex>`), outside inputs and expression fields.
+ * or contains a generated id or a lowered Set member's id (`set-<hex>`), outside inputs and expression fields. A port id
+ * is a leak only as the text of an element that names a port, which the component marks `data-port-name`.
  */
 async function leakedNames(page: Page, names: ShownNames) {
-  return page.evaluate(({ keys, layerNames, generated }) => {
+  return page.evaluate(({ keys, ports, layerNames, generated }) => {
     const members = new Set(keys);
+    const portIds = new Set(ports);
     const layers = new Set(layerNames);
     const lowered = /\bset-[0-9a-f]{3,}/;
     // A long id is shown cut short with an ellipsis; the token before it is a prefix of the id.
@@ -291,7 +293,8 @@ async function leakedNames(page: Page, names: ShownNames) {
       const node = nodes.currentNode;
       const value = node.textContent?.trim();
       const parent = node.parentElement;
-      if (!value || !parent || !leaks(value) || exempt(parent)) continue;
+      if (!value || !parent || exempt(parent)) continue;
+      if (!leaks(value) && !(portIds.has(value) && parent.closest('[data-port-name]'))) continue;
       // A figure layer can have the same authored name as a different member's key.
       if (layers.has(value) && parent.closest('[data-node]')?.getAttribute('data-node') === JSON.stringify(['layer', value])) continue;
       if (getComputedStyle(parent).visibility !== 'visible') continue;
@@ -328,7 +331,7 @@ export type MemberLabels = (where?: string) => Promise<void>;
 
 /**
  * The port ids the component types register, as the Service's component read gives them, leaving out an id that is
- * also some port's label. A port is named by its registered label, so text that shows its id is a leak.
+ * also some port's label. A port is named by its registered label, so a port's name that shows its id is a leak.
  */
 async function registryPortIds(origin: string) {
   const response = await fetch(`${origin}/api/components`);
@@ -388,11 +391,12 @@ async function checkMemberLabels({ context, studio }: { context: BrowserContext;
       const members = url.origin === studio.origin && shown ? latest.get(shown)?.members : undefined;
       if (!members) continue;
       ports ??= registryPortIds(studio.origin);
-      const keys = new Set([...members.keys, ...[...await ports, ...roles.get(shown!) ?? []].filter((id) => !members.labels.has(id))]);
+      const keys = new Set([...members.keys, ...[...roles.get(shown!) ?? []].filter((id) => !members.labels.has(id))]);
+      const portIds = [...await ports].filter((id) => !keys.has(id) && !members.labels.has(id));
       // A generated id that is also an authored key, such as a plain trial's, is held to the key's rule.
       const ids = [...generated.get(shown!) ?? []].filter((id) => !keys.has(id) && !members.labels.has(id));
-      if (!keys.size && !ids.length) continue;
-      const names = { keys: [...keys], layerNames: members.layerNames, generated: ids };
+      if (!keys.size && !portIds.length && !ids.length) continue;
+      const names = { keys: [...keys], ports: portIds, layerNames: members.layerNames, generated: ids };
       const leaked = new Set(await leakedNames(page, names));
       for (const picker of open ? pickers(page) : []) {
         if (!await picker.isVisible() || !await picker.isEnabled()) continue;
@@ -416,10 +420,26 @@ async function checkMemberLabels({ context, studio }: { context: BrowserContext;
 
 type WorkerFixtures = { studioBackend: StudioBackend; studioFrontend: StudioFrontend; studio: Studio };
 
+/** Attaches `log`, the Studio's process log from the test's start on, to `info` when the test failed. */
+async function attachServiceLog(info: TestInfo, log: string) {
+  const path = info.outputPath('studio.log');
+  await writeFile(path, log);
+  await info.attach('Studio process log', { path, contentType: 'text/plain' });
+}
+
+const failed = (info: TestInfo) => info.status !== info.expectedStatus;
+
 /** Each worker owns one Studio; tests in the worker share its home and job host, and each leaves the queue empty. */
-export const test = traced.extend<{ settledJobs: void; memberLabels: MemberLabels }, WorkerFixtures>({
-  memberLabels: [checkMemberLabels, { auto: true }],
-  settledJobs: [async ({ studio }, use) => {
+export const test = traced.extend<{ settledJobs: void; memberLabels: MemberLabels; serviceLog: void }, WorkerFixtures>({
+  // The worker's Studio log from this test's start on. The checks that run as a test ends depend on it, so it is read
+  // after them and a failure of theirs attaches it too.
+  serviceLog: [async ({ studio }, use, info) => {
+    const start = studio.serviceLog().length;
+    await use();
+    if (failed(info)) await attachServiceLog(info, studio.serviceLog().slice(start) + await workerLogs(studio.home));
+  }, { auto: true }],
+  memberLabels: [async ({ context, studio, serviceLog: _ }, use) => checkMemberLabels({ context, studio }, use), { auto: true }],
+  settledJobs: [async ({ studio, serviceLog: _ }, use) => {
     await use();
     await settleJobs(studio.origin);
   }, { auto: true }],
@@ -454,16 +474,11 @@ export const isolatedTest = traced.extend<{ studio: Studio; memberLabels: Member
     try {
       await use(studio);
     } finally {
-      const failed = info.status !== info.expectedStatus;
-      const logs = failed ? studio.serviceLog() + await workerLogs(studio.home) : '';
+      const log = failed(info) ? studio.serviceLog() + await workerLogs(studio.home) : undefined;
       try {
         await close();
       } finally {
-        if (failed) {
-          const path = info.outputPath('studio.log');
-          await writeFile(path, logs);
-          await info.attach('Studio process log', { path, contentType: 'text/plain' });
-        }
+        if (log !== undefined) await attachServiceLog(info, log);
       }
     }
   }, { timeout: launchTimeout }],
