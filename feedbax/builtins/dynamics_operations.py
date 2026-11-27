@@ -74,9 +74,9 @@ class HiddenStatePCAParameters(StrictModel):
 
 @operation(settings=HiddenStatePCAParameters, label="Hidden-state PCA", numerical=_CPU)
 def hidden_state_pca(
-    states: Annotated[Dataset, DatasetInputPort(schema_ids=(RAW_STATES_SCHEMA,), takes="one")],
+    states: Annotated[Dataset, DatasetInputPort(label="States", schema_ids=(RAW_STATES_SCHEMA,), takes="one")],
     params: HiddenStatePCAParameters,
-) -> Annotated[Dataset, DatasetOutput("pca", _PCA)]:
+) -> Annotated[Dataset, DatasetOutput("pca", _PCA, label="Hidden-state PCA")]:
     """Fit one basis on a saved rollout and project every retained trial into the same axes."""
     descriptor = states.descriptor
     if (field := descriptor.variables.get(params.state)) is None:
@@ -126,10 +126,10 @@ class FixedPointParameters(StrictModel):
 
 @operation(settings=FixedPointParameters, label="Fixed points", numerical=_CPU)
 def fixed_points(
-    model: Annotated[Graph, ModelPort()],
-    task: Annotated[TrialExecution, TaskPort()],
+    model: Annotated[Graph, ModelPort(label="Model")],
+    task: Annotated[TrialExecution, TaskPort(label="Task")],
     params: FixedPointParameters,
-) -> Annotated[Dataset, DatasetOutput("roots", _FIXED_POINTS)]:
+) -> Annotated[Dataset, DatasetOutput("roots", _FIXED_POINTS, label="Fixed points")]:
     """Find equilibria of the Model's Step state with Task inputs and randomness held at one transition."""
     if params.transition >= task.task.n_steps:
         raise ValueError("The fixed-point transition is outside the Task.")

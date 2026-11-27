@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from inspect import Parameter, signature
 from typing import Annotated, Literal, get_args, get_origin, get_type_hints
 
@@ -27,6 +27,7 @@ from feedbax.tasks.registry import PythonTaskInstance
 class DatasetOutput:
     name: str
     port: DatasetPort
+    label: str = field(kw_only=True)
     carries: str | None = None
     """The input role whose labelled entries the output carries, when roles taken whole carry different ones."""
 
@@ -68,8 +69,10 @@ def _port_annotation(annotation: object) -> tuple[object, object]:
 
 
 def _input_port(value_type: object, metadata: object) -> tuple[OperationInputPort, type[BaseModel] | None]:
-    if value_type is Dataset and isinstance(metadata, DatasetPort):
-        return DatasetInputPort(**metadata.model_dump(exclude={"kind"})), None
+    if value_type is Dataset:
+        if not isinstance(metadata, DatasetInputPort):
+            raise TypeError("a Dataset input must declare a labeled DatasetInputPort")
+        return metadata, None
     if isinstance(metadata, ModelPort):
         from feedbax.runtime.graph import Graph
 
@@ -159,7 +162,10 @@ class OperationRegistry:
             parameter_json_schema=schema.parameter_json_schema,
             static_parameters=schema.static_parameters,
             inputs=inputs,
-            outputs={output.name: DatasetOutputPort(**output.port.model_dump(), carries=output.carries)},
+            outputs={output.name: DatasetOutputPort(
+                **output.port.model_dump(include=set(DatasetPort.model_fields)),
+                label=output.label, carries=output.carries,
+            )},
             numerical=declaration.numerical,
         )
         self._entries.add(
