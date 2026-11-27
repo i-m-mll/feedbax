@@ -5,6 +5,7 @@ import { appendManagedFiles, mapStep, runProjectFixture } from './fixtures/canon
 import { pick } from './fixtures/controls';
 import { referenceAnalysis } from './fixtures/seeds/referenceField';
 import { documentKeys, mappedStep, storedDocument } from './fixtures/stored';
+import { analyzeInputNames } from './fixtures/serviceViews';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -71,11 +72,13 @@ test('one reference field sets an Evaluate subject by list and by crosshair, and
   await expect(subject).toHaveText('Train');
   await expect(inputs.getByRole('combobox', { name: 'Task', exact: true })).toHaveCount(0);
 
+  const inputNames = analyzeInputNames(page);
   await mapStep(page, 'analyze').click();
   await tab(page, 'Analysis').click();
+  const { policy: policyName, protocol: protocolName } = await inputNames;
   const canvas = page.getByRole('tabpanel', { name: 'Analysis', exact: true });
   const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  await canvas.getByRole('group', { name: 'Select policy', exact: true }).click();
+  await canvas.getByRole('group', { name: `Select ${policyName}`, exact: true }).click();
   if (!await inspector.isVisible()) await page.getByRole('button', { name: 'Show Inspector', exact: true }).click();
   const policy = inspector.getByRole('combobox', { name: 'Policy', exact: true });
   await policy.click();
@@ -85,7 +88,7 @@ test('one reference field sets an Evaluate subject by list and by crosshair, and
   const bound = await saved(page, project, () => pick(policy, 'Train'));
   expect((await mappedStep(page.request, `/api/projects/${project}`, bound.revision, 'analyze')).inputs)
     .toContainEqual(expect.objectContaining({ id: 'policy', source_step_id: 'train' }));
-  await canvas.getByRole('group', { name: 'Select protocol', exact: true }).click();
+  await canvas.getByRole('group', { name: `Select ${protocolName}`, exact: true }).click();
   const protocol = inspector.getByRole('combobox', { name: 'Protocol', exact: true });
   await protocol.click();
   await expect(listbox.getByRole('option')).toHaveText(tasks);

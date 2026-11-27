@@ -5,6 +5,7 @@ import { enter, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { pick, reveal } from './fixtures/controls';
 import { openView } from './fixtures/studioKeyboard';
 import { mappedStep, payloadOf } from './fixtures/stored';
+import { analyzeInputNames } from './fixtures/serviceViews';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -93,9 +94,11 @@ test('keeps the steps that read an invalid Model editable and marks them waiting
     await expect(update.locator('..').getByRole('img', { name: 'Problem', exact: true })).toBeVisible();
   }
 
+  const inputNames = analyzeInputNames(page);
   await mapStep(page, 'analyze').click();
   await openView(page, 'analysis');
-  await page.getByRole('tabpanel', { name: 'Analysis', exact: true }).getByRole('group', { name: 'Select states', exact: true }).click();
+  const { states: statesName } = await inputNames;
+  await page.getByRole('tabpanel', { name: 'Analysis', exact: true }).getByRole('group', { name: `Select ${statesName}`, exact: true }).click();
   const states = inspector.getByRole('list', { name: 'States', exact: true }).getByRole('listitem');
   await expect(states.getByRole('img', { name: "Can't run", exact: true })).toBeVisible();
   await states.getByRole('button', { name: /^Conditions/ }).click();
