@@ -32,6 +32,7 @@ class StateLayoutError(ValueError):
 class BoundStateValue:
     field: RetainedStateField
     read: Callable[[State, dict | None], jax.Array]
+    owner: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -137,7 +138,7 @@ def _bind_owner(
             except ValueError as error:
                 raise StateLayoutError(path, str(error)) from error
             if selected is None or field.key in selected:
-                values.append(BoundStateValue(field, _leaf_reader(index, fields)))
+                values.append(BoundStateValue(field, _leaf_reader(index, fields), (*scope, name)))
     if covered != leaves.keys():
         raise StateLayoutError(path, "runtime state leaves differ from the owner declaration")
     return tuple(values)
@@ -258,6 +259,7 @@ def _bind_carries(graph: Graph, authored: GraphSpec, scope: tuple[str, ...]) -> 
                     _delay_dimensions(delay, scope, leaf, layout.steps) or (), None if leaf.path else delay.units,
                 ),
                 _delay_reader(target, scope, delay.model_wire_id, leaf, layout.steps, index),
+                scope,
             ))
     return tuple(delays) + tuple(
         BoundStateValue(
@@ -266,6 +268,7 @@ def _bind_carries(graph: Graph, authored: GraphSpec, scope: tuple[str, ...]) -> 
                 (f"{'/'.join((*scope, node))}:{state.axis}",), state.units, space=state.space,
             ),
             _carry_reader((node, port), scope),
+            scope,
         )
         for (node, port), state in state_loops.items()
     )
