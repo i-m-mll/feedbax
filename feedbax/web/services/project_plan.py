@@ -1163,7 +1163,7 @@ class ProjectPlanService:
         _, result = self._evaluation_result(project_id, body)
         try:
             return result.replay(
-                body.trial, checkpoint=body.checkpoint, replicate=body.replicate, aggregate=body.aggregate, mean=body.mean,
+                body.show, checkpoint=body.checkpoint, replicate=body.replicate,
                 components=self.folders.components,
             )
         except CannotRun as error:

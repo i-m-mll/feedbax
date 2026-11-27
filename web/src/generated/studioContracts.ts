@@ -253,15 +253,32 @@ export interface StudioSavedEvaluationRead {
   job_id: string;
 }
 
+export interface ReplayTrial {
+  kind: "trial";
+  id: string;
+}
+
+export interface ReplayTrials {
+  kind: "trials";
+}
+
+export interface ReplayAggregate {
+  kind: "aggregate";
+}
+
+export interface ReplayMean {
+  by?: string[] | null;
+  align?: string | null;
+  kind: "mean";
+}
+
 export interface StudioSavedEvaluationReplayRequest {
   revision: string;
   key: StudioSavedTrainKey;
   job_id: string;
-  trial?: string | null;
-  aggregate?: boolean;
+  show: ReplayTrial | ReplayTrials | ReplayAggregate | ReplayMean;
   checkpoint?: number | null;
   replicate?: number | null;
-  mean?: TrialMeanSelection | null;
 }
 
 export interface StudioEvaluationObjectiveSeries {
@@ -2384,14 +2401,18 @@ export interface FigureProduct {
   frames?: Record<string, JsonValue>[] | null;
 }
 
+export interface TrialReplayMean {
+  kind: "mean";
+  mean: TrialMean;
+}
+
 export interface StudioTrialReplayResponse {
   n_steps: number;
   state_time: number[];
   position: string | null;
   receipt: JobReceipt;
-  drawn: TrialRecords | TrialAggregate;
-  mean_options?: TrialMeanOptions | null;
-  mean?: TrialMean | null;
+  drawn: TrialRecords | TrialAggregate | TrialReplayMean;
+  mean_options: TrialMeanOptions;
 }
 
 export interface TrialAnchorPlace {
@@ -2431,7 +2452,6 @@ export interface TrialRecord {
   intervention_windows?: Record<string, boolean[]>;
   states?: Record<string, TrialStateTrack>;
   configurations?: Record<string, JsonValue>;
-  observations?: Record<string, JsonValue>;
 }
 
 export interface TrialStateTrack {
@@ -2442,7 +2462,8 @@ export interface TrialStateTrack {
 
 export interface TrialRecords {
   kind: "trials";
-  trials: TrialRecord[];
+  shared: Record<string, JsonValue>;
+  trials: Record<string, JsonValue>[];
 }
 
 export interface TrialTerm {
@@ -7226,17 +7247,50 @@ export const StudioSavedEvaluationReadSchema: z.ZodType<StudioSavedEvaluationRea
     .strict()
 ) as unknown as z.ZodType<StudioSavedEvaluationRead>;
 
+export const ReplayTrialSchema: z.ZodType<ReplayTrial> = z.lazy(() =>
+  z
+    .object({
+      "kind": z.literal("trial"),
+      "id": z.string(),
+    })
+    .strict()
+) as unknown as z.ZodType<ReplayTrial>;
+
+export const ReplayTrialsSchema: z.ZodType<ReplayTrials> = z.lazy(() =>
+  z
+    .object({
+      "kind": z.literal("trials"),
+    })
+    .strict()
+) as unknown as z.ZodType<ReplayTrials>;
+
+export const ReplayAggregateSchema: z.ZodType<ReplayAggregate> = z.lazy(() =>
+  z
+    .object({
+      "kind": z.literal("aggregate"),
+    })
+    .strict()
+) as unknown as z.ZodType<ReplayAggregate>;
+
+export const ReplayMeanSchema: z.ZodType<ReplayMean> = z.lazy(() =>
+  z
+    .object({
+      "by": z.array(z.string()).nullable().optional(),
+      "align": z.string().nullable().optional(),
+      "kind": z.literal("mean"),
+    })
+    .strict()
+) as unknown as z.ZodType<ReplayMean>;
+
 export const StudioSavedEvaluationReplayRequestSchema: z.ZodType<StudioSavedEvaluationReplayRequest> = z.lazy(() =>
   z
     .object({
       "revision": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
       "key": StudioSavedTrainKeySchema,
       "job_id": z.string(),
-      "trial": z.string().nullable().optional(),
-      "aggregate": z.boolean().optional(),
+      "show": z.union([ReplayTrialSchema, ReplayTrialsSchema, ReplayAggregateSchema, ReplayMeanSchema]),
       "checkpoint": z.number().int().safe().gte(0).nullable().optional(),
       "replicate": z.number().int().safe().gte(0).nullable().optional(),
-      "mean": TrialMeanSelectionSchema.nullable().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<StudioSavedEvaluationReplayRequest>;
@@ -10886,6 +10940,15 @@ export const FigureProductSchema: z.ZodType<FigureProduct> = z.lazy(() =>
     .strict()
 ) as unknown as z.ZodType<FigureProduct>;
 
+export const TrialReplayMeanSchema: z.ZodType<TrialReplayMean> = z.lazy(() =>
+  z
+    .object({
+      "kind": z.literal("mean"),
+      "mean": TrialMeanSchema,
+    })
+    .strict()
+) as unknown as z.ZodType<TrialReplayMean>;
+
 export const StudioTrialReplayResponseSchema: z.ZodType<StudioTrialReplayResponse> = z.lazy(() =>
   z
     .object({
@@ -10893,9 +10956,8 @@ export const StudioTrialReplayResponseSchema: z.ZodType<StudioTrialReplayRespons
       "state_time": z.array(z.number().finite()),
       "position": z.string().nullable(),
       "receipt": JobReceiptSchema,
-      "drawn": z.union([TrialRecordsSchema, TrialAggregateSchema]),
-      "mean_options": TrialMeanOptionsSchema.nullable().optional(),
-      "mean": TrialMeanSchema.nullable().optional(),
+      "drawn": z.union([TrialRecordsSchema, TrialAggregateSchema, TrialReplayMeanSchema]),
+      "mean_options": TrialMeanOptionsSchema,
     })
     .strict()
 ) as unknown as z.ZodType<StudioTrialReplayResponse>;
@@ -10959,7 +11021,6 @@ export const TrialRecordSchema: z.ZodType<TrialRecord> = z.lazy(() =>
       "intervention_windows": z.record(z.string(), z.array(z.boolean())).optional(),
       "states": z.record(z.string(), TrialStateTrackSchema).optional(),
       "configurations": z.record(z.string(), jsonValueSchema).optional(),
-      "observations": z.record(z.string(), jsonValueSchema).optional(),
     })
     .strict()
 ) as unknown as z.ZodType<TrialRecord>;
@@ -10978,7 +11039,8 @@ export const TrialRecordsSchema: z.ZodType<TrialRecords> = z.lazy(() =>
   z
     .object({
       "kind": z.literal("trials"),
-      "trials": z.array(TrialRecordSchema),
+      "shared": z.record(z.string(), jsonValueSchema),
+      "trials": z.array(z.record(z.string(), jsonValueSchema)),
     })
     .strict()
 ) as unknown as z.ZodType<TrialRecords>;
@@ -16333,6 +16395,10 @@ export const contractSchemas = {
   StudioJobStopRequest: StudioJobStopRequestSchema,
   StudioJobSubmission: StudioJobSubmissionSchema,
   StudioSavedEvaluationRead: StudioSavedEvaluationReadSchema,
+  ReplayTrial: ReplayTrialSchema,
+  ReplayTrials: ReplayTrialsSchema,
+  ReplayAggregate: ReplayAggregateSchema,
+  ReplayMean: ReplayMeanSchema,
   StudioSavedEvaluationReplayRequest: StudioSavedEvaluationReplayRequestSchema,
   StudioEvaluationObjectiveSeries: StudioEvaluationObjectiveSeriesSchema,
   StudioEvaluationObjectivePoint: StudioEvaluationObjectivePointSchema,
@@ -16546,6 +16612,10 @@ export interface ContractTypeMap {
   StudioJobStopRequest: StudioJobStopRequest;
   StudioJobSubmission: StudioJobSubmission;
   StudioSavedEvaluationRead: StudioSavedEvaluationRead;
+  ReplayTrial: ReplayTrial;
+  ReplayTrials: ReplayTrials;
+  ReplayAggregate: ReplayAggregate;
+  ReplayMean: ReplayMean;
   StudioSavedEvaluationReplayRequest: StudioSavedEvaluationReplayRequest;
   StudioEvaluationObjectiveSeries: StudioEvaluationObjectiveSeries;
   StudioEvaluationObjectivePoint: StudioEvaluationObjectivePoint;

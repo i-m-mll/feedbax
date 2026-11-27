@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { asApiRequestError, isHttpConflict, requestJson, sentBody } from '@/api/request';
+import { composedDrawn, type Composed } from '@/api/jobs';
 import type { CatalogEntry } from '@/components/ui/CatalogPicker';
 import {
   parseContract,
@@ -227,14 +228,18 @@ export async function checkRunRule(projectId: string, body: StudioRunRuleRequest
 }
 
 /** Trials drawn from a saved run's documents, through the function that draws training trials. */
-export async function sampleTaskTrials(body: StudioRunTaskTrialSampleRequest, signal: AbortSignal): Promise<TaskTrialSampleResponse> {
+export async function sampleTaskTrials(body: StudioRunTaskTrialSampleRequest, signal: AbortSignal): Promise<TaskTrialSample> {
   const path = '/api/execution/task-trials/sample';
   try {
     const response = await requestJson(path, {
       method: 'POST', body: sentBody('StudioRunTaskTrialSampleRequest', body, path), cache: 'no-store', signal,
     });
-    return parseContract('TaskTrialSampleResponse', response);
+    const sample = parseContract('TaskTrialSampleResponse', response);
+    return { ...sample, drawn: composedDrawn(sample.drawn) };
   } catch (error) {
     throw asApiRequestError(error, path);
   }
 }
+
+/** A sampling reply as its readers use it, its trial records composed. */
+export type TaskTrialSample = Omit<TaskTrialSampleResponse, 'drawn'> & { readonly drawn: Composed<TaskTrialSampleResponse['drawn']> };

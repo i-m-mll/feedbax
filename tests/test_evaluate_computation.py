@@ -33,6 +33,7 @@ from feedbax.validity.admission import decide_validity, observe_differences
 from feedbax.validity.computation import compare_computation
 from feedbax.validity.recording import WorkerRecorder, numerical_work, record_computation
 from feedbax.validity.source import source_catalog
+from tests.support.trial_replay import trial_rows
 from tests.test_document_train_pair import authored_documents
 
 
@@ -126,7 +127,7 @@ def test_recorded_trial_matches_preview_and_its_weighted_steps_reduce(initial_ro
         def sample(options):
             response = client.post("/api/execution/task-trials/sample", json=payload | options)
             assert response.status_code == 200, response.text
-            return [TrialRecord.model_validate(row) for row in response.json()["drawn"]["trials"]]
+            return [TrialRecord.model_validate(row) for row in trial_rows(response.json()["drawn"])]
 
         previews = sample({"evaluation_trials": list(params.trials)})
         (nominal,) = sample({"nominal": True})
@@ -156,8 +157,11 @@ def test_recorded_trial_matches_preview_and_its_weighted_steps_reduce(initial_ro
             terms = restored.terms["effort"]
             assert terms.covered and any(terms.steps) and not all(terms.steps)
             assert terms.values is not None
-            (samples,) = restored.observations.values()
-            oracle = np.sum(np.asarray(samples) ** 2, axis=-1)
+            (source,) = layout.observations.values()
+            samples = recorded.data(source, selection)
+            if "state_time" in recorded.descriptor.variables[source].dims:
+                samples = samples[1:]
+            oracle = np.sum(samples ** 2, axis=-1)
             np.testing.assert_allclose(
                 np.asarray(terms.values)[terms.steps], oracle[terms.steps] * np.asarray(terms.weights)[terms.steps].astype(float),
                 atol=1e-7,
@@ -277,7 +281,6 @@ def test_measures_share_post_step_velocity_and_record_its_origin_once(tmp_path):
             restored = read_trial_record(recorded, trial, selection, layout)
             raw_velocity = recorded.data(field, selection)
             assert np.any(raw_velocity[1:] != raw_velocity[:-1])
-            np.testing.assert_array_equal(restored.observations[addr], raw_velocity[1:])
             oracle = np.sum(raw_velocity[1:] ** 2, axis=-1)
             for term in restored.terms.values():
                 np.testing.assert_allclose(term.values, oracle, atol=1e-7)

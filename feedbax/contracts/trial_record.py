@@ -87,13 +87,14 @@ class TrialRecord(BaseModel):
     """Recorded world-frame state tracks, keyed by state Model address."""
     configurations: dict[str, JsonValue] = Field(default_factory=dict)
     """Recorded configuration state histories, keyed by state Model address."""
-    observations: dict[str, JsonValue] = Field(default_factory=dict)
-    """Post-step values read by reported terms, keyed by their Model origin addresses."""
 
 
 class TrialRecords(BaseModel):
+    """Each record is the disjoint union of its own leaves and the shared leaves."""
+
     kind: Literal["trials"]
-    trials: list[TrialRecord]
+    shared: dict[str, JsonValue]
+    trials: list[dict[str, JsonValue]]
 
 
 class TaskEpochShare(BaseModel):
@@ -148,6 +149,11 @@ class TrialUnavailable(BaseModel):
 type TrialDisplay = Annotated[TrialRecords | TrialAggregate | TrialUnavailable, Field(discriminator="kind")]
 
 
+class TrialReplayMean(BaseModel):
+    kind: Literal["mean"]
+    mean: TrialMean
+
+
 class StudioTrialReplayResponse(BaseModel):
     n_steps: int
     state_time: list[float]
@@ -155,6 +161,5 @@ class StudioTrialReplayResponse(BaseModel):
     position: str | None
     """Model address of the declared primary position, if available."""
     receipt: JobReceipt
-    drawn: Annotated[TrialRecords | TrialAggregate, Field(discriminator="kind")]
-    mean_options: TrialMeanOptions | None = Field(default=None, exclude_if=lambda value: value is None)
-    mean: TrialMean | None = Field(default=None, exclude_if=lambda value: value is None)
+    drawn: Annotated[TrialRecords | TrialAggregate | TrialReplayMean, Field(discriminator="kind")]
+    mean_options: TrialMeanOptions

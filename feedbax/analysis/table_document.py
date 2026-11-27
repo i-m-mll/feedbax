@@ -6,13 +6,13 @@ from math import isnan
 
 import numpy as np
 
+from feedbax.analysis.dataset_selection import DatasetViewSource, replicate_names, select_positions
 from feedbax.contracts.figure_document import VariableBinding, coordinate_dimension
 from feedbax.contracts.table_document import (
     TableBindingError, TableContent, TableContentColumn, TableDocument,
     table_default_format, table_field_dtype, table_header, validate_table_bindings,
 )
 from feedbax.dataset import Dataset
-from feedbax.plot.dataset_selection import DatasetViewSource, replicate_names, select_positions
 
 
 def _format_cell(value: object, specifier: str | None) -> str:

@@ -33,10 +33,10 @@ def _end_with_owner() -> None:
 
 
 def studio_app() -> ASGIApp:
-    from feedbax.web.app import create_app
+    from feedbax.web.app import create_studio_app
 
     channel = os.environ.get(LAUNCHER_VARIABLE)
-    return create_app(launcher=LauncherChannel(Path(channel)) if channel else None)
+    return create_studio_app(launcher=LauncherChannel(Path(channel)) if channel else None)
 
 
 def served_app() -> ASGIApp:
