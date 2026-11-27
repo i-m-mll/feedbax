@@ -1467,12 +1467,11 @@ def _evaluation_row(
             if (producer := settled.plan.light_requests.get(source)) is not None:
                 inputs[source] = _light_history(settled, jobs, producer).status
     dependency = _dependency_state(settled.plan, inputs)
-    trials = []
+    trials = run.evaluation_trials
     problem = None
     can_run = False
     try:
-        params, subject = reader.evaluation_parameters(settled.plan, run)
-        trials = list(params.trials)
+        _, subject = reader.evaluation_parameters(settled.plan, run)
         match subject:
             case ProductRef(request_id=request) if planned is None or planned.terminal is None:
                 producers = (request,)

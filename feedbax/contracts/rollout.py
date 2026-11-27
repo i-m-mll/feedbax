@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator, Mapping
-from typing import TYPE_CHECKING, Annotated, Literal
+from enum import Enum
+from typing import TYPE_CHECKING, Annotated, Literal, Protocol
 
 from pydantic import Field, TypeAdapter, field_validator
 
@@ -44,7 +45,22 @@ class SampleTrials(StrictModel):
     count: int = Field(strict=True, ge=1, le=_MAX_TRIALS)
 
 
-_TRIAL_RULE = TypeAdapter(Annotated[EveryCondition | SelectedConditions | SampleTrials, Field(discriminator="kind")])
+RolloutTrialSet = Annotated[EveryCondition | SelectedConditions | SampleTrials, Field(discriminator="kind")]
+_TRIAL_RULE = TypeAdapter(RolloutTrialSet)
+
+
+class TrialIdsFromCode(Enum):
+    DETERMINED_BY_CODE = "determined_by_code"
+
+
+type RolloutTrialSelection = tuple[str, ...] | TrialIdsFromCode
+
+
+class DocumentTrialCohort(Protocol):
+    @property
+    def condition_ids(self) -> tuple[str, ...]: ...
+
+    def validation_trial_families(self) -> Mapping[str, tuple[str, ...]]: ...
 
 
 def trial_indices(ids: tuple[str, ...], conditions: tuple[str, ...]) -> tuple[int, ...]:
@@ -66,16 +82,33 @@ def trial_indices(ids: tuple[str, ...], conditions: tuple[str, ...]) -> tuple[in
     return tuple(result)
 
 
-def resolve_trial_ids(raw: object, conditions: tuple[str, ...]) -> tuple[str, ...]:
-    """Lower one authored rule to the existing ordered rollout request field."""
+def resolve_trial_ids(
+    raw: object, task: DocumentTrialCohort | PythonTaskSelection,
+    *, python_conditions: tuple[str, ...] | None = None,
+) -> RolloutTrialSelection:
+    """Read the ordered trial selection from an authored rule and its effective Task."""
     rule = _TRIAL_RULE.validate_python(raw)
+    python = isinstance(task, PythonTaskSelection)
+    conditions = python_conditions if python else task.condition_ids
     if isinstance(rule, SampleTrials):
         if conditions:
             raise ValueError("This Task declares a fixed cohort. Select its conditions.")
         return tuple(map(str, range(rule.count)))
+    if conditions is None:
+        if isinstance(rule, EveryCondition):
+            return TrialIdsFromCode.DETERMINED_BY_CODE
+        if len(set(rule.ids)) != len(rule.ids):
+            raise ValueError("Trial IDs must be distinct.")
+        if any(not name.strip() for name in rule.ids):
+            raise ValueError("Expected nonempty trial IDs.")
+        return rule.ids
     if not conditions:
         raise ValueError("This Task declares a sampler. Choose a sample count.")
-    ids = conditions if isinstance(rule, EveryCondition) else rule.ids
+    if isinstance(rule, EveryCondition):
+        ids = conditions
+    else:
+        families = {} if isinstance(task, PythonTaskSelection) else task.validation_trial_families()
+        ids = tuple(member for name in rule.ids for member in families.get(name, (name,)))
     trial_indices(ids, conditions)
     return ids
 
@@ -122,17 +155,10 @@ class RolloutSettings(StrictModel):
 
 
 class RolloutParameters(RolloutSettings):
-    trials: tuple[str, ...] = Field(min_length=1)
+    trial_set: RolloutTrialSet
     best_variant_tasks: dict[str, TaskDocument | PythonTaskSelection] = Field(
         default_factory=dict, exclude_if=lambda value: not value,
     )
-
-    @field_validator("trials")
-    @classmethod
-    def _stable_trial_ids(cls, values):
-        if any(not value.strip() for value in values) or len(set(values)) != len(values):
-            raise ValueError("expected distinct nonempty trial IDs")
-        return values
 
     def condition_id(self) -> str:
         payload = self.model_dump(mode="json")

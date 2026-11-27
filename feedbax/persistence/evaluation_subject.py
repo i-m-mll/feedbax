@@ -23,7 +23,7 @@ from feedbax.contracts.jobs import JobReceipt
 from feedbax.persistence.canonical_evaluate import (
     SynthesizedSubjectBinding,
     decode_evaluation_manifest, evaluation_manifest_id, initial_evaluation_references, read_resolved_evaluation, states_product, states_ref,
-    verified_imported_subject, verify_initial_rollout, verify_synthesized_rollout,
+    verified_imported_subject, verify_initial_rollout, verify_rollout_selection, verify_rollout_trial_axis, verify_synthesized_rollout,
 )
 from feedbax.persistence.array_container import open_array_container
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -141,6 +141,7 @@ def evaluation_subject_objects(
     ):
         raise ValueError("Malformed managed Evaluate subject")
     objects = [source.producer.object, *source.producer.documents]
+    best_key = None
     if isinstance(reference, BestRank):
         scores = []
         for candidate, claim in zip(reference.candidates, source.ranked_candidates, strict=True):
@@ -179,6 +180,7 @@ def evaluation_subject_objects(
         winner = reference.winner(scores)
         if source.terminal_receipt != source.ranked_candidates[winner].receipt:
             raise ValueError("Evaluate receipt does not retain the ranked producer's terminal receipt")
+        best_key = reference.candidates[winner].key
         reference = reference.candidates[winner].reference
     elif source.ranked_candidates:
         raise ValueError("Fixed Evaluate subject contains Best evidence")
@@ -198,10 +200,12 @@ def evaluation_subject_objects(
         for ref in objects:
             visitors.object(ref)
     producer = read_success_request(source.producer, store.get_object)
-    if producer.kind != "train":
+    if not isinstance(producer.spec, DocumentTrainingRequestSpec):
         raise ValueError("Evaluate subject does not name a Train request")
     value = EvaluationSubjectValue.model_validate(bound.descriptor)
     params = RolloutParameters.model_validate(request.spec.params)
+    if best_key is not None:
+        params = params.for_best_candidate(best_key)
     selector = reference.select
     if isinstance(selector, UpdateSeriesMember):
         requested, axis = selector.updates, "update"
@@ -221,9 +225,9 @@ def evaluation_subject_objects(
     resolved = value.resolved
     if resolved is not None and (
         resolved.seed != params.seed or resolved.trial_policy != params.trial_policy
-        or any(item.trials != params.trials for item in resolved.members)
     ):
         raise ValueError("Evaluate trial binding differs from its authored parameters")
+    verify_rollout_selection(resolved, params, producer.spec.trial_documents.product_documents().task_source)
 
     if source.closure is not None:
         if visitors is not None:
@@ -324,7 +328,6 @@ def verify_initial_evaluation_states(
                 descriptor.coords["replicate"].inline_values if "replicate" in descriptor.coords else ()
             ) != (member.replica_ids if len(member.replica_ids) > 1 else ())
             or descriptor.coords["trial"].inline_values != member.trials
-            or member.trials != params.trials
             or ("objective/total" in descriptor.variables) != should_score
             or ("objective/total" in manifest.summary_metrics) != should_score
         ):
@@ -379,6 +382,7 @@ def verify_evaluation_success_evidence(
         or len(manifest.provenance.parents) != len(source.checkpoints) + int(source.terminal_checkpoint is not None)
     ):
         raise ValueError("Accepted Evaluate manifest differs from the typed Store success")
+    verify_rollout_trial_axis(store, manifest, value.resolved)
     occurrences = (source.terminal_checkpoint,) if source.terminal_checkpoint is not None else tuple(
         checkpoint.occurrence for checkpoint in source.checkpoints
     )
