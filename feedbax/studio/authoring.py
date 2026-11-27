@@ -130,7 +130,9 @@ def _declarations[T](
     )
 
 
-def _method_registries(bundle: ApplicationRegistryBundle):
+def _method_registries(bundle: ApplicationRegistryBundle) -> tuple[
+    AuthoringRegistry[StudioAuthoringDeclaration], AuthoringRegistry[StudioAuthoringDeclaration],
+]:
     training = _declarations(
         (bundle.training_methods.declaration_record(key) for key in bundle.training_methods.keys()),
         lambda method: StudioAuthoringDeclaration(
@@ -152,12 +154,12 @@ def _method_registries(bundle: ApplicationRegistryBundle):
     return training, synthesis
 
 
-def _studio_registries(
+def _studio_catalog(
     bundle: ApplicationRegistryBundle,
     training: AuthoringRegistry[StudioAuthoringDeclaration],
     synthesis: AuthoringRegistry[StudioAuthoringDeclaration],
-) -> StudioAuthoringRegistries:
-    return StudioAuthoringRegistries(
+) -> StudioAuthoringCatalog:
+    registries = StudioAuthoringRegistries(
         training_methods=training,
         synthesis_methods=synthesis,
         python_tasks=_declarations(
@@ -175,16 +177,16 @@ def _studio_registries(
             ),
         ),
     )
-
-
-def studio_authoring_catalog(state: BootstrapState) -> StudioAuthoringCatalog:
-    bundle = state.bundle
     return StudioAuthoringCatalog(
         step_inputs=step_input_roles(),
         analyze_inputs=analyze_input_roles(),
         tasks=_task_catalog(),
-        registries=_studio_registries(bundle, *_method_registries(bundle)),
+        registries=registries,
     )
+
+
+def studio_authoring_catalog(state: BootstrapState) -> StudioAuthoringCatalog:
+    return _studio_catalog(state.bundle, *_method_registries(state.bundle))
 
 
 @overload
@@ -226,6 +228,7 @@ def authoring_surface(
         "report": _family(ReportDocument, ReportDocument.model_fields["schema_version"].default),
         "subset": _family(SubsetTerms, "subset"),
     }
+    editor = _studio_catalog(bundle, training, synthesis)
     return AuthoringCatalog(
         project_grammar=project_grammar,
         step_grammar=Step.model_json_schema(by_alias=True),
@@ -238,11 +241,11 @@ def authoring_surface(
             for kind in get_args(StepKind.__value__) if kind != "synthesize"
         } | {"synthesize": SynthesisStepPayload.model_json_schema()},
         document_families=documents,
-        step_inputs=step_input_roles(),
-        analyze_inputs=analyze_input_roles(),
-        tasks=_task_catalog(),
+        step_inputs=editor.step_inputs,
+        analyze_inputs=editor.analyze_inputs,
+        tasks=editor.tasks,
         registries={
-            **dict(_studio_registries(bundle, training, synthesis)),
+            **dict(editor.registries),
             COMPONENTS.family: AuthoringRegistry(
                 entries=[
                     with_model_placement_reason(definition, bundle.components)
