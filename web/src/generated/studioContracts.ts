@@ -2984,14 +2984,6 @@ export type Cell = {
   "value": Expression;
 };
 
-export type ChangeKey = {
-  "family": KeyedFamily;
-  "member": string;
-  "document"?: string | null;
-  "kind": "change_key";
-  "key": string;
-};
-
 export type CheckDomain = "code" | "environment";
 
 export type CheckpointBatches = {
@@ -5076,7 +5068,7 @@ export type StudioLoadedModelUnreadableArchive = {
 export type StudioMemberCommand = {
   "revision": Sha256;
   "presentation_revision": Sha256;
-  "command": feedbax__contracts__studio_project__RenameMember | ChangeKey | DuplicateMember | DetachMember | SplitCard | MergeCards;
+  "command": feedbax__contracts__studio_project__RenameMember | DuplicateMember | DetachMember | SplitCard | MergeCards;
 };
 
 export type StudioMemberCommandResult = {
@@ -6190,10 +6182,10 @@ export type WindowTrialAnchor = {
 };
 
 export type feedbax__contracts__studio_project__RenameMember = {
+  "kind": "rename";
   "family": KeyedFamily;
   "member": string;
   "document"?: string | null;
-  "kind": "rename";
   "label": string;
 };
 
@@ -11671,16 +11663,6 @@ export const CellSchema: z.ZodType<Cell> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<Cell>;
 
-export const ChangeKeySchema: z.ZodType<ChangeKey> = z.lazy(() =>
-  z.object({
-    "family": KeyedFamilySchema,
-    "member": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
-    "document": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
-    "kind": z.literal("change_key"),
-    "key": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
-  }).strict()
-) as unknown as z.ZodType<ChangeKey>;
-
 export const CheckDomainSchema: z.ZodType<CheckDomain> = z.lazy(() =>
   z.union([z.literal("code"), z.literal("environment")])
 ) as unknown as z.ZodType<CheckDomain>;
@@ -14506,7 +14488,7 @@ export const StudioMemberCommandSchema: z.ZodType<StudioMemberCommand> = z.lazy(
   z.object({
     "revision": Sha256Schema,
     "presentation_revision": Sha256Schema,
-    "command": z.union([feedbax__contracts__studio_project__RenameMemberSchema, ChangeKeySchema, DuplicateMemberSchema, DetachMemberSchema, SplitCardSchema, MergeCardsSchema]),
+    "command": z.union([feedbax__contracts__studio_project__RenameMemberSchema, DuplicateMemberSchema, DetachMemberSchema, SplitCardSchema, MergeCardsSchema]),
   }).strict()
 ) as unknown as z.ZodType<StudioMemberCommand>;
 
@@ -15942,10 +15924,10 @@ export const WindowTrialAnchorSchema: z.ZodType<WindowTrialAnchor> = z.lazy(() =
 
 export const feedbax__contracts__studio_project__RenameMemberSchema: z.ZodType<feedbax__contracts__studio_project__RenameMember> = z.lazy(() =>
   z.object({
+    "kind": z.literal("rename"),
     "family": KeyedFamilySchema,
     "member": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "document": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
-    "kind": z.literal("rename"),
     "label": z.string().min(1),
   }).strict()
 ) as unknown as z.ZodType<feedbax__contracts__studio_project__RenameMember>;

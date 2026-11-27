@@ -15,8 +15,6 @@ import { HeaderActivity } from '@/components/layout/HeaderActivity';
 import {
   StudioPipelineMap, StudioPipelineMapDrawer, type MapStepRename, type PipelineMapStepSource,
 } from '@/components/pipeline/StudioPipelineMap';
-import { keyUnavailable } from './projectMemberName';
-import { KeyField } from '@/components/ui/KeyField';
 import { canvasViewportCommands, type CanvasViewport } from '@/components/canvas/StudioCanvas';
 import { useStepInsertMenu, type StepInsertion } from '@/components/pipeline/StepInsertMenu';
 import { InspectorRow, StudioRunControls, StudioRuns, StudioStepInspector, type RunMention } from '@/components/pipeline/StudioRuns';
@@ -274,8 +272,6 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const [adding, setAdding] = useState<{ kind: PlanStepView['kind']; after?: string; revision: string }>();
   const busy = edits > 0;
   const [renamingStep, setRenamingStep] = useState<MapStepRename['editing']>(null);
-  /** The step whose key the inspector is editing. */
-  const [keyingStep, setKeyingStep] = useState<string>();
   const [stepFocus, setStepFocus] = useState<MapStepRename['focus']>(null);
   const [panel, setPanel] = useState<WindowPanel | null>(null);
   useEffect(() => {
@@ -1734,14 +1730,6 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     focus: stepFocus,
     focused: () => setStepFocus(null),
   } : undefined;
-  const changeStepKey = documentEditable ? (from: string, key: string) => {
-    void perform(async () => {
-      await editor.memberCommand(studioAccessibleName('changeKey', labelOf(saved.project.steps, from)),
-        { kind: 'change_key', family: 'steps', member: from, key }, editor.getSnapshot().saved);
-      selection.renameStep(from, key);
-    }, (reason) => ({ kind: 'key', step: from, reason }));
-    return true;
-  } : undefined;
   const duplicateStep = documentEditable ? (from: string) => {
     void perform(async () => {
       const { member } = await editor.memberCommand(studioAccessibleName('duplicateStep', labelOf(saved.project.steps, from)),
@@ -1784,11 +1772,6 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     bindStudioCommand('renameStep', rename.start, {
       subject: target.label, instance: JSON.stringify([target.id, rename.surface]), enabled: !outside,
     }),
-    bindStudioCommand('changeKey', () => {
-      selection.select(selectStep(state, target.id));
-      if (windowState.mode === 'map') setWindowState((current) => showProjectWindowView(current, 'runs', focusSlot));
-      setKeyingStep(target.id);
-    }, { subject: target.label, instance: target.id, enabled: !outside }),
     bindStudioCommand('duplicateStep', () => duplicateStep?.(target.id), { subject: target.label, instance: target.id, enabled: !outside }),
     ...mergeCommand(target),
   ];
@@ -2180,11 +2163,6 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                 pivotCommand={pivot} pivotActive={pivotActive} reason={run && studioRunReason(run)}
                 combination={sets.combination(step.id)} />,
               inspector: <StudioStepInspector plan={plan} step={step} state={state} onReveal={revealRunMention} stepMenu={stepCommands}
-                stepKey={<KeyField value={step.id} name={step.label} editing={keyingStep === step.id}
-                  onEditingChange={(editing) => setKeyingStep(editing ? step.id : undefined)}
-                  onCommit={(key) => changeStepKey?.(step.id, key)}
-                  unavailable={(key) => keyUnavailable(key, (key) => key in (saved.project.steps ?? {}))}
-                  refusal={refusal?.kind === 'key' && refusal.step === step.id ? refusal.reason : undefined} />}
                 onChooseStep={(stepId) => selection.select(selectStep(state, stepId))}
                 revealed={fieldReveal?.view === 'runs'
                   ? { name: fieldReveal.name, place: fieldReveal.place, detail: fieldReveal.reason, problem: fieldReveal.problem } : undefined}

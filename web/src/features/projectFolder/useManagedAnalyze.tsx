@@ -11,7 +11,6 @@ import { Button } from '@/components/ui/Button';
 import { carryKind } from '@/components/ui/carry';
 import { Dialog } from '@/components/ui/Dialog';
 import { Inspector } from '@/components/ui/Inspector';
-import { KeyField } from '@/components/ui/KeyField';
 import { TextField } from '@/components/ui/TextField';
 import { humanizeLabel } from '@/components/values/humanizeLabel';
 import { SettingsForm } from '@/components/values/SettingsForm';
@@ -31,9 +30,7 @@ import {
   choosePick, useNamedSelection, usePick, type ElementSelectionStore,
 } from '@/features/projectWindow/elementSelection';
 import { outputName, type PlanStepView } from '@/features/pipeline/planView';
-import { heldElementKeys } from './analysisElements';
 import { labelOf, shownDocuments } from './memberLabels';
-import { keyUnavailable } from './projectMemberName';
 import { AnalyzeElementInputs } from './AnalyzeReferences';
 import { SelectionRule } from './SelectionRule';
 import { changedSelections, selectionProblems, stepSelections, withSubsetTerms } from './selectionEdits';
@@ -63,7 +60,7 @@ function catalogBasis({ saved, draft }: Pick<ProjectEditSnapshot, 'saved' | 'dra
   const shape = JSON.stringify([step.base, step.sweep, step.deltas, step.inputs?.states]);
   return { shape, basis: JSON.stringify([shape, saved.revision]) };
 }
-type RefusalPlace = 'dialog' | readonly [string, string] | { readonly key: string };
+type RefusalPlace = 'dialog' | readonly [string, string];
 
 const operationCarry = carryKind<LibraryItem>('operation');
 const figureItem = 'velocity_summary';
@@ -113,8 +110,8 @@ export function useManagedAnalyze({
   const busy = edits > 0;
   /** The refused gesture's own place, when it has one: the open dialog, a role field as `[element, role]`, or a key. */
   const [refusal, setRefusal] = useState<{ scope: string; at: RefusalPlace; reason: string }>();
-  /** The operation or figure whose label (on its canvas card) or key (in the inspector) is being edited. */
-  const [naming, setNaming] = useState<{ scope: string; element: string; field: 'label' | 'key' }>();
+  /** The operation or figure whose label is being edited on its canvas card. */
+  const [naming, setNaming] = useState<{ scope: string; element: string }>();
   const cursor = useRef<{ scope: string; point: PresentationPosition }>();
   const { shape: catalogShape, basis } = catalogBasis({ saved, draft }, key?.step);
   /** The catalog an edit's own review answered with, which describes the document after the edit. */
@@ -341,15 +338,6 @@ export function useManagedAnalyze({
         { kind: 'rename', family: 'elements', document, member: name, label }, editor.getSnapshot().saved);
     }, canName);
   }
-  function changeElementKey(name: string, key: string) {
-    if (!document) return false;
-    void perform(async () => {
-      await editor.memberCommand(studioAccessibleName('changeKey', shown(name)),
-        { kind: 'change_key', family: 'elements', document, member: name, key }, editor.getSnapshot().saved);
-      if (liveScope.current === scope) element.onSelect(key);
-    }, canName, { key: name });
-    return true;
-  }
   const refused = !!key && !!projection?.window_map?.regroup_refused?.includes(key.step);
   const elementKeys = [...Object.keys(operations), ...Object.keys(figures)];
   const chosenElements = element.selectedIds.filter((name) => elementKeys.includes(name));
@@ -366,12 +354,8 @@ export function useManagedAnalyze({
   }
   /** The commands on an operation or figure: its context menu, and the palette's for the selected one. */
   const elementCommands = (name: string) => [
-    bindStudioCommand('renameElement', () => setNaming({ scope, element: name, field: 'label' }),
+    bindStudioCommand('renameElement', () => setNaming({ scope, element: name }),
       { subject: shown(name), instance: name, enabled: nameApplies }),
-    bindStudioCommand('changeKey', () => {
-      selectElement(name);
-      setNaming({ scope, element: name, field: 'key' });
-    }, { subject: shown(name), instance: name, enabled: nameApplies }),
     splitCommand(chosenElements.includes(name) ? chosenElements : [name]),
   ];
   const problemOf = (name: string) => diagnostics.find((item) => placeElement(item.place) === name)?.detail;
@@ -381,7 +365,7 @@ export function useManagedAnalyze({
       ...Object.keys(figures).map((name) => [name, <ChartLine />] as const)].map(([name, glyph]): CanvasNode => ({
       id: name, selectionId: name, name: shown(name), glyph, problem: problemOf(name), status: planned.get(name)?.status,
       menu: () => elementCommands(name),
-      naming: namingNow?.field === 'label' && namingNow.element === name ? {
+      naming: namingNow?.element === name ? {
         commit: (text) => renameElement(name, text), end: () => setNaming(undefined),
       } : undefined,
     })),
@@ -463,12 +447,6 @@ export function useManagedAnalyze({
   const inspector = selected && (operation || figure || selectedInput) && <Inspector name={operation || figure ? shown(selected) : boundName(selected)}
     type={operation ? definition?.label ?? operation.operation : figure ? studioName('figures') : humanizeLabel(selectedInput!.kind ?? 'dataset')}
     attachments={layers}>
-    {(operation || figure) && <KeyField value={selected} name={shown(selected)}
-      editing={namingNow?.field === 'key' && namingNow.element === selected}
-      onEditingChange={(editing) => setNaming(editing ? { scope, element: selected, field: 'key' } : undefined)}
-      onCommit={(key) => changeElementKey(selected, key)}
-      unavailable={(key) => keyUnavailable(key, (key) => heldElementKeys(draft.documents, saved.composed).has(key))}
-      refusal={landed && typeof landed.at === 'object' && 'key' in landed.at && landed.at.key === selected ? landed.reason : undefined} />}
     {selected && selectedInput && key && inputRole && <InputEditor label={humanizeLabel(selected)} role={inputRole}
       binding={step?.inputs?.[selected]} self={key.step} project={saved.project} documents={shownDocuments(draft)} steps={steps} picking={selection}
       refusal={roleRefusal(selected, selected)} outputs={cardOutputs} onReveal={selectStep}

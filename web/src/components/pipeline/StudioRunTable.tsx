@@ -18,7 +18,7 @@ import { Table, TableCell, TableHeaderCell, TableRow, TableRowHeader } from "@/c
 import { rulePickSurface } from "@/features/projectWindow/elementSelection";
 import { CommandContextMenu, type RunMenu } from "./CommandContextMenu";
 import type { AxisMenu } from "./PipelineRunMarks";
-import { DocumentPicker, type DocumentEditing } from "@/features/projectWindow/DocumentPicker";
+import { DocumentPicker } from "@/features/projectWindow/DocumentPicker";
 
 const gutter = "pl-1 pr-2 text-right";
 
@@ -66,7 +66,7 @@ interface TableProps extends RunSelectionProps {
 
 /** A sweep's column head: the axis, the set it reads, and the axis's context menu. */
 function AxisHead({ step, sweep, axisMenu }: { step: string; sweep: PlanSweepView; axisMenu?: AxisMenu }) {
-  const [editing, setEditing] = useState<DocumentEditing>();
+  const [editing, setEditing] = useState<string>();
   const authored = axisMenu?.(step, sweep.id);
   const head = <TableHeaderCell scope="col">
     {authored?.picker ? <DocumentPicker model={authored.picker} editing={editing} setEditing={setEditing} /> : sweep.label}

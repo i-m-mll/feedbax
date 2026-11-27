@@ -244,7 +244,8 @@ const unlabelledCollections = new Set(['wires']);
 /**
  * The member keys of a project: the key of every keyed member of its documents and steps (components, ports, wires,
  * Task variables, signals, epochs, Set entries, trials, Objective terms, Analysis operations and views, named index
- * values), found as the keys of a collection whose members have a label, and the keys of its documents and steps.
+ * values), found as the keys of a collection whose members have a label, and the keys of its documents and steps. A
+ * named index value with no label is shown by its key, the one key Studio shows, so it is not among them.
  */
 function memberNames(snapshot: StudioProjectSnapshot) {
   const keys = new Set<string>();
@@ -316,7 +317,7 @@ type ShownNames = { keys: string[]; layerNames: string[]; generated: string[] };
 
 /**
  * The visible text and tooltips in `page` that show a member key or a generated id as a name: text that equals a key,
- * or contains a generated id or a lowered Set member's id (`set-<hex>`), outside Change Key, inputs and expression fields.
+ * or contains a generated id or a lowered Set member's id (`set-<hex>`), outside inputs and expression fields.
  */
 async function leakedNames(page: Page, names: ShownNames) {
   return page.evaluate(({ keys, layerNames, generated }) => {
@@ -331,7 +332,7 @@ async function leakedNames(page: Page, names: ShownNames) {
     const leaks = (value: string) => members.has(value) || lowered.test(value) || built.some((id) => value.includes(id))
       || [...value.matchAll(cut)].some(([, prefix]) => /[-=]/.test(prefix) && prefix.length >= 6
         && built.some((id) => id.startsWith(prefix)));
-    const exempt = (element: Element) => !!element.closest('[data-member-key], input, textarea, [contenteditable], .sr-only')
+    const exempt = (element: Element) => !!element.closest('input, textarea, [contenteditable], .sr-only')
       // The title names the project itself, which can share a name with one of its members.
       || !!element.closest('.studio-window-bar__project h1');
     const place = (element: Element) => [element.localName, ...element.classList].join('.');
@@ -448,7 +449,7 @@ async function checkMemberLabels({ context, studio }: { context: BrowserContext;
         await page.keyboard.press('Escape');
         await expect(picker).not.toHaveAttribute('aria-expanded', 'true');
       }
-      expect.soft([...leaked], `${where ? `${where}: ` : ''}Studio shows member keys or generated ids as names outside Change Key`).toEqual([]);
+      expect.soft([...leaked], `${where ? `${where}: ` : ''}Studio shows member keys or generated ids as names`).toEqual([]);
     }
   };
   context.on('response', read);
