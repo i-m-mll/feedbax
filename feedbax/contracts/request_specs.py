@@ -10,6 +10,7 @@ from feedbax.contracts.figure_document import FigureDocument
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.report_document import ReportDocument
 from feedbax.contracts.request_refs import Name
+from feedbax.contracts.table_document import TableDocument
 from feedbax.contracts.training import TrialDocuments as TrialDocuments
 from feedbax.plugins.declarations import validate_declaration_key
 
@@ -116,7 +117,7 @@ class AnalysisRequestSpec(RequestSpec):
 
 
 class RenderRequestSpec(RequestSpec):
-    document: FigureDocument
+    document: FigureDocument | TableDocument
     names: dict[Name, dict[Name, str]] = Field(default_factory=dict)
     """The printed name of each value ID of the step-valued labels the figure splits or selects by."""
 

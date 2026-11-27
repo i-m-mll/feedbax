@@ -10,6 +10,7 @@ from typing_extensions import TypeVar
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.figure_document import StoredFigureSource
 from feedbax.contracts.project_inputs import DocumentReference, NonemptyText, ProjectName
+from feedbax.contracts.table_document import StoredTable
 
 
 ANALYSIS_SCHEMA = "feedbax.analysis_document.v2"
@@ -81,10 +82,16 @@ class FigureElement(StrictModel, Generic[_Figure]):
     inputs: dict[ProjectName, DatasetSource]
 
 
+class TableElement(StrictModel):
+    table: StoredTable
+    label: NonemptyText
+    inputs: dict[ProjectName, DatasetSource] = Field(min_length=1, max_length=1)
+
+
 class AnalysisPayload(StrictModel, Generic[_Figure]):
     inputs: dict[ProjectName, AnalyzeInput] = Field(default_factory=dict)
     operations: dict[ProjectName, OperationElement] = Field(default_factory=dict)
-    views: dict[ProjectName, FigureElement[_Figure]] = Field(default_factory=dict)
+    views: dict[ProjectName, FigureElement[_Figure] | TableElement] = Field(default_factory=dict)
 
 
 StoredAnalysisPayload = AnalysisPayload[StoredFigureSource | DocumentReference]
@@ -94,7 +101,7 @@ class AnalysisDocument(AnalysisPayload[_Figure], Generic[_Figure]):
     @model_validator(mode="after")
     def _unique_elements(self) -> AnalysisDocument:
         if not self.operations and not self.views:
-            raise ValueError("An analysis document requires an operation or figure.")
+            raise ValueError("An analysis document requires an operation or view.")
         if duplicate := self.operations.keys() & self.views.keys():
             raise ValueError(f"Analysis element names are repeated: {sorted(duplicate)}.")
         return self
