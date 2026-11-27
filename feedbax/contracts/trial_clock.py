@@ -15,7 +15,6 @@ class TrialMeanSelection(StrictModel):
 
 class TrialClockChoice(StrictModel):
     id: str
-    label: str
 
 
 class TrialMeanOptions(StrictModel):
@@ -51,7 +50,6 @@ class TrialBoundarySummary(StrictModel):
 
 class TrialMeanEpoch(StrictModel):
     epoch: str
-    label: str
     occurrence: int
     """Zero-based occurrence of this epoch within a trial."""
     start: TrialBoundarySummary

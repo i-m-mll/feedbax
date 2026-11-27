@@ -237,6 +237,7 @@ def _prepare_model_rollout(
     documents: TrialDocuments, params: RolloutParameters, slot: SemanticModelSlot, coordinate: int,
     *, seed: int, registry: ApplicationRegistryBundle,
 ) -> PreparedRollout:
+    documents = documents.product_documents()
     initial = InitialModelSource(document=documents.model, seed=seed)
     return _prepare_weighted_rollout(
         initial, documents.task_source, documents.objective, documents.input_bindings,
@@ -375,6 +376,7 @@ def _prepare_synthesized_rollout(
 ) -> PreparedRollout:
     from feedbax.host.model_checkpoint import SemanticModelSlot
 
+    documents = documents.product_documents()
     slot = SemanticModelSlot.open_store(store, source.tree, source.encoding, components=registry.components)
     return _prepare_weighted_rollout(
         source.initial, documents.task_source, documents.objective, documents.input_bindings, params, slot,
@@ -420,9 +422,8 @@ def rollout_dataset(
         variables["objective/total"] = Variable(expand(evaluated.objective.loss), leading)
         variables["objective/trial_loss"] = Variable(expand(evaluated.objective.trial_losses), (*leading, "trial"))
     document = variant.task if isinstance(variant.task, TaskDocument) else None
-    labels = {epoch.id: epoch.name for epoch in document.epochs} if document is not None else {}
     trial_fields, trial_coordinates, record_layout = trial_dataset_fields(
-        paired.execution.task, evaluated, layout, leading=leading, labels=labels, document=document,
+        paired.execution.task, evaluated, layout, leading=leading, document=document,
         observation_origins=paired.execution.observation_origins,
         places=prepared.scorer.places,
     )

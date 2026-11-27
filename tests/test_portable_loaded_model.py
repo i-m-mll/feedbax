@@ -329,6 +329,10 @@ def test_loaded_model_locator_and_request_identity_survive_a_respelling(tmp_path
         document["payload"]["archive"] = asset
         document["payload"]["model"]["pointer"] = None
         file.write_text(json.dumps(document, sort_keys=True))
+        task_file = respelled / "documents/simple-reaches-task.json"
+        task = json.loads(task_file.read_bytes())
+        task["payload"]["epochs"]["move"]["end"]["length"] = "80 ms"
+        task_file.write_text(json.dumps(task))
         assert _check_plan(folders, "respelled").plan.requests == requests
 
         missing = _clone(tmp_path, "missing-projection")

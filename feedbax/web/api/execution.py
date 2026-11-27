@@ -227,7 +227,6 @@ def _sample_trials(
         )
 
     samples, term_traces = jax.device_get((samples, term_traces))
-    labels = {epoch.id: epoch.name for epoch in selected.epochs} if isinstance(selected, TaskDocument) else {}
 
     def term_record(name, trace, index):
         relations, lone = project_term_places(
@@ -245,7 +244,7 @@ def _sample_trials(
     trials = [
         trial_record(
             jax.tree.map(lambda values: values[index], samples),
-            id=id, epoch_ids=task.epochs, epoch_labels=labels,
+            id=id, epoch_ids=task.epochs,
             terms={name: term_record(name, trace, index) for name, trace in term_traces.items()},
             document=preview.document,
         )
