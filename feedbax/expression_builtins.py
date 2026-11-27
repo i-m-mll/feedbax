@@ -830,7 +830,7 @@ def register_builtins(registry: FunctionRegistry) -> None:
 
     def add(
         name,
-        signature,
+        parameters,
         count,
         infer,
         evaluate,
@@ -848,18 +848,26 @@ def register_builtins(registry: FunctionRegistry) -> None:
         bind=None,
         binding_value_argument=None,
         label,
-        parameters=(),
+        signature=None,
+        variadic_parameter=None,
         density=None,
         nominal=None,
     ):
         minimum, maximum = count if isinstance(count, tuple) else (count, count)
+        if signature is None:
+            names = [parameter for parameter, _ in parameters]
+            if variadic_parameter is not None:
+                names.append(f"{variadic_parameter[0]}…")
+            signature = ", ".join(names)
         registry.register(
             Function(
                 FunctionInfo(
                     id=name,
-                    signature=f"{name}({', '.join(item for item, _ in parameters) if parameters else signature})",
+                    signature=f"{name}({signature})",
                     label=label,
                     parameters=tuple(FunctionParameter(name=item, label=text) for item, text in parameters),
+                    variadic_parameter=FunctionParameter(name=variadic_parameter[0], label=variadic_parameter[1])
+                    if variadic_parameter is not None else None,
                     display_class=display_class,
                     min_args=minimum,
                     max_args=maximum,
@@ -883,6 +891,8 @@ def register_builtins(registry: FunctionRegistry) -> None:
             )
         )
 
+    operands = (("x", "Left"), ("y", "Right"))
+    value = (("x", "Value"),)
     for name, label, operator, dimensions, output in (
         ("add", "Add", "add", "same", None),
         ("sub", "Subtract", "subtract", "same", None),
@@ -898,7 +908,7 @@ def register_builtins(registry: FunctionRegistry) -> None:
     ):
         add(
             name,
-            "x, y",
+            operands,
             2,
             partial(
                 _elementwise, base=output, dimensions=dimensions,
@@ -919,7 +929,7 @@ def register_builtins(registry: FunctionRegistry) -> None:
         )
     add(
         "pow",
-        "base, exponent",
+        (("base", "Base"), ("exponent", "Exponent")),
         2,
         partial(_elementwise, base=_REAL, dimensions="dimensionless"),
         _power,
@@ -930,7 +940,7 @@ def register_builtins(registry: FunctionRegistry) -> None:
     for name, label, operator in (("eq", "Equal", "equal"), ("ne", "Not equal", "not_equal")):
         add(
             name,
-            "x, y",
+            operands,
             2,
             _equality,
             partial(_operation, operator),
@@ -944,7 +954,7 @@ def register_builtins(registry: FunctionRegistry) -> None:
     ):
         add(
             name,
-            "condition" if count == 1 else "left, right",
+            (("condition", "Condition"),) if count == 1 else (("left", "Left"), ("right", "Right")),
             count,
             partial(_elementwise, boolean=True),
             partial(_operation, operator),
@@ -955,17 +965,17 @@ def register_builtins(registry: FunctionRegistry) -> None:
     for name, label, operator in (("neg", "Negate", "negative"), ("pos", "Unary plus", "positive"), ("abs", "Absolute value", "abs")):
         add(
             name,
-            "x",
+            value,
             1,
             _elementwise,
             partial(_operation, operator),
             display_class=_PENALTY if name == "abs" else FunctionClass.MATH,
             label=label,
         )
-    add("clip", "x, low, high", 3, _elementwise, partial(_operation, "clip"), label="Clip")
+    add("clip", (*value, ("low", "Low"), ("high", "High")), 3, _elementwise, partial(_operation, "clip"), label="Clip")
     add(
         "where",
-        "condition, yes, no",
+        (("condition", "Condition"), ("yes", "If true"), ("no", "If false")),
         3,
         _where,
         _choose,
@@ -973,15 +983,16 @@ def register_builtins(registry: FunctionRegistry) -> None:
         result_dimensions=partial(_known_result, start=1),
         label="Conditional",
     )
-    add("vector", "values…", (1, None), _vector, _stack, label="Vector")
+    add("vector", (), (1, None), _vector, _stack, label="Vector", variadic_parameter=("values", "Value"))
     add(
-        "point", "x, y[, z]", (2, 3), _point, _stack,
+        "point", (("x", "X"), ("y", "Y"), ("z", "Z")), (2, 3), _point, _stack,
+        signature="x, y[, z]",
         argument_context=partial(_operand_context, base=_REAL), result_dimensions=lambda _: LENGTH,
         label="Point",
     )
     add(
         "index",
-        "array, index",
+        (("array", "Array"), ("index", "Index")),
         2,
         _index,
         _at,
@@ -993,7 +1004,7 @@ def register_builtins(registry: FunctionRegistry) -> None:
     )
     add(
         "polar",
-        "radius, angle",
+        (("radius", "Radius"), ("angle", "Angle")),
         2,
         _polar,
         _polar_value,
@@ -1006,7 +1017,7 @@ def register_builtins(registry: FunctionRegistry) -> None:
     for name, label, power, count in (("norm", "Norm", 1, 1), ("sqnorm", "Squared norm", 2, 1), ("dist", "Distance", 1, 2)):
         add(
             name,
-            "x" if count == 1 else "x, y",
+            value if count == 1 else operands,
             count,
             partial(_norm, power=power),
             partial(_norm_value, power),
@@ -1017,10 +1028,11 @@ def register_builtins(registry: FunctionRegistry) -> None:
         )
     add(
         "huber",
-        "x[, delta]",
+        (*value, ("delta", "Delta")),
         (1, 2),
         _huber_type,
         _huber,
+        signature="x[, delta]",
         display_class=_PENALTY,
         argument_context=_squared_context,
         result_dimensions=partial(_known_result, power=2),
@@ -1036,7 +1048,7 @@ def register_builtins(registry: FunctionRegistry) -> None:
 
         add(
             name,
-            "x",
+            value,
             1,
             partial(_elementwise, base=_REAL, dimensions="dimensionless"),
             nonlinear,
@@ -1048,10 +1060,11 @@ def register_builtins(registry: FunctionRegistry) -> None:
         derivative = name == "ddt"
         add(
             name,
-            "x, n=1",
+            (*value, ("n", "Steps")),
             (1, 2),
             partial(_difference_type, 1, derivative),
             partial(_difference, 1, derivative),
+            signature="x, n=1",
             keywords=("n",),
             level=Level.STEP,
             initial_state=partial(_difference_state, 1),
@@ -1061,7 +1074,7 @@ def register_builtins(registry: FunctionRegistry) -> None:
         )
     add(
         "lag",
-        "signal, steps",
+        (("signal", "Signal"), ("steps", "Steps")),
         2,
         lambda args, _: args[0],
         _lag,
@@ -1074,10 +1087,11 @@ def register_builtins(registry: FunctionRegistry) -> None:
     time = ValueType(base=_REAL, dimensions=TIME)
     add(
         "pulse",
-        "low, high, at, width, every=none",
+        (("low", "Low"), ("high", "High"), ("at", "Start"), ("width", "Width")),
         4,
         _pulse_type,
         _pulse,
+        signature="low, high, at, width, every=none",
         keywords=("every",),
         implicit_names={"t": time},
         level=Level.STEP,
@@ -1093,10 +1107,11 @@ def register_builtins(registry: FunctionRegistry) -> None:
     )
     add(
         "points",
-        "at, values, interp=linear, over=T",
+        (("at", "Positions"), ("values", "Values")),
         2,
         partial(_points_type, "linear"),
         partial(_points, "linear"),
+        signature="at, values, interp=linear, over=T",
         keywords=("interp", "over"),
         implicit_names={"t": time, "T": time},
         display_class=_SHAPE,
@@ -1110,7 +1125,7 @@ def register_builtins(registry: FunctionRegistry) -> None:
     )
     add(
         "sines",
-        "center, amp, frequencies, phases",
+        (("center", "Centre"), ("amp", "Amplitude"), ("frequencies", "Frequencies"), ("phases", "Phases")),
         4,
         _sines_type,
         _sines,
@@ -1128,7 +1143,7 @@ def register_builtins(registry: FunctionRegistry) -> None:
     )
     add(
         "noise",
-        "mean, sd",
+        (("mean", "Mean"), ("sd", "SD")),
         2,
         partial(_elementwise, base=_REAL),
         _noise,
@@ -1139,14 +1154,18 @@ def register_builtins(registry: FunctionRegistry) -> None:
         argument_context=partial(_operand_context, base=_REAL),
         label="Noise",
     )
-    add("hold", "value", 1, lambda args, _: args[0], _hold, display_class=_SHAPE, level=Level.STEP, label="Hold")
+    add(
+        "hold", (("value", "Value"),), 1, lambda args, _: args[0], _hold,
+        display_class=_SHAPE, level=Level.STEP, label="Hold",
+    )
     for name, label in (("ramp", "Ramp"), ("minjerk", "Minimum jerk")):
         add(
             name,
-            "start, stop, over=T",
+            (("start", "Start"), ("stop", "Stop")),
             2,
             _endpoints,
             partial(_interpolate, name == "minjerk"),
+            signature="start, stop, over=T",
             display_class=_SHAPE,
             keywords=("over",),
             implicit_names={name: ValueType(base=_REAL, dimensions=TIME) for name in ("t", "T")},
@@ -1167,14 +1186,14 @@ def register_builtins(registry: FunctionRegistry) -> None:
     ):
         add(
             family,
-            "values…",
+            parameters,
             len(parameters) if parameters else (1, None),
             infer,
             partial(_sample, family),
             nominal=partial(_nominal_sample, family),
             display_class=_DRAW,
             label=label,
-            parameters=parameters,
+            variadic_parameter=("values", "Value") if family == "choice" else None,
             density=density,
             random=True,
             argument_context=(
@@ -1188,7 +1207,7 @@ def register_builtins(registry: FunctionRegistry) -> None:
         )
     add(
         "held",
-        "condition, duration",
+        (("condition", "Condition"), ("duration", "Duration")),
         2,
         _held,
         _held_value,
@@ -1200,10 +1219,13 @@ def register_builtins(registry: FunctionRegistry) -> None:
         result_dimensions=lambda _: DIMENSIONLESS,
         label="Held condition",
     )
-    for name, label, value in (("lowpass", "Low-pass filter", "x"), ("ou", "Ornstein–Uhlenbeck process", "sd")):
+    for name, label, parameter in (
+        ("lowpass", "Low-pass filter", ("x", "Value")),
+        ("ou", "Ornstein–Uhlenbeck process", ("sd", "SD")),
+    ):
         add(
             name,
-            f"{value}, tau",
+            (parameter, ("tau", "Time constant")),
             2,
             _filter,
             partial(_filtered, name == "ou"),
