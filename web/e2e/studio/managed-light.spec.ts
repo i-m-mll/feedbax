@@ -5,7 +5,7 @@ import {
   type StudioProjectWindowMap, type StudioSavedLightResult, type StudioSavedTrainKey, type StudioSavedTrainRuns,
 } from '../../src/generated/studioContracts';
 import { authorEvaluateConditions } from './fixtures/authorEvaluateConditions';
-import { enter, mapStep, runName, shownRunLabel, runProjectFixture, mapCard } from './fixtures/canonicalTrain';
+import { drawnStepLabel, enter, mapStep, runName, shownRunLabel, runProjectFixture, mapCard } from './fixtures/canonicalTrain';
 import { authorAndRecoverTrain } from './fixtures/firstTrainLifecycle';
 import { authorWalkthroughSweep, selectModelComponent, verifyWalkthroughSuccessors, verifyWalkthroughVariant } from './fixtures/managedLightWalkthrough';
 import { activate, chooseOption, chooseStepKind, createdFiles, number, openView, palette, tabTo, typeValue } from './fixtures/studioKeyboard';
@@ -217,7 +217,8 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
     await edit(() => chooseOption(page, select, label));
   }
   const roleField = (name: string) => inspector.getByRole('combobox', { name, exact: true });
-  await edit(() => chooseOption(page, roleField('States'), 'Conditions'));
+  const evaluateName = drawnStepLabel(initialPlan, { variant: scope, step: evaluateStep });
+  await edit(() => chooseOption(page, roleField('States'), evaluateName));
 
   await place('Trial summary');
   await selectElement('Trial summary');
@@ -228,7 +229,7 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
   await page.keyboard.press('ArrowDown');
   // The popup's search field takes focus after it opens; keys typed before then are lost.
   await expect(page.locator('input').and(page.getByRole('combobox', { name: 'Aligned velocity', exact: true }))).toBeFocused();
-  await page.keyboard.type('Conditions');
+  await page.keyboard.type(evaluateName);
   await expect(popupListbox(page).getByRole('option')).toHaveCount(0);
   await page.keyboard.press('Escape');
   // Closing the popup gives focus back to its field once it has closed; the next choice starts from there.
