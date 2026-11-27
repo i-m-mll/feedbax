@@ -94,7 +94,7 @@ from feedbax.web.services.authored_scope import edited_authored_rows, preview_pl
 from feedbax.web.services.evaluate_sources import (
     _document_changes, _read_changed_model, authored_pinned_model, evaluate_subject, evaluate_value_source,
 )
-from feedbax.web.services.pinned_model_labels import pinned_port_labels
+from feedbax.web.services.pinned_model_labels import pinned_model_labels
 from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService
 from feedbax.web.services.set_authoring import prepare_set_entry_task, set_entry_member_count, trial_set_fields
 from feedbax.web.services.trial_expression_menus import TrialExpressionField
@@ -815,8 +815,7 @@ def _initial_trial_documents(plan, key, definition, bundle, *, first: bool, obje
             project = plan.variant_projects[key.variant]
             name = definition.document_ids.get(EVALUATION_MODEL, navigation.document)
             if name in project.documents and not navigation.unresolved and navigation.pointer is None:
-                authored = authored_pinned_model(project, name, selected_model(definition, name))
-                model = model.model_copy(update={"ports": pinned_port_labels(model.ports, authored.ports)})
+                model = pinned_model_labels(model, authored_pinned_model(project, name, selected_model(definition, name)))
     else:
         model = StoredModelDocument.model_validate(subject.payload).lower(bundle.components)
     task = definition.input_documents["task"]
