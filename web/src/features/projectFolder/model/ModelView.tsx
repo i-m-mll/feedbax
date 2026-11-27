@@ -1626,7 +1626,8 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
       }) : undefined;
       const reason = addressedProblems.get(addressKey(address))
         ?? (port.direction === 'input' ? targetProblems.get(endKey(wireEnd(port))) : undefined);
-      return <Inspector name={port.name} type={portTypeLabel(port)} attachments={attachmentsShown}>
+      const type = portTypeLabel(port);
+      return <Inspector name={<span data-port-name>{port.name}</span>} type={type !== port.name ? type : undefined} attachments={attachmentsShown}>
         {reason && <MentionRow name={port.name} detail={reason} placeShown={false} />}
         {rename && rows(addressKey(address), [rename])}
       </Inspector>;

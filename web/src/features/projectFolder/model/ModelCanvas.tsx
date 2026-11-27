@@ -233,7 +233,7 @@ const Card = memo(function Card({ id, data }: NodeProps<ModelCard>) {
             else if (!data.canPick && port.direction === 'output') data.keyboardConnect(port);
             else if (!data.canPick) data.onPort(port);
           }} data-physical={physical} />
-        {!data.collapsed && <span>{port.name}</span>}
+        {!data.collapsed && <span data-port-name>{port.name}</span>}
         {!data.collapsed && typeName && <span className="studio-model-port-type">{typeName}</span>}
         {addTerm && <Button variant="bare" size="mark" className="studio-model-port-term nodrag nopan"
           aria-label={studioAccessibleName('addTerm', port.name)} {...appTip(studioName('addTerm'))}
