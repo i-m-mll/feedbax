@@ -25,7 +25,7 @@ import '@/components/values/valueField.css';
 type Choice = { id: string; label: ShownText };
 
 /** The inspector fields of a step an edit can be refused on: its input, a selection's Checkpoint or Runs by index, and Trials. */
-export type StepField = 'input' | 'checkpoint' | `subset.${number}` | 'trials' | 'method';
+export type StepField = 'input' | 'objective' | 'checkpoint' | `subset.${number}` | 'trials' | 'method';
 
 /** A field group's members, one step in; no space at all when the group's control is all there is. */
 const members = 'value-field-parts grid gap-1 empty:hidden';
@@ -202,17 +202,17 @@ export function TrialsEditor({ initial, domain, disabled, refusal, count: savedC
   </Section>;
 }
 
-/** The Task and Objective an initial Model subject declares; a checkpoint subject reads them from its Train step. */
-export function SubjectDocuments({ subject, project, documents, onChoose }: {
-  subject: { task?: string; objective?: string };
+/** The Task a document subject declares; a step subject reads its producer's. */
+export function SubjectTask({ task, project, documents, onChoose }: {
+  task?: string;
   project: AuthoredProject;
   documents: ShownDocuments;
-  onChoose?: (kind: 'task' | 'objective', document: string) => void;
+  onChoose?: (document: string) => void;
 }) {
-  const labels = useId();
-  return <>{(['task', 'objective'] as const).map((kind) => <FieldRow key={kind} label={studioName(kind)} labelId={`${labels}-${kind}`}>
-    <ReferenceField label={studioName(kind)} aria-labelledby={`${labels}-${kind}`} groups={[documentGroup(project, kind)]}
-      value={subject[kind] === undefined ? null : documentChoice(documents, kind, subject[kind]!)}
-      onChoose={onChoose && ((choice) => { const document = chosenDocument(choice); if (document) onChoose(kind, document); })} />
-  </FieldRow>)}</>;
+  const label = useId();
+  return <FieldRow label={studioName('task')} labelId={label}>
+    <ReferenceField label={studioName('task')} aria-labelledby={label} groups={[documentGroup(project, 'task')]}
+      value={task === undefined ? null : documentChoice(documents, 'task', task)}
+      onChoose={onChoose && ((choice) => { const document = chosenDocument(choice); if (document) onChoose(document); })} />
+  </FieldRow>;
 }
