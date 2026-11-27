@@ -585,6 +585,7 @@ export function useManagedAnalyze({
     /** Whether no edit of its own is in flight and its catalog is read. */
     settled: !busy && !authoring.isFetching,
     selectedFigure: figure ? selected : undefined,
+    inputName,
     analysis: {
       body: <CanvasStrip viewport={viewport}><div className="min-h-0 flex-1">
         <ManagedDocumentCanvas key={scope} selectedIds={element.selectedIds} onSelect={selectElement} items={items} connections={connections} viewportRef={canvas}
