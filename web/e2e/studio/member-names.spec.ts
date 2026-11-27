@@ -4,6 +4,7 @@ import { type StudioJobSubmission, type StudioProjectSnapshot, type StudioSavedT
 import { enter, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
 import { labelledHistory, signalReaders } from './fixtures/seeds/memberNames';
 import { activityJob, documentPicker, problemGroup } from './fixtures/members';
+import { submittedFor } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -19,7 +20,7 @@ async function runStep(page: Page, step: string, runsPath: string) {
   await run.click();
   const response = await admission;
   expect(response.status(), await response.text()).toBe(202);
-  const [item] = (await response.json() as StudioJobSubmission).items;
+  const [item] = submittedFor((await response.json() as StudioJobSubmission).items, step);
   expect(item?.disposition).toBe('admitted');
   expect(item?.job_id).toBeTruthy();
   await expect(runs.getByRole('table', { name: 'Runs' }).getByText('Done', { exact: true })).toBeVisible({ timeout: jobTimeout });

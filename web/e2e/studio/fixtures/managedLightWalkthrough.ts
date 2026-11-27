@@ -7,7 +7,7 @@ import { authorLearningRateSweep, chooseSweepValue, mapStep, runName, shownRunLa
 import { activate, activateMenuItem, chooseOutlineRow, chooseStepKind, createdFiles, number, openView, palette, submitOption, tabTo } from './studioKeyboard';
 import { applyTo, outlineRow, pick } from './controls';
 import { mapName } from './members';
-import { baseOf, differencesOf, documentKeys, storedStep, trainField } from './stored';
+import { baseOf, differencesOf, documentKeys, storedStep, submittedFor, trainField } from './stored';
 
 type Walkthrough = {
   page: Page;
@@ -158,15 +158,17 @@ export async function verifyWalkthroughSuccessors(context: Walkthrough, pairedSt
     return (await response.json() as StudioProjectDocument).snapshot;
   }
 
-  async function runSelected(keys: StudioSavedTrainKey[]) {
+  async function runSelected(keys: StudioSavedTrainKey[], done: StudioSavedTrainKey[] = []) {
     const admitted = mutation(context, 'POST', '/train-runs');
     await palette(page, 'run', 'Run');
     const response = await admitted;
     expect(response.status(), await response.text()).toBe(202);
-    expect(response.request().postDataJSON().run_keys).toEqual(keys);
-    const { items } = await response.json() as StudioJobSubmission;
-    expect(items.map(({ disposition }) => disposition)).toEqual(keys.map(() => 'admitted'));
-    return items.map(({ job_id }) => job_id!);
+    expect(response.request().postDataJSON().run_keys).toEqual([...done, ...keys]);
+    const items = submittedFor((await response.json() as StudioJobSubmission).items, keys[0].step);
+    expect(items.map(({ disposition }) => disposition)).toEqual([
+      ...done.map(() => 'reused'), ...keys.map(() => 'admitted'),
+    ]);
+    return items.filter(({ disposition }) => disposition === 'admitted').map(({ job_id }) => job_id!);
   }
 
   await openRuns(page, 'train');
@@ -201,7 +203,7 @@ export async function verifyWalkthroughSuccessors(context: Walkthrough, pairedSt
   expect(partial[0].request_id).toBe(nominal.request_id);
   expect(partial[0].result).toEqual(nominal.result);
   const beforeSubset = await attempts();
-  const admitted = await runSelected([partial[1].key]);
+  const admitted = await runSelected([partial[1].key], [partial[0].key]);
   await expect(table(page).getByText('Done', { exact: true })).toHaveCount(2, { timeout: 24_000 });
   const settled = evaluationRows(await plan(context), subsetStep);
   const beforeWidening = await attempts();
@@ -217,7 +219,7 @@ export async function verifyWalkthroughSuccessors(context: Walkthrough, pairedSt
   const widened = evaluationRows(await plan(context), subsetStep);
   expect(widened.slice(0, 2)).toEqual(settled);
   expect(widened).toHaveLength(3);
-  const extra = await runSelected([widened[2].key]);
+  const extra = await runSelected([widened[2].key], settled.map(({ key }) => key));
   await expect(table(page).getByText('Done', { exact: true })).toHaveCount(3, { timeout: 24_000 });
   expect(await attempts()).toEqual([...beforeWidening, ...extra].sort());
 

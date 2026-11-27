@@ -443,9 +443,11 @@ type Props = {
 const wiring = { clearance: 16, bend: 40 };
 const wireGap = 6;
 const routed = (edge: Edge) => !(edge as ModelEdge).data?.waypoints?.length;
+const carriedCard = 'studio-carried';
+const isCarried = (node: Node) => node.className === carriedCard;
 
 export function ModelCanvas(props: Props) {
-  return <ReactFlowProvider><ModelHandleUpdates><WireRoutes wiring={wiring} gap={wireGap} routes={routed}>
+  return <ReactFlowProvider><ModelHandleUpdates><WireRoutes wiring={wiring} gap={wireGap} routes={routed} carried={isCarried}>
     <Canvas {...props} />
   </WireRoutes></ModelHandleUpdates></ReactFlowProvider>;
 }
@@ -501,7 +503,7 @@ function Canvas({ nodes, edges, viewportRef, physical, locked, collapsed, canEdi
   const preview = library && previewLibrary(library.value.id, screenToFlowPosition(library.at), splitting, reversed(splitting));
   const split = preview?.wires.length ? splitting?.id : undefined;
   const receiving = attachment && wireAt(attachment.at);
-  const drawnNodes = preview ? [...nodes, ...preview.cards.map((card) => ({ ...card, className: 'studio-carried' }))] : nodes;
+  const drawnNodes = preview ? [...nodes, ...preview.cards.map((card) => ({ ...card, className: carriedCard }))] : nodes;
   const drawnEdges = !preview && !receiving ? edges : [...edges.map((edge): ModelEdge => {
     if (edge.id === split) return { ...edge, className: 'studio-carried-split' };
     if (!attachment || !receiving || !edge.data) return edge;

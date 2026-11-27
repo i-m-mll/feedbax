@@ -43,7 +43,7 @@ test('standalone Activity opens an existing run and hydrates its retained histor
     run_keys: [{ variant: 'default', step: 'train', row: 'default' }],
   } });
   expect(admission.status(), await admission.text()).toBe(202);
-  const { items: [attempt] } = await admission.json() as StudioJobSubmission;
+  const [attempt] = submittedFor((await admission.json() as StudioJobSubmission).items, 'train');
   await page.goto('/?activity=1');
   await expect(page.getByRole('heading', { name: 'Activity', exact: true })).toBeVisible();
   const announcements = page.getByRole('log', { name: 'Status', exact: true });
@@ -75,6 +75,29 @@ test('Mounted saved Train runs a canonical successor through Jobs', { tag: '@rou
   const table = page.getByRole('table', { name: 'Runs' });
   const runButton = page.getByRole('button', { name: 'Run', exact: true });
   await page.goto(`/?project=${encodeURIComponent(id)}`);
+  await mapStep(page, 'train').click();
+  await table.getByRole('button').first().click();
+  let edited: StudioProjectSnapshot | undefined;
+  await page.route(`**${path}`, async (route) => {
+    const change = await request.patch(projectPath, { data: {
+      revision: snapshot.revision, address: { kind: 'step', id: 'train' },
+      patches: [{ op: 'add', path: '/base/inline/seed', value: 7 }],
+    } });
+    expect(change.ok(), await change.text()).toBe(true);
+    edited = await change.json() as StudioProjectSnapshot;
+    await route.continue();
+  }, { times: 1 });
+  const stale = submitted(page, path);
+  await runButton.click();
+  const conflict = await stale;
+  expect(conflict.status()).toBe(409);
+  expect(await conflict.json()).toMatchObject({ detail: { resource: 'project', current: edited!.revision } });
+  await expect(page.getByText('Project changed before this edit.', { exact: true }).first()).toBeVisible();
+  const staleJobs = await request.get(`/api/jobs?project=${id}`);
+  expect(staleJobs.ok(), await staleJobs.text()).toBe(true);
+  expect((await staleJobs.json() as StudioJobSnapshot).jobs).toEqual([]);
+  snapshot = edited!;
+  await page.reload();
   await mapStep(page, 'train').click();
   await table.getByRole('button').first().click();
   const initial = await request.get(`${path}?revision=${snapshot.revision}`);
@@ -175,22 +198,6 @@ test('Mounted saved Train runs a canonical successor through Jobs', { tag: '@rou
   await table.getByRole('button').first().click();
   await expect(results.getByText('Cumulative updates')).toHaveCount(0);
   await expect(results.getByText('Updates', { exact: true })).toBeVisible();
-  let edited: StudioProjectSnapshot | undefined;
-  await page.route(`**${path}`, async (route) => {
-    const change = await request.patch(projectPath, { data: {
-      revision: snapshot.revision, address: { kind: 'step', id: 'train' },
-      patches: [{ op: 'add', path: '/base/inline/seed', value: 7 }],
-    } });
-    expect(change.ok(), await change.text()).toBe(true);
-    edited = await change.json() as StudioProjectSnapshot;
-    await route.continue();
-  }, { times: 1 });
-  const stale = submitted(page, path);
-  await runButton.click();
-  const conflict = await stale;
-  expect(conflict.status()).toBe(409);
-  expect(await conflict.json()).toMatchObject({ detail: { resource: 'project', current: edited!.revision } });
-  await expect(page.getByText('Project changed before this edit.', { exact: true }).first()).toBeVisible();
   const jobs = await (await request.get(`/api/jobs?project=${id}`)).json() as StudioJobSnapshot;
   expect(jobs.jobs.map(({ job_id }) => job_id).sort()).toEqual([job, stoppedJob, successorJob].sort());
   console.info('Mounted canonical Train', JSON.stringify({ ...evidence, refused_revision: edited!.revision }));
