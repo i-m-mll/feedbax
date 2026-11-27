@@ -3,10 +3,19 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from copy import copy
+from functools import cache, partial
 from types import NoneType, UnionType
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol, TypeAliasType, Union, get_args, get_origin
 
-from pydantic import BaseModel, JsonValue, ValidationError
+from pydantic import (
+    BaseModel, JsonValue, ValidationError, ValidationInfo, ValidatorFunctionWrapHandler,
+    WithJsonSchema, WrapValidator, create_model,
+)
+
+from feedbax.contracts.combinations import DEFAULT_COMBINATION_LIMIT
+from feedbax.contracts.expression_sequence import sequence_definition
+from feedbax.contracts.expression_text import parse_sequence_rule
 
 if TYPE_CHECKING:
     from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
@@ -24,10 +33,97 @@ class TrainSettingsResolver[MethodT: TrainMethodSettings](Protocol):
     def resolve(self, key: str) -> MethodT: ...
 
 
-def _bare(annotation: Any) -> Any:
+_SEQUENCE_FORMAT = "feedbax-sequence"
+_RuleText = Annotated[str, WithJsonSchema({"type": "string", "format": _SEQUENCE_FORMAT})]
+_LOWER_SEQUENCE_RULES = {"lower_sequence_rules": True}
+
+
+def _lower_sequence(value, validate: ValidatorFunctionWrapHandler, info: ValidationInfo, *, tuple_type: bool):
+    if not isinstance(value, str) or info.context is not _LOWER_SEQUENCE_RULES:
+        return validate(tuple(value) if tuple_type and isinstance(value, list) else value)
+    parsed = parse_sequence_rule(value)
+    if isinstance(parsed, tuple):
+        raise ValueError(parsed[0].reason)
+    sequence = sequence_definition(parsed.value)
+    if sequence.unit is not None:
+        raise ValueError("A number sequence in Train settings has no units.")
+    if sequence.count > DEFAULT_COMBINATION_LIMIT:
+        raise ValueError(f"A sequence rule may generate at most {DEFAULT_COMBINATION_LIMIT:,} numbers.")
+    expanded = tuple(sequence.numbers()) if tuple_type else list(sequence.numbers())
+    try:
+        return validate(expanded)
+    except ValidationError as error:
+        raise ValueError(error.errors(include_url=False, include_input=False)[0]["msg"]) from error
+
+
+def _bare(annotation):
     while isinstance(annotation, TypeAliasType) or get_origin(annotation) is Annotated:
         annotation = annotation.__value__ if isinstance(annotation, TypeAliasType) else get_args(annotation)[0]
     return annotation
+
+
+def _number(annotation) -> bool:
+    annotation = _bare(annotation)
+    if get_origin(annotation) in (Union, UnionType):
+        return all(_number(member) for member in get_args(annotation))
+    return annotation in (int, float)
+
+
+def _number_sequence(annotation) -> bool:
+    annotation = _bare(annotation)
+    members = tuple(member for member in get_args(annotation) if member is not Ellipsis)
+    return get_origin(annotation) in (list, tuple, Sequence) and bool(members) and all(map(_number, members))
+
+
+def _authored_annotation(annotation):
+    if _number_sequence(annotation):
+        lower = partial(_lower_sequence, tuple_type=get_origin(_bare(annotation)) is tuple)
+        return Annotated[Union[annotation, _RuleText], WrapValidator(lower)]
+    origin, args = get_origin(annotation), get_args(annotation)
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return authored_train_settings_model(annotation)
+    if isinstance(annotation, TypeAliasType):
+        changed = _authored_annotation(annotation.__value__)
+        return annotation if changed is annotation.__value__ else changed
+    if origin is Annotated:
+        base = _authored_annotation(args[0])
+        return annotation if base is args[0] else Annotated[base, *args[1:]]
+    if origin in (Union, UnionType) and str not in tuple(map(_bare, args)):
+        members = tuple(map(_authored_annotation, args))
+        return annotation if members == args else Union[members]
+    return annotation
+
+
+@cache
+def authored_train_settings_model(model: type[BaseModel]) -> type[BaseModel]:
+    """Give each numeric list field a text form while retaining its declared list constraints."""
+    fields = {}
+    changed = False
+    for name, field in model.model_fields.items():
+        original = field.rebuild_annotation()
+        annotation = _authored_annotation(original)
+        changed |= annotation is not original
+        authored = copy(field)
+        authored.metadata = []
+        fields[name] = (annotation, authored)
+    if not changed:
+        return model
+    return create_model(f"{model.__name__}Authored", __config__=model.model_config, **fields)
+
+
+def is_train_sequence_schema(node: dict) -> bool:
+    return node.get("format") == _SEQUENCE_FORMAT or any(map(is_train_sequence_schema, node.get("anyOf", ())))
+
+
+def validate_train_settings(model: type[BaseModel], raw: JsonValue) -> BaseModel:
+    try:
+        return model.model_validate(raw, extra="forbid")
+    except ValidationError:
+        authored = authored_train_settings_model(model)
+        if authored is model:
+            raise
+    expanded = authored.model_validate(raw, context=_LOWER_SEQUENCE_RULES, extra="forbid")
+    return model.model_validate(expanded.model_dump(exclude_unset=True), by_name=True, extra="forbid")
 
 
 def _members(annotation: Any) -> tuple[Any, ...]:
@@ -54,7 +150,8 @@ def settings_error_path(model: type[BaseModel], loc: tuple[int | str, ...]) -> t
     """The path below the settings of the value a validation error of ``model`` is about.
 
     Pydantic's ``loc`` also names the member of a union it validated against, by its tag in a discriminated union and
-    by a label of its type otherwise. Those segments name no setting, so the path leaves them out.
+    by a label of its type otherwise. Those segments name no setting, so the path leaves them out. A number sequence is
+    one setting, so the path ends at it.
     """
     path: list[str] = []
     annotation: Any = model
@@ -77,6 +174,8 @@ def settings_error_path(model: type[BaseModel], loc: tuple[int | str, ...]) -> t
             annotation = get_args(annotation)[1] if get_args(annotation) else None
         else:
             annotation = None
+        if any(map(_number_sequence, _members(_bare(annotation)))):
+            break
     return tuple(path)
 
 
@@ -87,7 +186,7 @@ def normalize_train_method[MethodT: TrainMethodSettings](
         method = registry.resolve(request.method)
     except KeyError as error:
         raise ValueError(f"/method: {error.args[0]}") from error
-    settings = method.settings_model.model_validate(request.settings, extra="forbid")
+    settings = validate_train_settings(method.settings_model, request.settings)
     return request.model_copy(update={
         "method": method.key,
         "seed": 0 if request.seed is None else request.seed,
@@ -117,7 +216,7 @@ def train_sweep_basis(
     if registry is None or not isinstance((method := payload.get("method")), str):
         return payload
     try:
-        model = registry.resolve(method).settings_model
+        model = authored_train_settings_model(registry.resolve(method).settings_model)
         effective: JsonValue = model.model_validate(settings, extra="forbid").model_dump(mode="json")
     except (KeyError, ValidationError):
         return payload
