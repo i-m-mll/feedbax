@@ -2380,6 +2380,7 @@ class _Compiler:
         self.runs: dict[tuple[str, str], tuple[_CompiledRun, ...]] = {}
         self.swept_step_axes: dict[tuple[str, str], tuple[str, ...]] = {}
         self.requests: dict[RequestId, bytes] = {}
+        self.evaluation_producers: dict[RequestId, DocumentTrainingRequestSpec | SynthesisRequestSpec] = {}
         self.documents: dict[str, bytes] = {}
         self.diagnostics: list[ProjectDiagnostic] = []
         self.subsets: dict[tuple[str, str, str], PlannedSubset] = {}
@@ -4285,10 +4286,15 @@ class _Compiler:
     def evaluation_source_spec(self, reference: ProductRef) -> DocumentTrainingRequestSpec | SynthesisRequestSpec | None:
         if (terminal := self.terminal_sources.get(reference.request_id)) is not None:
             return terminal.train
+        if (producer := self.evaluation_producers.get(reference.request_id)) is not None:
+            return producer
         if (source := self.requests.get(reference.request_id)) is None:
             return None
         producer = request_identity.decode_request(source, self.documents.__getitem__).spec
-        return producer if isinstance(producer, (DocumentTrainingRequestSpec, SynthesisRequestSpec)) else None
+        if not isinstance(producer, (DocumentTrainingRequestSpec, SynthesisRequestSpec)):
+            return None
+        self.evaluation_producers[reference.request_id] = producer
+        return producer
 
     def evaluate_model_variation(
         self, key: RunKey, payload: Payload, source: ModelDocument, evaluated: ModelDocument,
