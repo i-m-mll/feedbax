@@ -4912,13 +4912,8 @@ class _Compiler:
         roles = report.product_roles
         table_blocks = {block.table: index for index, block in enumerate(report.blocks) if isinstance(block, ReportTable)}
         selected = {}
-        for name_of_role in sorted(template.inputs):
-            if name_of_role not in roles:
-                self.diagnostics.append(ProjectDiagnostic(
-                    ResolutionCode.BAD_REFERENCE, f"inputs.{name_of_role}", "unknown Report view role",
-                    name, variant=variant, document=document_id,
-                ))
-                return ()
+        unknown_roles = sorted(template.inputs.keys() - roles.keys())
+        for name_of_role in sorted(template.inputs.keys() & roles.keys()):
             role = _Role(name_of_role, True, "analyze", roles[name_of_role])
             result = self.select_input(variant, name, template, role, active)
             if isinstance(result, ProjectDiagnostic):
@@ -4947,6 +4942,13 @@ class _Compiler:
                 input_axes=MappingProxyType(dict(row.input_axes)),
                 kept_axes=row.kept_axes,
             )
+            self.diagnostics.extend(
+                ProjectDiagnostic(
+                    ResolutionCode.BAD_REFERENCE, f"inputs.{role}", "unknown Report view role",
+                    name, row=row.id, variant=variant, document=document_id,
+                )
+                for role in unknown_roles
+            )
             inputs = {}
             for role, candidates in by_role.items():
                 if (member := row.input_keys.get(role)) is not None:
@@ -4967,6 +4969,8 @@ class _Compiler:
                     template, key, row, {role: (binding,) for role, binding in inputs.items()},
                 )
                 lowered = self.lower_row(template, key, row, "report", inputs, basis, definition)
+                if unknown_roles:
+                    lowered = replace(lowered, request=None)
                 if (run := self.record_run(key, lowered, inputs, {}, template.requires)) is not None:
                     runs.append(run)
         return tuple(runs)

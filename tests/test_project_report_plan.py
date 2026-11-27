@@ -26,6 +26,8 @@ from feedbax.planner.project_plan import (
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_refs import ProductRef
 from feedbax.web.app import create_app
+from feedbax.web.services.project_folder import ProjectFolderService
+from feedbax.web.services.project_plan import ProjectPlanRead
 from tests.test_project_analyze_plan import _operations, _project
 
 
@@ -93,6 +95,27 @@ def test_snapshot_projects_report_completeness_apart_from_the_authored_presence(
     edit(saved["revision"], {"op": "remove"})
     assert client.get(url).json()["report_values"] == opened["report_values"]
     assert report_path.read_bytes() == original
+
+
+def test_an_empty_report_keeps_its_row_and_reports_the_old_figure_input(tmp_path):
+    project = _report_project()
+    project.documents["velocity-report"].payload["blocks"] = []
+    for name, content in dump_text_project(project, ProjectConfiguration(project="reach", store="results")).items():
+        path = tmp_path / "reach" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+
+    plan = ProjectFolderService(tmp_path, operations=_operations()).read_plan("reach", revision=None)
+    window = ProjectPlanRead.without_history(plan).window_map()
+    (row,) = [row for row in window.rows if row.key.step == "report"]
+    assert row.status.value == "cannot_run"
+    assert {
+        (problem.path, problem.detail) for problem in window.problems
+        if (problem.variant, problem.step, problem.row) == (row.key.variant, row.key.step, row.key.row)
+    } == {
+        ("payload.blocks", "The report has no blocks."),
+        ("inputs.velocity_summary", "unknown Report view role"),
+    }
 
 
 def test_report_binds_the_typed_figure_and_preserves_other_requests():
