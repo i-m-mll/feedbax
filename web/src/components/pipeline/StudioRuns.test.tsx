@@ -203,3 +203,12 @@ it("draws an Evaluate run's trials, replicates, duration, finish and size in its
   expect(cell("finished")).toBe(studioDateTime(90_000));
   expect(cell("size")).toBe(studioBytes(2048));
 });
+
+it("shows one Run, marked busy, while a Run is being sent", () => {
+  render(<StudioRunControls sending commands={[
+    bindStudioCommand("run", () => {}), bindStudioCommand("stop", () => {}, { enabled: false }),
+  ]} />);
+  const runs = screen.getAllByRole("button", { name: "Run" });
+  expect(runs).toHaveLength(1);
+  expect(runs[0].getAttribute("aria-busy")).toBe("true");
+});
