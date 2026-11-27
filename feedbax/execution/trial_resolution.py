@@ -38,7 +38,7 @@ from feedbax.contracts.model_document import GraphInterior, ModelDocument, Signa
 from feedbax.contracts.model_values import component_model_facts
 from feedbax.contracts.project import json_pointer_parts
 from feedbax.contracts.task_document import PythonTaskSelection
-from feedbax.contracts.trial_bindings import selected_signal_id
+from feedbax.contracts.trial_bindings import TrainingInputDriver, selected_signal_id
 from feedbax.contracts.expression_registry import FunctionRegistry
 from feedbax.objectives.document import ObjectiveDocument, ObjectiveExecutor, ObjectiveUse, compile_objective
 from feedbax.runtime.graph import GraphTraceRequest
@@ -49,7 +49,6 @@ from feedbax.tasks.registry import (
     PythonTaskTemplate,
     resolve_python_task_instance,
 )
-from feedbax.training.methods import TrainingInputDriver
 
 
 @dataclass(frozen=True)

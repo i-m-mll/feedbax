@@ -34,7 +34,7 @@ from feedbax.validity.recording import (
 
 if TYPE_CHECKING:
     from feedbax.runtime.graph import Graph
-    from feedbax.training.methods import TrainingInputDriver
+    from feedbax.contracts.trial_bindings import TrainingInputDriver
     from feedbax.application.bundle import ApplicationRegistryBundle
 
 
