@@ -1,21 +1,18 @@
 import { useState, type ReactNode } from 'react';
+import { catalogEntries, useAuthoringCatalog } from '@/api/studioAuthoring';
 import { studioStep } from '@/components/activity/studioVocabulary';
 import { Menu, MenuContent, MenuItem, MenuSubmenu, type MenuContentProps } from '@/components/ui/Menu';
 import { gestureContext } from '@/features/projectWindow/heldGestures';
 import type { StepKind } from '@/generated/studioContracts';
 
 export const stepKinds = ['train', 'synthesize', 'evaluate', 'analyze', 'report'] as const satisfies readonly StepKind[];
-/** One of the things a kind asks for before a step of it is made, such as a Synthesize step's method. */
-export interface StepChoice {
-  readonly key: string;
-  readonly label: string;
-}
-
-/** How a step of one kind is made: at once, or from one of the choices it asks for. */
-export type StepCreation = (() => void) | { readonly choices: readonly StepChoice[]; create(choice: string): void };
-
-/** The kinds that can be created at one place, each with its action. */
-export type StepInsertion = Readonly<Partial<Record<StepKind, StepCreation>>>;
+/**
+ * The kinds that can be created at one place, each with its action. A Synthesize step is made with the method chosen
+ * among the registered synthesis methods.
+ */
+export type StepInsertion = Readonly<Partial<Record<Exclude<StepKind, 'synthesize'>, () => void>> & {
+  synthesize?: (method: string) => void;
+}>;
 
 type Point = { x: number; y: number };
 let origin: Element | Point | null = null;
@@ -63,6 +60,8 @@ function placement(from: Element | Point | null): Omit<Placement, 'fromKeyboard'
 /** One menu of the step kinds, anchored to whatever invoked it. */
 export function useStepInsertMenu(): { open(insertion: StepInsertion): void; menu: ReactNode } {
   const [request, setRequest] = useState<{ insertion: StepInsertion } & Placement>();
+  // Read as the menu draws, so methods still loading when it opens arrive in it.
+  const methods = catalogEntries(useAuthoringCatalog().data, 'synthesis_methods');
   const menu = (
     <Menu open={!!request} onOpenChange={(open) => { if (!open) setRequest(undefined); }}
       onOpenChangeComplete={(open) => {
@@ -76,16 +75,16 @@ export function useStepInsertMenu(): { open(insertion: StepInsertion): void; men
         {stepKinds.map((kind) => {
           const { Icon, tint, name } = studioStep(kind);
           const glyph = <Icon aria-hidden="true" style={{ color: tint }} />;
-          const creation = request.insertion[kind];
-          if (creation && typeof creation !== 'function') {
-            return <MenuSubmenu key={kind} data-step-insert={kind} glyph={glyph} label={name} disabled={!creation.choices.length}>
-              {creation.choices.map(({ key, label }) => (
-                <MenuItem key={key} data-step-choice={key} onClick={() => creation.create(key)}>{label}</MenuItem>
+          if (kind === 'synthesize') {
+            const create = request.insertion.synthesize;
+            return <MenuSubmenu key={kind} data-step-insert={kind} glyph={glyph} label={name} disabled={!create}>
+              {methods.map(({ key, label }) => (
+                <MenuItem key={key} data-step-choice={key} onClick={() => create?.(key)}>{label}</MenuItem>
               ))}
             </MenuSubmenu>;
           }
-          return <MenuItem key={kind} data-step-insert={kind} glyph={glyph}
-            disabled={!creation} onClick={creation}>{name}</MenuItem>;
+          const create = request.insertion[kind];
+          return <MenuItem key={kind} data-step-insert={kind} glyph={glyph} disabled={!create} onClick={create}>{name}</MenuItem>;
         })}
       </MenuContent>}
     </Menu>

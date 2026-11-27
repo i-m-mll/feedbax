@@ -5,7 +5,7 @@ import { approveSavedRun, fetchExecutionTargets, fetchSavedTrainRuns, quoteSaved
 import { isRefusal, isServiceFailure, isUnanswered, landsOnGesture } from '@/api/request';
 import { isStudioDefect, shownError } from '@/api/shownErrors';
 import {
-  catalogEntries, prepareCheckpointRuleEdit, prepareSubsetToRows, prepareTrainStart, useAuthoringCatalog,
+  prepareCheckpointRuleEdit, prepareSubsetToRows, prepareTrainStart, useAuthoringCatalog,
 } from '@/api/studioAuthoring';
 import { StudioRegion, studioRegionIssue, type StudioRegionState } from '@/components/activity/StudioRegion';
 import {
@@ -1213,11 +1213,11 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       setAdding({ kind: kind as PlanStepView['kind'], after, revision });
       return true;
     };
-    insertMenu.open(Object.fromEntries(Object.entries(kinds).map(([kind, creation]) =>
-      [kind, typeof creation === 'function' ? () => { if (adds(kind)) creation(); } : creation && {
-        choices: creation.choices,
-        create: (choice: string) => { if (adds(kind)) creation.create(choice); },
-      }])));
+    const { synthesize, ...rest } = kinds;
+    insertMenu.open({
+      ...Object.fromEntries(Object.entries(rest).map(([kind, create]) => [kind, () => { if (adds(kind)) create(); }])),
+      ...synthesize && { synthesize: (method: string) => { if (adds('synthesize')) synthesize(method); } },
+    });
   }
 
   const shownRow = shownResult.row;
@@ -1639,13 +1639,10 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
           const id = await createTrain(editor, revision);
           commandScope.selectCreatedStep(id, 'model');
         }),
-        synthesize: {
-          choices: catalogEntries(authoringCatalog, 'synthesis_methods'),
-          create: (method) => void perform(async () => {
-            const id = await createSynthesize(editor, revision, method);
-            commandScope.selectCreatedStep(id, 'model');
-          }),
-        },
+        synthesize: (method) => void perform(async () => {
+          const id = await createSynthesize(editor, revision, method);
+          commandScope.selectCreatedStep(id, 'model');
+        }),
       }, enabled: applies };
     }
     const sourceStep = plan.steps.find(({ id }) => id === source.stepId);
