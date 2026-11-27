@@ -472,7 +472,7 @@ from feedbax.contracts.task_document import (
 )
 from feedbax.contracts.studio_trials import (
     StudioRelatePoint, StudioRelatePort, StudioTrialAuthoring, StudioTrialAuthoringRequest,
-    StudioTrialExpressionMenuRequest, StudioTrialRelate,
+    StudioTrialExpressionMenuRequest, StudioTrialRelate, StudioTrialStructureDraw, StudioTrialStructureRequest,
 )
 from feedbax.contracts.studio_checkpoint_rule import StudioCheckpointRuleEdit, StudioCheckpointRuleRequest
 from feedbax.contracts.studio_subset import (
@@ -573,6 +573,8 @@ AUTHORED_CONTRACT_MODELS = (
     StudioTrialAuthoring,
     StudioTrialAuthoringRequest,
     StudioTrialExpressionMenuRequest,
+    StudioTrialStructureRequest,
+    StudioTrialStructureDraw,
     ExpressionPartSite,
     StudioTrialRelate,
     StudioRelatePoint,

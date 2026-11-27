@@ -72,10 +72,10 @@ test('a function menu of a view the service no longer holds is read again from t
   const contexts: string[] = [];
   let expired = false;
   await page.route((url) => url.pathname.endsWith('/authoring/trials/expression-menu'), async (route) => {
-    contexts.push((route.request().postDataJSON() as { expression_context: string }).expression_context);
+    contexts.push((route.request().postDataJSON() as { view: string }).view);
     if (expired) return route.fallback();
     expired = true;
-    await route.fulfill({ status: 409, json: { detail: { code: 'trial_expression_context_unavailable', message: 'Reload' } } });
+    await route.fulfill({ status: 409, json: { detail: { code: 'trial_view_unavailable', message: 'Reload' } } });
   });
   await table.getByRole('textbox', { name: 'Measure', exact: true }).click();
   await inspector.getByRole('combobox', { name: 'Function', exact: true }).click();
