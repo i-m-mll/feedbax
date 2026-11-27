@@ -1737,7 +1737,14 @@ class Graph(GraphNode):
         eval_state = jt.map(lambda value: value, state)
         outputs: dict[tuple[str, str], PyTree] = {}
         outgoing_wires = self._outgoing_wires
-        producer_order = (name for name in self._execution_order if name in upstream_nodes)
+        producer_order = instant_execution_order(
+            (name for name in self.nodes if name in upstream_nodes),
+            (
+                (wire.source_node, wire.target_node) for wire in self.wires
+                if wire.temporality == "instant"
+                and wire.source_node in upstream_nodes and wire.target_node in upstream_nodes
+            ),
+        )
         for node_name, node_key in keyed_nodes(producer_order, derive_key(key, "initializer")):
             node = self.nodes[node_name]
             missing_inputs = [
