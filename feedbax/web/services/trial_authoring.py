@@ -787,7 +787,9 @@ def _initial_trial_documents(plan, key, definition, bundle, *, first: bool, obje
     if subject.schema_id == LOADED_MODEL_SCHEMA_ID:
         model = definition.pinned_model
         if model is None:
-            raise ProjectFolderInvalid("The selected Loaded Model is unavailable.")
+            refusal = _lowering_refusal(plan, key)
+            assert refusal is not None, "A Loaded Model row with no model reports why it did not lower."
+            raise refusal
         if first:
             navigation = LoadedModelDocument.model_validate(subject.payload).model
             project = plan.variant_projects[key.variant]
@@ -825,7 +827,9 @@ def _evaluate_documents(plan, key, definition, bundle, *, first: bool, objective
         subject = next((row for row in plan.runs if row.key == upstream[0]), None)
         raw = plan.requests.get(subject.request_id) if subject else None
         if raw is None:
-            raise ProjectFolderInvalid("The selected Evaluate has no planned model-producing subject.")
+            raise (subject and _lowering_refusal(plan, subject.key)) or ProjectFolderInvalid(
+                "The selected Evaluate has no planned model-producing subject."
+            )
         request = decode_request(raw, plan.documents.__getitem__).spec
         if not isinstance(request, (DocumentTrainingRequestSpec, SynthesisRequestSpec)):
             raise ProjectFolderInvalid("The selected Evaluate has no managed model-producing subject.")
@@ -955,17 +959,20 @@ def _task_edit_origins(edits):
     return origins
 
 
+def _lowering_refusal(plan, key) -> ProjectFolderInvalid | None:
+    """Why the row at ``key`` did not lower: its first diagnostic, else its first Problem."""
+    problem = next((
+        item for item in plan.diagnostics
+        if item.step == key.step and item.row == key.row and item.variant in (None, key.variant)
+    ), None) or next(iter(row.problems if (row := plan.row(key)) is not None else ()), None)
+    return ProjectFolderInvalid(problem.detail) if problem is not None else None
+
+
 def _definition(plan, key):
     """The run's definition; a run whose own definition is refused is refused with its problem."""
     definition = plan.selected_definitions.get(key)
     if definition is None:
-        problem = next((
-            item for item in plan.diagnostics
-            if item.step == key.step and item.row == key.row and item.variant in (None, key.variant)
-        ), None)
-        if problem is not None:
-            raise ProjectFolderInvalid(problem.detail)
-        raise ProjectFolderInvalid("The selected run no longer belongs to this step.")
+        raise _lowering_refusal(plan, key) or ProjectFolderInvalid("The selected run no longer belongs to this step.")
     return definition
 
 
