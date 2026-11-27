@@ -21,8 +21,9 @@ def test_served_synthesis_catalog_keeps_existing_model_steps_runnable(tmp_path):
     assert set(catalog["step_payloads"]) == {"train", "synthesize", "evaluate", "analyze", "report"}
     assert set(catalog["step_payloads"]["synthesize"]["required"]) == {"model", "task", "objective", "method"}
     assert catalog["step_payloads"]["synthesize"]["properties"]["input_bindings"]["type"] == "object"
-    method, = catalog["registries"]["synthesis_methods"]["entries"]
-    assert method["key"] == "feedbax.constant_parameters"
+    methods = {method["key"]: method for method in catalog["registries"]["synthesis_methods"]["entries"]}
+    method = methods["feedbax.constant_parameters"]
+    assert methods["feedbax.lqg"]["label"] == "Linear-quadratic Gaussian"
     assert method["settings_schema"]["properties"]["value"]["default"] == 0
     for role in (
         catalog["step_inputs"]["train"]["checkpoint"], catalog["step_inputs"]["evaluate"]["subject"],

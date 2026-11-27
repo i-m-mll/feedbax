@@ -1,0 +1,20 @@
+{
+  "schema": "feedbax.spec.objective_document.v2",
+  "label": "Quadratic reaching",
+  "payload": {
+    "id": "controller-reaches",
+    "terms": {
+      "position": {
+        "measure": "sqnorm(outputs.position - goal)",
+        "measure_type": {"base": "real", "dimensions": {"length": 2}},
+        "reduction": "sum"
+      },
+      "terminal_velocity": {
+        "measure": "sqnorm(outputs.velocity)",
+        "measure_type": {"base": "real", "dimensions": {"length": 2, "time": -2}},
+        "reduction": "last"
+      },
+      "effort": {"measure": "sqnorm(outputs.command)", "weight": 0.0001, "reduction": "sum"}
+    }
+  }
+}

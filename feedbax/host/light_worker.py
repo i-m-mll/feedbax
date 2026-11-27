@@ -319,7 +319,7 @@ def check_light_environment(
 def _compute_products(
     store: ImmutableArtifactBlobProvider, request: DecodedRequest, bindings: Bindings,
     attempt: str, role: str, operation: LightDeclaration | None,
-    report_figure_names: Mapping[str, Mapping[str, FigureTaskNames]],
+    report_figure_names: Mapping[str, Mapping[str, FigureTaskNames]] = MappingProxyType({}),
 ) -> Products:
     if not isinstance(spec := request.spec, SynthesisRequestSpec):
         return {role: (_compute(store, request, bindings, attempt, role, operation, report_figure_names),)}
