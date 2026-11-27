@@ -83,7 +83,8 @@ from feedbax.contracts.validation_placement import ValidationPlacement
 from feedbax.host import Admission, AdmissionItem, Edge, HostClient, HostError, Job, Launch
 from feedbax.host.live_evaluate import DELEGATION_EVENT
 from feedbax.host.plan_history import AuthoredTrainPlanRef, plan_ref_key, plan_run_key
-from feedbax.host.protocol import EVALUATE_ENTRYPOINT, DeferredReuse, LIGHT_ENTRYPOINT, TRAINING_ENTRYPOINT, JobsSnapshot, ReusePolicy, TerminalReuse, can_resume_attempt
+from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, TRAINING_ENTRYPOINT, ReusePolicy, can_resume_attempt
+from feedbax.host.records import DeferredReuse, JobsSnapshot, TerminalReuse
 from feedbax.orchestration.session import SessionError
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -1210,7 +1211,7 @@ class JobService(PlanJobReader):
         )
 
     def _check_before_run(self, plan: SettledProjectPlan, request: RequestId) -> None:
-        from feedbax.validity.checks import settle_check, wait_for_check
+        from feedbax.host.validity_checks import settle_check, wait_for_check
 
         current = self._result_observation(plan, request)
         if current is None or current[3].decision.state != "unchecked":
@@ -1253,7 +1254,7 @@ class JobService(PlanJobReader):
     def _submit_check(
         self, plan: SettledProjectPlan, result: PublishedSuccess, observation: ObservedReceiptValidity,
     ) -> str:
-        from feedbax.validity.checks import schedule_check
+        from feedbax.host.validity_checks import schedule_check
 
         request_id = result.receipt.request.id
         prior = cast(list[dict[str, Any]], self.host.jobs(
@@ -1294,7 +1295,7 @@ class JobService(PlanJobReader):
             raise JobConflict("The latest successful receipt changed.")
         if judgement is None:
             if observation.decision.checks:
-                from feedbax.validity.checks import settle_check
+                from feedbax.host.validity_checks import settle_check
 
                 check = self._submit_check(plan, published, observation)
                 (row,) = self.host.jobs(project=plan.project_id, job_id=check)
@@ -1321,7 +1322,7 @@ class JobService(PlanJobReader):
         self, folders: SavedProjectPlans, plan: SettledProjectPlan, attempts: PlanJobAttempts,
     ) -> bool:
         from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
-        from feedbax.validity.checks import settle_check
+        from feedbax.host.validity_checks import settle_check
         from feedbax.validity.project_admission import is_quick
 
         view = SuccessView(ImmutableArtifactBlobProvider(plan.store_path))

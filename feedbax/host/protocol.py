@@ -1,11 +1,7 @@
-"""Local host requests and wire records."""
+"""Local Host wire vocabulary available to the isolated worker bootstrap."""
 
 from dataclasses import dataclass, field
 from typing import Literal, NotRequired, TypedDict
-
-from pydantic import TypeAdapter
-
-from feedbax.contracts.artifact_custody import ContentObjectRef
 
 type Json = None | bool | int | float | str | list[Json] | dict[str, Json]
 type JsonObject = dict[str, Json]
@@ -113,52 +109,6 @@ class Job:
     data: JsonObject = field(default_factory=dict)
 
 
-@dataclass(frozen=True, slots=True)
-class TerminalReuse:
-    receipt: ContentObjectRef
-    anchor: str | None
-
-
-@dataclass(frozen=True, slots=True)
-class DeferredReuse:
-    attempt: str
-    receipt: ContentObjectRef
-    policy: ReusePolicy
-    quick_seconds: float
-
-
-@dataclass(frozen=True, slots=True)
-class AdmissionItem:
-    run_key: str
-    job: Job | None = None
-    disposition: Literal["reused", "rejected"] | None = None
-    reason: JsonObject | str | None = None
-    checked_through: int | None = None
-    terminal_reuse: TerminalReuse | None = None
-    deferred_reuse: DeferredReuse | None = None
-    force_execution: bool = False
-
-    def to_payload(self) -> JsonObject:
-        return _ADMISSION_ITEM.dump_python(self, mode="json")
-
-
-_ADMISSION_ITEM = TypeAdapter(AdmissionItem)
-
-
-class AdmissionResult(TypedDict):
-    run_key: str
-    disposition: Disposition
-    job_id: str | None
-    reason: JsonObject | str | None
-
-
-class Admission(TypedDict):
-    id: str
-    token: str
-    record: JsonObject
-    items: list[AdmissionResult]
-
-
 class Event(TypedDict):
     cursor: int
     job_id: str
@@ -174,16 +124,3 @@ class EventPage(TypedDict):
     events: list[Event]
     head: int
     oldest_cursor: int
-
-
-class JobsSnapshot(TypedDict):
-    cursor: int
-    oldest_cursor: int
-    jobs: list[JsonObject]
-    records: NotRequired[dict[str, JsonObject]]
-    attempt_addresses: NotRequired[dict[str, list[str]]]
-    terminal_train_receipts: NotRequired[dict[str, ContentObjectRef]]
-    checkpoint_differences: NotRequired[dict[str, JsonObject]]
-    checkpoint_producers: NotRequired[dict[str, str]]
-    finished_checkpoints: NotRequired[dict[str, list[int]]]
-    """The checkpoint coordinates each finished Train producer published, by request."""

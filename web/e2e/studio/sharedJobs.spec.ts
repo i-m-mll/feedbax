@@ -354,7 +354,7 @@ test('names an unreadable run only in its own project window', { tag: '@slow' },
   try {
     await Promise.all([open(page, unreadable), open(second, readable)]);
     await hostCommand(studio.home, `
-from feedbax.host.protocol import AdmissionItem, Job, Launch
+from feedbax.host import AdmissionItem, Job, Launch
 data = {"run_key": "malformed", "stage_id": "train", "scenario_id": "default", "label": "Malformed result", "coordinates": {}}
 job = Job("malformed-result", sys.argv[2], "train:malformed", Launch((sys.executable, "-c", "pass")), data=data)
 host.admit("malformed-result", [AdmissionItem(job.id, job)], record={})

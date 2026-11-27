@@ -20,14 +20,11 @@ from feedbax.host.protocol import (
     HANG_SECONDS,
     MAX_RPC_BYTES,
     VERSION,
-    Admission,
-    AdmissionItem,
     Edge,
     EventPage,
     ShutdownMode,
     Job,
     HostError,
-    JobsSnapshot,
     Json,
     JsonObject,
     Launch,
@@ -37,6 +34,7 @@ from feedbax.host.protocol import (
     StopMode,
 )
 from feedbax.host.python import python_argv
+from feedbax.host.records import Admission, AdmissionItem, JobsSnapshot
 from feedbax.host.source import host_source
 
 
