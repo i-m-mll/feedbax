@@ -78,7 +78,7 @@ from feedbax.contracts.project_io import (
     text_project_settings_edit,
 )
 from feedbax.planner.project_plan import (
-    ProjectPlan, ProjectPlanMemo, RunKey, _builtin_model_registry, compile_project, compiler_authority, observe_plan_input,
+    ProjectPlan, ProjectPlanMemo, RunKey, _builtin_model_registry, compile_project, compiler_authority, observing_plan_inputs,
     project_variants, same_plan_inputs,
 )
 from feedbax.contracts.project_resolution import BaseReaders, ProjectDiagnostic, ResolutionCode
@@ -585,12 +585,7 @@ def compile_saved_project(
         ),
         readers.external is not None, readers.figure_external is not None,
     )
-    observations: dict[str, dict[object, object]] = {}
-    observed_readers = {}
-    for kind in ("external", "terminal_train", "imported_model", "figure_external"):
-        if (reader := getattr(readers, kind)) is not None:
-            observations[kind] = {}
-            observed_readers[kind] = partial(observe_plan_input, reader, observations[kind])
+    observed, observations = observing_plan_inputs(readers)
     memo = memo if memo is not None else SavedPlanMemo()
     reusable = readers.run is None and readers.row is None
     with memo.lock:
@@ -603,7 +598,7 @@ def compile_saved_project(
                 text.project, source_runs=source_runs, memo=memo,
                 operations=operations, components=components, functions=functions, python_tasks=python_tasks,
                 figure_templates=figure_templates, training_methods=training_methods, synthesis_methods=synthesis_methods,
-                readers=replace(readers, **observed_readers),
+                readers=observed,
             )
             settled = SettledProjectPlan(
                 project_id, text.revision, semantic_root, text.configuration, store, plan, readers, text.root,
