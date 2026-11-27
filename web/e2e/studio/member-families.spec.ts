@@ -1,5 +1,5 @@
 import { expect, test } from './fixtures/studio';
-import { trialField } from './fixtures/trialFields';
+import { trialField, trialView } from './fixtures/trialFields';
 import { enter, mapStep, seedManagedProject, sweepLabel } from './fixtures/canonicalTrain';
 import { memberFamiliesLoads, memberFamiliesTermsAndTrials } from './fixtures/seeds/memberFamilies';
 
@@ -91,7 +91,8 @@ test('a Set entry family is one entry with its count, weighed as one', { tag: '@
   const weight = entries.nth(1).getByRole('textbox', { name: /^Weight / });
   await enter(weight, '3');
   await expect(weight).toHaveValue('3');
-  await expect(page.getByText('Edited', { exact: true })).toBeHidden();
+  await expect.poll(async () => (await trialView(request, snapshot.project_id)).set_fields
+    ?.find(({ axis }) => axis === 'load')?.entries.find(({ entry }) => entry === 'loaded')?.weight).toBe(3);
   await page.reload();
   await mapStep(page, 'train').click();
   await page.getByRole('tab', { name: 'Task', exact: true }).click();
