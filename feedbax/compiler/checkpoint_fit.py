@@ -43,6 +43,13 @@ class Misfit:
     reason: str
 
 
+@dataclass(frozen=True)
+class CheckpointProjection:
+    retained: frozenset[tuple[str, ...]]
+    placed_only: frozenset[tuple[str, ...]]
+    product_only: frozenset[tuple[str, ...]]
+
+
 _traced: dict[tuple[str, str, int | None, str], LearnedShapes | BuildRefusal] = {}
 
 
@@ -84,6 +91,34 @@ def _trace(name: str, node: ComponentSpec, components: ComponentRegistry) -> Lea
         for value in facts.values
         if value.kind == "parameter" and (leaf := attrgetter(value.field)(built)) is not None
     }
+
+
+def checkpoint_projection(
+    placed: GraphSpec, product: GraphSpec, components: ComponentRegistry,
+) -> CheckpointProjection | Misfit:
+    """Authoritative values can cross placement only between identical owners."""
+    placed_leaves, product_leaves = map(lambda graph: dict(graph_leaf_specs(graph)), (placed, product))
+    retained = placed_leaves.keys() & product_leaves.keys()
+    for path in sorted(retained):
+        if placed_leaves[path] != product_leaves[path]:
+            return Misfit(path, "The trial Set changes an owner that is also in the published Model.")
+    placed_only = placed_leaves.keys() - retained
+    product_only = product_leaves.keys() - retained
+    for path in sorted(placed_only | product_only):
+        node = placed_leaves[path] if path in placed_only else product_leaves[path]
+        facts = component_model_facts(node, components)
+        if facts is None:
+            return Misfit(path, "The placing step has an owner with no checkpoint declaration.")
+        if facts.is_fixed_configuration(node) or not facts.values:
+            continue
+        if any(value.kind == "source" for value in facts.values):
+            return Misfit(path, "An owner present on only one side of trial Set placement has a checkpoint value.")
+        shapes = learned_shapes(path[-1], node, components)
+        if isinstance(shapes, BuildRefusal):
+            return Misfit(path, shapes.reason)
+        if shapes:
+            return Misfit(path, "An owner present on only one side of trial Set placement has a checkpoint value.")
+    return CheckpointProjection(frozenset(retained), frozenset(placed_only), frozenset(product_only))
 
 
 def checkpoint_misfit(source: GraphSpec, destination: GraphSpec, components: ComponentRegistry) -> Misfit | None:

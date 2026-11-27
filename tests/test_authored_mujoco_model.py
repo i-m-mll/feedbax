@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from feedbax.contracts.artifact_custody import PortableContentObjectRef
 from feedbax.contracts.acausal import AcausalGraphSpec
 from feedbax.mechanics.authored_model import compile_planar_model, compile_spatial_model
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -134,7 +135,7 @@ def test_saved_spatial_asset_and_overlay_bindings(tmp_path):
         "physical_domain": "spatial_multibody",
         "solver": {"solver_type": "euler", "dt": 0.002},
         "mujoco_asset": {
-            "asset": asset.model_dump(),
+            "asset": PortableContentObjectRef.from_ref(asset).model_dump(),
             "effector_site": "effector",
             "sites": {
                 "insertion": {"body": "arm", "position": [0.1, 0, 0.25]},
@@ -171,9 +172,9 @@ def test_saved_spatial_asset_and_overlay_bindings(tmp_path):
     with pytest.raises(ValueError, match="needs an artifact provider"):
         compile_spatial_model(restored, None)
 
-    restored.mujoco_asset.asset = provider.store_object(
+    restored.mujoco_asset.asset = PortableContentObjectRef.from_ref(provider.store_object(
         b'<mujoco><include file="ambient.xml"/></mujoco>'
-    )
+    ))
     with pytest.raises(ValueError, match="external resource"):
         compile_spatial_model(restored, provider)
 

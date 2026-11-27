@@ -341,7 +341,7 @@ class Linear(Component):
     """Linear transformation layer."""
 
     ports = Ports(
-        inputs={"input": PortType(dtype="array")}, outputs={"output": PortType(dtype="array")}
+        inputs={"input": PortType(label="Input", dtype="array")}, outputs={"output": PortType(label="Output", dtype="array")}
     )
     component_key = "feedbax.equinox.Linear"
     component_sources = (_GENERATOR_SOURCE,)
@@ -409,7 +409,7 @@ class Identity(Component):
     """Identity layer (passes input through unchanged)."""
 
     ports = Ports(
-        inputs={"input": PortType(dtype="array")}, outputs={"output": PortType(dtype="array")}
+        inputs={"input": PortType(label="Input", dtype="array")}, outputs={"output": PortType(label="Output", dtype="array")}
     )
     component_sources = (_GENERATOR_SOURCE,)
     generated_wrapper_schema_version = EQUINOX_WRAPPER_SCHEMA_VERSION
@@ -527,7 +527,7 @@ class Conv1d(Component):
     """1D convolution layer."""
 
     ports = Ports(
-        inputs={"input": PortType(dtype="array")}, outputs={"output": PortType(dtype="array")}
+        inputs={"input": PortType(label="Input", dtype="array")}, outputs={"output": PortType(label="Output", dtype="array")}
     )
     component_sources = (_GENERATOR_SOURCE,)
     generated_wrapper_schema_version = EQUINOX_WRAPPER_SCHEMA_VERSION
@@ -630,7 +630,7 @@ class Conv2d(Component):
     """2D convolution layer."""
 
     ports = Ports(
-        inputs={"input": PortType(dtype="array")}, outputs={"output": PortType(dtype="array")}
+        inputs={"input": PortType(label="Input", dtype="array")}, outputs={"output": PortType(label="Output", dtype="array")}
     )
     component_sources = (_GENERATOR_SOURCE,)
     generated_wrapper_schema_version = EQUINOX_WRAPPER_SCHEMA_VERSION
@@ -733,7 +733,7 @@ class Conv3d(Component):
     """3D convolution layer."""
 
     ports = Ports(
-        inputs={"input": PortType(dtype="array")}, outputs={"output": PortType(dtype="array")}
+        inputs={"input": PortType(label="Input", dtype="array")}, outputs={"output": PortType(label="Output", dtype="array")}
     )
     component_sources = (_GENERATOR_SOURCE,)
     generated_wrapper_schema_version = EQUINOX_WRAPPER_SCHEMA_VERSION
@@ -836,7 +836,7 @@ class ConvTranspose1d(Component):
     """1D transposed convolution (deconvolution) layer."""
 
     ports = Ports(
-        inputs={"input": PortType(dtype="array")}, outputs={"output": PortType(dtype="array")}
+        inputs={"input": PortType(label="Input", dtype="array")}, outputs={"output": PortType(label="Output", dtype="array")}
     )
     component_sources = (_GENERATOR_SOURCE,)
     generated_wrapper_schema_version = EQUINOX_WRAPPER_SCHEMA_VERSION
@@ -945,7 +945,7 @@ class ConvTranspose2d(Component):
     """2D transposed convolution (deconvolution) layer."""
 
     ports = Ports(
-        inputs={"input": PortType(dtype="array")}, outputs={"output": PortType(dtype="array")}
+        inputs={"input": PortType(label="Input", dtype="array")}, outputs={"output": PortType(label="Output", dtype="array")}
     )
     component_sources = (_GENERATOR_SOURCE,)
     generated_wrapper_schema_version = EQUINOX_WRAPPER_SCHEMA_VERSION
@@ -1054,7 +1054,7 @@ class ConvTranspose3d(Component):
     """3D transposed convolution (deconvolution) layer."""
 
     ports = Ports(
-        inputs={"input": PortType(dtype="array")}, outputs={"output": PortType(dtype="array")}
+        inputs={"input": PortType(label="Input", dtype="array")}, outputs={"output": PortType(label="Output", dtype="array")}
     )
     component_sources = (_GENERATOR_SOURCE,)
     generated_wrapper_schema_version = EQUINOX_WRAPPER_SCHEMA_VERSION
@@ -1167,8 +1167,8 @@ class GRUCell(Component):
     """Gated Recurrent Unit cell."""
 
     ports = Ports(
-        inputs={"input": PortType(dtype="array"), "hidden": PortType(dtype="array")},
-        outputs={"output": PortType(dtype="array"), "hidden": PortType(dtype="array")},
+        inputs={"input": PortType(label="Input", dtype="array"), "hidden": PortType(label="Hidden state", dtype="array")},
+        outputs={"output": PortType(label="Output", dtype="array"), "hidden": PortType(label="Hidden state", dtype="array")},
     )
     component_sources = (_GENERATOR_SOURCE,)
     generated_wrapper_schema_version = EQUINOX_WRAPPER_SCHEMA_VERSION
@@ -1232,14 +1232,14 @@ class LSTMCell(Component):
 
     ports = Ports(
         inputs={
-            "input": PortType(dtype="array"),
-            "hidden": PortType(dtype="array"),
-            "cell": PortType(dtype="array"),
+            "input": PortType(label="Input", dtype="array"),
+            "hidden": PortType(label="Hidden state", dtype="array"),
+            "cell": PortType(label="Cell state", dtype="array"),
         },
         outputs={
-            "output": PortType(dtype="array"),
-            "hidden": PortType(dtype="array"),
-            "cell": PortType(dtype="array"),
+            "output": PortType(label="Output", dtype="array"),
+            "hidden": PortType(label="Hidden state", dtype="array"),
+            "cell": PortType(label="Cell state", dtype="array"),
         },
     )
     component_sources = (_GENERATOR_SOURCE,)
@@ -1307,7 +1307,7 @@ class LayerNorm(Component):
     """Layer normalization."""
 
     ports = Ports(
-        inputs={"input": PortType(dtype="array")}, outputs={"output": PortType(dtype="array")}
+        inputs={"input": PortType(label="Input", dtype="array")}, outputs={"output": PortType(label="Output", dtype="array")}
     )
     component_sources = (_GENERATOR_SOURCE,)
     generated_wrapper_schema_version = EQUINOX_WRAPPER_SCHEMA_VERSION
@@ -1383,7 +1383,7 @@ class RMSNorm(Component):
     """Root Mean Square normalization."""
 
     ports = Ports(
-        inputs={"input": PortType(dtype="array")}, outputs={"output": PortType(dtype="array")}
+        inputs={"input": PortType(label="Input", dtype="array")}, outputs={"output": PortType(label="Output", dtype="array")}
     )
     component_sources = (_GENERATOR_SOURCE,)
     generated_wrapper_schema_version = EQUINOX_WRAPPER_SCHEMA_VERSION
@@ -1453,7 +1453,7 @@ class GroupNorm(Component):
     """Group normalization."""
 
     ports = Ports(
-        inputs={"input": PortType(dtype="array")}, outputs={"output": PortType(dtype="array")}
+        inputs={"input": PortType(label="Input", dtype="array")}, outputs={"output": PortType(label="Output", dtype="array")}
     )
     component_sources = (_GENERATOR_SOURCE,)
     generated_wrapper_schema_version = EQUINOX_WRAPPER_SCHEMA_VERSION
@@ -1587,7 +1587,7 @@ class MaxPool1d(Component):
     """1D max pooling."""
 
     ports = Ports(
-        inputs={"input": PortType(dtype="array")}, outputs={"output": PortType(dtype="array")}
+        inputs={"input": PortType(label="Input", dtype="array")}, outputs={"output": PortType(label="Output", dtype="array")}
     )
     component_sources = (_GENERATOR_SOURCE,)
     generated_wrapper_schema_version = EQUINOX_WRAPPER_SCHEMA_VERSION
@@ -1647,7 +1647,7 @@ class MaxPool2d(Component):
     """2D max pooling."""
 
     ports = Ports(
-        inputs={"input": PortType(dtype="array")}, outputs={"output": PortType(dtype="array")}
+        inputs={"input": PortType(label="Input", dtype="array")}, outputs={"output": PortType(label="Output", dtype="array")}
     )
     component_sources = (_GENERATOR_SOURCE,)
     generated_wrapper_schema_version = EQUINOX_WRAPPER_SCHEMA_VERSION
@@ -1707,7 +1707,7 @@ class MaxPool3d(Component):
     """3D max pooling."""
 
     ports = Ports(
-        inputs={"input": PortType(dtype="array")}, outputs={"output": PortType(dtype="array")}
+        inputs={"input": PortType(label="Input", dtype="array")}, outputs={"output": PortType(label="Output", dtype="array")}
     )
     component_sources = (_GENERATOR_SOURCE,)
     generated_wrapper_schema_version = EQUINOX_WRAPPER_SCHEMA_VERSION
@@ -1767,7 +1767,7 @@ class AvgPool1d(Component):
     """1D average pooling."""
 
     ports = Ports(
-        inputs={"input": PortType(dtype="array")}, outputs={"output": PortType(dtype="array")}
+        inputs={"input": PortType(label="Input", dtype="array")}, outputs={"output": PortType(label="Output", dtype="array")}
     )
     component_sources = (_GENERATOR_SOURCE,)
     generated_wrapper_schema_version = EQUINOX_WRAPPER_SCHEMA_VERSION
@@ -1827,7 +1827,7 @@ class AvgPool2d(Component):
     """2D average pooling."""
 
     ports = Ports(
-        inputs={"input": PortType(dtype="array")}, outputs={"output": PortType(dtype="array")}
+        inputs={"input": PortType(label="Input", dtype="array")}, outputs={"output": PortType(label="Output", dtype="array")}
     )
     component_sources = (_GENERATOR_SOURCE,)
     generated_wrapper_schema_version = EQUINOX_WRAPPER_SCHEMA_VERSION
@@ -1887,7 +1887,7 @@ class AvgPool3d(Component):
     """3D average pooling."""
 
     ports = Ports(
-        inputs={"input": PortType(dtype="array")}, outputs={"output": PortType(dtype="array")}
+        inputs={"input": PortType(label="Input", dtype="array")}, outputs={"output": PortType(label="Output", dtype="array")}
     )
     component_sources = (_GENERATOR_SOURCE,)
     generated_wrapper_schema_version = EQUINOX_WRAPPER_SCHEMA_VERSION
@@ -1947,7 +1947,7 @@ class AdaptiveMaxPool1d(Component):
     """1D adaptive max pooling."""
 
     ports = Ports(
-        inputs={"input": PortType(dtype="array")}, outputs={"output": PortType(dtype="array")}
+        inputs={"input": PortType(label="Input", dtype="array")}, outputs={"output": PortType(label="Output", dtype="array")}
     )
     component_sources = (_GENERATOR_SOURCE,)
     generated_wrapper_schema_version = EQUINOX_WRAPPER_SCHEMA_VERSION
@@ -1986,7 +1986,7 @@ class AdaptiveMaxPool2d(Component):
     """2D adaptive max pooling."""
 
     ports = Ports(
-        inputs={"input": PortType(dtype="array")}, outputs={"output": PortType(dtype="array")}
+        inputs={"input": PortType(label="Input", dtype="array")}, outputs={"output": PortType(label="Output", dtype="array")}
     )
     component_sources = (_GENERATOR_SOURCE,)
     generated_wrapper_schema_version = EQUINOX_WRAPPER_SCHEMA_VERSION
@@ -2025,7 +2025,7 @@ class AdaptiveMaxPool3d(Component):
     """3D adaptive max pooling."""
 
     ports = Ports(
-        inputs={"input": PortType(dtype="array")}, outputs={"output": PortType(dtype="array")}
+        inputs={"input": PortType(label="Input", dtype="array")}, outputs={"output": PortType(label="Output", dtype="array")}
     )
     component_sources = (_GENERATOR_SOURCE,)
     generated_wrapper_schema_version = EQUINOX_WRAPPER_SCHEMA_VERSION
@@ -2064,7 +2064,7 @@ class AdaptiveAvgPool1d(Component):
     """1D adaptive average pooling."""
 
     ports = Ports(
-        inputs={"input": PortType(dtype="array")}, outputs={"output": PortType(dtype="array")}
+        inputs={"input": PortType(label="Input", dtype="array")}, outputs={"output": PortType(label="Output", dtype="array")}
     )
     component_sources = (_GENERATOR_SOURCE,)
     generated_wrapper_schema_version = EQUINOX_WRAPPER_SCHEMA_VERSION
@@ -2103,7 +2103,7 @@ class AdaptiveAvgPool2d(Component):
     """2D adaptive average pooling."""
 
     ports = Ports(
-        inputs={"input": PortType(dtype="array")}, outputs={"output": PortType(dtype="array")}
+        inputs={"input": PortType(label="Input", dtype="array")}, outputs={"output": PortType(label="Output", dtype="array")}
     )
     component_sources = (_GENERATOR_SOURCE,)
     generated_wrapper_schema_version = EQUINOX_WRAPPER_SCHEMA_VERSION
@@ -2142,7 +2142,7 @@ class AdaptiveAvgPool3d(Component):
     """3D adaptive average pooling."""
 
     ports = Ports(
-        inputs={"input": PortType(dtype="array")}, outputs={"output": PortType(dtype="array")}
+        inputs={"input": PortType(label="Input", dtype="array")}, outputs={"output": PortType(label="Output", dtype="array")}
     )
     component_sources = (_GENERATOR_SOURCE,)
     generated_wrapper_schema_version = EQUINOX_WRAPPER_SCHEMA_VERSION
@@ -2186,11 +2186,11 @@ class MultiheadAttention(Component):
 
     ports = Ports(
         inputs={
-            "query": PortType(dtype="array"),
-            "key_": PortType(dtype="array"),
-            "value": PortType(dtype="array"),
+            "query": PortType(label="Query", dtype="array"),
+            "key_": PortType(label="Key", dtype="array"),
+            "value": PortType(label="Value", dtype="array"),
         },
-        outputs={"output": PortType(dtype="array")},
+        outputs={"output": PortType(label="Output", dtype="array")},
     )
     component_sources = (_GENERATOR_SOURCE,)
     generated_wrapper_schema_version = EQUINOX_WRAPPER_SCHEMA_VERSION
@@ -2319,7 +2319,7 @@ class RotaryPositionalEmbedding(Component):
     """Rotary positional embedding for attention."""
 
     ports = Ports(
-        inputs={"input": PortType(dtype="array")}, outputs={"output": PortType(dtype="array")}
+        inputs={"input": PortType(label="Input", dtype="array")}, outputs={"output": PortType(label="Output", dtype="array")}
     )
     component_sources = (_GENERATOR_SOURCE,)
     generated_wrapper_schema_version = EQUINOX_WRAPPER_SCHEMA_VERSION
@@ -2434,7 +2434,7 @@ class Dropout(Component):
     """Dropout layer that honors its configured inference/deterministic settings."""
 
     ports = Ports(
-        inputs={"input": PortType(dtype="array")}, outputs={"output": PortType(dtype="array")}
+        inputs={"input": PortType(label="Input", dtype="array")}, outputs={"output": PortType(label="Output", dtype="array")}
     )
     component_sources = (_GENERATOR_SOURCE,)
     generated_wrapper_schema_version = EQUINOX_WRAPPER_SCHEMA_VERSION

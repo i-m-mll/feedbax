@@ -124,9 +124,9 @@ class GearRatio(AcausalElement, ComponentOwner):
 
     def __init__(self, name: str, ratio: float = 1.0):
         super().__init__(name=name)
-        for port_name in ("flange_a", "flange_b"):
+        for port_name, label in (("flange_a", "Input shaft"), ("flange_b", "Output shaft")):
             self.ports[port_name] = AcausalPort(
-                name=port_name,
+                name=port_name, label=label,
                 domain=Domain.ROTATIONAL,
                 across_vars=("angle", "angular_vel"),
                 through_var="torque",

@@ -14,7 +14,7 @@ import { expectStudioMapContrast, scanStudio } from './fixtures/studioAccessibil
 import { pick, pickRecordedTrial, reveal, trialPicker } from './fixtures/controls';
 import { hold } from './fixtures/heldRequest';
 import { pythonSeeds } from './fixtures/seeds/registry';
-import { mappedStep, stepKeys, storedMembers, storedStep, storedSweep, storedValue } from './fixtures/stored';
+import { mappedStep, stepKeys, storedMembers, storedStep, storedSweep, storedValue, taskMemberLabels } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -67,7 +67,7 @@ test('authors Evaluate conditions from one authenticated Train checkpoint', { ta
   };
   const variants = page.getByRole('combobox', { name: 'Variant', exact: true });
   await page.goto('/?project=' + encodeURIComponent(project), { waitUntil: 'domcontentloaded', timeout: jobTimeout });
-  await expect(variants).toHaveText('base');
+  await expect(variants).toHaveText('Baseline');
   const initial = await snapshot();
   expect(stepKeys(initial)).toEqual(['train']);
   await chooseStep(page, 'train');
@@ -129,7 +129,7 @@ test('authors Evaluate conditions from one authenticated Train checkpoint', { ta
   expect(complete.rows.find(({ key }) => key.variant === 'base')).toEqual(trained);
 
   await page.reload({ waitUntil: 'domcontentloaded', timeout: jobTimeout });
-  await expect(variants).toHaveText('base');
+  await expect(variants).toHaveText('Baseline');
   await chooseStep(page, stepId);
   await expect(plans(page).getByText('Done', { exact: true })).toHaveCount(2);
   expect(storedStep(await snapshot(), stepId)).toEqual(step);
@@ -163,7 +163,8 @@ function replayPosition(replay: StudioTrialReplayResponse) {
   return track;
 }
 
-async function showTrial(page: Page, path: string, row: StudioSavedEvaluationRow, label: string, checkpoint?: number) {
+async function showTrial(page: Page, projectPath: string, row: StudioSavedEvaluationRow, label: string, checkpoint?: number) {
+  const path = `${projectPath}/evaluate-replay`;
   const trialId = row.trials[trialIndex].id;
   // The picked trial is the window's: once picked for one run, the Scene opens the next run on the same trial, so its
   // replay can be requested as soon as the Scene shows that run.
@@ -207,9 +208,12 @@ async function showTrial(page: Page, path: string, row: StudioSavedEvaluationRow
   const segments = page.getByRole('region', { name: 'Shelf', exact: true })
     .getByRole('group', { name: 'Epochs', exact: true }).locator('[data-shelf-mark]');
   await expect(segments).toHaveCount(recorded.length);
-  for (const [index, { label, start, end }] of recorded.entries()) {
+  const opened = await page.request.get(projectPath);
+  expect(opened.ok(), await opened.text()).toBe(true);
+  const epochLabels = taskMemberLabels(await opened.json() as StudioProjectSnapshot, 'epochs');
+  for (const [index, { epoch, start, end }] of recorded.entries()) {
     const segment = segments.nth(index);
-    await expect(segment).toHaveAccessibleName(label);
+    await expect(segment).toHaveAccessibleName(epochLabels.get(epoch)!);
     expect(Number(await segment.getAttribute('data-start'))).toBeCloseTo(start * period, 9);
     expect(Number(await segment.getAttribute('data-end'))).toBeCloseTo(end * period, 9);
   }
@@ -346,7 +350,7 @@ async function runSavedEvaluation(page: Page, request: APIRequestContext, info: 
     body: JSON.stringify({ project: snapshot.project_id, revision, train: source.result, rows: reopened, analysis }),
     contentType: 'application/json',
   });
-  return { revision, replayPath, completed, single, finiteRow, fromCheckpoint, analysis };
+  return { revision, projectPath, replayPath, completed, single, finiteRow, fromCheckpoint, analysis };
 }
 
 test('authors selected saved Evaluate Model and Task inputs and repairs a refused edit', { tag: '@round' }, async ({ page, request }) => {
@@ -688,7 +692,7 @@ test('edits the checkpoint rule in the selected authored variant', async ({ page
   const before = await plan(initial.revision);
   await page.goto(`/?project=${project}`);
   await chooseStep(page, 'evaluate');
-  await pick(page.getByRole('combobox', { name: 'Variant', exact: true }), 'comparison');
+  await pick(page.getByRole('combobox', { name: 'Variant', exact: true }), 'Comparison');
   const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
   await reveal(page, 'Inspector');
   const kind = inspector.getByRole('combobox', { name: 'Checkpoint', exact: true });
@@ -715,7 +719,7 @@ test('edits the checkpoint rule in the selected authored variant', async ({ page
   expect(revised.rows.map(({ request_id }) => request_id)).toEqual(before.rows.map(({ request_id }) => request_id));
   await expect(kind).toHaveText('Every');
   await expect(inspector.getByRole('textbox', { name: 'From', exact: true })).toHaveValue('3');
-  await pick(page.getByRole('combobox', { name: 'Variant', exact: true }), 'base');
+  await pick(page.getByRole('combobox', { name: 'Variant', exact: true }), 'Baseline');
   await expect(kind).toHaveText('Last');
 });
 
@@ -889,7 +893,7 @@ test('authors and replays Evaluate from the selected stopped Train checkpoint', 
   await expect(checkpoint.getByRole('heading')).toHaveText(label);
 
   const plannedLabel = drawnRunLabel((await projection(saved.revision)).window_map!, evaluation.key);
-  const replay = await showTrial(page, projectPath + '/evaluate-replay', evaluation, plannedLabel, at);
+  const replay = await showTrial(page, projectPath, evaluation, plannedLabel, at);
   expectPositionSamples(replayPosition(replay).samples);
   await info.attach('stopped-checkpoint-evaluation', {
     body: JSON.stringify({ revision: saved.revision, source: train, evaluation, receipt: replay.receipt }),
@@ -898,7 +902,7 @@ test('authors and replays Evaluate from the selected stopped Train checkpoint', 
 });
 
 test('saved document Evaluate replays authenticated trials and checkpoints in the Scene', { tag: '@round' }, async ({ page, request, studio }, info) => {
-  const { revision, replayPath, completed, single, finiteRow, fromCheckpoint, analysis } =
+  const { revision, projectPath, replayPath, completed, single, finiteRow, fromCheckpoint, analysis } =
     (await runSavedEvaluation(page, request, info, studio.home))!;
   const drawn = (key: StudioSavedEvaluationRow['key']) => drawnRunLabel(completed.window_map!, key);
   const conditions = single.filter(({ key }) => key.step === 'conditions');
@@ -967,7 +971,7 @@ test('saved document Evaluate replays authenticated trials and checkpoints in th
   await expect(page.getByRole('tabpanel', { name: 'Scene', exact: true })).toBeFocused();
   await expect(footer(page).getByRole('slider', { name: 'Playback Position' })).toBeVisible();
   await scanStudio(page, info, 'evaluate-scene');
-  const replayRow = (row: StudioSavedEvaluationRow) => showTrial(page, replayPath, row, drawn(row.key));
+  const replayRow = (row: StudioSavedEvaluationRow) => showTrial(page, projectPath, row, drawn(row.key));
   const replays = new Map<string, StudioTrialReplayResponse>();
   for (const row of single) {
     const replay = await replayRow(row);

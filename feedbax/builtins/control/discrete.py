@@ -56,7 +56,7 @@ class IntegratorDiscrete(Component):
     config: ClassVar[type[BaseModel]] = _IntegratorDiscreteConfig
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"input": PortType(dtype="vector")}, outputs={"output": PortType(dtype="vector")}
+        inputs={"input": PortType(label="Input", dtype="vector")}, outputs={"output": PortType(label="Output", dtype="vector")}
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         output_prototype_fn=partial(_control_output_prototype, port="input"),
@@ -124,7 +124,7 @@ class UnitDelay(Component):
     config: ClassVar[type[BaseModel]] = _UnitDelayConfig
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"input": PortType(dtype="vector")}, outputs={"output": PortType(dtype="vector")}
+        inputs={"input": PortType(label="Input", dtype="vector")}, outputs={"output": PortType(label="Output", dtype="vector")}
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         output_prototype_fn=partial(_control_output_prototype, port="input"),
@@ -188,7 +188,7 @@ class ZeroOrderHold(Component):
     config: ClassVar[type[BaseModel]] = _ZeroOrderHoldConfig
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"input": PortType(dtype="vector")}, outputs={"output": PortType(dtype="vector")}
+        inputs={"input": PortType(label="Input", dtype="vector")}, outputs={"output": PortType(label="Output", dtype="vector")}
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         output_prototype_fn=partial(_control_output_prototype, port="input"),

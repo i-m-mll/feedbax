@@ -9,7 +9,7 @@ from typing import Annotated, Any, Literal, Protocol
 from pydantic import Field, JsonValue, StringConstraints, TypeAdapter, field_validator, model_validator
 
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA, check_analysis_labels
-from feedbax.contracts.artifact_custody import CONTENT_TREE_REF_PREFIX, ContentTreeRef
+from feedbax.contracts.artifact_custody import ContentTreeRef
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.loaded_model import ImportedModelSource, LoadedModelAsset
 from feedbax.contracts.model_checkpoint import SemanticModelEncoding
@@ -140,7 +140,7 @@ class LoadedModelDocument(StrictModel):
         return ImportedModelSource(
             kind="imported",
             model=self.model_revision.lower(),
-            weights=ContentTreeRef(tree_id=f"{CONTENT_TREE_REF_PREFIX}{descriptor.sha256}", descriptor=descriptor),
+            weights=ContentTreeRef(descriptor=descriptor),
             encoding=SemanticModelEncoding(descriptor_sha256=self.encoding_sha256),
         )
 

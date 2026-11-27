@@ -94,8 +94,8 @@ class _ReadoutSettings(BaseModel):
 
 
 def _readout(
-    model: Annotated[Graph, ModelPort()], params: _ReadoutSettings,
-) -> Annotated[Dataset, DatasetOutput("weights", DatasetPort(schema_ids=("test.readout.v1",)))]:
+    model: Annotated[Graph, ModelPort(label="Model")], params: _ReadoutSettings,
+) -> Annotated[Dataset, DatasetOutput("weights", DatasetPort(schema_ids=("test.readout.v1",)), label="Weights")]:
     assert model.input_arrays["target_pos"] == ((2,), "float64")
     assert any((wire.recurrent_initializer or {}).get("dtype") == "float64" for wire in model.wires)
     return Dataset.from_arrays({

@@ -17,7 +17,6 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.checkpoint_publication import checkpoint_model_objects, model_product, read_retained_checkpoint
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.method_checkpoint import method_checkpoint_files
-from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
 
 
 def _publication_files(publication: dict) -> dict[str, tuple[str, int]]:
@@ -43,27 +42,19 @@ def retain_checkpoint(
     )
 
 
-def checkpoint_producer(launch: BoundStudioTrainingJobInput) -> RequestObject:
-    canonical = launch.canonical_request
-    if canonical is None:
-        raise ValueError("Checkpoint lacks its canonical Train request")
-    return RequestObject(id=launch.request_id, object=canonical.request, documents=canonical.documents)
-
-
 def retain_checkpoint_model(
     store: ImmutableArtifactBlobProvider, checkpoint: PublishedTrainingCheckpoint, publication: dict,
     evidence: CheckpointPublicationSource, producer: RequestObject,
 ) -> Product:
     manifest, _ = read_retained_checkpoint(store, evidence, producer)
     files = _publication_files(publication)
-    members = method_checkpoint_files(checkpoint.checkpoint_root, checkpoint.pointer, include_extra=False)
-    for relative, ref in members.items():
-        if relative.as_posix() == checkpoint.pointer.manifest_relative_path:
+    members = method_checkpoint_files(checkpoint.checkpoint_root, checkpoint.pointer, include_extra=False, model_store=store)
+    for path, ref in members.items():
+        if path == checkpoint.checkpoint_root / checkpoint.pointer.manifest_relative_path:
             continue
-        path = checkpoint.checkpoint_root / relative
         if files.get(path.relative_to(store.root).as_posix()) != (ref.sha256, ref.size_bytes):
             raise ValueError("Checkpoint model object is absent from the exact Host evidence")
-        store._store_file(path, sha256=ref.sha256, size_bytes=ref.size_bytes)
+        store.verify_object(ref)
     return model_product(manifest)
 
 
@@ -93,7 +84,7 @@ def bind_managed_inputs(
         coordinates=(reference.select.batch,), project=project,
     )
     (publication,) = binding["checkpoint_selection"]["members"]
-    producer = checkpoint_producer(launch)
+    producer = launch.request
     with store._exclusive_lock():
         evidence = retain_checkpoint(store, checkpoint, publication)
         product = retain_checkpoint_model(store, checkpoint, publication, evidence, producer)

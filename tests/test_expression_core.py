@@ -488,6 +488,7 @@ def test_plugin_state_is_a_pytree_and_run_randomness_uses_the_run_key():
             FunctionInfo(
                 id="demo.counter",
                 signature="counter()",
+                label="Counter",
                 display_class=FunctionClass.MATH,
                 min_args=0,
                 max_args=0,
@@ -504,6 +505,7 @@ def test_plugin_state_is_a_pytree_and_run_randomness_uses_the_run_key():
             FunctionInfo(
                 id="demo.run_random",
                 signature="run_random()",
+                label="Run draw",
                 display_class=FunctionClass.MATH,
                 min_args=0,
                 max_args=0,
@@ -521,9 +523,19 @@ def test_plugin_state_is_a_pytree_and_run_randomness_uses_the_run_key():
     second, _ = step(inputs, state)
     assert (float(first.value), float(second.value)) == (0.0, 1.0)
     run_random = compiled("demo.run_random()", site(), registry)
+    assert registry.definitions()[0].label == "Counter"
     assert evaluate(run_random, Inputs((), {}, run, a)) == evaluate(
         run_random, Inputs((), {}, run, b)
     )
+
+
+@pytest.mark.parametrize("label", [{}, {"label": "  "}])
+def test_plugin_cannot_declare_an_expression_function_without_a_label(label):
+    with pytest.raises(ValidationError, match="label"):
+        FunctionInfo(
+            id="demo.hidden", signature="hidden()", display_class=FunctionClass.MATH,
+            min_args=0, max_args=0, **label,
+        )
 
 
 def test_draws_pair_by_field_and_written_order(functions):

@@ -17,6 +17,7 @@ import jax.numpy as jnp
 import mujoco
 import numpy as np
 
+from feedbax.contracts.artifact_custody import PortableContentObjectRef
 from feedbax.compiler import GraphDocument, compile_graph
 from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.acausal import AcausalGraphSpec
@@ -83,7 +84,7 @@ def spatial_interior(provider):
     return AcausalGraphSpec.model_validate(
         {
             "physical_domain": "spatial_multibody",
-            "mujoco_asset": {"asset": asset.model_dump(), "effector_site": "tip"},
+            "mujoco_asset": {"asset": PortableContentObjectRef.from_ref(asset).model_dump(), "effector_site": "tip"},
             "solver": {"solver_type": "mujoco", "dt": DT},
             "nodes": {
                 "drive": {

@@ -82,7 +82,7 @@ def declare_variants(paths, project, revision):
     saved = load_text_project(root)
     assert saved.revision == revision and saved.project.sweep is None
     updated = saved.project.model_copy(update={
-        "sweep": Sweep.model_validate({"rows": {"base": {}, "compare": {"from": "base"}}}),
+        "sweep": Sweep.model_validate({"rows": {"base": {"label": "Baseline"}, "compare": {"from": "base", "label": "Comparison"}}}),
     })
     authored = dump_text_project(updated, saved.configuration)
     for name in ("variants/base.json", "variants/compare.json", saved.declaration):

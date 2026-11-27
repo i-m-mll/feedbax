@@ -16,7 +16,7 @@ from feedbax.contracts.manifest import canonical_manifest_path
 from feedbax.contracts.request_refs import ContentRef, ProductRef, UpdateSeriesMember, is_synthesized_model_product
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.persistence.checkpoint_selection import verify_dependency_files
-from feedbax.host.model_checkpoint_input import checkpoint_producer, retain_checkpoint, retain_checkpoint_model
+from feedbax.host.model_checkpoint_input import retain_checkpoint, retain_checkpoint_model
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.array_container import open_array_container
 from feedbax.persistence.effective_success import SuccessView
@@ -24,10 +24,10 @@ from feedbax.persistence.evaluation_subject import (
     read_terminal_train_subject, subject_tree, verify_initial_evaluation_states,
 )
 from feedbax.persistence.canonical_evaluate import (
-    BoundEvaluationJobInput, RolloutParameters, evaluation_checkpoint_coordinates,
-    exact_evaluation_subject, states_product, states_ref, verify_evaluation_receipt,
+    BoundEvaluationJobInput, evaluation_checkpoint_coordinates,
+    exact_evaluation_subject, read_resolved_evaluation, states_product, states_ref, verify_evaluation_receipt,
 )
-from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
+from feedbax.persistence.canonical_train import StoredTrainBinding
 from feedbax.persistence.evidence import read_execution_evidence, release_staged_evidence, verify_execution_replay
 
 
@@ -53,12 +53,12 @@ def publish_evaluate_success(
             manifest_object = existing.receipt.evaluation_manifest
             if manifest_object is None:
                 raise ValueError("Published Evaluate attempt lacks its accepted worker receipt")
-        manifest, subject = verify_evaluation_receipt(
+        manifest, params, subject = verify_evaluation_receipt(
             root, attempt=attempt, request_id=request_id, project=project, receipt=worker_receipt, binding=binding,
             manifest_object=manifest_object,
         )
         if (
-            manifest.metadata["canonical_request"] != launch.canonical_request.request.model_dump(mode="json")
+            manifest.request != launch.canonical_request.request
             or subject != launch.canonical_request.subject
         ):
             raise ValueError("Evaluate receipt differs from its admitted canonical request")
@@ -85,7 +85,7 @@ def publish_evaluate_success(
         if isinstance(subject, ContentRef):
             from feedbax.persistence.canonical_evaluate import initial_evaluation_references
 
-            verify_initial_evaluation_states(store, manifest, initial_evaluation_references(decoded))
+            verify_initial_evaluation_states(store, manifest, initial_evaluation_references(decoded), params)
             replicas = manifest.loaded_model.replicas if manifest.loaded_model else ("0",)
             require_evaluation_coverage(computation, tuple(rollout_slot(None, replica) for replica in replicas))
             _, bindings = view.bind(request, origins={})
@@ -147,22 +147,16 @@ def publish_evaluate_success(
         if terminal_checkpoint is None:
             verify_dependency_files(binding)
             exact_evaluation_subject(subject, binding, verify_metrics=True)
-        resolved = manifest.metadata.get("effective_binding")
         value = EvaluationSubjectValue(
             axis="update" if isinstance(subject, ProductRef) and isinstance(subject.select, UpdateSeriesMember) else "checkpoint",
-            requested=coordinates, gaps=selected.get("gaps", ()), resolved=resolved,
+            requested=coordinates, gaps=selected.get("gaps", ()), resolved=read_resolved_evaluation(store, manifest),
         )
-        if value.resolved is not None and value.resolved.digest() != manifest.metadata.get("effective_binding_sha256"):
-            raise ValueError("Evaluate resolved-input digest differs from its worker receipt")
-        if value.resolved is None and "effective_binding_sha256" in manifest.metadata:
-            raise ValueError("Evaluate receipt has a digest without resolved inputs")
         members = value.resolved.members if value.resolved is not None else ()
         require_evaluation_coverage(computation, tuple(
             rollout_slot(item.coordinate, replica)
             for item in members
             for replica in item.replica_ids or ("0",)
         ))
-        params = RolloutParameters.model_validate(decoded.spec.params)
         observed = [item.coordinate for item in value.resolved.members] if value.resolved else []
         with (
             store.open_owned_object(states.object_ref) as path,
@@ -257,10 +251,9 @@ def _files(publication: dict) -> dict[str, tuple[str, int]]:
 
 
 def _producer(store: ImmutableArtifactBlobProvider, publication: dict, ref: ContentObjectRef) -> RequestObject:
-    launch = BoundStudioTrainingJobInput.model_validate_json(store.get_object(ref))
-    if (
-        launch.canonical_request is None or launch.request_id != publication["request_id"]
-        or launch.project_id != publication["project_id"] or launch.manifest_root != store.root
+    binding = StoredTrainBinding.model_validate_json(store.get_object(ref))
+    if (binding.request_id, binding.project_id, str(store.root)) != (
+        publication["request_id"], publication["project_id"], publication["manifest_root"],
     ):
         raise ValueError("Checkpoint lacks its canonical Train request")
-    return checkpoint_producer(launch)
+    return binding.request

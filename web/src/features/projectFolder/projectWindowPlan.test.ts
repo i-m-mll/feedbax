@@ -10,7 +10,7 @@ it('counts a step\'s chosen runs only, so a step whose chosen runs all succeeded
   const saved: StudioSavedTrainRuns = {
     revision: '0'.repeat(64), rows: [],
     window_map: {
-      variants: ['base'],
+      variants: [{ id: 'base', label: 'Base' }],
       steps: [{ variant: 'base', step_id: 'evaluate', label: 'Evaluate', kind: 'evaluate', group: null, document_ids: {}, inputs: [],
         status_counts: { succeeded: 2, not_chosen: 1 } }],
       rows: [row('a', 'succeeded'), row('b', 'not_chosen'), row('c', 'succeeded')],
@@ -32,7 +32,7 @@ it('records an Evaluate run\'s trials, replicates and attempt times from its res
   const saved: StudioSavedTrainRuns = {
     revision: '0'.repeat(64), rows: [],
     window_map: {
-      variants: ['base'],
+      variants: [{ id: 'base', label: 'Base' }],
       steps: [{ variant: 'base', step_id: 'evaluate', label: 'Evaluate', kind: 'evaluate', group: null, document_ids: {}, inputs: [],
         status_counts: { succeeded: 1 } }],
       rows: [{ key, name: 'default', label: 'default', status: 'succeeded', coordinates: {} }],

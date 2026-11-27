@@ -105,11 +105,7 @@ def test_frozen_and_rule_lookup_require_the_same_exact_ordered_binding(tmp_path,
     assert content.read_success(case.original.ref) == case.original
 
     target = store.object_path(
-        ContentObjectRef(
-            object_id=f"content-object://sha256/{changed_content.content.sha256}",
-            sha256=changed_content.content.sha256,
-            size_bytes=changed_content.content.size,
-        )
+        ContentObjectRef((changed_content.content.sha256, changed_content.content.size))
     )
     with writable_store_object(target):
         target.write_bytes(b"x" * changed_content.content.size)

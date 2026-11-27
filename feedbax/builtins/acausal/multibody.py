@@ -30,9 +30,10 @@ _PRESENTATION_SOURCES = (
 _FRAME_ACROSS_VARS = ("x", "y", "theta", "vx", "vy", "omega")
 
 
-def _frame_port(name: str) -> AcausalPort:
+def _frame_port(name: str, label: str) -> AcausalPort:
     return AcausalPort(
         name=name,
+        label=label,
         domain=Domain.PLANAR_MULTIBODY,
         across_vars=_FRAME_ACROSS_VARS,
         through_var="wrench",
@@ -61,8 +62,8 @@ class PlanarLink(AcausalElement, ComponentOwner):
         com_y: float = 0.0,
     ):
         super().__init__(name=name)
-        self.ports["proximal"] = _frame_port("proximal")
-        self.ports["distal"] = _frame_port("distal")
+        self.ports["proximal"] = _frame_port("proximal", "Proximal")
+        self.ports["distal"] = _frame_port("distal", "Distal")
         self.params[f"{name}.length"] = length
         self.params[f"{name}.mass"] = mass
         self.params[f"{name}.com"] = com
@@ -90,8 +91,8 @@ class RevoluteJoint(AcausalElement, ComponentOwner):
         frame_offset: list[float] | None = None,
     ):
         super().__init__(name=name)
-        self.ports["parent"] = _frame_port("parent")
-        self.ports["child"] = _frame_port("child")
+        self.ports["parent"] = _frame_port("parent", "Parent")
+        self.ports["child"] = _frame_port("child", "Child")
         self.params[f"{name}.damping"] = damping
         self.params[f"{name}.rest_angle"] = rest_angle
         self.params[f"{name}.stiffness"] = stiffness
@@ -111,7 +112,7 @@ class WorldFrame(AcausalElement, ComponentOwner):
 
     def __init__(self, name: str):
         super().__init__(name=name)
-        self.ports["frame"] = _frame_port("frame")
+        self.ports["frame"] = _frame_port("frame", "Frame")
         self.element_type = "world_frame"
 
 
@@ -123,8 +124,8 @@ class Anchor(AcausalElement, ComponentOwner):
 
     def __init__(self, name: str, frame: str = "", world_frame: str = "world.frame"):
         super().__init__(name=name)
-        self.ports["world"] = _frame_port("world")
-        self.ports["frame"] = _frame_port("frame")
+        self.ports["world"] = _frame_port("world", "World")
+        self.ports["frame"] = _frame_port("frame", "Frame")
         self.element_type = "anchor"
 
 

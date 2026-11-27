@@ -111,3 +111,58 @@ def test_model_address_canonical_text_distinguishes_a_port_and_field_path() -> N
         ModelAddress.from_text(address.to_text().replace(",0]", ",true]"))
     with pytest.raises(ValidationError, match="document"):
         ModelAddress.from_text(address.to_text().replace(',"element"', ',"document":"model","element"'))
+
+
+@pytest.mark.parametrize("x64", [False, True])
+def test_saved_numeric_constant_uses_model_precision(tmp_path: Path, x64: bool) -> None:
+    import jax
+    import numpy as np
+
+    from feedbax.application.composition import load_application
+    from feedbax.contracts.task_document import StoredTaskDocument
+    from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
+
+    # An integral spelling is what the canonical writer emits for a real unit.
+    # The explicitly typed integer and the boolean must still reach consumers as such.
+    fields = {"unit": {"value": [1.0]}, "count": {"value": [2], "dtype": "int32"}, "flag": {"value": [True]}}
+    model = StoredModelDocument.model_validate({
+        "step_seconds": "0.01 s",
+        "ports": {"outputs": {key: {"label": key, "type": {}} for key in fields}},
+        "interior": {
+            "components": {
+                key: {"kind": "leaf", "label": key, "type": "feedbax.Constant", "fields": value}
+                for key, value in fields.items()
+            },
+            "wires": {f"wire-{key}": {
+                "source": {"owner": "component", "component": key, "port": "output"},
+                "target": {"owner": "outputs", "port": key},
+            } for key in fields},
+        },
+    })
+    project = Project(documents={"sources": RootDocument(
+        schema=STORED_MODEL_DOCUMENT_SCHEMA_ID, label="Sources", payload=model.model_dump(mode="json"),
+    )}, steps={})
+    configuration = ProjectConfiguration(project="sources", store="results")
+    for name, content in dump_text_project(project, configuration).items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    bundle = load_application().bundle
+    saved = load_text_project(tmp_path).project.documents["sources"]
+    model = StoredModelDocument.model_validate(saved.payload).lower(bundle.components)
+    task = StoredTaskDocument.model_validate({
+        "id": "sample", "variables": {}, "signals": {},
+        "epochs": {"sample": {"label": "Sample", "end": {"kind": "length", "length": "1 st"}}},
+    }).lower()
+    with jax.enable_x64(x64):
+        prepared = compile_trial_execution(
+            model, task, bundle.components, bundle.expression_functions, python_tasks=bundle.python_tasks,
+        )
+        assert isinstance(prepared, PreparedTrialExecution), prepared
+        graph = prepared.executable.graph
+        key = jax.random.key(0)
+        result, _, _ = graph.rollout_with_trace({}, graph.init_state(key=key), key=key, n_steps=1, trace=())
+    expected = {"unit": (1, np.float64 if x64 else np.float32), "count": (2, np.int32), "flag": (True, np.bool_)}
+    for name, (value, dtype) in expected.items():
+        assert result[name].dtype == np.dtype(dtype)
+        np.testing.assert_array_equal(result[name], [[value]])

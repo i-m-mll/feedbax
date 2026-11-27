@@ -85,7 +85,8 @@ def test_evaluate_selects_a_validation_family_after_crossing_a_listed_set_family
         "label": "Loads", "schema": SET_DOCUMENT_SCHEMA_ID,
         "payload": {"entries": {"shift": _shift_entry(1)}},
     }
-    raw["steps"]["train"]["set_fields"] = {"case": {"axis": {"set": "bank"}, "sampling": {"kind": "listed"}}}
+    for step in ("train", "baseline"):
+        raw["steps"][step]["set_fields"] = {"case": {"axis": {"set": "bank"}, "sampling": {"kind": "listed"}}}
     params = raw["steps"]["baseline"]["base"]["inline"]["params"]
     params["trial_set"] = {"kind": "conditions", "ids": ["reach"]}
     params["variation"] = [{"op": "replace", "path": "task.epochs.hold.end.length", "value": "6 st"}]
