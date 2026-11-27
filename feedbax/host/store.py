@@ -32,7 +32,8 @@ from feedbax.persistence.checkpoint_selection import (
 from feedbax.persistence.completion import CompletionFileError, train_source_slots, verify_completion_files
 from feedbax.host.deferred_reuse import DEFERRED_REUSE_SCHEMA, DeferredAdmissions
 from feedbax.host.plan_history import advance_plan, plan_ref_key
-from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, TRAINING_ENTRYPOINT, TERMINAL_STATES, HostError, TerminalReuse, can_resume_attempt
+from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, TRAINING_ENTRYPOINT, TERMINAL_STATES, HostError, can_resume_attempt
+from feedbax.host.records import TerminalReuse
 from feedbax.persistence.store_damage import inspect_without_recording
 
 

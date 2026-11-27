@@ -17,7 +17,8 @@ from feedbax.contracts.execution_target import attempt_target
 from feedbax.contracts.request_refs import BestRank
 from feedbax.persistence.checkpoint_selection import requested_checkpoint_selection
 from feedbax.host.live_evaluate import PLACEMENT_EVENT
-from feedbax.host.protocol import DeferredReuse, HostError, LIGHT_ENTRYPOINT, MANAGED_ENTRYPOINTS
+from feedbax.host.protocol import HostError, LIGHT_ENTRYPOINT, MANAGED_ENTRYPOINTS
+from feedbax.host.records import DeferredReuse
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
 from feedbax.persistence.store_damage import inspect_without_recording

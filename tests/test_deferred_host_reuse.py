@@ -19,7 +19,8 @@ from feedbax.contracts.request_identity import encode_request
 from feedbax.contracts.request_refs import ContentRef, InputMember, ProductRef
 from feedbax.contracts.request_specs import AnalysisRequestSpec, RenderRequestSpec, ReportRequestSpec
 from feedbax.dataset import Dataset, Variable
-from feedbax.host.protocol import AdmissionItem, DeferredReuse, Edge, Job, Launch, LIGHT_ENTRYPOINT
+from feedbax.host.protocol import Edge, Job, Launch, LIGHT_ENTRYPOINT
+from feedbax.host.records import AdmissionItem, DeferredReuse
 from feedbax.host.store import Store
 from feedbax.host.light_jobs import AdmittedDeclaration, LightDelivery
 from feedbax.plugins.declarations import DistributionSource
