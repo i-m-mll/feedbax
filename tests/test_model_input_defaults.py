@@ -1,26 +1,35 @@
 from copy import deepcopy
+from dataclasses import replace
 
 import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from pydantic import BaseModel
 
 from feedbax.application.composition import load_application
 from feedbax.contracts.loaded_model import ImportedModelSource, encode_imported_model_document
 from feedbax.contracts.manifest import OverridePatch
+from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.model_input import encode_document_input
 from feedbax.contracts.project import Project
+from feedbax.contracts.effective_success import Product
+from feedbax.contracts.request_refs import ContentRef
 from feedbax.contracts.rollout import RolloutParameters
 from feedbax.contracts.task_document import StoredTaskDocument, TaskDocument
 from feedbax.contracts.training import lower_stored_trial_documents
 from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
-from feedbax.host.evaluate_worker import _prepare_initial_rollout, _prepare_model_rollout
+from feedbax.execution.trial_execution import sample_evaluation_trials
+from feedbax.host.evaluate_worker import _prepare_initial_rollout, _prepare_model_rollout, _prepare_stored_rollout
 from feedbax.host.model_checkpoint import ModelParameterLayout, SemanticModelSlot, SemanticModelWriter
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput, bind_canonical_train, resolve_training_request_binding
 from feedbax.planner.project_plan import compile_project
+from feedbax.plugins.declarations import DistributionSource, callable_declaration
 from feedbax.tasks.document import TaskParameters
+from feedbax.training.methods import TrainingMethodRegistry, TrainingState, training_method
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_stored_train_payload, managed_train_project
 
 
@@ -191,3 +200,140 @@ def test_saved_model_weights_follow_the_evaluating_tasks_input(train_driven, tmp
         np.testing.assert_array_equal(readout(replay.graph), readout(saved))
         np.testing.assert_array_equal(trace(replay.paired, replay.graph), expected)
         assert tuple(value.field for value in replay.layout.values) == names
+
+
+class _DriverSettings(BaseModel):
+    port: str = "target_pos"
+
+
+def _init_driver(settings, model, key):
+    return TrainingState(model)
+
+
+@training_method(
+    key="test.input_driver", label="Input driver", settings=_DriverSettings, init=_init_driver,
+    driven_inputs=lambda settings: (settings.port,),
+)
+def _drive_input(state, context):
+    return state, {}
+
+
+@pytest.fixture
+def driven_port_project():
+    methods = TrainingMethodRegistry()
+    methods.register_declaration(
+        _drive_input, callable_declaration(_drive_input), key="test.input_driver",
+        source=DistributionSource("test", "test", "0"),
+    )
+    registry = replace(load_application().bundle, training_methods=methods)
+    raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    train = raw["steps"]["train"]["base"]["inline"]
+    train.update(method="test.input_driver", settings={})
+    documents = train["trial_documents"]
+    model = raw["documents"][documents["model"]["document"]]["payload"]
+    port = model["ports"]["inputs"]["target_pos"]
+    port.update(label="Target position", default={"value": [0.08, 0.03]})
+    task = raw["documents"][documents["task"]["document"]]["payload"]
+    task["epochs"]["move"]["end"]["length"] = "4 st"
+    task["fixed_steps"] = 4
+    signal = task["signals"].pop("target_pos")
+    return registry, raw, train, task, port, signal
+
+
+@pytest.mark.parametrize(("failure", "reason"), [
+    ("missing", "'absent', which the Model does not have"),
+    ("no-default", "'Target position', which needs a default"),
+    ("task-signal", "both drive Model input 'Target position'"),
+])
+def test_input_driver_refusals_appear_on_the_train_method(driven_port_project, failure, reason, tmp_path):
+    registry, raw, train, task, port, signal = driven_port_project
+    if failure == "missing":
+        train["settings"] = {"port": "absent"}
+    elif failure == "no-default":
+        del port["default"]
+    else:
+        task["signals"]["target_pos"] = signal
+    plan = compile_project(Project.model_validate(raw), training_methods=registry.training_methods)
+    (run,) = plan.runs
+    assert run.admission_problem.path == "/method" and reason in run.admission_problem.detail
+    with pytest.raises(ValueError, match=r"^/method: Input driver"):
+        bind_canonical_train(
+            run.request_id, plan.requests[run.request_id], plan.documents, ImmutableArtifactBlobProvider(tmp_path),
+            registries=registry,
+        )
+
+
+def test_method_driven_input_defaults_overrides_and_native_evaluate(driven_port_project, tmp_path):
+    registry, raw, _, task_payload, _, signal = driven_port_project
+    raw["steps"]["check"] = managed_evaluation_step("train")
+    plan = compile_project(Project.model_validate(raw), training_methods=registry.training_methods)
+    assert not plan.diagnostics and not any(run.admission_problem for run in plan.runs), plan.diagnostics
+    train = next(run for run in plan.runs if run.key.step == "train")
+    store = ImmutableArtifactBlobProvider(tmp_path)
+    spec, canonical = bind_canonical_train(
+        train.request_id, plan.requests[train.request_id], plan.documents, store, registries=registry,
+    )
+    launch = BoundStudioTrainingJobInput(
+        project_id="driven", request_id=train.request_id, canonical_request=canonical, spec=spec, manifest_root=store.root,
+    )
+    bound = resolve_training_request_binding(launch, registries=registry)
+    driven = bound.trial.realize()
+    assert isinstance(driven, PreparedTrialExecution), driven
+    assert "target_pos" in driven.executable.graph.input_shapes
+    assert "target_pos" not in dict(driven.execution.input_bindings)
+    assert spec.trial_documents.task is not None
+
+    def compile_task(task):
+        paired = compile_trial_execution(
+            spec.trial_documents.model, task, registry.components, registry.expression_functions,
+            python_tasks=registry.python_tasks, objective=spec.trial_documents.objective,
+        )
+        assert isinstance(paired, PreparedTrialExecution), paired
+        return paired
+
+    constant = compile_task(spec.trial_documents.task)
+    signal["cells"]["move"]["value"] = "[0.4, 0.15]"
+    task_payload["signals"]["target_pos"] = signal
+    supplied = compile_task(StoredTaskDocument.model_validate(task_payload).lower())
+    key = jax.random.key(731)
+    trials = spec.trial_documents.task.condition_ids[:1]
+
+    def readout(graph):
+        return graph.nodes["readout"].layer.weight
+
+    def weights(paired):
+        graph = paired.executable.graph
+        learned = jnp.linspace(-0.25, 0.75, readout(graph).size).reshape(readout(graph).shape)
+        return eqx.tree_at(readout, graph, learned)
+
+    def rollout(paired, graph, overrides=None):
+        plant = graph.nodes["plant"].state_index
+        samples, keys = sample_evaluation_trials(paired.execution.task, TaskParameters(), key=key, trial_ids=trials)
+        retained, history, observations = paired.execution.execute_batch(
+            graph, samples, keys, input_overrides=overrides,
+            capture_state=lambda state, _: {"position": state.get(plant).effector.pos},
+        )
+        assert paired.objective is not None and history is not None
+        loss = paired.objective.evaluate(retained, observations, run_key=key, trial_keys=keys).loss
+        return history["position"], loss
+
+    trained = weights(driven)
+    expected, _ = rollout(constant, weights(constant))
+    np.testing.assert_array_equal(rollout(driven, trained)[0], expected)
+    override = jnp.broadcast_to(jnp.array([0.4, 0.15]), (1, 4, 2))
+    np.testing.assert_array_equal(rollout(driven, trained, {"target_pos": override})[0], rollout(supplied, weights(supplied))[0])
+    assert np.linalg.norm(jax.grad(lambda value: rollout(driven, trained, {"target_pos": value})[1])(override)) > 0
+
+    writer = SemanticModelWriter.for_graph(driven.executable.resolved.graph, store, registry.components)
+    assert writer is not None
+    published = writer.publish_to(
+        store, (trained,), templates=(driven.executable.graph,), replica_ids=("0",), root_id="learned", root_kind="logical-ref",
+    )
+    descriptor = published.tree.descriptor
+    product = Product(name="model", content=ContentRef(
+        sha256=descriptor.sha256, size=descriptor.size_bytes, media_type=MODEL_TREE_MEDIA_TYPE, tree=True,
+    ), descriptor=published.encoding.model_dump(mode="json"))
+    replay = _prepare_stored_rollout(store, product, spec, RolloutParameters(seed=731, trials=trials), 1, registry=registry)
+    assert "target_pos" not in replay.graph.input_ports
+    np.testing.assert_array_equal(readout(replay.graph), readout(trained))
+    np.testing.assert_array_equal(rollout(replay.paired, replay.graph)[0], expected)

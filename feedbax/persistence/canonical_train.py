@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from feedbax.execution.trial_resolution import ResolvedTrialExecution
     from feedbax.persistence.train_job import TrainJobEntry
     from feedbax.application.bundle import ApplicationRegistryBundle
-    from feedbax.training.methods import RegisteredTrainingMethod
+    from feedbax.training.methods import RegisteredTrainingMethod, TrainingInputDriver
     from pydantic import BaseModel
 
 
@@ -203,7 +203,7 @@ def _decode_train(
 
 
 def _resolve_trial(
-    documents: TrialDocuments, registries: ApplicationRegistryBundle,
+    documents: TrialDocuments, registries: ApplicationRegistryBundle, *, input_driver: TrainingInputDriver | None = None,
 ) -> ResolvedTrialExecution:
     from feedbax.execution.trial_resolution import resolve_trial_execution
 
@@ -211,16 +211,24 @@ def _resolve_trial(
         documents.model, documents.task_source,
         registries.components, registries.expression_functions,
         python_tasks=registries.python_tasks, objective=documents.objective,
-        input_bindings=documents.input_bindings,
+        input_bindings=documents.input_bindings, input_driver=input_driver,
     )
     if isinstance(paired, tuple):
         problem = paired[0]
-        raise ValueError("/trial_documents/" + "/".join(map(str, problem.path)) + ": " + problem.reason)
+        path = problem.path if problem.path[:1] == ("method",) else ("trial_documents", *problem.path)
+        raise ValueError(f"{pointer(path)}: {problem.reason}")
     if problem := model_owner_problem(paired.graph.graph, "checkpoint", registries.components):
         address = paired.lowered.source_address(pointer(problem.path))
         path = ("trial_documents", "model", *address.stored_path()) if address is not None else problem.path
         raise ValueError(f"{pointer(path)}: {problem.reason}")
     return paired
+
+
+def train_input_driver(
+    spec: DocumentTrainingRequestSpec, registries: ApplicationRegistryBundle,
+) -> TrainingInputDriver | None:
+    _, method, settings = normalize_train_method(spec, registries.training_methods)
+    return method.input_driver(settings)
 
 
 def bind_canonical_train(
@@ -239,10 +247,10 @@ def bind_canonical_train(
         return raw
 
     request, checkpoint, imported_model, model = _decode_train(request_id, data, read_document)
-    spec, _, _ = normalize_train_method(request, registries.training_methods)
+    spec, method, settings = normalize_train_method(request, registries.training_methods)
     if spec != request:
         raise ValueError("Train request must carry the resolved method key and normalized settings.")
-    _resolve_trial(spec.trial_documents, registries)
+    _resolve_trial(spec.trial_documents, registries, input_driver=method.input_driver(settings))
     model_receipt = None
     if model is not None:
         from feedbax.persistence.effective_success import SuccessView
@@ -281,6 +289,7 @@ class VerifiedTrainBinding:
     trial: ResolvedTrialExecution
     method: RegisteredTrainingMethod
     settings: BaseModel
+    input_driver: TrainingInputDriver | None
 
 
 def _verify_train_request(
@@ -351,4 +360,6 @@ def resolve_training_request_binding(
         launch.spec.model_dump(mode="json")
     ):
         raise ValueError("Installed Train method key or settings differ from the bound request.")
-    return VerifiedTrainBinding(files, _resolve_trial(expected.trial_documents, registries), method, settings)
+    driver = method.input_driver(settings)
+    trial = _resolve_trial(expected.trial_documents, registries, input_driver=driver)
+    return VerifiedTrainBinding(files, trial, method, settings, driver)
