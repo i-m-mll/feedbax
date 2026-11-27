@@ -49,12 +49,14 @@ from feedbax.contracts.rollout import (
     STATES_SCHEMA as STATES_SCHEMA,
     RolloutParameters as RolloutParameters,
     authored_variation,
+    resolve_trial_ids,
     rollout_objective_sha256,
 )
 from feedbax.contracts.semantic_values import model_state_address, semantic_key
 from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.contracts.trial_clock import TrialMeanSelection
 from feedbax.contracts.trial_record import StudioTrialReplayResponse, TrialAggregate, TrialRecords
+from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
 from feedbax.persistence.evaluation_trial_records import read_linear_state_track, read_trial_layout, read_trial_record
 from feedbax.persistence.checkpoint_selection import selected_coordinates
 from feedbax.persistence.best_selection import completion_score
@@ -239,6 +241,49 @@ def initial_evaluation_provenance(refs: dict[str, ContentRef]) -> Provenance:
     ])
 
 
+def recorded_rollout_trials(binding: ResolvedRolloutBinding | None) -> tuple[str, ...]:
+    """Return the ordered trials shared by the observed members of a verified rollout."""
+    if binding is None:
+        return ()
+    trials = binding.members[0].trials
+    if not trials or any(not trial.strip() for trial in trials) or len(set(trials)) != len(trials):
+        raise ValueError("Evaluate record must name distinct nonempty trial IDs.")
+    if any(member.trials != trials for member in binding.members[1:]):
+        raise ValueError("Evaluate members record different trial selections.")
+    return trials
+
+
+def verify_rollout_selection(
+    binding: ResolvedRolloutBinding | None, params: RolloutParameters, source_task: TaskDocument | PythonTaskSelection,
+) -> None:
+    """Authenticate the record's selection against the exact request Task, without loading a plugin."""
+    from feedbax.training.evaluation_variant import resolve_evaluation_task
+
+    if binding is None:
+        return
+    task = resolve_evaluation_task(source_task, params.variation)
+    expected = resolve_trial_ids(params.trial_set, task)
+    recorded = recorded_rollout_trials(binding)
+    if isinstance(expected, tuple) and recorded != expected:
+        raise ValueError("Evaluate trial binding differs from its authored selection.")
+
+
+def verify_rollout_trial_axis(
+    store: ImmutableArtifactBlobProvider, manifest: EvaluationRunManifest, binding: ResolvedRolloutBinding | None,
+) -> None:
+    from feedbax.persistence.dataset import open_stored_dataset
+
+    trials = recorded_rollout_trials(binding)
+    with open_stored_dataset(store, states_ref(manifest)) as dataset:
+        descriptor = dataset.descriptor
+        if trials:
+            coordinate = descriptor.coords.get("trial")
+            if coordinate is None or coordinate.inline_values != trials:
+                raise ValueError("Evaluate dataset differs from its recorded trials.")
+        elif "trial" in descriptor.dimensions:
+            raise ValueError("Evaluate has a trial axis without an observed rollout.")
+
+
 def verify_initial_rollout(
     store: ImmutableArtifactBlobProvider, manifest: EvaluationRunManifest, refs: dict[str, ContentRef],
     params: RolloutParameters,
@@ -255,9 +300,12 @@ def verify_initial_rollout(
         or "placement" in manifest.metadata
         or binding.objective != (objective.sha256 if objective is not None else None)
         or manifest.loaded_model != loaded or member.replica_ids != (loaded.replicas if loaded else ())
-        or (binding.seed, binding.trial_policy, member.trials) != (params.seed, params.trial_policy, params.trials)
+        or (binding.seed, binding.trial_policy) != (params.seed, params.trial_policy)
     ):
         raise ValueError("Initial rollout manifest differs from its exact document subject")
+    task = read_document_input(refs["task"], store)
+    assert isinstance(task, (TaskDocument, PythonTaskSelection))
+    verify_rollout_selection(binding, params, task)
     return member
 
 
@@ -293,9 +341,11 @@ def verify_synthesized_rollout(
         or manifest.model_origin != origin or manifest.provenance != binding.provenance(origin)
         or manifest.input_training_runs or "placement" in manifest.metadata
         or effective.objective != objective
-        or (effective.seed, effective.trial_policy, member.trials) != (params.seed, params.trial_policy, params.trials)
+        or (effective.seed, effective.trial_policy) != (params.seed, params.trial_policy)
     ):
         raise ValueError("Evaluate receipt differs from its exact Synthesize model subject")
+    verify_rollout_selection(effective, params, spec.trial_documents.product_documents().task_source)
+    verify_rollout_trial_axis(store, manifest, effective)
 
 
 def best_bound_rank(subject: BestRank, binding: dict, *, verify_metrics: bool = False) -> int:
@@ -710,6 +760,7 @@ class EvaluationResult:
         ):
             raise ValueError("Evaluate checkpoint publications and gaps do not cover the saved rule.")
         condition = None
+        trials = ()
         with self.open_states() as dataset:
             if dataset.data("update").tolist() != updates:
                 raise ValueError("Evaluate dataset updates differ from its checkpoint publications.")
@@ -717,19 +768,19 @@ class EvaluationResult:
             if updates:
                 (condition,) = dataset.data("condition").tolist()
                 effective = read_resolved_evaluation(store, manifest)
+                trials = recorded_rollout_trials(effective)
                 if (
                     effective is None or condition != params.condition_id()
                     or effective.objective != objective_hash
                     or effective.seed != params.seed or effective.trial_policy != params.trial_policy
-                    or dataset.data("trial").tolist() != list(params.trials)
+                    or dataset.data("trial").tolist() != list(trials)
                     or [member.coordinate for member in effective.members] != updates
-                    or any(member.trials != params.trials for member in effective.members)
                 ):
                     raise ValueError("Evaluate dataset differs from its resolved scientific inputs.")
-                points = _objective_points(dataset, checkpoints, objective, len(params.trials))
+                points = _objective_points(dataset, checkpoints, objective, len(trials))
         return StudioEvaluationObjectiveSeries(
             job_id=self._job_id, request_id=self._request_id, receipt=self.receipt,
-            lineage=lineage, condition=condition, trials=list(params.trials), seed=params.seed,
+            lineage=lineage, condition=condition, trials=list(trials), seed=params.seed,
             objective=objective_hash, requested=requested, points=points, gaps=gaps,
         )
 

@@ -153,7 +153,7 @@ def test_saved_model_weights_follow_the_evaluating_tasks_input(train_driven, tmp
     train_task, check_task = (driven, defaulted) if train_driven else (defaulted, driven)
     expected_task = explicit_zero if train_driven else driven
     trials = driven.condition_ids[:1]
-    params = RolloutParameters(seed=731, trial_policy="paired", trials=trials)
+    params = RolloutParameters(seed=731, trial_policy="paired", trial_set={"kind": "conditions", "ids": trials})
     store = ImmutableArtifactBlobProvider(tmp_path)
 
     def compile_task(task):
@@ -344,7 +344,8 @@ def test_method_driven_input_defaults_overrides_and_native_evaluate(driven_port_
     product = Product(name="model", content=ContentRef(
         sha256=descriptor.sha256, size=descriptor.size_bytes, media_type=MODEL_TREE_MEDIA_TYPE, tree=True,
     ), descriptor=published.encoding.model_dump(mode="json"))
-    replay = _prepare_stored_rollout(store, product, spec, RolloutParameters(seed=731, trials=trials), 1, registry=registry)
+    params = RolloutParameters(seed=731, trial_set={"kind": "conditions", "ids": trials})
+    replay = _prepare_stored_rollout(store, product, spec, params, 1, registry=registry)
     assert "target_pos" not in replay.graph.input_ports
     np.testing.assert_array_equal(readout(replay.graph), readout(trained))
     np.testing.assert_array_equal(rollout(replay.paired, replay.graph)[0], expected)
@@ -438,7 +439,7 @@ def test_placed_evaluate_uses_its_tasks_binding_of_a_defaulted_input(driven_port
     run = next(run for run in plan.runs if run.key == row.key)
     assert not run.admission_problem, run.admission_problem
     if source_binding == "loaded-model-defaulted":
-        assert run.request_id == "evaluate:6e840afb33dda96e0730ebf7842c7e9b2a9cb52f3bcce5d4452005121dcaf760"
+        assert run.request_id == "evaluate:e5ede7f1ed114a2b16359da2d361081c5e53954dd48eea033f9bab9bf011acba"
     decoded = decode_request(plan.requests[run.request_id], plan.documents.__getitem__)
     assert isinstance(decoded.spec, EvaluationRequestSpec)
     params = RolloutParameters.model_validate(decoded.spec.params)
@@ -465,7 +466,7 @@ def test_placed_evaluate_uses_its_tasks_binding_of_a_defaulted_input(driven_port
     def trace(paired, graph):
         plant = graph.nodes["plant"].state_index
         observed = paired.execution.evaluate(
-            graph, paired.objective, TaskParameters(), key=jax.random.key(params.seed), trial_ids=params.trials[:1],
+            graph, paired.objective, TaskParameters(), key=jax.random.key(params.seed), trial_ids=run.evaluation_trials[:1],
             capture_state=lambda state, _: {"position": state.get(plant).effector.pos},
         )
         return observed.history["position"]

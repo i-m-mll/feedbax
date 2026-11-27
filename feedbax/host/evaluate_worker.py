@@ -34,7 +34,7 @@ from feedbax.contracts.request_refs import (
 )
 from feedbax.contracts.rollout import (
     ResolvedInitialRollout, ResolvedRolloutBinding, ResolvedRolloutMember, ResolvedSynthesizedRollout,
-    rollout_objective_sha256, rollout_semantics,
+    resolve_trial_ids, rollout_objective_sha256, rollout_semantics,
 )
 from feedbax.contracts.rollout_dataset import UpdateAxis, rollout_coordinates, rollout_leading, rollout_update_axis
 from feedbax.contracts.strict_json import strict_model_validate_json
@@ -170,6 +170,7 @@ def resolve_rollout(
     from feedbax.objectives.document import ObjectiveUse
     from feedbax.compiler.model_anchors import anchored_outputs
     from feedbax.execution.trial_places import bind_trial_places
+    from feedbax.tasks.document import DocumentTask
     from feedbax.training.evaluation_variant import resolve_evaluation_variant, validate_evaluation_source
     from feedbax.host.rollout_scoring import RolloutScorer
 
@@ -215,9 +216,13 @@ def resolve_rollout(
             paired.objective, paired.execution.task,
             anchored_outputs(initial.document, registry.components, paired.signal_scope.leaves),
         )
-        scorer = RolloutScorer(paired.execution, paired.objective, params.seed, params.trials, places=places)
+        task = paired.execution.task
+        cohort = task if isinstance(task, DocumentTask) else paired.task_source
+        trials = resolve_trial_ids(params.trial_set, cohort, python_conditions=task.condition_ids)
+        assert isinstance(trials, tuple)
+        scorer = RolloutScorer(paired.execution, paired.objective, params.seed, trials, places=places)
     except ValueError as error:
-        raise CannotRun("/params/trials", str(error)) from error
+        raise CannotRun("/params/trial_set", str(error)) from error
     return ResolvedRollout(paired, variant, source_pair, scorer, chosen)
 
 
@@ -301,17 +306,17 @@ def _prepare_weighted_rollout(
         replicas = tuple(zip(restored.replica_ids, restored.graphs, strict=True))
     if imported_subject_sha256 is not None:
         member = ResolvedInitialRollout(
-            initial_model=imported_subject_sha256, model=model, task=task, trials=params.trials,
+            initial_model=imported_subject_sha256, model=model, task=task, trials=resolved.scorer.trials,
             replica_ids=restored.replica_ids,
         )
     elif synthesized_source is not None:
         member = ResolvedSynthesizedRollout(
-            model_tree=source.tree.descriptor.sha256, model=model, task=task, trials=params.trials,
+            model_tree=source.tree.descriptor.sha256, model=model, task=task, trials=resolved.scorer.trials,
         )
     else:
         assert coordinate is not None
         member = ResolvedRolloutMember(
-            coordinate=coordinate, model_tree=slot.tree.descriptor.sha256, model=model, task=task, trials=params.trials,
+            coordinate=coordinate, model_tree=slot.tree.descriptor.sha256, model=model, task=task, trials=resolved.scorer.trials,
             replica_ids=restored.replica_ids if replicas else (),
         )
     return _prepared_rollout(
@@ -351,7 +356,7 @@ def _prepare_initial_rollout(
         paired.execution.input_bindings, variant.source_overrides,
     )
     member = ResolvedInitialRollout(
-        initial_model=refs["subject"].sha256, model=model, task=effective_task, trials=params.trials,
+        initial_model=refs["subject"].sha256, model=model, task=effective_task, trials=resolved.scorer.trials,
     )
     return _prepared_rollout(resolved, executable.graph, member)
 
@@ -478,7 +483,7 @@ def rollout_dataset(
             })
     coordinate_values = {
         "condition": np.asarray([variation]),
-        "trial": np.asarray(params.trials),
+        "trial": np.asarray(prepared.member.trials),
         "state_time": time,
         "transition_start": time[:-1],
         "transition_end": time[1:],
@@ -663,10 +668,9 @@ def _scored_product(opened, store, point, coordinate, params):
     dataset = opened.enter_context(open_stored_dataset(store, point.states))
     if (
         point.member.coordinate != coordinate
-        or point.member.trials != params.trials
         or dataset.descriptor.schema_id != params.states_schema
         or dataset.data("update").tolist() != [coordinate]
-        or dataset.data("trial").tolist() != list(params.trials)
+        or dataset.data("trial").tolist() != list(point.member.trials)
         or (replicate_ids(dataset) or ()) != point.member.replica_ids
     ):
         raise ValueError("Live Evaluate dataset differs from its resolved inputs.")

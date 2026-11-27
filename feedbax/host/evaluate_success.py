@@ -25,7 +25,7 @@ from feedbax.persistence.evaluation_subject import (
 )
 from feedbax.persistence.canonical_evaluate import (
     BoundEvaluationJobInput, evaluation_checkpoint_coordinates,
-    exact_evaluation_subject, read_resolved_evaluation, states_product, states_ref, verify_evaluation_receipt,
+    exact_evaluation_subject, read_resolved_evaluation, recorded_rollout_trials, states_product, states_ref, verify_evaluation_receipt,
 )
 from feedbax.persistence.canonical_train import StoredTrainBinding
 from feedbax.persistence.evidence import read_execution_evidence, release_staged_evidence, verify_execution_replay
@@ -152,6 +152,7 @@ def publish_evaluate_success(
             requested=coordinates, gaps=selected.get("gaps", ()), resolved=read_resolved_evaluation(store, manifest),
         )
         members = value.resolved.members if value.resolved is not None else ()
+        trials = recorded_rollout_trials(value.resolved)
         require_evaluation_coverage(computation, tuple(
             rollout_slot(item.coordinate, replica)
             for item in members
@@ -166,7 +167,7 @@ def publish_evaluate_success(
             descriptor.validate_tensor_shapes({name: value.shape for name, value in reader.descriptor.tensors.items()})
             if (
                 descriptor.schema_id != params.states_schema or reader.read_tensor(value.axis).tolist() != observed
-                or (observed and descriptor.coords["trial"].inline_values != params.trials)
+                or (observed and descriptor.coords["trial"].inline_values != trials)
                 or (not observed and descriptor.variables)
             ):
                 raise ValueError("Evaluate states differ from accepted checkpoint coverage or trials")
