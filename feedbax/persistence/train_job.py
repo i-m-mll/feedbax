@@ -36,7 +36,6 @@ class TrainJobEntry(StrictModel):
     request: RequestObject
     inputs: Bindings
     checkpoints: tuple[TrainJobCheckpoint, ...] = Field(min_length=1)
-    metrics: ContentObjectRef | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def exact_attempt(self) -> TrainJobEntry:
@@ -87,8 +86,7 @@ def _closure(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, entry:
                *(ReceiptRoot(receipt=origin) for origin in _origins(entry)),
                *(checkpoint.content.tree for checkpoint in entry.checkpoints),
                *(checkpoint.validity for checkpoint in entry.checkpoints if checkpoint.validity is not None),
-               *history.references,
-               *((entry.metrics,) if entry.metrics is not None else ())),
+               *history.references),
         include_ancestry=True,
     )
 
@@ -96,8 +94,6 @@ def _closure(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, entry:
 def _verify_entry(store: ImmutableArtifactBlobProvider, entry: TrainJobEntry) -> None:
     SuccessView(store).verify_bindings(entry.request, entry.inputs)
     _verify_checkpoints(store, entry)
-    if entry.metrics is not None:
-        store.verify_object(entry.metrics)
 
 
 def _verify_checkpoints(store: ImmutableArtifactBlobProvider, entry: TrainJobEntry) -> None:
@@ -124,7 +120,7 @@ def _verify_checkpoints(store: ImmutableArtifactBlobProvider, entry: TrainJobEnt
             for ref in tree_objects(store, checkpoint.validity):
                 store.verify_object(ref)
     for _, node in history.chunks:
-        store.verify_object(node.rows)
+        store.verify_object(node.container)
 
 
 def publish_train_job(store: ImmutableArtifactBlobProvider, entry: TrainJobEntry) -> ContentObjectRef:

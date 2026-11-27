@@ -27,6 +27,10 @@ const jsonArray = z.array(jsonValueSchema);
 const jsonObject = z.record(jsonString, jsonValueSchema);
 const invalidJsonValue = z.never({ invalid_type_error: 'Expected a JSON value' });
 export type ParamValue = JsonPrimitive | unknown[] | Record<string, unknown>;
+export type TrainMetricValue = number | null | TrainMetricValue[];
+const trainMetricValueSchema: z.ZodType<TrainMetricValue> = z.lazy(
+  () => z.union([jsonNumber, jsonNull, z.array(trainMetricValueSchema)]),
+);
 
 export interface KeepOpen {
   kind?: "keep-open";
@@ -194,15 +198,19 @@ export interface StudioJobEventHistory {
   events: StudioJobEvent[];
 }
 
-export interface TrainMetricUpdate {
-  update: number;
-  metrics: Record<string, JsonValue>;
+export interface StudioTrainMetricSeries {
+  path: string[];
+  mean: Array<TrainMetricValue>;
+  min: Array<TrainMetricValue>;
+  max: Array<TrainMetricValue>;
+  final: TrainMetricValue;
 }
 
 export interface StudioTrainMetricHistory {
   job_id: string;
   start_exclusive: number;
-  updates: TrainMetricUpdate[];
+  ends: number[];
+  metrics: StudioTrainMetricSeries[];
 }
 
 export interface StudioJobResumeRequest {
@@ -7067,23 +7075,41 @@ export const StudioJobEventHistorySchema: z.ZodType<StudioJobEventHistory> = z.l
     .strict()
 ) as unknown as z.ZodType<StudioJobEventHistory>;
 
-export const TrainMetricUpdateSchema: z.ZodType<TrainMetricUpdate> = z.lazy(() =>
+export const StudioTrainMetricSeriesSchema: z.ZodType<StudioTrainMetricSeries> = z.lazy(() =>
   z
     .object({
-      "update": z.number().int().safe().gt(0),
-      "metrics": z.record(z.string(), jsonValueSchema),
+      "path": z.array(z.string()).min(1),
+      "mean": z.array(trainMetricValueSchema),
+      "min": z.array(trainMetricValueSchema),
+      "max": z.array(trainMetricValueSchema),
+      "final": trainMetricValueSchema,
     })
     .strict()
-) as unknown as z.ZodType<TrainMetricUpdate>;
+) as unknown as z.ZodType<StudioTrainMetricSeries>;
 
 export const StudioTrainMetricHistorySchema: z.ZodType<StudioTrainMetricHistory> = z.lazy(() =>
   z
     .object({
       "job_id": z.string(),
       "start_exclusive": z.number().int().safe().gte(0),
-      "updates": z.array(TrainMetricUpdateSchema).min(1),
+      "ends": z.array(z.number().int().safe()).min(1),
+      "metrics": z.array(StudioTrainMetricSeriesSchema),
     })
     .strict()
+    .superRefine((value, ctx) => {
+      if (value.ends.some((end, i) => end <= (i === 0 ? value.start_exclusive : value.ends[i - 1]))) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Train metric intervals must strictly advance the update coordinate",
+        });
+      }
+      if (value.metrics.some(({ mean, min, max }) => [mean, min, max].some((values) => values.length !== value.ends.length))) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Train metrics must report every interval",
+        });
+      }
+    })
 ) as unknown as z.ZodType<StudioTrainMetricHistory>;
 
 export const StudioJobResumeRequestSchema: z.ZodType<StudioJobResumeRequest> = z.lazy(() =>
@@ -16158,7 +16184,7 @@ export const contractSchemas = {
   StudioEventWatermark: StudioEventWatermarkSchema,
   StudioJobEvent: StudioJobEventSchema,
   StudioJobEventHistory: StudioJobEventHistorySchema,
-  TrainMetricUpdate: TrainMetricUpdateSchema,
+  StudioTrainMetricSeries: StudioTrainMetricSeriesSchema,
   StudioTrainMetricHistory: StudioTrainMetricHistorySchema,
   StudioJobResumeRequest: StudioJobResumeRequestSchema,
   StudioJobSnapshot: StudioJobSnapshotSchema,
@@ -16365,7 +16391,7 @@ export interface ContractTypeMap {
   StudioEventWatermark: StudioEventWatermark;
   StudioJobEvent: StudioJobEvent;
   StudioJobEventHistory: StudioJobEventHistory;
-  TrainMetricUpdate: TrainMetricUpdate;
+  StudioTrainMetricSeries: StudioTrainMetricSeries;
   StudioTrainMetricHistory: StudioTrainMetricHistory;
   StudioJobResumeRequest: StudioJobResumeRequest;
   StudioJobSnapshot: StudioJobSnapshot;

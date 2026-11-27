@@ -153,6 +153,13 @@ class SuccessView:
     def read_receipt(self, ref: ContentObjectRef) -> Success:
         return read_committed_success(self._index, ref, self.store.get_object)
 
+    @staticmethod
+    def _require_readable_train_metrics(receipt: Success) -> None:
+        if receipt.request.id.startswith("train:") and "metrics" in receipt.products:
+            from feedbax.persistence.train_metrics import train_metrics_ref
+
+            train_metrics_ref(receipt)
+
     def resolve(
         self, request: DecodedRequest, member: InputMember, origin: ContentObjectRef | None,
     ) -> BoundMember:
@@ -165,6 +172,7 @@ class SuccessView:
         if origin is None:
             raise ValueError(f"Producer success is unavailable for {member.key!r}")
         producer = self.read_receipt(origin)
+        self._require_readable_train_metrics(producer)
         if isinstance(reference, ConditionalProduct):
             from feedbax.persistence.train_metrics import passes_final_metric_condition
 
@@ -237,6 +245,7 @@ class SuccessView:
 
     def read_success(self, receipt_ref: ContentObjectRef) -> PublishedSuccess:
         receipt = self.read_receipt(receipt_ref)
+        self._require_readable_train_metrics(receipt)
         decoded = read_effective_request(receipt, self.store.get_object)
         self._verify_inputs(decoded, receipt.inputs, receipt.excluded)
         if receipt.evaluation_manifest is not None:
@@ -289,6 +298,7 @@ class SuccessView:
 
         closure = ReceiptClosure(self.store, self._index)
         receipt = closure.receipt_at(receipt_ref)
+        self._require_readable_train_metrics(receipt)
         for ref in closure.owned_objects(receipt_ref):
             require_sound(self.store, ref)
             self.store.verify_object(ref)
@@ -304,7 +314,8 @@ class SuccessView:
             raise ValueError(f"Receipt differs from the indexed attempt {attempt!r}")
         closure = ReceiptClosure(self.store, self._index)
         try:
-            closure.receipt_for_attempt(attempt)
+            _, receipt = closure.receipt_for_attempt(attempt)
+            self._require_readable_train_metrics(receipt)
             for member in closure.owned_objects(ref):
                 require_sound(self.store, member)
         except KnownDamage as error:

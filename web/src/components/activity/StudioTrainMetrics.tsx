@@ -1,6 +1,6 @@
 import type { CSSProperties } from 'react';
 import { z } from 'zod';
-import type { StudioActivityJob, StudioJobEvent, TrainMetricUpdate } from '@/generated/studioContracts';
+import type { StudioActivityJob, StudioJobEvent, StudioTrainMetricHistory, TrainMetricValue } from '@/generated/studioContracts';
 import { useElementSize } from '@/hooks/useElementSize';
 import type { ObjectiveTrack } from './heldOutObjective';
 import { PlotTrack, formatMetric } from './studioPlot';
@@ -8,10 +8,13 @@ import { studioAccessibleName, studioFormat, studioName, studioReason } from './
 
 type Attempt = Pick<StudioActivityJob, 'job_id' | 'continues'>;
 
-/** One number of a metric at one progress event: the interval's mean and last value, and its range when reduced. */
+/**
+ * One number of a metric over an interval of updates: its mean, its range when reduced, and its value at the interval's
+ * last update when that is known.
+ */
 export type MetricReading = {
   value: number;
-  last: number;
+  last?: number;
   interval?: { count: number; min: number; max: number };
 };
 
@@ -66,6 +69,40 @@ function rawReading(value: unknown): MetricReading | null {
   return typeof value === 'number' && Number.isFinite(value) ? { value, last: value } : null;
 }
 
+/** The leaves of a metric entry in order, a number for a scalar. */
+function elementsOf(entry: TrainMetricValue): (number | null)[] {
+  return Array.isArray(entry) ? entry.flatMap(elementsOf) : [entry];
+}
+
+/**
+ * The observations of a retained history, one per interval, each metric named by its path as a progress event names
+ * it. An element with no finite value in an interval is no reading; the last interval's readings carry the final value.
+ */
+export function retainedObservations({ start_exclusive, ends, metrics }: StudioTrainMetricHistory) {
+  return ends.map((end, index) => {
+    const start = index === 0 ? start_exclusive : ends[index - 1];
+    const last = index === ends.length - 1;
+    return {
+      start, end,
+      readings: metrics.map(({ path, mean, min, max, final }): Reading => {
+        const [means, mins, maxes, finals] = [mean[index], min[index], max[index], final].map(elementsOf);
+        return {
+          name: path.join('.'),
+          vector: Array.isArray(final),
+          elements: means.map((value, element) => {
+            const [low, high, at] = [mins[element], maxes[element], finals[element]];
+            if (value === null || low === null || high === null) return null;
+            return {
+              value, interval: { count: end - start, min: low, max: high },
+              ...last && at !== null && { last: at },
+            };
+          }),
+        };
+      }),
+    };
+  });
+}
+
 /** The metrics of one event, a mapping's entries named by their path, a list read as a vector of its numbers. */
 function metricReadings(metrics: unknown, leaf: (value: unknown) => MetricReading | null, prefix = ''): Reading[] {
   if (!metrics || typeof metrics !== 'object' || Array.isArray(metrics)) return [];
@@ -83,13 +120,13 @@ function metricReadings(metrics: unknown, leaf: (value: unknown) => MetricReadin
 
 /**
  * The metrics, log and last frame of an attempt and the attempts it continues. An attempt with a `retained` history
- * plots that history, one point per update, in place of its progress events.
+ * plots that history, one point per interval, in place of its progress events; one mapped to `null` plots nothing.
  */
 export function studioRunHistory(
   job: Attempt,
   jobs: readonly Attempt[],
   events: readonly StudioJobEvent[],
-  retained: ReadonlyMap<string, readonly TrainMetricUpdate[]> = new Map(),
+  retained: ReadonlyMap<string, StudioTrainMetricHistory | null> = new Map(),
 ) {
   const byId = new Map(jobs.map((attempt) => [attempt.job_id, attempt]));
   const startByAttempt = new Map<string, number>();
@@ -149,12 +186,12 @@ export function studioRunHistory(
       trajectory = event;
     }
   }
-  for (const [jobId, updates] of retained) {
+  for (const [jobId, history] of retained) {
     const cutoff = attemptCutoffs.get(jobId);
-    if (cutoff === undefined) continue;
-    const start = attemptStarts.get(jobId) ?? 0;
-    for (const { update, metrics } of updates) {
-      if (start < update && update <= cutoff) record(update, jobId, undefined, metricReadings(metrics, rawReading));
+    if (cutoff === undefined || history === null) continue;
+    const first = attemptStarts.get(jobId) ?? 0;
+    for (const { start, end, readings } of retainedObservations(history)) {
+      if (first < end && end <= cutoff) record(end, jobId, start, readings);
     }
   }
   return {
@@ -233,7 +270,7 @@ function plotLines(samples: (Omit<PlotSample, 'reading' | 'band'> & { elements: 
         const values = present.map(({ value }) => value);
         return [{
           ...sample,
-          reading: { value: mean(values), last: mean(present.map(({ last }) => last)) },
+          reading: { value: mean(values) },
           band: { min: Math.min(...values), max: Math.max(...values), count: elements.length },
         }];
       }),
@@ -310,7 +347,7 @@ function MetricPlot({ metric, vector, series, objectives }: {
     <section ref={ref} aria-label={metric === undefined ? studioName('heldOutObjective') : studioAccessibleName('metric', metric)} className="min-w-0 space-y-1">
       <div className="flex justify-between gap-2 text-xs font-medium">
         <h4>{metric ?? studioName('heldOutObjective')}</h4>
-        {latest && !primary?.result && (
+        {latest?.reading.last !== undefined && !primary?.result && (
           <span className="tabular-nums" aria-description={studioFormat('lastValueAtUpdate', { end: latest.update })}>
             {formatMetric(latest.reading.last)}
           </span>

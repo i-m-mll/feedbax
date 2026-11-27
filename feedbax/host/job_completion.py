@@ -30,6 +30,7 @@ from feedbax.persistence.canonical_train import (
 )
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.method_checkpoint import method_checkpoint_files, read_method_checkpoint_manifest
+from feedbax.persistence.train_metrics import manifest_metric_history
 from feedbax.plugins.declarations import DistributionSource
 
 if TYPE_CHECKING:
@@ -78,23 +79,6 @@ def _unique_completion_files(files: list[dict]) -> list[dict]:
         if by_path.setdefault(file["path"], file) != file:
             raise CompletionFileError("Completion assigns different content to one file.")
     return list(by_path.values())
-
-
-def training_metric_file(root: Path, attempt: str, manifest: TrainingRunManifest) -> dict | None:
-    """Read the declared metrics member; the Store verifies its bytes at ingress."""
-    records = [artifact for artifact in manifest.artifacts if artifact.role == "training_metrics"]
-    if not records:
-        return None
-    if len(records) != 1:
-        raise CompletionFileError("Train receipt has repeated metric history.")
-    (artifact,) = records
-    history = training_binding_path(root, attempt).with_name("metrics.jsonl")
-    if (
-        artifact.uri != history.relative_to(root).as_posix()
-        or artifact.sha256 is None or artifact.size_bytes is None or artifact.media_type != "application/x-ndjson"
-    ):
-        raise CompletionFileError("Train receipt metric history is outside this attempt.")
-    return _file(root, history, artifact.sha256, artifact.size_bytes)
 
 
 def _checkpoint_matches_request(identity: MethodCheckpointIdentity, launch: BoundStudioTrainingJobInput) -> bool:
@@ -212,7 +196,10 @@ def verify_training_completion(
             *(_file(root, path, ref.sha256, ref.size_bytes) for path, ref in request_files),
             *_checkpoint_files(root, checkpoint, scope),
         ])
-        metrics = training_metric_file(root, producer_job_id, manifest)
+        history = manifest_metric_history(manifest)
+        metrics = history[0] if history is not None else None
+        if metrics != transaction.metrics_prefix:
+            raise CompletionFileError("Train metric receipt differs from the exact checkpoint prefix")
         method = dict(provenance["method"])
         if method.pop("key") != launch.spec.method:
             raise CompletionFileError("Train receipt names a different method.")
@@ -226,7 +213,7 @@ def verify_training_completion(
             "receipt": receipt,
             "checkpoint": checkpoint.model_dump(mode="json"),
             "files": files,
-            "metrics": metrics,
+            "metrics": metrics.model_dump(mode="json") if metrics is not None else None,
             "provider": _PROVIDER.dump_python(provider, mode="json"),
         }
         verify_completion_files(completion, checkpoint_model=scope == "model_only")

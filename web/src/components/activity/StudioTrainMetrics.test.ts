@@ -1,5 +1,6 @@
+import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
-import type { StudioEvaluationObjectiveSeries, StudioJobEvent } from '@/generated/studioContracts';
+import { StudioTrainMetricHistorySchema, type StudioEvaluationObjectiveSeries, type StudioJobEvent } from '@/generated/studioContracts';
 import { heldOutTracks } from './heldOutObjective';
 import { studioRunHistory } from './StudioTrainMetrics';
 
@@ -96,7 +97,7 @@ it('reads every metric a method names, a vector metric as one series per element
     ]);
 });
 
-it('plots a completed attempt from its retained updates and the attempt it resumes from its intervals', () => {
+it('plots a retained attempt and the live attempt it resumes from as one metric', () => {
   const first = { job_id: 'first', continues: null };
   const latest = { job_id: 'latest', continues: first.job_id };
   const progress: [string, number, number | null][] = [['first', 0, null], ['first', 2, 0], ['latest', 2, null], ['latest', 5, 2]];
@@ -106,14 +107,43 @@ it('plots a completed attempt from its retained updates and the attempt it resum
       completed_updates: end, metrics: {},
       ...start !== null && { metric_interval: {
         start_exclusive: start, end_inclusive: end,
-        metrics: { loss: { count: end - start, mean: 9, min: 8, max: 10, last: 8 } },
+        metrics: { terms: { effort: { count: end - start, mean: 9, min: 8, max: 10, last: 8 } } },
       } },
     },
   }));
-  const retained = new Map([['latest', [3, 4, 5].map((update) => ({ update, metrics: { loss: update } }))]]);
+  const retained = new Map([['latest', {
+    job_id: 'latest', start_exclusive: 2, ends: [3, 5],
+    metrics: [{ path: ['terms', 'effort'], mean: [3, 4.5], min: [3, 4], max: [3, 5], final: 5 }],
+  }]]);
 
-  const { metrics: [loss] } = studioRunHistory(latest, [first, latest], events, retained);
-  expect(loss.points.map(({ jobId, end, elements: [reading] }) => [jobId, end, reading?.value])).toEqual([
-    ['first', 2, 9], ['latest', 3, 3], ['latest', 4, 4], ['latest', 5, 5],
+  const { metrics } = studioRunHistory(latest, [first, latest], events, retained);
+  expect(metrics).toHaveLength(1);
+  expect(metrics[0].points.map(({ jobId, start, end, elements: [reading] }) => [jobId, start, end, reading?.value])).toEqual([
+    ['first', 0, 2, 9], ['latest', 2, 3, 3], ['latest', 3, 5, 4.5],
   ]);
+});
+
+it('maps the shared interval reply to one reading per interval and element', () => {
+  const { reply } = JSON.parse(
+    readFileSync(new URL('../../../../tests/fixtures/train_metric_intervals.json', import.meta.url), 'utf8'),
+  ) as { reply: unknown };
+  const history = StudioTrainMetricHistorySchema.parse(reply);
+  const attempt = { job_id: history.job_id, continues: null };
+
+  const { metrics } = studioRunHistory(attempt, [attempt], [], new Map([[attempt.job_id, history]]));
+  expect(metrics.map(({ name, vector, points }) => [name, vector, points.map(({ start, end, elements }) => [start, end,
+    elements.map((reading) => reading && [reading.value, reading.interval?.count, reading.interval?.min, reading.interval?.max, reading.last])])]))
+    .toEqual([
+      ['count', false, [
+        [5, 8, [[4, 3, 2, 6, undefined]]], [8, 10, [[1.5, 2, 1, 2, undefined]]], [10, 11, [[12, 1, 12, 12, 12]]],
+      ]],
+      ['diagnostic.signal.with.dot', true, [
+        [5, 8, [[2, 3, 1, 3, undefined], null]],
+        [8, 10, [[0, 2, -2, 2, undefined], [6, 2, 4, 8, undefined]]],
+        [10, 11, [[9, 1, 9, 9, 9], null]],
+      ]],
+      ['loss', false, [
+        [5, 8, [[2.2, 3, 1.1, 3.3, undefined]]], [8, 10, [[6.6, 2, 5.5, 7.7, undefined]]], [10, 11, [null]],
+      ]],
+    ]);
 });

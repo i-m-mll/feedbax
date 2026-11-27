@@ -15,7 +15,7 @@ function plottedUpdates(chart: Locator) {
   });
 }
 
-test('a completed Train plots every update it retained', { tag: '@round' }, async ({ page, request }) => {
+test('a completed Train plots one point per update it retained', { tag: '@round' }, async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '3'));
   const project = snapshot.project_id;
   const admission = await request.post(`${projectPath}/train-runs`, { data: {
@@ -29,10 +29,11 @@ test('a completed Train plots every update it retained', { tag: '@round' }, asyn
   await mapStep(page, 'train').click();
   const table = page.getByRole('table', { name: 'Runs' });
   await expect(table.getByText('Done', { exact: true })).toBeVisible({ timeout: 20_000 });
-  const retained = await request.get(`/api/jobs/${jobId}/training-metrics?project=${encodeURIComponent(project)}`);
+  const retained = await request.get(`/api/jobs/${jobId}/training-metrics?project=${encodeURIComponent(project)}&intervals=256`);
   expect(retained.ok(), await retained.text()).toBe(true);
-  const { updates } = await retained.json() as StudioTrainMetricHistory;
-  expect(updates.map(({ update }) => update)).toEqual([1, 2, 3]);
+  const { ends, metrics } = await retained.json() as StudioTrainMetricHistory;
+  expect(ends).toEqual([1, 2, 3]);
+  const trainLoss = metrics.find(({ path }) => path.join('.') === 'train_loss')!;
   // Withhold the progress metrics, so whatever the chart plots is the Train's retained history.
   await page.route('**/api/events/history?**', async (route) => {
     const response = await route.fetch();
@@ -57,6 +58,6 @@ test('a completed Train plots every update it retained', { tag: '@round' }, asyn
   const current = loss.locator(`[data-result-attempt="${jobId}"] line[data-update][data-value]`);
   await expect.poll(() => current.evaluateAll((points) => points.map((point) =>
     [Number(point.getAttribute('data-update')), Number(point.getAttribute('data-value'))])))
-    .toEqual(updates.map(({ update, metrics }) => [update, metrics.train_loss]));
+    .toEqual(ends.map((end, index) => [end, trainLoss.mean[index]]));
   await expect.poll(() => plottedUpdates(loss)).toEqual([1, 2, 3]);
 });
