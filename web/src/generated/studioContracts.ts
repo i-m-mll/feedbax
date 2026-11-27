@@ -936,23 +936,20 @@ export interface PasteComponents {
 
 export interface PlaceCard {
   address: ModelAddress;
-  position: ModelPosition;
+  position?: ModelPosition | null;
+  flipped?: boolean | null;
 }
 
-export interface MoveCards {
-  op: "move_cards";
+export interface PlaceCards {
+  op: "place_cards";
   placements: PlaceCard[];
+  rerouted?: ModelAddress[];
 }
 
 export interface CollapseGraph {
   op: "collapse_graph";
   graph: ModelAddress;
   collapsed: boolean;
-}
-
-export interface FlipComponent {
-  op: "flip_component";
-  address: ModelAddress;
 }
 
 export interface InsertComponentOnWire {
@@ -1012,7 +1009,8 @@ export interface ResetDifference {
 }
 
 export interface ModelEditCommand {
-  operation: AddComponent | MoveCards | FlipComponent | CollapseGraph | RouteWire | DeleteElements | ConnectSignal | ConnectTaskSignal | ConnectPhysical | AddPort | RemovePort | RenameElement | MovePort | SetField | SetModelAttachment | MoveWireAttachment | InsertComponentOnWire | InsertComponentOnPhysicalConnection | BringSignalIn | CopyComponents | CutComponents | DuplicateComponents | PasteComponents | GroupComponents | UngroupComposite | ResetDifference;
+  arrangement?: PlaceCards | null;
+  operation: AddComponent | PlaceCards | CollapseGraph | RouteWire | DeleteElements | ConnectSignal | ConnectTaskSignal | ConnectPhysical | AddPort | RemovePort | RenameElement | MovePort | SetField | SetModelAttachment | MoveWireAttachment | InsertComponentOnWire | InsertComponentOnPhysicalConnection | BringSignalIn | CopyComponents | CutComponents | DuplicateComponents | PasteComponents | GroupComponents | UngroupComposite | ResetDifference;
 }
 
 export interface ModelEditProblem {
@@ -8263,19 +8261,29 @@ export const PlaceCardSchema: z.ZodType<PlaceCard> = z.lazy(() =>
   z
     .object({
       "address": ModelAddressSchema,
-      "position": ModelPositionSchema,
+      "position": ModelPositionSchema.nullable().optional(),
+      "flipped": z.boolean().nullable().optional(),
     })
     .strict()
+    .superRefine((value, ctx) => {
+      if (value.position == null && value.flipped == null) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "A placement gives a position, a flip, or both",
+        });
+      }
+    })
 ) as unknown as z.ZodType<PlaceCard>;
 
-export const MoveCardsSchema: z.ZodType<MoveCards> = z.lazy(() =>
+export const PlaceCardsSchema: z.ZodType<PlaceCards> = z.lazy(() =>
   z
     .object({
-      "op": z.literal("move_cards"),
+      "op": z.literal("place_cards"),
       "placements": z.array(PlaceCardSchema).min(1),
+      "rerouted": z.array(ModelAddressSchema).optional(),
     })
     .strict()
-) as unknown as z.ZodType<MoveCards>;
+) as unknown as z.ZodType<PlaceCards>;
 
 export const CollapseGraphSchema: z.ZodType<CollapseGraph> = z.lazy(() =>
   z
@@ -8286,15 +8294,6 @@ export const CollapseGraphSchema: z.ZodType<CollapseGraph> = z.lazy(() =>
     })
     .strict()
 ) as unknown as z.ZodType<CollapseGraph>;
-
-export const FlipComponentSchema: z.ZodType<FlipComponent> = z.lazy(() =>
-  z
-    .object({
-      "op": z.literal("flip_component"),
-      "address": ModelAddressSchema,
-    })
-    .strict()
-) as unknown as z.ZodType<FlipComponent>;
 
 export const InsertComponentOnWireSchema: z.ZodType<InsertComponentOnWire> = z.lazy(() =>
   z
@@ -8387,7 +8386,8 @@ export const ResetDifferenceSchema: z.ZodType<ResetDifference> = z.lazy(() =>
 export const ModelEditCommandSchema: z.ZodType<ModelEditCommand> = z.lazy(() =>
   z
     .object({
-      "operation": z.union([AddComponentSchema, MoveCardsSchema, FlipComponentSchema, CollapseGraphSchema, RouteWireSchema, DeleteElementsSchema, ConnectSignalSchema, ConnectTaskSignalSchema, ConnectPhysicalSchema, AddPortSchema, RemovePortSchema, RenameElementSchema, MovePortSchema, SetFieldSchema, SetModelAttachmentSchema, MoveWireAttachmentSchema, InsertComponentOnWireSchema, InsertComponentOnPhysicalConnectionSchema, BringSignalInSchema, CopyComponentsSchema, CutComponentsSchema, DuplicateComponentsSchema, PasteComponentsSchema, GroupComponentsSchema, UngroupCompositeSchema, ResetDifferenceSchema]),
+      "arrangement": PlaceCardsSchema.nullable().optional(),
+      "operation": z.union([AddComponentSchema, PlaceCardsSchema, CollapseGraphSchema, RouteWireSchema, DeleteElementsSchema, ConnectSignalSchema, ConnectTaskSignalSchema, ConnectPhysicalSchema, AddPortSchema, RemovePortSchema, RenameElementSchema, MovePortSchema, SetFieldSchema, SetModelAttachmentSchema, MoveWireAttachmentSchema, InsertComponentOnWireSchema, InsertComponentOnPhysicalConnectionSchema, BringSignalInSchema, CopyComponentsSchema, CutComponentsSchema, DuplicateComponentsSchema, PasteComponentsSchema, GroupComponentsSchema, UngroupCompositeSchema, ResetDifferenceSchema]),
     })
     .strict()
 ) as unknown as z.ZodType<ModelEditCommand>;

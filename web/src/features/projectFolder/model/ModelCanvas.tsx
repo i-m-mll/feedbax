@@ -7,12 +7,12 @@ import {
   createContext, memo, useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState,
   type MouseEvent as ReactMouseEvent, type ReactNode, type Ref,
 } from 'react';
-import { Lock, Unlock, ChevronsDownUp } from 'lucide-react';
+import { Lock, Unlock, ChevronsDownUp, Workflow } from 'lucide-react';
 import { appTip } from '@window-shell/browser/tooltip';
 import { FieldProblem } from '@/components/ui/FieldProblem';
 import { studioAccessibleName, studioName } from '@/components/activity/studioVocabulary';
 import { CanvasStrip } from '@/components/canvas/CanvasStrip';
-import { roundedPath } from '@/components/canvas/cardGeometry';
+import { directRoute, roundedPath, route, type Heading } from '@/components/canvas/cardGeometry';
 import { WireRoutes, useWireRoute } from '@/components/canvas/wireRoutes';
 import { StudioCanvas, type CanvasViewport, type CanvasViewportCommand } from '@/components/canvas/StudioCanvas';
 import type { ModelAddress, ModelPosition } from '@/generated/studioContracts';
@@ -278,6 +278,8 @@ function labelPlace(path: SVGPathElement, mid: ModelPosition,
   return { point: free || !best ? mid : best.point, along: best?.along ?? length / 2 };
 }
 
+const initialWiring = { clearance: 12, bend: 40 };
+
 /** The point halfway along `points`. */
 function middle(points: readonly ModelPosition[]): ModelPosition {
   const lengths = points.slice(1).map((b, index) => Math.abs(b.x - points[index].x) + Math.abs(b.y - points[index].y));
@@ -301,7 +303,7 @@ function waypointRoute(start: ModelPosition, exit: number, end: ModelPosition, e
   return points.filter((point, index) => index === 0 || point.x !== points[index - 1].x || point.y !== points[index - 1].y);
 }
 
-const Wire = memo(function Wire({ id, data, sourceX, sourceY, targetX, targetY,
+const Wire = memo(function Wire({ id, data, source, sourceHandleId, sourceX, sourceY, targetX, targetY,
   sourcePosition, targetPosition, markerEnd, type }: EdgeProps<ModelEdge>) {
   const { screenToFlowPosition } = useReactFlow();
   const [moving, setMoving] = useState<{ index: number; point: ModelPosition }>();
@@ -327,15 +329,26 @@ const Wire = memo(function Wire({ id, data, sourceX, sourceY, targetX, targetY,
     }))));
   }, [labelled, path, labelX, labelY, cards]);
   const mid = place?.point ?? { x: labelX, y: labelY };
-  const initial = data?.attachments?.find((item) => item.initial)?.initial;
+  const read = data?.attachments?.find((item) => item.initial)?.initial;
+  /** A Delay whose Initial reads the wire's own source needs no line of its own: the wire already runs from it. */
+  const initial = read && (read.card !== source || read.handle !== sourceHandleId) ? read : undefined;
   const initialFrom = useStore((state) => {
     const node = initial && state.nodeLookup.get(initial.card);
     const handle = node?.internals.handleBounds?.source?.find((bounds) => bounds.id === initial!.handle);
-    return node && handle ? `${node.internals.positionAbsolute.x + handle.x + handle.width / 2},${node.internals.positionAbsolute.y + handle.y + handle.height / 2}` : undefined;
+    if (!node || !handle) return undefined;
+    const right = handle.position === Position.Right;
+    return `${node.internals.positionAbsolute.x + handle.x + (right ? handle.width : 0)},${node.internals.positionAbsolute.y + handle.y + handle.height / 2},${right ? 1 : -1}`;
   });
+  /** The Initial's line runs orthogonally around the cards from the output it reads to the foot of the Delay's square. */
   const initialPath = initialFrom && (() => {
-    const [x, y] = initialFrom.split(',').map(Number);
-    return getBezierPath({ sourceX: x, sourceY: y, sourcePosition: Position.Right, targetX: mid.x, targetY: mid.y + 9, targetPosition: Position.Bottom })[0];
+    const [x, y, side] = initialFrom.split(',').map(Number);
+    const foot = { x: mid.x, y: mid.y + 9 }, below = { x: mid.x - 12, y: mid.y + 20 };
+    const boxes = [...cards.getState().nodeLookup.values()].map((node) => ({
+      ...node.internals.positionAbsolute, width: node.measured.width ?? 0, height: node.measured.height ?? 0,
+    }));
+    const ends = { from: { x, y }, to: below, leaves: side as Heading, enters: 1 as const };
+    const points = route(boxes, ends, initialWiring) ?? directRoute(ends, initialWiring);
+    return roundedPath([...points, { x: foot.x, y: below.y }, foot]);
   })();
   /** Solid from the source to the delay's square, dashed from it to the target. */
   const dash = delayed && place
@@ -394,6 +407,11 @@ type Props = {
   viewportRef: Ref<CanvasViewport>;
   lock: StudioCommand;
   collapse: StudioCommand;
+  arrange: StudioCommand;
+  /** The graph waits to be shown until its cards are measured and arranged. */
+  arranging: boolean;
+  /** Each card's measured size, whenever one changes. */
+  onMeasure(sizes: ReadonlyMap<string, { width: number; height: number }>): void;
   viewportCommands: readonly CanvasViewportCommand[];
   onCanvasPoint(point: ModelPosition | undefined): void;
   onSearch(point: ModelPosition): void;
@@ -427,7 +445,8 @@ export function ModelCanvas(props: Props) {
   </WireRoutes></ModelHandleUpdates></ReactFlowProvider>;
 }
 
-function Canvas({ nodes, edges, viewportRef, physical, locked, collapsed, canEdit, lock, collapse, viewportCommands, onCanvasPoint,
+function Canvas({ nodes, edges, viewportRef, physical, locked, collapsed, canEdit, lock, collapse, arrange, arranging, onMeasure,
+  viewportCommands, onCanvasPoint,
   onSearch, onNode, onEdge, onClear, onBox, onMove, onContext, onConnect, onConnectStart, onConnectEnd, onConnectHover,
   libraryCarry, previewLibrary, onLibraryDrop, onAttachmentDrop }: Props) {
   const { screenToFlowPosition, setNodes, setEdges, getNode, getInternalNode } = useReactFlow<ModelCard, ModelEdge>();
@@ -503,13 +522,25 @@ function Canvas({ nodes, edges, viewportRef, physical, locked, collapsed, canEdi
     });
   }, [drawnNodes, setNodes, getInternalNode]);
   useLayoutEffect(() => { setEdges(drawnEdges); }, [drawnEdges, setEdges]);
+  const sizes = useStore(({ nodeLookup }) => [...nodeLookup.values()].flatMap(({ id, measured }) =>
+    measured.width && measured.height ? [`${id}\t${measured.width}\t${measured.height}`] : []).join('\n'));
+  const measured = useRef(onMeasure);
+  measured.current = onMeasure;
+  useLayoutEffect(() => {
+    measured.current(new Map(sizes ? sizes.split('\n').map((row) => {
+      const [id, width, height] = row.split('\t');
+      return [id, { width: Number(width), height: Number(height) }];
+    }) : []));
+  }, [sizes]);
   return <CanvasStrip viewport={viewportCommands} tools={<>
     <IconButton label={collapse.label} icon={<ChevronsDownUp />} {...commandAttributes(collapse, 'right')} pressed={collapsed}
       disabled={!collapse.enabled} onClick={collapse.invoke} />
+    <IconButton label={arrange.label} icon={<Workflow />} {...commandAttributes(arrange, 'right')}
+      disabled={!arrange.enabled} onClick={arrange.invoke} />
     <IconButton label={lock.label} icon={locked ? <Lock /> : <Unlock />} {...commandAttributes(lock, 'right')} pressed={locked}
       disabled={!lock.enabled} onClick={lock.invoke} />
   </>}>
-    <div className="studio-model-surface" onPointerMove={(event) => onCanvasPoint(point(event))}
+    <div className="studio-model-surface" data-arranging={arranging || undefined} onPointerMove={(event) => onCanvasPoint(point(event))}
       onPointerLeave={() => onCanvasPoint(undefined)}
       onDoubleClick={(event) => {
         if (event.target instanceof Element && event.target.classList.contains('react-flow__pane')) onSearch(point(event));
