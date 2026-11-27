@@ -19,11 +19,16 @@ from pathlib import Path
 import secrets
 import sys
 
-from .io import JAX_CACHE_MAX_SIZE
+from .io import JAX_CACHE_ENV, JAX_CACHE_MAX_SIZE, private_directory
 
 _ENTRY = "-cache"
 _TEMPORARY = ".tmp"
 _ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
+
+
+def directory_for_host(root: Path) -> Path:
+    """Open the private compilation cache shared by a Host's workers and Service."""
+    return private_directory(Path(os.environ.get(JAX_CACHE_ENV) or root / "jax").expanduser())
 
 
 def _entry_cache(directory: Path, codec: str):

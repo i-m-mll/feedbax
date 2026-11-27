@@ -97,7 +97,7 @@ class Host:
         self.address = socket_path(root)
         self.deliveries = private_directory(root / "deliveries")
         self.worker_root = private_directory(root / "workers")
-        self.cache = private_directory(Path(os.environ.get(JAX_CACHE_ENV) or root / "jax").expanduser())
+        self.cache = jax_cache.directory_for_host(root)
         self.store = Store(root / "host.sqlite")
         self.stream_id: str | None = None
         if self.session is not None:

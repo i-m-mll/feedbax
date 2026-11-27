@@ -13,7 +13,9 @@ from fastapi import FastAPI
 
 from feedbax.contracts.studio_api import StudioErrorReport
 from feedbax.examples import load_shipped_examples
-from feedbax.host import HostClient
+from feedbax.host import HostClient, jax_cache
+from feedbax.host.client import default_root
+from feedbax.host.io import private_directory
 from feedbax.jobs import DEFAULT_AUTOMATIC_RUN, AutomaticRun, JobService, SessionSubmission
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.application.composition import compose_application
@@ -169,6 +171,17 @@ def create_app(
     app.include_router(figures.router, prefix="/api/figures", tags=["figures"])
 
     return app
+
+
+def create_studio_app(
+    *,
+    desktop_release: Path | None = None,
+    remote_runs: StudioRemoteRuns | None = None,
+    launcher: StudioLauncher | None = None,
+) -> FastAPI:
+    """Start a Studio Service on the same JAX cache as the workers it submits to."""
+    jax_cache.install(jax_cache.directory_for_host(private_directory(default_root())))
+    return create_app(desktop_release=desktop_release, remote_runs=remote_runs, launcher=launcher)
 
 
 app = create_app()
