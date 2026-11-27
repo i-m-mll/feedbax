@@ -8,7 +8,7 @@ import { authorEvaluateConditions } from './fixtures/authorEvaluateConditions';
 import { enter, mapStep, runName, shownRunLabel, runProjectFixture, mapCard } from './fixtures/canonicalTrain';
 import { authorAndRecoverTrain } from './fixtures/firstTrainLifecycle';
 import { authorWalkthroughSweep, selectModelComponent, verifyWalkthroughSuccessors, verifyWalkthroughVariant } from './fixtures/managedLightWalkthrough';
-import { activate, chooseOption, chooseStepKind, number, openView, palette, tabTo, typeValue } from './fixtures/studioKeyboard';
+import { activate, chooseOption, chooseStepKind, createdFiles, number, openView, palette, tabTo, typeValue } from './fixtures/studioKeyboard';
 
 import { applyTo, pick, popupListbox } from './fixtures/controls';
 import { mappedStep, payloadOf, storedStep, storedSweep, trainField } from './fixtures/stored';
@@ -544,7 +544,7 @@ test('authors a paired Analyze and shared successors from the primary variant', 
     await openRuns('train');
     const creation = page.waitForResponse((response) => response.request().method() === 'POST'
       && new URL(response.url()).pathname === path + '/files'
-      && response.request().postDataJSON().file.id === id);
+      && createdFiles(response.request()).some((file) => file.id === id));
     await train.getByRole('button', { name: 'New Step Train', exact: true }).click();
     await chooseStepKind(page, kind);
     const created = await creation;
@@ -582,7 +582,7 @@ test('authors a paired Analyze and shared successors from the primary variant', 
   await selectPair();
   const creating = page.waitForResponse((response) => response.request().method() === 'POST'
     && new URL(response.url()).pathname === path + '/files'
-    && response.request().postDataJSON().file.kind === 'step');
+    && createdFiles(response.request()).some(({ kind }) => kind === 'step'));
   await palette.getByRole('option', { name: 'New Step', exact: true }).press('Enter');
   await chooseStepKind(page, 'Analyze', true);
   const created = await creating;
