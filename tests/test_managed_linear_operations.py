@@ -57,20 +57,25 @@ def test_linear_operations_on_a_trained_shipped_model(host, tmp_path, monkeypatc
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         revision = expect(client.get(url))["revision"]
 
-        def run(step):
+        def run(step, *, reused=()):
             result = expect(client.post(f"{url}/train-runs", json={
                 "revision": revision, "token": token("linear-" + step),
                 "run_keys": [{"variant": "default", "step": step, "row": "default"}],
             }), 202)
-            for item in result["items"]:
+            assert tuple(item["job_id"] for item in result["items"] if item["disposition"] == "reused") == reused
+            admitted = [item for item in result["items"] if item["disposition"] != "reused"]
+            assert admitted, result
+            for item in admitted:
                 assert item["disposition"] == "admitted", item
                 row = wait_until(lambda: (
                     row if (row := job_row(host, item["job_id"])) and row["outcome"] is not None else None
                 ))
                 assert row["state"] == "succeeded", row["outcome"]
+            return tuple(item["job_id"] for item in admitted)
 
-        run("train")
-        run("analyze")
+        train = run("train")
+        assert len(train) == 1
+        run("analyze", reused=train)
         window = expect(client.get(f"{url}/train-runs", params={"revision": revision, "window_map": True}))["window_map"]
         assert not window["problems"], window["problems"]
         products = {
