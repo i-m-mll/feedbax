@@ -67,10 +67,8 @@ class StudioAuthoringOrigin(StrictModel):
     version: str
 
 
-class StudioAuthoringRegistry(StrictModel):
-    entries: list[
-        ComponentDefinition | OperationDefinition | StudioAuthoringDeclaration | FunctionInfo
-    ]
+class AuthoringRegistry[T](StrictModel):
+    entries: list[T]
     origins: dict[str, StudioAuthoringOrigin]
 
 
@@ -97,19 +95,37 @@ class StudioTaskCatalog(StrictModel):
     value_types: list[StudioNamedValueType]
 
 
-class StudioAuthoringCatalog(StrictModel):
-    """Authored schemas and the registry declarations those schemas can name."""
-
-    project_grammar: dict[str, JsonValue]
-    step_grammar: dict[str, JsonValue]
-    step_payloads: dict[str, dict[str, JsonValue]]
-    document_families: dict[str, StudioAuthoredDocumentFamily]
-    registries: dict[str, StudioAuthoringRegistry]
+class _AuthoringInputs(StrictModel):
     step_inputs: dict[str, dict[str, InputRole]]
     """Each step kind's inputs by name."""
     analyze_inputs: dict[str, InputRole]
     """The input an Analyze document's declaration of each kind gives its step."""
     tasks: StudioTaskCatalog
+
+
+class StudioAuthoringRegistries(StrictModel):
+    training_methods: AuthoringRegistry[StudioAuthoringDeclaration]
+    synthesis_methods: AuthoringRegistry[StudioAuthoringDeclaration]
+    python_tasks: AuthoringRegistry[StudioAuthoringDeclaration]
+    figure_templates: AuthoringRegistry[StudioAuthoringDeclaration]
+
+
+class StudioAuthoringCatalog(_AuthoringInputs):
+    """Declarations and input roles read by Studio's editors."""
+
+    registries: StudioAuthoringRegistries
+
+
+class AuthoringCatalog(_AuthoringInputs):
+    """Authored schemas and available declarations for `feedbax describe`."""
+
+    project_grammar: dict[str, JsonValue]
+    step_grammar: dict[str, JsonValue]
+    step_payloads: dict[str, dict[str, JsonValue]]
+    document_families: dict[str, StudioAuthoredDocumentFamily]
+    registries: dict[str, AuthoringRegistry[
+        ComponentDefinition | OperationDefinition | StudioAuthoringDeclaration | FunctionInfo
+    ]]
 
 
 class StudioAuthoringOption(StrictModel):

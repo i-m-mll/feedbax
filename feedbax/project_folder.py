@@ -1233,7 +1233,6 @@ class ProjectFolder:
                 StudioAuthoredFileRevision(
                     address=AuthoredFileAddress(kind=_KINDS[path.parent.name], id=path.stem),
                     revision=digest,
-                    data=b64encode(text.files[relative]).decode("ascii"),
                 )
                 for relative, digest in text.file_revisions.items()
                 if (path := Path(relative)).parent.name in _KINDS
@@ -1241,7 +1240,6 @@ class ProjectFolder:
             declaration=StudioAuthoredDeclaration(
                 revision=text.file_revisions[text.declaration],
                 authored_revision=authored_declaration_revision(text.manifest),
-                data=b64encode(text.files[text.declaration]).decode("ascii"),
             ),
             settings=text.configuration.settings,
             default_keep_superseded_days=DEFAULT_SUPERSEDED_DAYS,

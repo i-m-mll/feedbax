@@ -118,11 +118,9 @@ def read_authoring_surface(request: Request, response: Response) -> StudioAuthor
 
 @router.get("/authoring/catalog")
 def read_authoring_catalog(request: Request, response: Response) -> StudioAuthoringCatalog:
-    from feedbax.studio.authoring import authoring_surface
+    from feedbax.studio.authoring import studio_authoring_catalog
 
-    return _project_response(response, lambda: authoring_surface(
-        request.app.state.bootstrap_state, catalog=True,
-    ))
+    return _project_response(response, lambda: studio_authoring_catalog(request.app.state.bootstrap_state))
 
 
 @router.post("/{project_id}/authoring/train/{step_id}")
