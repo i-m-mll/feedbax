@@ -44,7 +44,7 @@ import { addressKey } from './model/modelGraph';
 import { BatchTrace, TermTrace, TrialTrace } from './task/SignalTrace';
 import { epochBoundaries, signalAggregate, signalSteps, type TrialShown } from './task/trialSample';
 import { baseOf } from './documentPayload';
-import type { ProjectEditController } from './projectEditController';
+import { projectRead, type ProjectEditController } from './projectEditController';
 import { filesRemoval, type ConfirmRunRemoval } from './runRemoval';
 import { sendWithStore, type AskStore } from './storeChoice';
 import { SweepTargetItem, type SweepTarget } from './StudioTrainAuthoringForm';
@@ -100,14 +100,18 @@ export function trialField(view: TrialView, projection: StudioTrialField, label:
 }
 
 /** The read of a run's Trial authoring at a revision. */
-const trialAuthoringQuery = (project: string, revision: string, run: StudioSavedTrainKey | undefined) => queryOptions({
+const trialAuthoringQuery = (
+  editor: ProjectEditController, project: string, revision: string, run: StudioSavedTrainKey | undefined,
+) => queryOptions({
   queryKey: ['trial-authoring', project, revision, run] as const,
-  queryFn: ({ signal }) => readStudioTrialAuthoring(project, { revision, run: run! }, signal),
+  ...projectRead(editor, revision, (signal) => readStudioTrialAuthoring(project, { revision, run: run! }, signal)),
 });
 
 /** Reads the Trial authoring of `run` at `revision` before the step is selected. */
-export function prefetchTrialAuthoring(queries: QueryClient, project: string, revision: string, run: StudioSavedTrainKey) {
-  void queries.prefetchQuery(trialAuthoringQuery(project, revision, run));
+export function prefetchTrialAuthoring(
+  queries: QueryClient, editor: ProjectEditController, project: string, revision: string, run: StudioSavedTrainKey,
+) {
+  void queries.prefetchQuery(trialAuthoringQuery(editor, project, revision, run));
 }
 
 export function useTrialAuthoring(
@@ -116,7 +120,7 @@ export function useTrialAuthoring(
 ) {
   const queryClient = useQueryClient();
   const query = useQuery({
-    ...trialAuthoringQuery(project, revision, run),
+    ...trialAuthoringQuery(editor, project, revision, run),
     enabled: enabled && !!run,
     placeholderData: () => newestRead<StudioTrialAuthoring>(queryClient, ['trial-authoring', project],
       (key) => JSON.stringify(key[3]) === JSON.stringify(run)),
@@ -144,7 +148,7 @@ export function useTrialAuthoring(
           return await ask(data.view, signal);
         } catch (error) {
           if (!isExpiredTrialView(error)) throw error;
-          const fresh = await queryClient.fetchQuery({ ...trialAuthoringQuery(project, data.revision, run), staleTime: 0 });
+          const fresh = await queryClient.fetchQuery({ ...trialAuthoringQuery(editor, project, data.revision, run), staleTime: 0 });
           // The reloaded view's own read of this menu, which its field may already have started, is this one.
           return queryClient.fetchQuery({
             queryKey: partMenuKey(menuKey(fresh.view, field), part),
@@ -183,7 +187,7 @@ export function useTrialAuthoring(
         const settled = await stored;
         if (settled.status === 'refused') return shownError(settled.error);
         // The commit settles once the view of what it stored is read, so its field never draws the value it replaced.
-        await queryClient.prefetchQuery(trialAuthoringQuery(project, editor.getSnapshot().saved.revision, run));
+        await queryClient.prefetchQuery(trialAuthoringQuery(editor, project, editor.getSnapshot().saved.revision, run));
         kept = true;
       }
       return result;
@@ -785,10 +789,11 @@ export const startAnchor = (address: string) => `task:start:${address}`;
  * The fields of the step's Task and Objective a sweep can start from, as Add Sweep items: the task's variables under
  * Task, and the terms' Weights under Objective. Choosing one goes to its field; the sweep is made by the text it commits.
  */
-export function TrialSweepItems({ project, revision, run, onChoose }: {
-  project: string; revision: string; run?: StudioSavedTrainKey; onChoose(anchor: string, view: 'task' | 'objective'): void;
+export function TrialSweepItems({ editor, project, revision, run, onChoose }: {
+  editor: ProjectEditController; project: string; revision: string; run?: StudioSavedTrainKey;
+  onChoose(anchor: string, view: 'task' | 'objective'): void;
 }) {
-  const { data } = useQuery({ ...trialAuthoringQuery(project, revision, run), enabled: !!run });
+  const { data } = useQuery({ ...trialAuthoringQuery(editor, project, revision, run), enabled: !!run });
   if (!data) return null;
   const sweepable = (path: string) => data.fields.some((field) => field.path === path && field.can_sweep && !field.sweep);
   const variables = 'variables' in data.task ? Object.entries(data.task.variables).filter(([key]) =>
