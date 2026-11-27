@@ -11,6 +11,7 @@ from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_identity import decode_request
+from feedbax.contracts.task_document import SetInterventionKey
 from feedbax.host.light_jobs import dataset_member
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset
@@ -226,8 +227,9 @@ def test_loaded_model_evaluates_and_initializes_train_in_a_new_project(host, tmp
         perturbed = rollout(*receipt("receiver", perturbed_job))
         address = ModelAddress.model_validate({"composites": [], "element": {
             "kind": "attachment", "parent": {"kind": "wire", "id": "plant-wire"}, "id": "pulse",
-        }}).to_text()
-        active = perturbed[pointer(("v1", "task", "intervention_window", address))]
+        }})
+        intervention = SetInterventionKey(address=address, axis="loads", entry="pulse").to_text()
+        active = perturbed[pointer(("v1", "task", "intervention_window", intervention))]
         np.testing.assert_array_equal(active, np.broadcast_to([False, False, True, True, False, False, False, False], active.shape))
         velocity = "/v1/model/state/plant/effector~1velocity"
         np.testing.assert_array_equal(perturbed[velocity][..., :3, :], actual[velocity][..., :3, :])
