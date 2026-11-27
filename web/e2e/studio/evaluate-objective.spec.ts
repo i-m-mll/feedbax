@@ -3,7 +3,7 @@ import type { Page } from '@playwright/test';
 import type { StudioJobSubmission, StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { pick, reveal, trialPicker } from './fixtures/controls';
-import { storedStep } from './fixtures/stored';
+import { storedStep, submittedFor } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -33,7 +33,8 @@ async function runSteps(page: Page, runs: string, steps: readonly string[]) {
     await page.getByRole('button', { name: 'Run', exact: true }).click();
     const response = await accepted;
     expect(response.status(), await response.text()).toBe(202);
-    expect((await response.json() as StudioJobSubmission).items[0].disposition).toBe('admitted');
+    expect([...new Set(submittedFor((await response.json() as StudioJobSubmission).items, step).map(({ disposition }) => disposition))])
+      .toEqual(['admitted']);
     await expect(runsTable(page).getByText('Done', { exact: true }).first()).toBeVisible({ timeout: jobTimeout });
   }
 }

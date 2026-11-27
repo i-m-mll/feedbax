@@ -2,7 +2,7 @@ import { expect, type APIRequestContext } from '@playwright/test';
 import type {
   AnalysisDocument, Document, DocumentDifference, ReportDocument, SetDocument, Step, StoredFigureDocument,
   StoredModelDocument, StoredObjectiveDocument, StoredTaskDocument, StudioProjectSnapshot, StudioProjectWindowMap,
-  StudioProjectWindowMapStep, StudioSavedTrainRuns, StudioTrainAuthoring,
+  StudioJobSubmission, StudioProjectWindowMapStep, StudioSavedTrainRuns, StudioTrainAuthoring,
 } from '../../../src/generated/studioContracts';
 import {
   analysisDocumentSchemaId, figureDocumentSchemaId, modelDocumentSchemaId, objectiveDocumentSchemaId, setDocumentSchemaId,
@@ -96,6 +96,30 @@ export async function windowMap(request: APIRequestContext, projectPath: string,
   const { window_map: map } = await response.json() as StudioSavedTrainRuns;
   if (!map) throw new Error(`The plan at ${revision} has no window map`);
   return map;
+}
+
+/**
+ * The project's window map at its current revision. An edit that lands between reading the revision and the read makes
+ * the Service refuse the stale revision; the read is then made at the revision it names.
+ */
+export async function currentWindowMap(request: APIRequestContext, projectPath: string): Promise<StudioProjectWindowMap> {
+  const saved = await request.get(projectPath);
+  expect(saved.ok(), await saved.text()).toBe(true);
+  let { revision } = await saved.json() as StudioProjectSnapshot;
+  for (;;) {
+    const response = await request.get(`${projectPath}/train-runs`, { params: { revision, window_map: 'true' } });
+    if (response.status() === 409) {
+      const { detail } = await response.json() as { detail: { current?: string } };
+      if (detail.current && detail.current !== revision) {
+        revision = detail.current;
+        continue;
+      }
+    }
+    expect(response.ok(), await response.text()).toBe(true);
+    const { window_map: map } = await response.json() as StudioSavedTrainRuns;
+    if (!map) throw new Error(`The plan at ${revision} has no window map`);
+    return map;
+  }
 }
 
 /** Step `step` of the default variant as the window map gives it: its inputs, documents and axes. */
@@ -219,4 +243,9 @@ export async function stepDocuments(
 ): Promise<Readonly<Record<string, string>>> {
   const { document_ids: documents } = await mappedStep(request, projectPath, revision, step, variant);
   return Object.fromEntries(Object.entries(documents).map(([path, document]) => [path.split('.').at(-1)!, document]));
+}
+
+/** The items of a Run submission for `step`'s runs (an Analyze answers per element); Run also answers for the upstream it reuses. */
+export function submittedFor(items: StudioJobSubmission['items'], step: string): StudioJobSubmission['items'] {
+  return items.filter(({ run_key }) => (JSON.parse(run_key.split('/elements/')[0]) as string[])[1] === step);
 }

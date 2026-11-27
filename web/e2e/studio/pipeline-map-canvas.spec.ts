@@ -3,6 +3,7 @@ import type { StudioJobSubmission, StudioProjectSnapshot, StudioSavedTrainRuns }
 import { captureStudioWindow, fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
 import { pipelineMapCanvasSeeds } from './fixtures/seeds/pipelineMapCanvas';
 import { scanStudio } from './fixtures/studioAccessibility';
+import { submittedFor } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -170,7 +171,7 @@ test('navigates and resizes the saved pipeline canvas without changing zoom', { 
     data: { revision: snapshot.revision, run_keys: [included.key], token: crypto.randomUUID() },
   });
   expect(submitted.status(), await submitted.text()).toBe(202);
-  expect((await submitted.json() as StudioJobSubmission).items[0].disposition).toBe('admitted');
+  expect(submittedFor((await submitted.json() as StudioJobSubmission).items, included.key.step)).toMatchObject([{ disposition: 'admitted' }]);
   await mapStep(page, 'train').press('Enter');
   await expect(mark(included)).toHaveAccessibleName(/ · Done$/, { timeout: jobTimeout });
   await expect(mark(excluded)).toHaveAccessibleName(/ · Not run$/);

@@ -14,7 +14,6 @@ import {
   type StudioMemberCommand,
   type StudioMemberNameRequest,
   type StudioPresentationWrite,
-  type StudioProjectCreateFile,
   type StudioProjectCreateFiles,
   type StudioProjectNew,
   type StudioProjectPatch,
@@ -115,12 +114,10 @@ export function renameProjectFolder(id: string, body: StudioProjectRename, signa
   });
 }
 
-export function createProjectFile(id: string, body: StudioProjectCreateFile | StudioProjectCreateFiles, signal?: AbortSignal) {
+export function createProjectFiles(id: string, body: StudioProjectCreateFiles, signal?: AbortSignal) {
   const path = `${projectPath(id)}/files`;
-  const data = 'files' in body ? sentBody('StudioProjectCreateFiles', body, path)
-    : sentBody('StudioProjectCreateFile', body, path);
   return readFolder('StudioProjectDocument', id, path, {
-    method: 'POST', body: data, signal,
+    method: 'POST', body: sentBody('StudioProjectCreateFiles', body, path), signal,
   });
 }
 

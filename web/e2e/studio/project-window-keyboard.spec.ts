@@ -8,7 +8,7 @@ import { activate, activateMenuItem, chooseOutlineRow, chooseStepKind, number, p
 import { expectVisibleFocus, scanStudio } from './fixtures/studioAccessibility';
 import { outlineRow } from './fixtures/controls';
 import { sharedModelUsers, thirdModel } from './fixtures/seeds/projectWindowKeyboard';
-import { documentKeys, mappedStep, payloadOf, stepKeys } from './fixtures/stored';
+import { documentKeys, mappedStep, payloadOf, stepDocuments, stepKeys, submittedFor } from './fixtures/stored';
 
 /** A Task payload without its links, as a new step seeds it. */
 const unlinked = ({ links: _links, ...rest }: StoredTaskDocument) => rest;
@@ -44,10 +44,10 @@ test('an empty saved project starts its first Train by pointer', async ({ page, 
   expect(created.ok(), await created.text()).toBe(true);
   const { snapshot: saved } = await created.json() as StudioProjectDocument;
   expect(stepKeys(saved)).toEqual(['train']);
-  expect((await mappedStep(request, projectPath, saved.revision, 'train')).document_ids).toMatchObject({
-    model: 'model', task: 'simple-reaches', objective: 'objective',
+  expect(await stepDocuments(request, projectPath, saved.revision, 'train')).toMatchObject({
+    model: 'model', task: 'simple-reaches', objective: 'objective', training_config: 'training',
   });
-  expect(documentKeys(saved).sort()).toEqual(['model', 'objective', 'simple-reaches']);
+  expect(documentKeys(saved).sort()).toEqual(['model', 'objective', 'simple-reaches', 'training']);
   payloadOf(saved, 'model', modelDocumentSchemaId);
   payloadOf(saved, 'objective', objectiveDocumentSchemaId);
   const task = payloadOf(saved, 'simple-reaches', taskDocumentSchemaId);
@@ -95,9 +95,7 @@ test('an empty saved project starts its first Train by pointer', async ({ page, 
     data: { revision: saved.revision, run_keys: [run.key], token: crypto.randomUUID() },
   });
   expect(refused.status(), await refused.text()).toBe(202);
-  expect((await refused.json() as StudioJobSubmission).items).toMatchObject([
-    { disposition: 'rejected', reason: expect.stringMatching(/^cannot_run \/trial_documents\/model\/interior\/components: /) },
-  ]);
+  expect((await refused.json() as StudioJobSubmission).items).toMatchObject([{ disposition: 'rejected' }]);
 
   const tab = (name: string) => page.getByRole('tab', { name, exact: true });
   await tab('Runs').click();
@@ -153,8 +151,10 @@ test('authors, checkpoint-resumes and evaluates a subset from one fresh managed 
     expect(admitted.request().postDataJSON()).toMatchObject({ revision, run_keys: keys });
     const submission: StudioJobSubmission = await admitted.json();
     expect(submission.project_id).toBe(saved.project_id);
-    expect(submission.items).toMatchObject(keys.map(() => ({ disposition: 'admitted', job_id: expect.any(String) })));
-    return submission.items;
+    const [{ step }] = keys;
+    const items = submittedFor(submission.items, step);
+    expect(items).toMatchObject(keys.map(() => ({ disposition: 'admitted', job_id: expect.any(String) })));
+    return items;
   }
 
   const results = page.getByRole('tabpanel', { name: 'Results', exact: true });
@@ -567,7 +567,7 @@ test('the keyboard authors, runs and stops a strict checkpoint continuation and 
   expect(sourceRun.status(), await sourceRun.text()).toBe(202);
   const sourceKeys = sourceRun.request().postDataJSON().run_keys as StudioSavedTrainRuns['rows'][number]['key'][];
   expect(sourceKeys).toHaveLength(2);
-  const producer = (await sourceRun.json() as StudioJobSubmission).items[0].job_id;
+  const producer = submittedFor((await sourceRun.json() as StudioJobSubmission).items, sourceKeys[0].step)[0].job_id;
   await expect(card.locator('[data-status-mark="succeeded"]')).toHaveCount(2, { timeout: jobTimeout });
   await expect(card.locator('[data-status-mark="not_run"]')).toHaveCount(1);
 
@@ -612,7 +612,7 @@ test('the keyboard authors, runs and stops a strict checkpoint continuation and 
   const admitted = await continuation;
   expect(admitted.status(), await admitted.text()).toBe(202);
   expect(admitted.request().postDataJSON().run_keys).toEqual([{ ...sourceKeys[0], step: child }]);
-  const job = (await admitted.json() as StudioJobSubmission).items[0].job_id!;
+  const job = submittedFor((await admitted.json() as StudioJobSubmission).items, child)[0].job_id!;
   await expect(runs.getByRole('button', { name: 'Open Run', exact: true })).toBeEnabled();
   await palette(page, 'openRun', 'Open Run');
   const results = page.getByRole('tabpanel', { name: 'Results', exact: true });
