@@ -3368,6 +3368,7 @@ export type FunctionInfo = {
   "signature": string;
   "label": string;
   "parameters"?: Array<FunctionParameter>;
+  "variadic_parameter"?: FunctionParameter | null;
   "display_class": FunctionClass;
   "min_args": number;
   "max_args": number | null;
@@ -5039,6 +5040,7 @@ export type StudioFieldFunction = {
   "signature": string;
   "label": string;
   "parameters"?: Array<FunctionParameter>;
+  "variadic_parameter"?: FunctionParameter | null;
   "display_class": FunctionClass;
   "min_args": number;
   "max_args": number | null;
@@ -12287,6 +12289,7 @@ export const FunctionInfoSchema: z.ZodType<FunctionInfo> = z.lazy(() =>
     "signature": z.string(),
     "label": z.string().regex(new RegExp("\\S")),
     "parameters": z.array(FunctionParameterSchema).optional(),
+    "variadic_parameter": z.union([FunctionParameterSchema, z.null()]).optional(),
     "display_class": FunctionClassSchema,
     "min_args": z.number().int().safe(),
     "max_args": z.union([z.number().int().safe(), z.null()]),
@@ -12302,8 +12305,8 @@ export const FunctionInfoSchema: z.ZodType<FunctionInfo> = z.lazy(() =>
 
 export const FunctionParameterSchema: z.ZodType<FunctionParameter> = z.lazy(() =>
   z.object({
-    "name": z.string(),
-    "label": z.string(),
+    "name": z.string().regex(new RegExp("\\S")),
+    "label": z.string().regex(new RegExp("\\S")),
   }).strict()
 ) as unknown as z.ZodType<FunctionParameter>;
 
@@ -14552,6 +14555,7 @@ export const StudioFieldFunctionSchema: z.ZodType<StudioFieldFunction> = z.lazy(
     "signature": z.string(),
     "label": z.string().regex(new RegExp("\\S")),
     "parameters": z.array(FunctionParameterSchema).optional(),
+    "variadic_parameter": z.union([FunctionParameterSchema, z.null()]).optional(),
     "display_class": FunctionClassSchema,
     "min_args": z.number().int().safe(),
     "max_args": z.union([z.number().int().safe(), z.null()]),
