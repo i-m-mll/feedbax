@@ -52,6 +52,7 @@ dependencies = [
     "packaging>=24.2",
     "httpx>=0.27.0",
     "safetensors==0.8.0",
+    "scipy>=1.18.0",
     "typing-extensions>=4.15.0",
 ]
 
@@ -159,7 +160,6 @@ dev = [
     "pyright>=1.1.407",
     "pytest>=9.0.2",
     "pytest-xdist>=3.8.0",
-    "scipy>=1.18.0",
     "ruff>=0.12.11",
     "hypothesis>=6.170.15",
 ]
