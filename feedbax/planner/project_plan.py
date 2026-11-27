@@ -660,6 +660,7 @@ class SourceSnapshot:
     project: Project
     variant_sites: dict[str, bool]
     sweeps: dict[tuple[str, str], SourceSweep]
+    operations: OperationRegistry = field(repr=False, compare=False)
     training_methods: TrainingMethodRegistry = field(repr=False, compare=False)
     stored_regions: StoredRegionResolver | None = field(default=None, repr=False, compare=False)
 
@@ -677,7 +678,7 @@ class PlanSourceIndex:
         )
         return _Compiler(
             self.snapshot.project, readers, (), python_tasks=application_python_tasks(),
-            training_methods=self.snapshot.training_methods,
+            operations=self.snapshot.operations, training_methods=self.snapshot.training_methods,
         )
 
     def variant_project(self, variant: str) -> Project:
@@ -2335,10 +2336,10 @@ class _Compiler:
         readers: BaseReaders,
         source_runs: Iterable[RunKey],
         previous: _PlanWork | None = None,
-        operations: OperationRegistry | None = None,
         components: ComponentRegistry | None = None,
         functions: FunctionRegistry | None = None,
         *,
+        operations: OperationRegistry,
         python_tasks: PythonTaskRegistry,
         training_methods: TrainingMethodRegistry,
         figure_templates: FigureTemplateRegistry | None = None,
@@ -2649,7 +2650,7 @@ class _Compiler:
             MappingProxyType(self.selected_definitions),
             SourceSnapshot(
                 self.project.model_copy(deep=True), self.variant_sites, self.source_sweeps,
-                training_methods=self.training_methods, stored_regions=self.regions,
+                operations=self.operations, training_methods=self.training_methods, stored_regions=self.regions,
             ) if self.source_sweeps is not None else None,
             MappingProxyType(self.exception_matches),
             MappingProxyType(dict(self.variants)),
@@ -4440,7 +4441,7 @@ class _Compiler:
         self.steps[variant, name] = step
         wanted = self.wanted_sources.get((variant, name), set())
         role = _ROLES.get(kind)
-        if (role is None and kind not in ("analyze", "report", "synthesize")) or (kind == "analyze" and self.operations is None):
+        if role is None and kind not in ("analyze", "report", "synthesize"):
             self.diagnostics.append(
                 ProjectDiagnostic(
                     ResolutionCode.UNSUPPORTED_PLAN,
@@ -5060,7 +5061,6 @@ class _Compiler:
     ) -> PlannedAnalyzeRun:
         from feedbax.planner.project_analyze import DatasetStepSource, lower_analyze
 
-        assert self.operations is not None
         datasets: dict[RunKey, DatasetStepSource] = {}
         for sources in inputs.values():
             for source in sources:
@@ -5742,7 +5742,7 @@ def project_variants(
     if training_methods is None:
         training_methods = load_application().bundle.training_methods
     compiler = _Compiler(
-        project, BaseReaders(), (), components=components, functions=functions,
+        project, BaseReaders(), (), operations=load_application().bundle.operations, components=components, functions=functions,
         python_tasks=python_tasks, training_methods=training_methods,
     )
     compiler.expand_variants()
@@ -5765,6 +5765,8 @@ def compile_project(
     capture_sources: bool = False,
 ) -> ProjectPlan:
     """Plan static requests and value sources with the supplied declaration registries."""
+    if operations is None:
+        operations = load_application().bundle.operations
     if python_tasks is None:
         python_tasks = application_python_tasks()
     if training_methods is None:
@@ -5787,7 +5789,7 @@ def compile_project(
         previous = _PlanWork()
     readers, external_reads = observing_plan_inputs(readers)
     compiler = _Compiler(
-        project, readers, source_runs, previous, operations, components, functions, python_tasks=python_tasks,
+        project, readers, source_runs, previous, components, functions, operations=operations, python_tasks=python_tasks,
         training_methods=training_methods, figure_templates=figure_templates, synthesis_methods=synthesis_methods,
     )
     plan = compiler.plan()
