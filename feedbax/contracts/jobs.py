@@ -36,6 +36,7 @@ Token = Annotated[str, Field(min_length=1, max_length=128)]
 _DigestPattern = r"^[a-f0-9]{64}$"
 StopMode = Literal["checkpoint", "force"]
 JobAction = Literal["checkpoint", "force", "resume"]
+type RunAction = Literal["submit", "live", "settled", "cannot"]
 
 
 class JobStatus(StrEnum):
@@ -319,6 +320,8 @@ class StudioProjectWindowMapRow(StrictModel):
     )
     member_key: str | None = Field(default=None, exclude_if=lambda value: value is None)
     status: JobStatus
+    on_run: RunAction
+    live_target: TargetId | None = Field(default=None, exclude_if=lambda value: value is None)
     reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
     opening_step: OpeningStep | None = Field(default=None, exclude_if=lambda value: value is None)
     collection_progress: StoreTransferProgress | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -563,7 +566,13 @@ class StudioSavedMachineQuoteRequest(StrictModel):
 
 class StudioSavedTrainRunRequest(StudioSavedMachineQuoteRequest):
     token: Token
-    reuse_completed: bool = False
+    start_trains: list[StudioSavedTrainKey] = Field(default_factory=list)
+
+
+class StudioRunRefusal(StrictModel):
+    code: Literal["cannot_run", "trains_unconfirmed", "other_machine"]
+    run_keys: list[StudioSavedTrainKey]
+    reason: str | None = None
 
 
 class StudioMachineQuoteRow(StrictModel):
