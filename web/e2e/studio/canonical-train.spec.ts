@@ -66,7 +66,7 @@ test('Mounted saved Train runs a canonical successor through Jobs', { tag: '@rou
   const id = snapshot.project_id;
   const projectPath = `/api/projects/${id}`;
   for (const file of await fixture('managed-files')) {
-    const saved = await request.post(`${projectPath}/files`, { data: { revision: snapshot.revision, file } });
+    const saved = await request.post(`${projectPath}/files`, { data: { revision: snapshot.revision, files: [file] } });
     expect(saved.status(), await saved.text()).toBe(201);
     ({ snapshot } = await saved.json() as StudioProjectDocument);
   }
@@ -206,7 +206,7 @@ test('Saved Train compares authenticated receipts after a partial run and stoppe
   const projectPath = `/api/projects/${id}`;
   const path = `${projectPath}/train-runs`;
   for (const file of await fixture('history-files')) {
-    const response = await request.post(`${projectPath}/files`, { data: { revision: snapshot.revision, file } });
+    const response = await request.post(`${projectPath}/files`, { data: { revision: snapshot.revision, files: [file] } });
     expect(response.status(), await response.text()).toBe(201);
     ({ snapshot } = await response.json() as StudioProjectDocument);
   }

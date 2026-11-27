@@ -2,7 +2,7 @@ import { expect, test, type APIRequestContext, type Locator, type Page, type Req
 import { studioName } from '../../../src/components/activity/studioVocabulary';
 import type { ProjectWindowView } from '../../../src/features/projectWindow/projectWindowState';
 import type {
-  NamedFileCreation, StudioProjectCreateFile, StudioProjectCreateFiles, StudioProjectDocument, StudioProjectSnapshot,
+  NamedFileCreation, StudioProjectCreateFiles, StudioProjectDocument, StudioProjectSnapshot,
 } from '../../../src/generated/studioContracts';
 import { popupListbox } from './controls';
 
@@ -130,10 +130,9 @@ export function post(page: Page, path: string) {
   return page.waitForResponse((response) => response.request().method() === 'POST' && new URL(response.url()).pathname === path);
 }
 
-/** The files a POST to a project's `/files` creates, sent alone or as a batch. */
+/** The files a POST to a project's `/files` creates. */
 export function createdFiles(request: Request): NamedFileCreation[] {
-  const body = request.postDataJSON() as StudioProjectCreateFile | StudioProjectCreateFiles;
-  return 'files' in body ? body.files : [body.file];
+  return (request.postDataJSON() as StudioProjectCreateFiles).files;
 }
 
 export async function readSaved(request: APIRequestContext, projectPath: string) {

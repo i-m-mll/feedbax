@@ -50,7 +50,7 @@ export async function appendManagedFiles(
   let snapshot = initial;
   const projectPath = `/api/projects/${snapshot.project_id}`;
   for (const file of files) {
-    const saved = await request.post(`${origin}${projectPath}/files`, { data: { revision: snapshot.revision, file } });
+    const saved = await request.post(`${origin}${projectPath}/files`, { data: { revision: snapshot.revision, files: [file] } });
     expect(saved.status(), await saved.text()).toBe(201);
     ({ snapshot } = await saved.json() as StudioProjectDocument);
   }

@@ -1,4 +1,5 @@
 import type { PipelineMapStepSource } from '@/components/pipeline/StudioPipelineMap';
+import { studioName } from '@/components/activity/studioVocabulary';
 import type { PlanView } from '@/features/pipeline/planView';
 import { selectedRuns } from '@/features/pipeline/selection';
 import type { Step, StepReference, StudioSavedTrainRuns, SubsetTerms } from '@/generated/studioContracts';
@@ -54,10 +55,10 @@ export async function createCheckpointTrain(
 ) {
   const { step, where } = modelSourceSubset(source, view, projection, ['train']);
   const { id, label } = await editor.nameMember({ kind: 'step', step: 'train' }, projection.revision);
-  await editor.createFile({
+  await editor.createFiles(studioName('newStep'), [{
     kind: 'step', id,
     step: continuation({ step: step.id, checkpoint: 'last', ...(where && { where }) },
       step.inputs.some(({ id }) => id === 'checkpoint'), label),
-  }, projection.revision);
+  }], projection.revision);
   return id;
 }

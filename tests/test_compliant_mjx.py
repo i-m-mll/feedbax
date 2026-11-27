@@ -127,10 +127,10 @@ def test_studio_opens_spatial_project_with_imported_asset(tmp_path, monkeypatch)
         path = f"/api/projects/{project_id}"
         saved = client.post(path + "/files", json={
             "revision": created["revision"],
-            "file": {"kind": "document", "id": "model", "document": {
+            "files": [{"kind": "document", "id": "model", "document": {
                 "label": "Document",
                 "schema": graph.schema_id, "payload": graph.model_dump(mode="json", exclude_none=True),
-            }},
+            }}],
         })
         assert saved.status_code == 201, saved.text
         content = model_artifact_provider(graph)
