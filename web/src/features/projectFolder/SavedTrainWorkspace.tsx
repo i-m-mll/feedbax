@@ -338,7 +338,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
         prefetchStepForm(queries, editor, stepId, row.key);
       }
       if (['train', 'synthesize', 'evaluate'].includes(authored.kind) && row.resolved !== false) {
-        prefetchTrialAuthoring(queries, saved.project_id, saved.revision, row.key);
+        prefetchTrialAuthoring(queries, editor, saved.project_id, saved.revision, row.key);
       }
     }
   }, [plans.current, shown, saved, variant, primaryVariant, queries, editor]);
@@ -766,20 +766,21 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     },
   });
   // A run whose own definition is refused has no Task or Objective to read; its views are dimmed by its problems.
-  const trial = useTrialAuthoring(editor, saved.project_id, saved.revision, namedRun, trialStep && namedRow?.resolved !== false,
+  const trial = useTrialAuthoring(editor, saved.project_id, saved.revision, namedRun,
+    plans.current && trialStep && namedRow?.resolved !== false,
     trialEditable, trialChangeScope, runRemoval.confirm, askStore);
   /** The runs the shown figure declares its data was read from, whose recorded trials the clock offers for an Analyze. */
   const [figureRuns, declareFigureRuns] = useState<FigureLayoutMeta['runs']>();
   const figureEvaluation = step?.kind === 'analyze' ? declaredEvaluation(shown, figureRuns) : undefined;
   const figureRun = clockSubject ? undefined : figureEvaluation?.key;
-  const figureTrial = useTrialAuthoring(editor, saved.project_id, saved.revision, figureRun, !!figureRun,
+  const figureTrial = useTrialAuthoring(editor, saved.project_id, saved.revision, figureRun, plans.current && !!figureRun,
     false, trialChangeScope, runRemoval.confirm, askStore);
   const clockView = clockSubject ? clockSubject.trial : trial.view ?? figureTrial.view;
   const clockStep = clockSubject ? clockSubject.step : step;
   /** With no one run focused, an Evaluate's clock shows the first selected run that recorded trials. */
   const firstEvaluation = step?.kind === 'evaluate' ? sceneRows.find((row) => row.result ?? row.previous) : undefined;
   const trialClock = useTrialClock({
-    windowState, setWindowState, projectId: saved.project_id, revision: saved.revision, view: clockView,
+    windowState, setWindowState, projectId: saved.project_id, revision: saved.revision, planned: plans.current, view: clockView,
     taskDocument: clockView && (clockView.task_document ?? figureRun?.step ?? clockStep?.id),
     objectiveDocument: clockView && (clockView.objective_document ?? figureRun?.step ?? clockStep?.id),
     run: clockSubject ? clockSubject.namedRun : figureRun ?? namedRun,
@@ -1748,8 +1749,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
         setWindowState((window) => showProjectWindowView({ ...window, inspectorOpen: true }, 'runs', focusSlot));
         setFieldFocus({ key: crypto.randomUUID(), step: sweepStep, target: anchor, kind: 'sweep' });
       }} />
-      <TrialSweepItems project={saved.project_id} revision={saved.revision}
-        run={shown?.window_map?.rows.find(({ key }) => key.step === sweepStep && key.variant === variant)?.key}
+      <TrialSweepItems editor={editor} project={saved.project_id} revision={saved.revision}
+        run={plans.current ? shown?.window_map?.rows.find(({ key }) => key.step === sweepStep && key.variant === variant)?.key : undefined}
         onChoose={(anchor, view) => {
           selection.select(selectStep(latestState.current, sweepStep));
           setSweepStep(undefined);
@@ -2155,7 +2156,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
               padded: true,
               picker: pickDocument('training', trainingDocument, scope),
               body: authoring ? withProblem(<StudioTrainAuthoringForm {...authoring} run={namedRun}
-                runPending={!shown && !plans.error} trainingDocument chosen={scope ? [...scope.lit] : undefined}
+                runPending={!plans.current && !plans.error} trainingDocument chosen={scope ? [...scope.lit] : undefined}
                 fieldRows={scope ? undefined : detailInputs.fieldRows} fieldAxes={scope ? undefined : detailInputs.fieldAxes} />)
                 : null,
             };
@@ -2213,7 +2214,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
             });
             const revealedException = exceptionReveal?.revision === saved.revision && exceptionReveal.step === step.id
               ? exceptionReveal.id : undefined;
-            const ownFieldProps = authoring && { ...authoring, run: namedRun, runPending: !shown && !plans.error,
+            const ownFieldProps = authoring && { ...authoring, run: namedRun, runPending: !plans.current && !plans.error,
               fieldRows: detailInputs.fieldRows, fieldAxes: detailInputs.fieldAxes };
             const ownFields = ownFieldProps && <StudioTrainAuthoringForm {...ownFieldProps}
               omitted={trialsEditor?.rule.kind === 'sample' ? [trialCount] : undefined} />;

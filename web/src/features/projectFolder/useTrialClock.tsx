@@ -34,6 +34,8 @@ interface TrialClockInputs {
   readonly setWindowState: Dispatch<SetStateAction<ProjectWindowState>>;
   readonly projectId: string;
   readonly revision: string;
+  /** Whether the plan of `revision` is read, so that `run` is one of its runs; a read of the run waits for it. */
+  readonly planned: boolean;
   /** The selected step's Trial authoring, whose task the clock samples. */
   readonly view: TrialView | undefined;
   /** The task document the view reads, whose elements the shelf's rows select. */
@@ -159,7 +161,7 @@ const frames = (steps: number, stepSeconds: number) => Array.from({ length: step
  * the time; with the bottom bar's clock group and the shelf on that time.
  */
 export function useTrialClock({
-  windowState, setWindowState, projectId, revision, view, taskDocument, objectiveDocument, run, stored, evaluation, sceneVisible,
+  windowState, setWindowState, projectId, revision, planned, view, taskDocument, objectiveDocument, run, stored, evaluation, sceneVisible,
   shelfView, elements, playhead,
 }: TrialClockInputs) {
   const clock = windowState.clock ?? defaultTrialClock;
@@ -179,7 +181,7 @@ export function useTrialClock({
   const averaging = pick?.showing.kind === 'mean';
   const mean = averaging ? replay.mean : undefined;
   const recordedTrial = replay.read.kind === 'read' ? replay.read : undefined;
-  const { shown, query, possible, picked, reading } = useShown(pick, clock, offer, run && { projectId, revision, run }, replay, sceneVisible);
+  const { shown, query, possible, picked, reading } = useShown(pick, clock, offer, run && { projectId, revision, run, planned }, replay, sceneVisible);
   const components = useQuery({ ...componentsQuery, enabled: !!stored }).data;
   const registry = useMemo(() => components && modelRegistry(components), [components]);
   const drawn = view && taskDocument
