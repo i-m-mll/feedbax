@@ -313,7 +313,7 @@ def read_trial_expression_menu(
 
 
 @router.post("/{project_id}/authoring/trials/structure")
-def draw_trial_structure(
+async def draw_trial_structure(
     project_id: ProjectName, body: StudioTrialStructureRequest, request: Request, response: Response,
 ) -> StudioTrialStructureDraw:
     from feedbax.web.services.trial_authoring import trial_structure_draw
