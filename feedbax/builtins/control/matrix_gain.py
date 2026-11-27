@@ -113,8 +113,8 @@ class MatrixGain(Component):
 
     config: ClassVar[type[BaseModel]] = _MatrixGainConfig
     ports: ClassVar[Ports] = Ports(
-        inputs={"input": PortType(dtype="vector")},
-        outputs={"output": PortType(dtype="vector")},
+        inputs={"input": PortType(label="Input", dtype="vector")},
+        outputs={"output": PortType(label="Output", dtype="vector")},
         required_inputs=("input",),
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
