@@ -388,6 +388,10 @@ class StudioProjectWindowMapAxis(StrictModel):
     values: list[StudioProjectWindowMapAxisValue]
 
 
+StudioStepEditor = Literal["trials", "subject_runs"]
+"""An editor Studio draws for a step: its Trials rule, or each subject selection's runs."""
+
+
 class StudioProjectWindowMapStep(StrictModel):
     variant: str
     step_id: str
@@ -403,6 +407,8 @@ class StudioProjectWindowMapStep(StrictModel):
     """Axes gathered from runs, followed by authored axes with no gathered values."""
     rule_metrics: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     """The metrics the step's finished Train runs report, which a lowest or highest term ranks by."""
+    editors: list[StudioStepEditor] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """The editors of the step's own definition that apply to it as authored."""
 
 
 class StudioProjectWindowMapEdge(StrictModel):
