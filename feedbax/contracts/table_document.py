@@ -74,7 +74,7 @@ class TableBindingError(ValueError):
 
 def table_header(name: str, field: FieldDescriptor) -> str:
     heading = field.label or name.replace("_", " ").capitalize()
-    return f"{heading} ({field.units})" if field.units else heading
+    return f"{heading} ({field.units})" if field.units and field.units != "1" else heading
 
 
 def table_field_dtype(field: FieldDescriptor) -> FieldDType | None:
@@ -101,7 +101,9 @@ def _selected_dimensions(
     return dimensions
 
 
-def validate_table_bindings(table: StoredTable, schema: DatasetPort | DatasetDescriptor) -> None:
+def validate_table_bindings(
+    table: StoredTable, schema: DatasetPort | DatasetDescriptor, *, stacked: tuple[str, ...] = (),
+) -> None:
     """Check the shape of the row rule and each scalar column from the dataset's declaration."""
     coordinates = schema.coords if isinstance(schema, DatasetDescriptor) else schema.coordinates
     sizes = schema.dimensions if isinstance(schema, DatasetDescriptor) else {}
@@ -125,7 +127,8 @@ def validate_table_bindings(table: StoredTable, schema: DatasetPort | DatasetDes
             _selected_dimensions(encoding.select, coordinates, sizes, f"{path}.value.select")
             if isinstance(encoding, VariableBinding) else set()
         )
-        if missing := tuple(dim for dim in field.dims if dim not in rows | selected | own):
+        dimensions = dict.fromkeys((*stacked, *field.dims)) if name in schema.variables else field.dims
+        if missing := tuple(dim for dim in dimensions if dim not in rows | selected | own):
             labels = ", ".join(
                 (coordinate.label or dim) if (coordinate := coordinates.get(dim)) is not None else dim
                 for dim in missing

@@ -706,14 +706,15 @@ class _Lowerer:
         path = f"payload.views.{name}"
         ((role, source),) = element.inputs.items()
         try:
-            bindings, schema, _ = self._input(source, f"inputs.{role}")
+            bindings, schema, entries = self._input(source, f"inputs.{role}")
         except _ElementIssue as error:
             self.problem(f"{path}.{error.path}", str(error), name, code=ResolutionCode.BAD_REFERENCE)
             return
         table = TableDocument(dataset=role, **element.table.model_dump())
         inputs = {role: bindings}
         try:
-            validate_table_bindings(table, schema)
+            stacked = tuple(stack_layout(entries).dimensions) if entries else ()
+            validate_table_bindings(table, schema, stacked=stacked)
         except TableBindingError as error:
             self.problem(f"{path}.table.{error.path}", str(error), name)
             return
