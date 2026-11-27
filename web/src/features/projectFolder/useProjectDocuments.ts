@@ -274,13 +274,6 @@ export function useProjectDocuments({ editor, documents: shown, stepId, run, sco
         void attempt(role, () => editor.memberCommand(studioAccessibleName('rename', kind),
           { kind: 'rename', family: 'documents', member: document, label }, editor.getSnapshot().saved));
       } : undefined,
-      changeKey: editable ? {
-        commit: (key) => {
-          void attempt(role, () => editor.memberCommand(studioAccessibleName('changeKey', kind),
-            { kind: 'change_key', family: 'documents', member: document, key }, editor.getSnapshot().saved));
-        },
-        held: new Set(Object.keys(saved.project.documents ?? {})),
-      } : undefined,
       detach: editable && based && composes ? () => {
         void attempt(role, () => editor.memberCommand(studioAccessibleName('detach', kind),
           { kind: 'detach', member: document }, editor.getSnapshot().saved));

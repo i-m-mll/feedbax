@@ -1635,6 +1635,7 @@
   "feedbax.contracts.set_document.SetEntry": {
     "over": null,
     "combination": "cross",
+    "member_label": null,
     "task_variables": {},
     "task_links": {},
     "differences": {}
@@ -1795,6 +1796,7 @@
   "feedbax.contracts.task_document.StoredValidationTrial": {
     "over": null,
     "combination": "cross",
+    "member_label": null,
     "variables": {},
     "epoch_steps": {}
   },

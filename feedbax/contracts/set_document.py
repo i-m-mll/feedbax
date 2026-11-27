@@ -8,7 +8,7 @@ from pydantic import Field, model_validator
 
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
-from feedbax.contracts.member_family import FamilyProblem, StoredFamilyMember, expand_members
+from feedbax.contracts.member_family import FamilyProblem, StoredNamedFamilyMember, expand_members
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.project import (
     DifferenceNotApplied, Document, EditDifferences, LoadedModelDocument, Payload, Project, RemoveDocumentValue,
@@ -29,7 +29,7 @@ MODEL_SLOT = "payload.trial_documents.model"
 """Where a Train or Evaluate step reads its Model document."""
 
 
-class SetEntry(StoredTaskAdditions, StoredFamilyMember):
+class SetEntry(StoredTaskAdditions, StoredNamedFamilyMember):
     label: NonemptyText
     differences: EditDifferences = Field(default_factory=dict)
 

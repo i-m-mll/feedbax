@@ -82,6 +82,30 @@ def test_a_task_field_s_text_is_what_its_edit_stored(tmp_path):
         assert epoch["end"]["length"] == "60 st"
 
 
+def test_equivalent_epoch_units_keep_train_and_evaluation_requests_current(tmp_path):
+    data = _data()
+    data["documents"][TASK]["payload"]["epochs"]["move"]["end"]["length"] = "60 st"
+    project = _Project(tmp_path, data)
+
+    def requests():
+        return {run.key.step: run.request_id for run in project.plan().runs}
+
+    def rewrite(text):
+        path = "/task/epochs/move/end/length"
+        view = _author(project, "fee", {"kind": "expression", "path": path, "edit": {"kind": "text", "text": text}})
+        assert not view.problems, view.problems
+        _save(project, view)
+        return requests()
+
+    with project.client:
+        measured_in_steps = requests()
+        assert measured_in_steps.keys() == {"fee", "check"}
+        assert rewrite("0.6 s") == measured_in_steps
+        assert project.composed(TASK)["epochs"]["move"]["end"]["length"] == "0.6 s"
+        shorter = rewrite("0.59 s")
+        assert all(shorter[key] != identity for key, identity in measured_in_steps.items())
+
+
 def _start_low(project):
     """Each Train request's lower bound of the draw that gives ``start``'s first coordinate."""
     plan = project.plan()
