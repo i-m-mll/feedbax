@@ -516,12 +516,17 @@ export function Gallery() {
 
         <Group name="ListRow">
           <div className="w-72 rounded-control border border-shell-divider p-1" role="tree" aria-label="Steps">
-            <ListRow role="treeitem" tabIndex={0} name="Pipeline" glyph={<Box />} expanded={expanded} onExpandedChange={setExpanded} trailing="3" />
+            <ListRow role="treeitem" tabIndex={0} name="Pipeline" glyph={<Box />} expanded={expanded} onExpandedChange={setExpanded} detail="3" />
             {expanded ? <>
-              <ListRow role="treeitem" tabIndex={0} depth={1} name="Train" glyph={<Box />} selected trailing="running" />
-              <ListRow role="treeitem" tabIndex={0} depth={1} name="Evaluate" glyph={<FlaskConical />} trailing="done" />
+              <ListRow role="treeitem" tabIndex={0} depth={1} name="Train" glyph={<Box />} selected detail="running" />
+              <ListRow role="treeitem" tabIndex={0} depth={1} name="Evaluate" glyph={<FlaskConical />} detail="done" />
               <ListRow role="treeitem" tabIndex={0} depth={1} name="Report" glyph={<FileText />} disabled />
             </> : null}
+          </div>
+          <div className="w-44 rounded-control border border-shell-divider p-1" role="tree" aria-label="Variables">
+            <ListRow role="treeitem" tabIndex={0} name="kick" detail="Initial position {axis} {sign} × 4"
+              trailing={<StatusMark status="cannot_run" label="Unfed" />} />
+            <ListRow role="treeitem" tabIndex={0} name="Initial position of the effector" detail="Hold bank" />
           </div>
         </Group>
 

@@ -1,0 +1,206 @@
+import { expect, type APIRequestContext } from '@playwright/test';
+import type {
+  AnalysisDocument, Document, DocumentDifference, ReportDocument, SetDocument, Step, StoredFigureDocument,
+  StoredModelDocument, StoredObjectiveDocument, StoredTaskDocument, StudioProjectSnapshot, StudioProjectWindowMap,
+  StudioProjectWindowMapStep, StudioSavedTrainRuns, StudioTrainAuthoring,
+} from '../../../src/generated/studioContracts';
+import {
+  analysisDocumentSchemaId, figureDocumentSchemaId, modelDocumentSchemaId, objectiveDocumentSchemaId, setDocumentSchemaId,
+  taskDocumentSchemaId,
+} from '../../../src/generated/studioContracts';
+
+// The one module of the browser specs that reads a project's stored members (`check-e2e-stored.ts` refuses the read
+// anywhere else). A spec asks what the Service makes of a project (the plan's window map, the authoring views in
+// `serviceViews.ts` and `trialFields.ts`); it reads a stored member here only when its claim is a stored fact, such as
+// which documents and steps exist, a member's label, or that a based document holds no differences. What a document
+// looks like on disk (omitted defaults, key forms, text forms) is the Python document harness's to check, not a spec's.
+
+type Snapshot = Pick<StudioProjectSnapshot, 'project'>;
+type Payloads = {
+  [modelDocumentSchemaId]: StoredModelDocument;
+  [taskDocumentSchemaId]: StoredTaskDocument;
+  [objectiveDocumentSchemaId]: StoredObjectiveDocument;
+  [setDocumentSchemaId]: SetDocument;
+  [analysisDocumentSchemaId]: AnalysisDocument;
+  [figureDocumentSchemaId]: StoredFigureDocument;
+  'feedbax.report_document.v1': ReportDocument;
+};
+
+/** The keys of the project's documents, in stored order. */
+export const documentKeys = ({ project }: Snapshot) => Object.keys(project.documents ?? {});
+
+/** The keys of the project's steps, in stored order. */
+export const stepKeys = ({ project }: Snapshot) => Object.keys(project.steps ?? {});
+
+/** Document `key`, or undefined when the project has none. */
+export const storedDocument = ({ project }: Snapshot, key: string): Document | undefined => project.documents?.[key];
+
+/** Step `key`, or undefined when the project has none. */
+export const storedStep = ({ project }: Snapshot, key: string): Step | undefined => project.steps?.[key];
+
+/** The project's documents and steps as stored, for a claim that an edit left them as they were. */
+export const storedMembers = ({ project }: Snapshot) => ({ documents: project.documents ?? {}, steps: project.steps ?? {} });
+
+/** The key of the document labelled `label`. */
+export function documentLabelled({ project }: Snapshot, label: string) {
+  const found = Object.entries(project.documents ?? {}).find(([, document]) => document.label === label);
+  if (!found) throw new Error(`The project has no document labelled ${label}`);
+  return found[0];
+}
+
+/** The payload of root document `key`, typed by its schema; fails when the document is based or of another schema. */
+export function payloadOf<S extends keyof Payloads>(snapshot: Snapshot, key: string, schema: S): Payloads[S] {
+  const document = storedDocument(snapshot, key);
+  if (!document || !('payload' in document) || document.schema !== schema) {
+    throw new Error(`The project has no root ${schema} document ${key}`);
+  }
+  return document.payload as Payloads[S];
+}
+
+/** The base a based document `key` names, or undefined for a root document. */
+export function baseOf(snapshot: Snapshot, key: string) {
+  const document = storedDocument(snapshot, key);
+  if (!document) throw new Error(`The project has no document ${key}`);
+  return 'base' in document ? document.base.document : undefined;
+}
+
+/** The differences based document `key` stores from its base; none is `[]`. */
+export function differencesOf(snapshot: Snapshot, key: string): readonly DocumentDifference[] {
+  const document = storedDocument(snapshot, key);
+  if (!document || !('base' in document)) throw new Error(`The project has no based document ${key}`);
+  return Object.values(document.differences ?? {});
+}
+
+/** The stored project with step `key` replaced by `step`, to compare what an edit of one step leaves of the rest. */
+export const replacingStep = ({ project }: Snapshot, key: string, step: Step | undefined) =>
+  ({ ...project, steps: { ...project.steps, ...(step && { [key]: step }) } });
+
+/** The project's window map at `revision`: what the Service makes of each step, as the map draws it. */
+export async function windowMap(request: APIRequestContext, projectPath: string, revision: string): Promise<StudioProjectWindowMap> {
+  const response = await request.get(`${projectPath}/train-runs`, { params: { revision, window_map: 'true' } });
+  expect(response.ok(), await response.text()).toBe(true);
+  const { window_map: map } = await response.json() as StudioSavedTrainRuns;
+  if (!map) throw new Error(`The plan at ${revision} has no window map`);
+  return map;
+}
+
+/** Step `step` of the default variant as the window map gives it: its inputs, documents and axes. */
+export async function mappedStep(
+  request: APIRequestContext, projectPath: string, revision: string, step: string, variant = 'default',
+): Promise<StudioProjectWindowMapStep> {
+  const found = (await windowMap(request, projectPath, revision)).steps.find((item) => item.step_id === step && item.variant === variant);
+  if (!found) throw new Error(`The window map has no step ${step} in ${variant}`);
+  return found;
+}
+
+/** Collections whose members carry no label of their own, so that a walk for labelled members does not find them. */
+const unlabelledCollections = new Set(['wires']);
+
+/**
+ * The member keys of a project: the key of every keyed member of its documents and steps (components, ports, wires,
+ * Task variables, signals, epochs, Set entries, trials, Objective terms, Analysis operations and views, named index
+ * values), found as the keys of a collection whose members have a label, and the keys of its documents and steps.
+ */
+export function memberNames(snapshot: Pick<StudioProjectSnapshot, 'project' | 'composed' | 'variant_names'>) {
+  const keys = new Set<string>();
+  const labels = new Set<string>();
+  const layerNames = new Set<string>();
+  function walk(value: unknown, collection?: string) {
+    if (Array.isArray(value)) {
+      for (const item of value) walk(item);
+      return;
+    }
+    if (!value || typeof value !== 'object') return;
+    for (const [key, member] of Object.entries(value)) {
+      if (member && typeof member === 'object' && !Array.isArray(member)) {
+        const { label } = member as { label?: unknown };
+        if (typeof label === 'string') {
+          keys.add(key);
+          labels.add(label);
+        } else if (collection !== undefined && unlabelledCollections.has(collection)) {
+          keys.add(key);
+        }
+      }
+      walk(member, key);
+    }
+  }
+  function analysisLayers(payload: unknown) {
+    const { views } = payload as AnalysisDocument;
+    for (const { figure } of Object.values(views ?? {})) {
+      if ('layers' in figure) for (const key of Object.keys(figure.layers)) layerNames.add(key);
+    }
+  }
+
+  walk(snapshot.project.documents);
+  walk(snapshot.project.steps);
+  walk(snapshot.composed);
+  for (const [key, document] of Object.entries(snapshot.project.documents ?? {})) {
+    if (document.schema !== analysisDocumentSchemaId) continue;
+    analysisLayers('payload' in document ? document.payload : snapshot.composed?.[key]);
+  }
+  for (const step of Object.values(snapshot.project.steps ?? {})) {
+    if (step.kind === 'analyze' && 'inline' in step.base) analysisLayers(step.base.inline);
+  }
+  // A variant can introduce members of its own and label existing ones differently.
+  for (const variant of Object.values(snapshot.variant_names)) {
+    for (const group of [variant.documents, variant.steps, ...Object.values(variant.elements)]) {
+      for (const [key, label] of Object.entries(group)) {
+        keys.add(key);
+        labels.add(label);
+      }
+    }
+  }
+  return { keys: [...keys].filter((key) => !labels.has(key)), labels, layerNames: [...layerNames] };
+}
+
+/**
+ * The value at JSON pointer `pointer` of the step or document `address` names, as an edit addresses it; undefined
+ * when nothing is stored there.
+ */
+export function storedValue({ project }: Snapshot, address: { readonly kind: 'step' | 'document'; readonly id: string }, pointer: string): unknown {
+  const member: unknown = address.kind === 'step' ? project.steps?.[address.id] : project.documents?.[address.id];
+  return pointer.split('/').slice(1).map((part) => part.replace(/~1/g, '/').replace(/~0/g, '~'))
+    .reduce<unknown>((value, part) => value !== null && typeof value === 'object' ? (value as Record<string, unknown>)[part] : undefined, member);
+}
+
+/** The project's own sweep (its variant rows) as stored, for a claim that an edit left it as it was. */
+export const storedSweep = ({ project }: Snapshot) => project.sweep;
+
+/** The payload of root `document`, typed by its schema; fails for a based document or another schema. */
+export function documentPayload<S extends keyof Payloads>(document: Document | undefined, schema: S): Payloads[S] {
+  if (!document || !('payload' in document) || document.schema !== schema) throw new Error(`Not a root ${schema} document`);
+  return document.payload as Payloads[S];
+}
+
+/**
+ * The value the field labelled `label` of Train step `step` shows, as the Runs view reads it at the project's current
+ * revision; an edit that lands between reading the revision and the read is read again at the revision it names.
+ */
+export async function trainField(request: APIRequestContext, projectPath: string, step: string, label: string) {
+  let { revision } = await (await request.get(projectPath)).json() as StudioProjectSnapshot;
+  for (;;) {
+    const response = await request.post(`${projectPath}/authoring/train/${step}`, { data: { revision } });
+    if (response.status() === 409) {
+      const { detail } = await response.json() as { detail: { current?: string } };
+      if (detail.current && detail.current !== revision) {
+        revision = detail.current;
+        continue;
+      }
+    }
+    expect(response.ok(), await response.text()).toBe(true);
+    const field = (await response.json() as StudioTrainAuthoring).fields.find((item) => item.label === label);
+    if (!field) throw new Error(`Train step ${step} shows no field ${label}`);
+    return field.value;
+  }
+}
+
+/**
+ * The documents step `step` reads at `revision`, by the part each fills (`model`, `task`, `objective`, `training`), as
+ * the plan resolves them; a reference the plan cannot resolve is absent.
+ */
+export async function stepDocuments(
+  request: APIRequestContext, projectPath: string, revision: string, step: string, variant = 'default',
+): Promise<Readonly<Record<string, string>>> {
+  const { document_ids: documents } = await mappedStep(request, projectPath, revision, step, variant);
+  return Object.fromEntries(Object.entries(documents).map(([path, document]) => [path.split('.').at(-1)!, document]));
+}

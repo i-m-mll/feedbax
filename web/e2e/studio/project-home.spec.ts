@@ -113,12 +113,13 @@ test('Open Folder opens a chosen folder in place and lists it until it is remove
 
 test('The desktop start window\'s own host chooses the folder', async ({ page }) => {
   await page.addInitScript(() => {
+    const counted = window as Window & { picked?: number };
     Object.defineProperty(window, '__FEEDBAX_STUDIO_START__', {
-      value: { openFolder: async () => { (window as unknown as { picked: number }).picked += 1; } },
+      value: { openFolder: async () => { counted.picked! += 1; } },
     });
-    (window as unknown as { picked: number }).picked = 0;
+    counted.picked = 0;
   });
   await page.goto('/');
   await page.getByRole('dialog', { name: 'Studio', exact: true }).getByRole('button', { name: 'Open Folder', exact: true }).click();
-  await expect.poll(() => page.evaluate(() => (window as unknown as { picked: number }).picked)).toBe(1);
+  await expect.poll(() => page.evaluate(() => (window as Window & { picked?: number }).picked)).toBe(1);
 });

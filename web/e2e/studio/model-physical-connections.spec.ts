@@ -1,9 +1,9 @@
 import { expect, test } from './fixtures/studio';
 import { type APIRequestContext, type Locator, type Page } from '@playwright/test';
-import type { StoredModelDocument as ModelDocument, StoredPhysicalInterior, ModelEditResponse, StudioProjectDocument, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import { modelDocumentSchemaId, type StoredPhysicalInterior, type ModelEditResponse, type StudioProjectDocument, type StudioSavedTrainRuns } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
 import { palette } from './fixtures/studioKeyboard';
-import { rootPayload } from './fixtures/rootPayload';
+import { payloadOf } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -27,7 +27,7 @@ async function revealModel(page: Page, url: string) {
 
 /** The physical connections stored in the fixture's Equations interior. */
 function storedConnections(current: StudioProjectDocument['snapshot']) {
-  const document = rootPayload(current.project.documents?.['reach-model']) as unknown as ModelDocument;
+  const document = payloadOf(current, 'reach-model', modelDocumentSchemaId);
   const component = document.interior.components?.equations;
   const interior = component?.kind === 'composite' ? component.interior : undefined;
   if (interior?.physical_domain !== 'translational') {

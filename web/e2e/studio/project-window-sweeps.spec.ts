@@ -3,6 +3,9 @@ import { type APIRequestContext } from '@playwright/test';
 import type { StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
 import {
   authorLearningRateSweep, enter, fixture, mapStep, openResultsSlot, seedManagedProject, sweepLabel, mapCard } from './fixtures/canonicalTrain';
+import { trainSettings } from './fixtures/serviceViews';
+import { mappedStep } from './fixtures/stored';
+import { readSaved } from './fixtures/studioKeyboard';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -157,7 +160,7 @@ test('the saved Train field, map and Runs share sweep values and row identity', 
   await page.getByRole('button', { name: 'Forward', exact: true }).click();
   await expect(mapStep(page, 'train')).toHaveAttribute('aria-pressed', 'true');
   await expect(selected).toHaveCount(2);
-  const { plan: reduced, snapshot: kept } = await readPlan(request, projectPath);
+  const { plan: reduced } = await readPlan(request, projectPath);
   expect(reduced.rows).toHaveLength(2);
   expect(reduced.window_map!.rows.map(({ coordinates }) => Object.keys(coordinates))).toEqual([['seed'], ['seed']]);
   expect(reduced.window_map!.rows.map(({ coordinates }) => coordinates.seed.value)).toEqual([0, 9]);
@@ -165,17 +168,15 @@ test('the saved Train field, map and Runs share sweep values and row identity', 
     const row = reduced.rows.find((item) => item.key.row === key.row)!;
     expect(row.request_id).toBe(keptBySeed.get(coordinates.seed.value_id));
   }
-  const base = kept.project.steps?.train.base;
-  expect(base && 'inline' in base ? base.inline : {}).toMatchObject({
-    settings: { optimizer: { learning_rate: { value: 0.00275 } } },
-  });
+  expect((await trainSettings(request, projectPath))?.optimizer).toMatchObject({ learning_rate: { value: 0.00275 } });
 });
 
 // Catches a sweep written before its values are typed, and a nested field the command does not reach.
 test('Add Sweep goes to a nested field and sweeps it only by the text it commits', async ({ page, request }) => {
   const files = await fixture('ordinary-files', '2');
   const { snapshot, projectPath } = await seedManagedProject(request, files);
-  const sweep = async () => ((await (await request.get(projectPath)).json()) as StudioProjectSnapshot).project.steps?.train.sweep;
+  const revision = async () => (await readSaved(request, projectPath)).revision;
+  const axes = async () => (await mappedStep(request, projectPath, await revision(), 'train')).axes ?? [];
   await page.goto(`/?project=${snapshot.project_id}`);
   const card = mapCard(page, 'train');
   const b1 = page.getByRole('region', { name: 'B1 field', exact: true });
@@ -187,24 +188,25 @@ test('Add Sweep goes to a nested field and sweeps it only by the text it commits
     await expect(text).toBeFocused();
     await expect(b1.getByRole('button', { name: 'B1 kind: Sweep', exact: true })).toBeVisible();
   };
-  const before = await sweep();
+  const before = await revision();
+  const axesBefore = (await axes()).length;
   await chooseB1();
-  expect(await sweep()).toEqual(before);
+  expect(await revision()).toBe(before);
   await page.keyboard.press('Escape');
   await expect(b1.getByRole('button', { name: 'B1 kind: Value', exact: true })).toBeVisible();
   await expect(text).toHaveValue('0.9');
-  expect(await sweep()).toEqual(before);
+  expect(await revision()).toBe(before);
 
   await chooseB1();
   await enter(text, '1e-3, 1e-2');
   await expect(b1.getByRole('button', { name: /^Select B1 / })).toHaveText(['0.001', '0.01']);
-  await expect.poll(async () => Object.keys((await sweep())?.axes ?? {}).length).toBe(Object.keys(before?.axes ?? {}).length + 1);
+  await expect.poll(async () => (await axes()).length).toBe(axesBefore + 1);
 });
 
 // Catches the kind menu's Sweep writing a sweep before any values are typed.
 test("a field's kind menu puts it in Sweep kind and writes nothing until its text is committed", async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
-  const train = async () => ((await (await request.get(projectPath)).json()) as StudioProjectSnapshot).project.steps?.train;
+  const train = async () => (await readSaved(request, projectPath)).revision;
   await page.goto(`/?project=${snapshot.project_id}`);
   const b2 = page.getByRole('region', { name: 'B2 field', exact: true });
   const text = b2.getByRole('textbox', { name: 'B2', exact: true });

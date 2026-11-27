@@ -1,17 +1,16 @@
 import { expect, test } from './fixtures/studio';
-import { loadedModelDocumentSchemaId, type StudioLoadedModelImportResult, type StudioProjectDocument } from '../../src/generated/studioContracts';
-import { runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
+import type { StudioLoadedModelImportResult, StudioProjectDocument } from '../../src/generated/studioContracts';
+import { seedManagedProject } from './fixtures/canonicalTrain';
+import { loadedModelImported } from './fixtures/seeds/loadedModel';
+import { pythonSeeds } from './fixtures/seeds/registry';
 
 test.use({ viewport: { width: 1440, height: 900 } });
-
-const digest = (character: string) => character.repeat(64);
 
 // Catches a model file that does not fit refused with only its first problem, or away from the Model it was loaded
 // against; a model file that fits imported but not listed under its Model, or not shown once loaded; and a loaded
 // model that still offers the Library or a field's kind menu.
 test('Load reports every problem of a model file at the Model picker, and shows one that fits under its Model', async ({ page, request }) => {
-  const files = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.evaluate_authoring'));
-  const { snapshot, projectPath } = await seedManagedProject(request, files);
+  const { snapshot, projectPath } = await seedManagedProject(request, await pythonSeeds('web.e2e.studio.fixtures.evaluate_authoring', 'files'));
   const imports: URL[] = [];
   let fits = false;
   await page.route(`**${projectPath}/loaded-models/import?*`, async (route) => {
@@ -26,13 +25,8 @@ test('Load reports every problem of a model file at the Model picker, and shows 
       return route.fulfill({ status: 422, json: result });
     }
     const name = url.searchParams.get('name')!;
-    const created = await request.post(`${projectPath}/files`, { data: { revision: url.searchParams.get('revision'), file: {
-      kind: 'document', id: name, document: { schema: loadedModelDocumentSchemaId, label: 'Reach baseline', payload: {
-        model: { document: url.searchParams.get('model') },
-        model_revision: { sha256: digest('a'), size_bytes: 1200 }, weights: { sha256: digest('b'), size_bytes: 800 },
-        encoding_sha256: digest('c'),
-      } },
-    } } });
+    const [file] = await loadedModelImported(name, url.searchParams.get('model')!);
+    const created = await request.post(`${projectPath}/files`, { data: { revision: url.searchParams.get('revision'), file } });
     expect(created.status(), await created.text()).toBe(201);
     const result: StudioLoadedModelImportResult = {
       status: 'imported', document: name, snapshot: (await created.json() as StudioProjectDocument).snapshot,

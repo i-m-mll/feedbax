@@ -1,28 +1,20 @@
 import { expect, test } from './fixtures/studio';
-import type { StudioProjectSnapshot, StudioTrialAuthoring, StoredTaskDocument as TaskDocument } from '../../src/generated/studioContracts';
+import type { StudioProjectSnapshot, StudioTrialAuthoring } from '../../src/generated/studioContracts';
 import { fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
 import { pick } from './fixtures/controls';
-import { stateLinkKey } from './fixtures/trialFields';
+import { ghostLinkedAnchoredStart, unlinkedAnchoredStart } from './fixtures/seeds/taskInitializes';
+import { stepKeys } from './fixtures/stored';
+import { stateLinkKey, trialView } from './fixtures/trialFields';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
 // Catches a Model start the Model needs that no row shows or marks, a row for a start nothing needs, a row whose choice
 // of variable does not write the link, and an Initializes choice that does not bring the row back when it is undone.
 test('a start the Model needs and no variable initializes is a row with its problem and a choice of variables', async ({ page, request }) => {
-  const files = await fixture('ordinary-files', '2') as { kind: string; id: string; document?: { payload: Record<string, any> } }[];
-  for (const file of files) {
-    const payload = file.document?.payload;
-    if (payload?.interior) payload.interior.components.plant.type = 'reaching_task.AnchoredPointMass';
-    if (payload?.variables) {
-      payload.links = {};
-      payload.variables.start.label = 'origin';
-    }
-  }
-  const { snapshot, projectPath } = await seedManagedProject(request, files);
+  const { snapshot } = await seedManagedProject(request, await unlinkedAnchoredStart());
   const links = async () => {
-    const { project } = await (await request.get(projectPath)).json() as StudioProjectSnapshot;
-    const [, task] = Object.entries(project.documents ?? {}).find(([name]) => name.endsWith('-task'))!;
-    return (task as unknown as { payload: TaskDocument }).payload.links ?? {};
+    const { task } = await trialView(request, snapshot.project_id);
+    return 'links' in task ? task.links ?? {} : {};
   };
   const table = page.getByRole('tabpanel', { name: 'Task', exact: true }).getByRole('table', { name: 'Variables', exact: true });
   const positionName = 'Point mass · effector position';
@@ -121,8 +113,9 @@ test('a Train added to an empty project reads a Task and Model with no Problem b
   await page.getByRole('menu').getByRole('menuitem', { name: 'Train', exact: true }).press('Enter');
   await expect(page.getByRole('tab', { name: 'Task', exact: true })).toBeVisible();
   const problems = async () => {
-    const { project, revision } = await (await request.get(projectPath)).json() as StudioProjectSnapshot;
-    const [step] = Object.keys(project.steps ?? {});
+    const saved = await (await request.get(projectPath)).json() as StudioProjectSnapshot;
+    const { revision } = saved;
+    const [step] = stepKeys(saved);
     const answer = await request.post(projectPath + '/authoring/trials', {
       data: { revision, run: { variant: 'default', step, row: 'default' }, change: null },
     });
@@ -134,13 +127,7 @@ test('a Train added to an empty project reads a Task and Model with no Problem b
 
 // Catches a link naming no variable that leaves its Model value with no row, or names its problem by the Task's links.
 test('a link to a variable the Task lacks is marked and named at the Model value it leaves unstarted', async ({ page, request }) => {
-  const files = await fixture('task-link-files', 'simple-reaches', 'ghost', 'plant', 'state', 'effector/position') as
-    { kind: string; id: string; document?: { payload: Record<string, any> } }[];
-  for (const file of files) {
-    const payload = file.document?.payload;
-    if (payload?.interior) payload.interior.components.plant.type = 'reaching_task.AnchoredPointMass';
-  }
-  const { snapshot } = await seedManagedProject(request, files);
+  const { snapshot } = await seedManagedProject(request, await ghostLinkedAnchoredStart());
   const positionName = 'Point mass · effector position';
   const reason = 'ghost is not a variable of the Task.';
   await page.goto(`/?project=${snapshot.project_id}`);

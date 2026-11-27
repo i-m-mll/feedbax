@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Annotated
 
-from fastapi import APIRouter, Body, HTTPException, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Query, Request, Response
 
 from feedbax.contracts.authored_arrays import AuthoredArrayBudgetError
 from feedbax.contracts.canonical_json import CanonicalJsonError
@@ -362,10 +362,20 @@ def patch_project(
     body: StudioProjectPatch | StudioProjectPatchBatch,
     request: Request,
     response: Response,
+    background: BackgroundTasks,
 ) -> StudioProjectSnapshot:
-    return _project_response(
-        response, lambda: request.app.state.project_folders.patch(project_id, body)
-    )
+    folders = request.app.state.project_folders
+    snapshot = _project_response(response, lambda: folders.patch(project_id, body))
+    background.add_task(_compile_saved_revision, folders, project_id, snapshot.revision)
+    return snapshot
+
+
+def _compile_saved_revision(folders, project_id: str, revision: str) -> None:
+    """Compile a revision as soon as it is written, so the plan read that follows the edit finds it compiled."""
+    try:
+        folders.read_plan(project_id, revision=revision)
+    except (ProjectFolderNotFound, ProjectFolderInvalid, ProjectRevisionConflict, OSError):
+        pass  # The window's own read of the plan reports the failure, or a later write replaced the revision.
 
 
 @router.post("/{project_id}/history/replay", response_model_exclude_unset=True)

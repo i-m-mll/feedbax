@@ -59,6 +59,12 @@ class StoredFamilyMember(ValueRecord):
     combination: Literal["cross", "zip"] = "cross"
 
 
+class StoredNamedFamilyMember(StoredFamilyMember):
+    label: str = Field(min_length=1)
+    member_label: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
+    """Optional template for the generated members' names."""
+
+
 @dataclass(frozen=True)
 class ExpandedFamilyMember[Member: StoredFamilyMember]:
     key: str

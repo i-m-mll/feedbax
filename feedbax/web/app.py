@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from collections.abc import Callable
 from contextlib import asynccontextmanager, suppress
 from datetime import timedelta
@@ -91,9 +92,9 @@ def create_app(
                 except (OSError, ValueError):
                     service_log.warning("Could not open %s in place.", folder, exc_info=True)
         app.state.job_service = JobService(
-            HostClient(), app.state.bootstrap_state.bundle,
+            HostClient(interpreter=Path(sys.executable)), app.state.bootstrap_state.bundle,
             targets=targets, submit_session=submit_session,
-            automatic_run=automatic_run, quick_duration=quick_duration, environment_root=running_environment(),
+            automatic_run=automatic_run, quick_duration=quick_duration,
         )
         app.state.job_activity = JobActivity(app.state.job_service)
         app.state.remote_runs = remote_runs

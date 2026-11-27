@@ -12,7 +12,7 @@ from tests.support.launcher import OpenedInPlace
 from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web.app import create_app
 from tests.support.environment_project import (
-    OPERATION, PACKAGE_SOURCE, environment_project, rollout_project, trained_project, write_project,
+    OPERATION, PACKAGE_SOURCE, authored_model_project, environment_project, rollout_project, trained_project, write_project,
 )
 from tests.support.hang import HANG_SECONDS
 
@@ -57,6 +57,20 @@ def test_a_model_component_from_a_package_it_cannot_load_is_the_same_one_problem
         ("package_unavailable", "environment_fixture"),
     ]
     assert {problem["step"] for problem in problems if problem["code"] == "missing_package"} == {"train"}
+
+
+def test_an_authored_model_with_a_component_it_cannot_load_is_the_same_one_problem(host, tmp_path, monkeypatch):
+    """Caught: an Evaluate of an untrained Model reading "unknown leaf type" instead of naming the component's package."""
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    write_project(tmp_path / "projects" / "authored", authored_model_project())
+    with TestClient(create_app(projects_dir=tmp_path / "projects", automatic_run="off")) as client:
+        plan = _window_map(client, "authored")
+    problems = plan["window_map"]["problems"]
+    assert [(problem["code"], problem["package"]) for problem in problems if problem["step"] is None] == [
+        ("package_unavailable", "environment_fixture"),
+    ]
+    assert {problem["code"] for problem in problems if problem["step"] == "rollout"} == {"missing_package"}
+    assert {row["status"] for row in plan["window_map"]["rows"]} == {"cannot_run"}
 
 
 def test_a_project_without_an_environment_is_told_so(host, tmp_path, monkeypatch):

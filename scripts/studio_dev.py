@@ -25,7 +25,7 @@ from tempfile import mkdtemp
 from typing import BinaryIO
 
 from feedbax.desktop.release import AppPaths
-from feedbax.host import HostClient
+from feedbax.host import HostClient, HostError, require_matching_host
 from feedbax.host.io import OWNER_ENV
 from feedbax.host.platform import end_with
 from feedbax.host.source import host_source
@@ -106,21 +106,6 @@ def stop_isolated_host(root: Path) -> None:
         HostClient(root).shutdown("force")
 
 
-def require_matching_host(host: HostClient) -> None:
-    expected = host_source()
-    running = host.ping()
-    source = running.get("source")
-    if source != expected:
-        reported_path = source.get("package", "unreported") if isinstance(source, dict) else "unreported"
-        reported_digest = source.get("sha256", "unreported") if isinstance(source, dict) else "unreported"
-        raise SystemExit(
-            f"Studio cannot use Host PID {running['pid']} at {host.root}. "
-            f"The Host loaded {reported_path} ({reported_digest}); "
-            f"this launch uses {expected['package']} ({expected['sha256']}). "
-            "Stop that Host when its jobs are safe to stop, then relaunch Studio."
-        )
-
-
 class Runtime(NamedTuple):
     """The interpreter, working directory and environment of a backend."""
 
@@ -136,18 +121,11 @@ def backend_runtime(folder: Path | None) -> Runtime | str:
     """The runtime of the backend that serves ``folder``, or why there is none."""
     if folder is None:
         return STUDIO_RUNTIME
-    environment = project_environment(folder)
+    environment = project_environment(folder, uv=shutil.which("uv"), feedbax=host_source())
     if isinstance(environment, EnvironmentFailure):
         return str(environment)
     if isinstance(environment, StudioRuntime):
         return STUDIO_RUNTIME
-    expected = host_source()
-    if host_source(environment.feedbax) != expected:
-        return (
-            f"The environment of {environment.root / 'pyproject.toml'} uses Feedbax at {environment.feedbax}; "
-            f"this launch uses {expected['package']}. Launch Studio from the Feedbax checkout that project locks, "
-            "or lock the project to this one."
-        )
     return Runtime(environment.interpreter, environment.root, {ENVIRONMENT_VARIABLE: str(environment.root)})
 
 
@@ -362,7 +340,10 @@ def serve(home: Path, args: argparse.Namespace, scope: ExitStack, backend_app: s
     os.environ.pop("VITE_FEEDBAX_E2E", None)
     print(f"Studio data home: {home}", flush=True)
     # Saved-project reads observe the host without starting it, so the launcher starts it.
-    require_matching_host(HostClient(paths.host))
+    try:
+        require_matching_host(HostClient(paths.host, interpreter=Path(sys.executable)))
+    except HostError as error:
+        raise SystemExit(str(error)) from error
 
     vite = ["bun", "--bun", "vite"]
     front = vite

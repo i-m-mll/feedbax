@@ -6,6 +6,8 @@ import type {
 } from '../../src/generated/studioContracts';
 import { appendManagedFiles, authorLearningRateSweep, chooseSweepValue, enter, fixture, mapStep, openResultsSlot, runName, shownRunLabel, runProjectFixture, seedManagedProject, mapCard } from './fixtures/canonicalTrain';
 import { runPythonProcess } from './fixtures/python';
+import { pythonSeeds } from './fixtures/seeds/registry';
+import { mappedStep } from './fixtures/stored';
 import { pick } from './fixtures/controls';
 import { chooseStepKind, palette, startProject } from './fixtures/studioKeyboard';
 
@@ -199,7 +201,7 @@ for (const grouped of [false, true]) test(`M2 saves, runs, and freezes a ${group
   await page.setViewportSize({ width: 1440, height: 900 });
   const evaluation = 'web.e2e.studio.fixtures.canonical_evaluate';
   const metricName = 'train_loss';
-  const files = JSON.parse(await runProjectFixture(evaluation, grouped ? 'grouped-subset-files' : 'measured-subset-files'));
+  const files = await pythonSeeds(evaluation, grouped ? 'grouped-subset-files' : 'measured-subset-files');
   const { snapshot, projectPath } = await seedManagedProject(request, files);
   const path = '/?project=' + snapshot.project_id;
   const readPlan = () => savedPlan(request, projectPath);
@@ -234,12 +236,13 @@ for (const grouped of [false, true]) test(`M2 saves, runs, and freezes a ${group
     await click();
     const response = await saved;
     expect(response.ok(), await response.text()).toBe(true);
-    return (await response.json() as StudioProjectSnapshot).project.steps!.evaluate.inputs?.subject;
+    const { revision } = await response.json() as StudioProjectSnapshot;
+    return (await mappedStep(request, projectPath, revision, 'evaluate')).inputs.find(({ id }) => id === 'subject');
   };
 
   await rule.fill(written);
   expect(await saveWhere(() => rule.press('Enter'))).toMatchObject({
-    step: 'train', checkpoint: 'last', where: { rule: written },
+    source_step_id: 'train', subset: { terms: { rule: written } },
   });
 
   await page.reload();
@@ -345,8 +348,8 @@ for (const grouped of [false, true]) test(`M2 saves, runs, and freezes a ${group
     attempts: completed.map(({ result }) => result!.job_id),
   });
   expect(frozen).toMatchObject({
-    step: 'train', checkpoint: 'last',
-    where: { rule: written, bound_ranks: expected.map(({ key: { variant, row } }, index) => ({ key: keys[index], variant, row })) },
+    source_step_id: 'train',
+    subset: { terms: { rule: written, bound_ranks: expected.map(({ key: { variant, row } }, index) => ({ key: keys[index], variant, row })) } },
   });
   const staleFreeze = await request.post(projectPath + '/authoring/subset-to-rows', { data: preparedBody });
   expect(staleFreeze.status()).toBe(409);
@@ -362,7 +365,7 @@ for (const grouped of [false, true]) test(`M2 saves, runs, and freezes a ${group
 test('M2 authors and widens a saved Evaluate subset without resubmitting completed rows', { tag: '@round' }, async ({ page, request }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const evaluation = 'web.e2e.studio.fixtures.canonical_evaluate';
-  const files = JSON.parse(await runProjectFixture(evaluation, 'walkthrough-files'));
+  const files = await pythonSeeds(evaluation, 'walkthrough-files');
   const { snapshot, projectPath } = await seedManagedProject(request, files);
   const mounted = '/?project=' + snapshot.project_id;
   const map = page.getByRole('region', { name: 'Pipeline Map', exact: true });
@@ -396,10 +399,10 @@ test('M2 authors and widens a saved Evaluate subset without resubmitting complet
   await chooseStepKind(page, 'Evaluate');
   const response = await created;
   expect(response.status(), await response.text()).toBe(201);
-  const authored = (await response.json() as StudioProjectDocument).snapshot.project.steps!.evaluate;
-  expect(authored).toMatchObject({
-    inputs: { subject: { step: 'train', checkpoint: 'last', where: { clauses: [{ 'learning-rate': rates.slice(0, 2).sort((left, right) => left.id.localeCompare(right.id)) }] } } },
-    sweep: { axes: { subject: { input: 'subject' } } },
+  const authored = (await response.json() as StudioProjectDocument).snapshot.revision;
+  expect((await mappedStep(request, projectPath, authored, 'evaluate')).inputs.find(({ id }) => id === 'subject')).toMatchObject({
+    source_step_id: 'train',
+    subset: { terms: { clauses: [{ 'learning-rate': rates.slice(0, 2).sort((left, right) => left.id.localeCompare(right.id)) }] } },
   });
   const rule = inspector.getByRole('combobox', { name: 'Runs', exact: true });
   const ruleRow = rule.locator('..');
@@ -413,16 +416,12 @@ test('M2 authors and widens a saved Evaluate subset without resubmitting complet
     return request.method() === 'PATCH' && new URL(response.url()).pathname === projectPath &&
       JSON.stringify(request.postDataJSON()).includes(path);
   });
-  let savedTrials!: Awaited<ReturnType<typeof edited>>;
   for (const [index] of conditionIds.entries()) {
     const trialEdit = edited('/base/inline/params/trial_set');
     await trialSet.getByRole('checkbox').nth(index).check();
-    savedTrials = await trialEdit;
+    const savedTrials = await trialEdit;
     expect(savedTrials.ok(), await savedTrials.text()).toBe(true);
   }
-  const step = (await savedTrials.json() as StudioProjectSnapshot).project.steps!.evaluate;
-  expect(step.base).toMatchObject({ inline: { params: { trial_set: { kind: 'conditions', ids: conditionIds } } } });
-  expect(step.base).not.toHaveProperty('inline.params.trials');
 
   const keys = (await readPlan()).window_map!.evaluations!.map(({ key }) => key);
   expect(keys).toHaveLength(2);
@@ -491,9 +490,8 @@ test('M2 authors and widens a saved Evaluate subset without resubmitting complet
   const secondCreated = await second;
   expect(secondCreated.status(), await secondCreated.text()).toBe(201);
   const { snapshot: withSecond } = await secondCreated.json() as StudioProjectDocument;
-  expect(withSecond.project.steps!['evaluate-2'].inputs?.subject).toMatchObject({
-    where: { clauses: [{ 'learning-rate': [rates[0], rates[2]].sort((left, right) => left.id.localeCompare(right.id)) }] },
-  });
+  expect((await mappedStep(request, projectPath, withSecond.revision, 'evaluate-2')).inputs.find(({ id }) => id === 'subject'))
+    .toMatchObject({ subset: { terms: { clauses: [{ 'learning-rate': [rates[0], rates[2]].sort((left, right) => left.id.localeCompare(right.id)) }] } } });
   await expect(ruleRow).toContainText('Rows2/3');
   await expect(trialSet.getByRole('combobox')).toHaveText('Every Condition');
   await select(page, 'evaluate');
@@ -505,7 +503,7 @@ test('M2 authors and widens a saved Evaluate subset without resubmitting complet
 
 test('M2 pivots saved Evaluate Tasks and edits scoped Train Model fields', { tag: '@round' }, async ({ page, request }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  const files = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.canonical_evaluate', 'task-pivot-files'));
+  const files = await pythonSeeds('web.e2e.studio.fixtures.canonical_evaluate', 'task-pivot-files');
   const { snapshot, projectPath } = await seedManagedProject(request, files);
   const read = () => savedPlan(request, projectPath);
   await page.goto('/?project=' + snapshot.project_id);

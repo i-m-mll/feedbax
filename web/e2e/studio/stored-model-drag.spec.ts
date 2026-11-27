@@ -1,30 +1,10 @@
 import { expect, test } from './fixtures/studio';
 import { type APIRequestContext, type CDPSession, type Locator, type Page } from '@playwright/test';
-import { blankStoredTask, modelDocumentSchemaId, objectiveDocumentSchemaId, taskDocumentSchemaId, type StoredModelDocument as ModelDocument, type ModelEditResponse, type ModelFieldResponse, type StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import type { ModelEditResponse, ModelFieldResponse, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
 import { fixture, mapStep, seedManagedProject, mapCard } from './fixtures/canonicalTrain';
+import { storedModelDragChain } from './fixtures/seeds/storedModelDrag';
 
 test.use({ viewport: { width: 1440, height: 900 } });
-
-function modelFixture(cards: number): ModelDocument {
-  const components: NonNullable<ModelDocument['interior']['components']> = {};
-  const wires: NonNullable<ModelDocument['interior']['wires']> = {};
-  for (let index = 0; index < cards; index++) {
-    const component = `sum-${index}`;
-    components[component] = { kind: 'leaf', label: `Signal aggregation ${index + 1}`, type: 'feedbax.Sum' };
-    for (const [offset, port] of ['a', 'b', 'c'].entries()) {
-      const previous = index - offset - 1;
-      wires[`wire-${index}-${port}`] = {
-        source: previous < 0 ? { owner: 'inputs', port: 'target' }
-          : { owner: 'component', component: `sum-${previous}`, port: 'output' },
-        target: { owner: 'component', component, port },
-      };
-    }
-  }
-  return {
-    step_seconds: '0.01 s', ports: { inputs: { target: { label: 'reach_target', type: {} } } },
-    interior: { components, wires },
-  };
-}
 
 type EventSample = { name: string; duration: number; inputDelay: number; processing: number };
 type Samples = { timeOrigin: number; callbacks: number[]; updates: number[]; longTasks: number[]; events: EventSample[] };
@@ -293,19 +273,7 @@ test('measures drag updates in the mounted Model at 20 and 100 cards', { tag: '@
   ] });
   try {
     for (const cards of [20, 100]) {
-      const { snapshot, projectPath } = await seedManagedProject(request, [
-        { kind: 'document', id: 'model', document: { schema: modelDocumentSchemaId, label: 'Model', payload: modelFixture(cards) } },
-        { kind: 'document', id: 'task', document: {
-          schema: taskDocumentSchemaId, label: 'Task', payload: blankStoredTask,
-        } },
-        { kind: 'document', id: 'objective', document: {
-          schema: objectiveDocumentSchemaId, label: 'Objective', payload: { id: 'objective' },
-        } },
-        { kind: 'step', id: 'train', step: { kind: 'train', label: 'Train', base: { inline: { trial_documents: {
-          model: { document: 'model' }, task: { document: 'task' },
-          objective: { document: 'objective' },
-        } } } } },
-      ]);
+      const { snapshot, projectPath } = await seedManagedProject(request, await storedModelDragChain(cards));
       await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
       await mapStep(page, 'train').click();
       await page.getByRole('tab', { name: 'Model', exact: true }).click();

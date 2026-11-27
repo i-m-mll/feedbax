@@ -932,11 +932,12 @@ def test_incremental_plan_matches_fresh_compilation_and_skips_unchanged_work(tmp
     snapshot = _read(client)
 
     def check(*keys):
-        work.clear()
+        """Read the plan; the work counted is the read's and that of the edit since the last read."""
         plan = _read_plan(client, root, snapshot, *keys)
         observed = work.copy()
         fresh = compile_project(load_text_project(root).project, source_runs=keys)
         assert plan == fresh
+        work.clear()
         return plan, observed
 
     def patch(value, *, name="fit", path):
@@ -971,7 +972,8 @@ def test_incremental_plan_matches_fresh_compilation_and_skips_unchanged_work(tmp
 
     snapshot = patch(7, path=f"{prefix}/patches/seed/value")
     edited, counts = check(first)
-    assert counts["encode_request"] == 2 and counts["compose_step"] == 2
+    # The compile that follows the write composes the two edited steps; the read composes fit again with its sources.
+    assert counts["encode_request"] == 2 and counts["compose_step"] == 3
     before_ids = {run.key: run.request_id for run in cold.runs}
     assert {run.key for run in edited.runs if run.request_id != before_ids[run.key]} == {first, follow}
 

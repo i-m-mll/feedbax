@@ -270,6 +270,7 @@ def test_a_projected_delay_carries_its_conversion_to_the_other_time_unit(tmp_pat
         projected = client.post(url + "/model/projection", json={"revision": revision, "document": "reach-model"})
         assert projected.status_code == 200, projected.text
         assert projected.json()["delay_steps"][ModelAddress.model_validate(owner).to_text()] == delay_steps
+        assert projected.json()["step_seconds"] == {"0.02 s": 0.02, "0.01 s": 0.01}[step]
 
 
 def test_intervention_window_field_edits_and_sweeps_in_the_authored_unit(tmp_path):
@@ -1232,6 +1233,21 @@ def _use_initial_evaluation(raw):
         "objective": {"kind": "objective", "source": trial["objective"]},
     }
     evaluation["base"]["inline"]["params"]["input_bindings"] = dict(trial["input_bindings"])
+
+
+def test_a_memoized_plan_relowers_an_initial_evaluate_whose_documents_changed():
+    """Catch an initial-Model Evaluate reused from the memo after the Task or Model it reads was edited."""
+    raw = _model_project()
+    _use_initial_evaluation(raw)
+    memo = ProjectPlanMemo()
+    compile_project(Project.model_validate(raw), memo=memo)
+    for change in (
+        lambda: raw["documents"]["task"]["payload"]["variables"]["start"].update(value="[U(-0.2, 0.5), U(-0.3, 0.45)]"),
+        lambda: raw["documents"]["reach-model"]["payload"].update(step_seconds="0.02 s"),
+    ):
+        change()
+        project = Project.model_validate(raw)
+        assert compile_project(project, memo=memo) == compile_project(project)
 
 
 def test_plan_reports_all_authored_graph_problems_for_train_and_initial_evaluate():

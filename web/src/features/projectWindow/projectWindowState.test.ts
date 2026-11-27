@@ -112,9 +112,6 @@ describe('Studio window arrangement', () => {
     expect(writes).toEqual([400, 500]);
     act(() => windowState.result.current[1]((state) => ({ ...state, mapHeight: 600 })));
     expect(windowState.result.current[0].mapHeight).toBe(500);
-    await window.__FEEDBAX_FLUSH_WINDOW_PREFERENCES__!(false);
-    act(() => windowState.result.current[1]((state) => ({ ...state, mapHeight: 600 })));
-    expect(windowState.result.current[0].mapHeight).toBe(600);
   });
 
   it('retries a failed preference save when the native session reconnects', async () => {

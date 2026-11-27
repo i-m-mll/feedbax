@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { shellHost } from '@window-shell/browser/titlebar';
 import type { RunAddress } from '@/features/pipeline/planView';
 import { trialClockOf, type TrialClock } from '@/components/timeline/trialClock';
-import { leaveJobStream, rejoinJobStream } from '@/jobs/studioJobStream';
+import { leaveJobStream } from '@/jobs/studioJobStream';
 
 export const projectWindowViews = [
   'runs', 'model', 'task', 'objective', 'training', 'scene', 'results', 'analysis', 'figures', 'document',
@@ -64,7 +64,7 @@ export function withSectionOpen(state: ProjectWindowState, section: ProjectWindo
 
 declare global {
   interface Window {
-    __FEEDBAX_FLUSH_WINDOW_PREFERENCES__?: (closing?: boolean) => Promise<void>;
+    __FEEDBAX_FLUSH_WINDOW_PREFERENCES__?: () => Promise<void>;
   }
 }
 
@@ -260,13 +260,9 @@ export function useProjectWindowState(windowKey: string): [ProjectWindowState, D
 
   useEffect(() => {
     if (!native) return;
-    window.__FEEDBAX_FLUSH_WINDOW_PREFERENCES__ = (close = true) => {
-      closing.current = close;
-      if (!close) {
-        rejoinJobStream();
-        return Promise.resolve();
-      }
-      return flush().then(leaveJobStream);
+    window.__FEEDBAX_FLUSH_WINDOW_PREFERENCES__ = () => {
+      closing.current = true;
+      return flush().finally(leaveJobStream);
     };
     const reconnected = () => {
       void flush().catch((error: unknown) => console.error('Studio window preferences could not be saved', error));
