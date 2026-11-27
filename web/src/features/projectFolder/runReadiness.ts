@@ -31,11 +31,13 @@ export interface RunReadiness {
   readonly block?: RunBlock;
 }
 
-/** The targets and every run upstream of them, producers first. */
+/** The targets and every run upstream of them across edges that are not settled, producers first. */
 export function runExpansion(plan: PlanView, targets: readonly RunAddress[]): PlannedRun[] {
   const runs = new Map(plan.steps.flatMap((step) => step.runs.map((run) => [run.id, { step, run }] as const)));
   const producers = new Map<string, string[]>();
-  for (const { from, to } of plan.edges) producers.set(to.runId, [...producers.get(to.runId) ?? [], from.runId]);
+  for (const { from, to, settled } of plan.edges) {
+    if (!settled) producers.set(to.runId, [...producers.get(to.runId) ?? [], from.runId]);
+  }
   const targeted = new Set(targets.map(({ runId }) => runId));
   const ordered: PlannedRun[] = [];
   const seen = new Set<string>();

@@ -436,6 +436,8 @@ class StudioProjectWindowMapStep(StrictModel):
 class StudioProjectWindowMapEdge(StrictModel):
     from_key: StudioSavedTrainKey
     to_key: StudioSavedTrainKey
+    settled: bool = Field(default=False, exclude_if=lambda value: not value)
+    """The reader's requested updates are already held by this producer's current request."""
 
 
 class StudioProjectWindowMapProblem(StrictModel):

@@ -54,6 +54,14 @@ it('starts what is out of date upstream of the target, producers first', () => {
   expect(readiness(plan, ['analyze'])).toMatchObject({ start: ['evaluate', 'analyze'], confirm: [], block: undefined });
 });
 
+// Catches: Run on an Evaluate of a chosen checkpoint asking to start its stopped Train, which would replace that
+// checkpoint, instead of starting the Evaluate.
+it('starts a target behind a settled edge without its stopped Train', () => {
+  const plan = chain(['train', 'train', 'submit', 'stopped'], ['evaluate', 'evaluate', 'submit', 'not_run']);
+  const checkpoint = { ...plan, edges: plan.edges.map((edge) => ({ ...edge, settled: true as const })) };
+  expect(readiness(checkpoint, ['evaluate'])).toMatchObject({ start: ['evaluate'], confirm: [], block: undefined });
+});
+
 // Catches: a Train started without the question, the question asked of a Train the user pressed Run on, or asked
 // again on a rented machine whose quote is the confirmation.
 it('asks before starting an upstream Train only', () => {

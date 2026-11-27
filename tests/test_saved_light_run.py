@@ -36,8 +36,9 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.validity.project_admission import ProjectValidity
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
-from feedbax.web.services.project_plan import admit_run_selection, read_settled_project_plan
+from feedbax.web.services.project_plan import ProjectPlanService, admit_run_selection, read_settled_project_plan
 from tests.test_canonical_evaluate_admission import _save_project, managed_evaluation_definition
+from tests.support.finite_train import install_finite_gate
 from tests.support.host import admit, held_until_released, job_row, run_job, token, wait_until
 from tests.support.managed_train_fixture import managed_train_project
 from tests.test_project_analyze_plan import _operations
@@ -277,6 +278,64 @@ def _saved_light_definition(*, paired=False):
         "/v1/task/output/target_pos"
     )
     return project
+
+
+def test_run_uses_the_exact_checkpoint_a_stopped_train_holds(host, tmp_path, monkeypatch):
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv("JAX_ENABLE_X64", "0")
+    jobs = JobService(host, new_application_registry_bundle())
+    folders = ProjectFolderService(tmp_path / "projects")
+    service = ProjectPlanService(folders, jobs)
+    project = "stopped-train"
+    definition = _saved_light_definition()
+    definition["steps"] = {step: definition["steps"][step] for step in ("train", "baseline")}
+    training = definition["steps"]["train"]["base"]["inline"]["training_config"]
+    training.update(n_batches=6, snapshot_interval=2)
+    subject = definition["steps"]["baseline"]["inputs"]["subject"]
+    subject["checkpoint"] = "last"
+    train = RunKey("default", "train", "default")
+    evaluate = RunKey("default", "baseline", "default")
+
+    def save():
+        _save_project(folders, project, Project.model_validate(definition))
+        settled = folders.read_plan(project, revision=None)
+        assert not settled.plan.diagnostics
+        return settled
+
+    settled = save()
+    host.policy(compute=1)
+    install_finite_gate(jobs, tmp_path, stop_at=3, resume_at=4)
+    (producer,) = jobs.admit_plan(folders, settled, run_keys=(train,), token=token("producer")).items
+    assert producer.disposition == "admitted"
+    wait_until(lambda: (tmp_path / "before-stop").exists())
+    jobs.stop([producer.job_id], "checkpoint")
+    stopped = wait_until(lambda: (
+        row if (row := job_row(host, producer.job_id))["outcome"] is not None else None
+    ))
+    assert stopped["state"] == "stopped"
+    assert stopped["outcome"]["checkpoint"]["completed_updates"] == 3
+
+    subject["checkpoint"] = {"at": 3}
+    read = service.read(project, revision=save().revision)
+    assert read.history[train].status.value == "stopped"
+    (edge,) = read.window_map().edges
+    assert edge.from_key.step == train.step and edge.to_key.step == evaluate.step
+    assert edge.settled
+    (item,) = admit_run_selection(read, (evaluate,), folders, jobs, token=token("exact-checkpoint")).items
+    assert item.run_key == plan_attempt_key(evaluate)
+    assert item.disposition == "admitted"
+    evaluated = wait_until(lambda: (
+        row if (row := job_row(host, item.job_id))["outcome"] is not None else None
+    ))
+    assert evaluated["state"] == "succeeded", evaluated["outcome"]
+    (member,) = evaluated["edges"][0]["binding"]["checkpoint_selection"]["members"]
+    assert member["checkpoint"] == stopped["outcome"]["checkpoint"]
+
+    training["n_batches"] = 7
+    redefined = service.read(project, revision=save().revision)
+    assert redefined.settled.plan.row(train).request_id != read.settled.plan.row(train).request_id
+    (new_edge,) = redefined.window_map().edges
+    assert not new_edge.settled
 
 
 def test_run_on_a_report_starts_the_confirmed_chain_once(host, tmp_path, monkeypatch):

@@ -11,6 +11,8 @@ export interface RunAddress {
 export interface PlanRunEdge {
   readonly from: RunAddress;
   readonly to: RunAddress;
+  /** The reader's input is already held by the producer's request, so Run does not bring the producer up to date. */
+  readonly settled?: true;
 }
 
 export interface PlanSweepValueView {
