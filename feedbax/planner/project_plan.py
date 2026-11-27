@@ -174,7 +174,7 @@ from feedbax.contracts.task_document import (
     TaskAdditions, TaskDocument, add_to_task,
 )
 from feedbax.contracts.training import lower_stored_trial_documents
-from feedbax.contracts.train_settings import normalize_train_method, setting_field_title
+from feedbax.contracts.train_settings import normalize_train_method, setting_field_title, settings_error_path
 from feedbax.planner.trial_names import TrialNameParts, numbered_trial_parts, trial_name_parts
 
 if TYPE_CHECKING:
@@ -1830,7 +1830,7 @@ def _synthesis_request(
         settings = method.declaration.settings_model.model_validate(authored.settings).model_dump(mode="json")
     except ValidationError as error:
         raise _PayloadProblems(tuple(
-            (".".join(("settings", *map(str, failure["loc"]))), failure["msg"])
+            (".".join(("settings", *settings_error_path(method.declaration.settings_model, failure["loc"]))), failure["msg"])
             for failure in error.errors(include_url=False, include_input=False)
         )) from error
     return SynthesisRequestSpec(trial_documents=documents, method=method.key, settings=settings, target=authored.target)
@@ -2046,8 +2046,9 @@ def _encode_row(
                 spec, method, _ = normalize_train_method(spec, training_methods)
                 metric_names = method.metric_names(spec)
             except ValidationError as error:
+                model = training_methods.resolve(spec.method).settings_model
                 raise _PayloadProblems(tuple(
-                    (".".join(("settings", *map(str, failure["loc"]))), failure["msg"])
+                    (".".join(("settings", *settings_error_path(model, failure["loc"]))), failure["msg"])
                     for failure in error.errors(include_url=False, include_input=False)
                 )) from error
         if isinstance(spec, EvaluationRequestSpec) and spec.evaluation_type == ROLLOUT_TYPE and "trials" in spec.params:

@@ -33,3 +33,15 @@ export const seedsByBatches = seed('shared-train-field-seeds-by-batches', {
     return files;
   },
 });
+
+/** The ordinary project, its Train's stored Adam optimizer holding a B1 that is not a number. */
+export const invalidOptimizerB1 = seed('shared-train-field-invalid-b1', {
+  bases: () => [canonical('ordinary-files', '2')],
+  files: ([ordinary]) => {
+    const files = thaw(ordinary!);
+    const { settings } = inlineTrain(files);
+    if (typeof settings !== 'object' || settings === null || Array.isArray(settings)) throw new Error('The seed\'s Train has no settings');
+    settings.optimizer = { type: 'adam', b1: 'text' };
+    return files;
+  },
+});

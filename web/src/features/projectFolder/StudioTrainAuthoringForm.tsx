@@ -54,6 +54,8 @@ interface Props {
   readonly onRefused?: (reason: string | undefined) => void;
   /** The anchors of fields another editor draws with `StudioStepField`, which the form leaves out. */
   readonly omitted?: readonly string[];
+  /** The reasons of the plan's Problems placed on the step's fields, by the anchor of the field each names. */
+  readonly reasons?: ReadonlyMap<string, string>;
 }
 
 const settingsPrefix = '/settings';
@@ -359,14 +361,17 @@ function useTrainForm(props: Props) {
     } };
   }
 
+  /** `model` with the reason of the plan's Problem placed on it. */
+  const placed = (model: FieldModel): FieldModel => ({ ...model, reason: model.reason ?? props.reasons?.get(model.anchor!) });
   const fields: FieldModel[] = [
-    ...choices.map((field) => authoringField(field,
-      editable ? (value) => apply({ change: { field: field.id, value } }, field.label) : undefined, changedAt(field.id))),
-    ...steps.map(fieldModel),
+    ...choices.map((field) => placed(authoringField(field,
+      editable ? (value) => apply({ change: { field: field.id, value } }, field.label) : undefined, changedAt(field.id)))),
+    ...steps.map((field) => placed(fieldModel(field))),
     ...settingsSchema && shown?.settings ? settingsFields({
       schema: settingsSchema, value: shown.settings,
       anchor: (path) => settingsPrefix + pointer(path),
       mixed: (path) => isMixed(settingsPrefix + pointer(path)),
+      reason: (path) => props.reasons?.get(settingsPrefix + pointer(path)),
       changed: (path) => changedAt(settingsPrefix + pointer(path)),
       projected: (path) => {
         const at = settingsPrefix + pointer(path);
@@ -408,7 +413,7 @@ export function StudioTrainAuthoringForm(props: Props) {
       })}>
       <section aria-label={studioName('definition')} className="grid gap-1">
         {methodField && <div data-field={methodField.id} className="contents"><FieldRow label={methodField.label} labelId={methodLabel}
-          below={methodReason && <p role="alert">{methodReason}</p>}>
+          below={(methodReason ?? props.reasons?.get('/method')) && <p role="alert">{methodReason ?? props.reasons?.get('/method')}</p>}>
           <CatalogPicker aria-labelledby={methodLabel} aria-describedby={methodChange ? methodChangeId : undefined} className="w-full" entries={methods}
             trailing={methodChange && <FieldChange change={methodChange} id={methodChangeId}
               onReset={() => { void methodChange!.reset!().then((refusal) => setMethodReason(reasonOf(refusal))); }} />}
