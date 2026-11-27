@@ -157,7 +157,7 @@ def test_shipped_trial_examples_plan_train_and_score_validation(tmp_path):
             )
 
 
-def test_shipped_kick_report_binds_one_table_to_five_kicks():
+def test_shipped_kick_report_binds_one_table_to_the_four_command_pulses():
     project = load_shipped_projects()["point-mass-set-campaign"]
     registries = new_application_registry_bundle()
 
@@ -179,10 +179,11 @@ def test_shipped_kick_report_binds_one_table_to_five_kicks():
     table = plan.elements[ElementKey(analysis, "peak-by-kick")]
     request = decode_request(plan.requests[table.request_id], plan.documents.__getitem__)
     assert request.spec.document.rows == ("kick", "condition")
-    assert list(request.spec.names["kick"]) == kick_ids
+    pulse_ids = kick_ids[1:]
+    assert list(request.spec.names["kick"]) == pulse_ids
     operations = [plan.elements[ElementKey(analysis, name)] for name in ("aligned", "peaks")]
     assert [binding.member.reference.request_id for binding in operations[0].inputs["states"]] == [
-        run.request_id for run in kicks
+        run.request_id for run in kicks if run.axis_keys["kick"] in pulse_ids
     ]
     assert operations[1].inputs["velocity"][0].member.reference.request_id == operations[0].request_id
     assert table.inputs["summary"][0].member.reference.request_id == operations[1].request_id

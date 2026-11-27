@@ -2,5 +2,21 @@
   "kind": "analyze",
   "label": "Kick analysis",
   "base": {"document": "kick-analysis"},
-  "inputs": {"states": {"step": "kick-check"}}
+  "inputs": {
+    "states": {
+      "step": "kick-check",
+      "where": {
+        "clauses": [
+          {
+            "kick": [
+              {"id": "pulse-x-minus", "label": "Command pulse x Minus"},
+              {"id": "pulse-x-plus", "label": "Command pulse x Plus"},
+              {"id": "pulse-y-minus", "label": "Command pulse y Minus"},
+              {"id": "pulse-y-plus", "label": "Command pulse y Plus"}
+            ]
+          }
+        ]
+      }
+    }
+  }
 }

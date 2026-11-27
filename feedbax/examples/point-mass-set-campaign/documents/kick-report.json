@@ -5,7 +5,7 @@
     "title": "Peak velocity by kick",
     "blocks": [
       {
-        "markdown": "Each row summarizes peak reach-aligned velocity across the validation trials for one command kick."
+        "markdown": "Each row summarizes peak reach-aligned velocity across the validation trials for one command pulse."
       },
       {"table": "peaks"}
     ]
