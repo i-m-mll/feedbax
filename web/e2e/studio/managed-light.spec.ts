@@ -351,9 +351,9 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
   }
   async function drawnFigure(name: 'Current Result' | 'Previous Result') {
     const region = figures.getByRole('region', { name, exact: true });
-    await expect(region.locator('[role="img"]:not([aria-busy])')).toBeVisible({ timeout: drawing });
     const plot = region.locator('svg.main-svg').first();
-    await expect(plot).toBeVisible();
+    await expect(plot).toBeVisible({ timeout: drawing });
+    await expect(region.locator('[aria-busy]')).toHaveCount(0);
     if (paired) await expectSeparateVelocityLines(plot);
   }
 
