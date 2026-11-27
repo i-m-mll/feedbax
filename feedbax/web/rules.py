@@ -10,6 +10,8 @@ from __future__ import annotations
 import argparse
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
+from importlib.resources import files
+import json
 import os
 import socket
 import subprocess
@@ -28,12 +30,16 @@ from starlette.types import ASGIApp
 
 from feedbax.contracts.studio_trials import (
     StudioTrialStructureDraw, StudioTrialStructureDrawn, StudioTrialStructureRefused, StudioTrialStructureRequest,
+    StudioTrialTaskStructure,
 )
+from feedbax.contracts.task_document import StoredTaskDocument
+from feedbax.contracts.task_structure import AddMember, SetSpan
 from feedbax.tasks.structure import restructured_stored, shown_task
 from feedbax.web.origin import StudioOrigin
 
 STRUCTURE_ROUTE = "/structure"
 _HEALTH_ROUTE = "/health"
+_SAMPLE = "point-mass-reaching/documents/delayed-reaches-task.json"
 
 
 def draw_structure(body: StudioTrialStructureRequest) -> StudioTrialStructureDraw:
@@ -55,6 +61,21 @@ async def _structure(request: Request) -> Response:
 
 async def _health(_: Request) -> Response:
     return PlainTextResponse("ready")
+
+
+def warm() -> None:
+    """Parse and draw a request for the shipped Delayed reaches task, so that a page's first draw does not pay for the
+    parser's first use of each kind of value."""
+    document = json.loads(files("feedbax.examples").joinpath(_SAMPLE).read_text())
+    stored = StoredTaskDocument.model_validate(document["payload"])
+    sample = StudioTrialStructureRequest(
+        structure=StudioTrialTaskStructure(task=stored.lower(first=True), stored=stored),
+        changes=[
+            SetSpan(op="set_span", signal="goal", cell="hold-cue", first_epoch="hold", last_epoch="hold"),
+            AddMember(op="add", member="variable", name="sample"),
+        ],
+    )
+    draw_structure(StudioTrialStructureRequest.model_validate_json(sample.model_dump_json(by_alias=True)))
 
 
 def create_rules_app(origins: frozenset[str]) -> ASGIApp:
@@ -122,6 +143,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--origin", action="append", required=True, help="answer pages of this origin")
     args = parser.parse_args(argv)
     end_with(args.owner)
+    warm()
     uvicorn.run(create_rules_app(frozenset(args.origin)), fd=args.fd, access_log=False, log_level="warning")
 
 
