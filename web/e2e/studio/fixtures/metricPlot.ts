@@ -13,12 +13,7 @@ export async function pointedIntervals(plot: Locator, series: Locator = plot): P
   const area = plot.locator('rect[pointer-events="all"]');
   const tooltip = page.getByRole('tooltip');
   const line = series.locator('polyline').first();
-  await plot.scrollIntoViewIfNeeded();
-  // A scroll's event arrives on the next frame and closes the tooltip; let it pass before pointing.
-  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const count = await line.evaluate((curve: SVGPolylineElement) => curve.points.numberOfItems);
-  const outside = (await plot.boundingBox())!;
-  await page.mouse.move(outside.x - 4, outside.y - 4);
   const pointed: PointedInterval[] = [];
   for (let index = 0; index < count; index += 1) {
     // The vertex is read again on each try, so a plot that moves while it settles is still pointed where it is drawn.
@@ -27,16 +22,26 @@ export async function pointedIntervals(plot: Locator, series: Locator = plot): P
         const { x, y } = curve.points.getItem(at).matrixTransform(curve.getScreenCTM()!);
         return { x, y };
       }, index);
-      // A still pointer sends no event, so each try arrives from beside the vertex.
-      await page.mouse.move(vertex.x, vertex.y + 1);
+      if (!await plot.evaluate((svg, { x, y }) => svg.contains(document.elementFromPoint(x, y)), vertex)) {
+        await plot.scrollIntoViewIfNeeded();
+        // A scroll's event arrives on the next frame and closes the tooltip; let it pass before entering the plot.
+        await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        return { marked: false, under: 'scrolled' };
+      }
+      // A still pointer sends no event, so each try arrives from beside the vertex; from outside the plot while the
+      // tooltip is shut, since the tooltip opens only as the pointer enters.
+      const box = (await plot.boundingBox())!;
+      if (await tooltip.isVisible()) await page.mouse.move(vertex.x, vertex.y + 1);
+      else await page.mouse.move(box.x - 4, box.y - 4);
       await page.mouse.move(vertex.x, vertex.y);
       return plot.evaluate((svg, { x, y }) => {
         const circle = svg.querySelector<SVGCircleElement>('g[data-update] circle');
-        if (!circle) return Infinity;
-        const center = new DOMPoint(circle.cx.baseVal.value, circle.cy.baseVal.value).matrixTransform(circle.getScreenCTM()!);
-        return Math.hypot(center.x - x, center.y - y);
+        const center = circle && new DOMPoint(circle.cx.baseVal.value, circle.cy.baseVal.value).matrixTransform(circle.getScreenCTM()!);
+        // What lies under the pointer, so a failure says what took it.
+        const under = document.elementFromPoint(x, y)?.cloneNode(false) as Element | undefined;
+        return { marked: center ? Math.hypot(center.x - x, center.y - y) < 0.5 : false, under: under?.outerHTML.slice(0, 160) };
       }, { x: vertex.x, y: vertex.y });
-    }).toBeLessThan(0.5);
+    }).toMatchObject({ marked: true });
     const text = (await area.getAttribute('data-app-tip'))!;
     await expect(tooltip).toHaveText(text);
     pointed.push({
@@ -46,6 +51,7 @@ export async function pointedIntervals(plot: Locator, series: Locator = plot): P
       text,
     });
   }
-  await page.mouse.move(outside.x - 4, outside.y - 4);
+  const box = (await plot.boundingBox())!;
+  await page.mouse.move(box.x - 4, box.y - 4);
   return pointed;
 }
