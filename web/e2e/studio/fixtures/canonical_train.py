@@ -222,7 +222,7 @@ def observe(
 ):
     paths = AppPaths.resolve(instance_root=home)
     folders = ProjectFolderService(paths.web / "projects")
-    host = HostClient(paths.host)
+    host = HostClient(paths.host, interpreter=None)
     service = ProjectPlanService(folders, JobService(host, new_application_registry_bundle()))
     train = RunKey("default", "train", "default")
     successor = RunKey("default", "successor", "default")
@@ -333,7 +333,7 @@ def history_files():
 
 
 def observe_swept(home: Path, project: str, successors: list[str]):
-    host = HostClient(AppPaths.resolve(instance_root=home).host)
+    host = HostClient(AppPaths.resolve(instance_root=home).host, interpreter=None)
     jobs = {job["id"]: job for job in host.jobs_snapshot(project=project, start_host=False)["jobs"]}
     events = host.events(projects=(project,), limit=1024)["events"]
     result = {}
@@ -381,7 +381,7 @@ def observe_swept(home: Path, project: str, successors: list[str]):
 def observe_history(home: Path, project: str, revision: str):
     paths = AppPaths.resolve(instance_root=home)
     folders = ProjectFolderService(paths.web / "projects")
-    host = HostClient(paths.host)
+    host = HostClient(paths.host, interpreter=None)
     service = ProjectPlanService(folders, JobService(host, new_application_registry_bundle()))
     view = service.read(project, revision=revision)
     history = view.history[RunKey("default", "train", "default")]

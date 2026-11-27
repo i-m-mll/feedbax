@@ -13,6 +13,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, cast
 
+from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.execution_target import HostRuntime
 from feedbax.host.io import encode, private_directory, receive, socket_path
 from feedbax.host.protocol import (
@@ -140,11 +141,13 @@ def owned_host(root: Path, interpreter: Path, *, mode: ShutdownMode = "interrupt
 
 class HostClient:
     def __init__(
-        self, root: Path | None = None, *, interpreter: Path | None = None,
+        self, root: Path | None = None, *, interpreter: Path | None,
         attachment: StdioAttachment | None = None, session: SessionAccess | None = None,
     ):
-        """``interpreter`` is the Python this client starts a Host with when none answers; without one it starts
-        none at its root."""
+        """Start a local Host with ``interpreter`` when none answers, or pass None to require an existing Host.
+
+        An attachment controls startup at its own venue.
+        """
         self.root = (root or default_root()).resolve()
         self.interpreter = interpreter
         self.address = socket_path(self.root)
@@ -312,7 +315,7 @@ class HostClient:
             self._call(
                 "admit_with_completion" if requires_authentication else "admit",
                 token=token,
-                items=[asdict(item) for item in items],
+                items=[item.to_payload() for item in items],
                 record=record,
             ),
         )
@@ -352,7 +355,7 @@ class HostClient:
         checkpoint_admission: tuple[str, list[str]] | None = None,
         attempt_addresses: tuple[str, list[str]] | None = None,
     ) -> JobsSnapshot:
-        return cast(
+        snapshot = cast(
             JobsSnapshot,
             self._call(
                 "jobs_snapshot",
@@ -373,6 +376,11 @@ class HostClient:
                 ),
             ),
         )
+        if receipts := snapshot.get("terminal_train_receipts"):
+            snapshot["terminal_train_receipts"] = {
+                attempt: ContentObjectRef.model_validate(ref) for attempt, ref in receipts.items()
+            }
+        return snapshot
 
     def checkpoint_producer(self, *, project: str, manifest_root: str, request: str) -> str | None:
         return cast(str | None, self._call(

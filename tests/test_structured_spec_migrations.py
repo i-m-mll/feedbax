@@ -3,12 +3,6 @@ from __future__ import annotations
 import pytest
 
 from feedbax.contracts.artifact_custody import (
-    CONTENT_LEASE_RECORD_SCHEMA_ID,
-    CONTENT_LEASE_RECORD_SCHEMA_VERSION_V1,
-    CONTENT_RETENTION_INDEX_SCHEMA_ID,
-    CONTENT_RETENTION_INDEX_SCHEMA_VERSION_V1,
-    ContentLeaseRecord,
-    ContentRetentionIndex,
     IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_ID,
     IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_VERSION,
 )
@@ -209,42 +203,6 @@ def test_structured_spec_registry_rejects_explicit_unsupported_old_version() -> 
     assert "current_version='feedbax.spec.demo.v2'" in message
     assert "migration_intentionally_absent=yes" in message
     assert "pre-release payloads were never durable" in message
-
-
-def test_retention_v1_migration_preserves_expiry_as_fail_closed() -> None:
-    digest = "a" * 64
-    lease = {
-        "schema_id": CONTENT_LEASE_RECORD_SCHEMA_ID,
-        "schema_version": CONTENT_LEASE_RECORD_SCHEMA_VERSION_V1,
-        "lease_id": "legacy",
-        "owner": "worker",
-        "expires_at": "2026-09-15T00:00:00Z",
-        "targets": [
-            {
-                "ref_kind": "object",
-                "object": {
-                    "object_id": f"content-object://sha256/{digest}",
-                    "sha256": digest,
-                    "size_bytes": 1,
-                },
-            }
-        ],
-    }
-    migrated_lease = default_spec_registry.migrate("ContentLeaseRecord", lease).payload
-    assert ContentLeaseRecord.model_validate(migrated_lease).expiry_disposition == "block"
-
-    migrated_index = default_spec_registry.migrate(
-        "ContentRetentionIndex",
-        {
-            "schema_id": CONTENT_RETENTION_INDEX_SCHEMA_ID,
-            "schema_version": CONTENT_RETENTION_INDEX_SCHEMA_VERSION_V1,
-            "generation": 0,
-            "leases": [lease],
-        },
-    ).payload
-    assert (
-        ContentRetentionIndex.model_validate(migrated_index).leases[0].expiry_disposition == "block"
-    )
 
 
 def test_structured_spec_registry_reports_unknown_family() -> None:

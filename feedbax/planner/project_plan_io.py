@@ -4,7 +4,7 @@ from base64 import b64decode, b64encode
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
 import json
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import Field, JsonValue
 
@@ -19,6 +19,9 @@ from feedbax.contracts.project_sources import ValueSource, pointer
 from feedbax.contracts.request_identity import DecodedRequest, decode_request, stored_request_descriptor
 from feedbax.contracts.request_refs import BestRank, ProductRef, RequestId, RequestKind, Sha256
 from feedbax.contracts.strict_json import strict_json_loads
+
+if TYPE_CHECKING:
+    from feedbax.training.methods import TrainingMethodRegistry
 
 
 _REVIEW_VERSION = "feedbax.project-plan.v2"
@@ -212,7 +215,9 @@ def _restore_requests(groups: list[_RequestGroup]) -> dict[RequestId, bytes]:
     return requests
 
 
-def load_plan_requests(data: bytes) -> tuple[PlanRequests, tuple[str, ...] | None]:
+def load_plan_requests(
+    data: bytes, training_methods: "TrainingMethodRegistry",
+) -> tuple[PlanRequests, tuple[str, ...] | None]:
     """Read a review file and authenticate the identities before comparing them."""
     file = _PlanFile.model_validate(strict_json_loads(data))
     entries = {entry.key: entry for entry in file.entries}
@@ -267,13 +272,16 @@ def load_plan_requests(data: bytes) -> tuple[PlanRequests, tuple[str, ...] | Non
             raise ValueError(f"Duplicate subset source {key!r}")
         sources[key] = item.source
     _validate_subset_sources(entries, decoded, sources, file.variants)
-    index = _load_sources(file.sources, entries, decoded, file.variants) if file.sources else None
+    index = (
+        _load_sources(file.sources, entries, decoded, file.variants, training_methods) if file.sources else None
+    )
     return PlanRequests(entries, requests, documents, sources, index), file.variants
 
 
 def _load_sources(
     file: _SourceFile, entries: Mapping[RunKey | ElementKey, PlanRequest],
     decoded: Mapping[RequestId, DecodedRequest], variants: tuple[str, ...] | None,
+    training_methods: "TrainingMethodRegistry",
 ) -> PlanSourceIndex:
     project = Project.model_validate(file.project)
     sweeps = {(sweep.variant, sweep.step): sweep.expansion for sweep in file.sweeps}
@@ -304,7 +312,7 @@ def _load_sources(
             ):
                 raise ValueError(f"Input source names the wrong producer for {key!r}")
     return PlanSourceIndex(
-        SourceSnapshot(project, file.variant_sites, sweeps), bindings,
+        SourceSnapshot(project, file.variant_sites, sweeps, training_methods), bindings,
         {name: b64decode(data, validate=True) for name, data in file.externals.items()},
     )
 

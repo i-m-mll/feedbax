@@ -138,7 +138,7 @@ class LocalVenueProvider:
         def command(_start_host):
             return [sys.executable, "-m", "feedbax.host", "--root", str(root), "attach", "--no-start"]
 
-        return HostClient(root, attachment=StdioAttachment(command), session=access)
+        return HostClient(root, interpreter=None, attachment=StdioAttachment(command), session=access)
 
     def claim_opening_close(
         self, resource: ProviderResource | None, launch: SessionLaunch,

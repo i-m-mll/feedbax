@@ -3,7 +3,7 @@
 from io import BytesIO
 import json
 from shutil import rmtree
-from typing import Annotated
+from typing import Annotated, ClassVar
 from zipfile import ZipFile
 
 import equinox as eqx
@@ -40,7 +40,9 @@ from feedbax.persistence.array_container import decode_array_container, encode_a
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.model_tree import MODEL_CHECKPOINT_STORE
 from feedbax.plugins.declarations import DistributionSource
-from feedbax.runtime.graph import Graph
+from feedbax.contracts.model_values import ModelFacts
+from feedbax.contracts.portable import Ports
+from feedbax.runtime.graph import Component, Graph
 
 
 @pytest.fixture(scope="module")
@@ -394,7 +396,8 @@ def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archi
         assert summary["variables"]["mean"]["dims"] == outputs["summarize"]["summary"]["variables"]["mean"]["dims"]
         assert summary["coords"]["replicate"]["inline_values"] == ["a", "b"]
         rendered = expect(client.get(products["profile"]["figure"]))
-        assert [trace["name"] for trace in rendered["data"] if trace.get("showlegend", True)] == ["a", "b"]
+        # The legend names each replicate by its place among them, not by its id.
+        assert [trace["name"] for trace in rendered["data"] if trace.get("showlegend", True)] == ["1", "2"]
 
 
 def test_archive_import_creates_a_named_document_at_the_guarded_revision(native_archive, tmp_path):
@@ -497,9 +500,18 @@ def test_fit_reports_missing_extra_and_wrong_shape_across_replicas(native_archiv
         manifest.model_copy(update={"replicas": tuple(descriptors)}).model_dump(mode="json"),
     )
     if unsupported_owner:
+        class Uncheckpointed(Component):
+            model_facts = ModelFacts(checkpointable=False)
+            ports: ClassVar[Ports] = Ports(inputs={}, outputs={})
+
+            def __call__(self, inputs, state, *, key):
+                return {}, state
+
+        components = new_application_registry_bundle().components
+        components.register_declarations([(Uncheckpointed, DistributionSource("test", "test", "1"))])
         authored = model.model_dump(mode="json")
         authored["interior"]["components"]["constant"] = {
-            "kind": "leaf", "type": "feedbax.Constant", "name": "Constant",
+            "kind": "leaf", "type": "test.Uncheckpointed", "name": "Uncheckpointed",
         }
         model = ModelDocument.model_validate(authored)
     store = ImmutableArtifactBlobProvider(tmp_path / "rejected")

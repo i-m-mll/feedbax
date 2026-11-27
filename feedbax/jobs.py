@@ -1414,8 +1414,9 @@ class JobService(PlanJobReader):
                     needed.append(request)
                 if available > 0 and step.sweep is None and validity is not None and validity.checks:
                     if any(
-                        prior["data"]["validity_check"]["receipt"]["sha256"] == validity.receipt.sha256
-                        and prior["state"] in _LIVE_STATES for prior in attempts.validity_checks
+                        prior["state"] in _LIVE_STATES
+                        and ContentObjectRef.model_validate(prior["data"]["validity_check"]["receipt"]) == validity.receipt
+                        for prior in attempts.validity_checks
                     ):
                         continue
                     if (result := authorized_success(request)) is not None:
@@ -1513,7 +1514,7 @@ class JobService(PlanJobReader):
                 if terminal is not None:
                     _, pin = terminal
                     if pin is not None:
-                        receipt = pin.receipt.model_dump(mode="json")
+                        receipt = pin.receipt
                     else:
                         (edge,) = job.edges
                         anchor = edge.job_id
@@ -1524,7 +1525,7 @@ class JobService(PlanJobReader):
                     reusable = self._reusable(
                         job, history.get(job.request, ()), view=view, observer=observer,
                         attempts=attempts, snapshot=snapshot, policy=policy,
-                        terminal_receipt=ContentObjectRef.model_validate(receipt) if receipt is not None else None,
+                        terminal_receipt=receipt,
                         requires_terminal_receipt=terminal is not None,
                     )
                 if automatic and selected and reusable is None:
@@ -2147,7 +2148,7 @@ class JobService(PlanJobReader):
             ):
                 return None
             if pending:
-                return DeferredReuse(job["id"], ref.model_dump(mode="json"), policy, self._quick_duration.total_seconds())
+                return DeferredReuse(job["id"], ref, policy, self._quick_duration.total_seconds())
             if requires_terminal_receipt and terminal_receipt is None:
                 return None
             old_parents = {edge["job_id"] for edge in job["edges"] if not edge.get("authenticated_completion")}

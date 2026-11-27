@@ -87,7 +87,7 @@ def test_a_run_submitted_from_a_temporary_interpreter_leaves_a_host_and_job_that
         env=os.environ | {"FEEDBAX_HOST_ROOT": str(root), "PATH": f"{path}{os.pathsep}{os.environ['PATH']}"},
     )
     shutil.rmtree(tmp_path / "temporary")
-    host = HostClient(root)
+    host = HostClient(root, interpreter=None)
     try:
         assert submitted.returncode == 0, submitted.stderr
         (item,) = StudioJobSubmission.model_validate_json(submitted.stdout).items

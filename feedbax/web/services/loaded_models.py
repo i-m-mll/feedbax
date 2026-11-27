@@ -19,7 +19,6 @@ from feedbax.jobs import plan_attempt_key
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifest
-from feedbax.persistence.model_tree import MODEL_CHECKPOINT_STORE
 from feedbax.planner.project_plan import RunKey
 from feedbax.project_folder import ProjectFileExists, ProjectFolderInvalid, ProjectFolderNotFound
 from feedbax.project_model_assets import (
@@ -129,9 +128,7 @@ def export_loaded_model(
         raise ProjectFolderNotFound("The selected Train checkpoint is unavailable.")
     published = PublishedTrainingCheckpoint.model_validate(checkpoint)
     manifest = read_method_checkpoint_manifest(published.checkpoint_root, published.pointer)
-    store = ImmutableArtifactBlobProvider(
-        (published.checkpoint_root / published.pointer.manifest_relative_path).parent / MODEL_CHECKPOINT_STORE,
-    )
+    store = ImmutableArtifactBlobProvider(view.settled.store_path)
     return _archive_bytes(store, manifest.model.tree, manifest.model.encoding)
 
 

@@ -19,7 +19,7 @@ from feedbax.desktop.release import AppPaths
 from feedbax.host import HostClient
 
 paths = AppPaths.resolve(instance_root=Path(sys.argv[1]))
-host = HostClient(paths.host)
+host = HostClient(paths.host, interpreter=None)
 ${command}
 ` }, [home, ...args]);
   return stdout.trim();

@@ -360,7 +360,7 @@ def test_loaded_linear_state_replay_poses_and_averages_retained_replicates(
     ))
     assert store.store_object(raw).sha256 == ref.sha256
     params = RolloutParameters.model_validate(
-        {"seed": 0, "trials": list(_TRIALS), "variation": [
+        {"seed": 0, "trial_set": {"kind": "conditions", "ids": list(_TRIALS)}, "variation": [
             {"path": "graph.nodes.plant.params.pos_slice", "op": "replace", "value": [1, 3]},
         ]},
     )

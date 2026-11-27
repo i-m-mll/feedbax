@@ -71,7 +71,7 @@ _tests = itertools.count()
 
 
 def _client(root: Path) -> HostClient:
-    client = HostClient(root)
+    client = HostClient(root, interpreter=None)
     client.prohibit_start()
     return client
 

@@ -191,7 +191,7 @@ async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket
 
 def _retire_host(release: Release, paths: AppPaths, disposition: str) -> dict:
     import time
-    host = HostClient(paths.host)
+    host = HostClient(paths.host, interpreter=None)
     deadline = time.monotonic() + (7 if disposition == "interrupt" else 30)
     while True:
         try:

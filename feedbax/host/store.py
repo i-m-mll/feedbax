@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Literal, NamedTuple
 from uuid import uuid4
 
+from pydantic import TypeAdapter
+
 from feedbax.checkpoint_coordinates import finite_coordinates
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import (
@@ -30,12 +32,15 @@ from feedbax.persistence.checkpoint_selection import (
 from feedbax.persistence.completion import CompletionFileError, train_source_slots, verify_completion_files
 from feedbax.host.deferred_reuse import DEFERRED_REUSE_SCHEMA, DeferredAdmissions
 from feedbax.host.plan_history import advance_plan, plan_ref_key
-from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, TRAINING_ENTRYPOINT, TERMINAL_STATES, HostError, can_resume_attempt
+from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, TRAINING_ENTRYPOINT, TERMINAL_STATES, HostError, TerminalReuse, can_resume_attempt
 from feedbax.persistence.store_damage import inspect_without_recording
 
 
 class StorePublicationPending(Exception):
     """The accepted worker terminal event can be retried without recomputing."""
+
+
+_TERMINAL_REUSE = TypeAdapter(TerminalReuse)
 
 
 _STUDIO_CONTINUATION = """EXISTS (
@@ -1179,21 +1184,21 @@ class Store:
                     raise HostError("admission_changed", difference.detail)
         self._require_admission_current(row, cursor)
 
-    def _recheck_terminal_reuse(self, row: sqlite3.Row, root: str, expected: dict) -> None:
+    def _recheck_terminal_reuse(self, row: sqlite3.Row, root: str, value: dict) -> None:
         from feedbax.contracts.effective_success import EvaluationSubjectValue
         from feedbax.persistence.effective_success import terminal_train_subject
 
         try:
+            expected = _TERMINAL_REUSE.validate_python(value)
             view = self._success_view(root)
             attempt = view.read_attempt(row["id"])
             if attempt is None:
                 raise ValueError("The reused Evaluate receipt is unavailable.")
             (bound,) = attempt.receipt.inputs["subject"]
             source = bound.evaluation_subject
-            receipt = ContentObjectRef.model_validate(expected["receipt"])
             if source is None or source.terminal_receipt is None:
                 raise ValueError("The reused Evaluate does not bind a terminal Train product.")
-            if (anchor := expected["anchor"]) is None:
+            if (anchor := expected.anchor) is None:
                 pin = terminal_train_subject(view.store, source.producer.id)
             else:
                 producer = self.get(anchor)
@@ -1204,7 +1209,7 @@ class Store:
                 ):
                     raise ValueError("The reused Evaluate names a different Train lineage.")
                 pin = self._terminal_train_for_anchor(anchor)
-            if pin is None or pin.receipt != receipt:
+            if pin is None or pin.receipt != expected.receipt:
                 raise ValueError("The terminal Train receipt changed during admission.")
             if not EvaluationSubjectValue.model_validate(bound.descriptor).matches_terminal_model(pin.model.content):
                 raise ValueError("The reused Evaluate binds a different Train model.")

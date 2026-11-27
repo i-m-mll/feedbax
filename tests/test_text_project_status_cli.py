@@ -10,6 +10,7 @@ from feedbax.contracts.manifest import canonical_manifest_path
 from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.project_io import read_text_project_snapshot
 from feedbax.planner.project_plan import RunKey
+from feedbax.application.composition import load_application
 from feedbax.planner.project_plan_io import load_plan_requests
 from feedbax.contracts.studio_place import StudioAnalysisPlace, StudioStepPlace
 from feedbax.host import HostClient
@@ -54,10 +55,10 @@ def _retain_train(host, folders, reviewed, registries, key):
     return snapshot, plan_key, manifest
 
 
-def test_cli_reads_and_plans_a_portable_loaded_model(tmp_path, monkeypatch, capsys, archive_bundle):
+def test_cli_reads_and_plans_a_portable_loaded_model(host, tmp_path, monkeypatch, capsys, archive_bundle):
     _, _, _, _, archive, _ = archive_bundle
-    host_root = tmp_path / "host"
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host_root))
+    # `feedbax run` reaches its Host before admitting.
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         folders = client.app.state.project_folders
         _seed(folders, "loaded")
@@ -82,7 +83,7 @@ def test_cli_reads_and_plans_a_portable_loaded_model(tmp_path, monkeypatch, caps
     review = tmp_path / "review.json"
     assert main(["plan", str(root), "--out", str(review)]) == 0
     assert not capsys.readouterr().err
-    exported, _ = load_plan_requests(review.read_bytes())
+    exported, _ = load_plan_requests(review.read_bytes(), load_application().bundle.training_methods)
     assert exported.requests == expected.plan.requests
     asset = root / loaded.archive_path("portable")
     assert main(["plan", str(root), "--out", str(asset)]) == 2
@@ -98,7 +99,7 @@ def test_cli_reads_and_plans_a_portable_loaded_model(tmp_path, monkeypatch, caps
     assert main(["run", str(root), "evaluate", "--json"]) == 0
     submitted = capsys.readouterr()
     assert not submitted.err and StudioJobSubmission.model_validate_json(submitted.out).id == "checked"
-    assert _files(root) == before and not host_root.exists()
+    assert _files(root) == before
 
 
 def test_cli_and_studio_verify_saved_status_and_authored_history(host, tmp_path, monkeypatch, capsys):
@@ -136,7 +137,7 @@ def test_cli_and_studio_verify_saved_status_and_authored_history(host, tmp_path,
 
     monkeypatch.setattr(HostClient, "jobs_snapshot", snapshot_rpc)
     monkeypatch.chdir(root / "steps")
-    service = ProjectPlanService(folders, JobService(HostClient(), registries))
+    service = ProjectPlanService(folders, JobService(HostClient(interpreter=None), registries))
 
     def compare(state):
         before = _files(root)
@@ -240,7 +241,7 @@ def test_status_displays_failed_element_with_valid_siblings(tmp_path, monkeypatc
     registries = new_application_registry_bundle()
     registries.seal()
     service = ProjectPlanService(
-        ProjectFolderService(root.parent, operations=registries.operations), JobService(HostClient(), registries)
+        ProjectFolderService(root.parent, operations=registries.operations), JobService(HostClient(interpreter=None), registries)
     )
     mounted = service.read(root.name, revision=read_text_project_snapshot(root).revision).window_map()
     (analyze,) = (row for row in mounted.rows if row.key.step == "analyze")
