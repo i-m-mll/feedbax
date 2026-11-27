@@ -120,7 +120,7 @@ def end_group(process: subprocess.Popen) -> None:
 
 def stop_isolated_host(root: Path) -> None:
     if root.exists():
-        HostClient(root).shutdown("force")
+        HostClient(root, interpreter=None).shutdown("force")
 
 
 class Runtime(NamedTuple):

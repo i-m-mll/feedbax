@@ -128,7 +128,7 @@ def test_two_crossed_wire_insertions_compose_through_saved_plan(tmp_path):
         assert (after.target_node, after.target_port) == (original.target_node, original.target_port)
         scale = variant.graph.nodes[before.target_node]
         assert scale.type == "feedbax.Scale" and scale.params["scale"] == 0.5
-    reader = PlanJobReader(HostClient())
+    reader = PlanJobReader(HostClient(interpreter=None))
     reader.evaluation_parameters(plan, run)
 
 

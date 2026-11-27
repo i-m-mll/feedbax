@@ -703,7 +703,7 @@ def pause_first_update(self, state, *, completed, count):
 TrainingLoop.run_block = pause_first_update
 """)
 
-    service = JobService(HostClient(host.root), new_application_registry_bundle())
+    service = JobService(HostClient(host.root, interpreter=None), new_application_registry_bundle())
     monkeypatch.setattr(
         service,
         "_training_worker",

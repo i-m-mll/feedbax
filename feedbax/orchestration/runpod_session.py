@@ -380,7 +380,7 @@ class RunPodSessionProvider:
         attach = connection.command([
             layout.python, "-I", "-B", "-m", "feedbax.host", "--root", str(layout.host), "attach", "--no-start",
         ])
-        return HostClient(attachment=StdioAttachment(lambda _: attach), session=access)
+        return HostClient(interpreter=None, attachment=StdioAttachment(lambda _: attach), session=access)
 
     def client(self, resource: ProviderResource, access: SessionAccess | None) -> HostClient:
         return self._client(self._connection(resource), self._layout(resource), access)

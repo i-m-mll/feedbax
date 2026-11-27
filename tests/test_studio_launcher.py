@@ -55,7 +55,7 @@ def test_a_test_launcher_and_its_host_exit_with_the_test_runner(tmp_path):
             cwd=REPO, env=os.environ | {OWNER_ENV: str(runner.pid)}, stdout=log, stderr=log,
         )
     try:
-        host = HostClient(AppPaths.resolve(instance_root=home).host)
+        host = HostClient(AppPaths.resolve(instance_root=home).host, interpreter=None)
         host.prohibit_start()
 
         def answering():

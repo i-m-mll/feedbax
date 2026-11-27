@@ -205,7 +205,7 @@ def test_background_observation_does_not_start_an_idle_host(tmp_path, monkeypatc
             "after": None, "cursor": None, "count": 0, "terminal": None, "window": None,
         }
         assert control.post(f"{ACTIVITY}/stop", json={"mode": "checkpoint"}).json() == []
-        assert not HostClient(root).address.exists()
+        assert not HostClient(root, interpreter=None).address.exists()
 
 
 @pytest.mark.round(
@@ -331,7 +331,7 @@ def test_interrupted_owned_host_leaves_the_running_train_resumable_on_the_next_h
 
         before = wait_until(checkpointed)
         cursor = host.events()["head"]
-        retiring = JobService(HostClient(host.root), registries)
+        retiring = JobService(HostClient(host.root, interpreter=None), registries)
         result = asyncio.run(StudioJobLifecycle(retiring, release).stop("interrupt", timeout_seconds=8))
         assert result["status"] == "ready_to_stop", result
         assert not host.address.exists()

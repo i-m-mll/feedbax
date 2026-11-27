@@ -181,8 +181,7 @@ def _serve(args: argparse.Namespace, call: _Admission) -> StudioJobSubmission:
     if str(call.placement.session_id) != call.access.session_id or call.placement.realization is None:
         raise SessionError("Venue admission requires a realized target matching the controller fence.")
     os.chdir(args.cwd)
-    host = HostClient(args.host_root, session=call.access)
-    host.prohibit_start()
+    host = HostClient(args.host_root, interpreter=None, session=call.access)
     state = host.session_status()
     if state["expired"] or state["closing"]:
         raise SessionError("The venue session cannot accept a saved delegation.")

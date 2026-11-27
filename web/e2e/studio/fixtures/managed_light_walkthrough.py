@@ -36,7 +36,7 @@ def main(instance: str, project: str, alignment: str, figure: str) -> None:
     _, location = ProjectFolderService(paths.web / "projects").open_native_id(project)
     store = location.path / "results"
     view = SuccessView(ImmutableArtifactBlobProvider(store))
-    jobs = HostClient(paths.host).jobs_snapshot(project=project, start_host=False)["jobs"]
+    jobs = HostClient(paths.host, interpreter=None).jobs_snapshot(project=project, start_host=False)["jobs"]
     job = next(job for job in jobs if job["id"] == alignment)
     ref = ContentObjectRef.model_validate(job["outcome"]["store_success"])
     receipt = view.read_success(ref).receipt
