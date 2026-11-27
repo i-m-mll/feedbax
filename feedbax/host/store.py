@@ -682,8 +682,6 @@ class Store:
 
     @staticmethod
     def _light_receipt(view, source: sqlite3.Row) -> list[str | int]:
-        from feedbax.contracts.artifact_custody import ContentObjectRef
-
         if source["state"] != "succeeded":
             raise ValueError("The exact light producer did not succeed.")
         outcome = json.loads(source["outcome"])
