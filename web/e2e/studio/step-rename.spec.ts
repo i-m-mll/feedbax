@@ -2,6 +2,7 @@ import { expect, test, jobTimeout } from './fixtures/studio';
 import type { Locator, Page } from '@playwright/test';
 import type { StudioJobSubmission, StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
+import { replacingStep, stepKeys, storedStep } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -65,9 +66,9 @@ test('renaming a Train step labels it, keeps its runs and its Evaluate reader Do
   await name.fill('Fit');
   await name.press('Enter');
   await expect(mapStep(page, 'train')).toBeFocused();
-  await expect.poll(async () => (await saved()).project.steps?.train.label).toBe('Fit');
+  await expect.poll(async () => storedStep(await saved(), 'train')?.label).toBe('Fit');
   const labelled = await saved();
-  expect({ ...labelled.project, steps: { ...labelled.project.steps, train: before.project.steps!.train } }).toEqual(before.project);
+  expect(replacingStep(labelled, 'train', storedStep(before, 'train'))).toEqual(before.project);
   expect(await statuses()).toEqual({ train: 'succeeded', baseline: 'succeeded' });
   await command('Undo');
   await expect.poll(async () => (await saved()).project).toEqual(before.project);
@@ -89,5 +90,5 @@ test('renaming a Train step labels it, keeps its runs and its Evaluate reader Do
   await expect(drawer).toBeFocused();
   await drawer.press('Escape');
   await expect(row).toBeFocused();
-  await expect.poll(async () => Object.keys((await saved()).project.steps ?? {}).sort()).toEqual(['baseline', 'train']);
+  await expect.poll(async () => stepKeys(await saved()).sort()).toEqual(['baseline', 'train']);
 });

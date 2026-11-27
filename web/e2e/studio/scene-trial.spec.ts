@@ -2,6 +2,7 @@ import { expect, test, jobTimeout } from './fixtures/studio';
 import type { Locator, Page } from '@playwright/test';
 import type { StudioJobSubmission, StudioProjectSnapshot, StudioSavedTrainRuns, StudioTrialReplayResponse, TrialMean } from '../../src/generated/studioContracts';
 import { fixture, mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
+import { sceneTrialBatch } from './fixtures/seeds/sceneTrial';
 import { alignMean, pick, showTrials, trialPicker, trialPopup } from './fixtures/controls';
 
 test.use({ viewport: { width: 1440, height: 900 } });
@@ -10,13 +11,6 @@ const footer = (page: Page) => page.locator('[data-studio-focus-region="bottom"]
 const scene = (page: Page) => page.getByRole('tabpanel', { name: 'Scene', exact: true });
 const element = (page: Page, name: string) => scene(page).getByRole('button', { name: `Select ${name}`, exact: true });
 const tab = (page: Page, name: string) => page.getByRole('tablist', { name: 'Details' }).getByRole('tab', { name, exact: true });
-
-/** A Train step's files with its batch size set, which bounds how many samples the clock draws. */
-async function trainFiles(batchSize: number, ...scenario: string[]) {
-  const files = await fixture(...scenario) as { kind: string; step?: { base: { inline: { training_config: Record<string, unknown> } } } }[];
-  files.find(({ kind }) => kind === 'step')!.step!.base.inline.training_config.batch_size = batchSize;
-  return files;
-}
 
 async function openScene(page: Page, projectId: string, step: string) {
   await page.goto(`/?project=${projectId}`);
@@ -35,7 +29,7 @@ const shown = (mark: Locator) => mark.locator('[data-scene-shown]').evaluate((dr
 // mechanism not posed by the trial's initial values (the point mass apart from the linked start), the start and goal
 // drawn alike, and hollow marks that are not one per sample of the picker's count.
 test('with nothing run, the Scene draws the nominal trial\'s start and goal and each sample hollow', async ({ page, request }) => {
-  const { snapshot } = await seedManagedProject(request, await trainFiles(8, 'ordinary-files', '2'));
+  const { snapshot } = await seedManagedProject(request, await sceneTrialBatch(8));
   await openScene(page, snapshot.project_id, 'train');
   await expect(trialPicker(page)).toHaveText('nominal');
   const start = element(page, 'start');
@@ -304,7 +298,9 @@ test('under Mean a figure draws the Service\'s Mean rendering for the clock\'s B
 
   const plot = figures.locator('.js-plotly-plot');
   const centre = await plot.evaluate((node) => {
-    const { xaxis, yaxis } = (node as unknown as { _fullLayout: Record<'xaxis' | 'yaxis', { _offset: number; _length: number }> })._fullLayout;
+    const layout = (node as Element & { _fullLayout?: Record<'xaxis' | 'yaxis', { _offset: number; _length: number }> })._fullLayout;
+    if (!layout) throw new Error('The plot has no layout');
+    const { xaxis, yaxis } = layout;
     const box = node.getBoundingClientRect();
     return { x: box.left + xaxis._offset + xaxis._length / 2, y: box.top + yaxis._offset + yaxis._length / 2 };
   });

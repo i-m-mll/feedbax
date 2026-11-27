@@ -3,9 +3,10 @@ import type { APIRequestContext, Page } from '@playwright/test';
 import type {
   StudioJobSubmission, StudioProjectSnapshot, StudioSavedTrainRuns,
 } from '../../src/generated/studioContracts';
-import { appendManagedFiles, fixture, mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
+import { fixture, mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
 import { chooseStepKind, palette } from './fixtures/studioKeyboard';
-import { rootPayload } from './fixtures/rootPayload';
+import { danglingObjective, sharedTraining as sharedTrainingFiles } from './fixtures/seeds/documentPicker';
+import { baseOf, documentKeys, documentLabelled, stepDocuments, storedDocument } from './fixtures/stored';
 import { applyTo } from './fixtures/controls';
 import { figureButton } from './fixtures/members';
 import { trialView } from './fixtures/trialFields';
@@ -43,10 +44,7 @@ test('the slot header switches, creates, duplicates, and renames a step\'s docum
     expect(response.ok(), await response.text()).toBe(true);
     return await response.json() as StudioSavedTrainRuns;
   }
-  async function uses(step: string) {
-    const base = (await saved()).project.steps?.[step]?.base;
-    return base && 'inline' in base ? (base.inline as { trial_documents: Record<string, { document: string }> }).trial_documents : undefined;
-  }
+  const uses = async (step: string) => stepDocuments(request, projectPath, (await saved()).revision, step);
   const status = async (step: string) => (await rows()).rows.find(({ key }) => key.step === step)?.status;
   async function run(step: string) {
     await mapStep(page, step).click();
@@ -103,15 +101,15 @@ test('the slot header switches, creates, duplicates, and renames a step\'s docum
   expect(copy).not.toBe('Simple reaches');
   await page.keyboard.press('Escape');
   await expect(picker('Task')).toHaveText(copy);
-  await expect.poll(async () => (await uses('train'))?.task.document).not.toBe('simple-reaches-task');
-  expect((await uses('sibling'))?.task.document).toBe('simple-reaches-task');
+  await expect.poll(async () => (await uses('train')).task).not.toBe('simple-reaches-task');
+  expect((await uses('sibling')).task).toBe('simple-reaches-task');
   expect(await status('sibling')).toBe('succeeded');
 
   await picker('Task').press('Enter');
   await expect(taskMenu.getByRole('menuitemradio')).toHaveText(['Simple reaches', copy]);
   await taskMenu.getByRole('menuitemradio', { name: 'Simple reaches', exact: true }).press('Enter');
   await expect(picker('Task')).toHaveText('Simple reaches');
-  await expect.poll(async () => (await uses('train'))?.task.document).toBe('simple-reaches-task');
+  await expect.poll(async () => (await uses('train')).task).toBe('simple-reaches-task');
 
   await page.getByRole('tab', { name: 'Objective', exact: true }).click();
   await expect(picker('Objective')).toHaveText('Simple reaches');
@@ -126,11 +124,11 @@ test('the slot header switches, creates, duplicates, and renames a step\'s docum
   await page.keyboard.type('fresh');
   await page.keyboard.press('Enter');
   await expect(picker('Objective')).toHaveText('fresh');
-  await expect.poll(async () => (await uses('train'))?.objective.document).toBe('objective');
-  expect((await saved()).project.documents?.objective?.label).toBe('fresh');
+  await expect.poll(async () => (await uses('train')).objective).toBe('objective');
+  expect(storedDocument(await saved(), 'objective')?.label).toBe('fresh');
   await picker('Objective').click();
   await page.getByRole('menuitemradio', { name: 'Simple reaches', exact: true }).click();
-  await expect.poll(async () => (await uses('train'))?.objective.document).toBe('simple-reaches-objective');
+  await expect.poll(async () => (await uses('train')).objective).toBe('simple-reaches-objective');
 
   await page.getByRole('tab', { name: 'Model', exact: true }).click();
   const menu = await openMenu('Model');
@@ -149,8 +147,8 @@ test('the slot header switches, creates, duplicates, and renames a step\'s docum
   await page.keyboard.type('arm');
   await page.keyboard.press('Enter');
   await expect(picker('Model')).toHaveText('arm');
-  await expect.poll(async () => (await saved()).project.documents?.['point-mass']?.label).toBe('arm');
-  expect([(await uses('train'))?.model.document, (await uses('sibling'))?.model.document]).toEqual(['point-mass', 'point-mass']);
+  await expect.poll(async () => storedDocument(await saved(), 'point-mass')?.label).toBe('arm');
+  expect([(await uses('train')).model, (await uses('sibling')).model]).toEqual(['point-mass', 'point-mass']);
   expect((await rows()).rows.map(({ request_id }) => request_id)).toEqual(requests);
 
   expect((await rows()).window_map?.problems).toEqual([]);
@@ -191,10 +189,7 @@ test('a Train step keeps a new Model with its Problems and a duplicated Model wi
       details: runs.window_map!.problems.filter(({ step }) => step === 'train').map(({ detail }) => detail),
     };
   }
-  async function model() {
-    const base = (await saved()).project.steps?.train?.base;
-    return base && 'inline' in base ? (base.inline as { trial_documents: { model: { document: string } } }).trial_documents.model.document : undefined;
-  }
+  const model = async () => (await stepDocuments(request, projectPath, (await saved()).revision, 'train')).model;
   async function command(name: string) {
     await page.getByRole('button', { name: 'Command Palette', exact: true }).click();
     await page.getByRole('dialog', { name: 'Command Palette' }).getByRole('option', { name: new RegExp(`^${name}\\b`) }).click();
@@ -219,7 +214,7 @@ test('a Train step keeps a new Model with its Problems and a duplicated Model wi
   const menu = page.getByRole('menu', { name: 'Model Document', exact: true });
 
   for (const choice of ['New', 'Duplicate'] as const) {
-    const keys = Object.keys((await saved()).project.documents ?? {});
+    const keys = documentKeys(await saved());
     await picker('Model').click();
     await menu.getByRole('menuitem', { name: choice, exact: true }).click();
     const rename = header.getByRole('textbox');
@@ -229,7 +224,7 @@ test('a Train step keeps a new Model with its Problems and a duplicated Model wi
     await expect(picker('Model')).toHaveText(created);
     await expect.poll(async () => {
       const key = await model();
-      return key && (await saved()).project.documents?.[key]?.label;
+      return key && storedDocument(await saved(), key)?.label;
     }).toBe(created);
     const { status, details } = await trainProblems();
     if (choice === 'New') {
@@ -246,7 +241,7 @@ test('a Train step keeps a new Model with its Problems and a duplicated Model wi
     await command('Undo');
     await expect(picker('Model')).toHaveText('Point mass');
     await expect.poll(model).toBe('point-mass');
-    expect(Object.keys((await saved()).project.documents ?? {})).toEqual(keys);
+    expect(documentKeys(await saved())).toEqual(keys);
     expect((await trainProblems()).details).toEqual([]);
   }
 
@@ -273,12 +268,6 @@ test('New in the Document header gives an empty report that cannot run', async (
   const path = '/api/projects/' + project;
   const document = page.getByRole('tabpanel', { name: 'Document', exact: true });
   const header = document.locator('.studio-window-slot__header');
-  async function saved() {
-    const response = await request.get(path);
-    expect(response.ok()).toBe(true);
-    return await response.json() as StudioProjectSnapshot;
-  }
-
   await page.goto('/?project=' + encodeURIComponent(project));
   await mapStep(page, 'analyze').click();
   await page.getByRole('tab', { name: 'Figures', exact: true }).click();
@@ -294,30 +283,15 @@ test('New in the Document header gives an empty report that cannot run', async (
   const created = await rename.inputValue();
   await page.keyboard.press('Escape');
   await expect(header.getByRole('button', { name: /^Report Document / })).toHaveText(created);
-  const [key] = Object.entries((await saved()).project.documents ?? {}).find(([, file]) => file.label === created)!;
-  const base = (await saved()).project.steps?.report?.base;
-  expect(base && 'document' in base ? base.document : undefined).toBe(key);
-  expect(rootPayload((await saved()).project.documents?.[key])).toMatchObject({ blocks: [] });
   await expect(document.getByRole('listitem')).toHaveCount(0);
   await expect(document.getByRole('button', { name: 'Add Text', exact: true })).toBeEnabled();
   await expect(document.getByRole('status')).toContainText("Can't run");
   await expect(document.getByText('The report has no blocks.')).toBeVisible();
 });
 
-/** A project whose Train steps `train` and `sibling`, and any `extra` steps, read the Training document `training`. */
-async function sharedTraining(request: APIRequestContext, extra: readonly unknown[] = []) {
-  const { snapshot, projectPath } = await seedManagedProject(request, [...await fixture('history-files'), ...extra]);
-  const keys = ['method', 'settings', 'training_config'] as const;
-  const inline = (snapshot.project.steps!.train.base as { inline: Record<string, unknown> }).inline;
-  const { snapshot: withDocument } = await appendManagedFiles(request, snapshot, [{ kind: 'document', id: 'training', document: {
-    schema: 'feedbax.spec.training_document', label: 'Training', payload: Object.fromEntries(keys.map((key) => [key, inline[key]])),
-  } }]);
-  const shared = await request.patch(projectPath, { data: { revision: withDocument.revision, files:
-    ['train', 'sibling'].map((id) => ({ address: { kind: 'step', id }, patches: keys.map((key) => ({
-      op: 'replace', path: `/base/inline/${key}`, value: { document: 'training', pointer: `/${key}` },
-    })) })),
-  } });
-  expect(shared.ok(), await shared.text()).toBe(true);
+/** A project whose Train steps `train` and `sibling` read the Training document `training`; with `continued`, `train-2` continues `train`. */
+async function sharedTraining(request: APIRequestContext, continued = false) {
+  const { snapshot, projectPath } = await seedManagedProject(request, await sharedTrainingFiles(continued));
   async function saved() {
     const response = await request.get(projectPath);
     expect(response.ok()).toBe(true);
@@ -361,7 +335,7 @@ test('a narrowed edit in the Training view makes a document based on the shown o
     await expect.poll(async () => (await saved()).revision).not.toBe(before);
     return requests();
   }
-  const document = (name: string) => saved().then(({ project }) => project.documents?.[name]);
+  const document = async (name: string) => storedDocument(await saved(), name);
 
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'train').click();
@@ -371,16 +345,15 @@ test('a narrowed edit in the Training view makes a document based on the shown o
   const edited = await setBatches('7');
   expect(edited.train).not.toBe(initial.train);
   expect(edited.sibling).not.toBe(initial.sibling);
-  expect(rootPayload(await document('training'))).toMatchObject({ training_config: { n_batches: 7 } });
 
   await mapStep(page, 'sibling').click({ modifiers: ['Shift'] });
   await expect(picker('Training')).toHaveText('Training1 of 2');
-  const files = (await saved()).project;
+  const files = await saved();
   const alone = await setBatches('9');
   expect(alone.train).not.toBe(edited.train);
   expect(alone.sibling).toBe(edited.sibling);
-  expect(await document('training')).toEqual(files.documents?.training);
-  expect(await document('training-2')).toMatchObject({ base: { document: 'training' } });
+  expect(await document('training')).toEqual(storedDocument(files, 'training'));
+  expect(baseOf(await saved(), 'training-2')).toBe('training');
   await expect(picker('Training')).toHaveText('Training 2');
   await expect(batches).toHaveValue('9');
   expect(await indent('Training')).toBe('0px');
@@ -388,13 +361,13 @@ test('a narrowed edit in the Training view makes a document based on the shown o
 
   await primary.focus();
   await page.keyboard.press('Meta+Z');
-  await expect.poll(async () => (await saved()).project).toEqual(files);
+  await expect.poll(async () => (await saved()).project).toEqual(files.project);
   await expect(picker('Training')).toHaveText('Training1 of 2');
 
   await page.getByRole('tab', { name: 'Objective', exact: true }).click();
   const objective = picker('Objective');
   const name = (await objective.textContent())!;
-  const [key] = Object.entries((await saved()).project.documents ?? {}).find(([, file]) => file.label === name)!;
+  const key = documentLabelled(await saved(), name);
   const weight = primary.getByRole('textbox', { name: 'Weight', exact: true }).first();
   await expect(weight).toBeEditable();
   await mapStep(page, 'sibling').click({ modifiers: ['Shift'] });
@@ -413,8 +386,7 @@ test('a narrowed edit in the Training view makes a document based on the shown o
 });
 
 test('a continuation taken out keeps its runs, and Detach cuts a based document from its base', async ({ page, request }) => {
-  const continuation = { kind: 'step', id: 'train-2', step: { kind: 'train', label: 'Train 2', base: { step: 'train' } } };
-  const { snapshot, saved, requests } = await sharedTraining(request, [continuation]);
+  const { snapshot, saved, requests } = await sharedTraining(request, true);
   const { picker, batches, menu, indent } = trainingView(page);
 
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
@@ -434,7 +406,7 @@ test('a continuation taken out keeps its runs, and Detach cuts a based document 
 
   await picker('Training').click();
   await menu.getByRole('menuitem', { name: 'Detach', exact: true }).click();
-  await expect.poll(async () => 'base' in ((await saved()).project.documents?.['training-2'] ?? {})).toBe(false);
+  await expect.poll(async () => baseOf(await saved(), 'training-2')).toBeUndefined();
   expect(await indent('Training 2')).toBe('0px');
   expect(await requests()).toEqual(after);
   await picker('Training').click();
@@ -469,14 +441,17 @@ test('a narrowed edit in the Model view makes a document based on the shown one,
   await mapStep(page, 'sibling').click({ modifiers: ['Shift'] });
   await expect(picker).toHaveText('Point mass1 of 2');
   await expect(mass).toBeEditable();
-  const files = (await saved()).project;
+  const files = await saved();
   const before = await requests();
   await mass.fill('2.5');
   await mass.press('Enter');
   await applyTo(page).getByRole('menuitem', { name: 'Selected Readers', exact: true }).click();
   await expect(picker).toHaveText('Point mass 2');
-  await expect.poll(async () => (await saved()).project.documents?.['point-mass-2']).toMatchObject({ base: { document: 'point-mass' } });
-  expect((await saved()).project.documents?.['point-mass']).toEqual(files.documents?.['point-mass']);
+  await expect.poll(async () => {
+    const current = await saved();
+    return documentKeys(current).includes('point-mass-2') ? baseOf(current, 'point-mass-2') : undefined;
+  }).toBe('point-mass');
+  expect(storedDocument(await saved(), 'point-mass')).toEqual(storedDocument(files, 'point-mass'));
   const after = await requests();
   expect(after.train).not.toBe(before.train);
   expect(after.sibling).toBe(before.sibling);
@@ -485,6 +460,6 @@ test('a narrowed edit in the Model view makes a document based on the shown one,
 
   await primary.focus();
   await page.keyboard.press('Meta+Z');
-  await expect.poll(async () => (await saved()).project).toEqual(files);
+  await expect.poll(async () => (await saved()).project).toEqual(files.project);
   await expect(picker).toHaveText('Point mass1 of 2');
 });

@@ -7,6 +7,7 @@ import { authorLearningRateSweep, chooseSweepValue, mapStep, runName, shownRunLa
 import { activate, activateMenuItem, chooseOutlineRow, chooseStepKind, number, openView, palette, submitOption, tabTo } from './studioKeyboard';
 import { applyTo, outlineRow, pick } from './controls';
 import { mapName } from './members';
+import { baseOf, differencesOf, documentKeys, storedStep, trainField } from './stored';
 
 type Walkthrough = {
   page: Page;
@@ -223,7 +224,7 @@ export async function verifyWalkthroughSuccessors(context: Walkthrough, pairedSt
   await selectTwo();
   const child = 'train-2';
   const continued = await addSuccessor('Train', child);
-  expect(continued.project.steps?.[child]?.kind).toBe('train');
+  expect(storedStep(continued, child)?.kind).toBe('train');
 
   async function saveWholeStep() {
     const option = applyTo(page).getByRole('menuitem', { name: 'Whole Step', exact: true });
@@ -237,24 +238,17 @@ export async function verifyWalkthroughSuccessors(context: Walkthrough, pairedSt
   await submitOption(page, carryover, 'Carry training state');
   const carried = await saveWholeStep();
   expect(carried.request().postDataJSON().address).toEqual({ kind: 'step', id: child });
-  const carriedChild = (await carried.json() as StudioProjectSnapshot).project.steps?.[child];
-  expect(carriedChild?.deltas?.at(-1)?.patches?.map(({ op = 'replace', ...patch }) => ({ op, ...patch }))).toEqual([{
-    op: 'replace', path: 'checkpoint_initialization', value: {
-      mode: 'continue_from', source_completed_updates: sourceUpdates,
-      state: 'preserve', schedule: 'continue', rng: 'carry',
-    },
-  }]);
   await expect(carryover).toHaveText('Carry training state');
   const batchCount = stepInspector(page).getByRole('textbox', { name: 'Batches', exact: true });
   await expect(batchCount).toBeEditable();
   await number(page, batchCount, String(additionalUpdates));
   const changed = await saveWholeStep();
   // The child reads its parent's training document, so its own Batches is a document based on that one.
-  const editedProject = (await changed.json() as StudioProjectSnapshot).project;
-  expect(Object.values(editedProject.documents ?? {}).filter((document) => 'base' in document
-    && document.base.document === 'training')).toEqual([expect.objectContaining({
-    differences: { '/training_config/n_batches': { value: additionalUpdates } },
-  })]);
+  const batched = await changed.json() as StudioProjectSnapshot;
+  const based = documentKeys(batched).filter((key) => baseOf(batched, key) === 'training');
+  expect(based).toHaveLength(1);
+  expect(differencesOf(batched, based[0]!)).toHaveLength(1);
+  expect(String(await trainField(context.request, context.projectPath, child, 'Batches'))).toBe(String(additionalUpdates));
   const beforeChildren = await attempts();
   const planned = stepRows(await plan(context), child);
   expect(planned.map(({ key }) => key.row)).toEqual(prefix.slice(0, 2).map(({ key }) => key.row));

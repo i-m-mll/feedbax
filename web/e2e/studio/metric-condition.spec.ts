@@ -2,6 +2,7 @@ import { expect, test, jobTimeout } from './fixtures/studio';
 import type { APIRequestContext, Page } from '@playwright/test';
 import type { StudioProjectSnapshot, StudioSavedTrainRuns, StudioSavedTrainRunRequest } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture, seedManagedProject, mapCard } from './fixtures/canonicalTrain';
+import { pythonSeeds } from './fixtures/seeds/registry';
 import { chooseStepKind } from './fixtures/studioKeyboard';
 
 const primary = (page: Page) => page.locator('[data-studio-focus-region="primary"]');
@@ -27,8 +28,7 @@ test('a metric condition offers the declared metric, refuses an unknown one, and
   { tag: '@round' }, async ({ page, request, studio }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const evaluation = 'web.e2e.studio.fixtures.canonical_evaluate';
-    const { snapshot, projectPath } = await seedManagedProject(request,
-      JSON.parse(await runProjectFixture(evaluation, 'measured-subset-files')));
+    const { snapshot, projectPath } = await seedManagedProject(request, await pythonSeeds(evaluation, 'measured-subset-files'));
     const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
     const rule = inspector.getByRole('combobox', { name: 'Runs', exact: true });
     const problem = rule.locator('..').getByRole('img', { name: 'Problem', exact: true });

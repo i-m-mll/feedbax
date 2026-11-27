@@ -1,4 +1,5 @@
 import { expect, test } from './fixtures/studio';
+import { storedMembers } from './fixtures/stored';
 import type { Locator, Page } from '@playwright/test';
 import type { StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
@@ -20,7 +21,7 @@ test('a step\'s context menu opens on its card, its drawer row and its name in R
   async function steps() {
     const response = await request.get(`/api/projects/${projectId}`);
     expect(response.ok(), await response.text()).toBe(true);
-    return (await response.json() as StudioProjectSnapshot).project.steps ?? {};
+    return storedMembers(await response.json() as StudioProjectSnapshot).steps;
   }
   /** Duplicate Step from the open menu copies `source`. */
   async function duplicates(source: string, label: string) {
