@@ -351,6 +351,8 @@
     "sourcePort": "Source Port",
     "inputPort": "Input Port",
     "wires": "Wires",
+    "ports": "Ports",
+    "portTypes": "Types",
     "inline": "Inline",
     "parameters": "Parameters",
     "type": "Type",
@@ -647,6 +649,10 @@
     "takesIncreasingPair": "{value} takes a low and a high number"
   },
   "format": {
+    "readOnly": "Read-only",
+    "readOnlyIn": "Read-only · edited in {step}",
+    "structureReadOnly": "Structure read-only",
+    "structureReadOnlyIn": "Structure read-only · edited in {step}",
     "deleteProject": "Delete {name}?",
     "leavesUnfed": "Leaves {name} unfed",
     "fitMissing": "{address} missing · {replica}",
