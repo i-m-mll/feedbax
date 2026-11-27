@@ -83,7 +83,7 @@ import { createSynthesize, createTrain } from './createModelStep';
 import { trainingDocumentId } from './trainingDocument';
 import {
   authoredTrialDomain, checkpointLabel, createEvaluation, editableCheckpointRule, storedCheckpointRule, evaluateSubject, evaluateSubjectEdits, exactCheckpoint,
-  managedTrialDomain, ordinaryEvaluation, selectionCheckpoints, type CheckpointRange, type EditableCheckpointRule, type EvaluateSubject,
+  managedTrialDomain, evaluationSubjects, authoredTrialSet, selectionCheckpoints, type CheckpointRange, type EditableCheckpointRule, type EvaluateSubject,
   type SelectionCheckpoint, type StoppedEvaluationSubject,
 } from './evaluateAuthoring';
 import { bindProjectEditor } from './openProjectEditor';
@@ -636,11 +636,6 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     profile.id === remoteMachine && availability.state === 'ready');
   /** Whether the chosen machine's catalog is still being read, which leaves the workspace unsettled. */
   const machinePending = !!remoteMachine && machineCatalog.isFetching;
-  const evaluationAuthoring = wholeStep && authored && ordinaryEvaluation(authored);
-  const evaluationSources = evaluationAuthoring ? evaluationAuthoring.subjects.flatMap((selection) => {
-    const source = plan.steps.find(({ id }) => id === selection.reference.step);
-    return source ? [{ ...selection, source }] : [];
-  }) : undefined;
   const mapInputs = authoredMap?.steps.find(({ step_id, variant: id }) => step_id === step?.id && id === variant)?.inputs;
   const subject = mapInputs?.find(({ id }) => id === 'subject');
   const boundByRank = new Map(authoredMap?.evaluations?.flatMap(({ key, bound_subject }) =>
@@ -653,11 +648,18 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       return snapshots.every(Boolean) && new Set(snapshots).size === 1;
     }) ? groups.flatMap(({ ranks }) => ranks.map((key) => boundByRank.get(key)!.consumer_job_id)) : undefined;
   }
-  const evaluationEditor = evaluationAuthoring && evaluationSources && evaluationSources.length === evaluationAuthoring.subjects.length
-    ? {
-      authored: evaluationAuthoring, subjects: evaluationSources,
-      domain: managedTrialDomain(shown, step?.runs ?? []) ?? authoredTrialDomain(evaluationAuthoring.trialSet),
-    } : undefined;
+  /** The editors of the step's own definition the Service says apply to it. */
+  const editors = wholeStep && authored ? authoredMap?.steps.find(({ step_id, variant: id }) => step_id === step?.id && id === variant)?.editors ?? [] : [];
+  const selections = authored?.kind === 'evaluate' ? evaluationSubjects(authored) : [];
+  const evaluationSources = selections.flatMap((selection) => {
+    const source = plan.steps.find(({ id }) => id === selection.reference.step);
+    return source ? [{ ...selection, source }] : [];
+  });
+  const subjectRuns = editors.includes('subject_runs') && evaluationSources.length === selections.length ? evaluationSources : undefined;
+  const trialSet = editors.includes('trials') ? authoredTrialSet(authored!) : undefined;
+  const trialsEditor = trialSet && {
+    rule: trialSet, domain: managedTrialDomain(shown, step?.runs ?? []) ?? authoredTrialDomain(trialSet),
+  };
   const checkpointVariant = variant && saved.project.sweep?.rows?.[variant] ? variant : undefined;
   const evaluated = authored?.kind === 'evaluate' && !authored.deltas?.length ? authored : undefined;
   const subjectReferences = stepSelections(evaluated?.inputs?.subject);
@@ -1305,11 +1307,11 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
         return {
           problems: inputProblems('subject', index),
           runs: <>
-            {input && inputDetail(input, !!evaluationEditor)}
-            {evaluationEditor && selectionRuns('subject', index, reference,
+            {input && inputDetail(input, !!subjectRuns)}
+            {subjectRuns && selectionRuns('subject', index, reference,
               (terms) => {
                 const where = authoredSubset(terms);
-                const path = evaluationEditor.subjects[index].where;
+                const path = subjectRuns[index].where;
                 const edit = onCurrentPlan('editEvaluation');
                 if (where) edit(`subset.${index}`, studioName('runs'), {
                   op: reference.where !== undefined ? 'replace' : 'add', path, value: where,
@@ -1415,8 +1417,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   }
 
   function editEvaluation(field: Exclude<StepField, 'input' | 'checkpoint'>, name: string, patch: ProjectValueEdit) {
-    if (!step || !evaluationEditor || !applies) return;
-    const dependencies = [...new Set(evaluationEditor.subjects.map(({ source }) => source.id))]
+    if (!step || !applies) return;
+    const dependencies = [...new Set(evaluationSources.map(({ source }) => source.id))]
       .map((id) => ({ kind: 'step' as const, id }));
     const files = [{ address: { kind: 'step' as const, id: step.id }, patches: [patch] }];
     void perform(async (current) => {
@@ -2171,7 +2173,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
             const ownFieldProps = authoring && { ...authoring, run: namedRun, runPending: !shown && !plans.error,
               fieldRows: detailInputs.fieldRows, fieldAxes: detailInputs.fieldAxes };
             const ownFields = ownFieldProps && <StudioTrainAuthoringForm {...ownFieldProps}
-              omitted={evaluationEditor?.authored.trialSet.kind === 'sample' ? [trialCount] : undefined} />;
+              omitted={trialsEditor?.rule.kind === 'sample' ? [trialCount] : undefined} />;
             return {
               header: <StudioRunControls commands={runCommands}
                 machine={studioRunMachineControl({ catalog: machineCatalog.data, value: requestedMachine,
@@ -2192,7 +2194,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                 detail={selectedEvaluation?.checkpoint_series
                   ? <StudioEvaluationAttemptDetails evaluation={selectedEvaluation} stepName={stepLabel}
                     onShowStep={(stepId) => selection.select(selectStep(state, stepId))} /> : undefined}
-                fields={(authoring || inputEditor || evaluationEditor || authored?.kind === 'synthesize') &&
+                fields={(authoring || inputEditor || trialsEditor || authored?.kind === 'synthesize') &&
                   <FocusedFields request={slot === focusSlot && fieldFocus?.step === step.id ? fieldFocus : undefined}
                     onFocused={() => setFieldFocus(undefined)}>
                     {authored?.kind === 'train' && ownFields}
@@ -2201,8 +2203,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                     {inputEditor}
                     {subjectDocuments && <SubjectDocuments subject={subjectDocuments} project={saved.project} documents={namedDocuments}
                       onChoose={applies && wholeStep ? onCurrentPlan('chooseSubjectDocument') : undefined} />}
-                    {evaluationEditor && trial.view && <TrialsEditor key={step.id} initial={evaluationEditor.authored.trialSet}
-                      domain={evaluationEditor.domain} disabled={!applies} refusal={refusedAt('trials')}
+                    {trialsEditor && trial.view && <TrialsEditor key={step.id} initial={trialsEditor.rule}
+                      domain={trialsEditor.domain} disabled={!applies} refusal={refusedAt('trials')}
                       count={ownFieldProps && <StudioStepField {...ownFieldProps} anchor={trialCount} label={studioName('count')} />}
                       onSave={(rule) => onCurrentPlan('editEvaluation')('trials', studioName('trials'),
                         { op: 'replace', path: '/base/inline/params/trial_set', value: rule })} />}
