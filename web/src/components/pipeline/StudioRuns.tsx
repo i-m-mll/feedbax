@@ -1,4 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
+import { LoaderCircle } from "lucide-react";
 import { appTip } from "@window-shell/browser/tooltip";
 import type { RuleChoice } from "@/features/projectWindow/elementSelection";
 import { StudioRegion, StudioRegionBoundary, useRegionPending, type StudioRegionState } from "@/components/activity/StudioRegion";
@@ -312,16 +313,18 @@ function namedByStep({ place, problem }: RunMention) {
 const lowRunCommands = new Set<StudioCommandId>(["openRun", "pivot"]);
 
 /** The Runs header: Run and Stop are pinned, the Machine picker is normal, Open Run and Pivot are low. */
-export function StudioRunControls({ commands = [], machine, combination, pivotCommand, pivotActive, reason }: {
+export function StudioRunControls({ commands = [], machine, combination, pivotCommand, pivotActive, sending = false }: {
   commands?: readonly StudioCommand[];
   machine?: BarControl;
   /** The Cross or Zip of the step's axes. */
   combination?: BarControl;
   pivotCommand?: StudioCommand;
   pivotActive?: boolean;
-  reason?: string;
+  /** Whether a Run is being submitted, until the plan that shows it is read. */
+  sending?: boolean;
 }) {
-  const run = commands.find(({ id }) => id === "run");
+  const found = commands.find(({ id }) => id === "run");
+  const run = found && sending ? { ...found, glyph: LoaderCircle } : found;
   const stop = commands.find(({ id }) => id === "stop");
   const rest = [...commands.filter((command) => command !== run && command !== stop), ...pivotCommand ? [pivotCommand] : []];
   const leading: BarEntry<StudioCommand>[] = [
@@ -339,7 +342,8 @@ export function StudioRunControls({ commands = [], machine, combination, pivotCo
       ...(command.id === "run" ? {
         focusableWhenDisabled: true,
         tabIndex: command.enabled ? undefined : -1,
-        "aria-description": command.enabled ? undefined : reason,
+        "aria-busy": sending || undefined,
+        "data-run-sending": sending ? "" : undefined,
       } : {}),
     })} />;
 }

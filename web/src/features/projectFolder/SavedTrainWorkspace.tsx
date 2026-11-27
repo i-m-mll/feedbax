@@ -5,11 +5,11 @@ import { approveSavedRun, fetchExecutionTargets, fetchSavedTrainRuns, quoteSaved
 import { isRefusal, isServiceFailure, isUnanswered, landsOnGesture } from '@/api/request';
 import { isStudioDefect, shownError } from '@/api/shownErrors';
 import {
-  authoringCatalogQuery, prepareCheckpointRuleEdit, prepareSubsetToRows, prepareTrainStart, useAuthoringCatalog,
+  prepareCheckpointRuleEdit, prepareSubsetToRows, prepareTrainStart, useAuthoringCatalog,
 } from '@/api/studioAuthoring';
 import { StudioRegion, studioRegionIssue, type StudioRegionState } from '@/components/activity/StudioRegion';
 import {
-  studioAccessibleName, studioCountOf, studioFormat, studioName, studioPlaceIsDocument, studioProblemName, studioReason, studioRunReason, studioRunStatus, studioStep,
+  studioAccessibleName, studioCountOf, studioFormat, studioName, studioPlaceIsDocument, studioProblemName, studioReason, studioRunStatus, studioStep,
 } from '@/components/activity/studioVocabulary';
 import { HeaderActivity } from '@/components/layout/HeaderActivity';
 import {
@@ -78,6 +78,7 @@ import {
 import { createCheckpointTrain } from './createCheckpointTrain';
 import { analyzeInput, createAnalyze, createReport, isReportFigureSource, type ReportFigureSource } from './createManagedStep';
 import { createSynthesize, createTrain } from './createModelStep';
+import { runBlock, runBlockReason } from './runReadiness';
 import { trainingDocumentId } from './trainingDocument';
 import {
   authoredTrialDomain, checkpointLabel, createEvaluation, editableCheckpointRule, storedCheckpointRule, evaluateSubject, evaluateSubjectEdits, exactCheckpoint,
@@ -304,6 +305,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const [reportChoices, setReportChoices] = useState<{ revision: string; figures: ReportFigureSource[] }>();
   const [sweepStep, setSweepStep] = useState<string>();
   const submission = useRef<{ intent: string; token: string }>();
+  const [runSending, setRunSending] = useState(false);
   const { shown } = plans;
   /** The plan shown is of an earlier revision while the shown revision's plan is read, which its regions mark. */
   const planPending = !!shown && !plans.current;
@@ -966,6 +968,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     if (!ready || !shown || !runnableRows.length || machineQuote || !machineReady) return;
     const keys = runnableRows.map(({ key }) => key);
     const { revision } = shown;
+    setRunSending(true);
+    // Run is acknowledged until the plan read after the submission shows what it did.
     void perform(async () => {
       if (await editor.flush() !== revision) throw new Error('The project changed before the run was submitted.');
       const project = editor.getSnapshot().saved.project_id;
@@ -981,7 +985,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       });
       submission.current = undefined;
       applySubmission(result);
-    }, refuseRuns(keys.map(savedRunId)));
+    }, refuseRuns(keys.map(savedRunId))).then(() => refetchPlan()).finally(() => setRunSending(false));
   }
 
   function approveMachine() {
@@ -1202,12 +1206,16 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
 
   function openStepMenu(kinds: StepInsertion, after?: string) {
     const revision = saved.revision;
-    insertMenu.open(Object.fromEntries(Object.entries(kinds).map(([kind, create]) =>
-      [kind, () => {
-        if (latestRevision.current !== revision) return;
-        setAdding({ kind: kind as PlanStepView['kind'], after, revision });
-        create();
-      }])));
+    const adds = (kind: string) => {
+      if (latestRevision.current !== revision) return false;
+      setAdding({ kind: kind as PlanStepView['kind'], after, revision });
+      return true;
+    };
+    const { synthesize, ...rest } = kinds;
+    insertMenu.open({
+      ...Object.fromEntries(Object.entries(rest).map(([kind, create]) => [kind, () => { if (adds(kind)) create(); }])),
+      ...synthesize && { synthesize: (method: string) => { if (adds('synthesize')) synthesize(method); } },
+    });
   }
 
   const shownRow = shownResult.row;
@@ -1629,8 +1637,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
           const id = await createTrain(editor, revision);
           commandScope.selectCreatedStep(id, 'model');
         }),
-        synthesize: () => void perform(async () => {
-          const id = await createSynthesize(editor, revision, await queries.ensureQueryData(authoringCatalogQuery));
+        synthesize: (method) => void perform(async () => {
+          const id = await createSynthesize(editor, revision, method);
           commandScope.selectCreatedStep(id, 'model');
         }),
       }, enabled: applies };
@@ -1815,8 +1823,17 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const activity = bindStudioCommand('activity', () => setPanel((current) => current?.kind === 'activity' ? null : { kind: 'activity' }));
   const problemCommand = bindStudioCommand('problems', () => openProjectProblems());
   const retryCommand = bindStudioCommand('retry', retry);
+  const block = applies && shown && !planPending ? runBlock({
+    targets: plan.steps.flatMap((item) => selectedRuns(item, runTarget)),
+    runnable: runnableRows.length,
+    quoted: !!machineQuote,
+    unreadyMachine: remoteMachine && !machinePending && !machineReady
+      ? machineCatalog.data?.targets.find(({ profile }) => profile.id === remoteMachine)?.profile.label ?? studioName('machine')
+      : undefined,
+  }) : undefined;
   const runCommand = bindStudioCommand('run', run, {
     enabled: applies && !machineQuote && (machinePending || Boolean(machineReady)) && (planPending || runnableRows.length > 0),
+    reason: block && runBlockReason(block),
     name: selectedJobs.length === 1 && selectedJobs[0].target?.kind === 'session' && selectedJobs[0].status === 'failed'
       ? 'rerun' : 'run',
   });
@@ -2136,7 +2153,6 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
               onSelectionChange: mapProps.onSelectionChange };
             const pivot = pivotCommand(slot);
             const pivotActive = pivotSlots[slot] === step.id;
-            const run = state.focus?.stepId === step.id ? step.runs.find(({ id }) => id === state.focus?.runId) : undefined;
             const exceptions = stepExceptions(step.id).map((exception) => {
               const where = exception.rule.where;
               const editable = !where?.rows && shown && variant;
@@ -2161,7 +2177,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                 machine={studioRunMachineControl({ catalog: machineCatalog.data, value: requestedMachine,
                   disabled: machineCatalog.isPending || !connected,
                   onChange: (value) => setMachines((current) => ({ ...current, [step.id]: value })) })}
-                pivotCommand={pivot} pivotActive={pivotActive} reason={run && studioRunReason(run)}
+                pivotCommand={pivot} pivotActive={pivotActive} sending={runSending}
                 combination={sets.combination(step.id)} />,
               inspector: <StudioStepInspector plan={plan} step={step} state={state} onReveal={revealRunMention} stepMenu={stepCommands}
                 onChooseStep={(stepId) => selection.select(selectStep(state, stepId))}
