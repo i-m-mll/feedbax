@@ -23,10 +23,12 @@ export async function pointedIntervals(plot: Locator, series: Locator = plot): P
   const pointed: PointedInterval[] = [];
   for (const vertex of vertices) {
     await page.mouse.move(vertex.x, vertex.y);
-    await expect.poll(() => mark.locator('circle').evaluate((circle: SVGCircleElement) => {
-      const { x, y } = circle.getBoundingClientRect();
-      return Math.hypot(x + circle.r.baseVal.value - vertex.x, y + circle.r.baseVal.value - vertex.y);
-    }).catch(() => Infinity)).toBeLessThan(0.5);
+    await expect.poll(() => plot.evaluate((svg, vertex) => {
+      const circle = svg.querySelector<SVGCircleElement>('g[data-update] circle');
+      if (!circle) return Infinity;
+      const center = new DOMPoint(circle.cx.baseVal.value, circle.cy.baseVal.value).matrixTransform(circle.getScreenCTM()!);
+      return Math.hypot(center.x - vertex.x, center.y - vertex.y);
+    }, vertex)).toBeLessThan(0.5);
     const text = await area.getAttribute('data-app-tip');
     await expect(tooltip).toHaveText(text!);
     pointed.push({

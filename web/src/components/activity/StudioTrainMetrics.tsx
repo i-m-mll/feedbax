@@ -427,7 +427,7 @@ function MetricPlot({ metric, vector, series, objectives }: {
             ))}
           </g>
         ))}
-        {samples.length > 0 && <PointedInterval area={{ left, right, top, bottom, width: plotWidth, height: plotHeight }}
+        {samples.length > 0 && <PointedInterval area={{ left, right, top, bottom }}
           tracks={tracks} x={x} y={y} color={color} describe={describe} />}
         {objectives.map(({ id, label, segments }, index) => (
           <g key={id} role="group" aria-label={studioAccessibleName('objective', label)} className="studio-hue" style={objectiveHue(index)}>
@@ -492,7 +492,7 @@ type Pointed = { sample: PlotSample; element: number | undefined };
  * first, then the line whose mean is nearest.
  */
 function PointedInterval({ area, tracks, x, y, color, describe }: {
-  area: { left: number; right: number; top: number; bottom: number; width: number; height: number };
+  area: { left: number; right: number; top: number; bottom: number };
   tracks: PlotTrackLines[];
   x: (update: number) => number;
   y: (value: number) => number;
@@ -501,9 +501,9 @@ function PointedInterval({ area, tracks, x, y, color, describe }: {
 }) {
   const [pointed, setPointed] = useState<Pointed | null>(null);
   const point = (event: PointerEvent<SVGRectElement>) => {
-    const box = event.currentTarget.ownerSVGElement!.getBoundingClientRect();
-    const px = (event.clientX - box.left) * (box.width ? area.width / box.width : 1);
-    const py = (event.clientY - box.top) * (box.height ? area.height / box.height : 1);
+    const { a, b, c, d, e, f } = event.currentTarget.ownerSVGElement!.getScreenCTM()!.inverse();
+    const px = a * event.clientX + c * event.clientY + e;
+    const py = b * event.clientX + d * event.clientY + f;
     let nearest: (Pointed & { dx: number; dy: number }) | null = null;
     for (const { lines } of tracks) {
       for (const { element, samples } of lines) {

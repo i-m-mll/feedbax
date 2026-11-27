@@ -5,6 +5,9 @@ import type { JsonValue, StudioJobEvent, StudioTrainMetricHistory } from '@/gene
 import { MetricPlots, studioRunHistory } from './StudioTrainMetrics';
 
 afterEach(cleanup);
+// jsdom lays nothing out: a plot's user units are its client pixels.
+const identity = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+Object.defineProperty(SVGElement.prototype, 'getScreenCTM', { value: () => ({ ...identity, inverse: () => identity }) });
 
 type Attempt = { job_id: string; continues: string | null };
 
