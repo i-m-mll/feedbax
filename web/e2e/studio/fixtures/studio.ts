@@ -79,6 +79,8 @@ async function loopbackPorts(count: number) {
 async function stop(child: ChildProcess, log: () => string) {
   if (child.exitCode === null && child.signalCode === null) {
     const exited = once(child, 'exit');
+    // A launcher paused for an outage takes the signal once it runs.
+    child.kill('SIGCONT');
     child.kill('SIGTERM');
     await exited;
   }
@@ -109,21 +111,7 @@ export async function launchStudio(backend: StudioBackend, frontend: StudioFront
   const logPath = `${home}.log`;
   const logFd = openSync(logPath, 'a');
   const log = () => readFileSync(logPath, 'utf8');
-  const launchers: ChildProcess[] = [];
-  const start = (...args: string[]) => {
-    const child = spawn('uv', [
-      'run', '--offline', '--no-sync', 'python', '-B', '-m', backendModules[backend],
-      '--home', home, '--backend-port', String(backendPort),
-      '--folder-picker', `${join(repo, '.venv', 'bin', 'python')} -B ${join(repo, 'tests', 'support', 'folder_picker.py')} ${folderChoice(home)}`,
-      ...args,
-    ], {
-      cwd: repo,
-      env: { ...pythonEnvironment, FEEDBAX_OWNER_PID: String(process.pid), FEEDBAX_STUDIO_TEST_HOME: home },
-      stdio: ['ignore', logFd, logFd],
-    });
-    launchers.push(child);
-    return child;
-  };
+  const python = join(repo, '.venv', 'bin', 'python');
   const healthy = async () => {
     try {
       const response = await fetch(`${origin}/api/health`, { signal: AbortSignal.timeout(1000) });
@@ -137,8 +125,16 @@ export async function launchStudio(backend: StudioBackend, frontend: StudioFront
   if (frontend === 'preview' && dist === undefined) throw new Error('The Studio global setup did not build the frontend');
   const jaxCache = process.env.FEEDBAX_STUDIO_E2E_JAX_CACHE;
   if (jaxCache === undefined) throw new Error('The Studio global setup did not create the JAX cache');
-  const main = start('--port', String(webPort), '--remove-test-home', '--jax-cache', jaxCache,
-    ...(frontend === 'preview' ? ['--preview-from', dist!] : []));
+  // The launcher is this child, not a uv process around it, so that pausing it pauses its supervision of the backend.
+  const main = spawn(python, [
+    '-B', '-m', backendModules[backend], '--home', home, '--port', String(webPort), '--backend-port', String(backendPort),
+    '--folder-picker', `${python} -B ${join(repo, 'tests', 'support', 'folder_picker.py')} ${folderChoice(home)}`,
+    '--remove-test-home', '--jax-cache', jaxCache, ...(frontend === 'preview' ? ['--preview-from', dist!] : []),
+  ], {
+    cwd: repo,
+    env: { ...pythonEnvironment, FEEDBAX_OWNER_PID: String(process.pid), FEEDBAX_STUDIO_TEST_HOME: home },
+    stdio: ['ignore', logFd, logFd],
+  });
   while (!await healthy()) {
     if (main.exitCode !== null || main.signalCode !== null) {
       throw new Error(`Studio launcher exited with ${main.exitCode ?? main.signalCode}\n${log()}`);
@@ -148,13 +144,15 @@ export async function launchStudio(backend: StudioBackend, frontend: StudioFront
   const studio: Studio = {
     origin,
     home,
+    // The launcher starts a killed backend again, so it is paused until `startBackend` to hold the outage open.
     stopBackend: async () => {
       const recorded = await readFile(join(home, 'cache', 'backend.pid'), 'utf8');
+      main.kill('SIGSTOP');
       process.kill(processId(recorded, 'backend'), 'SIGKILL');
       await expect.poll(healthy).toBe(false);
     },
     startBackend: async () => {
-      start('--backend-only', '--port', String(webPort));
+      main.kill('SIGCONT');
       await expect.poll(healthy, { timeout: launchTimeout }).toBe(true);
     },
     serviceLog: log,
@@ -162,9 +160,11 @@ export async function launchStudio(backend: StudioBackend, frontend: StudioFront
   return {
     studio,
     close: async () => {
-      const stopped = await Promise.allSettled(launchers.map((child) => stop(child, log)));
-      closeSync(logFd);
-      for (const result of stopped) if (result.status === 'rejected') throw result.reason;
+      try {
+        await stop(main, log);
+      } finally {
+        closeSync(logFd);
+      }
       const survivors = processesIn(home);
       if (survivors) throw new Error(`Studio processes outlived their launcher in ${home}:\n${survivors}\n${log().slice(-4000)}`);
       rmSync(logPath);

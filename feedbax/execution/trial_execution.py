@@ -13,6 +13,7 @@ import numpy as np
 from feedbax.objectives.document import ObjectiveExecutor, ObjectiveResult, TermTrace
 from feedbax.runtime._graph_key_schedule import (
     derive_key,
+    derive_named_keys,
     map_trial_samples,
     sample_training_trials,
     validation_trial_keys,
@@ -44,7 +45,9 @@ def sample_evaluation_trials(
     task: TrialSource, parameters: TaskParameters, *, key: jax.Array, trial_ids: tuple[str, ...],
 ) -> tuple[Trial | PendingTrial, jax.Array]:
     """Prepare the same trials for a preview or a rollout of the given Evaluate rows."""
-    keys = jnp.stack([derive_key(key, "evaluate-trial", trial) for trial in trial_ids])
+    if not trial_ids:
+        raise ValueError("Evaluate needs at least one trial")
+    keys = derive_named_keys(key, ("evaluate-trial",), trial_ids)
     if task.condition_ids:
         trials = task.evaluation(parameters, key, trial_ids, keys)
     else:

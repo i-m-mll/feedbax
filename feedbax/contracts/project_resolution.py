@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, cast
 from pydantic import JsonValue, ValidationError
 from pydantic_core import to_json, to_jsonable_python
 
-from feedbax.contracts.base import sha256_bytes
+from feedbax.contracts.base import sha256_bytes, validation_failures
 from feedbax.contracts.expression_values import TextSpan
 from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID, is_figure_document_pin
 from feedbax.contracts.model_document import ModelDocument
@@ -523,6 +523,11 @@ _INPUT_NAMES = {"loaded_model": "Loaded Model", "initial_model": "Model", "task"
 def missing_document_detail(use: str) -> str:
     """What a Problem says of a document that is gone, named by what it was used as: it has no label to name it by."""
     return f"The {use} is missing."
+
+
+def missing_slot_detail(role: str) -> str:
+    """What a Problem says of a step's ``role`` slot that names no document."""
+    return missing_document_detail(_SLOT_NAMES.get(role, "document"))
 
 
 def _slot_use(path: str) -> str:
@@ -1675,12 +1680,9 @@ def validate_project_documents(
             if isinstance(error, ValidationError):
                 failures.extend(
                     ProjectDiagnostic(
-                        ResolutionCode.INVALID_DOCUMENT,
-                        ".".join(("payload", *map(str, item["loc"]))),
-                        item["msg"],
-                        document=name,
+                        ResolutionCode.INVALID_DOCUMENT, failure.path("payload"), failure.message, document=name,
                     )
-                    for item in error.errors()
+                    for failure in validation_failures(error)
                 )
             else:
                 failures.append(

@@ -5,12 +5,15 @@ variable stays referenced where it was read: the document still compiles to Prob
 """
 
 import re
+from collections.abc import Iterable, Mapping
 from typing import assert_never
 
 from feedbax.contracts.expression_storage import EXPRESSION_MEMBER_RESERVED_KEYS
 from feedbax.contracts.expression_values import LiteralValue, Problem, ProblemCode, UnresolvedValue, ValueBase, ValueType
 from feedbax.contracts.model_address import ModelAddress
-from feedbax.contracts.task_document import Cell, Epoch, Length, Link, Repeat, Signal, TaskDocument, Variable
+from feedbax.contracts.task_document import (
+    Cell, Epoch, Length, Link, Repeat, Signal, StoredTaskDocument, StoredVariable, TaskDocument, Variable,
+)
 from feedbax.contracts.task_structure import (
     AddMember, MakeAbsent, MakePresent, MoveMember, RemoveMember, RenameMember, SetLink, SetSpan, SetType,
     RemoveRepeat, RepeatEpochs, SetRepeatCount, SetVariableCount, SetVariableMarker, TaskStructureChange,
@@ -88,6 +91,34 @@ def restructure(document: TaskDocument, change: TaskStructureChange) -> TaskDocu
             )})
         case _:
             assert_never(change)
+
+
+def restructured_stored(
+    changes: Iterable[TaskStructureChange], task: TaskDocument, stored: StoredTaskDocument, spellings: Mapping[str, str],
+) -> StoredTaskDocument | tuple[Problem, ...]:
+    """``stored``, the stored form of ``task``, once ``changes`` are made in order, or the Problem of the first that is
+    refused; ``spellings`` are how its Set entries' variables are written."""
+    changed = task
+    for each in changes:
+        changed = restructure(changed, each)
+        if isinstance(changed, Problem):
+            return (changed,)
+    removed_variables = stored.variables.keys() - {member.id for member in changed.variables}
+    removed_epochs = stored.epochs.keys() - {member.id for member in changed.epochs}
+    trials = {}
+    for key, trial in stored.validation_trials.items():
+        update = {}
+        if removed_variables & trial.variables.keys():
+            update["variables"] = {name: value for name, value in trial.variables.items() if name not in removed_variables}
+        if removed_epochs & trial.epoch_steps.keys():
+            update["epoch_steps"] = {name: value for name, value in trial.epoch_steps.items() if name not in removed_epochs}
+        trials[key] = trial.model_copy(update=update) if update else trial
+    return StoredTaskDocument.from_lowered(changed, validation_trials=trials, scopes=spellings)
+
+
+def shown_task(stored: StoredTaskDocument, scoped: Mapping[str, StoredVariable]) -> StoredTaskDocument:
+    """The stored task as the authoring read shows it: a scoped Set variable shows its entry's value."""
+    return stored.model_copy(update={"variables": {id: scoped.get(id, value) for id, value in stored.variables.items()}})
 
 
 def _missing(member: str, id: str) -> Problem:
@@ -172,9 +203,12 @@ def _edit_member(
                 update["signals"] = _respanned(document, rest, change.id)
                 update["repeats"] = _repeated_after_epoch_edit(document, rest, change.id)
             if change.member in ("variable", "epoch"):
-                key = "variables" if change.member == "variable" else "epoch_steps"
+                keys = ("variables",) if change.member == "variable" else ("epoch_steps", "epoch_rules")
                 update["validation_trials"] = tuple(
-                    trial.model_copy(update={key: {k: v for k, v in getattr(trial, key).items() if k != change.id}})
+                    trial.model_copy(update={
+                        key: {name: value for name, value in getattr(trial, key).items() if name != change.id}
+                        for key in keys
+                    })
                     for trial in document.validation_trials
                 )
             return document.model_copy(update=update)

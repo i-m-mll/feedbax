@@ -50,12 +50,14 @@ from feedbax.contracts.rollout import (
     STATES_SCHEMA as STATES_SCHEMA,
     RolloutParameters as RolloutParameters,
     authored_variation,
+    resolve_trial_ids,
     rollout_objective_sha256,
 )
 from feedbax.contracts.semantic_values import model_state_address, semantic_key
 from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.contracts.trial_clock import TrialMeanSelection
 from feedbax.contracts.trial_record import StudioTrialReplayResponse, TrialReplayMean
+from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
 from feedbax.persistence.evaluation_trial_records import read_linear_state_track, read_trial_layout, read_trial_record
 from feedbax.persistence.checkpoint_selection import selected_coordinates
 from feedbax.persistence.best_selection import completion_score
@@ -141,10 +143,15 @@ def evaluation_checkpoint_coordinates(subject: EvaluationSubject) -> tuple[int, 
 
 
 @lru_cache(maxsize=64)
+def decode_evaluation_request(raw: bytes) -> DecodedRequest:
+    return decode_request(raw, _unexpected_document)
+
+
+@lru_cache(maxsize=64)
 def decode_rollout_request(
     request_id: str, raw: bytes,
 ) -> tuple[EvaluationRequestSpec, RolloutParameters, EvaluationSubject]:
-    decoded = decode_request(raw, _unexpected_document)
+    decoded = decode_evaluation_request(raw)
     spec = decoded.spec
     if decoded.id != request_id or not isinstance(spec, EvaluationRequestSpec):
         raise ValueError("Launch differs from the canonical Evaluate request.")
@@ -158,8 +165,8 @@ def decode_rollout_request(
     subject = members[0].reference
     if isinstance(subject, ContentRef):
         initial_evaluation_references(decoded)
-    elif decoded.inputs.keys() != {"subject"}:
-        raise CannotRun("/inputs", "a model product rollout inherits its Task and Objective")
+    elif decoded.inputs.keys() - {"subject", "objective"}:
+        raise CannotRun("/inputs", "a model product rollout takes its subject and an optional Objective")
     elif not is_synthesized_model_product(subject) and not isinstance(subject, BestRank) and (
         not isinstance(subject, ProductRef)
         or subject.role != "checkpoint"
@@ -170,6 +177,7 @@ def decode_rollout_request(
             "/inputs/subject/checkpoint",
             "requires a Train checkpoint selected by last, an exact batch, a batch set, or an update series",
         )
+    evaluation_objective_reference(decoded)
     try:
         evaluation_checkpoint_coordinates(subject)
     except ValueError as error:
@@ -200,14 +208,29 @@ def initial_evaluation_references(decoded: DecodedRequest) -> dict[str, ContentR
         required["objective"] = {OBJECTIVE_INPUT_MEDIA_TYPE}
     if decoded.inputs.keys() != required.keys():
         raise CannotRun("/inputs", "initial Evaluate requires a Model and Task, with an optional Objective")
-    refs = {}
-    for role, media_types in required.items():
-        members = decoded.inputs[role]
-        content = members[0].reference
-        if len(members) != 1 or not isinstance(content, ContentRef) or content.tree or content.media_type not in media_types:
-            raise CannotRun(f"/inputs/{role}", "requires one immutable document of the declared kind")
-        refs[role] = content
-    return refs
+    return {role: _evaluation_document_reference(decoded, role, media_types) for role, media_types in required.items()}
+
+
+def _evaluation_document_reference(decoded: DecodedRequest, role: str, media_types: set[str]) -> ContentRef:
+    members = decoded.inputs[role]
+    if len(members) == 1 and isinstance(content := members[0].reference, ContentRef):
+        if not content.tree and content.media_type in media_types:
+            return content
+    raise CannotRun(f"/inputs/{role}", "requires one immutable document of the declared kind")
+
+
+def evaluation_objective_reference(decoded: DecodedRequest) -> ContentRef | None:
+    if "objective" in decoded.inputs:
+        return _evaluation_document_reference(decoded, "objective", {OBJECTIVE_INPUT_MEDIA_TYPE})
+    return None
+
+
+def read_evaluation_objective(decoded: DecodedRequest, store: ImmutableArtifactBlobProvider) -> ObjectiveDocument | None:
+    if (ref := evaluation_objective_reference(decoded)) is None:
+        return None
+    objective = read_document_input(ref, store)
+    assert isinstance(objective, ObjectiveDocument)
+    return objective
 
 
 def initial_evaluation_provenance(refs: dict[str, ContentRef]) -> Provenance:
@@ -219,6 +242,49 @@ def initial_evaluation_provenance(refs: dict[str, ContentRef]) -> Provenance:
         ParentRef(kind=kinds[role], id=ref.sha256, role=role, metadata={"sha256": ref.sha256, "size_bytes": ref.size})
         for role, ref in refs.items()
     ])
+
+
+def recorded_rollout_trials(binding: ResolvedRolloutBinding | None) -> tuple[str, ...]:
+    """Return the ordered trials shared by the observed members of a verified rollout."""
+    if binding is None:
+        return ()
+    trials = binding.members[0].trials
+    if not trials or any(not trial.strip() for trial in trials) or len(set(trials)) != len(trials):
+        raise ValueError("Evaluate record must name distinct nonempty trial IDs.")
+    if any(member.trials != trials for member in binding.members[1:]):
+        raise ValueError("Evaluate members record different trial selections.")
+    return trials
+
+
+def verify_rollout_selection(
+    binding: ResolvedRolloutBinding | None, params: RolloutParameters, source_task: TaskDocument | PythonTaskSelection,
+) -> None:
+    """Authenticate the record's selection against the exact request Task, without loading a plugin."""
+    from feedbax.training.evaluation_variant import resolve_evaluation_task
+
+    if binding is None:
+        return
+    task = resolve_evaluation_task(source_task, params.variation)
+    expected = resolve_trial_ids(params.trial_set, task)
+    recorded = recorded_rollout_trials(binding)
+    if isinstance(expected, tuple) and recorded != expected:
+        raise ValueError("Evaluate trial binding differs from its authored selection.")
+
+
+def verify_rollout_trial_axis(
+    store: ImmutableArtifactBlobProvider, manifest: EvaluationRunManifest, binding: ResolvedRolloutBinding | None,
+) -> None:
+    from feedbax.persistence.dataset import open_stored_dataset
+
+    trials = recorded_rollout_trials(binding)
+    with open_stored_dataset(store, states_ref(manifest)) as dataset:
+        descriptor = dataset.descriptor
+        if trials:
+            coordinate = descriptor.coords.get("trial")
+            if coordinate is None or coordinate.inline_values != trials:
+                raise ValueError("Evaluate dataset differs from its recorded trials.")
+        elif "trial" in descriptor.dimensions:
+            raise ValueError("Evaluate has a trial axis without an observed rollout.")
 
 
 def verify_initial_rollout(
@@ -237,9 +303,12 @@ def verify_initial_rollout(
         or "placement" in manifest.metadata
         or binding.objective != (objective.sha256 if objective is not None else None)
         or manifest.loaded_model != loaded or member.replica_ids != (loaded.replicas if loaded else ())
-        or (binding.seed, binding.trial_policy, member.trials) != (params.seed, params.trial_policy, params.trials)
+        or (binding.seed, binding.trial_policy) != (params.seed, params.trial_policy)
     ):
         raise ValueError("Initial rollout manifest differs from its exact document subject")
+    task = read_document_input(refs["task"], store)
+    assert isinstance(task, (TaskDocument, PythonTaskSelection))
+    verify_rollout_selection(binding, params, task)
     return member
 
 
@@ -268,14 +337,18 @@ def verify_synthesized_rollout(
     if effective is None:
         raise ValueError("Synthesize rollout manifest lacks its resolved inputs")
     (member,) = effective.members
+    explicit = evaluation_objective_reference(decode_evaluation_request(store.get_object(manifest.request)))
+    objective = rollout_objective_sha256(spec.trial_documents.objective) if explicit is None else explicit.sha256
     if (
         not isinstance(member, ResolvedSynthesizedRollout) or member.model_tree != source.tree.descriptor.sha256
         or manifest.model_origin != origin or manifest.provenance != binding.provenance(origin)
         or manifest.input_training_runs or "placement" in manifest.metadata
-        or effective.objective != rollout_objective_sha256(spec.trial_documents.objective)
-        or (effective.seed, effective.trial_policy, member.trials) != (params.seed, params.trial_policy, params.trials)
+        or effective.objective != objective
+        or (effective.seed, effective.trial_policy) != (params.seed, params.trial_policy)
     ):
         raise ValueError("Evaluate receipt differs from its exact Synthesize model subject")
+    verify_rollout_selection(effective, params, spec.trial_documents.product_documents().task_source)
+    verify_rollout_trial_axis(store, manifest, effective)
 
 
 def best_bound_rank(subject: BestRank, binding: dict, *, verify_metrics: bool = False) -> int:
@@ -408,11 +481,16 @@ def decode_evaluation_manifest(
         or manifest.status != "completed"
     ):
         raise ValueError("Evaluation manifest does not certify this completed request attempt.")
-    _, params, subject = decode_rollout_request(request_id, store.get_object(manifest.request))
+    raw_request = store.get_object(manifest.request)
+    _, params, subject = decode_rollout_request(request_id, raw_request)
     if (manifest.loaded_model is not None) != (
         isinstance(subject, ContentRef) and subject.media_type == IMPORTED_MODEL_MEDIA_TYPE
     ):
         raise ValueError("Evaluate result differs from its canonical request and declared inputs.")
+    if (objective := evaluation_objective_reference(decode_evaluation_request(raw_request))) is not None:
+        store.verify_object(document_input_object(objective))
+        if (effective := read_resolved_evaluation(store, manifest)) is not None and effective.objective != objective.sha256:
+            raise ValueError("Evaluate result used a different Objective than the request.")
     return manifest, params, subject
 
 
@@ -698,6 +776,7 @@ class EvaluationResult:
         ):
             raise ValueError("Evaluate checkpoint publications and gaps do not cover the saved rule.")
         condition = None
+        trials = ()
         with self.open_states() as dataset:
             if dataset.data("update").tolist() != updates:
                 raise ValueError("Evaluate dataset updates differ from its checkpoint publications.")
@@ -705,19 +784,19 @@ class EvaluationResult:
             if updates:
                 (condition,) = dataset.data("condition").tolist()
                 effective = read_resolved_evaluation(store, manifest)
+                trials = recorded_rollout_trials(effective)
                 if (
                     effective is None or condition != params.condition_id()
                     or effective.objective != objective_hash
                     or effective.seed != params.seed or effective.trial_policy != params.trial_policy
-                    or dataset.data("trial").tolist() != list(params.trials)
+                    or dataset.data("trial").tolist() != list(trials)
                     or [member.coordinate for member in effective.members] != updates
-                    or any(member.trials != params.trials for member in effective.members)
                 ):
                     raise ValueError("Evaluate dataset differs from its resolved scientific inputs.")
-                points = _objective_points(dataset, checkpoints, objective, len(params.trials))
+                points = _objective_points(dataset, checkpoints, objective, len(trials))
         return StudioEvaluationObjectiveSeries(
             job_id=self._job_id, request_id=self._request_id, receipt=self.receipt,
-            lineage=lineage, condition=condition, trials=list(params.trials), seed=params.seed,
+            lineage=lineage, condition=condition, trials=list(trials), seed=params.seed,
             objective=objective_hash, requested=requested, points=points, gaps=gaps,
         )
 

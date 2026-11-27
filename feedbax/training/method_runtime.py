@@ -222,7 +222,7 @@ def _metric_array(value):
     array = jnp.asarray(value)
     if not any(jnp.issubdtype(array.dtype, dtype) for dtype in (jnp.floating, jnp.integer, jnp.bool_)):
         raise TypeError("Training metrics must be real numerical or boolean arrays")
-    return jnp.asarray(array, dtype=array.dtype)
+    return array.astype(jnp.float32) if array.dtype == jnp.bfloat16 else array
 
 
 class TrainingLoop:

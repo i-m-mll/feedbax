@@ -39,7 +39,7 @@ from feedbax.contracts.model_occurrence import graph_leaf_specs
 from feedbax.contracts.model_values import component_model_facts
 from feedbax.contracts.project import json_pointer_parts
 from feedbax.contracts.task_document import PythonTaskSelection
-from feedbax.contracts.trial_bindings import selected_signal_id
+from feedbax.contracts.trial_bindings import TrainingInputDriver, selected_signal_id
 from feedbax.contracts.expression_registry import FunctionRegistry
 from feedbax.objectives.document import ObjectiveDocument, ObjectiveExecutor, ObjectiveUse, compile_objective
 from feedbax.runtime.graph import GraphTraceRequest
@@ -50,7 +50,6 @@ from feedbax.tasks.registry import (
     PythonTaskTemplate,
     resolve_python_task_instance,
 )
-from feedbax.training.methods import TrainingInputDriver
 
 
 @dataclass(frozen=True)
@@ -506,6 +505,15 @@ def _signal_trace(
     return GraphTraceRequest("graph_output", selector, port=leaf.name, leaf=leaf.path)
 
 
+def compile_trial_objective(
+    objective: ObjectiveDocument, signals: ModelMeasureScope, task: TrialSource, functions: FunctionRegistry,
+    *, use: ObjectiveUse = ObjectiveUse.TRAIN, nominal: bool = False,
+) -> ObjectiveExecutor | tuple[Problem, ...]:
+    """Compile a score in the scope of an already paired Model and Task."""
+    names = (*signals.names, *task.interface.variables, *task.interface.signals)
+    return compile_objective(objective, names, functions, task=task, use=use, nominal=nominal)
+
+
 def resolve_trial_execution(
     model: ModelDocument,
     task: TaskDocument | PythonTaskSelection,
@@ -545,12 +553,9 @@ def resolve_trial_execution(
         observations: dict[str, GraphTraceRequest] = {}
         origins: list[tuple[str, str]] = []
         if objective is not None:
-            names = (
-                *signal_scope.names,
-                *compiled_task.interface.variables,
-                *compiled_task.interface.signals,
+            scorer = compile_trial_objective(
+                objective, signal_scope, compiled_task, functions, use=objective_use, nominal=nominal,
             )
-            scorer = compile_objective(objective, names, functions, task=compiled_task, use=objective_use, nominal=nominal)
             if not isinstance(scorer, ObjectiveExecutor):
                 return scorer
             for operand in scorer.names:

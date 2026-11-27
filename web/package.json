@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "bun --bun vite",
-    "generate:contracts": "cd .. && uv run python scripts/generate_studio_contracts.py",
+    "generate:contracts": "cd .. && uv run --offline --no-sync python scripts/generate_studio_contracts.py",
     "build": "bun --bun tsc -b && bun --bun vite build",
     "test": "bun --bun vitest run",
     "check": "bun --bun tsc -b && bun scripts/check-control-layer.ts && bun scripts/check-e2e-stored.ts && bun scripts/check-studio-vocabulary.ts && bun scripts/check-reachability.ts",

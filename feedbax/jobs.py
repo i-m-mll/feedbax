@@ -56,7 +56,6 @@ from feedbax.contracts.jobs import (
     StudioSubmissionActor,
     StudioSubmissionItem,
     StudioTrainCheckpointSource,
-    StudioTrainMetricHistory,
     StudioVenueStream,
 )
 from feedbax.contracts.loaded_model import ImportedModelProvenance
@@ -103,6 +102,7 @@ from feedbax.persistence.canonical_train import (
 if TYPE_CHECKING:
     from feedbax.contracts.artifact_custody import ContentObjectRef
     from feedbax.contracts.effective_success import BoundMember, RequestObject, Success
+    from feedbax.persistence.train_metric_intervals import TrainMetricIntervalHistory
     from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
     from feedbax.validity.project_admission import ObservedReceiptValidity, ProjectValidity
     from feedbax.persistence.store_sync import StoreEndpoint
@@ -1055,9 +1055,8 @@ class JobService(PlanJobReader):
         from feedbax.persistence.effective_success import store_document_inputs
 
         root = store.root
-        if isinstance(subject, ContentRef):
-            decoded = decode_request(raw, documents.__getitem__)
-            store_document_inputs(store, decoded.inputs, documents.__getitem__)
+        decoded = decode_request(raw, documents.__getitem__)
+        store_document_inputs(store, decoded.inputs, documents.__getitem__)
         payload = BoundEvaluationJobInput(
             project_id=project,
             request_id=request_id,
@@ -1086,10 +1085,13 @@ class JobService(PlanJobReader):
             ),
         )
 
-    def read_train_metric_history(self, *, project: str, job_id: str) -> StudioTrainMetricHistory:
+    def read_train_metric_history(
+        self, *, project: str, job_id: str, intervals: int,
+    ) -> TrainMetricIntervalHistory:
         """Read the retained metric product of one successful Train attempt."""
         from feedbax.persistence.effective_success import SuccessView
-        from feedbax.persistence.train_metrics import read_train_metric_updates
+        from feedbax.persistence.train_metric_intervals import metric_interval_history
+        from feedbax.persistence.train_metrics import read_metric_prefix, train_metrics_ref
 
         rows = self.host.jobs_snapshot(job_id=job_id, project=project, start_host=False)["jobs"]
         if not rows:
@@ -1111,10 +1113,15 @@ class JobService(PlanJobReader):
                 raise ValueError("Train metrics differ from the accepted result.")
             if not receipt.products.get("metrics"):
                 raise JobNotFound(job_id)
-            updates = read_train_metric_updates(store, receipt)
+            if receipt.continuation is None:
+                raise ValueError("The exact Train receipt has no final update coordinate")
+            clock = receipt.continuation.clock
+            history = read_metric_prefix(
+                store, train_metrics_ref(receipt), completed=clock.completed_updates, origin=clock.segment_start,
+            )
+            return metric_interval_history(store, history, job_id=job_id, intervals=intervals)
         except (KeyError, OSError, TypeError, ValueError) as exc:
             raise JobConflict("The completed Train metric history is unreadable.") from exc
-        return StudioTrainMetricHistory(job_id=job_id, start_exclusive=updates[0].update - 1, updates=updates)
 
     def read_evaluation_result(self, *, project: str, store: Path, job_id: str) -> EvaluationResult:
         """Locate an authenticated Evaluate result by exact project and attempt."""
@@ -2526,7 +2533,9 @@ def _collected_train_checkpoint_source(view: SuccessView, result: Success) -> St
 def _verified_evaluation_result(
     job: dict[str, Any], view: SuccessView, *, terminal_receipt: ContentObjectRef | None = None,
 ) -> _VerifiedEvaluation | None:
-    from feedbax.persistence.canonical_evaluate import states_product, states_ref, verify_evaluation_receipt
+    from feedbax.persistence.canonical_evaluate import (
+        read_resolved_evaluation, recorded_rollout_trials, states_product, states_ref, verify_evaluation_receipt,
+    )
 
     try:
         outcome = job.get("outcome") or {}
@@ -2557,7 +2566,7 @@ def _verified_evaluation_result(
             return _verify_stored_evaluation(view.store, success, receipt, manifest_object)
 
         binding, = _pinned_dependencies(job)
-        manifest, params, subject = verify_evaluation_receipt(
+        manifest, _, subject = verify_evaluation_receipt(
             view.store.root, attempt=job["id"], request_id=job["request"], project=job["project"],
             receipt=receipt, binding=binding, manifest_object=manifest_object,
         )
@@ -2573,7 +2582,7 @@ def _verified_evaluation_result(
             manifest_object=manifest_object, subject_input=bound,
             checkpoint_sources=_selected_checkpoint_sources(job),
             bound_subject=_best_subject(job),
-            trials=params.trials,
+            trials=recorded_rollout_trials(read_resolved_evaluation(view.store, manifest)),
         )
     except (OSError, TypeError, ValueError, KeyError):
         return None
@@ -2585,18 +2594,20 @@ def _verify_stored_evaluation(
     from feedbax.contracts.effective_success import EvaluationSubjectValue
     from feedbax.persistence.evaluation_subject import verify_evaluation_success_evidence
     from feedbax.persistence.canonical_evaluate import (
-        decode_evaluation_manifest, evaluation_checkpoint_coordinates, states_ref,
+        decode_evaluation_manifest, evaluation_checkpoint_coordinates, read_resolved_evaluation,
+        recorded_rollout_trials, states_ref,
     )
 
     verify_evaluation_success_evidence(store, success, verify_bound_closure=False)
-    manifest, params, subject = decode_evaluation_manifest(
+    manifest, _, subject = decode_evaluation_manifest(
         store, store.get_object(manifest_object), manifest_object, success.attempt, success.request.id, receipt,
     )
     (bound,) = success.inputs["subject"]
+    trials = recorded_rollout_trials(read_resolved_evaluation(store, manifest))
     if isinstance(subject, ContentRef) or is_synthesized_model_product(subject):
         return _VerifiedEvaluation(
             receipt, states_ref(manifest), None, "ordinary", manifest_object, bound,
-            trials=params.trials, loaded_model=manifest.loaded_model, model_origin=manifest.model_origin,
+            trials=trials, loaded_model=manifest.loaded_model, model_origin=manifest.model_origin,
         )
     source = bound.evaluation_subject
     assert source is not None
@@ -2634,7 +2645,7 @@ def _verify_stored_evaluation(
         checkpoint_source=checkpoint_source,
         checkpoint_sources=() if single else checkpoints,
         bound_subject=best,
-        trials=params.trials,
+        trials=trials,
     )
 
 

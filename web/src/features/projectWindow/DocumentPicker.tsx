@@ -14,7 +14,8 @@ import { StatusMark } from '@/components/ui/StatusMark';
 /** What the slot header can do with the document its view shows. An absent command is not offered. */
 export interface DocumentPickerModel {
   readonly label: StudioNameId;
-  readonly document: string;
+  /** The shown document; none when the step's slot names no document. */
+  readonly document: string | undefined;
   /** The shown document's label, or its key. */
   readonly name: string;
   /** The documents the step can read, each after the document it is based on, at its depth below its root. */
@@ -96,7 +97,7 @@ export function DocumentPicker({ model, editing, setEditing }: {
   const renaming = useRef(false);
   const close = (next: boolean) => { if (!next) setEditing(undefined); };
 
-  if (editing === document && rename) {
+  if (document !== undefined && editing === document && rename) {
     return <InlineEdit value={name} editing className="studio-window-slot__document"
       aria-label={studioAccessibleName('rename', name)} onEditingChange={close}
       onCommit={rename} />;
@@ -112,7 +113,7 @@ export function DocumentPicker({ model, editing, setEditing }: {
       <ChevronDown aria-hidden="true" />
     </MenuTrigger>
     <MenuContent aria-label={studioName(label)} finalFocus={() => !renaming.current}>
-      <MenuRadioGroup value={document} onValueChange={(value: string) => { if (value !== document) choose?.(value); }}>
+      <MenuRadioGroup value={document ?? null} onValueChange={(value: string) => { if (value !== document) choose?.(value); }}>
         {documents.map(({ key, name, depth, python, loaded, unavailable, problem }) => <MenuRadioItem key={key} value={key}
           disabled={!choose || unavailable}
           mark={<DocumentMarks python={python} loaded={loaded} problem={problem} />}>

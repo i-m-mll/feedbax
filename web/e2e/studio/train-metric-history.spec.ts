@@ -1,6 +1,8 @@
 import { expect, test } from './fixtures/studio';
 import { type Locator } from '@playwright/test';
 import { fixture, mapStep, openResultsSlot, seedManagedProject } from './fixtures/canonicalTrain';
+import { pointedIntervals } from './fixtures/metricPlot';
+import { formatMetric } from '../../src/components/activity/studioPlot';
 import type { StudioJobEventHistory, StudioJobSubmission, StudioTrainMetricHistory } from '../../src/generated/studioContracts';
 
 /** The update under each vertex of a plotted curve, read from the x-axis labels the vertex sits over. */
@@ -15,7 +17,7 @@ function plottedUpdates(chart: Locator) {
   });
 }
 
-test('a completed Train plots every update it retained', { tag: '@round' }, async ({ page, request }) => {
+test('a completed Train plots one point per update it retained', { tag: '@round' }, async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '3'));
   const project = snapshot.project_id;
   const admission = await request.post(`${projectPath}/train-runs`, { data: {
@@ -29,10 +31,11 @@ test('a completed Train plots every update it retained', { tag: '@round' }, asyn
   await mapStep(page, 'train').click();
   const table = page.getByRole('table', { name: 'Runs' });
   await expect(table.getByText('Done', { exact: true })).toBeVisible({ timeout: 20_000 });
-  const retained = await request.get(`/api/jobs/${jobId}/training-metrics?project=${encodeURIComponent(project)}`);
+  const retained = await request.get(`/api/jobs/${jobId}/training-metrics?project=${encodeURIComponent(project)}&intervals=256`);
   expect(retained.ok(), await retained.text()).toBe(true);
-  const { updates } = await retained.json() as StudioTrainMetricHistory;
-  expect(updates.map(({ update }) => update)).toEqual([1, 2, 3]);
+  const { ends, metrics } = await retained.json() as StudioTrainMetricHistory;
+  expect(ends).toEqual([1, 2, 3]);
+  const trainLoss = metrics.find(({ path }) => path.join('.') === 'train_loss')!;
   // Withhold the progress metrics, so whatever the chart plots is the Train's retained history.
   await page.route('**/api/events/history?**', async (route) => {
     const response = await route.fetch();
@@ -54,9 +57,14 @@ test('a completed Train plots every update it retained', { tag: '@round' }, asyn
   await expect.poll(() => plottedUpdates(loss)).toEqual([1, 2, 3]);
 
   await results.getByRole('button', { name: 'Current Result', exact: true }).click();
-  const current = loss.locator(`[data-result-attempt="${jobId}"] line[data-update][data-value]`);
-  await expect.poll(() => current.evaluateAll((points) => points.map((point) =>
-    [Number(point.getAttribute('data-update')), Number(point.getAttribute('data-value'))])))
-    .toEqual(updates.map(({ update, metrics }) => [update, metrics.train_loss]));
+  const current = loss.locator(`[data-result-attempt="${jobId}"]`);
+  await expect(current.locator(`path[data-attempt="${jobId}"]`)).toBeAttached();
+  const pointed = await pointedIntervals(loss, current);
+  expect(pointed.map(({ attempt, update, value }) => [attempt, update, value]))
+    .toEqual(ends.map((end, index) => [jobId, end, trainLoss.mean[index]]));
+  pointed.forEach(({ text }, index) => {
+    const [min, max] = [trainLoss.min[index], trainLoss.max[index]].map((value) => formatMetric(value as number));
+    expect(text).toContain(`Updates ${index + 1}–${ends[index]} (1 samples), ${min}–${max}`);
+  });
   await expect.poll(() => plottedUpdates(loss)).toEqual([1, 2, 3]);
 });

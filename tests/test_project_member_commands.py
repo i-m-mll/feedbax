@@ -101,9 +101,9 @@ def test_service_names_a_new_step_against_its_reviewed_revision(studio):
     assert first.json() == {"id": "train", "label": "Train"}
     saved = client.post(f"{root}/files", json={
         "revision": revision,
-        "file": {"kind": "step", "id": first.json()["id"], "step": {
+        "files": [{"kind": "step", "id": first.json()["id"], "step": {
             "kind": "train", "label": first.json()["label"], "base": {"inline": {}},
-        }},
+        }}],
     })
     assert saved.status_code == 201, saved.text
     assert saved.json()["snapshot"]["project"]["steps"]["train"]["label"] == "Train"
@@ -126,9 +126,9 @@ def test_a_step_using_a_duplicate_diverges_alone(studio):
         **snapshot["project"]["documents"]["task"], "label": "Task 2",
     }
 
-    response = client.post(f"{URL}/authoring/trials", json={
+    response = client.post(f"{URL}/authoring/documents/choose", json={
         "revision": result["snapshot"]["revision"], "run": {"variant": "default", "step": "train", "row": "default"},
-        "change": {"kind": "select_document", "role": "task", "document": copy},
+        "role": "task", "document": copy,
     })
     assert response.status_code == 200, response.text
     view = response.json()
@@ -160,9 +160,9 @@ def test_a_step_uses_a_duplicated_model_whose_links_and_measures_resolve(studio)
     original = json.loads(files["documents/reach-model.json"])
     assert json.loads(files["documents/arm.json"]) == original | {"label": "Reach model 2"}
     run = {"variant": "default", "step": "train-b", "row": "default"}
-    response = client.post(f"{URL}/authoring/trials", json={
+    response = client.post(f"{URL}/authoring/documents/choose", json={
         "revision": result["snapshot"]["revision"], "run": run,
-        "change": {"kind": "select_document", "role": "model", "document": "arm"},
+        "role": "model", "document": "arm",
     })
     assert response.status_code == 200, response.text
     view = response.json()
@@ -186,9 +186,9 @@ def test_a_step_uses_a_duplicated_model_whose_links_and_measures_resolve(studio)
 
 def test_choosing_a_document_of_another_role_is_refused(studio):
     client, _ = studio
-    response = client.post(f"{URL}/authoring/trials", json={
+    response = client.post(f"{URL}/authoring/documents/choose", json={
         "revision": _snapshot(client)["revision"], "run": {"variant": "default", "step": "train", "row": "default"},
-        "change": {"kind": "select_document", "role": "model", "document": "task"},
+        "role": "model", "document": "task",
     })
     assert response.status_code == 422, response.text
 
@@ -392,3 +392,80 @@ def test_detach_stores_a_problem_for_the_evaluation_that_loses_its_model_base(ba
     assert state.json().get("resolved_model") is None
     assert any(item["path"] == "payload.trial_documents.model" for item in state.json()["problems"])
     assert any(run.key.step == "train" for run in folders.read_plan(PROJECT, revision=saved["revision"]).plan.runs)
+
+
+def _train_reads(client, snapshot, trial_documents):
+    """Save ``trial_documents`` as step ``train``'s slots; the revision saved."""
+    response = client.patch(URL, json={
+        "revision": snapshot["revision"], "address": {"kind": "step", "id": "train"},
+        "patches": [{"op": "replace", "path": "/base/inline/trial_documents", "value": trial_documents}],
+    })
+    assert response.status_code == 200, response.text
+    return response.json()["revision"]
+
+
+def _choose(client, revision, role, document):
+    """Choose ``document`` as ``train``'s ``role`` and save it; the revision saved."""
+    response = client.post(f"{URL}/authoring/documents/choose", json={
+        "revision": revision, "run": {"variant": "default", "step": "train", "row": "default"},
+        "scope": {"kind": "step"}, "role": role, "document": document,
+    })
+    assert response.status_code == 200, response.text
+    view = response.json()
+    response = client.patch(URL, json={"revision": view["revision"], "files": view["files"]})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _train_problems(folders, revision):
+    plan = folders.read_plan(PROJECT, revision=revision).plan
+    return {problem.path for problem in plan.diagnostics if problem.step == "train"}, plan
+
+
+def test_a_train_with_only_a_model_takes_another_model_and_keeps_its_missing_objective(studio):
+    client, folders = studio
+    snapshot = _command(client, _snapshot(client), {
+        "kind": "duplicate", "family": "documents", "member": "reach-model", "name": "arm",
+    })["snapshot"]
+    revision = _train_reads(client, snapshot, {"model": {"document": "reach-model"}})
+    paths, _ = _train_problems(folders, revision)
+    assert "payload.trial_documents.objective" in paths and "payload.trial_documents" not in paths
+
+    saved = _choose(client, revision, "model", "arm")
+    assert saved["project"]["steps"]["train"]["base"]["inline"]["trial_documents"]["model"] == {"document": "arm"}
+    paths, _ = _train_problems(folders, saved["revision"])
+    assert "payload.trial_documents.objective" in paths and "payload.trial_documents" not in paths
+
+
+def test_a_train_with_only_a_model_is_completed_by_choosing_its_task_and_objective(studio):
+    client, folders = studio
+    revision = _train_reads(client, _snapshot(client), {"model": {"document": "reach-model"}})
+    revision = _choose(client, revision, "task", "task")["revision"]
+    revision = _choose(client, revision, "objective", "objective")["revision"]
+    paths, plan = _train_problems(folders, revision)
+    assert not paths
+    assert "train" in {run.key.step for run in plan.runs}
+
+
+def test_a_wrong_typed_objective_member_is_a_problem_at_that_member(studio):
+    client, folders = studio
+    snapshot = _snapshot(client)
+    objective = deepcopy(snapshot["project"]["documents"]["objective"]["payload"])
+    (term,) = objective["terms"]
+    objective["terms"][term]["window"] = 3
+    revision = _train_reads(client, snapshot, {
+        "model": {"document": "reach-model"}, "task": {"document": "task"}, "objective": objective,
+        "input_bindings": {"task-input": "target_pos"},
+    })
+    paths, _ = _train_problems(folders, revision)
+    assert f"payload.trial_documents.objective.terms.{term}.window" in paths, paths
+    assert "payload.trial_documents" not in paths
+
+
+def test_trial_authoring_does_not_choose_documents(studio):
+    client, _ = studio
+    response = client.post(f"{URL}/authoring/trials", json={
+        "revision": _snapshot(client)["revision"], "run": {"variant": "default", "step": "train", "row": "default"},
+        "change": {"kind": "select_document", "role": "model", "document": "reach-model"},
+    })
+    assert response.status_code == 422, response.text

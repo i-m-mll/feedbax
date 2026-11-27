@@ -9,7 +9,7 @@ import { activate, activateMenuItem, chooseOutlineRow, chooseStepKind, number, p
 import { expectVisibleFocus, scanStudio } from './fixtures/studioAccessibility';
 import { outlineRow } from './fixtures/controls';
 import { sharedModelUsers, thirdModel } from './fixtures/seeds/projectWindowKeyboard';
-import { documentKeys, mappedStep, payloadOf, stepDocuments, stepKeys } from './fixtures/stored';
+import { documentKeys, mappedStep, payloadOf, stepDocuments, stepKeys, submittedFor } from './fixtures/stored';
 
 /** A Task payload without its links, as a new step seeds it. */
 const unlinked = ({ links: _links, ...rest }: StoredTaskDocument) => rest;
@@ -152,8 +152,10 @@ test('authors, checkpoint-resumes and evaluates a subset from one fresh managed 
     expect(admitted.request().postDataJSON()).toMatchObject({ revision, run_keys: keys });
     const submission: StudioJobSubmission = await admitted.json();
     expect(submission.project_id).toBe(saved.project_id);
-    expect(submission.items).toMatchObject(keys.map(() => ({ disposition: 'admitted', job_id: expect.any(String) })));
-    return submission.items;
+    const [{ step }] = keys;
+    const items = submittedFor(submission.items, step);
+    expect(items).toMatchObject(keys.map(() => ({ disposition: 'admitted', job_id: expect.any(String) })));
+    return items;
   }
 
   const results = page.getByRole('tabpanel', { name: 'Results', exact: true });
@@ -167,7 +169,7 @@ test('authors, checkpoint-resumes and evaluates a subset from one fresh managed 
   await expect(runs.getByRole('button', { name: 'Open Run', exact: true })).toBeEnabled();
   await palette(page, 'openRun', 'Open Run');
   const loss = results.getByRole('img', { name: 'Metric train_loss', exact: true });
-  await expect(loss.locator(`line[data-attempt="${initial.job_id}"] title`).first()).toBeAttached({ timeout: jobTimeout });
+  await expect(loss.locator(`path[data-attempt="${initial.job_id}"]`)).toBeAttached({ timeout: jobTimeout });
   const stopping = post(page, '/api/jobs/stop');
   await page.keyboard.press('Meta+Period');
   const stop = await stopping;
@@ -566,7 +568,7 @@ test('the keyboard authors, runs and stops a strict checkpoint continuation and 
   expect(sourceRun.status(), await sourceRun.text()).toBe(202);
   const sourceKeys = sourceRun.request().postDataJSON().run_keys as StudioSavedTrainRuns['rows'][number]['key'][];
   expect(sourceKeys).toHaveLength(2);
-  const producer = (await sourceRun.json() as StudioJobSubmission).items[0].job_id;
+  const producer = submittedFor((await sourceRun.json() as StudioJobSubmission).items, sourceKeys[0].step)[0].job_id;
   await expect(card.locator('[data-status-mark="succeeded"]')).toHaveCount(2, { timeout: jobTimeout });
   await expect(card.locator('[data-status-mark="not_run"]')).toHaveCount(1);
 
@@ -611,12 +613,12 @@ test('the keyboard authors, runs and stops a strict checkpoint continuation and 
   const admitted = await continuation;
   expect(admitted.status(), await admitted.text()).toBe(202);
   expect(admitted.request().postDataJSON().run_keys).toEqual([{ ...sourceKeys[0], step: child }]);
-  const job = (await admitted.json() as StudioJobSubmission).items[0].job_id!;
+  const job = submittedFor((await admitted.json() as StudioJobSubmission).items, child)[0].job_id!;
   await expect(runs.getByRole('button', { name: 'Open Run', exact: true })).toBeEnabled();
   await palette(page, 'openRun', 'Open Run');
   const results = page.getByRole('tabpanel', { name: 'Results', exact: true });
   await expect(results).toBeFocused();
-  await expect(results.getByRole('img', { name: 'Metric train_loss', exact: true }).locator(`line[data-attempt="${job}"] title`).first()).toBeAttached({ timeout: jobTimeout });
+  await expect(results.getByRole('img', { name: 'Metric train_loss', exact: true }).locator(`path[data-attempt="${job}"]`)).toBeAttached({ timeout: jobTimeout });
   const stopped = post(page, '/api/jobs/stop');
   await page.keyboard.press('Meta+Period');
   const stop = await stopped;

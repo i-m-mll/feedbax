@@ -175,7 +175,6 @@ from feedbax.contracts.studio_api import (
     TrainingTrajectoryPayload,
 )
 from feedbax.contracts.base import ParentRef
-from feedbax.contracts.method_checkpoint import TrainMetricUpdate
 from feedbax.contracts.receipt_validity import ReceiptValidity, ValidityAcceptance, ValidityAction
 from feedbax.contracts.jobs import (
     JobError,
@@ -188,6 +187,8 @@ from feedbax.contracts.jobs import (
     StudioJobEvent,
     StudioJobEventHistory,
     StudioTrainMetricHistory,
+    StudioTrainMetricSeries,
+    TrainMetricValue,
     StudioJobResumeRequest,
     StudioJobSnapshot,
     StudioUnreadableJob,
@@ -446,7 +447,6 @@ from feedbax.contracts.studio_project import (
     StudioMemberName,
     StudioMemberNameRequest,
     StudioPresentationWrite,
-    StudioProjectCreateFile,
     StudioProjectCreateFiles,
     StudioProjectDocument,
     StudioProjectExamples,
@@ -481,8 +481,9 @@ from feedbax.contracts.task_document import (
     StoredTaskDocument, TaskDocument,
 )
 from feedbax.contracts.studio_trials import (
+    StudioDocumentChoice, StudioDocumentChoiceRequest,
     StudioRelatePoint, StudioRelatePort, StudioTrialAuthoring, StudioTrialAuthoringRequest,
-    StudioTrialExpressionMenuRequest, StudioTrialRelate,
+    StudioTrialExpressionMenuRequest, StudioTrialRelate, StudioTrialStructureDraw, StudioTrialStructureRequest,
 )
 from feedbax.contracts.studio_checkpoint_rule import StudioCheckpointRuleEdit, StudioCheckpointRuleRequest
 from feedbax.contracts.studio_subset import (
@@ -509,7 +510,7 @@ JOB_MODELS = (
     StudioEventWatermark,
     StudioJobEvent,
     StudioJobEventHistory,
-    TrainMetricUpdate,
+    StudioTrainMetricSeries,
     StudioTrainMetricHistory,
     StudioJobResumeRequest,
     StudioJobSnapshot,
@@ -587,7 +588,11 @@ AUTHORED_CONTRACT_MODELS = (
     StudioLoadedModelImportResult,
     StudioTrialAuthoring,
     StudioTrialAuthoringRequest,
+    StudioDocumentChoiceRequest,
+    StudioDocumentChoice,
     StudioTrialExpressionMenuRequest,
+    StudioTrialStructureRequest,
+    StudioTrialStructureDraw,
     ExpressionPartSite,
     StudioTrialRelate,
     StudioRelatePoint,
@@ -636,7 +641,6 @@ AUTHORED_CONTRACT_MODELS = (
     StudioMemberName,
     StudioMemberNameRequest,
     StudioPresentationWrite,
-    StudioProjectCreateFile,
     StudioProjectCreateFiles,
     StudioProjectDocument,
     StudioProjectExamples,
@@ -1177,6 +1181,8 @@ def ts_type(annotation: Any) -> str:
 
     if annotation is ModelSignalSource:
         return "ModelSignalSource"
+    if annotation is TrainMetricValue:
+        return "TrainMetricValue"
     annotation = _unwrap_annotated(_wire_annotation(annotation))
     if annotation is Any:
         return "unknown"
@@ -1295,6 +1301,8 @@ def zod_schema(
     metadata = _unique_metadata(annotation_metadata + field_metadata)
     if annotation is ModelSignalSource:
         return "ModelSignalSourceSchema"
+    if annotation is TrainMetricValue:
+        return "trainMetricValueSchema"
     annotation = _unwrap_annotated(annotation)
     if annotation is Any:
         return "z.unknown()"
@@ -1501,9 +1509,14 @@ def model_type_hints(model: type[BaseModel]) -> dict[str, Any]:
 def model_dependencies(model: type[BaseModel]) -> tuple[type[BaseModel], ...]:
     """Return Pydantic models referenced by a generated model's fields."""
     dependencies: list[type[BaseModel]] = []
+    visited: dict[int, Any] = {}
 
     def collect(annotation: Any) -> None:
         annotation = _alias_value(_wire_annotation(annotation))
+        # A recursive alias such as TrainMetricValue names itself; each annotation is read once.
+        if id(annotation) in visited:
+            return
+        visited[id(annotation)] = annotation
         if isinstance(annotation, type) and issubclass(annotation, BaseModel):
             if annotation is not model and annotation not in dependencies:
                 dependencies.append(annotation)
@@ -1572,7 +1585,19 @@ def generate() -> str:
         "const jsonArray = z.array(jsonValueSchema);\n"
         "const jsonObject = z.record(jsonString, jsonValueSchema);\n"
         "const invalidJsonValue = z.never({ invalid_type_error: 'Expected a JSON value' });\n"
-        "export type ParamValue = JsonPrimitive | unknown[] | Record<string, unknown>;\n\n"
+        "export type ParamValue = JsonPrimitive | unknown[] | Record<string, unknown>;\n"
+        "export type TrainMetricValue = number | null | TrainMetricValue[];\n"
+        "function isTrainMetricValue(value: unknown): value is TrainMetricValue {\n"
+        "  return value === null || (typeof value === 'number' ? Number.isFinite(value)\n"
+        "    : Array.isArray(value) && value.every(isTrainMetricValue));\n"
+        "}\n"
+        "class TrainMetricValueSchema extends z.ZodType<TrainMetricValue> {\n"
+        "  _parse(input: z.ParseInput): z.ParseReturnType<TrainMetricValue> {\n"
+        "    return isTrainMetricValue(input.data) ? z.OK(input.data) : trainMetricValueRefusal._parse(input);\n"
+        "  }\n"
+        "}\n"
+        "const trainMetricValueSchema: z.ZodType<TrainMetricValue> = new TrainMetricValueSchema({});\n"
+        "const trainMetricValueRefusal: z.ZodType<TrainMetricValue> = z.union([jsonNumber, jsonNull, z.array(trainMetricValueSchema)]);\n\n"
         f"{interfaces}\n\n"
         f"{authored_types}\n\n"
         f"export const acausalReportDefaults = {json.dumps(acausal_report_defaults, indent=2)};\n\n"

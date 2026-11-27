@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 
 import pytest
+from pydantic import ValidationError
 from fastapi.testclient import TestClient
 
 from feedbax.application.project_writer import dump_text_project
@@ -143,6 +144,10 @@ def test_browser_python_seed(action, arguments, registries, tmp_path):
         arguments = (*(() if action.fixed_project else (name,)), *arguments)
         action.command(str(home), *arguments)
         root = AppPaths.resolve(instance_root=home).web / "projects" / name
+        if action.damage is not None:
+            with pytest.raises(ValidationError):
+                _write(registries, read_text_project_snapshot(root))
+            return
     _verify_folder(registries, root)
 
 
@@ -230,7 +235,7 @@ def test_browser_evaluate_expression_argument_survives_repair(tmp_path):
         project_id = snapshot["project_id"]
         route = f"/api/projects/{project_id}"
         for file in files():
-            reply = client.post(f"{route}/files", json={"revision": snapshot["revision"], "file": file})
+            reply = client.post(f"{route}/files", json={"revision": snapshot["revision"], "files": [file]})
             assert reply.status_code == 201, reply.text
             snapshot = reply.json()["snapshot"]
 

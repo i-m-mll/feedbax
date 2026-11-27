@@ -1,5 +1,5 @@
 import type { PipelineMapStepSource } from '@/components/pipeline/StudioPipelineMap';
-import { studioFormat, studioReason } from '@/components/activity/studioVocabulary';
+import { studioFormat, studioName, studioReason } from '@/components/activity/studioVocabulary';
 import type { PlanRunView, PlanView } from '@/features/pipeline/planView';
 import {
   BatchCheckpointSchema, StepReferenceSchema, UnresolvedValueSchema, UpdateRuleSchema,
@@ -257,7 +257,7 @@ export async function createEvaluation(
   if (!domain) throw new Error('Choose managed runs that share a trial-set rule.');
   const trialSet: TrialSet = domain.kind === 'fixed' ? { kind: 'every_condition' } : { kind: 'sample', count: 1 };
   const { id, label } = await editor.nameMember({ kind: 'step', step: 'evaluate' }, projection.revision);
-  await editor.createFile({
+  await editor.createFiles(studioName('newStep'), [{
     kind: 'step', id,
     step: {
       kind: 'evaluate', label,
@@ -268,7 +268,7 @@ export async function createEvaluation(
       inputs: { subject: { step: step.id, ...checkpoint, ...(where && { where }) } },
       sweep: { axes: { subject: { input: 'subject' } } },
     },
-  }, projection.revision);
+  }], projection.revision);
   return id;
 }
 
@@ -300,7 +300,7 @@ export function evaluateSubject(step: Step): AuthoredSubject | undefined {
   for (const reads of ['initial_model', 'loaded_model'] as const) {
     const document = source(subject, reads);
     if (document !== undefined) {
-      return { kind: 'document', reads, document, task: source(inputs.task, 'task'), objective: source(inputs.objective, 'objective') };
+      return { kind: 'document', reads, document, task: source(inputs.task, 'task'), objective: statedObjective(step) };
     }
   }
   const selections = stepSelections(subject);
@@ -309,6 +309,20 @@ export function evaluateSubject(step: Step): AuthoredSubject | undefined {
 
 const documentReference = (kind: SubjectDocumentKind | 'task' | 'objective', document: string) =>
   ({ kind, source: { document } }) as const;
+
+/** The Objective document an Evaluate step states, whatever its subject. */
+export function statedObjective(step: Step): string | undefined {
+  const binding = step.inputs?.objective as { kind?: string; source?: { document?: unknown } } | null | undefined;
+  return binding?.kind === 'objective' && typeof binding.source?.document === 'string' ? binding.source.document : undefined;
+}
+
+/** The edits that make an Evaluate step state Objective `document`, or state none and score as its subject's producer does. */
+export function evaluateObjectiveEdits(step: Step, document: string | undefined): ProjectValueEdit[] {
+  const present = 'objective' in (step.inputs ?? {});
+  if (document === undefined) return present ? [{ op: 'remove', path: '/inputs/objective' }] : [];
+  if (statedObjective(step) === document) return [];
+  return [{ op: present ? 'replace' : 'add', path: '/inputs/objective', value: documentReference('objective', document) }];
+}
 
 /**
  * The edits that point an Evaluate step's subject at `next`. A step subject reads its Task and Objective from the

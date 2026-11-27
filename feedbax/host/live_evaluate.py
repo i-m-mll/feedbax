@@ -11,7 +11,7 @@ from feedbax.persistence.completion import CompletionFileError
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.jobs import JobReceipt, StudioEvaluationCheckpoint, StudioEvaluationObjectiveSeries
 from feedbax.contracts.objective_document import ObjectiveDocument
-from feedbax.contracts.rollout import RolloutParameters, rollout_objective_sha256, rollout_semantics
+from feedbax.contracts.rollout import RolloutParameters, resolve_trial_ids, rollout_objective_sha256, rollout_semantics
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.canonical_evaluate import _objective_points
 from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
@@ -174,7 +174,8 @@ def live_objective_series(
         raise ValueError("Live objective gaps overlap accepted observations.")
 
     launches: dict[str, BoundStudioTrainingJobInput] = {}
-    semantics: dict[bytes, tuple[str, str]] = {}
+    semantics: dict[bytes, tuple[str, str, tuple[str, ...]]] = {}
+    trials = ()
     roots = read_active_roots(store, tuple(selected.point.root_id for selected, _ in scored)) if scored else ()
     for (selected, result), root in zip(scored, roots, strict=True):
         point = selected.point
@@ -195,15 +196,18 @@ def live_objective_series(
             raise ValueError("Live objective differs from its bound Train request.")
         identity = canonical_json_v2_bytes(source.model_dump(mode="json", exclude={"resume"}))
         if identity not in semantics:
-            semantics[identity] = _unchanged_rollout_semantics(source)
-        model, task = semantics[identity]
+            semantics[identity] = _unchanged_rollout_semantics(source, params)
+        model, task, selected_trials = semantics[identity]
+        if trials and trials != selected_trials:
+            raise ValueError("Live objectives use different trial selections.")
+        trials = selected_trials
         member = result.member
         if (
             (member.model, member.task, result.objective) != (model, task, objective_hash)
             or member.model_tree != read_method_checkpoint_manifest(
                 checkpoint.checkpoint_root, pointer,
             ).model.tree.descriptor.sha256
-            or member.coordinate != update or member.trials != params.trials
+            or member.coordinate != update or member.trials != trials
         ):
             raise ValueError("Live objective differs from its resolved scientific inputs.")
         subject = StudioEvaluationCheckpoint(
@@ -217,24 +221,27 @@ def live_objective_series(
                 dataset.descriptor.schema_id != params.states_schema
                 or dataset.data("update").tolist() != [update]
                 or dataset.data("condition").tolist() != [condition]
-                or dataset.data("trial").tolist() != list(params.trials)
+                or dataset.data("trial").tolist() != list(trials)
             ):
                 raise ValueError("Live objective dataset differs from its authored axes.")
-            (numeric,) = _objective_points(dataset, [subject], objective, len(params.trials))
+            (numeric,) = _objective_points(dataset, [subject], objective, len(trials))
             if numeric.total != result.total:
                 raise ValueError("Live objective total differs from its accepted dataset.")
             points.append(numeric)
     return StudioEvaluationObjectiveSeries(
         job_id=job_id, request_id=request_id, receipt=None, lineage=observation.lineage,
-        condition=condition if points else None, trials=list(params.trials), seed=params.seed,
+        condition=condition if points else None, trials=list(trials), seed=params.seed,
         objective=objective_hash, requested=requested, points=points, gaps=list(observation.gaps),
     )
 
 
-def _unchanged_rollout_semantics(source: BoundStudioTrainingJobInput) -> tuple[str, str]:
+def _unchanged_rollout_semantics(
+    source: BoundStudioTrainingJobInput, params: RolloutParameters,
+) -> tuple[str, str, tuple[str, ...]]:
     from feedbax.compiler.graph import resolve_graph_schedule
     from feedbax.application.composition import load_application
     from feedbax.persistence.canonical_train import _resolve_trial, resolve_training_request_binding
+    from feedbax.tasks.document import DocumentTask
 
     registry = load_application().bundle
     resolved = resolve_training_request_binding(source, registries=registry)
@@ -244,4 +251,9 @@ def _unchanged_rollout_semantics(source: BoundStudioTrainingJobInput) -> tuple[s
         trial = _resolve_trial(documents.product_documents(), registry)
     graph = trial.graph.graph
     _, key_schedule = resolve_graph_schedule(graph)
-    return rollout_semantics(graph, key_schedule, trial.task_source, trial.execution.input_bindings, {})
+    task = trial.execution.task
+    cohort = task if isinstance(task, DocumentTask) else trial.task_source
+    trials = resolve_trial_ids(params.trial_set, cohort, python_conditions=task.condition_ids)
+    assert isinstance(trials, tuple)
+    model, effective = rollout_semantics(graph, key_schedule, trial.task_source, trial.execution.input_bindings, {})
+    return model, effective, trials

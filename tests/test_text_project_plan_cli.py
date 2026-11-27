@@ -197,7 +197,7 @@ def test_cli_review_locates_derived_trials_and_addressed_model_field(tmp_path, c
         "name": project["documents"][changed]["label"],
     }
     evaluation = review["evaluate"]
-    assert evaluation["path"] == "payload.params.trials.0"
+    assert evaluation["path"] == "payload.params.trial_set.ids.0"
     assert evaluation["before_source"] == evaluation["after_source"] == {
         "kind": "step", "key": "evaluate", "step": "evaluate", "path": "/base/inline/params/trial_set/ids/0",
         "name": evaluate["label"],

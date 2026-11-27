@@ -19,9 +19,9 @@ class StudioOrigin:
     every cross-origin request, on every request that is not a GET or HEAD, and on every WebSocket handshake.
     """
 
-    def __init__(self, app: ASGIApp, *, frontend_port: int) -> None:
+    def __init__(self, app: ASGIApp, *, origins: frozenset[str]) -> None:
         self.app = app
-        self.origins = frozenset(f"http://{name}:{frontend_port}" for name in ("localhost", "127.0.0.1"))
+        self.origins = origins
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] in ("http", "websocket"):
@@ -43,3 +43,8 @@ def _loopback(host: str | None) -> bool:
         return urlsplit(f"//{host}").hostname in LOOPBACK_NAMES
     except ValueError:
         return False
+
+
+def frontend_origins(port: int) -> frozenset[str]:
+    """The origins of a Studio frontend served on loopback ``port``."""
+    return frozenset(f"http://{name}:{port}" for name in ("localhost", "127.0.0.1"))

@@ -1,24 +1,30 @@
-"""Immutable NDJSON deltas of a Train request's checkpointed metric history."""
+"""Checkpoint-owned arrays of exact method-authored Train metrics."""
 
-from collections.abc import Callable, Iterator
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
-from hashlib import sha256
-from io import BytesIO
 from math import fsum, isfinite
-import json
-import os
-from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, cast
+
+import numpy as np
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.effective_success import Success, read_effective_request, success_content_ref
-from feedbax.contracts.request_refs import ConditionalProduct, RequestId
+from feedbax.contracts.base import ArtifactRef
+from feedbax.contracts.canonical_json import canonical_json_v2_bytes
+from feedbax.contracts.effective_success import Product, Success, read_effective_request, success_content_ref
+from feedbax.contracts.manifest import TrainingRunManifest
+from feedbax.contracts.method_checkpoint import (
+    TRAIN_METRIC_HISTORY_MEDIA_TYPE, TRAIN_METRIC_HISTORY_NAME, TrainMetricPrefix,
+)
+from feedbax.contracts.request_refs import ConditionalProduct, ContentRef, RequestId
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
 from feedbax.contracts.run_rule import metric_condition_holds
-from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.method_checkpoint import TrainMetricPrefix, TrainMetricUpdate
-from feedbax.contracts.strict_json import strict_json_loads
+from feedbax.persistence.array_container import decode_array_container, encode_array_container
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+
+MetricPath = tuple[str, ...]
+MetricArrays = dict[MetricPath, np.ndarray]
 
 
 @dataclass(frozen=True)
@@ -27,105 +33,147 @@ class MetricHistory:
 
     @property
     def references(self) -> tuple[ContentObjectRef, ...]:
-        return tuple(item for ref, chunk in self.chunks for item in (ref, chunk.rows))
+        return tuple(item for ref, node in self.chunks for item in (ref, node.container))
+
+
+def _read_node(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, completed: int | None) -> TrainMetricPrefix:
+    raw = store.get_object(ref)
+    node = TrainMetricPrefix.model_validate_json(raw)
+    if (
+        (completed is not None and node.end_inclusive != completed)
+        or raw != canonical_json_v2_bytes(node.model_dump(mode="json"))
+    ):
+        raise ValueError("Train metric prefix differs from its exact checkpoint coordinate")
+    return node
 
 
 def read_metric_prefix(
-    store: ImmutableArtifactBlobProvider, ref: ContentObjectRef | None, *, completed: int, origin: int | None = None,
+    store: ImmutableArtifactBlobProvider, ref: ContentObjectRef | None, *,
+    completed: int | None = None, origin: int | None = None,
 ) -> MetricHistory:
     reverse = []
-    coordinate = completed
     while ref is not None:
-        raw = store.get_object(ref)
-        node = TrainMetricPrefix.model_validate_json(raw)
-        if node.end_inclusive != coordinate or raw != canonical_json_v2_bytes(node.model_dump(mode="json")):
-            raise ValueError("Train metric prefix differs from its exact checkpoint coordinate")
+        node = _read_node(store, ref, completed)
         reverse.append((ref, node))
-        coordinate, ref = node.start_exclusive, node.previous
-    if origin is not None and origin != coordinate:
+        completed, ref = node.start_exclusive, node.previous
+    if origin is not None and origin != completed:
         raise ValueError("Train metric prefix does not cover its request's initial clock")
     return MetricHistory(tuple(reversed(reverse)))
 
 
-def _rows(
-    store: ImmutableArtifactBlobProvider, node: TrainMetricPrefix,
-) -> Iterator[tuple[bytes, dict[str, Any]]]:
-    with store.open_owned_object(node.rows) as path, path.open("rb") as stream:
-        expected = node.start_exclusive + 1
-        for line in stream:
-            value = strict_json_loads(line)
-            if (
-                not line.endswith(b"\n") or not isinstance(value, dict)
-                or type(value.get("update")) is not int or value["update"] != expected
-                or not isinstance(value.get("metrics"), dict) or expected > node.end_inclusive
-            ):
-                raise ValueError("Train metric chunk has a missing, repeated, or invalid row")
-            yield line, value["metrics"]
-            expected += 1
-        if expected != node.end_inclusive + 1:
-            raise ValueError("Train metric chunk does not reach its exact checkpoint")
+def _metric_layout(arrays: MetricArrays) -> dict[MetricPath, tuple[np.dtype, tuple[int, ...]]]:
+    return {path: (array.dtype, array.shape[1:]) for path, array in arrays.items()}
 
 
-def latest_metrics(store: ImmutableArtifactBlobProvider, history: MetricHistory) -> dict[str, Any]:
-    result = {}
-    if history.chunks:
-        for _, result in _rows(store, history.chunks[-1][1]):
-            pass
-    return result
+def _read_segment(store: ImmutableArtifactBlobProvider, node: TrainMetricPrefix) -> MetricArrays:
+    decoded = decode_array_container(
+        store.get_object(node.container), expected_descriptor_sha256=node.descriptor_sha256,
+    )
+    metadata = decoded.descriptor.metadata
+    if not isinstance(metadata, list):
+        raise ValueError("Invalid Train metric paths")
+    paths = []
+    for path in metadata:
+        if not isinstance(path, list) or not path or any(not isinstance(key, str) for key in path):
+            raise ValueError("Invalid Train metric path")
+        paths.append(tuple(cast(list[str], path)))
+    if paths != sorted(set(paths)) or any(
+        previous == following[:len(previous)] for previous, following in zip(paths, paths[1:])
+    ):
+        raise ValueError("Train metric paths must name distinct, ordered leaves")
+    names = [str(index) for index in range(len(paths))]
+    if decoded.tensors.keys() != set(names):
+        raise ValueError("Train metric paths differ from the array container")
+    arrays = {path: decoded.tensors[name] for path, name in zip(paths, names, strict=True)}
+    count = node.end_inclusive - node.start_exclusive
+    if any(not array.ndim or len(array) != count or array.dtype.kind not in "biuf" for array in arrays.values()):
+        raise ValueError("Train metric arrays differ from their checkpoint coordinates or have a non-real dtype")
+    return arrays
 
 
-def _train_metrics_ref(success: Success) -> ContentObjectRef:
-    if len(held := success.products.get("metrics", ())) != 1:
-        raise ValueError("The exact Train receipt has no final metric history.")
-    (product,) = held
-    if product.name != "updates" or product.content.media_type != "application/x-ndjson" or product.content.tree:
-        raise ValueError("The exact Train receipt has no final metric history.")
+def metric_segments(store: ImmutableArtifactBlobProvider, history: MetricHistory) -> Iterator[MetricArrays]:
+    layout = None
+    for _, node in history.chunks:
+        arrays = _read_segment(store, node)
+        segment_layout = _metric_layout(arrays)
+        if layout is not None and layout != segment_layout:
+            raise ValueError("Train metric paths, dtypes or shapes changed between checkpoints")
+        layout = segment_layout
+        yield arrays
+
+
+def metric_tree(values: Mapping[MetricPath, Any]) -> dict[str, Any]:
+    tree: dict[str, Any] = {}
+    for path, value in values.items():
+        branch = tree
+        for key in path[:-1]:
+            branch = branch.setdefault(key, {})
+        branch[path[-1]] = value
+    return tree
+
+
+def _json_value(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_json_value(item) for item in value]
+    return None if type(value) is float and not isfinite(value) else value
+
+
+def summary_metrics(arrays: MetricArrays) -> dict[str, Any]:
+    return metric_tree({path: _json_value(array[-1].tolist()) for path, array in arrays.items()})
+
+
+def read_last_train_metrics(
+    store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, *, completed: int,
+) -> tuple[dict[str, Any], tuple[ContentObjectRef, ContentObjectRef]]:
+    node = _read_node(store, ref, completed)
+    return summary_metrics(_read_segment(store, node)), (ref, node.container)
+
+
+def train_metric_artifact(ref: ContentObjectRef, replicas: tuple[str, ...]) -> ArtifactRef:
+    return ArtifactRef(
+        role="training_metrics", logical_name=TRAIN_METRIC_HISTORY_NAME,
+        media_type=TRAIN_METRIC_HISTORY_MEDIA_TYPE, storage_backend="feedbax-cas",
+        sha256=ref.sha256, size_bytes=ref.size_bytes, metadata={"replicas": replicas},
+    )
+
+
+def manifest_metric_history(manifest: TrainingRunManifest) -> tuple[ContentObjectRef, int] | None:
+    records = [artifact for artifact in manifest.artifacts if artifact.role == "training_metrics"]
+    if not records:
+        return None
+    (artifact,) = records
+    replicas = artifact.metadata.get("replicas")
+    if (
+        artifact.media_type != TRAIN_METRIC_HISTORY_MEDIA_TYPE or artifact.logical_name != TRAIN_METRIC_HISTORY_NAME
+        or artifact.storage_backend != "feedbax-cas" or artifact.uri is not None
+        or artifact.sha256 is None or artifact.size_bytes is None
+        or not isinstance(replicas, (list, tuple)) or not replicas
+        or any(not isinstance(replica, str) or not replica for replica in replicas)
+    ):
+        raise ValueError("Train receipt has no supported metric history in the Store")
+    return ContentObjectRef((artifact.sha256, artifact.size_bytes)), len(replicas)
+
+
+def train_metric_product(ref: ContentObjectRef) -> Product:
+    return Product(name=TRAIN_METRIC_HISTORY_NAME, content=ContentRef(
+        sha256=ref.sha256, size=ref.size_bytes, media_type=TRAIN_METRIC_HISTORY_MEDIA_TYPE,
+    ))
+
+
+def metric_product_prefix(product: Product) -> ContentObjectRef:
+    if (
+        product.name != TRAIN_METRIC_HISTORY_NAME or product.content.media_type != TRAIN_METRIC_HISTORY_MEDIA_TYPE
+        or product.content.tree or product.descriptor is not None
+    ):
+        raise ValueError("The exact Train receipt has no supported metric history")
     ref = success_content_ref(product.content)
     assert isinstance(ref, ContentObjectRef)
     return ref
 
 
-def read_train_metric_updates(store: ImmutableArtifactBlobProvider, success: Success) -> list[TrainMetricUpdate]:
-    """Verify and decode the per-update history owned by a completed Train receipt."""
-    if success.continuation is None:
-        raise ValueError("The exact Train receipt has no final update coordinate.")
-    raw = store.get_object(_train_metrics_ref(success))
-    if not raw.endswith(b"\n"):
-        raise ValueError("The final Train metric row is incomplete.")
-    updates = [TrainMetricUpdate.model_validate(strict_json_loads(line)) for line in BytesIO(raw)]
-    clock = success.continuation.clock
-    if (
-        len(updates) != clock.completed_updates - clock.segment_start
-        or any(row.update != expected for expected, row in enumerate(updates, clock.segment_start + 1))
-    ):
-        raise ValueError("Train metric rows do not reach the accepted checkpoint in update order.")
-    return updates
-
-
-def _last_metric_row(store: ImmutableArtifactBlobProvider, success: Success) -> dict[str, Any]:
-    if success.continuation is None:
-        raise ValueError("The exact Train receipt has no final metric history.")
-    ref = _train_metrics_ref(success)
-    with store.open_owned_object(ref) as path, path.open("rb") as stream:
-        end = stream.seek(0, os.SEEK_END)
-        if end < 2 or stream.seek(end - 1) != end - 1 or stream.read(1) != b"\n":
-            raise ValueError("The final Train metric row is incomplete.")
-        offset = end - 1
-        blocks = []
-        while offset:
-            start = max(0, offset - 8192)
-            stream.seek(start)
-            block = stream.read(offset - start)
-            if (separator := block.rfind(b"\n")) >= 0:
-                blocks.append(block[separator + 1:])
-                break
-            blocks.append(block)
-            offset = start
-    row = strict_json_loads(b"".join(reversed(blocks)))
-    update = success.continuation.clock.completed_updates
-    if not isinstance(row, dict) or row.get("update") != update or not isinstance(row.get("metrics"), dict):
-        raise ValueError("The final Train metric row differs from the accepted checkpoint.")
-    return row["metrics"]
+def train_metrics_ref(success: Success) -> ContentObjectRef:
+    (product,) = success.products.get("metrics", ())
+    return metric_product_prefix(product)
 
 
 def finite_final_metric(value: Any, replicas: int, name: str) -> float:
@@ -144,10 +192,11 @@ def read_final_train_metrics(
     store: ImmutableArtifactBlobProvider, success: Success, request: RequestId,
 ) -> Callable[[str], float]:
     """Read finite metric scalars from the exact Train request's committed final update."""
-    if success.request.id != request:
-        raise ValueError("Metric condition names a different Train request.")
-    metrics = _last_metric_row(store, success)
-
+    if success.request.id != request or success.continuation is None:
+        raise ValueError("Metric condition requires the exact Train request and final checkpoint")
+    metrics, _ = read_last_train_metrics(
+        store, train_metrics_ref(success), completed=success.continuation.clock.completed_updates,
+    )
     decoded = read_effective_request(success, store.get_object)
     if not isinstance(decoded.spec, DocumentTrainingRequestSpec):
         raise ValueError("Metric condition requires a document Train request.")
@@ -161,50 +210,60 @@ def passes_final_metric_condition(
     return metric_condition_holds(reference.conditions, read_final_train_metrics(store, success, reference.request_id))
 
 
-def materialize_metrics(store: ImmutableArtifactBlobProvider, history: MetricHistory, path: Path) -> None:
-    if history.chunks:
-        with path.open("xb") as stream:
-            for _, node in history.chunks:
-                for line, _ in _rows(store, node):
-                    stream.write(line)
-            stream.flush()
-            os.fsync(stream.fileno())
+def _metric_arrays(metrics: Mapping[str, Any], replicas: int, path: MetricPath = ()) -> Iterator[tuple[MetricPath, np.ndarray]]:
+    for key in sorted(metrics):
+        value = metrics[key]
+        branch = (*path, key)
+        if isinstance(value, Mapping):
+            yield from _metric_arrays(value, replicas, branch)
+        else:
+            array = np.asarray(value)
+            if array.ndim < 2 or array.shape[1] != replicas:
+                raise ValueError(f"Train metric {branch!r} lacks the declared replica axis")
+            yield branch, array[:, 0] if replicas == 1 else array
 
 
 class MetricDelta:
-    def __init__(
-        self, stream: BinaryIO, path: Path, *, start: int, previous: ContentObjectRef | None,
-    ) -> None:
-        self.stream = stream
-        self.path = path
+    def __init__(self, *, start: int, previous: ContentObjectRef | None, inherited: MetricArrays) -> None:
         self.previous = previous
         self.start = self.completed = start
-        self._hasher = sha256()
+        self._layout = _metric_layout(inherited) if previous is not None else None
+        self._blocks: list[MetricArrays] = []
 
-    def write(self, update: int, metrics: dict[str, Any]) -> None:
-        if update != self.completed + 1:
-            raise ValueError("Train metric history must advance one committed update at a time")
-        row = (json.dumps({"update": update, "metrics": metrics}, allow_nan=False) + "\n").encode()
-        self.stream.write(row)
-        self._hasher.update(row)
-        self.completed = update
+    def write(self, start: int, end: int, metrics: Mapping[str, Any], *, replicas: int) -> MetricArrays:
+        arrays = dict(_metric_arrays(metrics, replicas))
+        if start != self.completed or end < start or any(len(array) != end - start for array in arrays.values()):
+            raise ValueError("Train metric block differs from its committed update coordinates")
+        if end > start:
+            layout = _metric_layout(arrays)
+            if self._layout is not None and self._layout != layout:
+                raise ValueError("Train metric paths, dtypes or shapes changed between blocks")
+            self._layout = layout
+            self._blocks.append(arrays)
+            self.completed = end
+        return arrays
 
     def checkpoint(
         self, store: ImmutableArtifactBlobProvider, completed: int,
     ) -> tuple[ContentObjectRef | None, tuple[ContentObjectRef, ...]]:
         if self.completed != completed:
-            raise ValueError("Train checkpoint clock differs from its recorded metric rows")
+            raise ValueError("Train checkpoint clock differs from its recorded metric arrays")
         if self.completed == self.start:
             return self.previous, ()
-        self.stream.flush()
-        rows = store._store_file(self.path, sha256=self._hasher.hexdigest(), size_bytes=self.stream.tell())
+        encoded = encode_array_container(
+            {
+                str(index): np.concatenate([block[path] for block in self._blocks])
+                for index, path in enumerate(self._blocks[0])
+            },
+            metadata=[list(path) for path in self._blocks[0]],
+        )
+        container = store.store_object(encoded.data)
         node = TrainMetricPrefix(
-            start_exclusive=self.start, end_inclusive=self.completed, rows=rows, previous=self.previous,
+            start_exclusive=self.start, end_inclusive=completed, container=container,
+            descriptor_sha256=encoded.descriptor_sha256, previous=self.previous,
         )
         ref = store.store_object(canonical_json_v2_bytes(node.model_dump(mode="json")))
         self.previous = ref
         self.start = completed
-        self.stream.seek(0)
-        self.stream.truncate()
-        self._hasher = sha256()
-        return ref, (ref, rows)
+        self._blocks.clear()
+        return ref, (ref, container)

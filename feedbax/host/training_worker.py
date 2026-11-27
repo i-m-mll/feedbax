@@ -5,13 +5,13 @@ from __future__ import annotations
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from hashlib import sha256
+from math import isfinite
 import json
 import os
 import time
 import traceback
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from feedbax.training.methods import TrainingState
     from feedbax.host.model_checkpoint import SemanticModelWriter
     from feedbax.training.train_driver import TrainSchedule
+    from feedbax.persistence.train_metrics import MetricArrays
 
 
 _warm_registries: ApplicationRegistryBundle | None = None
@@ -70,51 +71,25 @@ class _MetricReduction:
         self.last = value
 
 
-_MetricReductions = dict[str, Any]
-"""Each metric's reduction: a `_MetricReduction` per number, mirroring the metric's mappings and lists."""
-
-
-def _accumulate_metric(reduction: Any, value: Any, name: str) -> Any:
-    if isinstance(value, Mapping):
-        if reduction is None:
-            reduction = {}
-        if not isinstance(reduction, dict):
-            raise ValueError(f"Studio metric {name!r} changed structure")
-        for key, item in value.items():
-            reduction[key] = _accumulate_metric(reduction.get(key), item, f"{name}.{key}")
-    elif isinstance(value, list):
+def _accumulate_metric(reduction: Any, value: Any) -> Any:
+    if isinstance(value, list):
         if reduction is None:
             reduction = [None] * len(value)
-        if not isinstance(reduction, list) or len(reduction) != len(value):
-            raise ValueError(f"Studio metric {name!r} changed structure")
         for index, item in enumerate(value):
-            reduction[index] = _accumulate_metric(reduction[index], item, f"{name}[{index}]")
-    elif type(value) in (int, float):
+            reduction[index] = _accumulate_metric(reduction[index], item)
+    elif type(value) in (int, float) and isfinite(value):
         if reduction is None:
             return _MetricReduction(1, value, value, value, value)
-        if not isinstance(reduction, _MetricReduction):
-            raise ValueError(f"Studio metric {name!r} changed structure")
         reduction.add(value)
     return reduction
-
-
-def _accumulate_metrics(reductions: _MetricReductions, metrics: Mapping[str, Any]) -> None:
-    for name, value in metrics.items():
-        reductions[name] = _accumulate_metric(reductions.get(name), value, name)
 
 
 def _serialize_reduction(reduction: Any) -> Any:
     if isinstance(reduction, _MetricReduction):
         return asdict(reduction)
-    if isinstance(reduction, dict):
-        return {name: _serialize_reduction(item) for name, item in reduction.items()}
     if isinstance(reduction, list):
         return [_serialize_reduction(item) for item in reduction]
     return None
-
-
-def _serialize_reductions(reductions: _MetricReductions) -> dict[str, Any]:
-    return {name: _serialize_reduction(reduction) for name, reduction in reductions.items()}
 
 
 class _Events:
@@ -430,12 +405,11 @@ def _prepare_train(
 def _run(
     events: _Events, *, job_id: str, input_path: Path, stop_file: Path, recovery_views: ExitStack,
 ) -> _Result:
-    from math import isfinite
 
     import jax.random as jr
 
     from feedbax._atomic import write_bytes_atomic
-    from feedbax.contracts.base import ArtifactRef, Provenance, sha256_file, utc_now
+    from feedbax.contracts.base import Provenance, sha256_file, utc_now
     from feedbax.contracts.canonical_json import canonical_json_v2_bytes
     from feedbax.contracts.effective_success import RequestObject
     from feedbax.contracts.manifest import (
@@ -459,7 +433,9 @@ def _run(
     from feedbax.persistence.method_checkpoint import (
         bind_method_checkpoint_content, materialize_checkpoint_content,
     )
-    from feedbax.persistence.train_metrics import MetricDelta, latest_metrics as read_latest_metrics, materialize_metrics, read_metric_prefix
+    from feedbax.persistence.train_metrics import (
+        MetricDelta, metric_segments, metric_tree, read_metric_prefix, summary_metrics, train_metric_artifact,
+    )
     from feedbax.runtime._graph_key_schedule import derive_key
     from feedbax.persistence.canonical_train import (
         BoundStudioTrainingJobInput, PinnedTrainCheckpoint, StoredTrainBinding, read_collected_train_job,
@@ -563,8 +539,8 @@ def _run(
     manifest_path = canonical_manifest_path("TrainingRunManifest", manifest_id, root=manifest_root)
     checkpoints = []
     checkpoint_proofs: dict[str, tuple[ContentTreeRef | None, ContentObjectRef | None]] = {}
-    latest_metrics = {}
-    history = checkpoint_root / "metrics.jsonl"
+    latest_metric_arrays: MetricArrays = {}
+    metric_prefix = None
     method_provenance = asdict(method.source) | {"key": method.key}
     provenance = {"method": method_provenance, "request_id": launch.request_id, "binding_sha256": binding_sha256}
     if launch.checkpoint_input is not None:
@@ -580,20 +556,13 @@ def _run(
             terminal = checkpoint_reference(resume)
             inherited = InheritedTerminalCheckpoint(checkpoint=terminal)
         committed = [checkpoint_reference(checkpoint) for checkpoint in checkpoints]
-        metrics = []
-        if history.is_file() and history.stat().st_size:
-            metrics = [ArtifactRef(
-                role="training_metrics", logical_name="updates", media_type="application/x-ndjson",
-                sha256=sha256_file(history), size_bytes=history.stat().st_size,
-                uri=history.relative_to(manifest_root).as_posix(),
-                metadata={"replicas": replica_ids},
-            )]
         write_manifest(TrainingRunManifest(
             id=manifest_id, job_id=job_id, status=status, completed_batches=events.completed_updates,
             completed_at=utc_now(), stopped=status != "completed",
             failure_kind="nan_guard" if kind == "diverged" else None,
-            checkpoint_custody=committed, artifacts=metrics,
-            summary_metrics=latest_metrics, metadata={"error": error} if error else {},
+            checkpoint_custody=committed,
+            artifacts=[train_metric_artifact(metric_prefix, replica_ids)] if metric_prefix is not None else [],
+            summary_metrics=summary_metrics(latest_metric_arrays), metadata={"error": error} if error else {},
             provenance=Provenance(metadata=provenance),
             inherited_terminal_checkpoint=inherited,
             terminal_certification=TrainingRunCertification(
@@ -624,7 +593,8 @@ def _run(
             store, metric_prefix, completed=completed, origin=prepared.clock.segment_start,
         )
         inherited_refs = inherited_metrics.references
-        latest_metrics = read_latest_metrics(store, inherited_metrics)
+        for latest_metric_arrays in metric_segments(store, inherited_metrics):
+            pass
         replay_checkpoint = None
         if producer is not None:
             if resume is not None:
@@ -661,7 +631,7 @@ def _run(
         events.phase("running")
         events.append("progress", {
             "completed_updates": completed, "total_updates": target, "elapsed_seconds": events.elapsed(),
-            "metrics": latest_metrics,
+            "metrics": summary_metrics(latest_metric_arrays),
         })
         evaluate_checkpoint = None
         if "FEEDBAX_HOST_LIVE_EVALUATE" in os.environ:
@@ -675,25 +645,30 @@ def _run(
                 events.append("live_evaluate_error", _error(error, "live_evaluate"), sync=True)
 
         reduction_start = start_boundary
-        reductions: _MetricReductions = {}
+        pending: list[MetricArrays] = []
         last_progress = float("-inf")
         last_frame = -1
-        pending = False
 
         def publish_progress() -> None:
-            nonlocal pending, last_progress, reduction_start
+            nonlocal last_progress, reduction_start
             if pending:
                 last_progress = events.elapsed()
+                reductions = {}
+                for arrays in pending:
+                    for path, array in arrays.items():
+                        reduction = reductions.get(path)
+                        for value in array.tolist():
+                            reduction = _accumulate_metric(reduction, value)
+                        reductions[path] = reduction
                 events.append("progress", {
                     "completed_updates": completed, "total_updates": target,
-                    "elapsed_seconds": last_progress, "metrics": latest_metrics,
+                    "elapsed_seconds": last_progress, "metrics": summary_metrics(latest_metric_arrays),
                     "metric_interval": {
                         "start_exclusive": reduction_start, "end_inclusive": completed,
-                        "metrics": _serialize_reductions(reductions),
+                        "metrics": metric_tree({path: _serialize_reduction(value) for path, value in reductions.items()}),
                     },
                 })
-                pending = False
-                reductions.clear()
+                pending.clear()
                 reduction_start = completed
 
         def publish_checkpoint(delta: MetricDelta, *, final: bool) -> None:
@@ -741,57 +716,37 @@ def _run(
             }})
             last_frame = completed
 
-        def metric_value(value):
-            if isinstance(value, list):
-                return [metric_value(item) for item in value]
-            return None if type(value) is float and not isfinite(value) else value
+        delta = MetricDelta(start=completed, previous=metric_prefix, inherited=latest_metric_arrays)
 
-        def metrics_at(metrics, index):
-            if isinstance(metrics, Mapping):
-                return {name: metrics_at(value, index) for name, value in metrics.items()}
-            value = metrics[index, 0] if config.replicates == 1 else metrics[index]
-            return metric_value(value.tolist())
-
-        with TemporaryDirectory(prefix=".metrics-", dir=checkpoint_root) as scratch, (
-            chunk_path := Path(scratch) / "updates.jsonl"
-        ).open("xb") as stream:
-            delta = MetricDelta(stream, chunk_path, start=completed, previous=metric_prefix)
-
-            def record_block(block, batch) -> None:
-                nonlocal state, completed, latest_metrics, pending
-                state, completed = batch.state, batch.completed
-                events.completed_updates = completed
-                capture.prefix.record(block, batch)
-                for offset in range(completed - block.completed):
-                    latest_metrics = metrics_at(batch.metrics, offset)
-                    _accumulate_metrics(reductions, latest_metrics)
-                    delta.write(block.completed + offset + 1, latest_metrics)
-                    pending = True
-                if pending and events.elapsed() - last_progress >= 0.4:
+        def record_block(block, batch) -> None:
+            nonlocal state, completed, latest_metric_arrays
+            state, completed = batch.state, batch.completed
+            events.completed_updates = completed
+            capture.prefix.record(block, batch)
+            if completed > block.completed:
+                latest_metric_arrays = delta.write(block.completed, completed, batch.metrics, replicas=config.replicates)
+                pending.append(latest_metric_arrays)
+                if events.elapsed() - last_progress >= 0.4:
                     publish_progress()
 
-            def commit_checkpoint(final: bool) -> None:
-                publish_checkpoint(delta, final=final)
-                publish_frame()
+        def commit_checkpoint(final: bool) -> None:
+            publish_checkpoint(delta, final=final)
+            publish_frame()
 
-            def run_numerical_block(current, block):
-                with numerical_work():
-                    return loop.run_block(current, completed=block.completed, count=block.count)
+        def run_numerical_block(current, block):
+            with numerical_work():
+                return loop.run_block(current, completed=block.completed, count=block.count)
 
-            progress = drive_train(
-                prepared.schedule, state,
-                step=run_numerical_block,
-                record=record_block, checkpoint=commit_checkpoint, should_stop=stop_file.exists,
-            )
+        progress = drive_train(
+            prepared.schedule, state,
+            step=run_numerical_block,
+            record=record_block, checkpoint=commit_checkpoint, should_stop=stop_file.exists,
+        )
 
         events.phase("finalizing")
         publish_progress()
         if progress.rejected:
             raise FloatingPointError("A training update produced non-finite state and was not committed.")
-        metric_history = read_metric_prefix(
-            store, metric_prefix, completed=completed, origin=prepared.clock.segment_start,
-        )
-        materialize_metrics(store, metric_history, history)
         if progress.stopped:
             stopped_receipt = finish_manifest("cancelled")
             try:
@@ -799,9 +754,9 @@ def _run(
 
                 custody = []
                 for checkpoint in checkpoints:
-                    validity, metrics_prefix = checkpoint_proofs[checkpoint.pointer.transaction_id]
+                    validity, saved_metric_prefix = checkpoint_proofs[checkpoint.pointer.transaction_id]
                     custody.append(TrainJobCheckpoint(
-                        pointer=checkpoint.pointer, validity=validity, metrics_prefix=metrics_prefix,
+                        pointer=checkpoint.pointer, validity=validity, metrics_prefix=saved_metric_prefix,
                         content=bind_method_checkpoint_content(checkpoint.checkpoint_root, checkpoint.pointer, store, model_store=store),
                     ).model_dump(mode="json"))
                 staged = store.store_object(canonical_json_v2_bytes(custody))

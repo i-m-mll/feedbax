@@ -9,15 +9,22 @@ import pytest
 from pydantic import BaseModel
 
 from feedbax.application.composition import load_application
-from feedbax.contracts.loaded_model import ImportedModelSource, encode_imported_model_document
+from feedbax.compiler.model_document import lower_model_document
+from feedbax.compiler.set_fields import lower_trial_sets
+from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID, ImportedModelSource, encode_imported_model_document
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.model_input import encode_document_input
-from feedbax.contracts.project import Project
+from feedbax.contracts.project import DocumentReference, LoadedModelDocument, Project, RootDocument
+from feedbax.contracts.project_resolution import BaseReaders
+from feedbax.contracts.project_sweep import TrialSetField
 from feedbax.contracts.effective_success import Product
+from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_refs import ContentRef
-from feedbax.contracts.rollout import RolloutParameters
+from feedbax.contracts.request_specs import DocumentTrainingRequestSpec, EvaluationRequestSpec
+from feedbax.contracts.rollout import CannotRun, RolloutParameters
+from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.task_document import StoredTaskDocument, TaskDocument
 from feedbax.contracts.training import lower_stored_trial_documents
 from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
@@ -25,10 +32,14 @@ from feedbax.execution.trial_execution import sample_evaluation_trials
 from feedbax.host.evaluate_worker import _prepare_initial_rollout, _prepare_model_rollout, _prepare_stored_rollout
 from feedbax.host.model_checkpoint import ModelParameterLayout, SemanticModelSlot, SemanticModelWriter
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput, bind_canonical_train, resolve_training_request_binding
+from feedbax.persistence.canonical_train import (
+    BoundStudioTrainingJobInput, bind_canonical_train, resolve_training_request_binding, train_input_driver,
+)
+from feedbax.persistence.project_subject import imported_model_reader
 from feedbax.planner.project_plan import compile_project
 from feedbax.plugins.declarations import DistributionSource, callable_declaration
 from feedbax.tasks.document import TaskParameters
+from feedbax.training.evaluation_variant import resolve_evaluation_variant
 from feedbax.training.methods import TrainingMethodRegistry, TrainingState, training_method
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_stored_train_payload, managed_train_project
 
@@ -142,7 +153,7 @@ def test_saved_model_weights_follow_the_evaluating_tasks_input(train_driven, tmp
     train_task, check_task = (driven, defaulted) if train_driven else (defaulted, driven)
     expected_task = explicit_zero if train_driven else driven
     trials = driven.condition_ids[:1]
-    params = RolloutParameters(seed=731, trial_policy="paired", trials=trials)
+    params = RolloutParameters(seed=731, trial_policy="paired", trial_set={"kind": "conditions", "ids": trials})
     store = ImmutableArtifactBlobProvider(tmp_path)
 
     def compile_task(task):
@@ -333,7 +344,144 @@ def test_method_driven_input_defaults_overrides_and_native_evaluate(driven_port_
     product = Product(name="model", content=ContentRef(
         sha256=descriptor.sha256, size=descriptor.size_bytes, media_type=MODEL_TREE_MEDIA_TYPE, tree=True,
     ), descriptor=published.encoding.model_dump(mode="json"))
-    replay = _prepare_stored_rollout(store, product, spec, RolloutParameters(seed=731, trials=trials), 1, registry=registry)
+    params = RolloutParameters(seed=731, trial_set={"kind": "conditions", "ids": trials})
+    replay = _prepare_stored_rollout(store, product, spec, params, 1, registry=registry)
     assert "target_pos" not in replay.graph.input_ports
     np.testing.assert_array_equal(readout(replay.graph), readout(trained))
     np.testing.assert_array_equal(rollout(replay.paired, replay.graph)[0], expected)
+
+
+@pytest.mark.parametrize("source_binding", [
+    "method", "train-task", "evaluate-task", "loaded-model-defaulted", "loaded-model-fed",
+])
+def test_placed_evaluate_uses_its_tasks_binding_of_a_defaulted_input(driven_port_project, source_binding, tmp_path):
+    registry, raw, train, train_task, _, signal = driven_port_project
+    if source_binding != "method":
+        registry = load_application().bundle
+        train["method"] = "feedbax.supervised_gradient"
+    signal["cells"]["move"]["value"] = "[0.4, 0.15]"
+    check_task = deepcopy(train_task)
+    check_feeds_input = source_binding in {"evaluate-task", "loaded-model-fed"}
+    if source_binding in {"train-task", "loaded-model-defaulted"}:
+        train_task["signals"]["target_pos"] = signal
+    elif check_feeds_input:
+        check_task["signals"]["target_pos"] = signal
+
+    store = ImmutableArtifactBlobProvider(tmp_path)
+
+    def plan_project():
+        return compile_project(
+            Project.model_validate(raw), training_methods=registry.training_methods,
+            readers=BaseReaders(imported_model=imported_model_reader(store.root)),
+        )
+
+    source_plan = plan_project()
+    (source_run,) = source_plan.runs
+    assert source_run.admission_problem is None
+    spec = decode_request(source_plan.requests[source_run.request_id], source_plan.documents.__getitem__).spec
+    assert isinstance(spec, DocumentTrainingRequestSpec)
+    source = spec.trial_documents
+
+    def compile_task(model, task, *, driver=None):
+        paired = compile_trial_execution(
+            model.with_keyed_root_ports(), task, registry.components, registry.expression_functions,
+            python_tasks=registry.python_tasks, objective=source.objective, input_driver=driver,
+        )
+        assert isinstance(paired, PreparedTrialExecution), paired
+        return paired
+
+    def readout(graph):
+        return graph.nodes["readout"].layer.weight
+
+    def use_weights(graph, values):
+        return eqx.tree_at(readout, graph, values)
+
+    trained = compile_task(source.model, source.task, driver=train_input_driver(spec, registry)).executable
+    values = jnp.linspace(-0.25, 0.75, readout(trained.graph).size).reshape(readout(trained.graph).shape)
+    writer = SemanticModelWriter.for_graph(trained.resolved.graph, store, registry.components)
+    assert writer is not None
+    weights = writer.publish_to(
+        store, (use_weights(trained.graph, values),), templates=(trained.graph,),
+        replica_ids=("0",), root_id="learned", root_kind="logical-ref",
+    )
+
+    names = {role: pin["document"] for role, pin in train["trial_documents"].items()}
+    raw["documents"]["check-task"] = deepcopy(raw["documents"][names["task"]]) | {"payload": check_task}
+    push = {"kind": "intervention", "operation": "add", "operands": {"value": {"kind": "value", "value": "[0.1, 0.2]"}}}
+    bank = RootDocument(label="Perturbation", schema=SET_DOCUMENT_SCHEMA_ID, payload={"entries": {
+        "push": {"label": "Push", "differences": {"/interior/wires/target/attachments": {"value": {"push": push}}}},
+    }})
+    raw["documents"]["bank"] = bank
+    check = raw["steps"]["check"] = managed_evaluation_step("train")
+    placement = {"axis": {"set": "bank"}, "sampling": {"kind": "listed"}}
+    check["set_fields"] = {"perturbation": placement}
+    loaded_subject = source_binding in {"loaded-model-defaulted", "loaded-model-fed"}
+    if loaded_subject:
+        archive = ImportedModelSource(
+            kind="imported", model=store.store_object(encode_imported_model_document(source.model)),
+            weights=weights.tree, encoding=weights.encoding,
+        )
+        loaded = LoadedModelDocument.from_source(DocumentReference(document=names["model"]), archive)
+        raw["documents"]["loaded"] = RootDocument(
+            label="Loaded Model", schema=LOADED_MODEL_SCHEMA_ID, payload=loaded.model_dump(mode="json"),
+        )
+        check["inputs"] = {
+            "subject": {"kind": "loaded_model", "source": {"document": "loaded"}},
+            "task": {"kind": "task", "source": {"document": "check-task"}},
+            "objective": {"kind": "objective", "source": {"document": names["objective"]}},
+        }
+    else:
+        check["base"]["inline"]["trial_documents"] = {"task": {"document": "check-task"}}
+    plan = plan_project()
+    assert not plan.diagnostics, plan.diagnostics
+    (row,) = [row for row in plan.rows if row.key.step == "check"]
+    assert not row.problems, row.problems
+    run = next(run for run in plan.runs if run.key == row.key)
+    assert not run.admission_problem, run.admission_problem
+    if source_binding == "loaded-model-defaulted":
+        assert run.request_id == "evaluate:e5ede7f1ed114a2b16359da2d361081c5e53954dd48eea033f9bab9bf011acba"
+    decoded = decode_request(plan.requests[run.request_id], plan.documents.__getitem__)
+    assert isinstance(decoded.spec, EvaluationRequestSpec)
+    params = RolloutParameters.model_validate(decoded.spec.params)
+    assert any(edit.path == "graph.input_ports" for edit in params.variation)
+    if loaded_subject:
+        refs = {role: members[0].reference for role, members in decoded.inputs.items()}
+        for ref in refs.values():
+            store.store_object(plan.documents[ref.sha256])
+        replay = _prepare_initial_rollout(refs, params, registry=registry, store=store)
+    else:
+        descriptor = weights.tree.descriptor
+        product = Product(name="model", content=ContentRef(
+            sha256=descriptor.sha256, size=descriptor.size_bytes, media_type=MODEL_TREE_MEDIA_TYPE, tree=True,
+        ), descriptor=weights.encoding.model_dump(mode="json"))
+        replay = _prepare_stored_rollout(store, product, spec, params, 1, registry=registry)
+
+    expected_model, expected_task, _ = lower_trial_sets(
+        source.model, StoredTaskDocument.model_validate(check_task).lower(),
+        {"perturbation": TrialSetField.model_validate(placement)}, {"bank": bank}.get,
+        registry.components, functions=registry.expression_functions,
+    )
+    expected = compile_task(expected_model, expected_task)
+
+    def trace(paired, graph):
+        plant = graph.nodes["plant"].state_index
+        observed = paired.execution.evaluate(
+            graph, paired.objective, TaskParameters(), key=jax.random.key(params.seed), trial_ids=run.evaluation_trials[:1],
+            capture_state=lambda state, _: {"position": state.get(plant).effector.pos},
+        )
+        return observed.history["position"]
+
+    assert ("target_pos" in replay.graph.input_ports) == check_feeds_input
+    np.testing.assert_array_equal(readout(replay.graph), values)
+    np.testing.assert_array_equal(
+        trace(replay.paired, replay.graph), trace(expected, use_weights(expected.executable.graph, values)),
+    )
+
+
+def test_evaluate_variation_refuses_removing_a_required_public_input():
+    registry = load_application().bundle
+    documents = lower_stored_trial_documents(managed_stored_train_payload()["trial_documents"])
+    source = lower_model_document(documents.model.with_keyed_root_ports(), registry.components).graph
+    patch = OverridePatch(path="graph.input_ports", op="replace", value=[])
+    with pytest.raises(CannotRun, match="Only generated intervention inputs can change"):
+        resolve_evaluation_variant(source, documents.task, (patch,), components=registry.components)

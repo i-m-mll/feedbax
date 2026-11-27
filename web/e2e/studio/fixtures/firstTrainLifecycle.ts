@@ -5,6 +5,7 @@ import { drawnRunLabel, mapStep, runName, runProjectFixture } from './canonicalT
 import { authorFirstTrain } from './firstTrainAuthoring';
 import { activate, palette, post, tabTo } from './studioKeyboard';
 import { storedMembers } from './stored';
+import { pointedIntervals } from './metricPlot';
 import { hostPid, processExists } from './studioRecovery';
 import type { Studio } from './studio';
 
@@ -37,7 +38,8 @@ export async function authorAndRecoverTrain(page: Page, request: APIRequestConte
   const runs = page.getByRole('tabpanel', { name: 'Runs', exact: true });
   const results = page.getByRole('tabpanel', { name: 'Results', exact: true });
   const loss = results.getByRole('img', { name: 'Metric train_loss', exact: true });
-  const line = (id: string) => loss.locator(`line[data-attempt="${id}"] title`);
+  const marks = (id: string) => loss.locator(`path[data-attempt="${id}"]`);
+  const intervalCount = async (id: string) => (await pointedIntervals(loss)).filter(({ attempt }) => attempt === id).length;
   const selectRun = async () => {
     await activate(page, mapStep(page, 'train'));
     await page.keyboard.press('Meta+1');
@@ -58,7 +60,7 @@ export async function authorAndRecoverTrain(page: Page, request: APIRequestConte
   expect(items).toMatchObject([{ disposition: 'admitted', job_id: expect.any(String) }]);
   const initial = items[0].job_id!;
   await openRun();
-  await expect(line(initial).first()).toBeAttached({ timeout: jobTimeout });
+  await expect(marks(initial)).toBeAttached({ timeout: jobTimeout });
   expect(await job(initial)).toMatchObject({ request_id: row.request_id, status: 'running' });
   const stopping = post(page, '/api/jobs/stop');
   await page.keyboard.press('Meta+Period');
@@ -69,7 +71,7 @@ export async function authorAndRecoverTrain(page: Page, request: APIRequestConte
   const checkpoint = await observe('checkpoint', initial);
   expect(checkpoint.completed_updates).toBeGreaterThan(0);
   expect(checkpoint.completed_updates).toBeLessThan(totalUpdates);
-  const previousLossCount = await line(initial).count();
+  const previousLossCount = await intervalCount(initial);
   expect(previousLossCount).toBeGreaterThan(0);
 
   const activityButton = page.getByRole('button', { name: /^Activity( \d+)?$/ });
@@ -93,10 +95,8 @@ export async function authorAndRecoverTrain(page: Page, request: APIRequestConte
   await expect(footer.getByRole('alert').filter({ hasText: 'Service unreachable' })).toBeVisible();
   await expect(page.getByRole('alert').filter({ hasText: 'Service unreachable' })).toHaveCount(1);
   const retry = footer.getByRole('alert').getByRole('button', { name: 'Retry', exact: true });
-  await Promise.all([
-    page.waitForEvent('requestfailed', (failed) => new URL(failed.url()).pathname === '/api/health'),
-    activate(page, retry),
-  ]);
+  await activate(page, retry);
+  await expect(page.getByRole('alert').filter({ hasText: 'Service unreachable' })).toHaveCount(1);
   await tabTo(page, retry);
   await studio.startBackend();
   // A live event stream can reconnect and remove the Retry control as soon as the backend is up.
@@ -116,10 +116,10 @@ export async function authorAndRecoverTrain(page: Page, request: APIRequestConte
   await selectRun();
   await openRun();
   await expect(footer.getByRole('alert')).toHaveCount(0);
-  await expect(line(initial).first()).toBeAttached();
-  await expect.poll(() => line(initial).count()).toBeGreaterThanOrEqual(previousLossCount);
-  await expect(line(resumed).first()).toBeAttached({ timeout: jobTimeout });
+  await expect(marks(initial)).toBeAttached();
+  await expect(marks(resumed)).toBeAttached({ timeout: jobTimeout });
   await expect.poll(async () => (await job(resumed))?.status, { timeout: jobTimeout }).toBe('succeeded');
+  expect(await intervalCount(initial)).toBeGreaterThanOrEqual(previousLossCount);
   const final = (await plan(current.revision)).rows.find(({ key }) => key.variant === 'base' && key.step === 'train')!;
   expect(final.attempts.map(({ job_id }) => job_id)).toEqual([initial, resumed]);
   expect(final.result).toMatchObject({

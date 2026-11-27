@@ -36,7 +36,7 @@ class InputRole(StrictModel):
     required: bool
     gathers: bool
     producers: list[InputProducer]
-    documents: list[Literal["model", "task", "loaded_model"]]
+    documents: list[Literal["model", "task", "objective", "loaded_model"]]
     checkpoint_sets: bool
 
 
@@ -113,6 +113,9 @@ class StudioAuthoringRegistries(StrictModel):
 
 class StudioAuthoringCatalog(_AuthoringCatalog[StudioAuthoringRegistries]):
     """Declarations and input roles read by Studio's editors."""
+
+    rules: str | None = None
+    """The origin of the rules process, which draws a Task's structure changes; None when Studio started none."""
 
 
 class AuthoringCatalog(_AuthoringCatalog[dict[str, AuthoringRegistry[

@@ -73,6 +73,8 @@ export interface SampledRun {
   readonly projectId: string;
   readonly revision: string;
   readonly run: StudioSavedTrainKey;
+  /** Whether the plan of `revision` is read, so that `run` is one of its runs; the draw waits for it. */
+  readonly planned: boolean;
 }
 
 function useDrawn<Shown>(source: SampledRun | undefined, draw: Draw, enabled: boolean, read: (drawn: Drawn) => Shown) {
@@ -82,7 +84,7 @@ function useDrawn<Shown>(source: SampledRun | undefined, draw: Draw, enabled: bo
   return useQuery({
     queryKey: ['task-trials', body],
     queryFn: async ({ signal }) => read((await sampleTaskTrials(body!, signal)).drawn),
-    enabled: enabled && !!body,
+    enabled: enabled && !!body && !!source?.planned,
     staleTime: Infinity,
     // An edit's new revision draws the trials of the one before until its own are read.
     placeholderData: (previous, query) => {

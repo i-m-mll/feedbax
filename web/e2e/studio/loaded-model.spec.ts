@@ -26,7 +26,7 @@ test('Load reports every problem of a model file at the Model picker, and shows 
     }
     const name = url.searchParams.get('name')!;
     const [file] = await loadedModelImported(name, url.searchParams.get('model')!);
-    const created = await request.post(`${projectPath}/files`, { data: { revision: url.searchParams.get('revision'), file } });
+    const created = await request.post(`${projectPath}/files`, { data: { revision: url.searchParams.get('revision'), files: [file] } });
     expect(created.status(), await created.text()).toBe(201);
     const result: StudioLoadedModelImportResult = {
       status: 'imported', document: name, snapshot: (await created.json() as StudioProjectDocument).snapshot,
