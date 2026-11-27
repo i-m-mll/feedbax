@@ -144,7 +144,7 @@ class SemanticModelWriter:
 
     def publish_to(
         self, store: ImmutableArtifactBlobProvider, models: Sequence[Graph], *,
-        templates: Sequence[Graph], replica_ids: tuple[str, ...], root_id: str,
+        templates: Sequence[Graph], replica_ids: tuple[str, ...], root_id: str | None,
         root_kind: Literal["logical-ref", "run"], additional_targets: tuple[ContentRetentionTarget, ...] = (),
     ) -> MethodCheckpointModel:
         if not len(models) == len(templates) == len(replica_ids) or not replica_ids:
@@ -195,9 +195,12 @@ class SemanticModelWriter:
             if store.store_object(raw) != asset:
                 raise ModelCheckpointError(path, "model asset bytes differ from the authored reference")
             members[model_tree_asset_path(asset)] = asset
-        tree, _ = store.publish_rooted_tree(
-            members, root_id=root_id, root_kind=root_kind, additional_targets=additional_targets,
-        )
+        if root_id is None:
+            tree = store.store_tree_members(members)
+        else:
+            tree, _ = store.publish_rooted_tree(
+                members, root_id=root_id, root_kind=root_kind, additional_targets=additional_targets,
+            )
         encoding = SemanticModelEncoding(descriptor_sha256=members[_MANIFEST].sha256)
         return MethodCheckpointModel(tree=tree, encoding=encoding)
 

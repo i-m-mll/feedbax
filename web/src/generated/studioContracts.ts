@@ -404,13 +404,18 @@ export interface StudioSavedTrainRunRequest {
   run_keys: StudioSavedTrainKey[];
   target?: string;
   token: string;
-  reuse_completed?: boolean;
+  start_trains?: StudioSavedTrainKey[];
 }
 
 export interface StudioSavedMachineQuoteRequest {
   revision: string;
   run_keys: StudioSavedTrainKey[];
   target?: string;
+}
+
+export interface StudioRunRefusal {
+  code: "trains_unconfirmed";
+  run_keys: StudioSavedTrainKey[];
 }
 
 export interface StudioMachineApproval {
@@ -936,23 +941,20 @@ export interface PasteComponents {
 
 export interface PlaceCard {
   address: ModelAddress;
-  position: ModelPosition;
+  position?: ModelPosition | null;
+  flipped?: boolean | null;
 }
 
-export interface MoveCards {
-  op: "move_cards";
+export interface PlaceCards {
+  op: "place_cards";
   placements: PlaceCard[];
+  rerouted?: ModelAddress[];
 }
 
 export interface CollapseGraph {
   op: "collapse_graph";
   graph: ModelAddress;
   collapsed: boolean;
-}
-
-export interface FlipComponent {
-  op: "flip_component";
-  address: ModelAddress;
 }
 
 export interface InsertComponentOnWire {
@@ -1012,7 +1014,8 @@ export interface ResetDifference {
 }
 
 export interface ModelEditCommand {
-  operation: AddComponent | MoveCards | FlipComponent | CollapseGraph | RouteWire | DeleteElements | ConnectSignal | ConnectTaskSignal | ConnectPhysical | AddPort | RemovePort | RenameElement | MovePort | SetField | SetModelAttachment | MoveWireAttachment | InsertComponentOnWire | InsertComponentOnPhysicalConnection | BringSignalIn | CopyComponents | CutComponents | DuplicateComponents | PasteComponents | GroupComponents | UngroupComposite | ResetDifference;
+  arrangement?: PlaceCards | null;
+  operation: AddComponent | PlaceCards | CollapseGraph | RouteWire | DeleteElements | ConnectSignal | ConnectTaskSignal | ConnectPhysical | AddPort | RemovePort | RenameElement | MovePort | SetField | SetModelAttachment | MoveWireAttachment | InsertComponentOnWire | InsertComponentOnPhysicalConnection | BringSignalIn | CopyComponents | CutComponents | DuplicateComponents | PasteComponents | GroupComponents | UngroupComposite | ResetDifference;
 }
 
 export interface ModelEditProblem {
@@ -1427,7 +1430,9 @@ export interface SolverConfigSpec {
   planar_substeps?: number | null;
 }
 
-export interface ContentObjectRef {
+export type ContentObjectRef = [string, number];
+
+export interface PortableContentObjectRef {
   schema_id?: "feedbax.spec.content_object_ref";
   schema_version?: "feedbax.spec.content_object_ref.v1";
   object_id: string;
@@ -1450,7 +1455,7 @@ export interface SpatialMusclePath {
 }
 
 export interface MuJoCoAssetBinding {
-  asset: ContentObjectRef;
+  asset: PortableContentObjectRef;
   effector_site: string;
   sites?: Record<string, SpatialSite>;
   paths?: Record<string, SpatialMusclePath>;
@@ -2199,6 +2204,11 @@ export interface DomainCompileReport {
   summary?: Record<string, number>;
 }
 
+export interface ComponentHeadline {
+  name: string;
+  field?: string | null;
+}
+
 export interface ComponentDefinition {
   schema_id?: "feedbax.spec.component_definition";
   schema_version?: "feedbax.spec.component_definition.v4";
@@ -2845,7 +2855,7 @@ export type AddSetEntry = {
 export type AnalysisDocument = {
   "inputs"?: Record<string, AnalyzeDatasetInput | AnalyzeModelInput | AnalyzeTaskInput>;
   "operations"?: Record<string, OperationElement>;
-  "views"?: Record<string, FigureElement>;
+  "views"?: Record<string, FigureElement | TableElement>;
 };
 
 export type AnalyzeDatasetInput = {
@@ -2885,6 +2895,11 @@ export type AuthoredExpressionValue = Scalar | AuthoredExpressionText;
 export type AuthoredFileAddress = {
   "kind": "document" | "step" | "variant" | "presentation" | "declaration";
   "id": string;
+};
+
+export type AuthoringRegistry_StudioAuthoringDeclaration_ = {
+  "entries": Array<StudioAuthoringDeclaration>;
+  "origins": Record<string, StudioAuthoringOrigin>;
 };
 
 export type Axis = NamedAxis | InputAxis | ListedAxis | RangeAxis | SampledAxis | CheckpointRuleAxis | SetAxis;
@@ -3021,11 +3036,6 @@ export type ColorEncoding = {
 };
 
 export type Combination = "cross" | "zip" | ManualCombination | GroupCombination;
-
-export type ComponentHeadline = {
-  "name": string;
-  "field"?: string | null;
-};
 
 export type ComputationChange = DriverChanged | StartsChanged | ProgramsChanged | StepCountChanged;
 
@@ -3256,8 +3266,11 @@ export type ExternalBase = {
   "pointer"?: Pointer | null;
 };
 
+export type FieldDType = "bool" | "int" | "float" | "complex" | "text";
+
 export type FieldDescriptor = {
   "dims": Array<Name>;
+  "dtype"?: FieldDType | null;
   "units"?: string | null;
   "quantity"?: string | null;
   "label"?: string | null;
@@ -3921,15 +3934,22 @@ export type ReplayFileAddress = {
   "id": string;
 };
 
+export type ReportBlock = ReportText | ReportFigure | ReportTable;
+
 export type ReportDocument = {
   "schema_version"?: "feedbax.report_document.v1";
   "title": string;
-  "blocks": Array<ReportText | ReportFigure>;
+  "blocks": Array<ReportBlock>;
   "completeness"?: "complete" | "allow_omissions";
 };
 
 export type ReportFigure = {
   "figure": string;
+  "caption"?: string | null;
+};
+
+export type ReportTable = {
+  "table": string;
   "caption"?: string | null;
 };
 
@@ -3971,6 +3991,8 @@ export type RuleLayer = {
   "encode": RuleEncodings;
   "style"?: LineStyle;
 };
+
+export type RunAction = "submit" | "live" | "settled" | "cannot";
 
 export type RunBase = {
   "run": string;
@@ -4591,6 +4613,12 @@ export type StoredSpanLayer = {
   "style"?: SpanStyle;
 };
 
+export type StoredTable = {
+  "rows": Array<Name>;
+  "columns": Array<TableColumn>;
+  "select"?: Record<string, string | number | boolean | IndexSelection | null>;
+};
+
 export type StoredTaskDocument = {
   "id": string;
   "variables": StoredMembers_StoredVariable_;
@@ -4692,6 +4720,8 @@ export type StudioAnalyzeAuthoring = {
   "variable_names"?: Record<string, string>;
   "figure": StoredFigureDocument;
   "figure_values": Record<string, StudioAnalyzeFigureValues>;
+  "table_values": Record<string, StudioAnalyzeTableValues>;
+  "figure_roles"?: Record<string, Record<string, string>>;
   "created_layer"?: StoredMemberKey | null;
   "changed"?: Array<Pointer>;
   "files"?: Array<StudioProjectFilePatch>;
@@ -4748,6 +4778,15 @@ export type StudioAnalyzeStep = {
   "group"?: string | null;
 };
 
+export type StudioAnalyzeTableColumnValues = {
+  "header": string | null;
+  "format": string | null;
+};
+
+export type StudioAnalyzeTableValues = {
+  "columns": Array<StudioAnalyzeTableColumnValues>;
+};
+
 export type StudioAnalyzeWire = {
   "kind": "wire";
   "element": string;
@@ -4758,29 +4797,42 @@ export type StudioAnalyzeWire = {
 export type StudioAuthoredDeclaration = {
   "revision": Sha256;
   "authored_revision": Sha256;
+};
+
+export type StudioAuthoredFile = {
+  "address": ReplayFileAddress | ReplayDeclarationAddress;
+  "revision": Sha256;
   "data": string;
 };
 
-export type StudioAuthoredDocumentFamily = {
-  "schema_id": string | null;
-  "payload_schema": Record<string, JsonValue>;
+export type StudioAuthoredFileRead = {
+  "address": ReplayFileAddress | ReplayDeclarationAddress;
+  "revision": Sha256;
 };
 
 export type StudioAuthoredFileRevision = {
   "address": AuthoredFileAddress;
   "revision": Sha256;
-  "data"?: string | null;
+};
+
+export type StudioAuthoredFileRevisionsUnavailable = {
+  "code": "file_revision_unavailable";
+  "addresses": Array<ReplayFileAddress | ReplayDeclarationAddress>;
+};
+
+export type StudioAuthoredFiles = {
+  "files": Array<StudioAuthoredFile>;
+};
+
+export type StudioAuthoredFilesRead = {
+  "files": Array<StudioAuthoredFileRead>;
 };
 
 export type StudioAuthoringCatalog = {
-  "project_grammar": Record<string, JsonValue>;
-  "step_grammar": Record<string, JsonValue>;
-  "step_payloads": Record<string, Record<string, JsonValue>>;
-  "document_families": Record<string, StudioAuthoredDocumentFamily>;
-  "registries": Record<string, StudioAuthoringRegistry>;
   "step_inputs": Record<string, Record<string, InputRole>>;
   "analyze_inputs": Record<string, InputRole>;
   "tasks": StudioTaskCatalog;
+  "registries": StudioAuthoringRegistries;
 };
 
 export type StudioAuthoringChange = {
@@ -4827,9 +4879,11 @@ export type StudioAuthoringOrigin = {
   "version": string;
 };
 
-export type StudioAuthoringRegistry = {
-  "entries": Array<ComponentDefinition | OperationDefinition | StudioAuthoringDeclaration | FunctionInfo>;
-  "origins": Record<string, StudioAuthoringOrigin>;
+export type StudioAuthoringRegistries = {
+  "training_methods": AuthoringRegistry_StudioAuthoringDeclaration_;
+  "synthesis_methods": AuthoringRegistry_StudioAuthoringDeclaration_;
+  "python_tasks": AuthoringRegistry_StudioAuthoringDeclaration_;
+  "figure_templates": AuthoringRegistry_StudioAuthoringDeclaration_;
 };
 
 export type StudioAuthoringSequence = {
@@ -5048,6 +5102,11 @@ export type StudioFigureColorScaleValues = {
 export type StudioFigureLayerValues = {
   "name": string;
   "fill_alpha"?: number | null;
+};
+
+export type StudioFigureRole = {
+  "id": string;
+  "name": string;
 };
 
 export type StudioInputPlace = {
@@ -5303,7 +5362,7 @@ export type StudioProjectSnapshot = {
 };
 
 export type StudioProjectWindowMap = {
-  "variants": Array<string>;
+  "variants": Array<StudioProjectWindowMapVariant>;
   "steps": Array<StudioProjectWindowMapStep>;
   "rows": Array<StudioProjectWindowMapRow>;
   "edges": Array<StudioProjectWindowMapEdge>;
@@ -5346,7 +5405,7 @@ export type StudioProjectWindowMapElement = {
   "kind": "analyze" | "render";
   "status": JobStatus;
   "reason"?: string | null;
-  "figure"?: StepReference | null;
+  "view"?: StepReference | null;
   "requests": Array<StudioProjectWindowMapRequest>;
 };
 
@@ -5360,7 +5419,7 @@ export type StudioProjectWindowMapException = {
 export type StudioProjectWindowMapFigure = {
   "key": StudioSavedTrainKey;
   "name": string;
-  "data": Array<string>;
+  "data": Array<StudioFigureRole>;
   "caption": string | null;
 };
 
@@ -5418,6 +5477,8 @@ export type StudioProjectWindowMapRow = {
   "input_axes"?: Record<string, StudioProjectWindowMapInputAxis>;
   "member_key"?: string | null;
   "status": JobStatus;
+  "on_run": RunAction;
+  "live_target"?: string | null;
   "reason"?: string | null;
   "opening_step"?: "acquiring" | "connecting" | "copying" | "installing" | "starting_host" | null;
   "collection_progress"?: StoreTransferProgress | null;
@@ -5452,6 +5513,11 @@ export type StudioProjectWindowMapSubset = {
   "members"?: Array<StudioSavedTrainKey> | null;
   "ranks"?: Array<string>;
   "rank_groups"?: Array<StudioBestRankGroup>;
+};
+
+export type StudioProjectWindowMapVariant = {
+  "id": string;
+  "label": string;
 };
 
 export type StudioRelatePoint = {
@@ -6010,6 +6076,43 @@ export type SynthesizedModelOrigin = {
   "kind": "synthesized";
 };
 
+export type TableColumn = {
+  "value": Name | VariableBinding;
+  "header"?: string | null;
+  "format"?: string | null;
+};
+
+export type TableContent = {
+  "columns": Array<TableContentColumn>;
+  "rows": Array<Array<string>>;
+};
+
+export type TableContentColumn = {
+  "header": string;
+  "numeric": boolean;
+};
+
+export type TableDocument = {
+  "rows": Array<Name>;
+  "columns": Array<TableColumn>;
+  "select"?: Record<string, string | number | boolean | IndexSelection | null>;
+  "dataset": Name;
+};
+
+export type TableElement = {
+  "table": StoredTable;
+  "label": string;
+  "inputs": Record<string, StepInput | OperationDataset>;
+};
+
+export type TablePort = {
+  "kind"?: "table";
+};
+
+export type TableProduct = {
+  "content": ContentRef;
+};
+
 export type Takes = "all" | "one" | WholeDimensions;
 
 export type TaskDocument = {
@@ -6258,7 +6361,7 @@ export const acausalReportDefaults = {
     "input_ports": [],
     "output_ports": []
   },
-  "ContentObjectRef": {
+  "PortableContentObjectRef": {
     "schema_id": "feedbax.spec.content_object_ref",
     "schema_version": "feedbax.spec.content_object_ref.v1"
   },
@@ -7336,7 +7439,7 @@ export const StudioSavedTrainRunRequestSchema: z.ZodType<StudioSavedTrainRunRequ
       "run_keys": z.array(StudioSavedTrainKeySchema).min(1),
       "target": z.string().min(1).regex(new RegExp("^\\S+$")).optional(),
       "token": z.string().min(1).max(128),
-      "reuse_completed": z.boolean().optional(),
+      "start_trains": z.array(StudioSavedTrainKeySchema).optional(),
     })
     .strict()
 ) as unknown as z.ZodType<StudioSavedTrainRunRequest>;
@@ -7350,6 +7453,15 @@ export const StudioSavedMachineQuoteRequestSchema: z.ZodType<StudioSavedMachineQ
     })
     .strict()
 ) as unknown as z.ZodType<StudioSavedMachineQuoteRequest>;
+
+export const StudioRunRefusalSchema: z.ZodType<StudioRunRefusal> = z.lazy(() =>
+  z
+    .object({
+      "code": z.literal("trains_unconfirmed"),
+      "run_keys": z.array(StudioSavedTrainKeySchema),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioRunRefusal>;
 
 export const StudioMachineApprovalSchema: z.ZodType<StudioMachineApproval> = z.lazy(() =>
   z
@@ -8287,19 +8399,29 @@ export const PlaceCardSchema: z.ZodType<PlaceCard> = z.lazy(() =>
   z
     .object({
       "address": ModelAddressSchema,
-      "position": ModelPositionSchema,
+      "position": ModelPositionSchema.nullable().optional(),
+      "flipped": z.boolean().nullable().optional(),
     })
     .strict()
+    .superRefine((value, ctx) => {
+      if (value.position == null && value.flipped == null) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "A placement gives a position, a flip, or both",
+        });
+      }
+    })
 ) as unknown as z.ZodType<PlaceCard>;
 
-export const MoveCardsSchema: z.ZodType<MoveCards> = z.lazy(() =>
+export const PlaceCardsSchema: z.ZodType<PlaceCards> = z.lazy(() =>
   z
     .object({
-      "op": z.literal("move_cards"),
+      "op": z.literal("place_cards"),
       "placements": z.array(PlaceCardSchema).min(1),
+      "rerouted": z.array(ModelAddressSchema).optional(),
     })
     .strict()
-) as unknown as z.ZodType<MoveCards>;
+) as unknown as z.ZodType<PlaceCards>;
 
 export const CollapseGraphSchema: z.ZodType<CollapseGraph> = z.lazy(() =>
   z
@@ -8310,15 +8432,6 @@ export const CollapseGraphSchema: z.ZodType<CollapseGraph> = z.lazy(() =>
     })
     .strict()
 ) as unknown as z.ZodType<CollapseGraph>;
-
-export const FlipComponentSchema: z.ZodType<FlipComponent> = z.lazy(() =>
-  z
-    .object({
-      "op": z.literal("flip_component"),
-      "address": ModelAddressSchema,
-    })
-    .strict()
-) as unknown as z.ZodType<FlipComponent>;
 
 export const InsertComponentOnWireSchema: z.ZodType<InsertComponentOnWire> = z.lazy(() =>
   z
@@ -8411,7 +8524,8 @@ export const ResetDifferenceSchema: z.ZodType<ResetDifference> = z.lazy(() =>
 export const ModelEditCommandSchema: z.ZodType<ModelEditCommand> = z.lazy(() =>
   z
     .object({
-      "operation": z.union([AddComponentSchema, MoveCardsSchema, FlipComponentSchema, CollapseGraphSchema, RouteWireSchema, DeleteElementsSchema, ConnectSignalSchema, ConnectTaskSignalSchema, ConnectPhysicalSchema, AddPortSchema, RemovePortSchema, RenameElementSchema, MovePortSchema, SetFieldSchema, SetModelAttachmentSchema, MoveWireAttachmentSchema, InsertComponentOnWireSchema, InsertComponentOnPhysicalConnectionSchema, BringSignalInSchema, CopyComponentsSchema, CutComponentsSchema, DuplicateComponentsSchema, PasteComponentsSchema, GroupComponentsSchema, UngroupCompositeSchema, ResetDifferenceSchema]),
+      "arrangement": PlaceCardsSchema.nullable().optional(),
+      "operation": z.union([AddComponentSchema, PlaceCardsSchema, CollapseGraphSchema, RouteWireSchema, DeleteElementsSchema, ConnectSignalSchema, ConnectTaskSignalSchema, ConnectPhysicalSchema, AddPortSchema, RemovePortSchema, RenameElementSchema, MovePortSchema, SetFieldSchema, SetModelAttachmentSchema, MoveWireAttachmentSchema, InsertComponentOnWireSchema, InsertComponentOnPhysicalConnectionSchema, BringSignalInSchema, CopyComponentsSchema, CutComponentsSchema, DuplicateComponentsSchema, PasteComponentsSchema, GroupComponentsSchema, UngroupCompositeSchema, ResetDifferenceSchema]),
     })
     .strict()
 ) as unknown as z.ZodType<ModelEditCommand>;
@@ -9070,7 +9184,9 @@ export const SolverConfigSpecSchema: z.ZodType<SolverConfigSpec> = z.lazy(() =>
     .strict()
 ) as unknown as z.ZodType<SolverConfigSpec>;
 
-export const ContentObjectRefSchema: z.ZodType<ContentObjectRef> = z.lazy(() =>
+export const ContentObjectRefSchema: z.ZodType<ContentObjectRef> = z.tuple([z.string().regex(new RegExp("^[0-9a-f]{64}$")), z.number().int().safe().gte(0)]);
+
+export const PortableContentObjectRefSchema: z.ZodType<PortableContentObjectRef> = z.lazy(() =>
   z
     .object({
       "schema_id": z.literal("feedbax.spec.content_object_ref").optional(),
@@ -9089,7 +9205,7 @@ export const ContentObjectRefSchema: z.ZodType<ContentObjectRef> = z.lazy(() =>
         });
       }
     })
-) as unknown as z.ZodType<ContentObjectRef>;
+) as unknown as z.ZodType<PortableContentObjectRef>;
 
 export const SpatialSiteSchema: z.ZodType<SpatialSite> = z.lazy(() =>
   z
@@ -9116,7 +9232,7 @@ export const SpatialMusclePathSchema: z.ZodType<SpatialMusclePath> = z.lazy(() =
 export const MuJoCoAssetBindingSchema: z.ZodType<MuJoCoAssetBinding> = z.lazy(() =>
   z
     .object({
-      "asset": ContentObjectRefSchema,
+      "asset": PortableContentObjectRefSchema,
       "effector_site": z.string().min(1),
       "sites": z.record(z.string(), SpatialSiteSchema).optional(),
       "paths": z.record(z.string(), SpatialMusclePathSchema).optional(),
@@ -10488,6 +10604,15 @@ export const DomainCompileReportSchema: z.ZodType<DomainCompileReport> = z.lazy(
     })
 ) as unknown as z.ZodType<DomainCompileReport>;
 
+export const ComponentHeadlineSchema: z.ZodType<ComponentHeadline> = z.lazy(() =>
+  z
+    .object({
+      "name": z.string(),
+      "field": z.string().nullable().optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<ComponentHeadline>;
+
 export const ComponentDefinitionSchema: z.ZodType<ComponentDefinition> = z.lazy(() =>
   z
     .object({
@@ -11515,7 +11640,7 @@ export const AnalysisDocumentSchema: z.ZodType<AnalysisDocument> = z.lazy(() =>
   z.object({
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([AnalyzeDatasetInputSchema, AnalyzeModelInputSchema, AnalyzeTaskInputSchema])).optional(),
     "operations": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), OperationElementSchema).optional(),
-    "views": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), FigureElementSchema).optional(),
+    "views": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([FigureElementSchema, TableElementSchema])).optional(),
   }).strict()
 ) as unknown as z.ZodType<AnalysisDocument>;
 
@@ -11575,6 +11700,13 @@ export const AuthoredFileAddressSchema: z.ZodType<AuthoredFileAddress> = z.lazy(
     "id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
   }).strict()
 ) as unknown as z.ZodType<AuthoredFileAddress>;
+
+export const AuthoringRegistry_StudioAuthoringDeclaration_Schema: z.ZodType<AuthoringRegistry_StudioAuthoringDeclaration_> = z.lazy(() =>
+  z.object({
+    "entries": z.array(StudioAuthoringDeclarationSchema),
+    "origins": z.record(z.string(), StudioAuthoringOriginSchema),
+  }).strict()
+) as unknown as z.ZodType<AuthoringRegistry_StudioAuthoringDeclaration_>;
 
 export const AxisSchema: z.ZodType<Axis> = z.lazy(() =>
   z.union([NamedAxisSchema, InputAxisSchema, ListedAxisSchema, RangeAxisSchema, SampledAxisSchema, CheckpointRuleAxisSchema, SetAxisSchema])
@@ -11764,13 +11896,6 @@ export const ColorEncodingSchema: z.ZodType<ColorEncoding> = z.lazy(() =>
 export const CombinationSchema: z.ZodType<Combination> = z.lazy(() =>
   z.union([z.union([z.literal("cross"), z.literal("zip")]), ManualCombinationSchema, GroupCombinationSchema])
 ) as unknown as z.ZodType<Combination>;
-
-export const ComponentHeadlineSchema: z.ZodType<ComponentHeadline> = z.lazy(() =>
-  z.object({
-    "name": z.string(),
-    "field": z.union([z.string(), z.null()]).optional(),
-  }).strict()
-) as unknown as z.ZodType<ComponentHeadline>;
 
 export const ComputationChangeSchema: z.ZodType<ComputationChange> = z.lazy(() =>
   z.union([DriverChangedSchema, StartsChangedSchema, ProgramsChangedSchema, StepCountChangedSchema])
@@ -12085,9 +12210,14 @@ export const ExternalBaseSchema: z.ZodType<ExternalBase> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<ExternalBase>;
 
+export const FieldDTypeSchema: z.ZodType<FieldDType> = z.lazy(() =>
+  z.union([z.literal("bool"), z.literal("int"), z.literal("float"), z.literal("complex"), z.literal("text")])
+) as unknown as z.ZodType<FieldDType>;
+
 export const FieldDescriptorSchema: z.ZodType<FieldDescriptor> = z.lazy(() =>
   z.object({
     "dims": z.array(NameSchema),
+    "dtype": z.union([FieldDTypeSchema, z.null()]).optional(),
     "units": z.union([z.string(), z.null()]).optional(),
     "quantity": z.union([z.string(), z.null()]).optional(),
     "label": z.union([z.string(), z.null()]).optional(),
@@ -12986,11 +13116,15 @@ export const ReplayFileAddressSchema: z.ZodType<ReplayFileAddress> = z.lazy(() =
   }).strict()
 ) as unknown as z.ZodType<ReplayFileAddress>;
 
+export const ReportBlockSchema: z.ZodType<ReportBlock> = z.lazy(() =>
+  z.union([ReportTextSchema, ReportFigureSchema, ReportTableSchema])
+) as unknown as z.ZodType<ReportBlock>;
+
 export const ReportDocumentSchema: z.ZodType<ReportDocument> = z.lazy(() =>
   z.object({
     "schema_version": z.literal("feedbax.report_document.v1").optional(),
     "title": z.string().min(1),
-    "blocks": z.array(z.union([ReportTextSchema, ReportFigureSchema])),
+    "blocks": z.array(ReportBlockSchema),
     "completeness": z.union([z.literal("complete"), z.literal("allow_omissions")]).optional(),
   }).strict()
 ) as unknown as z.ZodType<ReportDocument>;
@@ -13001,6 +13135,13 @@ export const ReportFigureSchema: z.ZodType<ReportFigure> = z.lazy(() =>
     "caption": z.union([z.string().min(1), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<ReportFigure>;
+
+export const ReportTableSchema: z.ZodType<ReportTable> = z.lazy(() =>
+  z.object({
+    "table": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "caption": z.union([z.string().min(1), z.null()]).optional(),
+  }).strict()
+) as unknown as z.ZodType<ReportTable>;
 
 export const ReportTextSchema: z.ZodType<ReportText> = z.lazy(() =>
   z.object({
@@ -13052,6 +13193,10 @@ export const RuleLayerSchema: z.ZodType<RuleLayer> = z.lazy(() =>
     "style": LineStyleSchema.optional(),
   }).strict()
 ) as unknown as z.ZodType<RuleLayer>;
+
+export const RunActionSchema: z.ZodType<RunAction> = z.lazy(() =>
+  z.union([z.literal("submit"), z.literal("live"), z.literal("settled"), z.literal("cannot")])
+) as unknown as z.ZodType<RunAction>;
 
 export const RunBaseSchema: z.ZodType<RunBase> = z.lazy(() =>
   z.object({
@@ -13910,6 +14055,14 @@ export const StoredSpanLayerSchema: z.ZodType<StoredSpanLayer> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<StoredSpanLayer>;
 
+export const StoredTableSchema: z.ZodType<StoredTable> = z.lazy(() =>
+  z.object({
+    "rows": z.array(NameSchema).min(1),
+    "columns": z.array(TableColumnSchema).min(1),
+    "select": z.record(NameSchema, z.union([z.string(), z.number().int().safe(), z.number().finite(), z.boolean(), IndexSelectionSchema, z.null()])).optional(),
+  }).strict()
+) as unknown as z.ZodType<StoredTable>;
+
 export const StoredTaskDocumentSchema: z.ZodType<StoredTaskDocument> = z.lazy(() =>
   z.object({
     "id": z.string(),
@@ -14040,6 +14193,8 @@ export const StudioAnalyzeAuthoringSchema: z.ZodType<StudioAnalyzeAuthoring> = z
     "variable_names": z.record(z.string(), z.string()).optional(),
     "figure": StoredFigureDocumentSchema,
     "figure_values": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioAnalyzeFigureValuesSchema),
+    "table_values": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioAnalyzeTableValuesSchema),
+    "figure_roles": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(NameSchema, z.string().min(1))).optional(),
     "created_layer": z.union([StoredMemberKeySchema, z.null()]).optional(),
     "changed": z.array(PointerSchema).optional(),
     "files": z.array(StudioProjectFilePatchSchema).optional(),
@@ -14113,6 +14268,19 @@ export const StudioAnalyzeStepSchema: z.ZodType<StudioAnalyzeStep> = z.lazy(() =
   }).strict()
 ) as unknown as z.ZodType<StudioAnalyzeStep>;
 
+export const StudioAnalyzeTableColumnValuesSchema: z.ZodType<StudioAnalyzeTableColumnValues> = z.lazy(() =>
+  z.object({
+    "header": z.union([z.string(), z.null()]),
+    "format": z.union([z.string().regex(new RegExp("^\\.(\\d|1\\d)[efg%]$")), z.null()]),
+  }).strict()
+) as unknown as z.ZodType<StudioAnalyzeTableColumnValues>;
+
+export const StudioAnalyzeTableValuesSchema: z.ZodType<StudioAnalyzeTableValues> = z.lazy(() =>
+  z.object({
+    "columns": z.array(StudioAnalyzeTableColumnValuesSchema),
+  }).strict()
+) as unknown as z.ZodType<StudioAnalyzeTableValues>;
+
 export const StudioAnalyzeWireSchema: z.ZodType<StudioAnalyzeWire> = z.lazy(() =>
   z.object({
     "kind": z.literal("wire"),
@@ -14126,35 +14294,56 @@ export const StudioAuthoredDeclarationSchema: z.ZodType<StudioAuthoredDeclaratio
   z.object({
     "revision": Sha256Schema,
     "authored_revision": Sha256Schema,
-    "data": z.string(),
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoredDeclaration>;
 
-export const StudioAuthoredDocumentFamilySchema: z.ZodType<StudioAuthoredDocumentFamily> = z.lazy(() =>
+export const StudioAuthoredFileSchema: z.ZodType<StudioAuthoredFile> = z.lazy(() =>
   z.object({
-    "schema_id": z.union([z.string(), z.null()]),
-    "payload_schema": z.record(z.string(), jsonValueSchema),
+    "address": z.union([ReplayFileAddressSchema, ReplayDeclarationAddressSchema]),
+    "revision": Sha256Schema,
+    "data": z.string(),
   }).strict()
-) as unknown as z.ZodType<StudioAuthoredDocumentFamily>;
+) as unknown as z.ZodType<StudioAuthoredFile>;
+
+export const StudioAuthoredFileReadSchema: z.ZodType<StudioAuthoredFileRead> = z.lazy(() =>
+  z.object({
+    "address": z.union([ReplayFileAddressSchema, ReplayDeclarationAddressSchema]),
+    "revision": Sha256Schema,
+  }).strict()
+) as unknown as z.ZodType<StudioAuthoredFileRead>;
 
 export const StudioAuthoredFileRevisionSchema: z.ZodType<StudioAuthoredFileRevision> = z.lazy(() =>
   z.object({
     "address": AuthoredFileAddressSchema,
     "revision": Sha256Schema,
-    "data": z.union([z.string(), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoredFileRevision>;
 
+export const StudioAuthoredFileRevisionsUnavailableSchema: z.ZodType<StudioAuthoredFileRevisionsUnavailable> = z.lazy(() =>
+  z.object({
+    "code": z.literal("file_revision_unavailable"),
+    "addresses": z.array(z.union([ReplayFileAddressSchema, ReplayDeclarationAddressSchema])).min(1),
+  }).strict()
+) as unknown as z.ZodType<StudioAuthoredFileRevisionsUnavailable>;
+
+export const StudioAuthoredFilesSchema: z.ZodType<StudioAuthoredFiles> = z.lazy(() =>
+  z.object({
+    "files": z.array(StudioAuthoredFileSchema).min(1),
+  }).strict()
+) as unknown as z.ZodType<StudioAuthoredFiles>;
+
+export const StudioAuthoredFilesReadSchema: z.ZodType<StudioAuthoredFilesRead> = z.lazy(() =>
+  z.object({
+    "files": z.array(StudioAuthoredFileReadSchema).min(1),
+  }).strict()
+) as unknown as z.ZodType<StudioAuthoredFilesRead>;
+
 export const StudioAuthoringCatalogSchema: z.ZodType<StudioAuthoringCatalog> = z.lazy(() =>
   z.object({
-    "project_grammar": z.record(z.string(), jsonValueSchema),
-    "step_grammar": z.record(z.string(), jsonValueSchema),
-    "step_payloads": z.record(z.string(), z.record(z.string(), jsonValueSchema)),
-    "document_families": z.record(z.string(), StudioAuthoredDocumentFamilySchema),
-    "registries": z.record(z.string(), StudioAuthoringRegistrySchema),
     "step_inputs": z.record(z.string(), z.record(z.string(), InputRoleSchema)),
     "analyze_inputs": z.record(z.string(), InputRoleSchema),
     "tasks": StudioTaskCatalogSchema,
+    "registries": StudioAuthoringRegistriesSchema,
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoringCatalog>;
 
@@ -14216,12 +14405,14 @@ export const StudioAuthoringOriginSchema: z.ZodType<StudioAuthoringOrigin> = z.l
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoringOrigin>;
 
-export const StudioAuthoringRegistrySchema: z.ZodType<StudioAuthoringRegistry> = z.lazy(() =>
+export const StudioAuthoringRegistriesSchema: z.ZodType<StudioAuthoringRegistries> = z.lazy(() =>
   z.object({
-    "entries": z.array(z.union([ComponentDefinitionSchema, OperationDefinitionSchema, StudioAuthoringDeclarationSchema, FunctionInfoSchema])),
-    "origins": z.record(z.string(), StudioAuthoringOriginSchema),
+    "training_methods": AuthoringRegistry_StudioAuthoringDeclaration_Schema,
+    "synthesis_methods": AuthoringRegistry_StudioAuthoringDeclaration_Schema,
+    "python_tasks": AuthoringRegistry_StudioAuthoringDeclaration_Schema,
+    "figure_templates": AuthoringRegistry_StudioAuthoringDeclaration_Schema,
   }).strict()
-) as unknown as z.ZodType<StudioAuthoringRegistry>;
+) as unknown as z.ZodType<StudioAuthoringRegistries>;
 
 export const StudioAuthoringSequenceSchema: z.ZodType<StudioAuthoringSequence> = z.lazy(() =>
   z.object({
@@ -14504,6 +14695,13 @@ export const StudioFigureLayerValuesSchema: z.ZodType<StudioFigureLayerValues> =
     "fill_alpha": z.union([z.number().finite(), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioFigureLayerValues>;
+
+export const StudioFigureRoleSchema: z.ZodType<StudioFigureRole> = z.lazy(() =>
+  z.object({
+    "id": z.string(),
+    "name": z.string().min(1),
+  }).strict()
+) as unknown as z.ZodType<StudioFigureRole>;
 
 export const StudioInputPlaceSchema: z.ZodType<StudioInputPlace> = z.lazy(() =>
   z.object({
@@ -14843,7 +15041,7 @@ export const StudioProjectSnapshotSchema: z.ZodType<StudioProjectSnapshot> = z.l
 
 export const StudioProjectWindowMapSchema: z.ZodType<StudioProjectWindowMap> = z.lazy(() =>
   z.object({
-    "variants": z.array(z.string()),
+    "variants": z.array(StudioProjectWindowMapVariantSchema),
     "steps": z.array(StudioProjectWindowMapStepSchema),
     "rows": z.array(StudioProjectWindowMapRowSchema),
     "edges": z.array(StudioProjectWindowMapEdgeSchema),
@@ -14896,7 +15094,7 @@ export const StudioProjectWindowMapElementSchema: z.ZodType<StudioProjectWindowM
     "kind": z.union([z.literal("analyze"), z.literal("render")]),
     "status": JobStatusSchema,
     "reason": z.union([z.string(), z.null()]).optional(),
-    "figure": z.union([StepReferenceSchema, z.null()]).optional(),
+    "view": z.union([StepReferenceSchema, z.null()]).optional(),
     "requests": z.array(StudioProjectWindowMapRequestSchema).min(1),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectWindowMapElement>;
@@ -14914,7 +15112,7 @@ export const StudioProjectWindowMapFigureSchema: z.ZodType<StudioProjectWindowMa
   z.object({
     "key": StudioSavedTrainKeySchema,
     "name": z.string(),
-    "data": z.array(z.string()),
+    "data": z.array(StudioFigureRoleSchema),
     "caption": z.union([z.string(), z.null()]),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectWindowMapFigure>;
@@ -14982,6 +15180,8 @@ export const StudioProjectWindowMapRowSchema: z.ZodType<StudioProjectWindowMapRo
     "input_axes": z.record(z.string(), StudioProjectWindowMapInputAxisSchema).optional(),
     "member_key": z.union([z.string(), z.null()]).optional(),
     "status": JobStatusSchema,
+    "on_run": RunActionSchema,
+    "live_target": z.union([z.string().min(1).regex(new RegExp("^\\S+$")), z.null()]).optional(),
     "reason": z.union([z.string(), z.null()]).optional(),
     "opening_step": z.union([z.union([z.literal("acquiring"), z.literal("connecting"), z.literal("copying"), z.literal("installing"), z.literal("starting_host")]), z.null()]).optional(),
     "collection_progress": z.union([StoreTransferProgressSchema, z.null()]).optional(),
@@ -15022,6 +15222,13 @@ export const StudioProjectWindowMapSubsetSchema: z.ZodType<StudioProjectWindowMa
     "rank_groups": z.array(StudioBestRankGroupSchema).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectWindowMapSubset>;
+
+export const StudioProjectWindowMapVariantSchema: z.ZodType<StudioProjectWindowMapVariant> = z.lazy(() =>
+  z.object({
+    "id": z.string(),
+    "label": z.string().min(1),
+  }).strict()
+) as unknown as z.ZodType<StudioProjectWindowMapVariant>;
 
 export const StudioRelatePointSchema: z.ZodType<StudioRelatePoint> = z.lazy(() =>
   z.object({
@@ -15729,6 +15936,57 @@ export const SynthesizedModelOriginSchema: z.ZodType<SynthesizedModelOrigin> = z
   }).strict()
 ) as unknown as z.ZodType<SynthesizedModelOrigin>;
 
+export const TableColumnSchema: z.ZodType<TableColumn> = z.lazy(() =>
+  z.object({
+    "value": z.union([NameSchema, VariableBindingSchema]),
+    "header": z.union([z.string().min(1), z.null()]).optional(),
+    "format": z.union([z.string().regex(new RegExp("^\\.(\\d|1\\d)[efg%]$")), z.null()]).optional(),
+  }).strict()
+) as unknown as z.ZodType<TableColumn>;
+
+export const TableContentSchema: z.ZodType<TableContent> = z.lazy(() =>
+  z.object({
+    "columns": z.array(TableContentColumnSchema),
+    "rows": z.array(z.array(z.string())),
+  }).strict()
+) as unknown as z.ZodType<TableContent>;
+
+export const TableContentColumnSchema: z.ZodType<TableContentColumn> = z.lazy(() =>
+  z.object({
+    "header": z.string(),
+    "numeric": z.boolean(),
+  }).strict()
+) as unknown as z.ZodType<TableContentColumn>;
+
+export const TableDocumentSchema: z.ZodType<TableDocument> = z.lazy(() =>
+  z.object({
+    "rows": z.array(NameSchema).min(1),
+    "columns": z.array(TableColumnSchema).min(1),
+    "select": z.record(NameSchema, z.union([z.string(), z.number().int().safe(), z.number().finite(), z.boolean(), IndexSelectionSchema, z.null()])).optional(),
+    "dataset": NameSchema,
+  }).strict()
+) as unknown as z.ZodType<TableDocument>;
+
+export const TableElementSchema: z.ZodType<TableElement> = z.lazy(() =>
+  z.object({
+    "table": StoredTableSchema,
+    "label": z.string().min(1),
+    "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([StepInputSchema, OperationDatasetSchema])).refine((entries) => Object.keys(entries).length >= 1, { message: 'expected at least 1 entries' }).refine((entries) => Object.keys(entries).length <= 1, { message: 'expected at most 1 entries' }),
+  }).strict()
+) as unknown as z.ZodType<TableElement>;
+
+export const TablePortSchema: z.ZodType<TablePort> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("table").optional(),
+  }).strict()
+) as unknown as z.ZodType<TablePort>;
+
+export const TableProductSchema: z.ZodType<TableProduct> = z.lazy(() =>
+  z.object({
+    "content": ContentRefSchema,
+  }).strict()
+) as unknown as z.ZodType<TableProduct>;
+
 export const TakesSchema: z.ZodType<Takes> = z.lazy(() =>
   z.union([z.union([z.literal("all"), z.literal("one")]), WholeDimensionsSchema])
 ) as unknown as z.ZodType<Takes>;
@@ -16092,6 +16350,7 @@ export const contractSchemas = {
   StudioSavedTrainRow: StudioSavedTrainRowSchema,
   StudioSavedTrainRunRequest: StudioSavedTrainRunRequestSchema,
   StudioSavedMachineQuoteRequest: StudioSavedMachineQuoteRequestSchema,
+  StudioRunRefusal: StudioRunRefusalSchema,
   StudioMachineApproval: StudioMachineApprovalSchema,
   StudioMachineApprovalReceipt: StudioMachineApprovalReceiptSchema,
   StudioMachineQuote: StudioMachineQuoteSchema,
@@ -16174,6 +16433,10 @@ export const contractSchemas = {
   Problem: ProblemSchema,
   RangeValues: RangeValuesSchema,
   ReportDocument: ReportDocumentSchema,
+  TableContent: TableContentSchema,
+  TableDocument: TableDocumentSchema,
+  TablePort: TablePortSchema,
+  TableProduct: TableProductSchema,
   SampleValues: SampleValuesSchema,
   SiteProjection: SiteProjectionSchema,
   StudioAnalyzeAuthoring: StudioAnalyzeAuthoringSchema,
@@ -16189,7 +16452,10 @@ export const contractSchemas = {
   AuthoredFileAddress: AuthoredFileAddressSchema,
   RemoveProjectValue: RemoveProjectValueSchema,
   SetProjectValue: SetProjectValueSchema,
+  StudioAuthoredFileRevisionsUnavailable: StudioAuthoredFileRevisionsUnavailableSchema,
   StudioAuthoredFileRevision: StudioAuthoredFileRevisionSchema,
+  StudioAuthoredFiles: StudioAuthoredFilesSchema,
+  StudioAuthoredFilesRead: StudioAuthoredFilesReadSchema,
   StudioMemberCommand: StudioMemberCommandSchema,
   StudioMemberCommandResult: StudioMemberCommandResultSchema,
   StudioMemberName: StudioMemberNameSchema,
@@ -16297,6 +16563,7 @@ export interface ContractTypeMap {
   StudioSavedTrainRow: StudioSavedTrainRow;
   StudioSavedTrainRunRequest: StudioSavedTrainRunRequest;
   StudioSavedMachineQuoteRequest: StudioSavedMachineQuoteRequest;
+  StudioRunRefusal: StudioRunRefusal;
   StudioMachineApproval: StudioMachineApproval;
   StudioMachineApprovalReceipt: StudioMachineApprovalReceipt;
   StudioMachineQuote: StudioMachineQuote;
@@ -16379,6 +16646,10 @@ export interface ContractTypeMap {
   Problem: Problem;
   RangeValues: RangeValues;
   ReportDocument: ReportDocument;
+  TableContent: TableContent;
+  TableDocument: TableDocument;
+  TablePort: TablePort;
+  TableProduct: TableProduct;
   SampleValues: SampleValues;
   SiteProjection: SiteProjection;
   StudioAnalyzeAuthoring: StudioAnalyzeAuthoring;
@@ -16394,7 +16665,10 @@ export interface ContractTypeMap {
   AuthoredFileAddress: AuthoredFileAddress;
   RemoveProjectValue: RemoveProjectValue;
   SetProjectValue: SetProjectValue;
+  StudioAuthoredFileRevisionsUnavailable: StudioAuthoredFileRevisionsUnavailable;
   StudioAuthoredFileRevision: StudioAuthoredFileRevision;
+  StudioAuthoredFiles: StudioAuthoredFiles;
+  StudioAuthoredFilesRead: StudioAuthoredFilesRead;
   StudioMemberCommand: StudioMemberCommand;
   StudioMemberCommandResult: StudioMemberCommandResult;
   StudioMemberName: StudioMemberName;

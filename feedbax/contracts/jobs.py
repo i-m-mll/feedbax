@@ -19,7 +19,7 @@ from feedbax.contracts.receipt_validity import ReceiptValidity
 from feedbax.contracts.project import StepKind
 from feedbax.contracts.request_refs import RequestKind
 from feedbax.contracts.model_origin import ModelOrigin, ModelProductKey
-from feedbax.contracts.project_inputs import SelectedAxisValueProblem, StepReference, SubsetTerms
+from feedbax.contracts.project_inputs import NonemptyText, SelectedAxisValueProblem, StepReference, SubsetTerms
 from feedbax.contracts.project_inputs import CheckpointRule
 from feedbax.contracts.project_sources import SourceKind, ValueSource
 from feedbax.contracts.project_sweep import SweepException
@@ -36,6 +36,7 @@ Token = Annotated[str, Field(min_length=1, max_length=128)]
 _DigestPattern = r"^[a-f0-9]{64}$"
 StopMode = Literal["checkpoint", "force"]
 JobAction = Literal["checkpoint", "force", "resume"]
+type RunAction = Literal["submit", "live", "settled", "cannot"]
 
 
 class JobStatus(StrEnum):
@@ -319,6 +320,8 @@ class StudioProjectWindowMapRow(StrictModel):
     )
     member_key: str | None = Field(default=None, exclude_if=lambda value: value is None)
     status: JobStatus
+    on_run: RunAction
+    live_target: TargetId | None = Field(default=None, exclude_if=lambda value: value is None)
     reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
     opening_step: OpeningStep | None = Field(default=None, exclude_if=lambda value: value is None)
     collection_progress: StoreTransferProgress | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -505,10 +508,16 @@ class StudioPlanReviewEntry(StudioPlanRequest):
     after_source: StudioPlanReviewSource | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+class StudioFigureRole(StrictModel):
+    id: str
+    name: NonemptyText
+
+
 class StudioProjectWindowMapFigure(StrictModel):
     key: StudioSavedTrainKey
     name: str
-    data: list[str]
+    data: list[StudioFigureRole]
+    """The figure's data roles in order, each with the name Studio shows for it."""
     caption: str | None
 
 
@@ -524,7 +533,7 @@ class StudioProjectWindowMapRequest(StudioSavedLightHistory):
 
 
 class StudioProjectWindowMapElement(StrictModel):
-    """An operation or figure of an Analyze row, with its requests: one, or one per combination of the labels it
+    """An operation or view of an Analyze row, with its requests: one, or one per combination of the labels it
     maps over. Its status is their summary."""
 
     key: StudioSavedTrainKey
@@ -532,12 +541,17 @@ class StudioProjectWindowMapElement(StrictModel):
     kind: Literal["analyze", "render"]
     status: JobStatus
     reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
-    figure: StepReference | None = Field(default=None, exclude_if=lambda value: value is None)
+    view: StepReference | None = Field(default=None, exclude_if=lambda value: value is None)
     requests: list[StudioProjectWindowMapRequest] = Field(min_length=1)
 
 
+class StudioProjectWindowMapVariant(StrictModel):
+    id: str
+    label: NonemptyText
+
+
 class StudioProjectWindowMap(StrictModel):
-    variants: list[str]
+    variants: list[StudioProjectWindowMapVariant]
     steps: list[StudioProjectWindowMapStep]
     rows: list[StudioProjectWindowMapRow]
     edges: list[StudioProjectWindowMapEdge]
@@ -565,7 +579,12 @@ class StudioSavedMachineQuoteRequest(StrictModel):
 
 class StudioSavedTrainRunRequest(StudioSavedMachineQuoteRequest):
     token: Token
-    reuse_completed: bool = False
+    start_trains: list[StudioSavedTrainKey] = Field(default_factory=list)
+
+
+class StudioRunRefusal(StrictModel):
+    code: Literal["trains_unconfirmed"]
+    run_keys: list[StudioSavedTrainKey]
 
 
 class StudioMachineQuoteRow(StrictModel):

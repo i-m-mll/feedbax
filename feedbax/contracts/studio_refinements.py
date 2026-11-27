@@ -100,6 +100,14 @@ CROSS_FIELD_REFINEMENTS: dict[str, tuple[CrossFieldRefinement, ...]] = {
     ),
     "TaskTrialSampleRequest": (_ONE_TRIAL_SOURCE,),
     "TrialDocuments": (_ONE_TRIAL_SOURCE,),
+    "PlaceCard": (
+        CrossFieldRefinement(
+            "place-card.places",
+            "A placement gives a position, a flip, or both",
+            lambda value: value.position is None and value.flipped is None,
+            "value.position == null && value.flipped == null",
+        ),
+    ),
     "ExistingModelAttachment": (
         CrossFieldRefinement(
             "model-attachment.address",
@@ -343,7 +351,7 @@ CROSS_FIELD_REFINEMENTS.update(
                 "Object.values(value.nodes ?? {}).some((node) => Object.values(node.params ?? {}).some(containsArrayValueEnvelope))",
             ),
         ),
-        "ContentObjectRef": (
+        "PortableContentObjectRef": (
             _typescript_refinement(
                 "content-object.identity",
                 "content object id does not match its SHA-256",
@@ -521,6 +529,7 @@ CROSS_FIELD_REFINEMENTS.update(
 
 REGISTERED_CONSTRAINT_VALIDATORS: dict[str, frozenset[str]] = {
     "StudioSetFieldEntry": frozenset({"_entry_label"}),
+    "PlaceCard": frozenset({"_places"}),
     "SessionTargetProfile": frozenset({"_remote_id"}),
     "SessionTarget": frozenset({"_remote_id"}),
     "AddModelAttachment": frozenset({"_attachment", "_wire_hold"}),
@@ -541,7 +550,7 @@ REGISTERED_CONSTRAINT_VALIDATORS: dict[str, frozenset[str]] = {
     "AcausalConnectionSpec": frozenset({"validate_and_canonicalize"}),
     "TaskTrialSampleRequest": frozenset({"_one_task"}),
     "TrialDocuments": frozenset({"_one_task"}),
-    "ContentObjectRef": frozenset({"_validate_identity"}),
+    "PortableContentObjectRef": frozenset({"_validate_identity"}),
     "AcausalGraphSpec": frozenset(
         {"validate_subgraph_family", "reject_component_param_array_values"}
     ),

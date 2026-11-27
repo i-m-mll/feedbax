@@ -71,7 +71,7 @@ test('a set entry selected in another variant draws its removal as a ghost', asy
   const model = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: 'Model', exact: true });
   const plant = model.locator('.react-flow__node[data-id="plant"]');
   await page.goto(`/?project=${project}`);
-  await pick(page.getByRole('combobox', { name: 'Variant', exact: true }), 'control');
+  await pick(page.getByRole('combobox', { name: 'Variant', exact: true }), 'Control');
   await mapStep(page, 'train').click();
   await page.keyboard.press('Meta+2');
   await expect(plant).toBeVisible();

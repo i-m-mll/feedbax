@@ -27,8 +27,6 @@ from feedbax.contracts.artifact_custody import (
     CONTENT_RETENTION_INDEX_SCHEMA_VERSION_V1,
     CONTENT_ROOT_RECORD_SCHEMA_ID,
     CONTENT_ROOT_RECORD_SCHEMA_VERSION,
-    CONTENT_TREE_REF_SCHEMA_ID,
-    CONTENT_TREE_REF_SCHEMA_VERSION,
     CONTENT_TREE_SCHEMA_ID,
     CONTENT_TREE_SCHEMA_VERSION,
     IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_ID,
@@ -1246,12 +1244,6 @@ def _register_default_spec_families(registry: SpecSchemaRegistry) -> None:
                     CONTENT_TREE_SCHEMA_ID,
                     CONTENT_TREE_SCHEMA_VERSION,
                     "Canonical role-free directory-tree descriptor.",
-                ),
-                (
-                    "ContentTreeRef",
-                    CONTENT_TREE_REF_SCHEMA_ID,
-                    CONTENT_TREE_REF_SCHEMA_VERSION,
-                    "Pinned content-tree descriptor reference.",
                 ),
                 (
                     "ContentManifestRef",

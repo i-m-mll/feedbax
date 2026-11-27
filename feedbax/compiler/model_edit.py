@@ -139,11 +139,14 @@ def _port_name(owner: Record, direction: Direction, port: str) -> str:
     return item["name"] if item else port
 
 
-def _signal_end_name(owner: Record, graph: Record, end: Record, direction: Direction) -> str:
+def _signal_end_name(owner: Record, graph: Record, end: Record, direction: Direction, port: Port) -> str:
     if end["owner"] != "component":
         return _port_name(owner, "input" if end["owner"] == "inputs" else "output", end["port"])
     component = graph["components"][end["component"]]
-    return _port_name(component, direction, end["port"]) if "ports" in component else end["port"]
+    if "ports" in component:
+        return _port_name(component, direction, end["port"])
+    assert port.label is not None, f"{component['type']} registers no label for its {direction} {end['port']}"
+    return port.label
 
 
 def _new_port(owner: Record, direction: Direction, name: str, port: Port, *, key: str | None = None) -> Record:
@@ -234,7 +237,7 @@ class ModelEditDraft:
             if component["kind"] == "leaf":
                 port = self.leaf_ports(component, direction, end["port"])
                 if port is not None and port.type is None and direction == "physical":
-                    return Port(conserving_port_type(port, graph["physical_domain"]))
+                    return Port(conserving_port_type(port, graph["physical_domain"]), label=port.label)
                 return port
         port = _listed_port(component, direction, end["port"])
         if port is None:
@@ -318,7 +321,7 @@ class ModelEditDraft:
         port = self.port(owner, graph, other, direction)
         if port is None:
             raise _Refusal(address, "The other port must exist before adding a boundary port")
-        name = "Output" if direction == "output" else _signal_end_name(owner, graph, other, direction)
+        name = "Output" if direction == "output" else _signal_end_name(owner, graph, other, direction, port)
         created = _new_port(owner, direction, name, port)
         end = _card(boundary, created["id"])
         self.changed.append(_address(address.composites, "port", end=end))
@@ -835,7 +838,7 @@ class ModelEditDraft:
         port = self.port(owner, graph, source, "output")
         if port is None:
             raise _Refusal(command.source_graph, "source port does not exist")
-        name = _signal_end_name(owner, graph, source, "output")
+        name = _signal_end_name(owner, graph, source, "output", port)
         for index in range(len(prefix), len(destination)):
             scope = destination[:index]
             current = _address(scope, "graph")
@@ -1399,6 +1402,34 @@ def review_model_connections(
     )
 
 
+def _place_cards(edit: ModelEditDraft, operation: edits.PlaceCards) -> ModelAddress:
+    primary = operation.placements[0].address
+    for placement in operation.placements:
+        address = placement.address
+        if address.composites != primary.composites:
+            raise _Refusal(address, "select components of one graph")
+        if address.element.kind in ("inputs", "outputs"):
+            if placement.flipped:
+                raise _Refusal(address, "Inputs and Outputs are not flipped")
+            edit.context(address)
+        else:
+            edit.component(address)
+        key = address.to_text()
+        if placement.position is not None:
+            edit.positions[key] = placement.position
+        if placement.flipped is True:
+            edit.flipped[key] = True
+        elif placement.flipped is False:
+            edit.flipped.pop(key, None)
+        edit.changed.append(address)
+    for wire in operation.rerouted:
+        _, graph = edit.context(wire)
+        if wire.composites != primary.composites or wire.element.kind != "wire" or wire.element.id not in graph["wires"]:
+            raise _Refusal(wire, "Wire does not exist")
+        edit.waypoints.pop(wire.to_text(), None)
+    return primary
+
+
 def apply_model_edit(
     state: edits.ModelEditState,
     command: edits.ModelEditCommand,
@@ -1422,6 +1453,9 @@ def apply_model_edit(
     clipboard = None
     primary = _address((), "graph")
     try:
+        if command.arrangement is not None:
+            _place_cards(edit, command.arrangement)
+            edit.changed.clear()
         match operation:
             case edits.AddComponent(graph=primary) | edits.InsertComponentOnWire(address=primary):
                 if isinstance(component := operation.component, edits.RegisteredComponent):
@@ -1434,24 +1468,8 @@ def apply_model_edit(
                     edit.add_component(operation, definition)
                 else:
                     edit.insert_component(operation, definition)
-            case edits.MoveCards(placements=placements):
-                primary = placements[0].address
-                for placement in placements:
-                    address = placement.address
-                    if address.composites != primary.composites:
-                        raise _Refusal(address, "select components of one graph")
-                    if address.element.kind in ("inputs", "outputs"):
-                        edit.context(address)
-                    else:
-                        edit.component(address)
-                    edit.positions[address.to_text()] = placement.position
-                    edit.changed.append(address)
-            case edits.FlipComponent(address=primary):
-                edit.component(primary)
-                key = primary.to_text()
-                if not edit.flipped.pop(key, False):
-                    edit.flipped[key] = True
-                edit.changed.append(primary)
+            case edits.PlaceCards():
+                primary = _place_cards(edit, operation)
             case edits.CollapseGraph(graph=primary, collapsed=collapsed):
                 edit.graph(primary)
                 if collapsed:

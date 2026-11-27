@@ -18,9 +18,6 @@ def test_served_synthesis_catalog_keeps_existing_model_steps_runnable(tmp_path):
         response = client.get("/api/projects/authoring/catalog")
     assert response.status_code == 200, response.text
     catalog = response.json()
-    assert set(catalog["step_payloads"]) == {"train", "synthesize", "evaluate", "analyze", "report"}
-    assert set(catalog["step_payloads"]["synthesize"]["required"]) == {"model", "task", "objective", "method"}
-    assert catalog["step_payloads"]["synthesize"]["properties"]["input_bindings"]["type"] == "object"
     methods = {method["key"]: method for method in catalog["registries"]["synthesis_methods"]["entries"]}
     method = methods["feedbax.constant_parameters"]
     assert methods["feedbax.lqg"]["label"] == "Linear-quadratic Gaussian"

@@ -84,16 +84,25 @@ def test_matrix_gain_resumes_at_the_next_matrix_after_two_steps():
     np.testing.assert_array_equal(resumed, [[1.0]])
 
 
-def test_parameter_gain_uses_input_width_and_takes_weights_from_a_model_product():
-    built = _compile({"kind": "parameter", "outputs": 1})
+@pytest.mark.parametrize(("steps", "weights", "response"), [
+    (None, [[3., -1.]], [[1.], [1.], [1.]]),
+    (3, [[[3., -1.]], [[0., 1.]], [[2., 0.]]], [[1.], [5.], [4.]]),
+])
+def test_parameter_gain_takes_weights_without_losing_its_authored_configuration(steps, weights, response):
+    gain = {"kind": "parameter", "outputs": 1}
+    if steps is not None:
+        gain["steps"] = steps
+    built = _compile(gain)
     assert isinstance(built, PreparedTrialExecution), built
     layout = ModelParameterLayout.from_model(built.lowered, built.executable.graph)
     address, = layout.addresses
     values, _ = _rollout(built.executable.graph, 3)
     np.testing.assert_array_equal(values, [[0.0], [0.0], [0.0]])
-    filled = layout.apply({address: jnp.array([[3.0, -1.0]])})
+    filled = layout.apply({address: jnp.array(weights)})
     values, _ = _rollout(filled, 3)
-    np.testing.assert_array_equal(values, [[1.0], [1.0], [1.0]])
+    np.testing.assert_array_equal(values, response)
+    restored = graph_to_spec(filled, load_application().bundle.components).nodes["gain"].params["gain"]
+    assert restored == {"kind": "parameter", "outputs": 1, "steps": steps}
 
 
 def test_encoded_matrix_gain_rolls_out_without_losing_its_array_declaration():

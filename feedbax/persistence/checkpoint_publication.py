@@ -11,24 +11,20 @@ from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.method_checkpoint import parse_method_checkpoint_manifest
 from feedbax.persistence.receipt_content import ClosureVisitors, success_content_objects
-from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
+from feedbax.persistence.canonical_train import StoredTrainBinding
 
 
 def read_retained_checkpoint(
     store: ImmutableArtifactBlobProvider, source: CheckpointPublicationSource,
     producer: RequestObject,
 ) -> tuple[MethodCheckpointManifest, DocumentTrainingRequestSpec]:
-    launch = BoundStudioTrainingJobInput.model_validate_json(store.get_object(source.train_binding))
-    binding = launch.canonical_request
+    binding = StoredTrainBinding.model_validate_json(store.get_object(source.train_binding))
     request = read_success_request(producer, store.get_object)
     spec = request.spec
     manifest = parse_method_checkpoint_manifest(store.get_object(source.transaction), source.pointer)
     identity = manifest.identity
     if (
-        binding is None or not isinstance(spec, DocumentTrainingRequestSpec)
-        or (launch.request_id, binding.request, binding.documents)
-        != (producer.id, producer.object, producer.documents)
-        or launch.spec != spec
+        not isinstance(spec, DocumentTrainingRequestSpec) or binding.request != producer
         or (identity.request_id, identity.method_key) != (request.id, spec.method)
     ):
         raise ValueError("Checkpoint publication differs from its authenticated Train definition")

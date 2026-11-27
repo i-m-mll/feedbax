@@ -407,6 +407,8 @@ def test_analyze_projects_effective_styles_without_adding_them_to_the_figure(hos
         response = client.post(f"{url}/authoring/analyze", json=body)
         assert response.status_code == 200, response.text
         values = response.json()["figure_values"]["profile"]
+        # A data role is named by its kind and place in the figure, never by its key ("summary").
+        assert response.json()["figure_roles"]["profile"] == {"summary": "Data"}
         assert values == {
             "layers": {"bounds": {"name": "Band"}, "hold": {"name": "Span", "fill_alpha": 0.15},
                        "hidden": {"name": "Span 2", "fill_alpha": 0}},

@@ -20,7 +20,7 @@ def seed(home: str, project_id: str):
     paths = AppPaths.resolve(instance_root=Path(home))
     root = paths.web / "projects" / project_id
     project = _project()
-    project.sweep = Sweep.model_validate({"rows": {"base": {}, "compare": {"from": "base"}}})
+    project.sweep = Sweep.model_validate({"rows": {"base": {"label": "Baseline"}, "compare": {"from": "base", "label": "Comparison"}}})
     figure = project.documents["velocity-figure"].payload
     figure["caption"] = "Reach-aligned velocity"
     comparison = deepcopy(figure)

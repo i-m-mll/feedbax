@@ -348,6 +348,8 @@ async function checkMemberLabels({ context, studio }: { context: BrowserContext;
   const reads: Promise<void>[] = [];
   const latest = new Map<string, { order: number; members: ReturnType<typeof memberNames> }>();
   const generated = new Map<string, Set<string>>();
+  /** The data role keys of the figures the plan lowers, template figures' among them, which no snapshot stores. */
+  const roles = new Map<string, Set<string>>();
   const read = (response: Response) => {
     const { origin, pathname } = new URL(response.url());
     if (origin !== studio.origin || !response.ok()) return;
@@ -360,6 +362,9 @@ async function checkMemberLabels({ context, studio }: { context: BrowserContext;
         const ids = generated.get(project) ?? new Set();
         for (const id of generatedIds(map)) ids.add(id);
         generated.set(project, ids);
+        const known = roles.get(project) ?? new Set();
+        for (const { data } of map.analysis_figures ?? []) for (const { id, name } of data) if (id !== name) known.add(id);
+        roles.set(project, known);
       }));
       return;
     }
@@ -383,7 +388,7 @@ async function checkMemberLabels({ context, studio }: { context: BrowserContext;
       const members = url.origin === studio.origin && shown ? latest.get(shown)?.members : undefined;
       if (!members) continue;
       ports ??= registryPortIds(studio.origin);
-      const keys = new Set([...members.keys, ...[...await ports].filter((id) => !members.labels.has(id))]);
+      const keys = new Set([...members.keys, ...[...await ports, ...roles.get(shown!) ?? []].filter((id) => !members.labels.has(id))]);
       // A generated id that is also an authored key, such as a plain trial's, is held to the key's rule.
       const ids = [...generated.get(shown!) ?? []].filter((id) => !keys.has(id) && !members.labels.has(id));
       if (!keys.size && !ids.length) continue;

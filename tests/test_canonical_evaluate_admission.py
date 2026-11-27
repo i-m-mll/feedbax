@@ -21,7 +21,7 @@ from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.host.evaluate_success import publish_evaluate_success
-from feedbax.jobs import JobConflict, JobService
+from feedbax.jobs import JobConflict, JobService, TrainsUnconfirmed
 from feedbax.persistence.array_container import ArrayContainerError, ArrayContainerReader
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
@@ -36,7 +36,7 @@ from feedbax.host.method_checkpoint import read_method_checkpoint
 from feedbax.runtime._graph_key_schedule import model_initialization_key
 from feedbax.persistence.evidence import stage_evidence
 from feedbax.web.services.project_folder import ProjectFolderService
-from feedbax.web.services.project_plan import ProjectPlanService
+from feedbax.web.services.project_plan import ProjectPlanService, admit_run_selection, read_settled_project_plan
 from tests.support.host import admit, held_until_released, job_row, restart, run_job, token, wait_until
 from tests.support.store_damage import writable_store_object
 
@@ -157,9 +157,13 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     (selector,) = launch(jobs, (unsupported,), "unsupported-selector").items
     assert selector.disposition == "rejected"
     assert selector.reason.startswith("cannot_run /inputs/subject/checkpoint")
-    (missing,) = launch(jobs, (baseline,), "missing-subject").items
-    assert missing.disposition == "rejected"
-    assert missing.reason.startswith("cannot_run /inputs/subject")
+    view = read_settled_project_plan(plan, jobs)
+    with pytest.raises(TrainsUnconfirmed) as unconfirmed:
+        admit_run_selection(view, (baseline,), folders, jobs, token=token("unconfirmed-train"))
+    assert unconfirmed.value.refusal.model_dump() == {
+        "code": "trains_unconfirmed", "run_keys": [{"variant": "default", "step": "train", "row": "default"}],
+    }
+    assert not host.jobs(project=plan.project_id)
 
     host.policy(compute=1)
     release = tmp_path / "release"
@@ -206,7 +210,10 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     cold_plan = ProjectFolderService(folders.root).read_plan(project, revision=None).plan
     assert cold_plan.requests == settled_plan.requests and cold_plan.documents == settled_plan.documents
     checkpoint = PublishedTrainingCheckpoint.model_validate(trained["outcome"]["completion"]["checkpoint"])
-    slot = read_method_checkpoint(checkpoint.checkpoint_root, checkpoint.pointer, components=registry.components).model
+    slot = read_method_checkpoint(
+        checkpoint.checkpoint_root, checkpoint.pointer, components=registry.components,
+        model_store=ImmutableArtifactBlobProvider(plan.store_path),
+    ).model
     assert slot is not None
     spec = decode_request(plan.plan.requests[by_key[train].request_id], plan.plan.documents.__getitem__).spec
     documents = spec.trial_documents

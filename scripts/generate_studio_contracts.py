@@ -27,6 +27,7 @@ from feedbax.contracts.project_storage import stored_project_value
 from feedbax.studio.library import first_train_task
 from feedbax.contracts.component import (
     ComponentDefinition,
+    ComponentHeadline,
     ComponentIdentity,
     ComponentMigrationInfo,
     DynamicPortPolicy,
@@ -54,7 +55,7 @@ from feedbax.contracts.acausal import (
     SpatialMusclePath,
     SpatialSite,
 )
-from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
+from feedbax.contracts.artifact_custody import ContentObjectRef, PortableContentObjectRef, StoreTransferProgress
 from feedbax.contracts.execution_target import (
     CloseWhenIdle, ExecutionTargets, HostRuntime, KeepOpen, LocalTarget, LocalTargetProfile, OffTarget, OpeningObservation, ReadyTarget,
     SessionTarget, SessionTargetProfile, TargetOption, TargetRealization, UnreachableTarget,
@@ -68,6 +69,7 @@ from feedbax.contracts.studio_figure import (
     FigureLayoutMeta, FigurePanelMeta, FigureProduct, FigureRun, FigureTraceMeta, PlotlyLayout, PlotlyTrace,
 )
 from feedbax.contracts.report_document import ReportDocument
+from feedbax.contracts.table_document import TableContent, TableDocument, TablePort, TableProduct
 from feedbax.contracts.dataset import DatasetDescriptor
 from feedbax.contracts.studio_analyze import (
     StudioAnalyzeAuthoring, StudioAnalyzeRequest, StudioOperationDatasetPage,
@@ -219,6 +221,7 @@ from feedbax.contracts.jobs import (
     StudioSavedTrainRow,
     StudioSavedTrainRunRequest,
     StudioSavedMachineQuoteRequest,
+    StudioRunRefusal,
     StudioMachineApproval,
     StudioMachineApprovalReceipt,
     StudioMachineQuote,
@@ -328,9 +331,8 @@ from feedbax.contracts.model_edit import (
     ModelEditResponse,
     ModelUndoRequest,
     ModelPosition,
-    MoveCards,
+    PlaceCards,
     CollapseGraph,
-    FlipComponent,
     InsertComponentOnWire,
     InsertComponentOnPhysicalConnection,
     MoveWireAttachment,
@@ -430,7 +432,10 @@ from feedbax.contracts.studio_project import (
     AuthoredFileAddress,
     RemoveProjectValue,
     SetProjectValue,
+    StudioAuthoredFileRevisionsUnavailable,
     StudioAuthoredFileRevision,
+    StudioAuthoredFiles,
+    StudioAuthoredFilesRead,
     StudioMemberCommand,
     StudioMemberCommandResult,
     StudioMemberName,
@@ -525,6 +530,7 @@ JOB_MODELS = (
     StudioSavedTrainRow,
     StudioSavedTrainRunRequest,
     StudioSavedMachineQuoteRequest,
+    StudioRunRefusal,
     StudioMachineApproval,
     StudioMachineApprovalReceipt,
     StudioMachineQuote,
@@ -593,6 +599,10 @@ AUTHORED_CONTRACT_MODELS = (
     Problem,
     RangeValues,
     ReportDocument,
+    TableContent,
+    TableDocument,
+    TablePort,
+    TableProduct,
     SampleValues,
     SiteProjection,
     StudioAnalyzeAuthoring,
@@ -608,7 +618,10 @@ AUTHORED_CONTRACT_MODELS = (
     AuthoredFileAddress,
     RemoveProjectValue,
     SetProjectValue,
+    StudioAuthoredFileRevisionsUnavailable,
     StudioAuthoredFileRevision,
+    StudioAuthoredFiles,
+    StudioAuthoredFilesRead,
     StudioMemberCommand,
     StudioMemberCommandResult,
     StudioMemberName,
@@ -702,9 +715,8 @@ MODEL_TYPES: list[type[BaseModel]] = [
     RemoveModelAttachment,
     PasteComponents,
     PlaceCard,
-    MoveCards,
+    PlaceCards,
     CollapseGraph,
-    FlipComponent,
     InsertComponentOnWire,
     InsertComponentOnPhysicalConnection,
     MoveWireAttachment,
@@ -765,6 +777,7 @@ MODEL_TYPES: list[type[BaseModel]] = [
     RootFinderSpec,
     SolverConfigSpec,
     ContentObjectRef,
+    PortableContentObjectRef,
     SpatialSite,
     SpatialMusclePath,
     MuJoCoAssetBinding,
@@ -855,6 +868,7 @@ MODEL_TYPES: list[type[BaseModel]] = [
     DomainRegistryPayload,
     StudioErrorReport,
     DomainCompileReport,
+    ComponentHeadline,
     ComponentDefinition,
     DocumentTrainingConfig,
     TrainContinuation,
@@ -1345,6 +1359,8 @@ def zod_schema(
 
 
 def emit_interface(model: type[BaseModel]) -> str:
+    if model.__pydantic_root_model__:
+        return f"export type {model.__name__} = {ts_type(model.model_fields['root'].annotation)};"
     hints = model_type_hints(model)
     lines = [f"export interface {model.__name__} {{"]
     for name, field in model.model_fields.items():
@@ -1359,6 +1375,10 @@ def emit_interface(model: type[BaseModel]) -> str:
 
 def emit_schema(model: type[BaseModel]) -> str:
     _validate_model_validator_projection(model)
+    if model.__pydantic_root_model__:
+        field = model.model_fields["root"]
+        schema = zod_schema(field.annotation, field=field, context=model.__name__)
+        return f"export const {model.__name__}Schema: z.ZodType<{model.__name__}> = {schema};"
     hints = model_type_hints(model)
     lines = [
         f"export const {model.__name__}Schema: z.ZodType<{model.__name__}> = z.lazy(() =>",
@@ -1503,7 +1523,7 @@ def generate() -> str:
         for model in (
             AcausalGraphSpec,
             ComponentSpec,
-            ContentObjectRef,
+            PortableContentObjectRef,
             GraphMetadata,
             MuJoCoAssetBinding,
             PlanarDynamicsSpec,

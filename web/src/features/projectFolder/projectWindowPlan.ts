@@ -16,10 +16,15 @@ export function savedRunId({ variant, step, row }: SavedTrainRow['key']) {
   return JSON.stringify([variant, step, row]);
 }
 
+/** The key of the run whose ID is `id`. */
+export function savedRunKey(id: string): SavedTrainRow['key'] {
+  const [variant, step, row] = JSON.parse(id) as [string, string, string];
+  return { variant, step, row };
+}
+
 /** The run's ID once its step is named `to`. */
 export function renamedSavedRunId(id: string, to: string) {
-  const [variant, , row] = JSON.parse(id) as [string, string, string];
-  return savedRunId({ variant, step: to, row });
+  return savedRunId({ ...savedRunKey(id), step: to });
 }
 
 /** A step's runs that another step can read, and the step's axes, which name their values. */
@@ -104,7 +109,7 @@ export function storedClauses(clauses: readonly AxisSelectionClause[]): AxisSele
 }
 
 export function planVariants(saved: StudioSavedTrainRuns | undefined) {
-  return saved?.window_map?.variants ?? [...new Set(saved?.rows.map(({ key }) => key.variant))];
+  return saved?.window_map?.variants.map(({ id }) => id) ?? [...new Set(saved?.rows.map(({ key }) => key.variant))];
 }
 
 export function bestRankGroups(subset: StudioProjectWindowMapSubset | null | undefined): readonly StudioBestRankGroup[] {
@@ -399,6 +404,7 @@ export function projectWindowPlan(
     const problems = rowProblems?.filter(({ code }) => code !== 'blocked_input');
     addRun(row.key.step, {
       id, values, label: (producer ?? row).name, status: row.status, reason, variant: row.key.variant,
+      onRun: row.on_run, liveTarget: row.live_target ?? undefined,
       problems,
       blockedBy: blocking ? { stepId: blocking.step, label: studioFormat('stepRun', {
         step: stepName(blocking.step),

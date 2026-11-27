@@ -8,6 +8,7 @@ from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from feedbax.objectives.document import ObjectiveExecutor, ObjectiveResult, TermTrace
 from feedbax.runtime._graph_key_schedule import (
@@ -80,11 +81,13 @@ class TrialExecution:
     observations: tuple[GraphTraceRequest, ...]
     observation_origins: tuple[tuple[str, str], ...]
     task_reads: tuple[TrialModelOutput, ...] = ()
+    driven_defaults: tuple[tuple[str, np.ndarray], ...] = ()
 
     def _drive(self, graph, pending, key, capture_state, input_overrides):
         task = self.task
         assert isinstance(task, DocumentTask)
         parameters, prepared, task_state = pending
+        defaults = dict(self.driven_defaults)
 
         def reads(outputs):
             return {read.reference: read.read(outputs) for read in self.task_reads}
@@ -92,7 +95,7 @@ class TrialExecution:
         def task_step(state, k, outputs, overrides):
             state, inputs, *traces = task.step(parameters, prepared, state, k, outputs)
             model_inputs = {port: inputs[signal] for port, signal in self.input_bindings}
-            return state, model_inputs | overrides, (inputs, *traces)
+            return state, model_inputs | defaults | overrides, (inputs, *traces)
 
         def seed_inputs(outputs):
             overrides = jax.tree.map(lambda values: values[0], input_overrides) if self.task.n_steps else {}
@@ -134,6 +137,10 @@ class TrialExecution:
         if isinstance(trial, PendingTrial):
             return self._drive(graph, trial, key, capture_state, input_overrides)
         inputs = {port: trial.inputs[signal] for port, signal in self.input_bindings}
+        inputs.update({
+            port: jnp.broadcast_to(value, (self.task.n_steps, *value.shape))
+            for port, value in self.driven_defaults if port not in input_overrides
+        })
         inputs.update(input_overrides)
         reset = self.reset.prepare(
             graph, trial.inits, key=key, inputs=inputs, input_series=True, reset_values=trial.variables,

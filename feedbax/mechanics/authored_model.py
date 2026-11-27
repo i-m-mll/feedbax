@@ -343,7 +343,7 @@ def compile_spatial_model(
     if graph.connections:
         raise ValueError("Spatial anatomy and joints belong to the MuJoCo asset")
 
-    raw = artifact_provider.get_object(binding.asset)
+    raw = artifact_provider.get_object(binding.asset.lower())
     if len(raw) != binding.asset.size_bytes or sha256(raw).hexdigest() != binding.asset.sha256:
         raise ValueError(f"MuJoCo asset bytes disagree with {binding.asset.object_id}")
     spec = mujoco.MjSpec.from_string(validate_spatial_mjcf(raw))

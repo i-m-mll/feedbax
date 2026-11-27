@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.project_io import ProjectConfiguration
+from feedbax.contracts.studio_project import StudioProjectPatch
 from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.jobs import StudioSubmissionActor
 from feedbax.contracts.manifest import canonical_manifest_path
@@ -131,8 +132,22 @@ def test_saved_cli_actor_and_studio_activity_survive_restart(host, tmp_path, mon
             "TrainingRunManifest", receipt["manifest_id"], root=reviewed.store_path,
         ).read_bytes()
         assert b'"actor"' not in manifest and b'explicit actor' not in manifest
+        reused = client.post(f"/api/projects/{project}/train-runs", json={
+            "revision": reviewed.revision, "run_keys": [asdict(key)], "token": token("studio-reused"),
+        })
+        assert reused.status_code == 202, reused.text
+        assert reused.json()["actor"] == {"client": "studio"}
+        assert reused.json()["items"][0]["disposition"] == "reused"
+        assert [job["id"] for job in host.jobs(project=reviewed.project_id)] == [origin.job_id]
+
+        edited = folders.patch(project, StudioProjectPatch.model_validate({
+            "revision": reviewed.revision, "address": {"kind": "step", "id": "train"},
+            "patches": [{"op": "replace", "path": "/base/inline/training_config/n_batches", "value": 3}],
+        }))
+        (changed,) = folders.read_plan(project, revision=edited.revision).plan.runs
+        assert changed.request_id != planned.request_id
         new = client.post(f"/api/projects/{project}/train-runs", json={
-            "revision": reviewed.revision, "run_keys": [asdict(key)], "token": token("studio-new"),
+            "revision": edited.revision, "run_keys": [asdict(key)], "token": token("studio-new"),
         })
         assert new.status_code == 202, new.text
         studio = new.json()
@@ -140,6 +155,6 @@ def test_saved_cli_actor_and_studio_activity_survive_restart(host, tmp_path, mon
         assert studio["items"][0]["disposition"] == "admitted"
         activity = client.get("/api/jobs", params={"project": reviewed.project_id}).json()["jobs"]
         assert [(job["request_id"], job["actor"]) for job in activity] == [
-            (planned.request_id, stored["actor"]), (planned.request_id, studio["actor"]),
+            (planned.request_id, stored["actor"]), (changed.request_id, studio["actor"]),
         ]
         wait_until(lambda: job_row(host, studio["items"][0]["job_id"], "succeeded"))

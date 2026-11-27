@@ -303,7 +303,7 @@ def seed_series_variants(home: str):
     project = Project.model_validate({
         "documents": {file["id"]: file["document"] for file in documents},
         "steps": {"train": train["step"], "evaluate": evaluation},
-        "sweep": {"rows": {"base": {}, "comparison": {"from": "base"}}},
+        "sweep": {"rows": {"base": {"label": "Baseline"}, "comparison": {"from": "base", "label": "Comparison"}}},
     })
     project_id = "series-variants"
     root = AppPaths.resolve(instance_root=Path(home)).web / "projects" / project_id

@@ -51,6 +51,8 @@ from feedbax.contracts.jobs import (
     StudioJobStopItem,
     StudioJobSubmission,
     StudioLocalSession,
+    StudioRunRefusal,
+    StudioSavedTrainKey,
     StudioSubmissionActor,
     StudioSubmissionItem,
     StudioTrainCheckpointSource,
@@ -61,8 +63,6 @@ from feedbax.contracts.loaded_model import ImportedModelProvenance
 from feedbax.contracts.model_origin import ModelOrigin
 from feedbax.contracts.live_evaluate import LIVE_EVALUATE_POINT, LiveEvaluationObservation
 from feedbax.contracts.manifest import (
-    EvaluationRunManifest,
-    EvaluationRunSpec,
     TrainingRunManifest,
     canonical_manifest_path,
     load_manifest_bytes,
@@ -102,7 +102,7 @@ from feedbax.persistence.canonical_train import (
 
 if TYPE_CHECKING:
     from feedbax.contracts.artifact_custody import ContentObjectRef
-    from feedbax.contracts.effective_success import RequestObject, Success
+    from feedbax.contracts.effective_success import BoundMember, RequestObject, Success
     from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
     from feedbax.validity.project_admission import ObservedReceiptValidity, ProjectValidity
     from feedbax.persistence.store_sync import StoreEndpoint
@@ -217,6 +217,24 @@ class JobConflict(ValueError):
     pass
 
 
+class TrainsUnconfirmed(JobConflict):
+    def __init__(self, keys: Sequence[RunKey]) -> None:
+        super().__init__("Confirm upstream Trains: " + ", ".join(key.step for key in keys))
+        self.refusal = StudioRunRefusal(code="trains_unconfirmed", run_keys=[
+            StudioSavedTrainKey.model_validate(key, from_attributes=True) for key in keys
+        ])
+
+
+@dataclass(frozen=True)
+class PlanRunAdmission:
+    """Decisions for one explicit Run after selecting its upstream rows."""
+
+    targets: Collection[RunKey]
+    confirmed_trains: Collection[RunKey]
+    refused: Mapping[RunKey, str]
+    trains_to_confirm: tuple[RunKey, ...]
+
+
 @dataclass(frozen=True)
 class PlanJobAttempt:
     job_id: str
@@ -249,6 +267,7 @@ class PlanJobAttempt:
     loaded_model: ImportedModelProvenance | None = None
     model_origin: ModelOrigin | None = None
     replicates: int | None = None
+    target: AttemptTarget = LOCAL_TARGET
 
 
 @dataclass(frozen=True)
@@ -273,6 +292,7 @@ class _VerifiedEvaluation:
     checkpoint_gaps: tuple[StudioEvaluationCheckpointGap, ...] | None
     placement: Literal["ordinary", "live"]
     manifest_object: ContentObjectRef
+    subject_input: BoundMember
     checkpoint_source: StudioTrainCheckpointSource | None = None
     checkpoint_sources: tuple[StudioTrainCheckpointSource, ...] = ()
     bound_subject: StudioBoundBestSubject | None = None
@@ -471,6 +491,7 @@ class PlanJobReader:
                 loaded_model=result.loaded_model if result is not None else None,
                 model_origin=result.model_origin if result is not None else None,
                 replicates=replicates,
+                target=attempt_target(job["data"].get("target")),
             )
             attempts.setdefault(request_id, []).append(attempt)
             for address in known:
@@ -605,6 +626,7 @@ class JobService(PlanJobReader):
         reuse_completed: bool = False,
         placement: AttemptTarget = LOCAL_TARGET,
         automatic: bool = False,
+        expanded: PlanRunAdmission | None = None,
     ) -> StudioJobSubmission:
         """Admit selected rows from a server-issued saved Plan."""
         selected = {
@@ -615,8 +637,11 @@ class JobService(PlanJobReader):
             raise JobConflict("Plan admission requires selected runs and a submission token.")
         project = reviewed.project_id
         before = {run.key: run for run in reviewed.plan.runs}
-        directly_selected = _selected_requests(reviewed.plan, set(run_keys))
-        light = _planned_light_runs(reviewed.plan, selected.values())
+        refused = expanded.refused if expanded is not None else {}
+        targets = expanded.targets if expanded is not None else run_keys
+        directly_selected = _selected_requests(reviewed.plan, set(run_keys if reuse_completed else targets) - refused.keys())
+        light = _planned_light_runs(reviewed.plan, selected.values(), follow_upstream=expanded is None)
+        light = {key: node for key, node in light.items() if _run_of(key) not in refused}
         light_rows = {key.run for key in light if isinstance(key, ElementKey)}
         kinds = {before[key].kind for key in selected.values() if key in before}
         evaluate = "evaluate" in kinds
@@ -632,6 +657,9 @@ class JobService(PlanJobReader):
             command["reuse_completed"] = True
         if automatic:
             command["automatic"] = True
+        if expanded is not None and (tuple(targets) != tuple(run_keys) or expanded.confirmed_trains):
+            command["targets"] = [plan_attempt_key(key) for key in targets]
+            command["start_trains"] = sorted(plan_attempt_key(key) for key in expanded.confirmed_trains)
         if light:
             command["selected_runs"] = list(selected)
         if checkpoint_catalog:
@@ -641,12 +669,19 @@ class JobService(PlanJobReader):
             command["checkpoint_catalog"] = list(checkpoint_catalog)
         if previous := self._retry(token, project=project, continues=None, command=command, placement=placement):
             return previous
+        if expanded is not None and expanded.trains_to_confirm:
+            raise TrainsUnconfirmed(expanded.trains_to_confirm)
 
-        if reuse_completed and not automatic:
-            for request in directly_selected:
-                self._check_before_run(reviewed, request)
+        if not automatic and (reuse_completed or expanded is not None):
+            reusable = (
+                directly_selected if reuse_completed
+                else _selected_requests(reviewed.plan, set(run_keys) - refused.keys())
+            )
+            for request in reusable:
+                if reuse_completed or request not in directly_selected:
+                    self._check_before_run(reviewed, request)
 
-        items = {}
+        items = {plan_attempt_key(key): _rejected(plan_attempt_key(key), reason) for key, reason in refused.items()}
         runs = {}
         checkpoints = {}
         synthesized: dict[str, tuple[RunKey | None, RequestId]] = {}
@@ -659,7 +694,8 @@ class JobService(PlanJobReader):
             current_catalogs = _planned_checkpoint_catalogs(current.plan) if train else {}
             store = ImmutableArtifactBlobProvider(current.store_path)
             heavy_selection = {
-                name: key for name, key in selected.items() if key not in light_rows and key not in light
+                name: key for name, key in selected.items()
+                if key not in refused and key not in light_rows and key not in light
             }
             row_problems = {
                 RunKey(problem.variant, problem.step, problem.row): problem
@@ -792,7 +828,7 @@ class JobService(PlanJobReader):
                             ))
                         )
             if light:
-                current_nodes = _planned_light_runs(current.plan, selected.values())
+                current_nodes = _planned_light_runs(current.plan, selected.values(), follow_upstream=expanded is None)
                 row_index = {row.key: row for row in current.plan.rows}
                 for key, old in light.items():
                     name = plan_attempt_key(key)
@@ -833,6 +869,11 @@ class JobService(PlanJobReader):
                         synthesis_predecessors.add(candidate_name)
             if synthesis_predecessors:
                 order.sort(key=lambda name: name not in synthesis_predecessors)
+            if expanded is not None:
+                ranks = {name: index for index, name in enumerate(selected)}
+                ranks.update({plan_attempt_key(key): ranks[plan_attempt_key(_run_of(key))] for key in light})
+                order.extend(plan_attempt_key(key) for key in refused)
+                order.sort(key=ranks.__getitem__)
             record = {
                 "project": project, "continues": None, "runs": runs, "command": command,
                 "actor": actor.model_dump(mode="json"),
@@ -868,8 +909,12 @@ class JobService(PlanJobReader):
                 self._admit_with_reuse(
                     token, candidates, record, reuse_completed=reuse_completed,
                     current=current, automatic=automatic, directly_selected=directly_selected,
+                    unconfirmed_trains={
+                        name: key for name, key in heavy_selection.items()
+                        if key not in expanded.targets and key not in expanded.confirmed_trains
+                    } if expanded is not None else None,
                 )
-                if light or reuse_completed else self._admit(token, candidates, record)
+                if light or reuse_completed or expanded is not None else self._admit(token, candidates, record)
             )
         return self._submission_for_action(
             admitted, project=project, continues=None, command=command, placement=placement,
@@ -1171,6 +1216,7 @@ class JobService(PlanJobReader):
             raise JobConflict(str(error)) from error
         return EvaluationResult(
             view.store.root, job["id"], job["request"], result.receipt, manifest_object=result.manifest_object,
+            subject_input=result.subject_input,
         )
 
     def _training_item(
@@ -1403,14 +1449,18 @@ class JobService(PlanJobReader):
         record: dict[str, Any],
         *, reuse_completed: bool, current: SettledProjectPlan, automatic: bool,
         directly_selected: Collection[RequestId],
+        unconfirmed_trains: Mapping[str, RunKey] | None = None,
     ) -> Admission:
         from feedbax.persistence.effective_success import SuccessView
         from feedbax.persistence.canonical_evaluate import EvaluationRequestBinding
 
         terminal_inputs = {}
-        for item in candidates if reuse_completed else ():
+        for item in candidates:
             job = item.job
-            if job is not None and job.request.startswith("evaluate:"):
+            if (
+                job is not None and job.request.startswith("evaluate:")
+                and (reuse_completed or job.request not in directly_selected)
+            ):
                 binding = EvaluationRequestBinding.model_validate(job.launch.payload["canonical_request"])
                 checkpoint = binding.checkpoint
                 if isinstance(checkpoint, ProductRef) and isinstance(checkpoint.select, LastMember):
@@ -1434,6 +1484,7 @@ class JobService(PlanJobReader):
                     history.setdefault(row["request"], []).append(row)
                     attempts[row["id"]] = row
             chosen = []
+            needs_confirmation = []
             reused = {}
             checkpoint_roots = {}
             runs = {key: dict(run) for key, run in record["runs"].items()}
@@ -1462,7 +1513,7 @@ class JobService(PlanJobReader):
                         receipt = terminal_receipts.get(anchor)
                 reusable = None
                 if eligible:
-                    policy = "prerequisite" if not selected else "automatic" if automatic else "selected"
+                    policy = "prerequisite" if not selected and unconfirmed_trains is None else "automatic" if automatic else "selected"
                     reusable = self._reusable(
                         job, history.get(job.request, ()), view=view, observer=observer,
                         attempts=attempts, snapshot=snapshot, policy=policy,
@@ -1490,10 +1541,18 @@ class JobService(PlanJobReader):
                     ))
                     runs[item.run_key]["reused_job_id"] = reusable
                 else:
+                    if (
+                        unconfirmed_trains is not None and item.run_key in unconfirmed_trains
+                        and job.request.startswith("train:")
+                        and not any(row["state"] in _LIVE_STATES for row in history.get(job.request, ()))
+                    ):
+                        needs_confirmation.append(unconfirmed_trains[item.run_key])
                     chosen.append(replace(
                         item, job=job, checked_through=snapshot["cursor"] if eligible else None,
                         deferred_reuse=reusable,
                     ))
+            if needs_confirmation:
+                raise TrainsUnconfirmed(needs_confirmation)
             try:
                 admission_record = record | {"runs": runs}
                 if any(item.deferred_reuse is not None for item in chosen):
@@ -2235,8 +2294,12 @@ def _selected_requests(plan: ProjectPlan, selected: Collection[RunKey]) -> tuple
     ))
 
 
+def _run_of(key: RunKey | ElementKey) -> RunKey:
+    return key.run if isinstance(key, ElementKey) else key
+
+
 def _planned_light_runs(
-    plan: ProjectPlan, selected: Collection[RunKey],
+    plan: ProjectPlan, selected: Collection[RunKey], *, follow_upstream: bool = True,
 ) -> dict[RunKey | ElementKey, PlannedRun | PlannedElement]:
     nodes = plan.light_requests
     groups = {row.key: row for row in plan.rows if isinstance(row, PlannedAnalyzeRun)}
@@ -2248,7 +2311,7 @@ def _planned_light_runs(
         for bindings in planned_input_groups(node).values():
             for binding in bindings:
                 source = binding.element or binding.producer
-                if source is not None:
+                if source is not None and (follow_upstream or _run_of(source) == _run_of(key)):
                     visit(source)
         result[key] = node
 
@@ -2494,7 +2557,7 @@ def _verified_evaluation_result(
             return _verify_stored_evaluation(view.store, success, receipt, manifest_object)
 
         binding, = _pinned_dependencies(job)
-        manifest, subject = verify_evaluation_receipt(
+        manifest, params, subject = verify_evaluation_receipt(
             view.store.root, attempt=job["id"], request_id=job["request"], project=job["project"],
             receipt=receipt, binding=binding, manifest_object=manifest_object,
         )
@@ -2507,10 +2570,10 @@ def _verified_evaluation_result(
         return _VerifiedEvaluation(
             receipt=receipt, states=states_ref(manifest), checkpoint_gaps=gaps,
             placement="live" if "live_evaluation_points" in binding else "ordinary",
-            manifest_object=manifest_object,
+            manifest_object=manifest_object, subject_input=bound,
             checkpoint_sources=_selected_checkpoint_sources(job),
             bound_subject=_best_subject(job),
-            trials=_evaluation_trials(manifest),
+            trials=params.trials,
         )
     except (OSError, TypeError, ValueError, KeyError):
         return None
@@ -2526,15 +2589,15 @@ def _verify_stored_evaluation(
     )
 
     verify_evaluation_success_evidence(store, success, verify_bound_closure=False)
-    manifest, subject = decode_evaluation_manifest(
+    manifest, params, subject = decode_evaluation_manifest(
         store, store.get_object(manifest_object), manifest_object, success.attempt, success.request.id, receipt,
     )
+    (bound,) = success.inputs["subject"]
     if isinstance(subject, ContentRef) or is_synthesized_model_product(subject):
         return _VerifiedEvaluation(
-            receipt, states_ref(manifest), None, "ordinary", manifest_object,
-            trials=_evaluation_trials(manifest), loaded_model=manifest.loaded_model, model_origin=manifest.model_origin,
+            receipt, states_ref(manifest), None, "ordinary", manifest_object, bound,
+            trials=params.trials, loaded_model=manifest.loaded_model, model_origin=manifest.model_origin,
         )
-    (bound,) = success.inputs["subject"]
     source = bound.evaluation_subject
     assert source is not None
     value = EvaluationSubjectValue.model_validate(bound.descriptor)
@@ -2567,11 +2630,11 @@ def _verify_stored_evaluation(
     return _VerifiedEvaluation(
         receipt=receipt, states=states_ref(manifest), checkpoint_gaps=gaps,
         placement="live" if manifest.metadata.get("placement") == "live" else "ordinary",
-        manifest_object=manifest_object,
+        manifest_object=manifest_object, subject_input=bound,
         checkpoint_source=checkpoint_source,
         checkpoint_sources=() if single else checkpoints,
         bound_subject=best,
-        trials=_evaluation_trials(manifest),
+        trials=params.trials,
     )
 
 
@@ -2585,11 +2648,6 @@ def _evaluation_replicates(store: ImmutableArtifactBlobProvider, states: Dataset
         if count == 0:
             raise ValueError("The retained Evaluate has no replicate members.")
         return count
-
-
-def _evaluation_trials(manifest: EvaluationRunManifest) -> tuple[str, ...]:
-    spec = EvaluationRunSpec.model_validate(manifest.evaluation_spec.inline)
-    return tuple(RolloutParameters.model_validate(spec.params).trials)
 
 
 def _selected_checkpoint_sources(job: dict[str, Any]) -> tuple[StudioTrainCheckpointSource, ...]:

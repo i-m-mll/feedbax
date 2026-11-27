@@ -7,7 +7,6 @@ from dataclasses import asdict, dataclass
 from hashlib import sha256
 import json
 import os
-import re
 import time
 import traceback
 from collections.abc import Callable, Mapping, Sequence
@@ -17,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
+    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
     from feedbax.application.bundle import ApplicationRegistryBundle
     from feedbax.contracts.method_checkpoint import MethodCheckpointClock
@@ -164,12 +164,6 @@ class _Events:
         return int(result.outcome == "failed")
 
 
-def _attempt_root(manifest_root: Path, job_id: str) -> Path:
-    if re.fullmatch(r"[A-Za-z0-9_-]+", job_id) is None:
-        raise ValueError("job id must be a single identifier")
-    return manifest_root / "checkpoints" / job_id
-
-
 def _error(exc: Exception, phase: str) -> dict[str, str]:
     path = getattr(exc, "path", None)
     diagnostics = getattr(getattr(exc, "record", None), "diagnostics", ())
@@ -240,6 +234,7 @@ def _prepare_train(
     launch: BoundStudioTrainingJobInput, *, binding: VerifiedTrainBinding,
     registries: ApplicationRegistryBundle, producer: PublishedTrainingCheckpoint | None,
     resumed: bool, source_spec: DocumentTrainingRequestSpec | None, phase: Callable[[str], None],
+    producer_model_store: ImmutableArtifactBlobProvider | None = None,
 ) -> _PreparedTrain:
     from feedbax.contracts.method_checkpoint import MethodCheckpointIdentity
     from feedbax.contracts.loaded_model import ImportedModelSource, decode_imported_model_document
@@ -251,7 +246,7 @@ def _prepare_train(
     from feedbax.training.method_runtime import TrainingLoop, initialize_method, stack_replicas
     from feedbax.host.model_checkpoint import SemanticModelSlot, SemanticModelWriter
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-    from feedbax.persistence.canonical_train import _resolve_trial
+    from feedbax.persistence.canonical_train import _resolve_trial, train_input_driver
     from feedbax.training.train_driver import TrainSchedule, carries_method_state, train_start_clock
     from feedbax.validity.recording import numerical_work
 
@@ -296,7 +291,10 @@ def _prepare_train(
     if producer is not None:
         phase("restoring")
         with numerical_work():
-            restored = read_method_checkpoint(producer.checkpoint_root, producer.pointer, components=registries.components)
+            restored = read_method_checkpoint(
+                producer.checkpoint_root, producer.pointer, components=registries.components,
+                model_store=producer_model_store,
+            )
         if restored.clock.completed_updates != producer.completed_updates:
             raise ValueError("Checkpoint coordinate differs from its pinned binding.")
         if len(restored.model.replica_ids) != config.replicates:
@@ -316,7 +314,7 @@ def _prepare_train(
     product_trial = trial
     if product_documents is not spec.trial_documents:
         with numerical_work():
-            product_trial = _resolve_trial(product_documents, registries)
+            product_trial = _resolve_trial(product_documents, registries, input_driver=binding.input_driver)
     model_assets = restored.model.provider if restored is not None else (
         synthesized_slot.provider if synthesized is not None else (
             imported_slot.provider if imported is not None else model_artifact_provider(graph)
@@ -337,11 +335,12 @@ def _prepare_train(
     models = templates
     if restored is not None:
         source_spec = source_spec or spec
+        source_driver = binding.input_driver if source_spec is spec else train_input_driver(source_spec, registries)
         documents = source_spec.trial_documents.product_documents()
         source_graph = product_trial.graph
-        if documents != product_documents:
+        if documents != product_documents or source_driver != binding.input_driver:
             with numerical_work():
-                source_graph = _resolve_trial(documents, registries).graph
+                source_graph = _resolve_trial(documents, registries, input_driver=source_driver).graph
         variant = trial.graph if source_graph.graph != trial.graph.graph else None
         model_source = CheckpointModelSource(
             tree=restored.model.tree,
@@ -458,12 +457,13 @@ def _run(
     )
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.persistence.method_checkpoint import (
-        bind_method_checkpoint_content, materialize_checkpoint_content, retain_checkpoint_evidence,
+        bind_method_checkpoint_content, materialize_checkpoint_content,
     )
     from feedbax.persistence.train_metrics import MetricDelta, latest_metrics as read_latest_metrics, materialize_metrics, read_metric_prefix
     from feedbax.runtime._graph_key_schedule import derive_key
     from feedbax.persistence.canonical_train import (
-        BoundStudioTrainingJobInput, PinnedTrainCheckpoint, read_collected_train_job, resolve_training_request_binding,
+        BoundStudioTrainingJobInput, PinnedTrainCheckpoint, StoredTrainBinding, read_collected_train_job,
+        resolve_training_request_binding, train_attempt_path,
     )
     from feedbax.execution.trial_execution import sample_trial
     from feedbax.tasks.document import TaskParameters
@@ -495,7 +495,7 @@ def _run(
     config = spec.training_config
     target = spec.target_total
     replica_ids = tuple(map(str, range(config.replicates)))
-    checkpoint_root = _attempt_root(manifest_root, job_id)
+    checkpoint_root = train_attempt_path(manifest_root, job_id)
     binding_path = training_binding_path(manifest_root, job_id)
     if launch.checkpoint_input is not None:
         raise ValueError("The Host delivery owns the resolved Train checkpoint input.")
@@ -541,17 +541,18 @@ def _run(
     elif dependencies:
         raise CompletionFileError("Train delivery has an undeclared predecessor.")
 
+    stored = StoredTrainBinding.from_launch(launch)
     if resume is not None and launch.collected_resume is None:
         events.current_phase = "restoring"
-        parent_root = _attempt_root(manifest_root, resume.pointer.run_id)
+        parent_root = train_attempt_path(manifest_root, resume.pointer.run_id)
         if resume.checkpoint_root != parent_root or parent_root == checkpoint_root:
             raise ValueError("Resume source lies outside the original attempt's custody.")
-        parent_binding = BoundStudioTrainingJobInput.model_validate_json((parent_root / "binding.json").read_bytes())
-        if launch.model_dump(exclude={"resume"}) != parent_binding.model_dump(exclude={"resume"}):
+        parent_binding = StoredTrainBinding.model_validate_json((parent_root / "binding.json").read_bytes())
+        if stored.model_dump(exclude={"resume"}) != parent_binding.model_dump(exclude={"resume"}):
             raise ValueError("Resume inputs differ from the original attempt's binding.")
 
     events.current_phase = "binding"
-    write_bytes_atomic(binding_path, launch.model_dump_json(exclude_none=True).encode(), replace=False)
+    write_bytes_atomic(binding_path, canonical_json_v2_bytes(stored.model_dump(mode="json", exclude_none=True)), replace=False)
     binding_sha256 = sha256_file(binding_path)
     events.append("binding", {
         "binding_path": str(binding_path), "binding_sha256": binding_sha256,
@@ -612,6 +613,7 @@ def _run(
         prepared = _prepare_train(
             launch, binding=trial_binding, registries=registries, producer=producer, resumed=resume is not None,
             source_spec=source_launch.spec if source_launch is not None else None, phase=events.phase,
+            producer_model_store=store if collected is None else None,
         )
         state, loop = prepared.state, prepared.loop
         execution, writer, templates = prepared.execution, prepared.model_writer, prepared.templates
@@ -639,7 +641,7 @@ def _run(
                 kind="resume" if resume is not None else "predecessor",
                 pointer=producer.pointer,
                 content=(collected.recovery.content if collected is not None else
-                         bind_method_checkpoint_content(producer.checkpoint_root, producer.pointer, store)),
+                         bind_method_checkpoint_content(producer.checkpoint_root, producer.pointer, store, model_store=store)),
                 source_request=source_request,
             )
         capture = TrainCapture(loop, state, prepared.schedule, TrainReplay(
@@ -666,7 +668,9 @@ def _run(
             from feedbax.host.live_evaluate_worker import live_evaluation_callback
 
             try:
-                evaluate_checkpoint = live_evaluation_callback(launch, events, registry=registries)
+                evaluate_checkpoint = live_evaluation_callback(
+                    launch, events, registry=registries, source_driver=trial_binding.input_driver,
+                )
             except (OSError, ValueError) as error:
                 events.append("live_evaluate_error", _error(error, "live_evaluate"), sync=True)
 
@@ -705,8 +709,8 @@ def _run(
                 clock=prepared.clock.model_copy(update={"completed_updates": completed}),
                 state=state, model_writer=writer, model_templates=templates, replica_ids=replica_ids, final=final,
                 validity=validity, metrics_prefix=metric_prefix,
+                model_store=store, evidence=evidence,
             )
-            retain_checkpoint_evidence(store, write.root, write.latest_pointer, evidence=evidence)
             inherited_refs = ()
             checkpoint_proofs[write.latest_pointer.transaction_id] = validity, metric_prefix
             checkpoint = PublishedTrainingCheckpoint(
@@ -798,7 +802,7 @@ def _run(
                     validity, metrics_prefix = checkpoint_proofs[checkpoint.pointer.transaction_id]
                     custody.append(TrainJobCheckpoint(
                         pointer=checkpoint.pointer, validity=validity, metrics_prefix=metrics_prefix,
-                        content=bind_method_checkpoint_content(checkpoint.checkpoint_root, checkpoint.pointer, store),
+                        content=bind_method_checkpoint_content(checkpoint.checkpoint_root, checkpoint.pointer, store, model_store=store),
                     ).model_dump(mode="json"))
                 staged = store.store_object(canonical_json_v2_bytes(custody))
             except (OSError, ValueError) as error:

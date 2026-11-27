@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from feedbax import project_folder
+from feedbax.contracts.base import sha256_bytes
 from feedbax.contracts.jobs import StudioJobEventHistory
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.project_io import STUDIO_PATCH_JOURNAL_FILENAME, load_text_project
@@ -62,20 +63,31 @@ def _snapshot(client):
 
 def _files(snapshot):
     return {
-        DECLARATION: snapshot["declaration"],
+        DECLARATION: {"address": {"kind": "declaration", "id": "declaration"},
+                      "revision": snapshot["declaration"]["revision"]},
         **{(file["address"]["kind"], file["address"]["id"]): file for file in snapshot["file_revisions"]},
     }
 
 
-def _replay_body(current, desired, *addresses):
+def _read_file_bytes(client, url, *files):
+    response = client.post(f"{url}/files/read", json={"files": files})
+    assert response.status_code == 200, response.text
+    assert response.headers["Cache-Control"] == "no-store"
+    return response.json()["files"]
+
+
+def _replay_body(client, current, desired, *addresses, url=URL):
     current_files, desired_files = _files(current), _files(desired)
+    requested = [desired_files[key] for key in addresses if key in desired_files]
+    revisions = _read_file_bytes(client, url, *requested) if requested else []
+    targets = {(file["address"]["kind"], file["address"]["id"]): file["data"] for file in revisions}
     return {
         "revision": current["revision"],
         "files": [
             {
                 "address": {"kind": kind, "id": name},
                 "before": current_files.get((kind, name), {}).get("revision"),
-                "after": desired_files.get((kind, name), {}).get("data"),
+                "after": targets.get((kind, name)),
             }
             for kind, name in addresses
         ],
@@ -83,10 +95,90 @@ def _replay_body(current, desired, *addresses):
 
 
 def _replay(client, current, desired, *addresses):
-    response = client.post(REPLAY, json=_replay_body(current, desired, *addresses))
+    response = client.post(REPLAY, json=_replay_body(client, current, desired, *addresses))
     assert response.status_code == 200, response.text
     assert response.headers["Cache-Control"] == "no-store"
     return response.json()
+
+
+def test_unedited_file_whitespace_does_not_inflate_open_or_commit(study):
+    root, client = study
+    original = _write(root, "steps/fit.json", {"label": "Fit", "kind": "train", "base": {"inline": {}}})
+    notes = root / "documents/notes.json"
+    sizes = []
+    for padding in (b"", b" " * 100_000):
+        notes.write_bytes(notes.read_bytes().rstrip() + padding)
+        (root / "steps/fit.json").write_bytes(original)
+        opened = client.get(f"{URL}/open")
+        assert opened.status_code == 200, opened.text
+        snapshot = opened.json()["snapshot"]
+        saved = client.patch(URL, json={
+            "revision": snapshot["revision"], "address": {"kind": "step", "id": "fit"},
+            "patches": [{"op": "replace", "path": "/label", "value": "New label"}],
+        })
+        assert saved.status_code == 200, saved.text
+        sizes.append((len(opened.content), len(saved.content)))
+        for view in (snapshot, saved.json()):
+            assert all(set(file) == {"address", "revision"} for file in view["file_revisions"])
+            assert set(view["declaration"]) == {"revision", "authored_revision"}
+    assert sizes[0] == sizes[1]
+
+
+def test_an_outside_burst_keeps_exact_revisions_until_a_service_restart(study):
+    root, client = study
+    model = root / "documents/model.json"
+    original = model.read_bytes()
+    before = _snapshot(client)
+    for save in range(12):
+        model.write_bytes(original + b" " * (save + 1))
+        _snapshot(client)
+
+    # This edit has not been seen by the Service. The batch must also read the current files.
+    changed = _write(root, "documents/model.json", _model("20 ms"), encoding="utf-16")
+    old = _files(before)[MODEL]
+    new = old | {"revision": sha256_bytes(changed)}
+    declaration = _files(before)[DECLARATION]
+    answer = _read_file_bytes(client, URL, new, declaration, old)
+    assert [file["revision"] for file in answer] == [new["revision"], declaration["revision"], old["revision"]]
+    assert [b64decode(file["data"]) for file in answer] == [
+        changed, (root / DECLARATION_FILE).read_bytes(), original,
+    ]
+
+    restarted = TestClient(create_app(projects_dir=root.parent))
+    with restarted:
+        failed = restarted.post(f"{URL}/files/read", json={"files": [new, old, declaration]})
+        assert failed.status_code == 409 and failed.headers["Cache-Control"] == "no-store"
+        assert failed.json() == {"detail": {
+            "code": "file_revision_unavailable", "addresses": [old["address"]],
+        }}
+        (current,) = _read_file_bytes(restarted, URL, new)
+        assert b64decode(current["data"]) == changed
+        wrong_file = new | {"address": {"kind": "document", "id": "notes"}}
+        assert restarted.post(f"{URL}/files/read", json={"files": [wrong_file]}).status_code == 409
+
+
+def test_reading_a_revision_keeps_it_ahead_of_older_reads_under_churn(study, monkeypatch):
+    root, _client = study
+    template = root / "documents/model.json"
+    original = template.read_bytes()
+    other_files = sum(len(value) for name, value in load_text_project(root).files.items()
+                      if name != "documents/model.json")
+    monkeypatch.setattr(project_folder, "_AUTHORED_FILE_CACHE_BYTES", other_files + 2 * (len(original) + 100))
+    client = TestClient(create_app(projects_dir=root.parent))
+
+    def write_revision(period):
+        template.write_bytes(original.replace(b"10 ms", period) + b" " * 100)
+        return _files(_snapshot(client))[MODEL]
+
+    first = write_revision(b"11 ms")
+    second = write_revision(b"12 ms")
+    _read_file_bytes(client, URL, first)
+    latest = write_revision(b"13 ms")
+    first_bytes, current_bytes = _read_file_bytes(client, URL, first, latest)
+    assert b"11 ms" in b64decode(first_bytes["data"])
+    assert b"13 ms" in b64decode(current_bytes["data"])
+    failed = client.post(f"{URL}/files/read", json={"files": [second]})
+    assert failed.status_code == 409, failed.text
 
 
 def test_snapshot_reports_retention_default_separately_from_authored_null(study):
@@ -141,7 +233,8 @@ def test_replay_restores_exact_model_bytes_and_emits_one_revision(study, monkeyp
     before = _snapshot(client)
     changed = _write(root, "documents/model.json", _model("20 ms"), encoding="utf-16")
     outside = _snapshot(client)
-    assert b64decode(_files(outside)[MODEL]["data"]) == changed
+    (file,) = _read_file_bytes(client, URL, _files(outside)[MODEL])
+    assert b64decode(file["data"]) == changed
     patch = client.patch(URL, json={
         "revision": outside["revision"], "address": {"kind": "document", "id": "model"},
         "patches": [{"op": "replace", "path": "/payload/step_seconds", "value": "30 ms"}],
@@ -149,6 +242,7 @@ def test_replay_restores_exact_model_bytes_and_emits_one_revision(study, monkeyp
     assert patch.status_code == 422
 
     monkeypatch.setattr(jobs, "_FOLDER_OBSERVATION_INTERVAL", 0)
+    body = _replay_body(client, outside, before, MODEL)
 
     class JobsStream:
         calls = 0
@@ -156,7 +250,6 @@ def test_replay_restores_exact_model_bytes_and_emits_one_revision(study, monkeyp
         def events(self, *, after, projects, wait, machine):
             self.calls += 1
             if self.calls == 2:
-                body = _replay_body(outside, before, MODEL)
                 restored = project_folder.ProjectFolder(root.parent).replay(
                     root.name, StudioProjectReplay.model_validate(body),
                 )
@@ -182,15 +275,16 @@ def test_replay_restores_exact_model_bytes_and_emits_one_revision(study, monkeyp
 def test_replay_validates_every_target_before_publication(study):
     root, client = study
     before = _snapshot(client)
-    body = _replay_body(before, before, MODEL, STEP)
+    body = _replay_body(client, before, before, MODEL, STEP)
     model, step = body["files"]
+    original = model["after"]
     step["after"] = b64encode(b'{"kind":"train","label":"Fit","base":{"inline":{}}}').decode()
     invalid_model = _model("10 ms")
     del invalid_model["payload"]["step_seconds"]
     model["after"] = b64encode(json.dumps(invalid_model).encode()).decode()
     assert client.post(REPLAY, json=body).status_code == 422
     step["after"] = b64encode(b'{"kind":"train","base":{"inline":{"x":1e999}}}').decode()
-    model["after"] = _files(before)[MODEL]["data"]
+    model["after"] = original
     assert client.post(REPLAY, json=body).status_code == 422
     model["before"] = "0" * 64
     conflict = client.post(REPLAY, json=body)
@@ -227,7 +321,7 @@ def test_replay_recovers_variant_creation_and_removal_and_retains_configuration(
     current = _snapshot(client)
     assert current["declaration"]["authored_revision"] == outside["declaration"]["authored_revision"]
     assert current["declaration"]["revision"] != outside["declaration"]["revision"]
-    invalid = client.post(REPLAY, json=_replay_body(current, before, VARIANTS[0]))
+    invalid = client.post(REPLAY, json=_replay_body(client, current, before, VARIANTS[0]))
     assert invalid.status_code == 422
 
     untouched = {name: (root / name).read_bytes() for name in ("documents/notes.json", "presentation.json")}
@@ -244,7 +338,7 @@ def test_replay_recovers_variant_creation_and_removal_and_retains_configuration(
     monkeypatch.setattr(project_folder, "write_bytes_atomic", interrupt_declaration)
     addresses = (STEP, *VARIANTS, DECLARATION)
     journal = root / STUDIO_PATCH_JOURNAL_FILENAME
-    response = client.post(REPLAY, json=_replay_body(current, before, *addresses))
+    response = client.post(REPLAY, json=_replay_body(client, current, before, *addresses))
     assert response.status_code == 503
     assert journal.is_file() and not (root / "variants/10.json").exists()
     (root / renamed_file).rename(root / "outside.feedbax")
@@ -260,7 +354,7 @@ def test_replay_recovers_variant_creation_and_removal_and_retains_configuration(
     (root / "variants").rmdir()
     (root / "steps").rmdir()
     interrupt = True
-    response = client.post(REPLAY, json=_replay_body(removed, outside, *addresses))
+    response = client.post(REPLAY, json=_replay_body(client, removed, outside, *addresses))
     assert response.status_code == 503
     assert journal.is_file() and (root / "variants/10.json").is_file()
     restored = _snapshot(client)
@@ -280,7 +374,7 @@ def test_replay_refuses_a_symlinked_family(study, tmp_path: Path):
     outside = tmp_path / "outside"
     outside.mkdir()
     (root / "steps").symlink_to(outside, target_is_directory=True)
-    body = _replay_body(before, before, STEP)
+    body = _replay_body(client, before, before, STEP)
     body["files"][0]["after"] = b64encode(b'{"kind":"train","label":"Fit","base":{"inline":{}}}').decode()
     assert client.post(REPLAY, json=body).status_code == 422
     assert list(outside.iterdir()) == []
@@ -293,8 +387,9 @@ def test_replay_case_only_rename_is_order_independent(study):
     renamed = original.with_name("Model.json")
     before = _snapshot(client)
     if renamed.exists():
-        add_alias = _replay_body(before, before, ("document", "Model"))
-        add_alias["files"][0]["after"] = _files(before)[MODEL]["data"]
+        add_alias = _replay_body(client, before, before, ("document", "Model"))
+        (file,) = _read_file_bytes(client, URL, _files(before)[MODEL])
+        add_alias["files"][0]["after"] = file["data"]
         assert client.post(REPLAY, json=add_alias).status_code == 422
         assert _snapshot(client) == before
 

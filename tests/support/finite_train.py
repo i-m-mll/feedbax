@@ -5,7 +5,9 @@ from dataclasses import replace
 from pathlib import Path
 
 from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
-from feedbax.persistence.method_checkpoint import method_checkpoint_files
+from feedbax.contracts.model_checkpoint import model_replica_array_path
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifest
 from tests.support.hang import HANG_SECONDS
 from tests.support.store_damage import writable_store_object
 
@@ -14,8 +16,10 @@ from tests.support.store_damage import writable_store_object
 def damaged_checkpoint_model(checkpoint):
     root = Path(checkpoint["checkpoint_root"])
     pointer = CheckpointLatestPointer.model_validate(checkpoint["pointer"])
-    files = method_checkpoint_files(root, pointer, include_extra=False)
-    path = root / next(relative for relative in files if relative != Path(pointer.manifest_relative_path))
+    manifest = read_method_checkpoint_manifest(root, pointer)
+    store = ImmutableArtifactBlobProvider(root.parent.parent)
+    (arrays,) = (file.object for file in store.get_tree(manifest.model.tree).files if file.relative_path == model_replica_array_path(0))
+    path = store.object_path(arrays)
     original = path.read_bytes()
     with writable_store_object(path):
         path.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))

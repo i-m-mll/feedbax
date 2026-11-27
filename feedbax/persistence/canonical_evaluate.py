@@ -24,7 +24,6 @@ from feedbax.contracts.loaded_model import (
 )
 from feedbax.contracts.manifest import (
     EvaluationRunManifest,
-    EvaluationRunSpec,
     load_manifest_bytes,
 )
 from feedbax.contracts.model_input import (
@@ -53,6 +52,7 @@ from feedbax.contracts.rollout import (
     rollout_objective_sha256,
 )
 from feedbax.contracts.semantic_values import model_state_address, semantic_key
+from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.contracts.trial_clock import TrialMeanSelection
 from feedbax.contracts.trial_record import StudioTrialReplayResponse, TrialAggregate, TrialRecords
 from feedbax.persistence.evaluation_trial_records import read_linear_state_track, read_trial_layout, read_trial_record
@@ -64,6 +64,8 @@ from feedbax.persistence.project_subject import imported_model_provenance, read_
 if TYPE_CHECKING:
     from feedbax.compiler.linear_state_geometry import LinearStatePoint
     from feedbax.component_registry import ComponentRegistry
+    from feedbax.contracts.effective_success import BoundMember
+    from feedbax.contracts.model_document import ModelDocument
     from feedbax.dataset import Dataset
 
 
@@ -220,16 +222,18 @@ def initial_evaluation_provenance(refs: dict[str, ContentRef]) -> Provenance:
 
 def verify_initial_rollout(
     store: ImmutableArtifactBlobProvider, manifest: EvaluationRunManifest, refs: dict[str, ContentRef],
+    params: RolloutParameters,
 ) -> ResolvedInitialRollout:
-    binding = ResolvedRolloutBinding.model_validate(manifest.metadata["effective_binding"])
+    binding = read_resolved_evaluation(store, manifest)
+    if binding is None:
+        raise ValueError("Initial rollout manifest lacks its resolved inputs")
     (member,) = binding.members
     objective = refs.get("objective")
-    params = RolloutParameters.model_validate(EvaluationRunSpec.model_validate(manifest.evaluation_spec.inline).params)
     loaded, _ = verified_imported_subject(store, refs["subject"])
     if (
         not isinstance(member, ResolvedInitialRollout) or member.initial_model != refs["subject"].sha256
         or manifest.input_training_runs or manifest.provenance != initial_evaluation_provenance(refs)
-        or "placement" in manifest.metadata or binding.digest() != manifest.metadata.get("effective_binding_sha256")
+        or "placement" in manifest.metadata
         or binding.objective != (objective.sha256 if objective is not None else None)
         or manifest.loaded_model != loaded or member.replica_ids != (loaded.replicas if loaded else ())
         or (binding.seed, binding.trial_policy, member.trials) != (params.seed, params.trial_policy, params.trials)
@@ -253,20 +257,20 @@ def verified_imported_subject(
 
 def verify_synthesized_rollout(
     store: ImmutableArtifactBlobProvider, manifest: EvaluationRunManifest, subject: ProductRef,
-    binding: SynthesizedSubjectBinding,
+    binding: SynthesizedSubjectBinding, params: RolloutParameters,
 ) -> None:
     from feedbax.persistence.model_input import read_synthesized_model
 
     source, spec, success = read_synthesized_model(store, binding.receipt, subject)
     origin = SynthesizedModelOrigin(kind="synthesized", key=binding.key, job_id=success.attempt, request_id=subject.request_id)
-    effective = ResolvedRolloutBinding.model_validate(manifest.metadata["effective_binding"])
+    effective = read_resolved_evaluation(store, manifest)
+    if effective is None:
+        raise ValueError("Synthesize rollout manifest lacks its resolved inputs")
     (member,) = effective.members
-    params = RolloutParameters.model_validate(manifest.evaluation_spec.inline["params"])
     if (
         not isinstance(member, ResolvedSynthesizedRollout) or member.model_tree != source.tree.descriptor.sha256
         or manifest.model_origin != origin or manifest.provenance != binding.provenance(origin)
         or manifest.input_training_runs or "placement" in manifest.metadata
-        or effective.digest() != manifest.metadata.get("effective_binding_sha256")
         or effective.objective != rollout_objective_sha256(spec.trial_documents.objective)
         or (effective.seed, effective.trial_policy, member.trials) != (params.seed, params.trial_policy, params.trials)
     ):
@@ -391,7 +395,7 @@ def evaluation_subject_provenance(binding: dict) -> tuple[list[ParentRef], Prove
 def decode_evaluation_manifest(
     store: ImmutableArtifactBlobProvider, raw: bytes, ref: ContentObjectRef,
     job_id: str, request_id: str, receipt: JobReceipt,
-) -> tuple[EvaluationRunManifest, EvaluationSubject]:
+) -> tuple[EvaluationRunManifest, RolloutParameters, EvaluationSubject]:
     if receipt.manifest_id != evaluation_manifest_id(job_id):
         raise ValueError("Evaluation receipt names a different attempt.")
     if ref.sha256 != receipt.manifest_sha256:
@@ -401,46 +405,49 @@ def decode_evaluation_manifest(
         not isinstance(manifest, EvaluationRunManifest)
         or manifest.id != receipt.manifest_id
         or manifest.status != "completed"
-        or manifest.metadata.get("request_id") != request_id
     ):
         raise ValueError("Evaluation manifest does not certify this completed request attempt.")
-    request = ContentObjectRef.model_validate(manifest.metadata["canonical_request"])
-    spec, _, subject = decode_rollout_request(request_id, store.get_object(request))
-    projection = EvaluationRunSpec.model_validate(manifest.evaluation_spec.inline)
-    if (
-        projection.evaluation_type != spec.evaluation_type
-        or projection.params != spec.params
-        or projection.inputs != manifest.provenance.parents
-        or projection.training_run_ids != [item.id for item in manifest.input_training_runs]
-        or (manifest.loaded_model is not None) != (
-            isinstance(subject, ContentRef) and subject.media_type == IMPORTED_MODEL_MEDIA_TYPE
-        )
+    _, params, subject = decode_rollout_request(request_id, store.get_object(manifest.request))
+    if (manifest.loaded_model is not None) != (
+        isinstance(subject, ContentRef) and subject.media_type == IMPORTED_MODEL_MEDIA_TYPE
     ):
         raise ValueError("Evaluate result differs from its canonical request and declared inputs.")
-    return manifest, subject
+    return manifest, params, subject
+
+
+def read_resolved_evaluation(
+    store: ImmutableArtifactBlobProvider, manifest: EvaluationRunManifest,
+) -> ResolvedRolloutBinding | None:
+    ref = manifest.resolved_binding
+    if ref is None:
+        return None
+    binding = strict_model_validate_json(ResolvedRolloutBinding, store.get_object(ref))
+    if binding.digest() != ref.sha256:
+        raise ValueError("Evaluate resolved inputs are not canonical")
+    return binding
 
 
 def verify_evaluation_receipt(
     root: Path, *, attempt: str, request_id: str, project: str, receipt: JobReceipt, binding: dict,
     manifest_object: ContentObjectRef,
-) -> tuple[EvaluationRunManifest, EvaluationSubject]:
+) -> tuple[EvaluationRunManifest, RolloutParameters, EvaluationSubject]:
     """Authenticate the worker receipt against the exact Host dependency."""
     store = ImmutableArtifactBlobProvider(root)
-    manifest, subject = decode_evaluation_manifest(
+    result = decode_evaluation_manifest(
         store, store.get_object(manifest_object), manifest_object, attempt, request_id, receipt,
     )
+    manifest, params, subject = result
     if isinstance(subject, ContentRef):
         if binding:
             raise ValueError("Initial Evaluate cannot have a Train binding")
-        request = ContentObjectRef.model_validate(manifest.metadata["canonical_request"])
-        refs = initial_evaluation_references(decode_request(store.get_object(request), _unexpected_document))
+        refs = initial_evaluation_references(decode_request(store.get_object(manifest.request), _unexpected_document))
         for content in refs.values():
             store.verify_object(document_input_object(content))
-        verify_initial_rollout(store, manifest, refs)
-        return manifest, subject
+        verify_initial_rollout(store, manifest, refs, params)
+        return result
     if is_synthesized_model_product(subject):
-        verify_synthesized_rollout(store, manifest, subject, SynthesizedSubjectBinding.model_validate(binding["model_subject"]))
-        return manifest, subject
+        verify_synthesized_rollout(store, manifest, subject, SynthesizedSubjectBinding.model_validate(binding["model_subject"]), params)
+        return result
     if "terminal" in binding:
         from feedbax.persistence.evaluation_subject import read_terminal_train_subject, terminal_train_provenance
 
@@ -451,7 +458,7 @@ def verify_evaluation_receipt(
         train, provenance = terminal_train_provenance(pin, success)
         if manifest.input_training_runs != train or manifest.provenance != provenance or "placement" in manifest.metadata:
             raise ValueError("Evaluate receipt differs from its exact Store subject provenance")
-        return manifest, subject
+        return result
     selected_subject = exact_evaluation_subject(subject, binding)
     if (coordinates := evaluation_checkpoint_coordinates(selected_subject)) is not None:
         selection = binding["checkpoint_selection"]
@@ -483,7 +490,7 @@ def verify_evaluation_receipt(
         or manifest.provenance.metadata != provenance.metadata
     ):
         raise ValueError("Evaluate receipt differs from its accepted checkpoint provenance.")
-    return manifest, subject
+    return result
 
 
 def states_ref(manifest: EvaluationRunManifest) -> DatasetProductRef:
@@ -507,23 +514,34 @@ def states_product(manifest: EvaluationRunManifest):
     )
 
 
-def _initial_scene_points(
+def _evaluation_model_document(
     store: ImmutableArtifactBlobProvider, manifest: EvaluationRunManifest, subject: EvaluationSubject,
+    bound: BoundMember | None, member_index: int,
+) -> ModelDocument:
+    """Read the Model document named by the exact evaluated subject."""
+    if isinstance(subject, ContentRef):
+        source = read_document_input(subject, store)
+        if isinstance(source, ImportedModelSource):
+            return decode_imported_model_document(store.get_object(source.model))
+        assert isinstance(source, InitialModelSource)
+        return source.document
+
+    from feedbax.persistence.evaluation_subject import read_evaluation_product_model
+
+    if bound is None:
+        raise ValueError("The retained Evaluate has no authenticated Model product binding.")
+    return read_evaluation_product_model(store, manifest, bound, member_index)
+
+
+def _scene_points(
+    store: ImmutableArtifactBlobProvider, manifest: EvaluationRunManifest, subject: EvaluationSubject,
+    bound: BoundMember | None, member_index: int, params: RolloutParameters,
     components: ComponentRegistry, variables: Collection[str],
 ) -> tuple[tuple[str, LinearStatePoint], ...]:
-    """Read the recorded Model's position bindings without resolving or realizing its graph."""
-    if not isinstance(subject, ContentRef):
-        return ()
+    """Project authored position spans without resolving or realizing a graph."""
     from feedbax.compiler.linear_state_geometry import linear_state_points
 
-    source = read_document_input(subject, store)
-    if isinstance(source, ImportedModelSource):
-        model = decode_imported_model_document(store.get_object(source.model))
-    else:
-        assert isinstance(source, InitialModelSource)
-        model = source.document
-    spec = EvaluationRunSpec.model_validate(manifest.evaluation_spec.inline)
-    params = RolloutParameters.model_validate(spec.params)
+    model = _evaluation_model_document(store, manifest, subject, bound, member_index)
     overrides = {edit.path: edit.value for _, edit in authored_variation(params.variation)}
     return tuple(
         (point.address.to_text(), point) for point in linear_state_points(model, components, overrides)
@@ -540,15 +558,16 @@ class EvaluationResult:
 
     def __init__(
         self, root: Path, job_id: str, request_id: str, receipt: JobReceipt,
-        *, manifest_object: ContentObjectRef,
+        *, manifest_object: ContentObjectRef, subject_input: BoundMember | None = None,
     ):
         self._root = root
         self._job_id = job_id
         self._request_id = request_id
         self.receipt = receipt
         self._manifest_object = manifest_object
+        self._subject_input = subject_input
 
-    def _verified_manifest(self, store: ImmutableArtifactBlobProvider) -> tuple[EvaluationRunManifest, EvaluationSubject]:
+    def _verified_manifest(self, store: ImmutableArtifactBlobProvider) -> tuple[EvaluationRunManifest, RolloutParameters, EvaluationSubject]:
         return decode_evaluation_manifest(
             store, store.get_object(self._manifest_object), self._manifest_object,
             self._job_id, self._request_id, self.receipt,
@@ -567,10 +586,8 @@ class EvaluationResult:
         from feedbax.persistence.dataset import open_stored_dataset
 
         store = ImmutableArtifactBlobProvider(self._root)
-        manifest, _ = self._verified_manifest(store)
+        manifest, params, _ = self._verified_manifest(store)
         ref = states_ref(manifest)
-        spec = EvaluationRunSpec.model_validate(manifest.evaluation_spec.inline)
-        params = RolloutParameters.model_validate(spec.params)
         with open_stored_dataset(store, ref, verify=verify) as dataset:
             if dataset.descriptor.schema_id != params.states_schema:
                 raise ValueError("Evaluation receipt names an incompatible states schema.")
@@ -625,8 +642,11 @@ class EvaluationResult:
                 name.startswith("/v1/model/state/") and name.endswith("/vector") for name in descriptor.variables
             ):
                 store = ImmutableArtifactBlobProvider(self._root)
-                manifest, subject = self._verified_manifest(store)
-                points = _initial_scene_points(store, manifest, subject, components, descriptor.variables)
+                manifest, params, subject = self._verified_manifest(store)
+                points = _scene_points(
+                    store, manifest, subject, self._subject_input, selected[0] if selected else 0,
+                    params, components, descriptor.variables,
+                )
             records = []
             for index in indices:
                 address = (*selection, index)
@@ -660,13 +680,11 @@ class EvaluationResult:
 
     def objective_series(self, requested: list[int], *, objective: ObjectiveDocument) -> StudioEvaluationObjectiveSeries:
         """Read held-out values and their exact checkpoint publications."""
-        manifest = self._manifest()
+        store = ImmutableArtifactBlobProvider(self._root)
+        manifest, params, _ = self._verified_manifest(store)
         selection = manifest.provenance.metadata.get("checkpoint_selection")
         if not isinstance(selection, dict) or selection["requested"] != requested:
             raise ValueError("The result does not cover the saved checkpoint rule.")
-        params = RolloutParameters.model_validate(
-            EvaluationRunSpec.model_validate(manifest.evaluation_spec.inline).params,
-        )
         objective_hash = rollout_objective_sha256(objective)
         lineage = selection["lineage"]
         if not lineage or len(set(lineage)) != len(lineage) or (
@@ -689,10 +707,9 @@ class EvaluationResult:
             points = []
             if updates:
                 (condition,) = dataset.data("condition").tolist()
-                effective = ResolvedRolloutBinding.model_validate(manifest.metadata["effective_binding"])
+                effective = read_resolved_evaluation(store, manifest)
                 if (
-                    condition != params.condition_id()
-                    or effective.digest() != manifest.metadata["effective_binding_sha256"]
+                    effective is None or condition != params.condition_id()
                     or effective.objective != objective_hash
                     or effective.seed != params.seed or effective.trial_policy != params.trial_policy
                     or dataset.data("trial").tolist() != list(params.trials)

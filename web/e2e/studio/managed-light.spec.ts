@@ -93,19 +93,23 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
     expect(response.ok(), await response.text()).toBe(true);
     return (await response.json() as StudioJobSnapshot).jobs.map(({ job_id }) => job_id).sort();
   }
-  async function runSaved(reused?: readonly string[]) {
+  async function runSaved() {
     const admitted = mutation('POST', runPath);
     await palette(page, 'run', 'Run');
     const response = await admitted;
     expect(response.status(), await response.text()).toBe(202);
-    expect(Boolean(response.request().postDataJSON().reuse_completed)).toBe(reused !== undefined);
     const { items } = await response.json() as StudioJobSubmission;
     expect(items.filter(({ disposition }) => disposition === 'rejected')).toEqual([]);
-    if (reused) {
-      expect(items.every(({ disposition }) => disposition === 'reused')).toBe(true);
-      expect(items.map(({ job_id }) => job_id).sort()).toEqual(reused);
-    }
     return items.filter(({ disposition }) => disposition === 'admitted').map(({ job_id }) => job_id!);
+  }
+  /** Run with every target Done and current: disabled, so nothing is submitted. */
+  async function expectRunSettled() {
+    await page.keyboard.press('Meta+K');
+    const dialog = page.getByRole('dialog', { name: 'Command Palette' });
+    await page.keyboard.type('Run');
+    await expect(dialog.locator('[data-command-id="run"]')).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
   }
   async function runStep(step: string, doneCount = 1, expected?: readonly StudioSavedTrainKey[], selected: readonly string[] = []) {
     await activate(page, mapStep(page, step));
@@ -238,7 +242,7 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
 
   await place('Velocity Summary');
   await selectElement('Velocity Summary');
-  const wired = await edit(() => chooseOption(page, roleField('Summary'), 'Trial summary · Velocity summary'));
+  const wired = await edit(() => chooseOption(page, roleField('Data'), 'Trial summary · Velocity summary'));
   await expect(analysis.locator('.react-flow__edge')).toHaveCount(3);
   if (first) {
     expect(Object.values(payloadOf(wired, 'analysis', analysisDocumentSchemaId).operations ?? {})).toContainEqual(expect.objectContaining({
@@ -428,7 +432,7 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
   const beforeEdit = [...admittedJobs, ...createdJobs].sort();
   await activate(page, mapStep(page, 'train'));
   await activate(page, mapStep(page, 'train'), 'Meta+Enter');
-  expect(await runSaved(beforeEdit.filter((job) => job !== first?.stopped))).toEqual([]);
+  await expectRunSettled();
   expect(await attempts()).toEqual(beforeEdit);
 
   await activate(page, mapStep(page, 'analyze'));
@@ -554,7 +558,7 @@ test('authors a paired Analyze and shared successors from the primary variant', 
   }
 
   await page.goto('/?project=' + encodeURIComponent(project), { waitUntil: 'domcontentloaded', timeout: jobTimeout });
-  await expect(variants).toHaveText('base');
+  await expect(variants).toHaveText('Baseline');
   const initial = await snapshot();
   await runStep('train', 1);
   await runStep('conditions', 2);
@@ -571,14 +575,14 @@ test('authors a paired Analyze and shared successors from the primary variant', 
   expect(first.trials.length).toBeGreaterThan(0);
   expect(second.trials).toEqual(first.trials);
 
-  await pick(variants, 'compare');
+  await pick(variants, 'Comparison');
   await selectPair();
   await expect(palette.getByRole('option', { name: 'New Step', exact: true })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await openRuns('train');
   await expect(train.getByRole('button', { name: 'New Step Train', exact: true })).toHaveCount(0);
 
-  await pick(variants, 'base');
+  await pick(variants, 'Baseline');
   await selectPair();
   const creating = page.waitForResponse((response) => response.request().method() === 'POST'
     && new URL(response.url()).pathname === path + '/files'

@@ -27,7 +27,7 @@ from feedbax.examples import load_shipped_projects
 from feedbax.studio.model_undo import apply_delta, inverse_delta
 from feedbax.web.app import create_app
 
-SCALAR = Port(SignalType(base="scalar", shape=()))
+SCALAR = Port(SignalType(base="scalar", shape=()), label="Signal")
 
 
 def _address(scope=(), kind="graph", **fields):
@@ -44,7 +44,7 @@ def _leaf(type_="leaf", **fields):
 
 def _ports(component, direction, port):
     if component["type"] == "mass":
-        return Port("translational") if direction == "physical" and port == "flange" else None
+        return Port("translational", label="Flange") if direction == "physical" and port == "flange" else None
     return SCALAR if (direction, port) in {("input", "in"), ("output", "out")} else None
 
 
@@ -92,7 +92,7 @@ def test_boundary_growth_reviews_and_stores_a_port(scope, grow_source):
     wire = next(wire for wire in wires if wire[side]["owner"] == empty["owner"])
     port = next(port for port in saved["ports"][empty["owner"]] if port["id"] == wire[side]["port"])
     assert port["id"] != empty["port"]
-    assert port["name"] == ("in" if grow_source else "Output")
+    assert port["name"] == (SCALAR.label if grow_source else "Output")
     expected = SCALAR.type if grow_source else SignalType()
     assert port["type"] == expected.model_dump(mode="json")
 
@@ -194,22 +194,44 @@ def _start(deep_name="inner", *, decorated=False, fanout=False, default=False):
 def test_boundary_cards_keep_positions_until_their_graph_goes():
     inner = ModelAddress.model_validate(_address(("outer", "child"), "inputs"))
     root = ModelAddress.model_validate(_address((), "outputs"))
-    moved = _execute(_start(), "move_cards", placements=[
+    moved = _execute(_start(), "place_cards", placements=[
         {"address": inner.model_dump(mode="json"), "position": {"x": 5, "y": 6}},
     ])
-    moved = _execute(moved.state, "move_cards", placements=[
+    moved = _execute(moved.state, "place_cards", placements=[
         {"address": root.model_dump(mode="json"), "position": {"x": 7, "y": 8}},
     ])
-    later = _execute(moved.state, "flip_component", address=_address((), "component", id="same"))
+    later = _execute(moved.state, "place_cards", placements=[{"address": _address((), "component", id="same"), "flipped": True}])
     assert later.state.positions[inner.to_text()].x == 5
     assert later.state.positions[root.to_text()].y == 8
     ungrouped = _execute(later.state, "ungroup", address=_address(("outer",), "component", id="child"))
     assert inner.to_text() not in ungrouped.state.positions
     assert root.to_text() in ungrouped.state.positions
-    missing = _execute(_start(), "move_cards", placements=[
+    missing = _execute(_start(), "place_cards", placements=[
         {"address": _address(("absent",), "inputs"), "position": {"x": 0, "y": 0}},
     ])
     assert isinstance(missing, ModelEditProblem)
+
+
+def test_an_arrangement_is_written_with_the_edit_made_on_it_and_unflips_and_clears_routes():
+    outer = ("outer",)
+    same, sink = _address(outer, "component", id="same"), _address(outer, "component", id="sink")
+    routed = _execute(_start(), "route_wire", address=_address(outer, "wire", id="out"), waypoints=[{"x": 1, "y": 1}])
+    flipped = _execute(routed.state, "place_cards", placements=[{"address": sink, "flipped": True}])
+    command = ModelEditCommand.model_validate({
+        "arrangement": {"op": "place_cards", "rerouted": [_address(outer, "wire", id="out")], "placements": [
+            {"address": same, "position": {"x": 10, "y": 20}, "flipped": True},
+            {"address": sink, "position": {"x": 30, "y": 40}, "flipped": False},
+        ]},
+        "operation": {"op": "delete", "selection": [_address(outer, "component", id="child")]},
+    })
+    result = apply_model_edit(flipped.state, command, ports=_ports, component_problem=_component_problem)
+    key = lambda address: ModelAddress.model_validate(address).to_text()
+    assert result.state.positions[key(same)].x == 10
+    assert result.state.flipped == {key(same): True}
+    assert result.state.waypoints == {}
+    assert "child" not in result.state.document.interior.components["outer"].interior.components
+    assert [ModelAddress.model_validate(address).element.kind for address in result.changed] == ["component"]
+    assert key(result.changed[0]) == key(_address(outer, "component", id="child"))
 
 
 def test_added_component_takes_the_id_it_is_given_and_refuses_one_in_use():
@@ -392,7 +414,7 @@ def test_card_move_and_relabel_keep_compact_position_on_reopen(tmp_path):
             return result["snapshot"]
 
         before = client.get(url).json()
-        moved = apply(before, {"op": "move_cards", "placements": [{"address": address, "position": position}]})
+        moved = apply(before, {"op": "place_cards", "placements": [{"address": address, "position": position}]})
         assert moved["presentation"]["documents"]["model"]["positions"] == {"component.plant": position}
         renamed = apply(moved, {"op": "rename", "address": address, "name": "Hand"})
         assert renamed["presentation_revision"] == moved["presentation_revision"]

@@ -140,9 +140,7 @@ def test_close_requires_exact_acknowledgements_and_retains_evidence(tmp_path, mo
 
         try:
             digest = "a" * 64
-            ref = ContentObjectRef(
-                object_id=f"content-object://sha256/{digest}", sha256=digest, size_bytes=1,
-            ).model_dump(mode="json")
+            ref = ContentObjectRef((digest, 1)).model_dump(mode="json")
             job = held_job(tmp_path / "release")
             await call("admit", token="seed", items=[asdict(AdmissionItem("key", job))], record={})
             row = host.store.get(job.id)

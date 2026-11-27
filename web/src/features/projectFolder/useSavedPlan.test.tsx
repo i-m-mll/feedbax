@@ -16,7 +16,7 @@ const snapshot: StudioProjectSnapshot = {
   variant_names: {},
   report_values: {},
   project_id: 'reach', revision: hex(1), presentation_revision: hex(2), semantic_root: hex(3), presentation: null,
-  declaration: { revision: hex(3), data: btoa('{}'), authored_revision: hex(3) }, file_revisions: [], project: {},
+  declaration: { revision: hex(3), authored_revision: hex(3) }, file_revisions: [], project: {},
 };
 
 function wrapper({ children }: { children: ReactNode }) {

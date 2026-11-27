@@ -194,10 +194,12 @@ export async function readAuthoringCatalog(signal: AbortSignal): Promise<StudioA
 }
 
 /** A registry's declarations as catalog rows: label, and the package that declares each. */
-export function catalogEntries(catalog: StudioAuthoringCatalog | undefined, family: string): CatalogEntry[] {
-  const registry = catalog?.registries[family];
-  return (registry?.entries ?? []).flatMap((entry) => 'key' in entry && 'label' in entry && typeof entry.label === 'string'
-    ? [{ key: entry.key, label: entry.label, package: registry!.origins[entry.key]?.package }] : []);
+export function catalogEntries(
+  catalog: StudioAuthoringCatalog | undefined, family: keyof StudioAuthoringCatalog['registries'],
+): CatalogEntry[] {
+  if (!catalog) return [];
+  const { entries, origins } = catalog.registries[family];
+  return entries.map(({ key, label }) => ({ key, label, package: origins[key]?.package }));
 }
 
 /** The registries of declarations, read once per session. */

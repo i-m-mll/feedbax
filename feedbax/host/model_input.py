@@ -17,6 +17,7 @@ from feedbax.contracts.project import json_pointer_parts
 from feedbax.contracts.semantic_values import semantic_key
 from feedbax.objectives.document import ObjectiveUse
 from feedbax.runtime._graph_key_schedule import model_initialization_key
+from feedbax.training.methods import TrainingInputDriver
 from feedbax.host.model_archive import read_fitted_imported_replicas
 from feedbax.host.model_checkpoint import ModelCheckpointError, ModelRestoreTarget, ModelSlotPrecision, SemanticModelSlot
 
@@ -197,13 +198,14 @@ def prepare_model_task(
     objective_use: ObjectiveUse = ObjectiveUse.TRAIN,
     input_bindings: Mapping[str, str | None] | None = None,
     graph_override: GraphSpec | None = None,
+    input_driver: TrainingInputDriver | None = None,
 ) -> PreparedModelTask | tuple[Problem, ...]:
     """Pair a source with task-derived prototypes and its optional objective."""
     definition = source if isinstance(source, InitialModelSource) else source.initial
     resolved = resolve_trial_execution(
         definition.document, task, registry.components, registry.expression_functions,
         python_tasks=registry.python_tasks, objective=objective, objective_use=objective_use,
-        input_bindings=input_bindings, graph_override=graph_override,
+        input_bindings=input_bindings, graph_override=graph_override, input_driver=input_driver,
     )
     if isinstance(resolved, tuple):
         return resolved
