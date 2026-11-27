@@ -8,7 +8,9 @@ import { FieldRow } from '@/components/ui/FieldRow';
 import { ReferenceField, type ReferenceChoice, type ReferenceGroup } from '@/components/values/ReferenceField';
 import { outputName, type PlanStepView } from '@/features/pipeline/planView';
 import type { ElementSelectionStore } from '@/features/projectWindow/elementSelection';
-import type { InputBinding, InputRole, StepReference, StudioSavedTrainKey } from '@/generated/studioContracts';
+import type {
+  DocumentInputReference, InputBinding, InputRole, StepReference, StudioSavedTrainKey,
+} from '@/generated/studioContracts';
 import type { AuthoredProject } from './authoredEdits';
 import {
   selectionCheckpoints, storedCheckpointRule, type CheckpointKind, type CheckpointRange, type EditableCheckpointRule, type SelectionCheckpoint,
@@ -29,7 +31,7 @@ export type InputGesture =
   | { kind: 'absent' };
 
 /** The binding by which an input reads the project's document `document` of kind `role`. */
-export function documentBinding(role: DocumentKind, document: string): InputBinding {
+export function documentBinding(role: DocumentKind, document: string): DocumentInputReference {
   const source = { document };
   switch (role) {
     case 'model': return { kind: 'initial_model', source };

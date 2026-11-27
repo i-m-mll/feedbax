@@ -2215,10 +2215,13 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                     onRemove={applies && !saved.project.sweep ? onCurrentPlan('removeSweepException') : undefined} />}
                   {listedInputs.length > 0 && <ul aria-label={studioName('inputs')}>{listedInputs.map((input) => {
                     const source = input.sourceStepId && plan.steps.find((item) => item.id === input.sourceStepId);
+                    const member = input.id.includes('.');
                     return <li key={input.id}>
                       <InspectorRow onClick={input.sourceStepId ? () => selection.select(selectStep(state, input.sourceStepId!)) : undefined}>
-                        <span className="text-shell-muted">{input.label}</span>
-                        {source && <>{' · '}{source.label}</>}
+                        {step.kind === 'analyze' ? (member && source ? source.label : analyze.inputName(input.id)) : <>
+                          <span className="text-shell-muted">{input.label}</span>
+                          {source && <>{' · '}{source.label}</>}
+                        </>}
                       </InspectorRow>
                       {inputDetail(input)}
                     </li>;
