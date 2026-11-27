@@ -257,11 +257,9 @@ export interface StudioSavedEvaluationReplayRequest {
   revision: string;
   key: StudioSavedTrainKey;
   job_id: string;
-  trial?: string | null;
-  aggregate?: boolean;
+  show: ReplayTrial | ReplayTrials | ReplayAggregate | ReplayMean;
   checkpoint?: number | null;
   replicate?: number | null;
-  mean?: TrialMeanSelection | null;
 }
 
 export interface StudioEvaluationObjectiveSeries {
@@ -2377,9 +2375,8 @@ export interface StudioTrialReplayResponse {
   state_time: number[];
   position: string | null;
   receipt: JobReceipt;
-  drawn: TrialRecords | TrialAggregate;
-  mean_options?: TrialMeanOptions | null;
-  mean?: TrialMean | null;
+  drawn: TrialRecords | TrialAggregate | TrialReplayMean;
+  mean_options: TrialMeanOptions;
 }
 
 export interface TrialAnchorPlace {
@@ -2430,7 +2427,8 @@ export interface TrialStateTrack {
 
 export interface TrialRecords {
   kind: "trials";
-  trials: TrialRecord[];
+  shared: Record<string, JsonValue>;
+  trials: Record<string, JsonValue>[];
 }
 
 export interface TrialTerm {
@@ -7177,11 +7175,9 @@ export const StudioSavedEvaluationReplayRequestSchema: z.ZodType<StudioSavedEval
       "revision": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
       "key": StudioSavedTrainKeySchema,
       "job_id": z.string(),
-      "trial": z.string().nullable().optional(),
-      "aggregate": z.boolean().optional(),
+      "show": z.union([ReplayTrialSchema, ReplayTrialsSchema, ReplayAggregateSchema, ReplayMeanSchema]),
       "checkpoint": z.number().int().safe().gte(0).nullable().optional(),
       "replicate": z.number().int().safe().gte(0).nullable().optional(),
-      "mean": TrialMeanSelectionSchema.nullable().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<StudioSavedEvaluationReplayRequest>;
@@ -10818,9 +10814,8 @@ export const StudioTrialReplayResponseSchema: z.ZodType<StudioTrialReplayRespons
       "state_time": z.array(z.number().finite()),
       "position": z.string().nullable(),
       "receipt": JobReceiptSchema,
-      "drawn": z.union([TrialRecordsSchema, TrialAggregateSchema]),
-      "mean_options": TrialMeanOptionsSchema.nullable().optional(),
-      "mean": TrialMeanSchema.nullable().optional(),
+      "drawn": z.union([TrialRecordsSchema, TrialAggregateSchema, TrialReplayMeanSchema]),
+      "mean_options": TrialMeanOptionsSchema,
     })
     .strict()
 ) as unknown as z.ZodType<StudioTrialReplayResponse>;
@@ -10903,7 +10898,8 @@ export const TrialRecordsSchema: z.ZodType<TrialRecords> = z.lazy(() =>
   z
     .object({
       "kind": z.literal("trials"),
-      "trials": z.array(TrialRecordSchema),
+      "shared": z.record(z.string(), jsonValueSchema),
+      "trials": z.array(z.record(z.string(), jsonValueSchema)),
     })
     .strict()
 ) as unknown as z.ZodType<TrialRecords>;
