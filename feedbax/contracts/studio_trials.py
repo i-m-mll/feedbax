@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import Field, JsonValue, field_serializer, model_validator
+from pydantic import Field, JsonValue, RootModel, field_serializer, model_validator
 
 from feedbax.contracts.project_sweep import SetTrialSampling
 from feedbax.contracts.base import StrictModel
@@ -23,7 +23,7 @@ from feedbax.contracts.studio_refinements import validate_cross_field_refinement
 from feedbax.contracts.studio_scene import ScenePoint
 from feedbax.contracts.studio_scope import StudioStoreChoice
 from feedbax.contracts.member_family import IndexName, StoredFamilyMember
-from feedbax.contracts.task_document import EpochSteps, PythonTaskSelection, StoredTaskDocument
+from feedbax.contracts.task_document import EpochSteps, PythonTaskSelection, StoredTaskDocument, StoredVariable, TaskDocument
 from feedbax.contracts.task_structure import TaskStructureChange
 from feedbax.contracts.trial_record import TrialAnchorPlace, TrialSignalPlace, TrialVariablePlace
 
@@ -178,12 +178,49 @@ class StudioTrialExpressionMenuRequest(StrictModel):
 
     revision: Sha256
     run: StudioSavedTrainKey
-    expression_context: str
-    """The opaque context returned by trial authoring for this view."""
+    view: str
+    """The token trial authoring answered with for this view."""
     field: Pointer
     """The path of the StudioTrialField that owns the expression."""
     part: NodePath
     """The relative path of the part in the expression. The root path is empty."""
+
+
+class StudioTrialTaskStructure(StrictModel):
+    """What a structure draw of an authoring read's task starts from, sent back by the Interface as the read gave it."""
+
+    task: TaskDocument
+    stored: StoredTaskDocument
+    """The stored form of ``task``, before scoped Set variables show their entries' values."""
+    spellings: dict[str, str] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """How each Set entry's variable is written in the stored task."""
+    scoped: dict[str, StoredVariable] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """The value each scoped Set variable shows."""
+
+
+class StudioTrialStructureRequest(StrictModel):
+    """Structure changes, in order, to the task an authoring read drew."""
+
+    structure: StudioTrialTaskStructure
+    changes: list[TaskStructureChange] = Field(min_length=1)
+
+
+class StudioTrialStructureDrawn(StrictModel):
+    """The task as the view's authoring read shows it once the changes are stored."""
+
+    kind: Literal["drawn"]
+    task: StoredTaskDocument
+
+
+class StudioTrialStructureRefused(StrictModel):
+    kind: Literal["refused"]
+    problems: list[Problem] = Field(min_length=1)
+
+
+class StudioTrialStructureDraw(RootModel[Annotated[
+    StudioTrialStructureDrawn | StudioTrialStructureRefused, Field(discriminator="kind"),
+]]):
+    pass
 
 
 class StudioTrialEpoch(StrictModel):
@@ -272,12 +309,14 @@ class StudioObjectiveTermValues(StrictModel):
 class StudioTrialAuthoring(StudioFieldSiteTables):
     revision: Sha256
     run: StudioSavedTrainKey
-    expression_context: str
+    view: str
     """Identifies the prepared view for subsequent expression menu requests."""
     model: ProjectName | None
     task_document: ProjectName | None
     objective_document: ProjectName | None
     task: StoredTaskDocument | PythonTaskSelection
+    structure: StudioTrialTaskStructure | None = Field(default=None, exclude_if=lambda value: value is None)
+    """What a structure draw of ``task`` starts from; None for a Python task."""
     task_source: StudioEvaluateValueSource | None = None
     task_field_sources: dict[str, StudioEvaluateValueSource] = Field(default_factory=dict)
     task_changed: list[Pointer] = Field(default_factory=list)

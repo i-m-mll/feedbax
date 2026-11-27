@@ -609,7 +609,10 @@ class Store:
         )
         return {
             "outcome": "succeeded",
-            "receipt": {"manifest_id": row["id"], "manifest_sha256": ref["sha256"]},
+            "receipt": {
+                "manifest_id": row["id"],
+                "manifest_sha256": ContentObjectRef.model_validate(ref).sha256,
+            },
             "store_success": ref,
         }
 

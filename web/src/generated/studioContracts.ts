@@ -4784,6 +4784,7 @@ export type StudioAuthoringCatalog = {
   "step_inputs": Record<string, Record<string, InputRole>>;
   "analyze_inputs": Record<string, InputRole>;
   "tasks": StudioTaskCatalog;
+  "rules"?: string | null;
 };
 
 export type StudioAuthoringChange = {
@@ -5775,11 +5776,12 @@ export type StudioTrialAuthoring = {
   "function_lists"?: Record<string, Array<StudioFieldFunction>>;
   "revision": Sha256;
   "run": StudioSavedTrainKey;
-  "expression_context": string;
+  "view": string;
   "model": string | null;
   "task_document": string | null;
   "objective_document": string | null;
   "task": StoredTaskDocument | PythonTaskSelection;
+  "structure"?: StudioTrialTaskStructure | null;
   "task_source"?: StudioEvaluateValueSource | null;
   "task_field_sources"?: Record<string, StudioEvaluateValueSource>;
   "task_changed"?: Array<Pointer>;
@@ -5860,7 +5862,7 @@ export type StudioTrialExpressionEdit = {
 export type StudioTrialExpressionMenuRequest = {
   "revision": Sha256;
   "run": StudioSavedTrainKey;
-  "expression_context": string;
+  "view": string;
   "field": Pointer;
   "part": NodePath;
 };
@@ -5935,9 +5937,33 @@ export type StudioTrialStepScope = {
   "chosen_steps"?: Array<string>;
 };
 
+export type StudioTrialStructureDraw = StudioTrialStructureDrawn | StudioTrialStructureRefused;
+
+export type StudioTrialStructureDrawn = {
+  "kind": "drawn";
+  "task": StoredTaskDocument;
+};
+
 export type StudioTrialStructureEdit = {
   "kind": "structure";
   "changes": Array<TaskStructureChange>;
+};
+
+export type StudioTrialStructureRefused = {
+  "kind": "refused";
+  "problems": Array<Problem>;
+};
+
+export type StudioTrialStructureRequest = {
+  "structure": StudioTrialTaskStructure;
+  "changes": Array<TaskStructureChange>;
+};
+
+export type StudioTrialTaskStructure = {
+  "task": TaskDocument;
+  "stored": StoredTaskDocument;
+  "spellings"?: Record<string, string>;
+  "scoped"?: Record<string, StoredVariable>;
 };
 
 export type StudioTrialUnresolvedLink = {
@@ -14171,6 +14197,7 @@ export const StudioAuthoringCatalogSchema: z.ZodType<StudioAuthoringCatalog> = z
     "step_inputs": z.record(z.string(), z.record(z.string(), InputRoleSchema)),
     "analyze_inputs": z.record(z.string(), InputRoleSchema),
     "tasks": StudioTaskCatalogSchema,
+    "rules": z.union([z.string(), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoringCatalog>;
 
@@ -15448,11 +15475,12 @@ export const StudioTrialAuthoringSchema: z.ZodType<StudioTrialAuthoring> = z.laz
     "function_lists": z.record(z.string(), z.array(StudioFieldFunctionSchema)).optional(),
     "revision": Sha256Schema,
     "run": StudioSavedTrainKeySchema,
-    "expression_context": z.string(),
+    "view": z.string(),
     "model": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]),
     "task_document": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]),
     "objective_document": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]),
     "task": z.union([StoredTaskDocumentSchema, PythonTaskSelectionSchema]),
+    "structure": z.union([StudioTrialTaskStructureSchema, z.null()]).optional(),
     "task_source": z.union([StudioEvaluateValueSourceSchema, z.null()]).optional(),
     "task_field_sources": z.record(z.string(), StudioEvaluateValueSourceSchema).optional(),
     "task_changed": z.array(PointerSchema).optional(),
@@ -15549,7 +15577,7 @@ export const StudioTrialExpressionMenuRequestSchema: z.ZodType<StudioTrialExpres
   z.object({
     "revision": Sha256Schema,
     "run": StudioSavedTrainKeySchema,
-    "expression_context": z.string(),
+    "view": z.string(),
     "field": PointerSchema,
     "part": NodePathSchema,
   }).strict()
@@ -15643,12 +15671,46 @@ export const StudioTrialStepScopeSchema: z.ZodType<StudioTrialStepScope> = z.laz
   }).strict()
 ) as unknown as z.ZodType<StudioTrialStepScope>;
 
+export const StudioTrialStructureDrawSchema: z.ZodType<StudioTrialStructureDraw> = z.lazy(() =>
+  z.union([StudioTrialStructureDrawnSchema, StudioTrialStructureRefusedSchema])
+) as unknown as z.ZodType<StudioTrialStructureDraw>;
+
+export const StudioTrialStructureDrawnSchema: z.ZodType<StudioTrialStructureDrawn> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("drawn"),
+    "task": StoredTaskDocumentSchema,
+  }).strict()
+) as unknown as z.ZodType<StudioTrialStructureDrawn>;
+
 export const StudioTrialStructureEditSchema: z.ZodType<StudioTrialStructureEdit> = z.lazy(() =>
   z.object({
     "kind": z.literal("structure"),
     "changes": z.array(TaskStructureChangeSchema).min(1),
   }).strict()
 ) as unknown as z.ZodType<StudioTrialStructureEdit>;
+
+export const StudioTrialStructureRefusedSchema: z.ZodType<StudioTrialStructureRefused> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("refused"),
+    "problems": z.array(ProblemSchema).min(1),
+  }).strict()
+) as unknown as z.ZodType<StudioTrialStructureRefused>;
+
+export const StudioTrialStructureRequestSchema: z.ZodType<StudioTrialStructureRequest> = z.lazy(() =>
+  z.object({
+    "structure": StudioTrialTaskStructureSchema,
+    "changes": z.array(TaskStructureChangeSchema).min(1),
+  }).strict()
+) as unknown as z.ZodType<StudioTrialStructureRequest>;
+
+export const StudioTrialTaskStructureSchema: z.ZodType<StudioTrialTaskStructure> = z.lazy(() =>
+  z.object({
+    "task": TaskDocumentSchema,
+    "stored": StoredTaskDocumentSchema,
+    "spellings": z.record(z.string(), z.string()).optional(),
+    "scoped": z.record(z.string(), StoredVariableSchema).optional(),
+  }).strict()
+) as unknown as z.ZodType<StudioTrialTaskStructure>;
 
 export const StudioTrialUnresolvedLinkSchema: z.ZodType<StudioTrialUnresolvedLink> = z.lazy(() =>
   z.object({
@@ -16184,6 +16246,8 @@ export const contractSchemas = {
   StudioTrialAuthoring: StudioTrialAuthoringSchema,
   StudioTrialAuthoringRequest: StudioTrialAuthoringRequestSchema,
   StudioTrialExpressionMenuRequest: StudioTrialExpressionMenuRequestSchema,
+  StudioTrialStructureRequest: StudioTrialStructureRequestSchema,
+  StudioTrialStructureDraw: StudioTrialStructureDrawSchema,
   ExpressionPartSite: ExpressionPartSiteSchema,
   StudioTrialRelate: StudioTrialRelateSchema,
   StudioRelatePoint: StudioRelatePointSchema,
@@ -16389,6 +16453,8 @@ export interface ContractTypeMap {
   StudioTrialAuthoring: StudioTrialAuthoring;
   StudioTrialAuthoringRequest: StudioTrialAuthoringRequest;
   StudioTrialExpressionMenuRequest: StudioTrialExpressionMenuRequest;
+  StudioTrialStructureRequest: StudioTrialStructureRequest;
+  StudioTrialStructureDraw: StudioTrialStructureDraw;
   ExpressionPartSite: ExpressionPartSite;
   StudioTrialRelate: StudioTrialRelate;
   StudioRelatePoint: StudioRelatePoint;

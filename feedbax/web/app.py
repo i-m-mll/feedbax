@@ -64,8 +64,10 @@ def create_app(
     automatic_run: AutomaticRun = DEFAULT_AUTOMATIC_RUN,
     quick_duration: timedelta = QUICK_RECEIPT_DURATION,
     launcher: StudioLauncher | None = None,
+    rules: str | None = None,
 ) -> FastAPI:
-    """Serve Studio; ``launcher`` holds the project folders opened in place, wherever they lie, and opens more."""
+    """Serve Studio; ``launcher`` holds the project folders opened in place, wherever they lie, and opens more, and
+    ``rules`` is the origin of the rules process the Interface asks for structure draws."""
     project_root = projects_dir if projects_dir is not None else BASE_DIR / "projects"
 
     @asynccontextmanager
@@ -136,6 +138,7 @@ def create_app(
     )
     app.state.project_folders = ProjectFolderService(project_root, load_examples=load_shipped_examples)
     app.state.launcher = launcher
+    app.state.rules = rules
 
     app.include_router(graphs.router, prefix="/api/graphs", tags=["graphs"])
     app.include_router(components.router, prefix="/api/components", tags=["components"])

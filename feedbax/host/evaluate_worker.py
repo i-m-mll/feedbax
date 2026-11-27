@@ -78,7 +78,7 @@ if TYPE_CHECKING:
     from feedbax.contracts.receipt_validity import ValidityCheckDelivery, ValidityCheckEvidence
     from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
     from feedbax.contracts.training import DocumentTrainingRequestSpec, TrialDocuments
-    from feedbax.training.methods import TrainingInputDriver
+    from feedbax.contracts.trial_bindings import TrainingInputDriver
     from feedbax.dataset import Dataset
     from feedbax.runtime.graph import Graph
     from feedbax.runtime.raw_state import RawStateLayout

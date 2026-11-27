@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from inspect import Parameter, signature
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from feedbax.contracts.trial_bindings import TrainingInputDriver
 from feedbax.plugins.declarations import (
     CallableDeclaration,
     DeclarationRegistry,
@@ -76,12 +77,6 @@ def training_method[S: BaseModel](
         return mark_callable(update, declaration)
 
     return decorate
-
-
-@dataclass(frozen=True)
-class TrainingInputDriver:
-    method_label: str
-    ports: tuple[str, ...]
 
 
 @dataclass(frozen=True, kw_only=True)

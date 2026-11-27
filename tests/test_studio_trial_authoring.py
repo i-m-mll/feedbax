@@ -1608,14 +1608,14 @@ def test_expression_menu_reuses_the_exact_projected_pairing(tmp_path, monkeypatc
     with TestClient(app) as client:
         folders = app.state.project_folders
         prepared_fields = {}
-        remember = folders.trial_expression_menus.remember
+        remember = folders.trial_views.remember
 
-        def record_fields(project, revision, run, fields):
-            token = remember(project, revision, run, fields)
-            prepared_fields[token] = fields[pointer]
+        def record_fields(view, *, read):
+            token = remember(view, read=read)
+            prepared_fields[token] = view.fields[pointer]
             return token
 
-        monkeypatch.setattr(folders.trial_expression_menus, "remember", record_fields)
+        monkeypatch.setattr(folders.trial_views, "remember", record_fields)
         revision = folders.read(project).revision
         request = {"revision": revision, "run": run}
         authored = client.post(url, json=request)
@@ -1629,33 +1629,30 @@ def test_expression_menu_reuses_the_exact_projected_pairing(tmp_path, monkeypatc
         assert edit.status_code == 200, edit.text
         preview = StudioTrialAuthoring.model_validate(edit.json())
         assert preview.files and preview.revision == revision
-        assert preview.expression_context != view.expression_context
+        assert preview.view != view.view
 
         def forbid_plan(*args, **kwargs):
             pytest.fail("Opening an expression menu attempted to prepare another trial pairing.")
 
         monkeypatch.setattr(folders, "read_plan", forbid_plan)
-        field = prepared_fields[view.expression_context]
+        field = prepared_fields[view.view]
         functions = app.state.bootstrap_state.bundle.expression_functions
         expected = project_site(field.site, functions, field.expression).parts
 
         def menu(**updates):
             return client.post(url + "/expression-menu", json=(request | {
-                "expression_context": view.expression_context, "field": pointer, "part": ["args", 0],
+                "view": view.view, "field": pointer, "part": ["args", 0],
             } | updates))
 
         response = menu()
         assert response.status_code == 200, response.text
         assert response.json() == next(part.model_dump(mode="json") for part in expected if part.path == ("args", 0))
-        assert menu(expression_context=preview.expression_context).status_code == 422
+        assert menu(view=preview.view).status_code == 422
         assert menu(part=["args", 999]).status_code == 422
         assert menu(field="/unknown").status_code == 422
         expired = menu(run=run | {"step": "other"})
         assert expired.status_code == 409
-        assert expired.json() == {"detail": {
-            "code": "trial_expression_context_unavailable",
-            "message": "Reload trial authoring before requesting another expression menu.",
-        }}
+        assert expired.json()["detail"]["code"] == "trial_view_unavailable"
         stale = menu(revision="0" * 64)
         assert stale.status_code == 409 and stale.json()["detail"]["current"] == revision
 
