@@ -1234,8 +1234,6 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
       if (ports) node.data.portSides = new Map([...ports].filter(([, sum]) => sum).map(([key, sum]) => [key, sum < 0 ? 'left' : 'right']));
     }
   }
-  /** How low each wire's ports sit on their cards, which orders the routes between the same cards. */
-  const depths = new Map<string, number>();
   const bundled = new Map<string, ModelEdge>();
   /** The wires the connection being drawn would replace at the target it is over. */
   const previewed = previewTarget ? review?.verdicts.get(previewTarget) : undefined;
@@ -1253,9 +1251,6 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     const target = idFor(to);
     const shownWire = wireName(from, to);
     const wireLabel = plainText(shownWire);
-    const row = (end: typeof from, direction: Port['direction']) => portMap.get(idFor(end))
-      ?.findIndex((candidate) => candidate.direction === direction && candidate.end.port === end.port) ?? 0;
-    depths.set(id, row(from, 'output') + row(to, 'input'));
     const ghost = ghostKeys.has(key);
     const displacedAttachments = displaced.get(key);
     const attached = (list: readonly Attachment[], removedHere: boolean) => list.map((item) => ({
@@ -1298,15 +1293,6 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     ...('connections' in (drawnInterior ?? {}) ? Object.entries((drawnInterior as { connections?: Record<string, { a: Parameters<typeof makeEdge>[1]; b: Parameters<typeof makeEdge>[2] }> }).connections ?? {})
       .map(([id, connection]) => makeEdge(id, connection.a, connection.b, 'physical')) : []),
   ];
-  const between = new Map<string, ModelEdge[]>();
-  for (const edge of connections) {
-    if (edge.type !== 'signal') continue;
-    const cards = [edge.source, edge.target].sort().join(' ');
-    between.set(cards, [...between.get(cards) ?? [], edge]);
-  }
-  for (const group of between.values()) {
-    group.sort((a, b) => depths.get(b.id)! - depths.get(a.id)!).forEach((edge, rank) => { edge.data!.rank = rank; });
-  }
   const edges = connections.flatMap((edge) => {
     if (!collapsed || edge.source === edge.target || edge.source.startsWith('@') || edge.target.startsWith('@')) return [edge];
     const endpoints = edge.type === 'physical' ? [edge.source, edge.target].sort() : [edge.source, edge.target];
