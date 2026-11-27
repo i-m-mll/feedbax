@@ -30,7 +30,9 @@ from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.studio_project import CreateNamedDocument, PresentationDocument, StudioProjectCreateFiles
 from feedbax.desktop.release import AppPaths
+from feedbax.examples import load_shipped_projects
 from feedbax.host import HostClient
+from feedbax.planner.project_plan import compile_project
 from feedbax.web.app import create_app
 from tests.support.browser_seed_actions import FileSeed, FolderSeed, HomeSeed, NonSeed
 
@@ -91,6 +93,21 @@ def _member_bytes(files: dict[str, bytes]) -> dict[str, bytes]:
     return {name: data for name, data in files.items() if name.startswith(("documents/", "steps/"))}
 
 
+def _check_planned_requests(project: Project, *, require_runnable: bool = False) -> None:
+    plan = compile_project(project)
+    if require_runnable:
+        assert plan.requests and not plan.diagnostics, plan.diagnostics
+    # A seed can intentionally leave an unfinished step. Every request that Plan does
+    # produce still has to be readable by routes that sample trials or open results.
+    for request_id, data in plan.requests.items():
+        assert decode_request(data, plan.documents.__getitem__).id == request_id
+
+
+@pytest.mark.parametrize("name", tuple(load_shipped_projects()))
+def test_shipped_example_requests_can_be_read(name):
+    _check_planned_requests(load_shipped_projects()[name], require_runnable=True)
+
+
 def _create_files(root: Path, registries: StoredRegionRegistries, files: object) -> dict[str, bytes]:
     request = StudioProjectCreateFiles.model_validate({"revision": "0" * 64, "files": files})
     documents = {file.id: file.document for file in request.files if isinstance(file, CreateNamedDocument)}
@@ -102,6 +119,7 @@ def _create_files(root: Path, registries: StoredRegionRegistries, files: object)
     )
     reopened = parse_text_project_files(root, written)
     assert written == _write(registries, reopened)
+    _check_planned_requests(reopened.project)
     return _member_bytes(written)
 
 

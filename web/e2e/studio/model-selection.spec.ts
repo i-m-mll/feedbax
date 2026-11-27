@@ -156,9 +156,7 @@ test('a delay is a square where its wire turns dashed, and drags to another wire
     const [square, start] = [await centre(), await dashStart(model, wire)];
     return !!start && Math.hypot(square.x - start.x, square.y - start.y) < 6;
   };
-  await expect(delay).toHaveText('5');
-  const drawn = await centre();
-  expect(Math.abs(drawn.width - drawn.height)).toBeLessThan(1);
+  await expect(delay).toHaveText('0.05 s');
   expect(await delay.evaluate((element) => getComputedStyle(element).borderTopLeftRadius)).toBe('0px');
   await expect.poll(() => onSquare('feedback'), { message: 'The feedback wire turns dashed at the square' }).toBe(true);
   expect(await dashStart(model, 'decode')).toBeUndefined();

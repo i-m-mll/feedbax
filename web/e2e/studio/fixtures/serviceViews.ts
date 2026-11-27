@@ -1,6 +1,6 @@
-import { expect, type APIRequestContext } from '@playwright/test';
+import { expect, type APIRequestContext, type Page } from '@playwright/test';
 import type {
-  ModelFieldResponse, ModelFieldView, StudioProjectSnapshot, StudioSavedTrainKey, StudioTrainAuthoring,
+  ModelFieldResponse, StudioAnalyzeAuthoring, ModelFieldView, StudioProjectSnapshot, StudioSavedTrainKey, StudioTrainAuthoring,
 } from '../../../src/generated/studioContracts';
 import { seedManagedProject } from './canonicalTrain';
 import type { Seed } from './seeds/registry';
@@ -56,4 +56,11 @@ export async function modelField(
 /** The project the Service stores for `files`, created in a project of their own: what any project holding them stores. */
 export async function storedProject(request: APIRequestContext, files: readonly Seed[]): Promise<StudioProjectSnapshot['project']> {
   return (await seedManagedProject(request, files)).snapshot.project;
+}
+
+/** The names the Service gives the declared inputs of the next Analyze the page reads: what each binds, or its kind. */
+export async function analyzeInputNames(page: Page): Promise<Readonly<Record<string, string>>> {
+  const response = await page.waitForResponse((reply) => reply.request().method() === 'POST' &&
+    new URL(reply.url()).pathname.endsWith('/authoring/analyze') && reply.ok());
+  return (await response.json() as StudioAnalyzeAuthoring).input_names ?? {};
 }

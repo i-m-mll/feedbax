@@ -26,24 +26,30 @@ export async function pointedIntervals(plot: Locator, series: Locator = plot): P
         await plot.scrollIntoViewIfNeeded();
         // A scroll's event arrives on the next frame and closes the tooltip; let it pass before entering the plot.
         await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-        return { marked: false, under: 'scrolled' };
+        return { marked: false, shown: false, under: 'scrolled' };
       }
-      // A still pointer sends no event, so each try arrives from beside the vertex; from outside the plot while the
-      // tooltip is shut, since the tooltip opens only as the pointer enters.
+      // A still pointer sends no event, so each try arrives from beside the vertex. The tooltip opens only as the pointer
+      // enters the plot, and a scroll or click shuts it, so while it is shut the try enters from outside and awaits it.
       const box = (await plot.boundingBox())!;
-      if (await tooltip.isVisible()) await page.mouse.move(vertex.x, vertex.y + 1);
-      else await page.mouse.move(box.x - 4, box.y - 4);
-      await page.mouse.move(vertex.x, vertex.y);
-      return plot.evaluate((svg, { x, y }) => {
+      if (await tooltip.isVisible()) {
+        await page.mouse.move(vertex.x, vertex.y + 1);
+        await page.mouse.move(vertex.x, vertex.y);
+      } else {
+        await page.mouse.move(box.x - 4, box.y - 4);
+        await page.mouse.move(vertex.x, vertex.y);
+        await tooltip.waitFor({ timeout: 2_000 }).catch(() => undefined);
+      }
+      const tip = await area.getAttribute('data-app-tip');
+      const shown = tip !== null && await tooltip.isVisible() && await tooltip.textContent() === tip;
+      return plot.evaluate((svg, { x, y, shown }) => {
         const circle = svg.querySelector<SVGCircleElement>('g[data-update] circle');
         const center = circle && new DOMPoint(circle.cx.baseVal.value, circle.cy.baseVal.value).matrixTransform(circle.getScreenCTM()!);
         // What lies under the pointer, so a failure says what took it.
         const under = document.elementFromPoint(x, y)?.cloneNode(false) as Element | undefined;
-        return { marked: center ? Math.hypot(center.x - x, center.y - y) < 0.5 : false, under: under?.outerHTML.slice(0, 160) };
-      }, { x: vertex.x, y: vertex.y });
-    }).toMatchObject({ marked: true });
+        return { marked: center ? Math.hypot(center.x - x, center.y - y) < 0.5 : false, shown, under: under?.outerHTML.slice(0, 160) };
+      }, { x: vertex.x, y: vertex.y, shown });
+    }).toMatchObject({ marked: true, shown: true });
     const text = (await area.getAttribute('data-app-tip'))!;
-    await expect(tooltip).toHaveText(text);
     pointed.push({
       attempt: (await mark.getAttribute('data-attempt'))!,
       update: Number(await mark.getAttribute('data-update')),

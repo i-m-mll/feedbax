@@ -9,7 +9,8 @@ import { ValueField } from './ValueField';
 
 afterEach(cleanup);
 
-const penalty = ([id, label]: [string, string]): StudioFieldFunction => ({ id, label, signature: `${id}(x)`, display_class: 'penalty', min_args: 1, max_args: 1 });
+const penalty = ([id, label]: [string, string]): StudioFieldFunction => ({ id, label, signature: `${id}(x)`, display_class: 'penalty', min_args: 1, max_args: 1,
+  parameters: [{ name: 'x', label: 'X' }] });
 
 /** A Measure `sqnorm(x)` whose root menu the service sends when `release` is called. */
 function measure() {

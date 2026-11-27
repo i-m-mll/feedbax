@@ -1,5 +1,5 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
-import { currentWindowMap, submittedFor } from './fixtures/stored';
+import { windowMap, submittedFor } from './fixtures/stored';
 import type { Page } from '@playwright/test';
 import type { StudioJobSubmission, StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
@@ -47,7 +47,7 @@ test('a Synthesize step on the shipped Model is run, read by an Evaluate made fr
   const saved = async () => await (await request.get(projectPath)).json() as StudioProjectSnapshot;
   /** Step `id` as the window map gives it at the current revision. */
   const mapped = async (id: string) => {
-    const found = (await currentWindowMap(request, projectPath)).steps.find(({ step_id, variant }) => step_id === id && variant === 'default');
+    const found = (await windowMap(request, projectPath)).steps.find(({ step_id, variant }) => step_id === id && variant === 'default');
     if (!found) throw new Error(`The window map has no step ${id}`);
     return found;
   };

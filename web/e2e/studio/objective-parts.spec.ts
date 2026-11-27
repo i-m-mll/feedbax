@@ -22,13 +22,16 @@ async function open(page: Page, request: APIRequestContext) {
   const enabled = async () => Object.values((await trialView(request, snapshot.project_id)).objective_term_values).map((term) => term.enabled);
   const table = page.locator('[data-slot="primary"]').getByRole('table', { name: 'Objective Terms', exact: true });
   const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  return { table, inspector, terms, enabled };
+  /** The label the Service gives expression function `id`. */
+  const functionLabel = async (id: string) => Object.values((await trialView(request, snapshot.project_id)).function_lists ?? {})
+    .flat().find((entry) => entry.id === id)!.label;
+  return { table, inspector, terms, enabled, functionLabel };
 }
 
 // Catches a penalty swap that retypes or loses the operand, adds an argument, or touches another field of the term;
 // and a Formula that cannot be reached again from a Draw chosen around it (the owner's annotation 4).
 test("a Measure's outer penalty is chosen in its parts, and a kind is left as it was entered", { tag: '@slow' }, async ({ page, request }) => {
-  const { table, inspector, terms } = await open(page, request);
+  const { table, inspector, terms, functionLabel } = await open(page, request);
   const [before] = await terms();
   const measure = table.getByRole('textbox', { name: 'Measure', exact: true });
   await expect(measure).toHaveValue(/^sqnorm\(.+\)$/);
@@ -36,7 +39,7 @@ test("a Measure's outer penalty is chosen in its parts, and a kind is left as it
   await measure.click();
   await inspector.getByRole('combobox', { name: 'Function', exact: true }).click();
   await expect(page.getByRole('option')).not.toContainText(['sub']);
-  await page.getByRole('option', { name: 'huber', exact: true }).click();
+  await page.getByRole('option', { name: await functionLabel('huber'), exact: true }).click();
   await expect(measure).toHaveValue(`huber(${operand})`);
   await expect.poll(async () => (await terms())[0].measure).not.toEqual(before.measure);
   const [after] = await terms();
@@ -61,14 +64,15 @@ test("a Measure's outer penalty is chosen in its parts, and a kind is left as it
   await table.getByRole('button', { name: 'Weight kind: Formula', exact: true }).click();
   await page.getByRole('menuitemradio', { name: 'Shape', exact: true }).click();
   await expect(weight).toHaveValue(`hold(${formula})`);
-  await expect(inspector.getByRole('region', { name: 'Weight field', exact: true }).getByRole('combobox', { name: 'Function', exact: true })).toHaveText('hold');
+  await expect(inspector.getByRole('region', { name: 'Weight field', exact: true }).getByRole('combobox', { name: 'Function', exact: true })).toHaveText(await functionLabel('hold'));
   await expect(inspector.getByRole('img', { name: 'Weight curve', exact: true })).toBeVisible();
 });
 
 // Catches a menu whose view the service no longer holds left without its functions, instead of read again from a
 // reloaded view.
 test('a function menu of a view the service no longer holds is read again from the reloaded view', async ({ page, request }) => {
-  const { table, inspector } = await open(page, request);
+  const { table, inspector, functionLabel } = await open(page, request);
+  const huber = await functionLabel('huber');
   const contexts: string[] = [];
   let expired = false;
   await page.route((url) => url.pathname.endsWith('/authoring/trials/expression-menu'), async (route) => {
@@ -79,7 +83,7 @@ test('a function menu of a view the service no longer holds is read again from t
   });
   await table.getByRole('textbox', { name: 'Measure', exact: true }).click();
   await inspector.getByRole('combobox', { name: 'Function', exact: true }).click();
-  await expect(page.getByRole('option', { name: 'huber', exact: true })).toBeVisible();
+  await expect(page.getByRole('option', { name: huber, exact: true })).toBeVisible();
   expect(contexts).toHaveLength(2);
   expect(contexts[1]).not.toBe(contexts[0]);
 });

@@ -113,7 +113,7 @@ def _mapping_annotation(annotation: Any) -> Any:
 
 def _container_annotation(annotation: Any, origin: type) -> Any:
     if get_origin(annotation) in (Union, UnionType):
-        choices = [part for part in get_args(annotation) if get_origin(part) is origin]
+        choices = [shape for part in get_args(annotation) if get_origin(shape := _annotation(part)) is origin]
         if len(choices) == 1:
             return choices[0]
     return annotation

@@ -43,8 +43,8 @@ class StateReset(StrEnum):
 
 
 class FunctionParameter(ValueRecord):
-    name: str
-    label: str
+    name: str = Field(pattern=r"\S")
+    label: str = Field(pattern=r"\S")
 
 
 class FunctionInfo(ValueRecord):
@@ -53,6 +53,8 @@ class FunctionInfo(ValueRecord):
     label: str = Field(pattern=r"\S")
     parameters: tuple[FunctionParameter, ...] = ()
     """The named positional parameters, by which a part of a call is addressed and shown."""
+    variadic_parameter: FunctionParameter | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The repeated positional parameter of a function with no maximum arity."""
     display_class: FunctionClass
     min_args: int
     max_args: int | None
@@ -140,8 +142,13 @@ class FunctionRegistry:
         ):
             raise ValueError("Invalid expression function declaration.")
         names = entry.positional_names
-        if names and (len(set(names)) != len(names) or len(names) != info.max_args):
-            raise ValueError("Invalid positional parameter names.")
+        variadic = info.variadic_parameter
+        if (
+            len(set(names)) != len(names)
+            or (info.max_args is None and (variadic is None or variadic.name in names or len(names) > info.min_args))
+            or (info.max_args is not None and (variadic is not None or len(names) != info.max_args))
+        ):
+            raise ValueError(f"Expression function {info.id!r} needs a label for each positional parameter.")
         self._entries[info.id] = entry
 
     def resolve(self, key: str) -> Function | None:

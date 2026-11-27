@@ -366,6 +366,11 @@ test('a Model field edit waits for the plan of the revision it edits', async ({ 
   }, projectPath);
   await page.goto('/?project=' + snapshot.project_id);
   await mapStep(page, 'train').click();
+  // The Model view is read once before the hold, so it has a projection to keep while the next one waits.
+  await page.getByRole('tab', { name: 'Model', exact: true }).click();
+  await page.getByRole('tabpanel', { name: 'Model', exact: true })
+    .getByRole('article', { name: 'Point mass', exact: true }).locator('header').click();
+  await expect(mass).toBeEditable();
   await page.getByRole('tab', { name: 'Runs', exact: true }).click();
   await expect(batches).toBeEditable();
   // The plan read after the step edit is held, so the field shows the new revision before its plan names the steps lit.

@@ -7,6 +7,7 @@ import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { pick } from './fixtures/controls';
 import { windowMap } from './fixtures/stored';
 import { activate, openView } from './fixtures/studioKeyboard';
+import { analyzeInputNames } from './fixtures/serviceViews';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -110,9 +111,11 @@ test('binds lists of selections to an Evaluate subject and an Analyze dataset ro
   expect(Object.keys(await requests('conditions_b'))).toHaveLength(6);
 
   // An Analyze dataset role lists two Evaluate steps, and its figure splits by source.
+  const inputNames = analyzeInputNames(page);
   await mapStep(page, 'analyze').click();
   await openView(page, 'analysis');
-  await page.getByRole('tabpanel', { name: 'Analysis', exact: true }).getByRole('group', { name: 'Select states', exact: true }).click();
+  const { states: statesName } = await inputNames;
+  await page.getByRole('tabpanel', { name: 'Analysis', exact: true }).getByRole('group', { name: `Select ${statesName}`, exact: true }).click();
   const states = inspector.getByRole('list', { name: 'States', exact: true });
   await inspector.getByRole('button', { name: 'Add States', exact: true }).click();
   const analyzed = await edit(() => pick(states.getByRole('combobox', { name: 'States', exact: true }).last(), 'Conditions b'));

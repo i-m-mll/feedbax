@@ -1,5 +1,6 @@
 """Contract checks for authoring text and the core numerical evaluator."""
 
+from dataclasses import replace
 
 from hypothesis import given, strategies as st
 import jax
@@ -25,7 +26,7 @@ from feedbax.contracts.expression_values import (
 from feedbax.expression_builtins import register_builtins
 from feedbax.contracts.expression_check import Checked, check, dependency_order
 from feedbax.expression_compile import Compiled, Inputs, compile_expression
-from feedbax.contracts.expression_registry import Function, FunctionClass, FunctionInfo, FunctionRegistry
+from feedbax.contracts.expression_registry import Function, FunctionClass, FunctionInfo, FunctionParameter, FunctionRegistry
 from feedbax.contracts.expression_site import FieldKind, field_kind, project_site, read_field
 from feedbax.contracts.expression_storage import StoredExpression, StoredTime, lower_expression, store_expression
 from feedbax.contracts.expression_text import ParsedField, parse, parse_stored_expression, print_field, print_stored_expression
@@ -536,6 +537,43 @@ def test_plugin_cannot_declare_an_expression_function_without_a_label(label):
             id="demo.hidden", signature="hidden()", display_class=FunctionClass.MATH,
             min_args=0, max_args=0, **label,
         )
+
+
+@pytest.mark.parametrize(("function", "omitted"), [("hold", {"parameters": ()}), ("vector", {"variadic_parameter": None})])
+def test_plugin_cannot_register_an_expression_function_with_an_unnamed_argument(functions, function, omitted):
+    entry = functions.resolve(function)
+    assert entry is not None
+    with pytest.raises(ValueError, match="needs a label for each positional parameter"):
+        FunctionRegistry().register(replace(entry, info=entry.info.model_copy(update=omitted)))
+
+
+def test_expression_parameter_label_cannot_be_blank():
+    with pytest.raises(ValidationError, match="label"):
+        FunctionParameter(name="value", label="  ")
+
+
+def test_authoring_catalog_labels_every_registered_functions_arguments(functions):
+    clock = ScopedValue(id="clock", name="t", type=ValueType(base=ValueBase.REAL, dimensions=TIME), level=Level.STEP)
+    index = FieldSiteIndex()
+    ref = index.reference(project_site(site(level=Level.STEP, names=(clock,)), functions, LiteralValue(value=1)))
+    field = StudioFieldView(label="Example", text="1", site=ref)
+    tables = index.tables((field,))
+    declarations = {
+        entry.id: entry.model_dump(mode="json")
+        for entry in tables["function_lists"][tables["sites"][ref].functions]
+    }
+    assert declarations.keys() == set(functions.keys())
+    for name, declaration in declarations.items():
+        parameters = declaration["parameters"]
+        maximum = declaration["max_args"]
+        assert all(parameter["label"].strip() for parameter in parameters), name
+        if maximum is None:
+            assert declaration["variadic_parameter"]["label"].strip(), name
+        else:
+            assert len(parameters) == maximum, name
+            assert "variadic_parameter" not in declaration, name
+    assert declarations["hold"]["parameters"] == [{"name": "value", "label": "Value"}]
+    assert declarations["held"]["parameters"][0] == {"name": "condition", "label": "Condition"}
 
 
 def test_draws_pair_by_field_and_written_order(functions):
