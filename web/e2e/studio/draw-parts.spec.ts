@@ -1,7 +1,9 @@
 import { expect, test } from './fixtures/studio';
 import type { APIRequestContext, Page } from '@playwright/test';
-import { enter, fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
-import { trialField } from './fixtures/trialFields';
+import type { StoredExpression } from '../../src/generated/studioContracts';
+import { enter, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
+import { drawPartsWeighted } from './fixtures/seeds/drawParts';
+import { trialView } from './fixtures/trialFields';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -9,12 +11,8 @@ test.use({ viewport: { width: 1440, height: 900 } });
 const uniform = (low: number, high: number) => `U(${low}, ${high})`;
 
 /** The ordinary Train project with its Objective's first term weighted by `weight`, open on the Objective view. */
-async function open(page: Page, request: APIRequestContext, weight: unknown) {
-  const files = await fixture('ordinary-files', '2') as { kind: string; id: string; document?: { payload: { terms: Record<string, object> } } }[];
-  const objective = files.find(({ id }) => id === 'simple-reaches-objective')!.document!;
-  const [[key, term]] = Object.entries(objective.payload.terms);
-  objective.payload.terms[key] = { ...term, weight };
-  const { snapshot } = await seedManagedProject(request, files);
+async function open(page: Page, request: APIRequestContext, weight: StoredExpression) {
+  const { snapshot } = await seedManagedProject(request, await drawPartsWeighted(weight));
   const writes: unknown[] = [];
   page.on('request', (sent) => {
     if (sent.method() === 'POST' && sent.url().endsWith('/authoring/trials') && sent.postDataJSON()?.change) writes.push(sent.postDataJSON().change);
@@ -23,7 +21,8 @@ async function open(page: Page, request: APIRequestContext, weight: unknown) {
   await mapStep(page, 'train').click();
   await page.getByRole('tab', { name: 'Objective', exact: true }).click();
   /** The term's Weight as the Service shows it. */
-  const weightOf = async () => (await trialField(request, snapshot.project_id, ['objective', 'terms', key, 'weight']))?.text;
+  const weightOf = async () => (await trialView(request, snapshot.project_id)).fields
+    .find(({ path }) => /^\/objective\/terms\/[^/]+\/weight$/.test(path))?.text;
   const table = page.locator('[data-slot="primary"]').getByRole('table', { name: 'Objective Terms', exact: true });
   const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
   return { table, inspector, writes, weightOf };

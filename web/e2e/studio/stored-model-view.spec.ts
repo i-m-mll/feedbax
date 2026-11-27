@@ -4,7 +4,7 @@ import { modelDocumentSchemaId, type StoredModelDocument as ModelDocument, type 
 import { chooseSweepValue, enter, mapStep, runProjectFixture, seedManagedProject, mapCard } from './fixtures/canonicalTrain';
 import { chooseStepKind } from './fixtures/studioKeyboard';
 import { modelEdit, outlineRow, pick, placeFromLibrary } from './fixtures/controls';
-import { rootPayload } from './fixtures/rootPayload';
+import { baseOf, documentKeys, mappedStep, payloadOf, storedDocument } from './fixtures/stored';
 
 /** The first attachment on the wire `wire` of `model`. */
 const firstAttachment = (model: ModelDocument, wire: string) => Object.values(model.interior.wires?.[wire]?.attachments ?? {})[0];
@@ -43,9 +43,7 @@ test('authors and reopens an addressed Model through the project history', { tag
     if (result.status !== 'applied') throw new Error(JSON.stringify(result));
     return result;
   }
-  function stored(project: StudioProjectDocument['snapshot']) {
-    return rootPayload(project.project.documents?.model) as unknown as ModelDocument;
-  }
+  const stored = (project: StudioProjectDocument['snapshot']) => payloadOf(project, 'model', modelDocumentSchemaId);
   const card = (id: string) => model.locator(`.react-flow__node[data-id="${id}"]`);
   await page.goto(url);
   await page.getByRole('button', { name: 'New Step', exact: true }).click();
@@ -184,7 +182,7 @@ test('authors and reopens an addressed Model through the project history', { tag
   await expect(cell).toHaveCount(1);
   await expect(handle('output', 'hidden').locator('..')).toHaveAttribute('data-side', 'left');
   expect(await cell.evaluate((node) => node.style.transform)).toBe(before);
-  expect(initial.project.documents?.model.schema).toBe(modelDocumentSchemaId);
+  expect(storedDocument(initial, 'model')?.schema).toBe(modelDocumentSchemaId);
 });
 
 test('an Evaluate attachment for the step is stored in a document based on the subject\'s, and reopens', { tag: '@slow' }, async ({ page, request, studio }, info) => {
@@ -221,11 +219,10 @@ test('an Evaluate attachment for the step is stored in a document based on the s
   const [changed] = await Promise.all([edited(), enter(inspector.getByRole('textbox', { name: 'Factor', exact: true }), '0.5')]);
   expect(changed.ok(), await changed.text()).toBe(true);
   const saved = (await changed.json() as { result: { snapshot: StudioProjectDocument['snapshot'] } }).result.snapshot;
-  const { [variant]: based, ...others } = saved.project.documents ?? {};
-  expect(others).toEqual(snapshot.project.documents);
-  expect(based).toMatchObject({ base: { document: expect.any(String) } });
-  expect((saved.project.steps?.baseline?.base as { inline: { trial_documents: unknown } }).inline.trial_documents)
-    .toEqual({ model: { document: variant } });
+  expect(documentKeys(saved).filter((key) => key !== variant).sort()).toEqual(documentKeys(snapshot).sort());
+  for (const key of documentKeys(snapshot)) expect(storedDocument(saved, key)).toEqual(storedDocument(snapshot, key));
+  expect(baseOf(saved, variant)).toEqual(expect.any(String));
+  expect((await mappedStep(request, projectPath, saved.revision, 'baseline')).document_uses).toContain(variant);
   await page.reload();
   await mapStep(page, 'baseline').click();
   await page.getByRole('tab', { name: 'Model', exact: true }).click();

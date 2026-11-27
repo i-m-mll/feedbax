@@ -1,8 +1,9 @@
 import { expect, type APIRequestContext } from '@playwright/test';
 import type {
-  ModelFieldResponse, ModelFieldView, NamedFileCreation, StudioProjectSnapshot, StudioSavedTrainKey, StudioTrainAuthoring,
+  ModelFieldResponse, ModelFieldView, StudioProjectSnapshot, StudioSavedTrainKey, StudioTrainAuthoring,
 } from '../../../src/generated/studioContracts';
 import { seedManagedProject } from './canonicalTrain';
+import type { Seed } from './seeds/registry';
 import { readSaved } from './studioKeyboard';
 
 // The Service's own reads of a project, for specs whose claim is a value rather than the form a document stores it in.
@@ -53,6 +54,6 @@ export async function modelField(
 }
 
 /** The project the Service stores for `files`, created in a project of their own: what any project holding them stores. */
-export async function storedProject(request: APIRequestContext, files: readonly NamedFileCreation[]): Promise<StudioProjectSnapshot['project']> {
+export async function storedProject(request: APIRequestContext, files: readonly Seed[]): Promise<StudioProjectSnapshot['project']> {
   return (await seedManagedProject(request, files)).snapshot.project;
 }

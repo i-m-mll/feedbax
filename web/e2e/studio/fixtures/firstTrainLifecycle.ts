@@ -4,6 +4,7 @@ import { jobTimeout } from './studio';
 import { drawnRunLabel, mapStep, runName, runProjectFixture } from './canonicalTrain';
 import { authorFirstTrain } from './firstTrainAuthoring';
 import { activate, palette, post, tabTo } from './studioKeyboard';
+import { storedMembers } from './stored';
 import { hostPid, processExists } from './studioRecovery';
 import type { Studio } from './studio';
 
@@ -21,8 +22,7 @@ export async function authorAndRecoverTrain(page: Page, request: APIRequestConte
   await expect(page.getByRole('combobox', { name: 'Variant', exact: true })).toHaveText('base');
   const current = await savedProject();
   expect(current.revision).toBe(declared.revision);
-  expect(current.project.documents).toEqual(saved.project.documents);
-  expect(current.project.steps).toEqual(saved.project.steps);
+  expect(storedMembers(current)).toEqual(storedMembers(saved));
 
   const settled = await plan(current.revision);
   const row = settled.rows.find(({ key }) => key.variant === 'base' && key.step === 'train')!;

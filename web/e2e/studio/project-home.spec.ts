@@ -73,12 +73,13 @@ test('Open Folder is offered only by the desktop start window, and asks it for t
   await expect(start.getByRole('button', { name: 'Open Folder', exact: true })).toHaveCount(0);
 
   await page.addInitScript(() => {
+    const counted = window as Window & { picked?: number };
     Object.defineProperty(window, '__FEEDBAX_STUDIO_START__', {
-      value: { openFolder: async () => { (window as unknown as { picked: number }).picked += 1; } },
+      value: { openFolder: async () => { counted.picked! += 1; } },
     });
-    (window as unknown as { picked: number }).picked = 0;
+    counted.picked = 0;
   });
   await page.reload();
   await start.getByRole('button', { name: 'Open Folder', exact: true }).click();
-  await expect.poll(() => page.evaluate(() => (window as unknown as { picked: number }).picked)).toBe(1);
+  await expect.poll(() => page.evaluate(() => (window as Window & { picked?: number }).picked)).toBe(1);
 });
