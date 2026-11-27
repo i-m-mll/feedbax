@@ -1,3 +1,4 @@
+import clsx from 'clsx';
 import { ChevronRight, Plus } from 'lucide-react';
 import { ReactFlowProvider, ViewportPortal, useReactFlow } from '@xyflow/react';
 import {
@@ -18,6 +19,7 @@ import { appTip } from '@window-shell/browser/tooltip';
 import { useRegionPending } from '@/components/activity/StudioRegion';
 import { Card, CardHead, cardTint, type CardStatus } from '@/components/ui/Card';
 import { ScrollFade } from '@/components/ui/ScrollFade';
+import { primaryText } from '@/components/ui/styles';
 import { StepKindMark } from './StepKindMark';
 import { StatusMark, worstStatus } from '@/components/ui/StatusMark';
 import {
@@ -251,7 +253,7 @@ function StepName({ step, rename }: { step: PlanStepView; rename?: MapStepRename
   return (
     <span className="studio-card__title flex min-w-0 items-center gap-1.5">
       <span className="studio-card__glyph"><StepKindMark kind={step.kind} /></span>
-      {rename ? <StepNameEdit step={step} rename={rename} /> : <span data-step-name className="truncate font-medium">{step.label}</span>}
+      {rename ? <StepNameEdit step={step} rename={rename} /> : <span data-step-name className={clsx(primaryText, 'font-medium')}>{step.label}</span>}
     </span>
   );
 }
@@ -748,7 +750,7 @@ function AddingCard({ step, compact }: { step: PlanStepView; compact: boolean })
     <CardHead className="relative flex items-center gap-2 px-3 py-2">
       <span aria-hidden="true" data-map-anchor={mapAnchor(step.id, 'in')} className="pointer-events-none absolute -left-px top-1/2" />
       <Icon aria-hidden="true" className="size-4 shrink-0" />
-      <span className="truncate font-medium">{step.label}</span>
+      <span className={clsx(primaryText, 'font-medium')}>{step.label}</span>
     </CardHead>
   </Card>;
 }

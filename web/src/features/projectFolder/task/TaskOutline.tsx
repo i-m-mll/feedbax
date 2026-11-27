@@ -32,10 +32,7 @@ export function TaskOutline({ sections, groups, selected, select }: {
       const entries = groups[group];
       if (!entries?.length) return null;
       const nodes = entries.map(({ id, name, reason, muted, detail }) => ({
-        id, name, muted, trailing: reason || detail ? <>
-          {detail && <span className="text-shell-muted">{detail}</span>}
-          {reason && <StatusMark status="cannot_run" label={reason} />}
-        </> : undefined,
+        id, name, muted, detail, trailing: reason && <StatusMark status="cannot_run" label={reason} />,
       }));
       return <DrawerSection key={group} sections={sections} id={`task.${group}`} name={studioName(group)}>
         <Tree aria-label={studioName(group)} nodes={nodes} selected={selected?.group === group ? [selected.id] : []}
