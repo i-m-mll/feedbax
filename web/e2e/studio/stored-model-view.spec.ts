@@ -104,6 +104,7 @@ test('authors and reopens an addressed Model through the project history', { tag
   await apply(() => enter(inspector.getByRole('textbox', { name: 'Delay', exact: true }), '0.06 s'));
   await expect(delay).toHaveAccessibleDescription(/^0\.06 s · /);
   await expect(inspector.getByText('3 st')).toBeVisible();
+  await expect(delay).toHaveText('0.06 s');
   await model.getByRole('button', { name: 'Split Details', exact: true }).click();
   const secondary = page.locator('[data-slot="secondary"]');
   await page.getByRole('tab', { name: 'Model', exact: true }).click();
