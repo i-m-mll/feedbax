@@ -1,5 +1,5 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
-import { currentWindowMap } from './fixtures/stored';
+import { currentWindowMap, submittedFor } from './fixtures/stored';
 import type { Page } from '@playwright/test';
 import type { StudioJobSubmission, StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
@@ -67,7 +67,7 @@ test('a Synthesize step on the shipped Model is run, read by an Evaluate made fr
     await page.getByRole('button', { name: 'Run', exact: true }).click();
     const response = await admission;
     expect(response.status(), await response.text()).toBe(202);
-    expect((await response.json() as StudioJobSubmission).items[0]?.disposition).toBe('admitted');
+    expect(submittedFor((await response.json() as StudioJobSubmission).items, id).map(({ disposition }) => disposition)).toEqual(['admitted']);
     await expect.poll(() => status(id), { timeout: jobTimeout }).toBe('succeeded');
   }
   const header = page.locator('[data-slot="primary"]').getByRole('tabpanel').locator('.studio-window-slot__header');
