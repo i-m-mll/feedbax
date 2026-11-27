@@ -3,6 +3,7 @@
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from feedbax.application.composition import load_application
 from feedbax.contracts.model_address import ComponentElement, ModelAddress
@@ -51,7 +52,7 @@ def _register():
     }
 
 
-def _fixture(*, share_goal=True, noise=True, nonlinear=False):
+def _fixture(*, share_goal=True, noise=True, nonlinear=False, varies=None):
     controller = {
         "kind": "composite", "name": "Controller",
         "ports": {"inputs": _ports("measurement", "reference"), "outputs": _ports("command")},
@@ -103,22 +104,44 @@ def _fixture(*, share_goal=True, noise=True, nonlinear=False):
         wires["motor-command"] = _wire("controller.command", "motor.a")
         wires["motor-noise"] = _wire("scale-noise.output", "motor.b")
         wires["drive"] = _wire("motor.output", "update.c")
+    inputs = _ports("ref")
+    epochs = {"reach": {"label": "Reach", "end": {"kind": "length", "length": "3 st"}}}
+    signals = {"ref": {
+        "label": "ref", "type": {"base": "real", "shape": [1]},
+        "cells": {"value": {
+            "first_epoch": "reach", "last_epoch": "late" if varies else "reach",
+            "value": "goal" if share_goal else "[0.0]",
+        }},
+    }}
+    if varies:
+        inputs += _ports("coefficient")
+        epochs["reach"]["end"]["length"] = "2 st"
+        epochs["late"] = {"label": "Late", "end": {"kind": "length", "length": "1 st"}}
+        signals["coefficient"] = {
+            "label": "coefficient", "type": {"base": "real", "shape": [1]},
+            "cells": {
+                "original": {"first_epoch": "reach", "last_epoch": "reach", "value": "[1.0]"},
+                "doubled": {"first_epoch": "late", "last_epoch": "late", "value": "[2.0]"},
+            },
+        }
+        components["scheduled"] = _leaf("Multiply")
+        wires["coefficient"] = _wire("inputs.coefficient", "scheduled.a")
+        if varies == "command":
+            wires["scaled-command"] = _wire("controller.command", "scheduled.b")
+            wires["drive"] = _wire("scheduled.output", "update.c")
+        else:
+            wires["scaled-measurement"] = _wire("measurement.out", "scheduled.b")
+            wires["sense"] = _wire("scheduled.output", "controller.measurement")
     model = ModelDocument.model_validate({
-        "step_seconds": 0.1, "ports": {"inputs": _ports("ref"), "outputs": _ports("next", "command")},
+        "step_seconds": 0.1, "ports": {"inputs": inputs, "outputs": _ports("next", "command")},
         "interior": {"components": components, "wires": wires},
     })
     task = StoredTaskDocument.model_validate({
         "id": "track", "variables": {"goal": {
             "label": "Goal", "type": {"base": "real", "shape": [1]}, "value": "[3.0]",
         }},
-        "epochs": {"reach": {"label": "Reach", "end": {"kind": "length", "length": "3 st"}}},
-        "signals": {"ref": {
-            "label": "ref", "type": {"base": "real", "shape": [1]},
-            "cells": {"value": {
-                "first_epoch": "reach", "last_epoch": "reach",
-                "value": "goal" if share_goal else "[0.0]",
-            }},
-        }},
+        "epochs": epochs,
+        "signals": signals,
     }).lower()
     objective = StoredObjectiveDocument.model_validate({"id": "track", "terms": {
         "tracking": {"measure": "sqnorm(outputs.next - goal)", "reduction": "sum"},
@@ -185,3 +208,18 @@ def test_lower_names_the_gru_that_makes_the_plant_nonlinear():
     assert isinstance(problems, tuple)
     assert problems[0].model_address is not None
     assert problems[0].model_address.to_authored_text() == "component.plant"
+
+
+@pytest.mark.parametrize(("varies", "address"), [
+    ("command", "wire.state#carry"),
+    ("measurement", "in.controller.measurement"),
+])
+def test_lower_locates_first_time_varying_plant_derivative(varies, address):
+    with jax.enable_x64(True):
+        model = _fixture(noise=False, varies=varies)
+        assert isinstance(model, PreparedTrialExecution), model
+        problems = lower(model, _CONTROLLER)
+    assert isinstance(problems, tuple)
+    assert problems[0].model_address is not None
+    assert problems[0].model_address.to_authored_text() == address
+    assert "zero-based step 2" in problems[0].reason
