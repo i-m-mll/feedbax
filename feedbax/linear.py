@@ -3,29 +3,34 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import prod
+from typing import Literal
 
 import jax
 import jax.numpy as jnp
 import numpy as np
+from jax.flatten_util import ravel_pytree
 from jax.tree_util import DictKey, GetAttrKey, SequenceKey
 
 from feedbax.builtins.runtime.channel import toggle_channel_noise
 from feedbax.builtins.runtime.components import Noise
 from feedbax.compiler.model_reset import ModelResetError
-from feedbax.contracts.expression_values import Problem, ProblemCode
+from feedbax.contracts.expression_values import Level, Problem, ProblemCode
 from feedbax.contracts.graph import GraphSpec
 from feedbax.contracts.model_address import (
-    ComponentPortAddress, FieldElement, InputBoundaryEnd, ModelAddress, OutputBoundaryEnd, PortElement, WireElement,
+    AttachmentElement, ComponentElement, ComponentPortAddress, FieldElement, InputBoundaryEnd, ModelAddress,
+    OutputBoundaryEnd, PortElement, WireElement,
 )
 from feedbax.contracts.model_values import SignalLeafPath
-from feedbax.execution.trial_execution import sample_trial
+from feedbax.execution.trial_execution import sample_evaluation_trials, sample_trial
 from feedbax.execution.trial_resolution import PreparedTrialExecution
 from feedbax.objectives.document import ObjectiveExecutor
-from feedbax.runtime._signal_schedule import ScopedPort, SignalScheduleError, resolve_signal_schedule
-from feedbax.runtime.graph import Graph, GraphSignalEdits, GraphTraceRequest, _nested_cycle_key, signal_leaf_value
-from feedbax.runtime.raw_state import StateLayoutError, bind_raw_state
+from feedbax.runtime._signal_schedule import ScopedPort, SignalSchedule, SignalScheduleError, resolve_signal_schedule
+from feedbax.runtime.graph import (
+    Graph, GraphSignalEdits, GraphTraceRequest, _nested_cycle_key, _select_state_path, signal_leaf_value,
+)
+from feedbax.runtime.raw_state import BoundStateValue, StateLayoutError, bind_raw_state
 from feedbax.tasks.document import PendingTrial, TaskParameters, Trial
 
 
@@ -81,6 +86,64 @@ class QuadraticCost:
             + jnp.vdot(commands, self.command_gradient)
             + self.constant
         )
+
+
+@dataclass(frozen=True)
+class LinearInput:
+    """Disturbance or declared noise at an authored Model signal.
+
+    Injection matrices and mixed tensors have a leading time axis only when they vary.
+    Mixed tensors order their other axes as output, state or command, then noise.
+    A missing mixed tensor is identically zero. Covariance is constant.
+    """
+
+    kind: Literal["disturbance", "noise"]
+    B: jax.Array
+    D: jax.Array
+    covariance: jax.Array | None = None
+    B_x: jax.Array | None = None
+    B_u: jax.Array | None = None
+    D_x: jax.Array | None = None
+    D_u: jax.Array | None = None
+
+
+@dataclass(frozen=True)
+class LinearProblem:
+    """Open-loop discrete plant, Objective, and equilibrium in Task coordinates."""
+
+    A: jax.Array
+    B: jax.Array
+    H: jax.Array
+    D: jax.Array
+    cost: QuadraticCost
+    inputs: Mapping[str, LinearInput]
+    x0: jax.Array
+    X: jax.Array
+    Y: jax.Array
+    reference_basis: jax.Array
+    steps: int
+    dt: float
+    layout: tuple[StateCoordinates, ...]
+
+    @property
+    def Q(self) -> jax.Array:
+        return self.cost.Q
+
+    @property
+    def R(self) -> jax.Array:
+        return self.cost.R
+
+    @property
+    def N(self) -> jax.Array:
+        return self.cost.N
+
+    @property
+    def Qf(self) -> jax.Array:
+        return self.cost.Qf
+
+    @property
+    def reference_rank(self) -> int:
+        return self.reference_basis.shape[1]
 
 
 def quadratic_cost(
@@ -140,14 +203,15 @@ def quadratic_cost(
 
 
 class _Refused(ValueError):
-    def __init__(self, reason: str, address: ModelAddress | None = None):
+    def __init__(self, reason: str, address: ModelAddress | None = None, *, path: tuple[str, ...] = ()):
         super().__init__(reason)
         self.address = address
+        self.path = address.stored_path() if address is not None else path
 
     def problem(self) -> Problem:
         return Problem(
             code=ProblemCode.STRUCTURE, reason=str(self),
-            path=self.address.stored_path() if self.address is not None else (),
+            path=self.path,
             model_address=self.address,
         )
 
@@ -155,8 +219,16 @@ class _Refused(ValueError):
 @dataclass(frozen=True)
 class _Signal:
     port: ScopedPort
-    direction: str
+    direction: Literal["input", "output"]
     leaf: SignalLeafPath = ()
+
+
+@dataclass(frozen=True)
+class _Drive:
+    signal: _Signal
+    shape: tuple[int, ...]
+    start: int
+    stop: int
 
 
 def _graph_at(spec: GraphSpec, scope: tuple[str, ...]) -> GraphSpec:
@@ -246,9 +318,12 @@ def _state_samples(graph: Graph, state, carry):
     return result
 
 
-def _state_layout(model, graph, state, carry):
+def _state_layout(model, graph, state, carry, *, excluding=()):
     raw = bind_raw_state(graph, model.executable.resolved.graph)
-    values = tuple(item for item in raw.values if not item.field.configuration)
+    values = tuple(
+        item for item in raw.values
+        if not item.field.configuration and (not excluding or item.owner[:len(excluding)] != excluding)
+    )
 
     # Distinct leaf objects identify storage slots without depending on private
     # Equinox State keys or a second declaration of component/Delay layouts.
@@ -280,7 +355,7 @@ def _state_layout(model, graph, state, carry):
         state, carry = structure.unflatten(leaves)
         return state, _state_samples(graph, state, carry)
 
-    return tuple(parts), capture, replace
+    return tuple(parts), capture, replace, tuple(item for item, _ in indexes)
 
 
 def _concrete_signal(parameters, signal: _Signal, address: ModelAddress):
@@ -304,6 +379,85 @@ def _constant_or_series(matrices):
     if all(np.array_equal(matrices[0], other) for other in matrices[1:]):
         return matrices[0]
     return jnp.stack(matrices)
+
+
+def _actual(graph: Graph, schedule: SignalSchedule, signal: _Signal) -> _Signal:
+    if graph._scoped_schedule is None:
+        return signal
+    aliases = schedule.input_aliases if signal.direction == "input" else schedule.output_aliases
+    port = dict(aliases).get(signal.port, signal.port)
+    return _Signal(port, signal.direction, signal.leaf)
+
+
+def _drive_bindings(
+    model: PreparedTrialExecution, graph: Graph, schedule: SignalSchedule,
+    inputs: Sequence[tuple[ModelAddress, _Signal]],
+) -> tuple[_Drive, ...]:
+    drives, seen = [], set()
+    offset = 0
+    for address, signal in inputs:
+        signal = _actual(graph, schedule, signal)
+        prototype = _concrete_signal(model.resolution.parameters, signal, address)
+        if signal in seen:
+            raise _Refused("The same input signal is selected more than once.", address)
+        seen.add(signal)
+        width = prod(prototype.shape)
+        drives.append(_Drive(signal, prototype.shape, offset, offset + width))
+        offset += width
+    return tuple(drives)
+
+
+def _port_trace(signal: _Signal, selector: str) -> GraphTraceRequest:
+    port = signal.port
+    return GraphTraceRequest(
+        "port", selector, node=port.node[-1], port=port.port, scope=port.node[:-1], leaf=signal.leaf,
+    )
+
+
+def _noise_free_output(graph: Graph, schedule: SignalSchedule) -> dict[ScopedPort, float]:
+    return {ScopedPort(path, "output"): 0.0 for path in schedule.order if isinstance(graph.get_node(path), Noise)}
+
+
+def _graph_transition(
+    graph: Graph,
+    drives: tuple[_Drive, ...],
+    traces: tuple[GraphTraceRequest, ...],
+    capture: Callable,
+    restore: Callable,
+    *,
+    cleared_inputs: frozenset[ScopedPort],
+    replaced_outputs: Mapping[ScopedPort, float],
+) -> Callable:
+    """Read one state/signal intervention through the ordinary graph execution path."""
+    destinations: dict[str, dict[ScopedPort, list[_Drive]]] = {"input": {}, "output": {}}
+    for drive in drives:
+        destinations[drive.signal.direction].setdefault(drive.signal.port, []).append(drive)
+
+    def transition(base_state, base_carry, step_inputs, t, key, x, u):
+        state, carry = restore(base_state, base_carry, x)
+
+        def apply(edits, port, value):
+            for drive in edits.get(port, ()):
+                value = _adjust(value, drive.signal.leaf, u[drive.start:drive.stop].reshape(drive.shape))
+            return value
+
+        def input_edit(port, value):
+            if port in cleared_inputs:
+                value = jax.tree.map(jnp.zeros_like, value)
+            return apply(destinations["input"], port, value)
+
+        def output_edit(port, value):
+            if port in replaced_outputs:
+                value = jax.tree.map(lambda part: jnp.full_like(part, replaced_outputs[port]), value)
+            return apply(destinations["output"], port, value)
+
+        _, state, carry, samples = graph.step_with_trace(
+            step_inputs, state, carry, key=key, t=t, trace=traces,
+            signal_edits=GraphSignalEdits(input_edit, output_edit),
+        )
+        return capture(state, carry), samples, state, carry
+
+    return transition
 
 
 def linearize(
@@ -348,60 +502,27 @@ def _linearize(model, task, inputs, outputs, openings, about):
         graph, task.inits, key=key, inputs=external, input_series=True, reset_values=task.variables,
     )
     state, carry = reset.state, reset.cycle_init
-    layout, capture, restore = _state_layout(model, graph, state, carry)
+    layout, capture, restore, _ = _state_layout(model, graph, state, carry)
 
     schedule = resolve_signal_schedule(model.resolution.graph)
-    input_aliases, output_aliases = dict(schedule.input_aliases), dict(schedule.output_aliases)
-    scoped = graph._scoped_schedule is not None
-
-    def actual(port, direction):
-        aliases = input_aliases if direction == "input" else output_aliases
-        return aliases.get(port, port) if scoped else port
-
-    ports_in, ports_out = tuple(_signal(model, item) for item in inputs), tuple(_signal(model, item) for item in outputs)
-    opened = {actual(_opened_port(model, item), "input") for item in openings}
-    drives = {"input": {}, "output": {}}
-    offset = 0
-    parameters = model.resolution.parameters
-    reported = set()
-    for address, signal in zip(inputs, ports_in, strict=True):
-        prototype = _concrete_signal(parameters, signal, address)
-        port = actual(signal.port, signal.direction)
-        identity = port, signal.direction, signal.leaf
-        if identity in reported:
-            raise _Refused("The same input signal is selected more than once.", address)
-        reported.add(identity)
-        width = prod(prototype.shape)
-        drives[signal.direction].setdefault(port, []).append((signal.leaf, offset, width, prototype.shape))
-        offset += width
+    opened = frozenset(_actual(graph, schedule, _Signal(_opened_port(model, item), "input")).port for item in openings)
+    drives = _drive_bindings(model, graph, schedule, tuple((item, _signal(model, item)) for item in inputs))
     traces = []
-    for index, (address, signal) in enumerate(zip(outputs, ports_out, strict=True)):
-        _concrete_signal(parameters, signal, address)
-        port = signal.port
-        traces.append(GraphTraceRequest("port", str(index), node=port.node[-1], port=port.port, scope=port.node[:-1], leaf=signal.leaf))
+    for index, address in enumerate(outputs):
+        signal = _actual(graph, schedule, _signal(model, address))
+        _concrete_signal(model.resolution.parameters, signal, address)
+        traces.append(_port_trace(signal, str(index)))
     traces = tuple(traces)
-    noise = {ScopedPort(path, "output") for path in schedule.order if isinstance(graph.get_node(path), Noise)}
-    zero = jnp.zeros((offset,), dtype=float)
+    zero = jnp.zeros((drives[-1].stop if drives else 0,), dtype=float)
+    step_graph = _graph_transition(
+        graph, drives, traces, capture, restore, cleared_inputs=opened,
+        replaced_outputs=_noise_free_output(graph, schedule),
+    )
 
     def transition(base_state, base_carry, step_inputs, t, x, u):
-        state, carry = restore(base_state, base_carry, x)
-
-        def apply(ports, cleared, port, value):
-            if port in cleared:
-                value = jax.tree.map(jnp.zeros_like, value)
-            for leaf, start, size, shape in ports.get(port, ()):
-                value = _adjust(value, leaf, u[start:start + size].reshape(shape))
-            return value
-
-        _, state, carry, sampled = graph.step_with_trace(
-            step_inputs, state, carry, key=key, t=t, trace=traces,
-            signal_edits=GraphSignalEdits(
-                lambda port, value: apply(drives["input"], opened, port, value),
-                lambda port, value: apply(drives["output"], noise, port, value),
-            ),
-        )
+        next_state, sampled, state, carry = step_graph(base_state, base_carry, step_inputs, t, key, x, u)
         y = jnp.concatenate([sampled[trace.selector].reshape(-1) for trace in traces]) if traces else jnp.zeros((0,))
-        return (capture(state, carry), y), (state, carry)
+        return (next_state, y), (state, carry)
 
     def differentiate(state, carry, step_inputs, t, x, u):
         def step(x, u):
@@ -429,3 +550,512 @@ def _linearize(model, task, inputs, outputs, openings, about):
         *map(_constant_or_series, (As, Bs, Cs, Ds)),
         layout, jnp.stack(xs), jnp.stack(ys), active, model.execution.task.period,
     )
+
+
+@dataclass(frozen=True)
+class _Excitation:
+    address: ModelAddress
+    signal: _Signal
+    noise_std: float | None = None
+
+
+@dataclass(frozen=True)
+class _Cut:
+    scope: tuple[str, ...]
+    measurement: _Signal
+    measurement_address: ModelAddress
+    reference: _Signal
+    reference_address: ModelAddress
+    excitations: tuple[_Excitation, ...]
+    drives: tuple[_Drive, ...]
+    probes: tuple[tuple[GraphTraceRequest, ModelAddress], ...]
+    means: Mapping[ScopedPort, float]
+
+
+_MEASUREMENT = "\0measurement"
+_REFERENCE = "\0reference"
+
+
+def _owner_address(model: PreparedTrialExecution, path: tuple[str, ...]) -> ModelAddress:
+    graph_path = (*_scope_path(path[:-1]), "nodes", path[-1])
+    return model.lowered.origins.get(graph_path) or ModelAddress(
+        composites=path[:-1], element=ComponentElement(kind="component", id=path[-1]),
+    )
+
+
+def _port_address(path: tuple[str, ...], port: str, direction: Literal["input", "output"]) -> ModelAddress:
+    return ModelAddress(composites=path[:-1], element=PortElement(
+        kind="port", end=ComponentPortAddress(
+            owner="component", component=path[-1], port=port, direction=direction,
+        ),
+    ))
+
+
+def _cut_controller(model: PreparedTrialExecution, controller: ModelAddress, graph: Graph) -> _Cut:
+    if not isinstance(controller.element, ComponentElement):
+        raise _Refused("Choose a Linear Controller composite.", controller)
+    path = (*controller.composites, controller.element.id)
+    parent = _graph_at(model.resolution.graph, path[:-1])
+    child = (parent.subgraphs or {}).get(path[-1])
+    if not isinstance(child, GraphSpec):
+        raise _Refused("Choose a Linear Controller composite.", controller)
+    schedule = resolve_signal_schedule(model.resolution.graph)
+    command_at = _port_address(path, "command", "output")
+    measurement_at = _port_address(path, "measurement", "input")
+    reference_at = ModelAddress(
+        composites=path, element=PortElement(kind="port", end=InputBoundaryEnd(owner="inputs", port="reference")),
+    )
+    def resolve(address):
+        signal = _actual(graph, schedule, _signal(model, address))
+        if not _concrete_signal(model.resolution.parameters, signal, address).size:
+            raise _Refused("Linear synthesis needs a nonempty signal at this port.", address)
+        return signal
+
+    command, measurement, reference = map(resolve, (command_at, measurement_at, reference_at))
+    command_leaf = dict(schedule.output_aliases).get(ScopedPort(path, "command"))
+    for route in schedule.routes:
+        if route.source.node[:len(path)] == path and route.target.node[:len(path)] != path:
+            if route.source != command_leaf:
+                raise _Refused("Only the command may drive the plant from inside the controller.", controller)
+
+    means = {command.port: 0.0}
+    excitations, probes = [], []
+    for node_path in schedule.order:
+        if node_path[:len(path)] == path:
+            continue
+        component = graph.get_node(node_path)
+        address = _owner_address(model, node_path)
+        if isinstance(component, Noise):
+            endpoint = ScopedPort(node_path, "output")
+            means[endpoint] = component.mean
+            excitations.append(_Excitation(_port_address(node_path, "output", "output"), _Signal(endpoint, "output"), component.std))
+        for port in component.output_ports:
+            signal = _Signal(ScopedPort(node_path, port), "output")
+            trace = _port_trace(signal, f"\0probe{len(probes)}")
+            probes.append((trace, address))
+    for name, (node, port) in model.resolution.graph.input_bindings.items():
+        shape_dtype = graph.input_arrays.get(name)
+        if shape_dtype is None or not np.issubdtype(np.dtype(shape_dtype[1]), np.floating):
+            continue
+        address = _owner_address(model, (node,))
+        excitations.append(_Excitation(address, _Signal(ScopedPort((node,), port), "input")))
+    drives = _drive_bindings(model, graph, schedule, ((command_at, command), *(
+        (item.address, item.signal) for item in excitations
+    )))
+    return _Cut(path, measurement, measurement_at, reference, reference_at, tuple(excitations), drives, tuple(probes), means)
+
+
+def _external(model: PreparedTrialExecution, trial: Trial) -> dict:
+    return {port: trial.inputs[signal] for port, signal in model.execution.input_bindings}
+
+
+def _agree(actual, expected) -> bool:
+    actual, expected = np.asarray(actual), np.asarray(expected)
+    epsilons = [np.finfo(dtype).eps for dtype in (actual.dtype, expected.dtype) if np.issubdtype(dtype, np.inexact)]
+    if not epsilons:
+        return np.array_equal(actual, expected)
+    tolerance = 256 * max(epsilons)
+    return np.allclose(actual, expected, atol=tolerance, rtol=tolerance)
+
+
+def _tree_agree(actual, expected) -> bool:
+    return all(_agree(left, right) for left, right in zip(jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True))
+
+
+def _state_holder(model: PreparedTrialExecution, value: BoundStateValue) -> ModelAddress:
+    if value.model_delay is None:
+        return _owner_address(model, value.owner)
+    wire, delay = value.model_delay
+    return ModelAddress(composites=value.owner, element=AttachmentElement(
+        kind="attachment", parent=WireElement(kind="wire", id=wire), id=delay,
+    ))
+
+
+def _require_constant_plant(
+    model: PreparedTrialExecution, cut: _Cut, matrices: tuple[jax.Array, ...],
+    layout: tuple[StateCoordinates, ...], holders: tuple[BoundStateValue, ...],
+) -> None:
+    series = tuple((name, np.asarray(values)) for name, values in zip(("A", "B", "H", "D"), matrices, strict=True))
+    if all(_agree(values, values[0]) for _, values in series):
+        return
+    for step in range(1, len(series[0][1])):
+        for name, values in series:
+            if _agree(values[step], values[0]):
+                continue
+            address = cut.measurement_address
+            if name in {"A", "B"}:
+                row = next(
+                    index for index, (current, initial) in enumerate(zip(values[step], values[0], strict=True))
+                    if not _agree(current, initial)
+                )
+                value = next(holder for coordinates, holder in zip(layout, holders, strict=True) if coordinates.stop > row)
+                address = _state_holder(model, value)
+            raise _Refused(f"The plant's {name} matrix first changes at zero-based step {step}.", address)
+
+
+def _stack_jacobians(jac, drive: _Drive):
+    return tuple(_constant_or_series(list(part[..., drive.start:drive.stop])) for part in jac)
+
+
+def _zero_or_tensor(tensor):
+    return _constant_or_series(list(tensor)) if np.any(np.asarray(tensor)) else None
+
+
+def _score_layout(states: jax.Array, commands: jax.Array) -> jax.Array:
+    return jnp.concatenate((states.ravel(), commands.ravel()))
+
+
+def _centre_constraints(cost: QuadraticCost) -> jax.Array:
+    """Sensitivity of the state and command gradients to a common state centre."""
+    state_width = cost.Qf.shape[-1]
+    return 2 * jnp.concatenate(
+        (cost.Q.reshape((-1, state_width)), cost.Qf, cost.N.swapaxes(-1, -2).reshape((-1, state_width))),
+    )
+
+
+def lower(model: PreparedTrialExecution, controller: ModelAddress) -> LinearProblem | tuple[Problem, ...]:
+    """Extract an affine, time-invariant plant and its quadratic synthesis problem."""
+    try:
+        return _lower(model, controller)
+    except _Refused as error:
+        return (error.problem(),)
+    except ModelResetError as error:
+        return (error.problem,)
+    except SignalScheduleError as error:
+        return (_Refused(str(error), model.lowered.source_address(error.authored_path)).problem(),)
+    except StateLayoutError as error:
+        return (Problem(code=ProblemCode.STRUCTURE, reason=str(error), path=tuple(error.path.strip("/").split("/"))),)
+
+
+def _lower(model: PreparedTrialExecution, controller: ModelAddress):
+    graph, execution, objective = model.executable.graph, model.execution, model.objective
+    if objective is None:
+        raise _Refused("Linear synthesis needs an Objective.", controller)
+    steps, key = execution.task.n_steps, jax.random.key(0)
+    if not steps:
+        raise _Refused("Linear synthesis needs a nonempty Task.", controller)
+    cut = _cut_controller(model, controller, graph)
+    origin = sample_trial(execution.task, TaskParameters(), key, key)
+    if isinstance(origin, PendingTrial):
+        raise _Refused("Linear synthesis needs a model-independent Task.", controller)
+
+    def reset(trial, trial_key):
+        return execution.reset.prepare(
+            graph, trial.inits, key=trial_key, inputs=_external(model, trial),
+            input_series=True, reset_values=trial.variables,
+        )
+
+    first = reset(origin, key)
+    layout, capture, restore, holders = _state_layout(model, graph, first.state, first.cycle_init, excluding=cut.scope)
+    x0 = capture(first.state, first.cycle_init)
+    n = x0.size
+    if not n:
+        raise _Refused("Linear synthesis needs plant state outside the controller.", controller)
+    m, width = cut.drives[0].stop, cut.drives[-1].stop
+    time = jnp.arange(steps)
+    xs, us, ws = (jnp.zeros((steps, size), dtype=x0.dtype) for size in (n, m, width - m))
+    values = jnp.concatenate((us, ws), axis=1)
+    traces = (
+        _port_trace(cut.measurement, _MEASUREMENT),
+        _port_trace(cut.reference, _REFERENCE),
+        *execution.observations, *(trace for trace, _ in cut.probes),
+    )
+    step_graph = _graph_transition(
+        graph, cut.drives, traces, capture, restore, cleared_inputs=frozenset(), replaced_outputs=cut.means,
+    )
+
+    @jax.jit
+    def bases(initial, external, trial_key):
+        def advance(carry, item):
+            state, recurrent = carry
+            t, inputs = item
+            _, _, next_state, next_recurrent = step_graph(
+                state, recurrent, inputs, t, trial_key, capture(state, recurrent), values[0],
+            )
+            return (next_state, next_recurrent), (state, recurrent)
+
+        return jax.lax.scan(advance, (initial.state, initial.cycle_init), (time, external))[1]
+
+    def sample_step(state, recurrent, external, t, trial_key, x, u):
+        next_x, samples, _, _ = step_graph(state, recurrent, external, t, trial_key, x, u)
+        return next_x, samples
+
+    sample_steps = jax.jit(jax.vmap(sample_step, in_axes=(0, 0, 0, 0, None, 0, 0)))
+
+    def dynamics(state, recurrent, external, t, trial_key, x, u):
+        next_x, samples = sample_step(state, recurrent, external, t, trial_key, x, u)
+        return next_x, samples[_MEASUREMENT].ravel()
+
+    jacobians = jax.jit(jax.vmap(jax.jacrev(dynamics, argnums=(5, 6)), in_axes=(0, 0, 0, 0, None, 0, 0)))
+
+    external = _external(model, origin)
+    trial_bases = bases(first, external, key)
+
+    def evaluate(x, u, use_key=key):
+        return sample_steps(*trial_bases, external, time, use_key, x, u)
+
+    def verify_randomness(x, u, next_x, samples):
+        other_x, other = evaluate(x, u, jax.random.key(11))
+        for trace, owner in cut.probes:
+            if not _tree_agree(samples[trace.selector], other[trace.selector]):
+                raise _Refused("This component produces random values without a declared Noise injection.", owner)
+        if not _agree(next_x, other_x):
+            raise _Refused("The plant state transition uses undeclared randomness.", controller)
+
+    f0, signals = evaluate(xs, values)
+    verify_randomness(xs, values, f0, signals)
+
+    (As, Bs), (Hs, Ds) = jacobians(*trial_bases, external, time, key, xs, values)
+    y0 = signals[_MEASUREMENT].reshape((steps, -1))
+    ref = signals[_REFERENCE].reshape((steps, -1))
+    if not _agree(ref, ref[0]):
+        raise _Refused("Linear synthesis needs a reference fixed within each trial.", cut.reference_address)
+    for index in range(3):
+        px, pu = jax.random.split(jax.random.fold_in(key, index))
+        x_delta = jax.random.normal(px, xs.shape, dtype=xs.dtype)
+        u_delta = jax.random.normal(pu, values.shape, dtype=values.dtype).at[:, m:].set(0)
+        plus_f, plus = evaluate(x_delta, u_delta)
+        verify_randomness(x_delta, u_delta, plus_f, plus)
+        _, minus = evaluate(-x_delta, -u_delta)
+        _, twice = evaluate(2 * x_delta, 2 * u_delta)
+        for trace, owner in cut.probes:
+            at = trace.selector
+            if not all(
+                _agree(a + b, 2 * c) and _agree(d + c, 2 * a)
+                for a, b, c, d in zip(*map(jax.tree.leaves, (plus[at], minus[at], signals[at], twice[at])), strict=True)
+                if jnp.issubdtype(a.dtype, jnp.floating)
+            ):
+                raise _Refused("This component makes the open loop non-affine in state or command.", owner)
+        if not _agree(plus_f, f0 + _apply_linear(As, x_delta) + _apply_linear(Bs, u_delta)):
+            raise _Refused("The open-loop state transition is not affine in state and command.", controller)
+        if not _agree(plus[_REFERENCE].reshape(ref.shape), ref):
+            raise _Refused("The reference depends on plant state or command.", cut.reference_address)
+
+    B, D = Bs[:, :, :m], Ds[:, :, :m]
+    _require_constant_plant(model, cut, (As, B, Hs, D), layout, holders)
+    A, B, H, D = As[0], B[0], Hs[0], D[0]
+
+    state_traces = tuple(trace for trace in execution.observations if trace.kind == "state_path")
+    if any(
+        trace.path and tuple(trace.path.split("."))[:len(cut.scope)] == cut.scope for trace in state_traces
+    ):
+        raise _Refused("The Objective reads state inside the controller being cut.", controller)
+
+    def observe(trial, baseline, trial_key, states, commands):
+        def sample(state, recurrent, external, t, x, next_x, command, disturbances):
+            _, samples, post_state, post_carry = step_graph(
+                state, recurrent, external, t, trial_key, x, jnp.concatenate((command, disturbances)),
+            )
+            if state_traces:
+                post_state, post_carry = restore(post_state, post_carry, next_x)
+                view = graph._rollout_state_view(post_state, post_carry)
+                for trace in state_traces:
+                    samples[trace.selector] = _select_state_path(view, trace.path)
+            return {operand: samples[source] for operand, source in execution.observation_origins}
+
+        return jax.vmap(sample)(*baseline, _external(model, trial), time, states[:-1], states[1:], commands, ws)
+
+    cost = quadratic_cost(
+        objective, origin, lambda states, commands: observe(origin, trial_bases, key, states, commands),
+        state_width=n, command_width=m,
+    )
+    if isinstance(cost, tuple):
+        return cost
+
+    X, Y, identified, centred = _reference_maps(
+        model, cut, origin, key, A, H, cost, observe, sample_steps, trial_bases, xs, us, values, time,
+    )
+    _verify_synthesis_trials(
+        model, cut, reset, bases, capture, sample_steps, jacobians, observe, x0, (A, B, H, D),
+        X, Y, centred, xs, us, values, time, layout, holders,
+    )
+    inputs = _linear_inputs(cut, dynamics, trial_bases, external, time, key, xs, values, As, Bs, Hs, Ds, f0, y0)
+    return LinearProblem(A, B, H, D, centred, inputs, x0, X, Y, identified, steps, execution.task.period, layout)
+
+
+def _apply_linear(matrix, vector):
+    return jnp.einsum("tij,tj->ti", matrix, vector)
+
+
+def _reference_maps(
+    model, cut, origin, key, A, H, cost, observe, sample_steps, baseline, xs, us, values, time,
+):
+    objective, source = model.objective, model.execution.task
+    assert objective is not None
+    states = jnp.concatenate((xs, xs[:1]))
+    raw = {
+        variable.id: jnp.asarray(origin.variables[variable.id])
+        for variable in source.interface.variables
+        if variable.level < Level.STEP and variable.id in origin.variables
+        and jnp.issubdtype(jnp.asarray(origin.variables[variable.id]).dtype, jnp.floating)
+    }
+    g, variables = ravel_pytree(raw)
+
+    def at_trial(trial):
+        retained = _external(model, trial)
+        f, output = sample_steps(*baseline, retained, time, key, xs, values)
+        ref = output[_REFERENCE].reshape((len(time), -1))
+        measurement = output[_MEASUREMENT].reshape((len(time), -1))
+
+        def score(x, u):
+            return objective.trial_loss(observe(trial, baseline, key, x, u), trial, key, key)
+
+        gradient = jax.grad(score, argnums=(0, 1))(states, us)
+        return ref, measurement, jnp.concatenate((-_score_layout(*gradient), f.ravel()))
+
+    def pinned(g):
+        pins = variables(g)
+        trial = sample_trial(source, TaskParameters(variables=pins), key, key)
+        if isinstance(trial, PendingTrial):
+            raise _Refused("Linear synthesis needs a model-independent Task.", cut.reference_address)
+        return (*at_trial(trial), ravel_pytree({name: trial.variables[name] for name in pins})[0])
+
+    ref, output, rhs = at_trial(origin)
+    if not _agree(output, 0):
+        raise _Refused("The measurement has an offset outside the reference equilibrium.", cut.reference_address)
+    constraints = jnp.concatenate((
+        _centre_constraints(cost),
+        jnp.tile(jnp.eye(A.shape[0], dtype=A.dtype) - A, (len(time), 1)),
+    ))
+    q, n = ref.shape[-1], A.shape[0]
+    X = jnp.zeros((n, q), dtype=A.dtype)
+    basis = jnp.zeros((q, 0), dtype=A.dtype)
+    if g.size:
+        # The derivative is in the Task's declared variables, including reference
+        # directions absent from its finite bank of validation trials.
+        try:
+            ref_jacobian, output_jacobian, mixed, pin_jacobian = jax.jacfwd(pinned)(g)
+        except (jax.errors.JAXTypeError, jax.errors.JAXIndexError) as error:
+            raise _Refused("The Task does not support differentiation in its reference variables.", cut.reference_address) from error
+        if not _agree(pin_jacobian, np.eye(g.size, dtype=g.dtype)):
+            raise _Refused("The Task does not honor the pins for its reference variables.", cut.reference_address)
+        if not _agree(ref_jacobian, ref_jacobian[0]) or not _agree(output_jacobian, 0):
+            raise _Refused("The reference must be fixed within the trial and account for its measurement.", cut.reference_address)
+        for index in range(2):
+            delta = jax.random.normal(jax.random.fold_in(key, index + 31), g.shape, dtype=g.dtype)
+            new_ref, new_output, new_rhs, _ = pinned(g + delta)
+            if not _agree(new_ref, ref + ref_jacobian @ delta) or not _agree(new_output, 0):
+                raise _Refused("The reference is not affine in the Task variables.", cut.reference_address)
+            if not _agree(new_rhs, rhs + mixed @ delta):
+                raise _Refused("The Objective or equilibrium centre is not affine in the Task variables.", path=("objective",))
+        G = np.asarray(ref_jacobian[0])
+        C, *_ = np.linalg.lstsq(np.asarray(constraints), np.asarray(mixed), rcond=None)
+        if not _agree(constraints @ C, mixed):
+            raise _Refused("The Task variables move the Objective centre outside the plant equilibrium.", path=("objective",))
+        orthogonal, singular, right = np.linalg.svd(G, full_matrices=False)
+        rank = int(np.sum(singular > singular[0] * max(G.shape) * np.finfo(G.dtype).eps))
+        identified = orthogonal[:, :rank]
+        X = jnp.asarray((C @ right[:rank].T / singular[:rank]) @ identified.T, dtype=A.dtype)
+        residual = X @ G - C
+        if not _agree(residual, 0):
+            index = int(jnp.argmax(jnp.max(jnp.abs(residual), axis=0)))
+            for name in sorted(raw):
+                sample = raw[name]
+                if index < sample.size:
+                    break
+                index -= sample.size
+            raise _Refused(f"The reference does not carry the Objective centre's Task variable {name!r}.", cut.reference_address)
+        basis = jnp.asarray(identified, dtype=A.dtype)
+    centre = X @ ref[0]
+    if not _agree(constraints @ centre, rhs):
+        raise _Refused("The reference is not an equilibrium the Objective is centred on.", cut.reference_address)
+    shifted = replace(
+        cost,
+        state_gradient=jnp.zeros_like(cost.state_gradient),
+        command_gradient=jnp.zeros_like(cost.command_gradient),
+        constant=cost.evaluate(jnp.broadcast_to(centre, states.shape), us),
+    )
+    return X, H @ X, basis, shifted
+
+
+def _verify_synthesis_trials(
+    model, cut, reset, bases, capture, sample_steps, jacobians, observe, x0, matrices,
+    X, Y, cost, xs, us, values, time, layout, holders,
+):
+    objective, source = model.objective, model.execution.task
+    assert objective is not None
+    key = jax.random.key(503)
+    candidates = [
+        (sample_trial(source, TaskParameters(), sample_key, sample_key), sample_key)
+        for sample_key in jax.random.split(key)
+    ]
+    if source.condition_ids:
+        trials, keys = sample_evaluation_trials(source, TaskParameters(), key=key, trial_ids=source.condition_ids)
+        candidates.extend((jax.tree.map(lambda array: array[index], trials), sample_key) for index, sample_key in enumerate(keys))
+
+    def score(trial, baseline, key, states, commands):
+        return objective.trial_loss(observe(trial, baseline, key, states, commands), trial, key, key)
+
+    value_and_gradient = jax.jit(jax.value_and_grad(score, argnums=(3, 4)))
+    m = us.shape[1]
+    px, pu = jax.random.split(jax.random.key(524))
+    test_states = jax.random.normal(px, (len(time) + 1, len(x0)), dtype=xs.dtype)
+    test_commands = jax.random.normal(pu, us.shape, dtype=us.dtype)
+    for trial, trial_key in candidates:
+        if isinstance(trial, PendingTrial):
+            raise _Refused("Linear synthesis needs a model-independent Task.", cut.reference_address)
+        initial = reset(trial, trial_key)
+        if not _agree(capture(initial.state, initial.cycle_init), x0):
+            raise _Refused("The plant's initial state varies between trials.", cut.reference_address)
+        external = _external(model, trial)
+        baseline = bases(initial, external, trial_key)
+        (a, b), (h, d) = jacobians(*baseline, external, time, trial_key, xs, values)
+        trial_matrices = (a, b[:, :, :m], h, d[:, :, :m])
+        _require_constant_plant(model, cut, trial_matrices, layout, holders)
+        if not all(_agree(actual, expected) for actual, expected in zip(trial_matrices, matrices, strict=True)):
+            raise _Refused("The open-loop plant matrices vary between trials.", cut.reference_address)
+        _, samples = sample_steps(*baseline, external, time, trial_key, xs, values)
+        ref = samples[_REFERENCE].reshape((len(time), -1))
+        centre = X @ ref[0]
+        if not _agree(ref, ref[0]):
+            raise _Refused("Linear synthesis needs a reference fixed within each trial.", cut.reference_address)
+        next_x, outputs = sample_steps(*baseline, external, time, trial_key, jnp.broadcast_to(centre, xs.shape), values)
+        measurement = outputs[_MEASUREMENT].reshape((len(time), -1))
+        if not _agree(next_x, centre) or not _agree(measurement, Y @ ref[0]):
+            raise _Refused("The reference is not an equilibrium of the plant.", cut.reference_address)
+        for x, u in ((jnp.zeros_like(test_states), us), (test_states, test_commands)):
+            value, gradient = value_and_gradient(trial, baseline, trial_key, x + centre, u)
+            expected, prediction = jax.value_and_grad(cost.evaluate, argnums=(0, 1))(x, u)
+            if not _agree(value, expected) or not _tree_agree(gradient, prediction):
+                raise _Refused("The shifted Objective changes between trials or has a linear term.", path=("objective",))
+
+
+def _linear_inputs(cut, dynamics, baseline, external, time, key, xs, values, As, Bs, Hs, Ds, f0, y0):
+    channels = {}
+    command_width = cut.drives[0].stop
+    if not cut.excitations:
+        return channels
+    probe = jax.random.split(jax.random.key(713))
+    x_delta = jax.random.normal(probe[0], xs.shape, dtype=xs.dtype)
+    u_delta = jax.random.normal(probe[1], values.shape, dtype=values.dtype)
+    evaluations = jax.jit(jax.vmap(dynamics, in_axes=(0, 0, 0, 0, None, 0, 0)))
+    state_prediction = f0 + _apply_linear(As, x_delta) + _apply_linear(Bs, u_delta)
+    measurement_prediction = y0 + _apply_linear(Hs, x_delta) + _apply_linear(Ds, u_delta)
+    if any(source.noise_std is not None for source in cut.excitations):
+        derivative = jax.jacrev(dynamics, argnums=6)
+        mixed = jax.jit(jax.vmap(jax.jacfwd(derivative, argnums=(5, 6)), in_axes=(0, 0, 0, 0, None, 0, 0)))
+        (bx, bu), (dx, du) = mixed(*baseline, external, time, key, xs, values)
+    for source, drive in zip(cut.excitations, cut.drives[1:], strict=True):
+        b, d = _stack_jacobians((Bs, Ds), drive)
+        name = source.address.to_text()
+        if source.noise_std is None:
+            channels[name] = LinearInput("disturbance", b, d)
+            continue
+        band = slice(drive.start, drive.stop)
+        mixed_terms = tuple(
+            jnp.swapaxes(part[:, :, band, :limit], -1, -2)
+            for part, limit in ((bx, xs.shape[1]), (bu, command_width), (dx, xs.shape[1]), (du, command_width))
+        )
+        def modulation(x_scaling, u_scaling):
+            return (
+                jnp.einsum("tijw,tj,tw->ti", x_scaling, x_delta, u_delta[:, band])
+                + jnp.einsum("tijw,tj,tw->ti", u_scaling, u_delta[:, :command_width], u_delta[:, band])
+            )
+        state_prediction += modulation(*mixed_terms[:2])
+        measurement_prediction += modulation(*mixed_terms[2:])
+        covariance = jnp.eye(drive.stop - drive.start, dtype=b.dtype) * source.noise_std ** 2
+        channels[name] = LinearInput("noise", b, d, covariance, *map(_zero_or_tensor, mixed_terms))
+    actual = evaluations(*baseline, external, time, key, x_delta, u_delta)
+    if not _tree_agree(actual, (state_prediction, measurement_prediction)):
+        raise _Refused("Disturbances must be additive, and Noise may only scale with state or command.", cut.reference_address)
+    return channels

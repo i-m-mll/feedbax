@@ -76,8 +76,6 @@ _NONE_VALUES: dict[tuple[str, str], Any] = {
     ("feedbax.PIDDiscrete", "output_limit"): 2.0,
     ("feedbax.LinearStateSpace", "initial_state"): [0.1, 0.2, 0.3, 0.4],
     ("feedbax.StructuralLinearStateSpace", "initial_state"): [0.1, 0.2, 0.3, 0.4],
-    ("feedbax.AffineFeedbackController", "bias"): [0.25],
-    ("feedbax.AffineFeedbackController", "feedforward"): [0.5],
     ("feedbax.Channel", "noise_role"): "motor_command",
     ("feedbax.Channel", "noise_timing"): "post_controller",
     ("feedbax.Linear", "bias_init"): 0.125,
@@ -229,9 +227,9 @@ def _single_node_spec(
             )
         }
     )
-    if component_type == "feedbax.AffineFeedbackController":
-        feedback_shape = jnp.asarray(params["gain"]).shape[-1:]
-        return spec, {("node", "feedback"): jnp.zeros(feedback_shape)}
+    if component_type == "feedbax.MatrixGain":
+        input_shape = jnp.asarray(params["gain"]).shape[-1:]
+        return spec, {("node", "input"): jnp.zeros(input_shape)}
     prototype_shape = (2,)
     if component_type in _SHAPED_SIGNAL_TYPES and isinstance(
         params.get("input_shape"), list

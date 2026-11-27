@@ -1,0 +1,269 @@
+{
+  "schema": "feedbax.spec.model.v2",
+  "label": "Point mass with linear controller",
+  "payload": {
+    "step_seconds": "0.01 s",
+    "ports": {
+      "inputs": {
+        "reference": {"label": "Reference", "type": {"shape": [2], "unit": "m", "space": "point"}}
+      },
+      "outputs": {
+        "effector": {"label": "Effector", "type": {}},
+        "command": {"label": "Command", "type": {"shape": [2]}},
+        "estimate": {"label": "Estimate", "type": {"shape": [4]}},
+        "position": {"label": "Position", "type": {"unit": "m", "space": "point"}},
+        "velocity": {"label": "Velocity", "type": {"unit": "m/s", "space": "free"}}
+      }
+    },
+    "interior": {
+      "components": {
+        "plant": {"kind": "leaf", "label": "Point mass", "type": "feedbax.LinearStateSpace"},
+        "controller": {
+          "kind": "composite",
+          "label": "Linear Controller",
+          "ports": {
+            "inputs": {
+              "measurement": {"label": "Measurement", "type": {}},
+              "reference": {"label": "Reference", "type": {}, "default": {"value": [0]}}
+            },
+            "outputs": {
+              "command": {"label": "Command", "type": {}},
+              "estimate": {"label": "Estimate", "type": {}}
+            }
+          },
+          "interior": {
+            "components": {
+              "A": {
+                "kind": "leaf",
+                "label": "State transition",
+                "type": "feedbax.MatrixGain",
+                "fields": {"gain": {"kind": "parameter", "outputs": 4}}
+              },
+              "B": {
+                "kind": "leaf",
+                "label": "Input model",
+                "type": "feedbax.MatrixGain",
+                "fields": {"gain": {"kind": "parameter", "outputs": 4}}
+              },
+              "H": {
+                "kind": "leaf",
+                "label": "Measurement model",
+                "type": "feedbax.MatrixGain",
+                "fields": {"gain": {"kind": "parameter", "outputs": 4}}
+              },
+              "L": {
+                "kind": "leaf",
+                "label": "Observer gain",
+                "type": "feedbax.MatrixGain",
+                "fields": {"gain": {"kind": "parameter", "outputs": 4, "steps": 60}}
+              },
+              "K": {
+                "kind": "leaf",
+                "label": "Feedback gain",
+                "type": "feedbax.MatrixGain",
+                "fields": {"gain": {"kind": "parameter", "outputs": 2, "steps": 60}}
+              },
+              "X": {
+                "kind": "leaf",
+                "label": "Reference state",
+                "type": "feedbax.MatrixGain",
+                "fields": {"gain": {"kind": "parameter", "outputs": 4}}
+              },
+              "Y": {
+                "kind": "leaf",
+                "label": "Reference measurement",
+                "type": "feedbax.MatrixGain",
+                "fields": {"gain": {"kind": "parameter", "outputs": 4}}
+              },
+              "x0": {
+                "kind": "leaf",
+                "label": "Initial state",
+                "type": "feedbax.MatrixGain",
+                "fields": {"gain": {"kind": "parameter", "outputs": 4}}
+              },
+              "unit": {
+                "kind": "leaf",
+                "label": "Unit value",
+                "type": "feedbax.Constant",
+                "fields": {"value": [1]}
+              },
+              "reference": {"kind": "leaf", "label": "Reference", "type": "feedbax.Input"},
+              "initial": {"kind": "leaf", "label": "Initial estimate", "type": "feedbax.Subtract"},
+              "estimate": {"kind": "leaf", "label": "Estimate", "type": "feedbax.Input"},
+              "prediction": {"kind": "leaf", "label": "Prediction", "type": "feedbax.Sum"},
+              "expected-measurement": {
+                "kind": "leaf",
+                "label": "Expected measurement",
+                "type": "feedbax.Sum"
+              },
+              "innovation": {"kind": "leaf", "label": "Innovation", "type": "feedbax.Subtract"},
+              "command": {
+                "kind": "leaf",
+                "label": "Command",
+                "type": "feedbax.Scale",
+                "fields": {"scale": -1, "fixed": true}
+              }
+            },
+            "wires": {
+              "unit-bias": {
+                "source": {"owner": "component", "component": "unit", "port": "output"},
+                "target": {"owner": "component", "component": "x0", "port": "input"}
+              },
+              "reference-state": {
+                "source": {"owner": "component", "component": "reference", "port": "output"},
+                "target": {"owner": "component", "component": "X", "port": "input"}
+              },
+              "reference-measurement": {
+                "source": {"owner": "component", "component": "reference", "port": "output"},
+                "target": {"owner": "component", "component": "Y", "port": "input"}
+              },
+              "initial-bias": {
+                "source": {"owner": "component", "component": "x0", "port": "output"},
+                "target": {"owner": "component", "component": "initial", "port": "a"}
+              },
+              "initial-shift": {
+                "source": {"owner": "component", "component": "X", "port": "output"},
+                "target": {"owner": "component", "component": "initial", "port": "b"}
+              },
+              "estimate-transition": {
+                "source": {"owner": "component", "component": "estimate", "port": "output"},
+                "target": {"owner": "component", "component": "A", "port": "input"}
+              },
+              "estimate-measurement": {
+                "source": {"owner": "component", "component": "estimate", "port": "output"},
+                "target": {"owner": "component", "component": "H", "port": "input"}
+              },
+              "estimate-feedback": {
+                "source": {"owner": "component", "component": "estimate", "port": "output"},
+                "target": {"owner": "component", "component": "K", "port": "input"}
+              },
+              "feedback-sign": {
+                "source": {"owner": "component", "component": "K", "port": "output"},
+                "target": {"owner": "component", "component": "command", "port": "input"}
+              },
+              "command-prediction": {
+                "source": {"owner": "component", "component": "command", "port": "output"},
+                "target": {"owner": "component", "component": "B", "port": "input"}
+              },
+              "predicted-measurement": {
+                "source": {"owner": "component", "component": "H", "port": "output"},
+                "target": {"owner": "component", "component": "expected-measurement", "port": "a"}
+              },
+              "measurement-shift": {
+                "source": {"owner": "component", "component": "Y", "port": "output"},
+                "target": {"owner": "component", "component": "expected-measurement", "port": "b"}
+              },
+              "expected-innovation": {
+                "source": {
+                  "owner": "component",
+                  "component": "expected-measurement",
+                  "port": "output"
+                },
+                "target": {"owner": "component", "component": "innovation", "port": "b"}
+              },
+              "observer-innovation": {
+                "source": {"owner": "component", "component": "innovation", "port": "out"},
+                "target": {"owner": "component", "component": "L", "port": "input"}
+              },
+              "prediction-state": {
+                "source": {"owner": "component", "component": "A", "port": "output"},
+                "target": {"owner": "component", "component": "prediction", "port": "a"}
+              },
+              "prediction-command": {
+                "source": {"owner": "component", "component": "B", "port": "output"},
+                "target": {"owner": "component", "component": "prediction", "port": "b"}
+              },
+              "prediction-observer": {
+                "source": {"owner": "component", "component": "L", "port": "output"},
+                "target": {"owner": "component", "component": "prediction", "port": "c"}
+              },
+              "estimate-register": {
+                "source": {"owner": "component", "component": "prediction", "port": "output"},
+                "target": {"owner": "component", "component": "estimate", "port": "input"},
+                "attachments": {
+                  "delay": {
+                    "kind": "delay",
+                    "initial_source": {
+                      "kind": "wire",
+                      "source": {"owner": "component", "component": "initial", "port": "out"}
+                    }
+                  }
+                }
+              },
+              "measure-innovation": {
+                "source": {"owner": "inputs", "port": "measurement"},
+                "target": {"owner": "component", "component": "innovation", "port": "a"}
+              },
+              "read-reference": {
+                "source": {"owner": "inputs", "port": "reference"},
+                "target": {"owner": "component", "component": "reference", "port": "input"}
+              },
+              "write-command": {
+                "source": {"owner": "component", "component": "command", "port": "output"},
+                "target": {"owner": "outputs", "port": "command"}
+              },
+              "write-estimate": {
+                "source": {"owner": "component", "component": "estimate", "port": "output"},
+                "target": {"owner": "outputs", "port": "estimate"}
+              }
+            }
+          }
+        },
+        "read-position": {
+          "kind": "leaf",
+          "label": "Position",
+          "type": "feedbax.SelectState",
+          "fields": {"paths": ["pos"]}
+        },
+        "read-velocity": {
+          "kind": "leaf",
+          "label": "Velocity",
+          "type": "feedbax.SelectState",
+          "fields": {"paths": ["vel"]}
+        }
+      },
+      "wires": {
+        "reference": {
+          "source": {"owner": "inputs", "port": "reference"},
+          "target": {"owner": "component", "component": "controller", "port": "reference"}
+        },
+        "sense": {
+          "source": {"owner": "component", "component": "plant", "port": "state"},
+          "target": {"owner": "component", "component": "controller", "port": "measurement"}
+        },
+        "drive": {
+          "source": {"owner": "component", "component": "controller", "port": "command"},
+          "target": {"owner": "component", "component": "plant", "port": "force"}
+        },
+        "effector": {
+          "source": {"owner": "component", "component": "plant", "port": "effector"},
+          "target": {"owner": "outputs", "port": "effector"}
+        },
+        "command": {
+          "source": {"owner": "component", "component": "controller", "port": "command"},
+          "target": {"owner": "outputs", "port": "command"}
+        },
+        "estimate": {
+          "source": {"owner": "component", "component": "controller", "port": "estimate"},
+          "target": {"owner": "outputs", "port": "estimate"}
+        },
+        "select-position": {
+          "source": {"owner": "component", "component": "plant", "port": "effector"},
+          "target": {"owner": "component", "component": "read-position", "port": "state"}
+        },
+        "position": {
+          "source": {"owner": "component", "component": "read-position", "port": "output"},
+          "target": {"owner": "outputs", "port": "position"}
+        },
+        "select-velocity": {
+          "source": {"owner": "component", "component": "plant", "port": "effector"},
+          "target": {"owner": "component", "component": "read-velocity", "port": "state"}
+        },
+        "velocity": {
+          "source": {"owner": "component", "component": "read-velocity", "port": "output"},
+          "target": {"owner": "outputs", "port": "velocity"}
+        }
+      }
+    }
+  }
+}

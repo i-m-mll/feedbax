@@ -1,0 +1,26 @@
+{
+  "schema": "feedbax.spec.task_document.v2",
+  "label": "Controller reaches",
+  "payload": {
+    "id": "controller-reaches",
+    "variables": {
+      "goal": {
+        "label": "Goal",
+        "type": {"base": "real", "shape": [2], "dimensions": {"length": 1}, "space": "point"},
+        "value": "[0.1, 0]"
+      }
+    },
+    "epochs": {"reach": {"label": "Reach", "end": {"kind": "length", "length": "60 st"}}},
+    "signals": {
+      "reference": {
+        "label": "Reference",
+        "type": {"base": "real", "shape": [2], "dimensions": {"length": 1}, "space": "point"},
+        "cells": {"reach": {"first_epoch": "reach", "last_epoch": "reach", "value": "goal"}}
+      }
+    },
+    "validation_trials": {
+      "north-east": {"label": "North-east", "variables": {"goal": "[0.15, 0.1]"}},
+      "north-west": {"label": "North-west", "variables": {"goal": "[-0.12, 0.16]"}}
+    }
+  }
+}

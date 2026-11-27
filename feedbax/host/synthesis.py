@@ -96,7 +96,7 @@ def synthesize_model(
             for address, slot in layout.addresses.items()
         })
         result = method.method(SynthesisProblem(
-            graph=template, task=prepared.execution.task, objective=prepared.objective, slots=slots, target=spec.target,
+            prepared=prepared, slots=slots, target=spec.target,
         ), settings)
         if isinstance(result, tuple):
             return result

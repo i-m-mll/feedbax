@@ -64,6 +64,8 @@ from feedbax.persistence.project_subject import imported_model_provenance, read_
 if TYPE_CHECKING:
     from feedbax.compiler.linear_state_geometry import LinearStatePoint
     from feedbax.component_registry import ComponentRegistry
+    from feedbax.contracts.effective_success import BoundMember
+    from feedbax.contracts.model_document import ModelDocument
     from feedbax.dataset import Dataset
 
 
@@ -512,21 +514,34 @@ def states_product(manifest: EvaluationRunManifest):
     )
 
 
-def _initial_scene_points(
-    store: ImmutableArtifactBlobProvider, params: RolloutParameters, subject: EvaluationSubject,
+def _evaluation_model_document(
+    store: ImmutableArtifactBlobProvider, manifest: EvaluationRunManifest, subject: EvaluationSubject,
+    bound: BoundMember | None, member_index: int,
+) -> ModelDocument:
+    """Read the Model document named by the exact evaluated subject."""
+    if isinstance(subject, ContentRef):
+        source = read_document_input(subject, store)
+        if isinstance(source, ImportedModelSource):
+            return decode_imported_model_document(store.get_object(source.model))
+        assert isinstance(source, InitialModelSource)
+        return source.document
+
+    from feedbax.persistence.evaluation_subject import read_evaluation_product_model
+
+    if bound is None:
+        raise ValueError("The retained Evaluate has no authenticated Model product binding.")
+    return read_evaluation_product_model(store, manifest, bound, member_index)
+
+
+def _scene_points(
+    store: ImmutableArtifactBlobProvider, manifest: EvaluationRunManifest, subject: EvaluationSubject,
+    bound: BoundMember | None, member_index: int, params: RolloutParameters,
     components: ComponentRegistry, variables: Collection[str],
 ) -> tuple[tuple[str, LinearStatePoint], ...]:
-    """Read the recorded Model's position bindings without resolving or realizing its graph."""
-    if not isinstance(subject, ContentRef):
-        return ()
+    """Project authored position spans without resolving or realizing a graph."""
     from feedbax.compiler.linear_state_geometry import linear_state_points
 
-    source = read_document_input(subject, store)
-    if isinstance(source, ImportedModelSource):
-        model = decode_imported_model_document(store.get_object(source.model))
-    else:
-        assert isinstance(source, InitialModelSource)
-        model = source.document
+    model = _evaluation_model_document(store, manifest, subject, bound, member_index)
     overrides = {edit.path: edit.value for _, edit in authored_variation(params.variation)}
     return tuple(
         (point.address.to_text(), point) for point in linear_state_points(model, components, overrides)
@@ -543,13 +558,14 @@ class EvaluationResult:
 
     def __init__(
         self, root: Path, job_id: str, request_id: str, receipt: JobReceipt,
-        *, manifest_object: ContentObjectRef,
+        *, manifest_object: ContentObjectRef, subject_input: BoundMember | None = None,
     ):
         self._root = root
         self._job_id = job_id
         self._request_id = request_id
         self.receipt = receipt
         self._manifest_object = manifest_object
+        self._subject_input = subject_input
 
     def _verified_manifest(self, store: ImmutableArtifactBlobProvider) -> tuple[EvaluationRunManifest, RolloutParameters, EvaluationSubject]:
         return decode_evaluation_manifest(
@@ -626,8 +642,11 @@ class EvaluationResult:
                 name.startswith("/v1/model/state/") and name.endswith("/vector") for name in descriptor.variables
             ):
                 store = ImmutableArtifactBlobProvider(self._root)
-                _, params, subject = self._verified_manifest(store)
-                points = _initial_scene_points(store, params, subject, components, descriptor.variables)
+                manifest, params, subject = self._verified_manifest(store)
+                points = _scene_points(
+                    store, manifest, subject, self._subject_input, selected[0] if selected else 0,
+                    params, components, descriptor.variables,
+                )
             records = []
             for index in indices:
                 address = (*selection, index)

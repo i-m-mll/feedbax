@@ -10,6 +10,7 @@ from feedbax.contracts.effective_success import (
 )
 from feedbax.contracts.base import ParentRef, Provenance
 from feedbax.contracts.manifest import EvaluationRunManifest, TrainingRunManifest, load_manifest_bytes, training_run_manifest_id
+from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.model_origin import SynthesizedModelOrigin
 from feedbax.contracts.request_identity import DecodedRequest
 from feedbax.contracts.request_refs import (
@@ -18,7 +19,7 @@ from feedbax.contracts.request_refs import (
 )
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec, EvaluationRequestSpec
 from feedbax.persistence.canonical_train import StoredTrainBinding
-from feedbax.contracts.rollout import ROLLOUT_TYPE, RolloutParameters
+from feedbax.contracts.rollout import ROLLOUT_TYPE, ResolvedRolloutMember, RolloutParameters
 from feedbax.contracts.jobs import JobReceipt
 from feedbax.persistence.canonical_evaluate import (
     SynthesizedSubjectBinding,
@@ -126,6 +127,69 @@ def subject_tree(
             for file in tree.files
         )
     return ContentTree(directories=tuple(sorted(directories)), files=tuple(sorted(files, key=lambda file: file.relative_path)))
+
+
+def read_evaluation_product_model(
+    store: ImmutableArtifactBlobProvider, manifest: EvaluationRunManifest, bound: BoundMember, member_index: int,
+) -> ModelDocument:
+    """Read a producer's Model through the exact product the rollout bound."""
+    if (source := bound.evaluation_subject) is None:
+        from feedbax.persistence.model_input import model_product_source
+
+        _, documents = model_product_source(bound, artifacts=store)
+        return documents.model
+
+    value = EvaluationSubjectValue.model_validate(bound.descriptor)
+    retained = success_content_ref(bound.content)
+    if (
+        value.resolved is None or read_resolved_evaluation(store, manifest) != value.resolved
+        or not isinstance(retained, ContentTreeRef) or bound.content.media_type != EVALUATION_SUBJECT_MEDIA_TYPE
+        or not 0 <= member_index < min(len(value.resolved.members), len(manifest.provenance.parents))
+    ):
+        raise ValueError("The retained Evaluate subject differs from its authenticated Model binding.")
+    member = value.resolved.members[member_index]
+    if not isinstance(member, ResolvedRolloutMember):
+        raise ValueError("The retained Evaluate binding does not name a checkpoint.")
+    if source.terminal_checkpoint is None:
+        if member_index >= len(source.checkpoints):
+            raise ValueError("The retained Evaluate is missing its checkpoint publication.")
+        publication = source.checkpoints[member_index]
+        checkpoint, spec = read_retained_checkpoint(store, publication, source.producer)
+        occurrence = publication.occurrence
+        coordinate = checkpoint.clock.completed_updates
+        product = model_product(checkpoint)
+    else:
+        if source.terminal_receipt is None:
+            raise ValueError("The retained Evaluate is missing its terminal Model receipt.")
+        receipt = read_success_object(source.terminal_receipt, store.get_object)
+        if receipt.request != source.producer or receipt.continuation is None:
+            raise ValueError("The retained Evaluate names a different terminal Model receipt.")
+        spec = read_effective_request(receipt, store.get_object).spec
+        if not isinstance(spec, DocumentTrainingRequestSpec):
+            raise ValueError("The terminal Model has no recorded Train documents.")
+        occurrence = receipt.continuation.provenance
+        if occurrence != source.terminal_checkpoint:
+            raise ValueError("The retained Evaluate names a different terminal checkpoint.")
+        coordinate = receipt.continuation.clock.completed_updates
+        product = select_success_product(ProductRef(
+            request_id=source.producer.id, role="checkpoint", select=LastMember(),
+        ), receipt)
+
+    parent = manifest.provenance.parents[member_index]
+    files = {file.relative_path: file.object for file in store.get_tree(retained).files}
+    model_ref = success_content_ref(product.content)
+    if (
+        parent.id != occurrence.transaction_id
+        or parent.metadata["manifest_sha256"] != occurrence.manifest_sha256
+        or parent.metadata["producer_job_id"] != occurrence.run_id
+        or (member.coordinate, member.model_tree) != (coordinate, product.content.sha256)
+        or not isinstance(model_ref, ContentTreeRef)
+        or files.get(f"models/{member_index:03}/tree.json") != model_ref.descriptor
+        or (binding := files.get("binding.json")) is None
+        or store.get_object(binding) != canonical_json_v2_bytes(value.model_dump(mode="json"))
+    ):
+        raise ValueError("The retained Evaluate Model differs from its exact producer product.")
+    return spec.trial_documents.model
 
 
 def evaluation_subject_objects(

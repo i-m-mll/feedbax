@@ -310,7 +310,12 @@ class _Completion:
             if initial is not None:
                 kind = initial.get("kind")
                 if kind == "zeros":
-                    proto = array_proto_from_shape(initial.get("shape"), dtype=initial.get("dtype"))
+                    shape = initial.get("shape")
+                    reset = initial.get("reset_output") or initial.get("reset_evaluate")
+                    if shape is None and reset is not None:
+                        proto = self.outputs.get((reset["component"], reset["port"]))
+                    else:
+                        proto = array_proto_from_shape(shape, dtype=initial.get("dtype"))
                 elif kind == "constant" and "value" in initial:
                     proto = jnp.zeros_like(
                         jnp.asarray(initial["value"], dtype=initial.get("dtype"))
@@ -620,6 +625,8 @@ class _Completion:
             try:
                 delay = ModelDelayCarry.model_validate(initializer)
                 source = self.outputs.get((wire.source_node, wire.source_port))
+                if source is None and delay.reset_value is not None:
+                    raise ValueError("A Delay Initial from a Task variable needs a known delayed signal shape.")
                 layout = DelayLayout.from_prototype(source, delay.steps)
                 if end := delay.reset_output or delay.reset_evaluate:
                     reset = self.outputs.get((end.component, end.port))

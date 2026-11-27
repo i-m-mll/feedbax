@@ -74,11 +74,13 @@ def test_shipped_trial_examples_plan_train_and_score_validation(tmp_path):
     plan = compile_project(
         project, components=registries.components, functions=registries.expression_functions,
         python_tasks=registries.python_tasks, training_methods=registries.training_methods,
+        synthesis_methods=registries.synthesis_methods,
     )
     assert not plan.diagnostics, plan.diagnostics
-    assert {run.key.step for run in plan.runs} == _VALIDATION_COUNTS.keys()
+    train = [run for run in plan.runs if run.kind == "train"]
+    assert {run.key.step for run in train} == _VALIDATION_COUNTS.keys()
 
-    for run in plan.runs:
+    for run in train:
         name = run.key.step
         assert run.admission_problem is None, run.admission_problem
         request = decode_request(plan.requests[run.request_id], plan.documents.__getitem__).spec

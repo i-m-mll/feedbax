@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import get_args
+
+from pydantic import JsonValue
 
 from feedbax.compiler.model_document import lower_model_document
 from feedbax.compiler.model_ports import BOUNDARY_PORT_PLACEMENT_REASON, WIRED_VECTOR_INPUT_TYPES, model_unstored_fields
@@ -14,10 +17,10 @@ from feedbax.contracts.component import ComponentDefinition, PortTypeSpec
 from feedbax.contracts.graph import GraphSpec, WireSpec
 from feedbax.contracts.model_address import ComponentPortEnd, InputBoundaryEnd, OutputBoundaryEnd
 from feedbax.contracts.model_document import (
-    CompositeComponent, DelayAttachment, GraphInterior, LeafComponent, ModelDocument, ModelPorts, ModelTime,
-    ModelWire, SignalInput, SignalOutput, SignalType,
+    CompositeComponent, DelayAttachment, DelayInitialWire, GraphInterior, LeafComponent,
+    InputDefault, ModelDocument, ModelPorts, ModelTime, ModelWire, SignalInput, SignalOutput, SignalType,
 )
-from feedbax.contracts.portable import graph_port_contract
+from feedbax.contracts.portable import GraphTemplate, graph_port_contract
 
 
 def instantiate_model_template(name: str, registry: ComponentRegistry, period: float) -> CompositeComponent:
@@ -58,9 +61,11 @@ def _template_component(
         if declaration.name == "feedbax.AcausalSystem":
             raise ValueError("Equations templates require an authored physical domain")
         raise ValueError(f"{declaration.name} does not declare a causal graph template")
-    return _composite(
-        declaration.name.rsplit(".", 1)[-1], graph, registry, period, port_types=declaration.port_types,
-    )
+    owner = declaration.owner_class
+    is_graph_template = owner is not None and issubclass(owner, GraphTemplate)
+    defaults = owner.model_input_defaults if is_graph_template else {}
+    name = (owner.model_name if is_graph_template else None) or declaration.name.rsplit(".", 1)[-1]
+    return _composite(name, graph, registry, period, input_defaults=defaults, port_types=declaration.port_types)
 
 
 def _component_end(node: str, port: str) -> ComponentPortEnd:
@@ -69,7 +74,7 @@ def _component_end(node: str, port: str) -> ComponentPortEnd:
 
 def _composite(
     name: str, graph: GraphSpec, registry: ComponentRegistry, period: float | None,
-    *, port_types: PortTypeSpec | None = None,
+    *, input_defaults: Mapping[str, JsonValue] | None = None, port_types: PortTypeSpec | None = None,
 ) -> CompositeComponent:
     if period is not None and graph.step_seconds not in (None, period):
         raise ValueError(f"The template {name} requires its own step length")
@@ -84,6 +89,9 @@ def _composite(
         raise ValueError(f"The template {name} has features Model composites cannot store: {', '.join(unsupported)}")
     if set(graph.input_ports) != graph.input_bindings.keys() or set(graph.output_ports) != graph.output_bindings.keys():
         raise ValueError(f"The template {name} does not bind every boundary port")
+    defaults = {} if input_defaults is None else input_defaults
+    if defaults.keys() - graph.input_bindings.keys():
+        raise ValueError(f"The template {name} defaults a port that is not an input")
     subgraphs = graph.subgraphs or {}
     if subgraphs.keys() - graph.nodes.keys():
         raise ValueError(f"The template {name} has an interior without a component")
@@ -117,15 +125,30 @@ def _composite(
         if wire.is_recurrent:
             reset = wire.recurrent_initializer or {}
             shape = reset.get("shape")
+            kind = reset.get("kind")
             if reset.get("seed_channel_history"):
                 raise ValueError(f"The template {name} initializes channel history from state, which Model Delay cannot store")
             if (
-                reset.get("kind") != "zeros" or reset.get("dtype", "float32") != "float32"
-                or not isinstance(shape, (list, tuple)) or any(type(size) is not int or size <= 0 for size in shape)
+                kind not in ("zeros", "node-output") or reset.get("dtype", "float32") != "float32"
+                or shape is None and kind == "zeros"
+                or shape is not None and (
+                    not isinstance(shape, (list, tuple)) or any(type(size) is not int or size <= 0 for size in shape)
+                )
             ):
                 raise ValueError(f"The template {name} has a recurrent reset that Model Delay cannot store")
-            recurrent_shapes[key] = tuple(shape)
-            attachments = (DelayAttachment(kind="delay", id="delay", delay=ModelTime(value=1, unit="st")),)
+            delay = DelayAttachment(kind="delay", id="delay", delay=ModelTime(value=1, unit="st"))
+            if kind == "node-output":
+                start_node, start_port = reset.get("source_node"), reset.get("source_port")
+                if (
+                    not isinstance(start_node, str) or start_node not in components
+                    or not isinstance(start_port, str) or not start_port
+                ):
+                    raise ValueError(f"The template {name} has an invalid recurrent reset source")
+                delay = delay.model_copy(update={
+                    "initial_source": DelayInitialWire(kind="wire", source=_component_end(start_node, start_port)),
+                })
+            recurrent_shapes[key] = tuple(shape) if shape is not None else None
+            attachments = (delay,)
         wires[key] = ModelWire(
             source=_component_end(wire.source_node, wire.source_port),
             target=_component_end(wire.target_node, wire.target_port),
@@ -145,10 +168,15 @@ def _composite(
         kind="composite", name=name,
         ports=ModelPorts(
             inputs=tuple(
-                SignalInput(id=port, name=port_types.inputs[port].label, type=SignalType()) for port in graph.input_ports
+                SignalInput(
+                    id=port, name=port_types.inputs[port].label, type=SignalType(),
+                    default=InputDefault(value=defaults[port]) if port in defaults else None,
+                )
+                for port in graph.input_ports
             ),
             outputs=tuple(
-                SignalOutput(id=port, name=port_types.outputs[port].label, type=SignalType()) for port in graph.output_ports
+                SignalOutput(id=port, name=port_types.outputs[port].label, type=SignalType())
+                for port in graph.output_ports
             ),
         ),
         interior=GraphInterior(components=components, wires=wires),
@@ -160,10 +188,13 @@ def _composite(
         model = ModelDocument(step_seconds=validation_period, ports=component.ports, interior=component.interior)
         lowered = lower_model_document(model, registry).graph
         resolved = {
-            wire.id: tuple(wire.recurrent_initializer["shape"])
+            wire.id: wire.recurrent_initializer.get("shape")
             for wire in lowered.wires
             if wire.id in recurrent_shapes and wire.recurrent_initializer is not None
         }
-        if resolved != recurrent_shapes:
+        if resolved.keys() != recurrent_shapes.keys() or any(
+            shape is not None and (resolved[wire] is None or tuple(resolved[wire]) != shape)
+            for wire, shape in recurrent_shapes.items()
+        ):
             raise ValueError(f"The template {name} has a recurrent reset shape that Model Delay cannot preserve")
     return component
