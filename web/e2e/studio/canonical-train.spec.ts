@@ -14,7 +14,7 @@ import type {
   StudioTrainMetricHistory,
 } from '../../src/generated/studioContracts';
 import { pick } from './fixtures/controls';
-import { mappedStep, storedStep } from './fixtures/stored';
+import { mappedStep, storedStep, submittedFor } from './fixtures/stored';
 import { palette } from './fixtures/studioKeyboard';
 
 /** What the `observe` fixture reads of a resumed successor's attempts. */
@@ -85,7 +85,7 @@ test('Mounted saved Train runs a canonical successor through Jobs', { tag: '@rou
   await runButton.click();
   const accepted = await admission;
   expect(accepted.status(), await accepted.text()).toBe(202);
-  const { items } = await accepted.json() as StudioJobSubmission;
+  const items = submittedFor((await accepted.json() as StudioJobSubmission).items, 'train');
   expect(items).toEqual([expect.objectContaining({
     run_key: '["default","train","default"]', disposition: 'admitted', job_id: expect.any(String),
   })]);
@@ -110,10 +110,11 @@ test('Mounted saved Train runs a canonical successor through Jobs', { tag: '@rou
   const successorAdmission = await chained;
   expect(successorAdmission.status(), await successorAdmission.text()).toBe(202);
   const successorSubmission = await successorAdmission.json() as StudioJobSubmission;
-  expect(successorSubmission.items).toEqual([expect.objectContaining({
+  const successorItems = submittedFor(successorSubmission.items, 'successor');
+  expect(successorItems).toEqual([expect.objectContaining({
     run_key: '["default","successor","default"]', disposition: 'admitted', job_id: expect.any(String),
   })]);
-  const stoppedJob = successorSubmission.items[0].job_id!;
+  const stoppedJob = successorItems[0].job_id!;
   await openResultsSlot(page);
   await expect(runButton).toBeVisible();
   const results = page.locator('[data-slot="secondary"]').getByRole('region', { name: 'Results', exact: true }).last();
@@ -221,7 +222,7 @@ test('Saved Train compares authenticated receipts after a partial run and stoppe
     await runButton.click();
     const response = await admission;
     expect(response.status(), await response.text()).toBe(202);
-    const { items } = await response.json() as StudioJobSubmission;
+    const items = submittedFor((await response.json() as StudioJobSubmission).items, name);
     expect(items).toEqual([expect.objectContaining({
       run_key: JSON.stringify(['default', name, 'default']),
       disposition: 'admitted',
@@ -423,10 +424,10 @@ test('Mounted field sweep continues exactly two Train rows with state', { tag: '
       revision: snapshot.revision,
       run_keys: rowKeys.map((row) => ({ variant: 'default', step, row })),
     });
-    const result = await admitted.json() as StudioJobSubmission;
-    expect(result.items.map(({ disposition }) => disposition)).toEqual(['admitted', 'admitted']);
+    const items = submittedFor((await admitted.json() as StudioJobSubmission).items, step);
+    expect(items.map(({ disposition }) => disposition)).toEqual(['admitted', 'admitted']);
     await expect(table.getByText('Done', { exact: true })).toHaveCount(2, { timeout: jobTimeout });
-    return result.items;
+    return items;
   };
 
   await chooseSweepValue(source, 'Learning Rate', '0.001');

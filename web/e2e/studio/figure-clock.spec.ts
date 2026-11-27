@@ -4,6 +4,7 @@ import { type StudioJobSubmission, type StudioProjectDocument, type StudioSavedT
 import { appendManagedFiles, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { speedByTrial } from './fixtures/seeds/figureClock';
 import { pickRecordedTrial, showTrials, trialPicker } from './fixtures/controls';
+import { submittedFor } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -38,7 +39,8 @@ async function speedFigure(page: Page, request: APIRequestContext, home: string,
     await page.getByRole('button', { name: 'Run', exact: true }).click();
     const response = await accepted;
     expect(response.status(), await response.text()).toBe(202);
-    expect((await response.json() as StudioJobSubmission).items[0].disposition).toBe('admitted');
+    expect([...new Set(submittedFor((await response.json() as StudioJobSubmission).items, step).map(({ disposition }) => disposition))])
+      .toEqual(['admitted']);
     await expect(plans.getByText('Done', { exact: true }).first()).toBeVisible({ timeout: jobTimeout });
   };
   await page.goto('/?project=' + encodeURIComponent(project));

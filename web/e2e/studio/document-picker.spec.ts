@@ -6,7 +6,7 @@ import type {
 import { fixture, mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
 import { chooseStepKind, palette } from './fixtures/studioKeyboard';
 import { danglingObjective, sharedTraining as sharedTrainingFiles } from './fixtures/seeds/documentPicker';
-import { baseOf, documentKeys, documentLabelled, stepDocuments, storedDocument } from './fixtures/stored';
+import { baseOf, documentKeys, documentLabelled, stepDocuments, storedDocument, submittedFor } from './fixtures/stored';
 import { applyTo } from './fixtures/controls';
 import { figureButton } from './fixtures/members';
 import { trialView } from './fixtures/trialFields';
@@ -53,7 +53,8 @@ test('the slot header switches, creates, duplicates, and renames a step\'s docum
     await page.getByRole('button', { name: 'Run', exact: true }).click();
     const response = await admission;
     expect(response.status(), await response.text()).toBe(202);
-    expect((await response.json() as StudioJobSubmission).items[0]?.disposition).toBe('admitted');
+    expect([...new Set(submittedFor((await response.json() as StudioJobSubmission).items, step).map(({ disposition }) => disposition))])
+      .toEqual(['admitted']);
     await expect.poll(() => status(step), { timeout: jobTimeout }).toBe('succeeded');
   }
 
