@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from collections.abc import Callable
 from contextlib import asynccontextmanager, suppress
 from datetime import timedelta
@@ -85,7 +86,7 @@ def create_app(
         if open_folder is not None:
             app.state.project_folders.open_native_folder(open_folder)
         app.state.job_service = JobService(
-            HostClient(), app.state.bootstrap_state.bundle,
+            HostClient(interpreter=Path(sys.executable)), app.state.bootstrap_state.bundle,
             targets=targets, submit_session=submit_session,
             automatic_run=automatic_run, quick_duration=quick_duration,
         )
