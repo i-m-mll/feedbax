@@ -121,8 +121,10 @@ def _initial_value_matrix():
     return value
 
 
-def _run(folders, jobs, host, plan, *keys):
-    submissions = jobs.admit_plan(folders, plan, run_keys=keys, token=token(keys[0].step)).items
+def _run(folders, jobs, host, plan, *keys, submission_label=None):
+    submissions = jobs.admit_plan(
+        folders, plan, run_keys=keys, token=token(submission_label or keys[0].step),
+    ).items
     attempts = []
     for submission in submissions:
         assert submission.disposition == "admitted", submission
@@ -213,7 +215,7 @@ def _assert_position_replay(result, components, expected, producer_request, monk
     np.testing.assert_array_equal(tracks, expected)
 
 
-def test_trained_and_best_rollouts_replay_their_pinned_position_slice(host, tmp_path, monkeypatch):
+def test_trained_matrix_gains_publish_checkpoints_and_replay_exact_best(host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
@@ -221,23 +223,18 @@ def test_trained_and_best_rollouts_replay_their_pinned_position_slice(host, tmp_
     raw = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
     source = raw["steps"]
     documents = raw["documents"]
-    trained = documents["point-mass"]["payload"]
-    linear = documents["point-mass-controller"]["payload"]
-    plant = trained["interior"]["components"]["plant"]
-    plant["type"] = "feedbax.LinearStateSpace"
-    plant["fields"] = {"pos_slice": [1, 3], "initial_state": [.1, .3, -.2, .4]}
-    trained["ports"]["inputs"] = linear["ports"]["inputs"]
-    trained["interior"]["wires"]["target"]["source"]["port"] = "reference"
-    for name in ("position", "velocity"):
-        trained["ports"]["outputs"][name] = linear["ports"]["outputs"][name]
-        trained["interior"]["components"][f"read-{name}"] = linear["interior"]["components"][f"read-{name}"]
-        for wire in (f"select-{name}", name):
-            trained["interior"]["wires"][wire] = linear["interior"]["wires"][wire]
+    model = documents["point-mass-controller"]["payload"]
+    model["interior"]["components"]["plant"]["fields"] = {
+        "pos_slice": [1, 3], "initial_state": [.1, .3, -.2, .4],
+    }
+    controller = model["interior"]["components"]["controller"]["interior"]["components"]
+    for name in ("K", "L"):
+        controller[name]["fields"]["gain"]["steps"] = 6
     raw["documents"]["controller-reaches-task"]["payload"]["epochs"]["reach"]["end"]["length"] = "6 st"
     train = source["simple-reaches"]
     train["base"]["inline"]["trial_documents"] = {
         role: {"document": key} for role, key in (
-            ("model", "point-mass"), ("task", "controller-reaches-task"),
+            ("model", "point-mass-controller"), ("task", "controller-reaches-task"),
             ("objective", "controller-reaches-objective"),
         )
     }
@@ -265,7 +262,18 @@ def test_trained_and_best_rollouts_replay_their_pinned_position_slice(host, tmp_
     train_keys = [run.key for run in plan.plan.runs if run.kind == "train"]
     evaluate_keys = [run.key for run in plan.plan.runs if run.kind == "evaluate"]
     assert {key.step for key in evaluate_keys} == {"fixed", "ranked"}
-    _run(folders, jobs, host, plan, *train_keys)
+    first = _run(folders, jobs, host, plan, *train_keys)
+    second, = _run(folders, jobs, host, plan, train_keys[0], submission_label="repeat-identical-train")
+    assert second not in first
+    view = SuccessView(ImmutableArtifactBlobProvider(plan.store_path))
+    receipts = [view.read_attempt(attempt) for attempt in (*first, second)]
+    for held in receipts:
+        assert held is not None
+        assert held.receipt.continuation is not None
+        assert held.receipt.continuation.clock.completed_updates == 1
+        checkpoint, = held.receipt.products["checkpoint"]
+        assert checkpoint.name == "model" and checkpoint.content.tree
+    assert receipts[0].receipt.request == receipts[-1].receipt.request
     attempts = _run(folders, jobs, host, plan, *evaluate_keys)
     for key, evaluate in zip(evaluate_keys, attempts, strict=True):
         result = jobs.read_evaluation_result(project=plan.project_id, store=plan.store_path, job_id=evaluate)

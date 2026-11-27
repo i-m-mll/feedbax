@@ -7,7 +7,6 @@ from typing import Annotated, Any, ClassVar, Literal, TypedDict
 
 import jax.numpy as jnp
 import numpy as np
-from equinox import field
 from equinox.nn import State, StateIndex
 from jaxtyping import Array, PRNGKeyArray, PyTree
 from pydantic import BaseModel, ConfigDict, Field
@@ -131,23 +130,22 @@ class MatrixGain(Component):
 
     authored_gain: Array | None
     parameter_gain: Array | None
-    parameter: _GainParameter | None = field(static=True)
     step_index: StateIndex | None
 
     def __init__(self, gain: PyTree, *, resolved_input: _GainInput | None = None):
         if isinstance(gain, BaseModel) and not _parse_array_value_payload(gain):
             gain = json_value(gain)
-        self.parameter = _parameter(gain)
+        parameter = _parameter(gain)
         resolved = _gain_input({"gain": gain, "resolved_input": resolved_input}, None)
-        if self.parameter is None:
+        if parameter is None:
             if declaration := _parse_array_value_payload(gain):
                 gain = materialize_array_value(declaration)
             self.authored_gain = jnp.asarray(gain, dtype=resolved["dtype"])
             self.parameter_gain = None
         else:
-            shape = (self.parameter.outputs, resolved["width"])
-            if self.parameter.steps is not None:
-                shape = (self.parameter.steps, *shape)
+            shape = (parameter.outputs, resolved["width"])
+            if parameter.steps is not None:
+                shape = (parameter.steps, *shape)
             self.parameter_gain = jnp.zeros(shape, dtype=resolved["dtype"])
             self.authored_gain = None
         self.step_index = StateIndex(0) if self.matrix.ndim == 3 else None
@@ -160,7 +158,12 @@ class MatrixGain(Component):
         return self.authored_gain
 
     def configuration_values(self):
-        return {"gain": self.parameter if self.parameter is not None else self.authored_gain}
+        gain = self.parameter_gain
+        if gain is None:
+            return {"gain": self.authored_gain}
+        return {"gain": _GainParameter(
+            kind="parameter", outputs=gain.shape[-2], steps=gain.shape[0] if gain.ndim == 3 else None,
+        )}
 
     def __call__(self, inputs: dict[str, PyTree], state: State, *, key: PRNGKeyArray):
         matrix = self.matrix
