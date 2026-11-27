@@ -54,10 +54,10 @@ def _retain_train(host, folders, reviewed, registries, key):
     return snapshot, plan_key, manifest
 
 
-def test_cli_reads_and_plans_a_portable_loaded_model(tmp_path, monkeypatch, capsys, archive_bundle):
+def test_cli_reads_and_plans_a_portable_loaded_model(host, tmp_path, monkeypatch, capsys, archive_bundle):
     _, _, _, _, archive, _ = archive_bundle
-    host_root = tmp_path / "host"
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host_root))
+    # `feedbax run` reaches its Host before admitting.
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         folders = client.app.state.project_folders
         _seed(folders, "loaded")
@@ -98,7 +98,7 @@ def test_cli_reads_and_plans_a_portable_loaded_model(tmp_path, monkeypatch, caps
     assert main(["run", str(root), "evaluate", "--json"]) == 0
     submitted = capsys.readouterr()
     assert not submitted.err and StudioJobSubmission.model_validate_json(submitted.out).id == "checked"
-    assert _files(root) == before and not host_root.exists()
+    assert _files(root) == before
 
 
 def test_cli_and_studio_verify_saved_status_and_authored_history(host, tmp_path, monkeypatch, capsys):

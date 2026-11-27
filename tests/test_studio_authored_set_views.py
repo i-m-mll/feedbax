@@ -236,10 +236,13 @@ def test_evaluate_applies_its_own_trial_set_over_a_placing_train(continued):
         assert successor.unplaced is None
 
     evaluated = _campaign_request(plan, "kick-check")
+    assert evaluated.params["trial_set"] == {"kind": "every_condition"}
+    (check,) = (run for run in plan.runs if run.key.step == "kick-check")
+    trials = check.evaluation_trials
     base_ids = product.task.condition_ids
-    assert {trial.partition("--")[0] for trial in evaluated.params["trials"]} == set(base_ids)
-    assert len(evaluated.params["trials"]) > len(base_ids)
-    assert all(trial.partition("--")[2].startswith("kick-bank=") for trial in evaluated.params["trials"])
+    assert {trial.partition("--")[0] for trial in trials} == set(base_ids)
+    assert len(trials) > len(base_ids)
+    assert all(trial.partition("--")[2].startswith("kick-bank=") for trial in trials)
 
 
 def test_stored_placing_train_supplies_the_same_evaluate_variation_and_trials():
@@ -265,7 +268,11 @@ def test_stored_placing_train_supplies_the_same_evaluate_variation_and_trials():
     (run,) = stored.runs
     assert not run.problems, run.problems
     assert run.inputs["subject"].terminal == subject
-    assert _campaign_request(stored, "kick-check") == _campaign_request(planned, "kick-check")
+    request = _campaign_request(stored, "kick-check")
+    assert request.params["trial_set"] == {"kind": "every_condition"}
+    assert request == _campaign_request(planned, "kick-check")
+    (same_project_check,) = (run for run in planned.runs if run.key.step == "kick-check")
+    assert run.evaluation_trials == same_project_check.evaluation_trials
 
 
 def test_evaluate_reads_each_placing_train_sweep_models_mass(monkeypatch):

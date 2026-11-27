@@ -193,7 +193,7 @@ def test_app_icon_keeps_a_margin_around_its_tile_and_its_logo(desktop_package, t
     source.write_bytes(desktop_package.desktop_icon_source())
     subprocess.run(
         [*desktop_package.TAURI, "icon", str(source), "--output", str(tmp_path / "icons")],
-        cwd=desktop_package.DESKTOP, check=True, capture_output=True, timeout=60,
+        cwd=desktop_package.DESKTOP, check=True, capture_output=True, timeout=HANG_SECONDS,
     )
     icon = Image.open(tmp_path / "icons" / "icon.png").convert("RGBA")
     size = icon.width

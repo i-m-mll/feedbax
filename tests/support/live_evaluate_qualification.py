@@ -51,11 +51,11 @@ def install():
         if kind == "publication" and data["key"] == "checkpoint:4":
             pause("stop")
 
-    def instrumented(launch, events, *, registry):
+    def instrumented(launch, events, **keywords):
         if mode == "tamper":
             sidecar = Path(os.environ["FEEDBAX_HOST_LIVE_EVALUATE"])
             sidecar.write_bytes(sidecar.read_bytes() + b" ")
-        score = callback(launch, events, registry=registry)
+        score = callback(launch, events, **keywords)
         if score is None:
             return None
         if mode == "lifecycle":

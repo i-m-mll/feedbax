@@ -35,6 +35,7 @@ from feedbax.host import HostClient
 from feedbax.planner.project_plan import compile_project
 from feedbax.web.app import create_app
 from tests.support.browser_seed_actions import FileSeed, FolderSeed, HomeSeed, NonSeed
+from tests.support.hang import HANG_SECONDS
 
 
 _REPO = Path(__file__).resolve().parents[1]
@@ -173,7 +174,7 @@ def _dump_seeds(*arguments: str) -> object:
     bun = shutil.which("bun")
     assert bun, "The seed gate builds the TypeScript seeds with Bun."
     done = subprocess.run(
-        [bun, "scripts/dump-seeds.ts", *arguments], cwd=_REPO / "web", capture_output=True, text=True, timeout=60,
+        [bun, "scripts/dump-seeds.ts", *arguments], cwd=_REPO / "web", capture_output=True, text=True, timeout=HANG_SECONDS,
     )
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
