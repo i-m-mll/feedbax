@@ -36,7 +36,7 @@ function ProblemMark({ problem, id }: { problem: RuleFieldProblem; id: string })
   return problem.offers?.length ? <Menu>
     <MenuTrigger render={<Button variant="bare" size="content" aria-label={studioName('problem')} aria-describedby={id} />}>{mark}</MenuTrigger>
     <MenuContent align="end">
-      {problem.offers.map((offer) => <MenuItem key={offer.label} disabled={offer.disabled} onClick={offer.invoke}>{offer.label}</MenuItem>)}
+      {problem.offers.map((offer) => <MenuItem key={offer.label} disabled={offer.disabled} onClick={offer.run}>{offer.label}</MenuItem>)}
     </MenuContent>
   </Menu> : mark;
 }
@@ -45,7 +45,7 @@ function ProblemMark({ problem, id }: { problem: RuleFieldProblem; id: string })
 export interface RuleFieldCommand {
   readonly label: string;
   readonly disabled?: boolean;
-  invoke(): void;
+  run(): void;
 }
 
 export interface RuleFieldProps {
@@ -208,7 +208,7 @@ export function RuleField({
       {commands?.length ? <ContextMenu>
         <ContextMenuTrigger render={field} />
         <ContextMenuContent>
-          {commands.map((command) => <MenuItem key={command.label} disabled={command.disabled} onClick={command.invoke}>
+          {commands.map((command) => <MenuItem key={command.label} disabled={command.disabled} onClick={command.run}>
             {command.label}
           </MenuItem>)}
         </ContextMenuContent>

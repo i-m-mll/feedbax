@@ -234,7 +234,7 @@ export function useManagedReport({
 
   function action(command: StudioCommand) {
     return <Button key={command.id} {...commandAttributes(command)}
-      disabled={!command.enabled} onClick={command.invoke}>{studioName(command.name)}</Button>;
+      disabled={!command.enabled} onClick={command.run}>{studioName(command.name)}</Button>;
   }
 
   const body = report && <div className="mx-auto grid w-full max-w-3xl gap-4 p-4">

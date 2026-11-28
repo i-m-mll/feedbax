@@ -114,7 +114,7 @@ export function useStudioNativeMenu(commands: readonly StudioCommand[], paletteO
     function dispatch(event: Event) {
       if (!(event instanceof CustomEvent) || event.detail?.scope !== scope || composing || !document.hasFocus()) return;
       const command = current.current.commands.find(({ id }) => id === event.detail.id && menuIds.has(id));
-      if (command && commandInContext(command, context())) command.invoke();
+      if (command && commandInContext(command, context())) command.run();
     }
     const focusChanged = () => queueMicrotask(sync);
     const compositionStarted = () => { composing = true; sync(); };

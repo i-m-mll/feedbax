@@ -9,7 +9,9 @@ import {
   type CSSProperties, type Dispatch, type ReactNode, type SetStateAction,
 } from 'react';
 import { appTip, installTooltips } from '@window-shell/browser/tooltip';
+import { installShortcuts } from '@window-shell/browser/commands';
 import { shellHost } from '@window-shell/browser/titlebar';
+import { CommandPalette } from '@window-shell/react/palette';
 import { CanvasStrip } from '@/components/canvas/CanvasStrip';
 import type { CanvasViewportCommand } from '@/components/canvas/StudioCanvas';
 import { ResizeSeparator } from '@/components/layout/ResizeSeparator';
@@ -30,11 +32,13 @@ import {
 } from './projectWindowState';
 import type { DocumentPickerModel } from './DocumentPicker';
 import { SlotHeader } from './SlotHeader';
-import { StudioCommandPalette } from './StudioCommandPalette';
 import { StudioConnectionStatus } from './StudioConnectionStatus';
 import { StudioSettings } from './StudioSettings';
 import { useWindowCommands } from './heldGestures';
-import { bindStudioCommand, commandAttributes, commandInContext, commandTip, keyHandled, matchesShortcut, studioCommandContext, type StudioCommand } from './studioCommands';
+import {
+  bindStudioCommand, commandAttributes, commandInContext, commandTip, commandTipName, keyHandled, studioCommandContext,
+  type StudioCommand,
+} from './studioCommands';
 import { nativeOwnsShortcut, useStudioNativeMenu } from './studioNativeMenu';
 import { useStudioTitleBar } from './studioTitleBar';
 import { appearanceCommands } from '@/appearance/appearanceCommands';
@@ -124,7 +128,7 @@ function WindowButton({ command, icon: Icon = command.glyph!, pressed, controls,
       {...reason !== undefined && { ...appTip(studioReasonedName(command.name, reason), placement), 'aria-description': reason }}
       role={tab ? 'tab' : undefined} id={tab?.id} tabIndex={tab ? (tab.tabbable ? 0 : -1) : undefined}
       aria-selected={tab ? pressed : undefined} pressed={!tab ? pressed : undefined}
-      aria-controls={controls} disabled={!command.enabled} onClick={command.invoke} className="studio-window-control" />
+      aria-controls={controls} disabled={!command.enabled} onClick={command.run} className="studio-window-control" />
   );
 }
 
@@ -398,26 +402,23 @@ export function ProjectWindow({
   useStudioNativeMenu(windowCommands, paletteScope !== null);
   const bar = useRef<HTMLElement>(null);
   useStudioTitleBar(bar, projectName);
-  useEffect(() => {
-    function handleKey(event: KeyboardEvent) {
-      if (keyHandled(event) || event.isComposing || event.repeat) return;
-      const { palette, paletteCommands, paletteScope } = shortcutCommands.current;
-      const context = studioCommandContext(event.target, paletteScope !== null);
-      const command = matchesShortcut(event, palette.shortcut) ? palette
-        : paletteCommands.find((item) => matchesShortcut(event, item.shortcut));
-      if (!command) return;
+  useEffect(() => installShortcuts<StudioCommand>(window, {
+    commands() {
+      const { palette, paletteCommands } = shortcutCommands.current;
+      const all = [palette, ...paletteCommands];
+      if (!document.activeElement?.closest('[data-studio-activity-panel]')) return all;
+      // The activity panel keeps the keys of selection commands from the page, and runs none of them.
+      return all.map((command) => command.selectionScoped ? { ...command, enabled: false, reason: undefined } : command);
+    },
+    applies(command, event) {
       if (command.id === 'addComponent' && !(event.target instanceof Element &&
-          event.target.closest('[role="tabpanel"], [data-studio-focus-region="drawer"]'))) return;
-      if (!commandInContext(command, { ...context, activity: false })) return;
+          event.target.closest('[role="tabpanel"], [data-studio-focus-region="drawer"]'))) return false;
+      const context = studioCommandContext(event.target, shortcutCommands.current.paletteScope !== null);
       // WebKit must leave the event unhandled for the native menu's key equivalent.
-      if (nativeOwnsShortcut(command, event)) return;
-      event.preventDefault();
-      if (!commandInContext(command, context)) return;
-      command.invoke();
-    }
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, []);
+      return commandInContext(command, { ...context, activity: false }) && !nativeOwnsShortcut(command, event);
+    },
+    handled: keyHandled,
+  }), []);
 
   const frameStyle = {
     '--shell-rail-width': `${projectRailWidth}px`,
@@ -447,7 +448,7 @@ export function ProjectWindow({
   return (
     <div ref={root} className="shell-frame studio-project-window" style={frameStyle}
       onFocusCapture={(event) => {
-        if (!event.target.closest('[role="dialog"]')) {
+        if (!event.target.closest('dialog, [role="dialog"]')) {
           setMapHasFocus(event.target.closest('[data-studio-focus-region="map"]') !== null);
         }
       }}>
@@ -455,7 +456,7 @@ export function ProjectWindow({
         <div className="shell-frame__cell shell-titlebar__leading studio-window-bar__controls">
           <span className="shell-titlebar__logo"><StudioLogo /></span>
           <SegmentedControl<ProjectWindowMode> aria-label={studioName('layoutMode')} value={mode}
-            onValueChange={(target) => layoutModes.find((item) => item.mode === target)?.command.invoke()}
+            onValueChange={(target) => layoutModes.find((item) => item.mode === target)?.command.run()}
             items={layoutModes.map(({ mode: target, icon: Icon, command }) => ({
               value: target, label: command.label, icon: <Icon aria-hidden="true" />, disabled: !command.enabled,
               attributes: commandAttributes(command),
@@ -469,7 +470,7 @@ export function ProjectWindow({
         <div className="shell-frame__cell studio-window-bar__project" data-separated="">
           <h1 className="min-w-0 truncate text-base font-normal">
             {projects
-              ? <Button variant="ghost" className="max-w-full px-1 text-base" {...commandTip(projects)} onClick={projects.invoke}>
+              ? <Button variant="ghost" className="max-w-full px-1 text-base" {...commandTip(projects)} onClick={projects.run}>
                 <span className="truncate">{projectName}</span>
               </Button>
               : projectName}
@@ -479,9 +480,10 @@ export function ProjectWindow({
         </div>
         <div className="studio-window-bar__commands">
           <WindowButton command={palette} />
-          {paletteScope && <StudioCommandPalette
+          {paletteScope && <CommandPalette
             commands={paletteScope === 'activity' ? paletteCommands.filter((command) => !command.selectionScoped) : paletteCommands}
-            close={() => setPaletteScope(null)} />}
+            close={() => setPaletteScope(null)} label={studioName('commandPalette')} placeholder={studioName('findCommand')}
+            empty={studioName('noCommands')} tip={commandTipName} />}
           {overlay}
         </div>
       </header>

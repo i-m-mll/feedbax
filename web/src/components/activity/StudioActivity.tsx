@@ -228,7 +228,7 @@ function ActivityCommand({
 }) {
   const command = bindStudioCommand(name, onClick, { keyboard: false, instance: job });
   return (
-    <Button {...commandAttributes(command)} disabled={!command.enabled} onClick={command.invoke}>
+    <Button {...commandAttributes(command)} disabled={!command.enabled} onClick={command.run}>
       {studioName(name)}
     </Button>
   );
@@ -238,7 +238,7 @@ function ActivityCommand({
 function ActivityDismiss({ job, onClick }: { job: string; onClick: () => void }) {
   const command = bindStudioCommand('dismiss', onClick, { keyboard: false, instance: job });
   return <IconButton size="mark" label={command.label} icon={<X aria-hidden="true" />} {...commandAttributes(command)}
-    disabled={!command.enabled} onClick={command.invoke} />;
+    disabled={!command.enabled} onClick={command.run} />;
 }
 
 interface StudioActivityPaneProps {

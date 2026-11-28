@@ -156,7 +156,7 @@ function MapAxisLabel({
         </>}
         {(!!authored?.commands.length || !!removals.length) && <MenuSeparator />}
         {!!removals.length && <MenuSubmenu label={studioName(removals[0].command.name)}>
-          {removals.map(({ value, command }) => <MenuItem key={value.id} disabled={!command.enabled} onClick={command.invoke}>
+          {removals.map(({ value, command }) => <MenuItem key={value.id} disabled={!command.enabled} onClick={command.run}>
             {value.valueLabel}
           </MenuItem>)}
         </MenuSubmenu>}

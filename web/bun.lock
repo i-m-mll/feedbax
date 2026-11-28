@@ -33,6 +33,7 @@
         "@types/react-dom": "^19.3.0",
         "@vitejs/plugin-react": "^4.3.4",
         "@window-shell/browser": "file:../vendor/window-shell/browser",
+        "@window-shell/react": "file:../vendor/window-shell/react",
         "autoprefixer": "^10.4.20",
         "axe-core": "4.14.0",
         "esbuild": "0.21.5",
@@ -351,6 +352,8 @@
     "@vitest/utils": ["@vitest/utils@3.2.4", "", { "dependencies": { "@vitest/pretty-format": "3.2.4", "loupe": "^3.1.4", "tinyrainbow": "^2.0.0" } }, "sha512-fB2V0JFrQSMsCo9HiSq3Ezpdv4iYaXRG1Sx8edX3MwxfyNn83mKiGzOcH+Fkxt4MHxr3y42fQi1oeAInqgX2QA=="],
 
     "@window-shell/browser": ["@window-shell/browser@file:../vendor/window-shell/browser", {}],
+
+    "@window-shell/react": ["@window-shell/react@file:../vendor/window-shell/react", { "dependencies": { "cmdk": "1.1.1" }, "peerDependencies": { "react": "^19.0.0", "react-dom": "^19.0.0" } }],
 
     "@xyflow/react": ["@xyflow/react@12.10.1", "", { "dependencies": { "@xyflow/system": "0.0.75", "classcat": "^5.0.3", "zustand": "^4.4.0" }, "peerDependencies": { "react": ">=17", "react-dom": ">=17" } }, "sha512-5eSWtIK/+rkldOuFbOOz44CRgQRjtS9v5nufk77DV+XBnfCGL9HAQ8PG00o2ZYKqkEU/Ak6wrKC95Tu+2zuK3Q=="],
 

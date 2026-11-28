@@ -322,7 +322,7 @@ function TableDemo() {
 function CommandBarDemo() {
   const [last, setLast] = useState('');
   const command = (id: string, title: string, glyph: LucideIcon, enabled = true) =>
-    ({ id, title, label: title, glyph, enabled, invoke: () => setLast(title) });
+    ({ id, title, label: title, glyph, enabled, run: () => setLast(title) });
   const pinned = { action: command('run', 'Run', Play), counterpart: command('stop', 'Stop', Square, false) };
   const entries: BarEntry<BarCommand>[] = [
     { command: command('add', 'Add', Plus), priority: 'normal' },

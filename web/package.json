@@ -44,6 +44,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^4.3.4",
     "@window-shell/browser": "file:../vendor/window-shell/browser",
+    "@window-shell/react": "file:../vendor/window-shell/react",
     "autoprefixer": "^10.4.20",
     "axe-core": "4.14.0",
     "esbuild": "0.21.5",

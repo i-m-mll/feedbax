@@ -23,7 +23,7 @@ export function CanvasStrip({ label, tools, viewport, children }: {
       {viewport.map((command) => {
         const Icon = canvasViewportIcons[command.id];
         return <IconButton key={command.id} label={command.label} icon={<Icon />} {...commandAttributes(command, 'right')}
-          disabled={!command.enabled} onClick={command.invoke} />;
+          disabled={!command.enabled} onClick={command.run} />;
       })}
     </div>
     <div className="studio-canvas-surface">{children}</div>
