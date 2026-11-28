@@ -115,11 +115,11 @@ export function Table({ columns, held = 0, heldEnd = false, addRow, addColumn, m
   const shown = held + (margin ? 1 : 0);
   const moves = useRef({ moveRow, moveColumn });
   moves.current = { moveRow, moveColumn };
-  const drag = useRef<Drag>();
-  const holding = useRef<{ axis: DragAxis; order: string; token: number }>();
+  const drag = useRef<Drag>(undefined);
+  const holding = useRef<{ axis: DragAxis; order: string; token: number }>(undefined);
 
   /** The columns under the pointer, focused or selected, whose handles are drawn. */
-  const hovered = useRef<number>();
+  const hovered = useRef<number>(undefined);
   const markColumns = useCallback(() => {
     const element = table.current;
     if (!element) return;

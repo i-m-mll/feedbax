@@ -102,7 +102,7 @@ export function SelectionRule({ scope, source, terms, planned, ranked = true, la
   }
   const offered = problem?.value;
   const offers = offered && offered.remaining.map((value) => ({
-    label: value.label, disabled, invoke: () => onCommit(replacedAxisValue(terms, offered, value)),
+    label: value.label, disabled, run: () => onCommit(replacedAxisValue(terms, offered, value)),
   }));
   const clauses = terms.clauses ?? [];
   /** A choice of several clauses draws each on its own line, its problem there; a choice of one reads as its rule. */
@@ -117,8 +117,8 @@ export function SelectionRule({ scope, source, terms, planned, ranked = true, la
       reason: problem.reason, ...problem.span && { term: { text: rule, ...problem.span } }, ...offers && { offers },
     } : undefined;
   const commands: RuleFieldCommand[] = [
-    ...pick ? [{ label: studioName('pickRuns'), disabled: disabled || !source.runs.length, invoke: () => setPicked(new Set()) }] : [],
-    ...onToRows ? [{ label: studioName('toRows'), disabled: disabled || writing, invoke: onToRows }] : [],
+    ...pick ? [{ label: studioName('pickRuns'), disabled: disabled || !source.runs.length, run: () => setPicked(new Set()) }] : [],
+    ...onToRows ? [{ label: studioName('toRows'), disabled: disabled || writing, run: onToRows }] : [],
   ];
   return <RuleField label={label} value={rule} disabled={disabled} count={count} pinned={pinned} clauses={lines}
     vocabulary={{ axes: Object.fromEntries(Object.entries(source.ruleAxes ?? {}).map(([axis, values]) => [axis, Object.values(values)])),

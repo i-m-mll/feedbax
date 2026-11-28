@@ -247,11 +247,11 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   const pick = useStore(state, (current) => current.pick);
   const reveal = useStore(state, (current) => current.reveal);
   const viewport = useRef<CanvasViewport>(null);
-  const cursor = useRef<ModelPosition>();
-  const dragSource = useRef<Port>();
+  const cursor = useRef<ModelPosition>(undefined);
+  const dragSource = useRef<Port>(undefined);
   /** The review of the connection being drawn from `source`, by keyboard or pointer, until its gesture ends. */
-  const pendingReview = useRef<PendingReview>();
-  const libraryReview = useRef<Promise<ModelConnectionReview>>();
+  const pendingReview = useRef<PendingReview>(undefined);
+  const libraryReview = useRef<Promise<ModelConnectionReview>>(undefined);
   const [run] = useState(commandQueue);
   const canvasArea = useRef<HTMLDivElement>(null);
   /** Where a command made from `from` asks where it is written: its field or canvas element, else the selected one. */
@@ -458,7 +458,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   const fieldsSubject = JSON.stringify(fieldBodies.map(({ document, owner, evaluate_scope, rows }) =>
     [document, addressKey(owner), evaluate_scope, rows]));
   const readFields = fieldQueries.every((query) => query.data) ? fieldQueries.map((query) => query.data!) : undefined;
-  const lastFields = useRef<{ subject: string; revision: string; fields: NonNullable<typeof readFields> }>();
+  const lastFields = useRef<{ subject: string; revision: string; fields: NonNullable<typeof readFields> }>(undefined);
   if (readFields) lastFields.current = { subject: fieldsSubject, revision: saved.revision, fields: readFields };
   const keptFields = lastFields.current?.subject === fieldsSubject ? lastFields.current : undefined;
   const fieldsData = readFields ?? keptFields?.fields;
@@ -672,7 +672,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   const outputsAt = { x: 245 + 235 * Math.max(1, Math.min(gridColumns, 4)), y: 38 };
   const placed = model ? placing.filter((item) => item.document === model.id && item.graph === graphId && !interior?.components?.[item.id]) : [];
   const mountKey = JSON.stringify([saved.project_id, model?.id, graphId]);
-  const handledReveal = useRef<typeof reveal>();
+  const handledReveal = useRef<typeof reveal>(undefined);
   useEffect(() => {
     if (!model || !active || !reveal || reveal.document !== model.id || handledReveal.current === reveal) return;
     handledReveal.current = reveal;
@@ -1207,7 +1207,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
       : definition?.kind === 'composite' ? graphKind(definition) : undefined;
     const ports = portMap.get(id) ?? emptyPorts;
     const problem = ghost ? undefined : addressedProblems.get(definition ? key : addressKey(graph));
-    const enter = !ghost && definition?.kind === 'composite' ? enterComposite(id).invoke : undefined;
+    const enter = !ghost && definition?.kind === 'composite' ? enterComposite(id).run : undefined;
     return {
       id, type: 'modelCard', ariaLabel: name,
       domAttributes: {
@@ -1566,7 +1566,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     const shown = groups.filter(({ commands }) => commands.length);
     if (!shown.length) return null;
     const items = (commands: ReturnType<typeof attachmentCommands>) => commands.map((command) =>
-      <MenuItem key={command.id} {...commandAttributes(command)} onClick={command.invoke}>{command.label}</MenuItem>);
+      <MenuItem key={command.id} {...commandAttributes(command)} onClick={command.run}>{command.label}</MenuItem>);
     return <InspectorAddRow label={studioName('addAttachment')}>
       {shown.map(({ label, commands }, index) => label
         ? <MenuGroup key={index}><MenuGroupLabel>{label}</MenuGroupLabel>{items(commands)}</MenuGroup>
@@ -1756,7 +1756,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   }, [pathKey, !!outline]);
   const outlineCommands = (address: ModelAddress) => [
     ...commands.filter((command) => command.id.startsWith('model')).map((command) => command.id === 'modelRename'
-      ? { ...command, invoke: () => { const row = addressKey(address); outlineTree(row)?.rename(row); } } : command),
+      ? { ...command, run: () => { const row = addressKey(address); outlineTree(row)?.rename(row); } } : command),
     ...topologyCommands(address), ...attachmentCommands(address),
   ].filter((command) => command.enabled || command.reason !== undefined);
 
@@ -1890,7 +1890,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
           menu={(node) => {
             const address = outline.addresses.get(node.id);
             return address && outlineCommands(address).map((command) =>
-              <MenuItem key={command.id} {...commandAttributes(command)} disabled={!command.enabled} onClick={command.invoke}>{command.label}</MenuItem>);
+              <MenuItem key={command.id} {...commandAttributes(command)} disabled={!command.enabled} onClick={command.run}>{command.label}</MenuItem>);
           }} />
         </DrawerSection>)}
       </DrawerSection>
@@ -1930,7 +1930,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
           ...topologyCommands(menu.address, menu.point), ...attachmentCommands(menu.address)]
           .filter((command) => command.enabled || command.reason !== undefined).map((command) =>
           <MenuItem key={command.id} {...commandAttributes(command)} disabled={!command.enabled}
-            onClick={() => { setMenu(undefined); command.invoke(); }}>{command.label}</MenuItem>)}
+            onClick={() => { setMenu(undefined); command.run(); }}>{command.label}</MenuItem>)}
       </MenuContent>
     </Menu>,
   };

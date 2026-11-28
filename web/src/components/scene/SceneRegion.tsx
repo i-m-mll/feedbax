@@ -171,7 +171,7 @@ function SceneDrawingCanvas({
   ]), [scene]);
   const fit = fitScale(bounds, viewportWidth, viewportHeight);
   const autoFit = !fitToSlot || camera === fittedCamera;
-  const navigatedFit = useRef<number>();
+  const navigatedFit = useRef<number>(undefined);
   useLayoutEffect(() => {
     if (autoFit) navigatedFit.current = undefined;
     else navigatedFit.current ??= fit;
@@ -434,7 +434,7 @@ export function sceneContents(view: SceneView): { navigable: boolean; layers: re
 export function SceneTools({ tool, commands }: { tool: SceneTool; commands: Readonly<Record<SceneTool, StudioCommand>> }) {
   const icons = { select: <MousePointer2 />, relate: <Spline /> } satisfies Record<SceneTool, unknown>;
   return <>{(['select', 'relate'] as const).map((id) => <IconButton key={id} label={commands[id].label} icon={icons[id]}
-    {...commandAttributes(commands[id], 'right')} pressed={tool === id} disabled={!commands[id].enabled} onClick={commands[id].invoke} />)}</>;
+    {...commandAttributes(commands[id], 'right')} pressed={tool === id} disabled={!commands[id].enabled} onClick={commands[id].run} />)}</>;
 }
 
 export function SceneLayers({ layers, hidden, onToggle }: {

@@ -66,7 +66,7 @@ export function CheckpointEditor({ initial, step, kinds = checkpointKinds, range
   const reason = (field: CheckpointDraftField) => held.problem?.field === field ? held.problem.reason
     : field === firstMember[draft.kind] ? problem : undefined;
   /** The rule last saved from this editor, and the rule it replaced: until the saved rule changes, it is not saved again. */
-  const sent = useRef<{ initial: EditableCheckpointRule; rule: EditableCheckpointRule }>();
+  const sent = useRef<{ initial: EditableCheckpointRule; rule: EditableCheckpointRule }>(undefined);
   function commit(next: CheckpointDraft) {
     setDraft(next);
     const { rule } = checkpointDraftRule(next, range);

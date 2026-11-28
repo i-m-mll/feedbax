@@ -133,10 +133,10 @@ export function useManagedAnalyze({
   const [refusal, setRefusal] = useState<{ scope: string; at: RefusalPlace; reason: string }>();
   /** The operation or figure whose label is being edited on its canvas card. */
   const [naming, setNaming] = useState<{ scope: string; element: string }>();
-  const cursor = useRef<{ scope: string; point: PresentationPosition }>();
+  const cursor = useRef<{ scope: string; point: PresentationPosition }>(undefined);
   const { shape: catalogShape, basis } = catalogBasis({ saved, draft }, key?.step);
   /** The catalog an edit's own review answered with, which describes the document after the edit. */
-  const edited = useRef<{ landed: Promise<string>; value: { shape?: string; review: StudioAnalyzeAuthoring } }>();
+  const edited = useRef<{ landed: Promise<string>; value: { shape?: string; review: StudioAnalyzeAuthoring } }>(undefined);
   const authoring = useQuery({
     queryKey: ['studio-analyze', saved.project_id, id, basis],
     queryFn: async ({ signal }) => {

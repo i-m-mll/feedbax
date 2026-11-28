@@ -541,13 +541,13 @@ function Canvas({ nodes, edges, viewportRef, physical, locked, collapsed, canEdi
   }, [sizes]);
   return <CanvasStrip viewport={viewportCommands} tools={<>
     <IconButton label={collapse.label} icon={<ChevronsDownUp />} {...commandAttributes(collapse, 'right')} pressed={collapsed}
-      disabled={!collapse.enabled} onClick={collapse.invoke} />
+      disabled={!collapse.enabled} onClick={collapse.run} />
     <IconButton label={arrange.label} icon={<Workflow />} {...commandAttributes(arrange, 'right')}
-      disabled={!arrange.enabled} onClick={arrange.invoke} />
+      disabled={!arrange.enabled} onClick={arrange.run} />
     <IconButton label={lock.label} icon={locked ? <Lock /> : <Unlock />} {...commandAttributes(lock, 'right')} pressed={locked}
-      disabled={!lock.enabled} onClick={lock.invoke} />
+      disabled={!lock.enabled} onClick={lock.run} />
     <IconButton label={types.label} icon={<Type />} {...commandAttributes(types, 'right')} pressed={typesShown}
-      onClick={types.invoke} />
+      onClick={types.run} />
   </>}>
     <div className="studio-model-surface" data-arranging={arranging || undefined} data-port-types={typesShown || undefined}
       onPointerMove={(event) => onCanvasPoint(point(event))}

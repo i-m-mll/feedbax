@@ -13,7 +13,7 @@ export interface BarCommand {
   readonly label: string;
   readonly glyph?: LucideIcon;
   readonly enabled: boolean;
-  invoke(): void;
+  run(): void;
 }
 
 /** A control that is not a single command, such as a picker: drawn inline in the bar, or as rows of the trailing menu. */
@@ -98,7 +98,7 @@ function Command<C extends BarCommand>({ command, props, className }: {
   command: GlyphCommand<C>; props?: ItemProps; className?: string;
 }) {
   return <IconButton label={command.label} icon={<command.glyph aria-hidden="true" />} disabled={!command.enabled}
-    onClick={command.invoke} className={className} {...props} />;
+    onClick={command.run} className={className} {...props} />;
 }
 
 function entryId<C extends BarCommand>(entry: BarEntry<C>) {
@@ -165,7 +165,7 @@ export function CommandBar<C extends BarCommand>({
           {overflow.map((entry) => {
             if ('control' in entry) return <Fragment key={entryId(entry)}>{entry.control.menu}</Fragment>;
             const { command } = entry;
-            return <MenuItem key={command.id} disabled={!command.enabled} onClick={command.invoke}
+            return <MenuItem key={command.id} disabled={!command.enabled} onClick={command.run}
               glyph={<command.glyph aria-hidden="true" />}>
               {command.title}
             </MenuItem>;

@@ -275,7 +275,7 @@ function useSceneDetail({ editor, activeView, sceneTrial, checkpoints, elements,
     posed: posed.geometry, rest: rest?.kind === 'ready' ? rest.geometry : undefined, task, picked, possible, frame, trails, mean,
   }) : null, [posed, rest, reading, task, picked, possible, frame, trails, mean]);
   /** The last Scene drawn of this subject, which stays drawn while an edit or a new pick is read. */
-  const drawnLast = useRef<{ scope: string; scene: Scene }>();
+  const drawnLast = useRef<{ scope: string; scene: Scene }>(undefined);
   useEffect(() => { if (read) drawnLast.current = { scope: sceneScope, scene: read }; });
   const scene = read ?? (drawnLast.current?.scope === sceneScope ? drawnLast.current.scene : null);
   const view: SceneView = failure ?? (!posed ? { kind: 'empty' }

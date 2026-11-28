@@ -45,7 +45,7 @@ export function useSavedPlan(editor: ProjectEditController): SavedPlan {
     gcTime: 0,
   }, String(planVersion));
   const names = saved.variant_names;
-  const compiled = useRef<{ revision: string; project: Project; names: VariantNames }>();
+  const compiled = useRef<{ revision: string; project: Project; names: VariantNames }>(undefined);
   if (query.data?.revision === saved.revision) compiled.current = { revision: saved.revision, project: saved.project, names };
   const read = query.data;
   const earlier = read && read.revision !== saved.revision

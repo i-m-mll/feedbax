@@ -4,6 +4,7 @@
 @import "@window-shell/browser/frame.css";
 @import "@window-shell/browser/titlebar.css";
 @import "@window-shell/browser/settings.css";
+@import "@window-shell/react/palette.css";
 
 @tailwind base;
 @tailwind components;
