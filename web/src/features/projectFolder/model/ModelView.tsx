@@ -1207,7 +1207,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
       : definition?.kind === 'composite' ? graphKind(definition) : undefined;
     const ports = portMap.get(id) ?? emptyPorts;
     const problem = ghost ? undefined : addressedProblems.get(definition ? key : addressKey(graph));
-    const enter = !ghost && definition?.kind === 'composite' ? enterComposite(id).invoke : undefined;
+    const enter = !ghost && definition?.kind === 'composite' ? enterComposite(id).run : undefined;
     return {
       id, type: 'modelCard', ariaLabel: name,
       domAttributes: {
@@ -1566,7 +1566,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     const shown = groups.filter(({ commands }) => commands.length);
     if (!shown.length) return null;
     const items = (commands: ReturnType<typeof attachmentCommands>) => commands.map((command) =>
-      <MenuItem key={command.id} {...commandAttributes(command)} onClick={command.invoke}>{command.label}</MenuItem>);
+      <MenuItem key={command.id} {...commandAttributes(command)} onClick={command.run}>{command.label}</MenuItem>);
     return <InspectorAddRow label={studioName('addAttachment')}>
       {shown.map(({ label, commands }, index) => label
         ? <MenuGroup key={index}><MenuGroupLabel>{label}</MenuGroupLabel>{items(commands)}</MenuGroup>
@@ -1756,7 +1756,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   }, [pathKey, !!outline]);
   const outlineCommands = (address: ModelAddress) => [
     ...commands.filter((command) => command.id.startsWith('model')).map((command) => command.id === 'modelRename'
-      ? { ...command, invoke: () => { const row = addressKey(address); outlineTree(row)?.rename(row); } } : command),
+      ? { ...command, run: () => { const row = addressKey(address); outlineTree(row)?.rename(row); } } : command),
     ...topologyCommands(address), ...attachmentCommands(address),
   ].filter((command) => command.enabled || command.reason !== undefined);
 
@@ -1890,7 +1890,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
           menu={(node) => {
             const address = outline.addresses.get(node.id);
             return address && outlineCommands(address).map((command) =>
-              <MenuItem key={command.id} {...commandAttributes(command)} disabled={!command.enabled} onClick={command.invoke}>{command.label}</MenuItem>);
+              <MenuItem key={command.id} {...commandAttributes(command)} disabled={!command.enabled} onClick={command.run}>{command.label}</MenuItem>);
           }} />
         </DrawerSection>)}
       </DrawerSection>
@@ -1930,7 +1930,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
           ...topologyCommands(menu.address, menu.point), ...attachmentCommands(menu.address)]
           .filter((command) => command.enabled || command.reason !== undefined).map((command) =>
           <MenuItem key={command.id} {...commandAttributes(command)} disabled={!command.enabled}
-            onClick={() => { setMenu(undefined); command.invoke(); }}>{command.label}</MenuItem>)}
+            onClick={() => { setMenu(undefined); command.run(); }}>{command.label}</MenuItem>)}
       </MenuContent>
     </Menu>,
   };

@@ -1,20 +1,14 @@
-import { appTip } from '@window-shell/browser/tooltip';
 import {
-  ArrowLeft, ArrowRight, Command, Grid2x2, OctagonX, PanelLeft, PanelRight, Play, Square, SquareArrowOutUpRight, StepForward,
+  commandAttributes as shellCommandAttributes, editsText, shortcutLabel, type Command, type Shortcut,
+} from '@window-shell/browser/commands';
+import {
+  ArrowLeft, ArrowRight, Command as CommandGlyph, Grid2x2, OctagonX, PanelLeft, PanelRight, Play, Square, SquareArrowOutUpRight, StepForward,
   type LucideIcon,
 } from 'lucide-react';
-import { studioAccessibleName, studioName, studioReasonedName, type StudioNameId } from '@/components/activity/studioVocabulary';
+import { studioAccessibleName, studioFormat, studioName, type StudioNameId } from '@/components/activity/studioVocabulary';
 import type { AppearanceCommandId } from '@/appearance/appearance';
 import { bindGesture, invokeGesture } from './heldGestures';
 import { projectWindowViews, type ProjectWindowView } from './projectWindowState';
-
-interface Shortcut {
-  readonly key: string;
-  readonly primary?: true;
-  readonly control?: true;
-  readonly alt?: true;
-  readonly shift?: true;
-}
 
 const primary = (key: string, modifiers: Omit<Shortcut, 'key' | 'primary'> = {}): Shortcut => ({
   key, primary: true, ...modifiers,
@@ -61,7 +55,7 @@ const glyphs: Partial<Record<StudioCommandId, LucideIcon>> = {
   back: ArrowLeft,
   forward: ArrowRight,
   showSteps: PanelLeft,
-  commandPalette: Command,
+  commandPalette: CommandGlyph,
   showDrawer: PanelLeft,
   showInspector: PanelRight,
   run: Play,
@@ -117,25 +111,20 @@ export function studioShortcuts() {
   return [...rows.values()];
 }
 
-export interface StudioCommand {
-  readonly id: StudioCommandId;
+/**
+ * A window-shell command in Studio's vocabulary. Whether it is enabled says whether it applies to what is selected; the
+ * workspace being unsettled disables nothing. `run` runs it, or holds it until the workspace settles and runs it then
+ * if it still applies.
+ */
+export type StudioCommand = Command<StudioCommandId> & {
   readonly name: StudioNameId;
-  /** The visible name. */
-  readonly title: string;
   /** The accessible name, with the command's subject. */
   readonly label: string;
   readonly glyph?: LucideIcon;
-  /** Whether the command applies to what is selected; the workspace being unsettled disables nothing. */
-  readonly enabled: boolean;
-  /** Why the command does not apply to what is selected, when it is shown dimmed; its tip gives it after its name. */
-  readonly reason?: string;
   readonly selectionScoped: boolean;
-  readonly shortcut?: Shortcut;
   /** The object it acts on, such as a step's key, when it acts on one. */
   readonly instance?: string;
-  /** Runs the command, or holds it until the workspace settles and runs it then if it still applies. */
-  invoke(): void;
-}
+};
 
 interface BindingOptions {
   enabled?: boolean;
@@ -159,11 +148,11 @@ function studioCommand<Id extends StudioCommandId>(
   const enabled = reason === undefined && (options.enabled ?? true);
   const shortcut = commandShortcut(id);
   const label = studioAccessibleName(name, subject);
-  const command: StudioCommand & { readonly id: Id } = {
-    id, name, enabled, reason, selectionScoped: selectionCommands.has(id), shortcut: keyboard ? shortcut : undefined,
-    title: studioName(name), label, glyph, instance: instance || undefined,
-    invoke: () => invokeGesture(command),
-  };
+  const command = {
+    id, name, ...enabled ? { enabled } : { enabled, reason }, selectionScoped: selectionCommands.has(id),
+    shortcut: keyboard ? shortcut : undefined, title: studioName(name), label, glyph, instance: instance || undefined,
+    run: () => invokeGesture(command),
+  } as StudioCommand & { readonly id: Id };
   const key = bound ? JSON.stringify([id, name, instance || label]) : '';
   bindGesture(command, key, { enabled, perform }, viewCommands.has(id));
   return command;
@@ -181,32 +170,15 @@ export function unboundStudioCommand<Id extends StudioCommandId>(id: Id): Studio
   return studioCommand(id, () => {}, { enabled: false }, false);
 }
 
-const keyGlyphs: Record<string, string> = {
-  ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Backspace: '⌫', Escape: 'Esc',
-};
-
-export function shortcutLabel(shortcut: Shortcut) {
-  return [
-    shortcut.control && '⌃', shortcut.alt && '⌥', shortcut.shift && '⇧', shortcut.primary && '⌘',
-    keyGlyphs[shortcut.key] ?? shortcut.key,
-  ].filter(Boolean).join('');
-}
-
-function ariaShortcut(shortcut: Shortcut) {
-  return [
-    shortcut.control && 'Control', shortcut.alt && 'Alt', shortcut.shift && 'Shift', shortcut.primary && 'Meta', shortcut.key,
-  ].filter(Boolean).join('+');
+/** A command's tip: its name, with its reason when it does not apply. */
+export function commandTipName(command: Pick<Command, 'title' | 'reason'>) {
+  return command.reason === undefined ? command.title : studioFormat('reasonedName', { name: command.title, reason: command.reason });
 }
 
 export function commandAttributes(command: StudioCommand, placement?: 'bottom' | 'right') {
-  const label = command.reason === undefined ? studioName(command.name) : studioReasonedName(command.name, command.reason);
   return {
-    'data-command-id': command.id,
+    ...shellCommandAttributes(command, { placement, tip: commandTipName(command) }),
     'data-command-instance': command.instance,
-    'aria-label': command.label,
-    'aria-keyshortcuts': command.shortcut && ariaShortcut(command.shortcut),
-    'aria-description': command.reason,
-    ...appTip(command.shortcut ? `${label} · ${shortcutLabel(command.shortcut)}` : label, placement),
   };
 }
 
@@ -214,19 +186,6 @@ export function commandAttributes(command: StudioCommand, placement?: 'bottom' |
 export function commandTip(command: StudioCommand, placement?: 'bottom' | 'right') {
   const { 'aria-label': _, ...attributes } = commandAttributes(command, placement);
   return attributes;
-}
-
-const punctuation: Record<string, string> = {
-  Backslash: '\\', Comma: ',', BracketLeft: '[', BracketRight: ']', Period: '.',
-};
-
-export function matchesShortcut(event: KeyboardEvent, shortcut: Shortcut | undefined) {
-  if (!shortcut) return false;
-  const key = punctuation[event.code] ?? (/^Digit[0-9]$/.test(event.code) ? event.code.at(-1) : event.key);
-  return key?.toLowerCase() === shortcut.key.toLowerCase() &&
-    (event.metaKey || event.ctrlKey) === Boolean(shortcut.primary) &&
-    (event.metaKey && event.ctrlKey) === Boolean(shortcut.control) &&
-    event.altKey === Boolean(shortcut.alt) && event.shiftKey === Boolean(shortcut.shift);
 }
 
 /**
@@ -242,7 +201,7 @@ export function studioCommandContext(target: EventTarget | null, paletteOpen: bo
   const element = target instanceof Element ? target : null;
   return {
     paletteOpen,
-    dialog: !!element?.closest('[role="dialog"]'),
+    dialog: !!element?.closest('dialog, [role="dialog"]'),
     editable: !!element?.closest('input, textarea, select, [contenteditable="true"]'),
     activity: !!element?.closest('[data-studio-activity-panel]'),
   };
@@ -254,17 +213,11 @@ const canvasCommands = new Set<StudioCommandId>([
   'modelUngroup', 'modelCopy', 'modelCut', 'modelPaste',
 ]);
 
-/** ⌘Z, ⇧⌘Z, ⌘A, ⌘C, ⌘V, ⌘X and ⌘-arrows edit or move within text. */
-function editsText(shortcut: Shortcut | undefined) {
-  return !!shortcut?.primary && !shortcut.control && !shortcut.alt &&
-    (['z', 'a', 'c', 'v', 'x'].includes(shortcut.key.toLowerCase()) || shortcut.key.startsWith('Arrow'));
-}
-
 /** Inside a text field, window commands still run from their chords; text-editing chords and canvas commands do not. */
 export function commandInContext(command: StudioCommand, context: ReturnType<typeof studioCommandContext>) {
   if (context.dialog && !(context.paletteOpen && command.id === 'commandPalette')) return false;
-  if (context.editable && (canvasCommands.has(command.id) ||
-      editsText((shortcuts as Partial<Record<StudioCommandId, Shortcut>>)[command.id]))) return false;
+  const shortcut = commandShortcut(command.id);
+  if (context.editable && (canvasCommands.has(command.id) || (shortcut && editsText(shortcut)))) return false;
   return !(context.activity && command.selectionScoped);
 }
 

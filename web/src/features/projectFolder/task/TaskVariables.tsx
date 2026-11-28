@@ -201,7 +201,7 @@ function SetRow({ set, drawn, selected }: {
   const { toSweep, weigh } = set;
   return <>
   <TableRow menu={toSweep && { label: studioAccessibleName('variable', set.name), items:
-    <MenuItem disabled={!toSweep.enabled} onClick={() => toSweep.invoke()}>{toSweep.title}</MenuItem> }}>
+    <MenuItem disabled={!toSweep.enabled} onClick={() => toSweep.run()}>{toSweep.title}</MenuItem> }}>
     <TableRowHeader className="font-mono">{set.name}</TableRowHeader>
     <TableCell className="text-shell-muted">{studioName('set')}</TableCell>
     <TableCell>

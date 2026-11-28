@@ -5,7 +5,8 @@ import {
 } from '@/components/ui/Menu';
 import type { PlanRunView, PlanStepView } from '@/features/pipeline/planView';
 import { useCommandSource } from '@/features/projectWindow/heldGestures';
-import { shortcutLabel, type StudioCommand } from '@/features/projectWindow/studioCommands';
+import { shortcutLabel } from '@window-shell/browser/commands';
+import type { StudioCommand } from '@/features/projectWindow/studioCommands';
 
 /** The commands on a set of runs, with the element they were invoked from. */
 export type RunMenu = (runs: readonly PlanRunView[], anchor: Element | undefined) => readonly StudioCommand[];
@@ -21,7 +22,7 @@ export interface StepRename {
 /** A menu's items, read when the menu draws them. */
 export function CommandMenuItems({ commands }: { commands: () => readonly StudioCommand[] }) {
   return commands().map((command) => (
-    <MenuItem key={command.id} data-command-id={command.id} disabled={!command.enabled} onClick={command.invoke}
+    <MenuItem key={command.id} data-command-id={command.id} disabled={!command.enabled} onClick={command.run}
       shortcut={command.shortcut && shortcutLabel(command.shortcut)}>
       {studioName(command.name)}
     </MenuItem>

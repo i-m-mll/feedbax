@@ -559,7 +559,7 @@ test('mounted Scene owns its drawer and inspector and Problems matches the saved
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByRole('button', { name: 'Show Both', exact: true }).click();
   await primary.focus();
-  await page.keyboard.press('Control+3');
+  await page.keyboard.press('ControlOrMeta+3');
   await expect(primary.getByRole('heading', { name: 'Task', exact: true })).toBeVisible();
   await expect(primary.getByRole('button', { name: /^Task Document / })).toBeVisible();
   await expect(page.getByRole('complementary', { name: 'Inspector' }).getByText('upper.proximal')).toHaveCount(0);

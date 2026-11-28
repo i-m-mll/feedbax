@@ -24,7 +24,7 @@ function workspace(log: string[]) {
   const view = render(<Workspace settled applying={['undo', 'redo', 'run']} />);
   return {
     update: (state: State) => act(() => view.rerender(<Workspace {...state} />)),
-    invoke: (id: string) => act(() => commands[id].invoke()),
+    invoke: (id: string) => act(() => commands[id].run()),
   };
 }
 
@@ -75,7 +75,7 @@ it('resolves a held window command to the window\'s command of the state it find
   }
   const view = render(<Workspace settled selected="train" />);
   act(() => view.rerender(<Workspace settled={false} selected="train" />));
-  act(() => run!.invoke());
+  act(() => run!.run());
   act(() => view.rerender(<Workspace settled selected="train-2" />));
   expect(log).toEqual(['train-2']);
 });
@@ -92,10 +92,10 @@ it('runs a view command at once while unsettled, unless a gesture made before it
     return null;
   }
   const view = render(<Workspace settled={false} />);
-  act(() => commands[1].invoke());
+  act(() => commands[1].run());
   expect(log).toEqual(['model']);
-  act(() => commands[0].invoke());
-  act(() => commands[1].invoke());
+  act(() => commands[0].run());
+  act(() => commands[1].run());
   expect(log).toEqual(['model']);
   act(() => view.rerender(<Workspace settled />));
   expect(log).toEqual(['model', 'undo', 'model']);
@@ -113,8 +113,8 @@ it('does nothing for a held gesture on an object no longer mounted, and runs one
     return jobs.map((job) => <Row key={job} job={job} />);
   }
   const view = render(<Workspace settled={false} jobs={['a', 'b']} />);
-  act(() => stops.a.invoke());
-  act(() => stops.b.invoke());
+  act(() => stops.a.run());
+  act(() => stops.b.run());
   act(() => view.rerender(<Workspace settled jobs={['b']} />));
   expect(log).toEqual(['b']);
 });
@@ -133,11 +133,11 @@ it('resolves a held gesture from a closed menu among the commands its mounted so
   const view = render(<Workspace settled={false} menu="first" />);
   // The open menu draws its items, and the gesture is made on one; the menu has closed when the workspace settles.
   act(() => { rename = bindStudioCommand('renameStep', () => log.push('first'), { subject: 'train' }); });
-  act(() => rename!.invoke());
+  act(() => rename!.run());
   act(() => view.rerender(<Workspace settled menu="second" />));
   expect(log).toEqual(['second']);
   act(() => view.rerender(<Workspace settled={false} menu="second" />));
-  act(() => rename!.invoke());
+  act(() => rename!.run());
   act(() => view.rerender(<Workspace settled menu={null} />));
   expect(log).toEqual(['second']);
 });
@@ -158,7 +158,7 @@ it('outside a workspace, holds a gesture made while a request is in flight and r
     return null;
   }
   render(<Row />);
-  act(() => stop!.invoke());
+  act(() => stop!.run());
   expect(log).toEqual([]);
   await act(async () => {
     finish();

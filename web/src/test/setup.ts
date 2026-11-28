@@ -21,3 +21,8 @@ if (typeof window !== 'undefined' && globalThis.localStorage === undefined && 'j
 if (typeof Element !== 'undefined' && !Element.prototype.scrollIntoView) {
   Element.prototype.scrollIntoView = () => {};
 }
+
+// Studio's shortcuts follow the platform; the tests press them as on macOS, where Studio is built.
+if (typeof window !== 'undefined' && 'jsdom' in window) {
+  Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true });
+}

@@ -2058,7 +2058,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
         failure={failure && <div role="alert" className="flex min-w-0 items-center gap-1">
           <span className="min-w-0 break-words">{failure}</span>
           {!isStudioDefect(failureCause) &&
-            <Button {...commandAttributes(retryCommand)} onClick={retryCommand.invoke}>{studioName('retry')}</Button>}
+            <Button {...commandAttributes(retryCommand)} onClick={retryCommand.run}>{studioName('retry')}</Button>}
         </div>}
         problems={<StudioProblems command={problemCommand} count={problemCount} open={!!problemPanel}
           opener={problemPanel?.opener ?? null} onClose={() => setPanel(null)}
@@ -2075,7 +2075,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
             documentName={(problem, id) => problemDocumentName(plans.names, namedDocuments, problem, variant, id)} />
         </StudioProblems>}
         activity={<HeaderActivity placement="above" open={panel?.kind === 'activity'} command={activity}
-          onToggle={activity.invoke}
+          onToggle={activity.run}
           onClose={() => setPanel(null)} onOpenRun={openActivityRun} projectNames={names}
           resultState={activityResultState} runName={activityRunName} />}
         renderView={(view, slot) => {
@@ -2309,7 +2309,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                 className="flex items-center gap-2">
                 <h3 id={stoppedCheckpointId} className="font-semibold">{checkpointLabel(stoppedSubject.at)}</h3>
                 <Button {...commandAttributes(stoppedNewStep)}
-                  disabled={!stoppedNewStep.enabled} onClick={stoppedNewStep.invoke}>{studioName('newStep')}</Button>
+                  disabled={!stoppedNewStep.enabled} onClick={stoppedNewStep.run}>{studioName('newStep')}</Button>
               </section>}
               onReplay={(update) => onCurrentPlan('replay')(update, slot)}
               stepLabel={stepLabel} onShowStep={(id) => selection.select(selectStep(state, id))} />,

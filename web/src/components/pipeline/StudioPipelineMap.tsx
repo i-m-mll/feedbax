@@ -280,7 +280,7 @@ function NewSweep({ command, menu }: { command: StudioCommand; menu?: SweepMenu 
   const items = useRef<ReactNode>(undefined);
   if (menu) items.current = menu.items;
   return (
-    <Menu open={!!menu} onOpenChange={(open) => { if (open) command.invoke(); else menu?.close(); }}>
+    <Menu open={!!menu} onOpenChange={(open) => { if (open) command.run(); else menu?.close(); }}>
       <MenuTrigger render={<IconButton variant="default" size="mark" label={command.label} icon={<Plus aria-hidden="true" />}
         className="studio-map-attention" {...commandAttributes(command)} disabled={!command.enabled} />} />
       <MenuContent aria-label={studioName('newSweep')}>{items.current}</MenuContent>
@@ -461,7 +461,7 @@ export const StepCard = memo(function StepCard({
       {newStep && (
         <IconButton variant="default" size="mark" label={newStep.label} icon={<Plus aria-hidden="true" />}
           className="studio-card__attached studio-map-attention"
-          {...commandAttributes(newStep)} disabled={!newStep.enabled} onClick={newStep.invoke} />
+          {...commandAttributes(newStep)} disabled={!newStep.enabled} onClick={newStep.run} />
       )}
       </>}
     </Card>
@@ -715,11 +715,11 @@ function MapDrawer({ steps, newStep, framed = false, pending = false, selection,
         <div className="shrink-0 px-1 pt-1">
           <ListRow role="button" tabIndex={0} glyph={<Plus aria-hidden="true" />} name={studioName('newStep')}
             {...commandAttributes(newStep)} disabled={!newStep.enabled}
-            onClick={newStep.invoke}
+            onClick={newStep.run}
             onKeyDown={(event) => {
               if (event.key !== 'Enter' && event.key !== ' ') return;
               event.preventDefault();
-              newStep.invoke();
+              newStep.run();
             }} />
         </div>
       )}
@@ -890,7 +890,7 @@ export function StudioPipelineMap({
     const stepId = card?.dataset.mapStep;
     const command = stepId ? newStepCommand?.({ stepId, selection: stepRunSelection(state.selection, stepId) },
       plan.steps.find(({ id }) => id === stepId)?.label) : firstStep;
-    command?.invoke();
+    command?.run();
   }
   const drawDrawer = drawerOpen && mode === 'map';
   const lineage = useMemo(() => indexPlanLineage(plan.edges), [plan.edges]);
