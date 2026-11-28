@@ -44,6 +44,7 @@ from seal import (
 
 ROOT = Path(__file__).resolve().parents[1]
 DESKTOP = ROOT / "desktop"
+STUDIO_SOURCE = "web"
 SCRATCH = ROOT / ".desktop-build"
 TARGET = "aarch64-apple-darwin"
 MINIMUM_MACOS = "14.0"
@@ -500,8 +501,11 @@ def package(args: argparse.Namespace) -> None:
         for script in ("install.py", "seal.py"):
             shutil.copyfile(DESKTOP / script, installer / script)
         studio = resources / "studio"
-        run("bun", "--bun", "vite", "build", "--outDir", studio, cwd=ROOT / "web",
+        run("bun", "--bun", "vite", "build", "--outDir", studio, cwd=ROOT / STUDIO_SOURCE,
             env=dict(os.environ, VITE_FEEDBAX_DESKTOP="1"))
+        (resources / "mandible-source.json").write_bytes(json_bytes({
+            "remote": git("remote", "get-url", "origin"), "commit": revision, "path": STUDIO_SOURCE,
+        }))
         dependencies = _package_python(resources, stage, manifest_path.parent, wheels, numerical)
         (resources / "dependencies.json").write_bytes(json_bytes(dependencies))
         run(
