@@ -53,7 +53,7 @@ fn instance_body(socket: &Path) -> io::Result<Vec<u8>> {
     stream.set_write_timeout(Some(TIMEOUT))?;
     stream.write_all(b"GET /api/instance HTTP/1.0\r\nHost: localhost\r\n\r\n")?;
     let mut response = Vec::new();
-    stream.take(64 * 1024).read_to_end(&mut response)?;
+    stream.take(4 << 20).read_to_end(&mut response)?;
     let split = response
         .windows(4)
         .position(|window| window == b"\r\n\r\n")
@@ -194,7 +194,7 @@ mod tests {
 
     fn instance(origin: &str) -> String {
         let body =
-            serde_json::json!({"instance": {"role": "main", "public_origin": origin}}).to_string();
+            serde_json::json!({"instance": {"role": "main", "public_origin": origin}, "operations": "x".repeat(200_000)}).to_string();
         format!(
             "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
             body.len()
