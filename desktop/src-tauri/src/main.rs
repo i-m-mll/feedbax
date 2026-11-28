@@ -1,4 +1,5 @@
 mod activity_window;
+mod interface_notes;
 #[cfg(target_os = "macos")]
 mod native_frame;
 #[cfg(target_os = "macos")]
@@ -404,6 +405,7 @@ fn show_studio(
             .lock()
             .unwrap()
             .initial_size(&project_id, &project_folder, available);
+        let navigating = app.clone();
         let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(ticket.url));
         let builder = match start_position(app) {
             Some(position) => builder.position(position.x, position.y),
@@ -416,25 +418,39 @@ fn show_studio(
             .devtools(false)
             .data_store_identifier(storage_id)
             .initialization_script(script)
+            // wry asks this policy for every frame's navigation, so the notes toolbar's bridge iframe is allowed here too.
             .on_navigation(move |url| {
                 url.origin() == origin
                     && (url.path() == CONNECT_PATH
                         || studio_menu::is_project_route(url, &project_id))
+                    || interface_notes::is_bridge(&navigating, url)
             })
             .on_new_window(|_, _| NewWindowResponse::Deny);
         #[cfg(target_os = "macos")]
         let builder = {
             let load_frame = frame.clone();
+            let load_project = ticket.project.id.clone();
             builder
                 .title_bar_style(tauri::TitleBarStyle::Overlay)
                 .hidden_title(true)
-                .on_page_load(move |window, page| {
-                    if page.event() == tauri::webview::PageLoadEvent::Started {
+                .on_page_load(move |window, page| match page.event() {
+                    tauri::webview::PageLoadEvent::Started => {
                         studio_menu::clear(window.app_handle(), window.label(), false);
                         if load_frame.matches(page.url()) {
                             load_frame.page_committed();
                         }
                     }
+                    tauri::webview::PageLoadEvent::Finished
+                        if studio_menu::shows(
+                            &window,
+                            &studio_menu::Route::Project(load_project.clone()),
+                        ) =>
+                    {
+                        if let Err(error) = interface_notes::page_loaded(&window) {
+                            eprintln!("Interface notes could not be loaded: {error}");
+                        }
+                    }
+                    tauri::webview::PageLoadEvent::Finished => {}
                 })
         };
         let window = builder
@@ -1065,6 +1081,7 @@ fn start_windows(app: &AppHandle) {
             let path = paths.settings.join("studio-windows.json");
             project_document::ProjectDocuments::start(app, paths.control)?;
             let recents_path = paths.settings.join("studio-recents.json");
+            interface_notes::load(app, &paths.settings)?;
             let recents = window_session::read(&recents_path);
             let windows = app.state::<Mutex<Windows>>();
             let mut state = windows.lock().unwrap();
@@ -1210,7 +1227,11 @@ fn setup(app: &mut App) -> tauri::Result<()> {
         MenuItem::with_id(app, "permissions", "Open Login Items…", true, None::<&str>)?;
     let logs = MenuItem::with_id(app, "logs", "Open Service Logs", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", format!("Quit {TITLE}"), true, Some("Cmd+Q"))?;
-    let studio = Submenu::with_items(app, TITLE, true, &[&reconnect, &permissions, &logs, &quit])?;
+    let studio = Submenu::with_items(app, TITLE, true, &[&reconnect, &permissions, &logs])?;
+    if let Some(notes) = interface_notes::install(app.handle())? {
+        studio.append(&notes)?;
+    }
+    studio.append(&quit)?;
     studio_menu::install(app.handle(), studio)?;
     Ok(())
 }
@@ -1276,6 +1297,19 @@ fn main() {
         })
         .on_menu_event(|app, event| match event.id().as_ref() {
             "reconnect" => reconnect(app),
+            interface_notes::MENU_ID => {
+                let projects = app
+                    .webview_windows()
+                    .into_iter()
+                    .filter_map(|(label, window)| {
+                        let id = label.strip_prefix(PROJECT_PREFIX)?.to_owned();
+                        studio_menu::shows(&window, &studio_menu::Route::Project(id))
+                            .then_some(window)
+                    });
+                if let Err(error) = interface_notes::toggled(app, projects) {
+                    let _ = status(app, "Could not change Interface Notes.", &error.to_string());
+                }
+            }
             #[cfg(target_os = "macos")]
             studio_menu::OPEN_PROJECT_ID => open_project(app),
             studio_menu::NEW_PROJECT_ID => open_start(app),
