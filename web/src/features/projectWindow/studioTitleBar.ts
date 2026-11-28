@@ -11,7 +11,7 @@ async function windowAction(action: StudioWindowAction) {
 }
 
 /** Publishes the window title to the native host and gives the bar the shell's drag and zoom. */
-export function useStudioTitleBar(bar: RefObject<HTMLElement>, title: string) {
+export function useStudioTitleBar(bar: RefObject<HTMLElement | null>, title: string) {
   const publishingTitle = useRef(Promise.resolve());
 
   useLayoutEffect(() => {

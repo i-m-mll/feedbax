@@ -171,7 +171,7 @@ function SceneDrawingCanvas({
   ]), [scene]);
   const fit = fitScale(bounds, viewportWidth, viewportHeight);
   const autoFit = !fitToSlot || camera === fittedCamera;
-  const navigatedFit = useRef<number>();
+  const navigatedFit = useRef<number>(undefined);
   useLayoutEffect(() => {
     if (autoFit) navigatedFit.current = undefined;
     else navigatedFit.current ??= fit;

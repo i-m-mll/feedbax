@@ -247,11 +247,11 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   const pick = useStore(state, (current) => current.pick);
   const reveal = useStore(state, (current) => current.reveal);
   const viewport = useRef<CanvasViewport>(null);
-  const cursor = useRef<ModelPosition>();
-  const dragSource = useRef<Port>();
+  const cursor = useRef<ModelPosition>(undefined);
+  const dragSource = useRef<Port>(undefined);
   /** The review of the connection being drawn from `source`, by keyboard or pointer, until its gesture ends. */
-  const pendingReview = useRef<PendingReview>();
-  const libraryReview = useRef<Promise<ModelConnectionReview>>();
+  const pendingReview = useRef<PendingReview>(undefined);
+  const libraryReview = useRef<Promise<ModelConnectionReview>>(undefined);
   const [run] = useState(commandQueue);
   const canvasArea = useRef<HTMLDivElement>(null);
   /** Where a command made from `from` asks where it is written: its field or canvas element, else the selected one. */
@@ -458,7 +458,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   const fieldsSubject = JSON.stringify(fieldBodies.map(({ document, owner, evaluate_scope, rows }) =>
     [document, addressKey(owner), evaluate_scope, rows]));
   const readFields = fieldQueries.every((query) => query.data) ? fieldQueries.map((query) => query.data!) : undefined;
-  const lastFields = useRef<{ subject: string; revision: string; fields: NonNullable<typeof readFields> }>();
+  const lastFields = useRef<{ subject: string; revision: string; fields: NonNullable<typeof readFields> }>(undefined);
   if (readFields) lastFields.current = { subject: fieldsSubject, revision: saved.revision, fields: readFields };
   const keptFields = lastFields.current?.subject === fieldsSubject ? lastFields.current : undefined;
   const fieldsData = readFields ?? keptFields?.fields;
@@ -672,7 +672,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   const outputsAt = { x: 245 + 235 * Math.max(1, Math.min(gridColumns, 4)), y: 38 };
   const placed = model ? placing.filter((item) => item.document === model.id && item.graph === graphId && !interior?.components?.[item.id]) : [];
   const mountKey = JSON.stringify([saved.project_id, model?.id, graphId]);
-  const handledReveal = useRef<typeof reveal>();
+  const handledReveal = useRef<typeof reveal>(undefined);
   useEffect(() => {
     if (!model || !active || !reveal || reveal.document !== model.id || handledReveal.current === reveal) return;
     handledReveal.current = reveal;

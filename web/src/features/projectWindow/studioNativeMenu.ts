@@ -87,7 +87,7 @@ function publish(host: NativeMenuHost, snapshot: Snapshot | null) {
 
 export function useStudioNativeMenu(commands: readonly StudioCommand[], paletteOpen: boolean) {
   const current = useRef({ commands, paletteOpen });
-  const refresh = useRef<() => void>();
+  const refresh = useRef<() => void>(undefined);
 
   useLayoutEffect(() => {
     current.current = { commands, paletteOpen };

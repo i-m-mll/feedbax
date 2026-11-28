@@ -48,7 +48,7 @@ export function CommandContextMenu({ commands, trigger, focusAfter, onOpen }: {
   /** Where the chosen command wants the keyboard once the menu has closed; the open menu keeps it from going sooner. */
   focusAfter?: () => HTMLElement | null;
 }) {
-  const anchor = useRef<Element>();
+  const anchor = useRef<Element>(undefined);
   useCommandSource(commands && (() => commands(anchor.current)));
   if (!commands) return trigger;
   return (

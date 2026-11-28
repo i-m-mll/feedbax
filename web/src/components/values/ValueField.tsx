@@ -90,9 +90,9 @@ const kindGlyphs: Record<ValueKind, ReactNode> = {
 function useSubmit(model: FieldModel) {
   const [refusal, setRefusal] = useState<Refused>();
   const [sent, setSent] = useState<{ value: FieldModel['value'] }>();
-  const latestSet = useRef<FieldEdit>();
+  const latestSet = useRef<FieldEdit>(undefined);
   const tail = useRef<Promise<unknown>>(Promise.resolve());
-  const waiting = useRef<{ edit: FieldEdit; resolve(done: boolean): void }>();
+  const waiting = useRef<{ edit: FieldEdit; resolve(done: boolean): void }>(undefined);
   const latest = useRef(model);
   latest.current = model;
   async function send(commit: NonNullable<FieldModel['commit']>, edit: FieldEdit) {
@@ -402,7 +402,7 @@ function ValueText({ model, id, readOnly, describedBy, invalid, term, submit, cl
   const input = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState<string>();
   /** The text the field committed and is saving; Escape does not take it back. */
-  const saving = useRef<string>();
+  const saving = useRef<string>(undefined);
   const [menu, setMenu] = useState(false);
   const [caret, setCaret] = useState<number>();
   const [highlight, setHighlight] = useState(0);
@@ -420,7 +420,7 @@ function ValueText({ model, id, readOnly, describedBy, invalid, term, submit, cl
     if (intent && intent.target === model.anchor) enter(intent.kind);
   }, [intent?.key]);
   /** A kind chosen in the kind menu that the field takes when the menu gives the keyboard back to it. */
-  const chosen = useRef<ValueKind>();
+  const chosen = useRef<ValueKind>(undefined);
   const drafted = usePartDraft(model.id);
   /** An Until's text, shared with the parts the Inspector draws for it, until it is written. */
   const untilDraft = drafted?.kind === 'until' ? drafted.text : undefined;
@@ -494,7 +494,7 @@ function ValueText({ model, id, readOnly, describedBy, invalid, term, submit, cl
     placed.current = position;
   }
   /** The caret an accepted completion leaves, placed as the field draws its new text, before the next key is read. */
-  const placed = useRef<number>();
+  const placed = useRef<number>(undefined);
   useLayoutEffect(() => {
     if (placed.current === undefined) return;
     input.current?.setSelectionRange(placed.current, placed.current);
@@ -582,7 +582,7 @@ function ValueText({ model, id, readOnly, describedBy, invalid, term, submit, cl
  */
 function KindMark({ model, kind = model.kind, label = model.label, readOnly, open, onOpenChange, finalFocus, onChoose }: {
   model: FieldModel; kind?: ValueKind; label?: string; readOnly: boolean; open: boolean; onOpenChange(open: boolean): void;
-  finalFocus: RefObject<HTMLInputElement>; onChoose(kind: ValueKind): void;
+  finalFocus: RefObject<HTMLInputElement | null>; onChoose(kind: ValueKind): void;
 }) {
   const offers = kindOffers(model);
   if (offers.length < 2 || readOnly) {
@@ -650,7 +650,7 @@ function ClassPicker({ model, labelId, inline, readOnly, submit, chooseKind, mar
 }
 
 function CompletionList({ id, anchor, items, highlight, onChoose }: {
-  id: string; anchor: RefObject<HTMLInputElement>; items: readonly Completion[]; highlight: number;
+  id: string; anchor: RefObject<HTMLInputElement | null>; items: readonly Completion[]; highlight: number;
   onChoose(item: Completion): void;
 }) {
   const layer = usePopupLayer() ?? document.body;

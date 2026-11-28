@@ -84,10 +84,10 @@ export function StudioCanvas({
   }, (a, b) => a?.x === b?.x && a?.y === b?.y && a?.width === b?.width && a?.height === b?.height);
   const bounds = contentBounds === undefined ? nodesBounds : contentBounds;
   const boundsKey = bounds && [bounds.x, bounds.y, bounds.width, bounds.height].join('/');
-  const fitted = useRef<string>();
+  const fitted = useRef<string>(undefined);
   const moved = useRef(false);
   const root = useRef<HTMLDivElement>(null);
-  const revealFrame = useRef<number>();
+  const revealFrame = useRef<number>(undefined);
   const fit = useCallback(() => {
     const liveBounds = contentBounds === undefined && !fitReady
       ? getNodesBounds([...store.getState().nodeLookup.values()]) : bounds;

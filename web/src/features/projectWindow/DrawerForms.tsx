@@ -88,7 +88,7 @@ export function focusField(field: HTMLElement) {
  * the request, or the keyboard is already on a field of `root`: it then belongs to what that command opened, or to the
  * field being written.
  */
-export function useFieldFocus(root: RefObject<HTMLElement>, request: FieldFocusRequest | undefined, onFocused: () => void) {
+export function useFieldFocus(root: RefObject<HTMLElement | null>, request: FieldFocusRequest | undefined, onFocused: () => void) {
   const focused = useRef(onFocused);
   focused.current = onFocused;
   const target = request?.target;

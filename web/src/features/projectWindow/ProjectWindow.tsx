@@ -184,7 +184,7 @@ export function ProjectWindow({
   const detailsSection = useRef<HTMLElement>(null);
   const [railFocus, setRailFocus] = useState<ProjectWindowView | null>(null);
   const [mapHasFocus, setMapHasFocus] = useState(false);
-  const pointerTransition = useRef<{ slot: ProjectWindowSlot }>();
+  const pointerTransition = useRef<{ slot: ProjectWindowSlot }>(undefined);
   const handledFocusRequest = useRef(focusRequest);
   const moveFocus = (region: WindowRegion) => setRequestedFocus({ region });
   useLayoutEffect(() => installTooltips(), []);

@@ -147,7 +147,7 @@ export function Shelf({ rows, start = 0, duration, stepSeconds, time, onTimeChan
   const selects = new Map(rows.flatMap((row) => row.kind === 'segments'
     ? row.segments.flatMap(({ key, selects }) => selects ? [[`${row.key}:${key}`, selects] as const] : [])
     : row.selects ? [[row.key, row.selects] as const] : []));
-  const drag = useRef<{ mark?: string; x: number; moved: boolean }>();
+  const drag = useRef<{ mark?: string; x: number; moved: boolean }>(undefined);
   const timeAt = (event: PointerEvent<HTMLElement>) => {
     const box = event.currentTarget.getBoundingClientRect();
     return start + Math.min(duration, Math.max(0, (event.clientX - box.left) / box.width * duration));
