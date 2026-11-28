@@ -175,12 +175,15 @@ export async function startProject(page: Page): Promise<StudioProjectDocument> {
   await page.goto('/');
   await page.getByRole('dialog', { name: 'Studio', exact: true }).getByRole('button', { name: 'New Project', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'New Project', exact: true });
-  await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill(testProjectName());
+  const name = testProjectName();
+  await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
   const creation = page.waitForResponse((response) => response.request().method() === 'POST' &&
     new URL(response.url()).pathname === '/api/projects');
   await dialog.getByRole('button', { name: 'New Project', exact: true }).click();
   expect((await creation).status()).toBe(201);
   await page.waitForURL(/[?&]project=/);
+  // The new project opens in a newly loaded page; its keys reach it once its window is drawn.
+  await expect(page.getByRole('banner').getByRole('heading', { level: 1, name, exact: true })).toBeVisible();
   const id = new URL(page.url()).searchParams.get('project')!;
   const opened = await page.request.get(`/api/projects/${encodeURIComponent(id)}/open`);
   expect(opened.ok(), await opened.text()).toBe(true);
