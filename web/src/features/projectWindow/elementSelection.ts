@@ -145,7 +145,7 @@ export function useModelSelection(store: ElementSelectionStore, document: string
  */
 export function useNamedSelection(store: ElementSelectionStore, document: string | undefined, reveal?: object, revealedId?: string) {
   const selection = useStore(store, (state) => state.selection);
-  const handled = useRef<object>();
+  const handled = useRef<object>(undefined);
   useEffect(() => {
     if (!document || !reveal || revealedId === undefined || handled.current === reveal) return;
     handled.current = reveal;

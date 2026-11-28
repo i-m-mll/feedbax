@@ -15,7 +15,7 @@ type FollowingOptions<T, K extends QueryKey> = Omit<UseQueryOptions<T, Error, T,
 export function useFollowingQuery<T, K extends QueryKey>(options: FollowingOptions<T, K>, version: string) {
   const latest = useRef(version);
   latest.current = version;
-  const fetched = useRef<string>();
+  const fetched = useRef<string>(undefined);
   const { queryFn } = options;
   const query = useQuery<T, Error, T, K>({
     ...options,

@@ -89,11 +89,11 @@ export function RuleField({
   const [dismissed, setDismissed] = useState(false);
   const input = useRef<HTMLInputElement | null>(null);
   const [element, setElement] = useState<HTMLInputElement | null>(null);
-  const highlighted = useRef<RuleCompletion>();
-  const placed = useRef<number>();
+  const highlighted = useRef<RuleCompletion>(undefined);
+  const placed = useRef<number>(undefined);
   const box = useRef<HTMLDivElement>(null);
   /** The saved rule when picked runs were last saved, until which leaving the field saves nothing more. */
-  const pickSaved = useRef<string>();
+  const pickSaved = useRef<string>(undefined);
   const picking = picked !== undefined;
   const canSavePick = picked?.representable !== false;
   const completions = useMemo(() => focused && !picking ? ruleCompletions(draft, caret, vocabulary) : [],

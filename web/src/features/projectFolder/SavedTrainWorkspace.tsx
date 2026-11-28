@@ -306,7 +306,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const [resultAttempt, setResultAttempt] = useState<{ runId: string; jobId: string }>();
   const [reportChoices, setReportChoices] = useState<{ revision: string; figures: ReportViewSource[] }>();
   const [sweepStep, setSweepStep] = useState<string>();
-  const submission = useRef<{ intent: string; token: string }>();
+  const submission = useRef<{ intent: string; token: string }>(undefined);
   const [runSending, setRunSending] = useState(false);
   const { shown } = plans;
   /** The plan shown is of an earlier revision while the shown revision's plan is read, which its regions mark. */
@@ -325,7 +325,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const primaryVariant = variant !== null && variant === variants[0];
   /** Whether a command of the primary variant applies: until a plan names the variants it may, and a gesture waits. */
   const variantApplies = shown ? primaryVariant : true;
-  const prefetched = useRef<string>();
+  const prefetched = useRef<string>(undefined);
   useEffect(() => {
     // Each step's inspector reads are made once the variant's first plan is read, so selecting a step draws at once;
     // after an edit, a step draws its newest read until its own arrives.

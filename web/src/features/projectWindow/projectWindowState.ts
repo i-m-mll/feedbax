@@ -221,8 +221,8 @@ export function useProjectWindowState(windowKey: string): [ProjectWindowState, D
   const native = shellHost() === 'native';
   const store = useMemo(() => arrangementStore(native, windowKey), [native, windowKey]);
   const [entry, setEntry] = useState(() => ({ key: windowKey, state: defaultProjectWindowState, edited: false }));
-  const lastSaved = useRef<string>();
-  const desired = useRef<string>();
+  const lastSaved = useRef<string>(undefined);
+  const desired = useRef<string>(undefined);
   const closing = useRef(false);
   const saving = useRef(Promise.resolve());
   const state = entry.key === windowKey ? entry.state : defaultProjectWindowState;

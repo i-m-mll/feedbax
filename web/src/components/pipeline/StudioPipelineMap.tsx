@@ -277,7 +277,7 @@ function cardStatus(counts: PlanStepView['statusCounts']): CardStatus | undefine
 function NewSweep({ command, menu }: { command: StudioCommand; menu?: SweepMenu }) {
   // The items stay while the menu closes: removing the chosen one would send focus back to the trigger, away from
   // where the choice put it.
-  const items = useRef<ReactNode>();
+  const items = useRef<ReactNode>(undefined);
   if (menu) items.current = menu.items;
   return (
     <Menu open={!!menu} onOpenChange={(open) => { if (open) command.invoke(); else menu?.close(); }}>
