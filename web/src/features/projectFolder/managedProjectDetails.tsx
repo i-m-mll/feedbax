@@ -6,10 +6,10 @@ import { fetchSavedEvaluationReplay } from '@/api/jobs';
 import type { MapDocumentScope } from '@/components/pipeline/StudioPipelineMap';
 import { CanvasStrip } from '@/components/canvas/CanvasStrip';
 import { canvasViewportCommands } from '@/components/canvas/StudioCanvas';
-import { SceneAxesToggle, SceneCanvas, SceneDrawer, SceneElementInspector, SceneLayers, SceneTools, sceneContents, type SceneAxes, type SceneMarking, type SceneRelate } from '@/components/scene/SceneRegion';
+import { SceneAxesToggle, SceneCanvas, SceneDrawer, SceneElementInspector, SceneLayers, SceneTools, sceneContents, sceneDraws, type SceneAxes, type SceneMarking, type SceneRelate } from '@/components/scene/SceneRegion';
 import { meanInitialPose, recordedStates, trialScene, type SceneTrial, type StateValues } from '@/components/scene/trialScene';
 import { emptyScene, fittedCamera, sceneElements, zoomScene, type Scene, type SceneCamera, type SceneLayer, type SceneTool, type SceneView } from '@/components/scene/sceneView';
-import { useSceneGeometry } from '@/components/scene/useSceneGeometry';
+import { atRest, useSceneGeometry, type SceneDraw } from '@/components/scene/useSceneGeometry';
 import { isHttpConflict } from '@/api/request';
 import { studioRegionIssue, type StudioRegionIssue } from '@/components/activity/StudioRegion';
 import type { PlanStepView, RunAddress } from '@/features/pipeline/planView';
@@ -112,16 +112,25 @@ interface DetailInputs {
 
 const rootModelPath: string[] = [];
 
+const noPose: StateValues = {};
+
 /**
- * The poses the Scene reads, every one from recorded samples while a result is shown: under Mean, the mean recorded
- * initial pose; for a recorded trial, its initial pose and then each recorded frame; for a trial not yet run, the
- * initial values it was drawn with. Undefined, for the Model at rest, when nothing is shown or the trial sets nothing.
+ * What poses the Scene, every pose from recorded samples while a result is shown: under Mean, the mean recorded
+ * initial pose; for a recorded trial, each recorded frame and its recorded initial pose; for a trial not yet run, the
+ * Service's initial state of it. With nothing shown, the Model at rest.
  */
-function scenePoses(picked: TrialRecord | undefined, recorded: StateValues[] | undefined, meanInitial: StateValues | undefined) {
-  if (meanInitial) return [meanInitial];
-  if (recorded) return [picked!.inits, ...recorded];
-  return picked && Object.keys(picked.inits).length ? [picked.inits] : undefined;
+function sceneDraw({ source, picked }: SceneTrial, recorded: StateValues[] | undefined, meanInitial: StateValues | undefined): SceneDraw {
+  if (source?.kind === 'recorded') {
+    if (meanInitial) return { kind: 'recorded', result: source.result, poses: [meanInitial] };
+    const initial = picked && Object.keys(picked.inits).length ? picked.inits : undefined;
+    return { kind: 'recorded', result: source.result, poses: recorded ?? [noPose], ...initial && { initial } };
+  }
+  if (source?.kind === 'planned' && picked) {
+    return { kind: 'planned', run: source.run, trial: picked.id, selection: source.selection, seed: source.seed };
+  }
+  return atRest;
 }
+
 const shownLayers = new Set<SceneLayer>();
 
 /**
@@ -274,11 +283,11 @@ function useSceneDetail({ editor, activeView, sceneTrial, checkpoints, elements,
   const source = model && visible ? { document_id: model.id, revision } : null;
   const { picked, possible, frame, task, trails, failure, mean, reading } = sceneTrial;
   const recorded = useMemo(() => picked && recordedStates(picked), [picked]);
-  const poses = useMemo(() => scenePoses(picked, recorded, mean && meanInitialPose(mean.value, possible)),
-    [picked, recorded, mean, possible]);
-  const geometry = useSceneGeometry(projectId, source, poses);
-  const posed = geometry?.(recorded ? 1 + Math.min(frame, recorded.length - 1) : 0);
-  const rest = recorded ? geometry?.(0) : undefined;
+  const meanInitial = useMemo(() => mean && meanInitialPose(mean.value, possible), [mean?.value, possible]);
+  const draw = sceneDraw(sceneTrial, recorded, meanInitial);
+  const geometry = useSceneGeometry(projectId, source, draw);
+  const posed = geometry?.at(draw.kind === 'recorded' ? Math.min(frame, draw.poses.length - 1) : 0);
+  const rest = geometry?.initial();
   const sceneScope = JSON.stringify([scope, model?.id]);
   const [cameraState, setCamera] = useState<{ scope: string; value: SceneCamera }>();
   const [layerState, setLayers] = useState<{ scope: string; value: ReadonlySet<SceneLayer> }>();
@@ -303,7 +312,7 @@ function useSceneDetail({ editor, activeView, sceneTrial, checkpoints, elements,
       kind: 'failed', issue: studioRegionIssue('scene', posed.error),
       retry: isHttpConflict(posed.error) ? () => editor.connected() : posed.retry,
     }
-      : scene ? { kind: 'drawn', scene } : { kind: 'loading' });
+      : scene ? sceneDraws(scene) ? { kind: 'drawn', scene } : { kind: 'empty' } : { kind: 'loading' });
   const selection = useSceneSelection(elements, scene);
   const contents = sceneContents(view);
   const viewport = canvasViewportCommands(() => ({

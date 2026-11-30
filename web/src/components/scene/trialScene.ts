@@ -5,7 +5,8 @@ import { elementKey, isModelAddress, type ElementAddress } from '@/features/proj
 import { frameAt } from '@/components/timeline/trialClock';
 import { endedBy } from '@/features/projectFolder/task/trialSample';
 import type {
-  DomainDiagnostic, JsonValue, Marker, ModelAddress, StoredTaskDocument, StudioSceneGeometryFrame, TrialMean, TrialRecord, TrialRelation, ValueType,
+  JsonValue, Marker, ModelAddress, ScenePlanarGeometry, ScenePointGeometry, SceneRecordedElement, StoredTaskDocument, StudioSavedTrainKey, StudioSceneGeometryFrame, TrialMean,
+  TrialRecord, TrialRelation, ValueType,
 } from '@/generated/studioContracts';
 import type { ScenePoint } from './planarProjection';
 import { markMarkers } from './sceneView';
@@ -15,7 +16,18 @@ import type {
 
 /** Values of a Model's states, by state address, that pose its mechanisms. */
 export type StateValues = Readonly<Record<string, JsonValue>>;
-export type SceneModelGeometry = StudioSceneGeometryFrame & { document_id: string };
+/** One frame of the Model's Scene: each of its elements, and the geometry of those the frame poses. */
+export interface SceneModelGeometry {
+  readonly document_id: string;
+  readonly elements: readonly SceneRecordedElement[];
+  readonly frame: StudioSceneGeometryFrame;
+}
+
+/** Each element of the Scene the frame poses, with its geometry. */
+const posedElements = (geometry: SceneModelGeometry) => geometry.elements.flatMap((element) => {
+  const posed = geometry.frame.geometry[addressKey(element.address)];
+  return posed ? [{ ...element, geometry: posed }] : [];
+});
 
 /** Whether a value of `type` has a place in the world: a position, two lengths. */
 export function hasPlace(type: ValueType) {
@@ -138,8 +150,6 @@ function alignedTracks(mean: TrialMean, records: readonly TrialRecord[], stateTi
   });
 }
 
-const component = (address: ModelAddress) => address.element.kind === 'component' ? address.element.id : undefined;
-
 /** The component an address is of: itself, or the component that owns the field it names. */
 function owner(address: ModelAddress) {
   const { element } = address;
@@ -148,43 +158,40 @@ function owner(address: ModelAddress) {
   return id === undefined ? undefined : { key: JSON.stringify([address.composites, id]), id };
 }
 
-/** Each mechanism the geometry holds, with its bodies, joints and muscles, and each diagnostic on the element it names. */
+/**
+ * A row for each element of the Scene: one the frame poses with its bodies, joints and muscles; one it does not, with
+ * no shape and the diagnostic that says why.
+ */
 export function mechanismGroups(geometry: SceneModelGeometry): SceneGroup[] {
   const document = geometry.document_id;
   const located = (address: ModelAddress): ElementAddress => ({ document, address });
-  const named = new Set<string>();
-  const problem = (address: ModelAddress) => {
-    const id = component(address);
-    if (id === undefined) return undefined;
-    named.add(id);
-    return geometry.diagnostics.find((item: DomainDiagnostic) => item.node_ids?.[0] === id)?.message;
-  };
   const element = (address: ModelAddress, name: string, layer: SceneElement['layer'], shape: SceneShape,
     values: SceneElement['values']): SceneElement => {
     const at = located(address);
-    return { key: elementKey(at), address: at, name, layer, shape, values, problem: problem(address) };
+    return { key: elementKey(at), address: at, name, layer, shape, values };
   };
-  const groups = geometry.mechanisms.map((mechanism): SceneGroup => {
-    const address = located(mechanism.address);
-    const elements = mechanism.kind === 'point'
-      ? [element(mechanism.point, mechanism.name, 'bodies', { kind: 'point', point: mechanism.position },
-        [{ label: mechanism.name, point: mechanism.position }])]
-      : [
-        ...mechanism.links.flatMap((link) => [
-          element(link.body, link.body_name, 'bodies', { kind: 'segment', points: [link.start, link.end] }, [
-            { label: `${link.body_name}.proximal`, point: link.start },
-            { label: `${link.body_name}.distal`, point: link.end },
-          ]),
-          element(link.joint, link.joint_name, 'joints', { kind: 'point', point: link.pivot },
-            [{ label: link.joint_name, point: link.pivot }]),
+  const parts = (name: string, mechanism: ScenePointGeometry | ScenePlanarGeometry): SceneElement[] => mechanism.kind === 'point'
+    ? [element(mechanism.point, name, 'bodies', { kind: 'point', point: mechanism.position }, [{ label: name, point: mechanism.position }])]
+    : [
+      ...mechanism.links.flatMap((link) => [
+        element(link.body, link.body_name, 'bodies', { kind: 'segment', points: [link.start, link.end] }, [
+          { label: `${link.body_name}.proximal`, point: link.start },
+          { label: `${link.body_name}.distal`, point: link.end },
         ]),
-        ...mechanism.muscles.map((muscle) => element(muscle.address, muscle.name, 'muscles', { kind: 'path', points: muscle.points },
-          muscle.points.map((place, index) => ({ label: `${muscle.name} ${index + 1}`, point: place })))),
-      ];
-    return { key: elementKey(address), address, name: mechanism.name, elements, problem: problem(mechanism.address) };
+        element(link.joint, link.joint_name, 'joints', { kind: 'point', point: link.pivot },
+          [{ label: link.joint_name, point: link.pivot }]),
+      ]),
+      ...mechanism.muscles.map((muscle) => element(muscle.address, muscle.name, 'muscles', { kind: 'path', points: muscle.points },
+        muscle.points.map((place, index) => ({ label: `${muscle.name} ${index + 1}`, point: place })))),
+    ];
+  return geometry.elements.map((item): SceneGroup => {
+    const address = located(item.address);
+    const posed = geometry.frame.geometry[addressKey(item.address)];
+    return {
+      key: elementKey(address), address, name: item.name, elements: posed ? parts(item.name, posed) : [],
+      ...!posed && item.diagnostic ? { problem: item.diagnostic.message } : {},
+    };
   });
-  const unplaced = geometry.diagnostics.find((item) => !item.node_ids?.[0] || !named.has(item.node_ids[0]))?.message;
-  return unplaced && groups.length ? [{ ...groups[0], problem: groups[0].problem ?? unplaced }, ...groups.slice(1)] : groups;
 }
 
 /** The shapes of each mechanism the geometry holds. */
@@ -212,10 +219,11 @@ function signalPlace(record: TrialRecord, id: string, step: number): ScenePoint 
  * task variable or signal with a place at the playhead. An anchor no signal reads is not an end, and says so.
  */
 export function relateEnds(geometry: SceneModelGeometry, task: SceneGroup | undefined): SceneEnd[] {
-  const points = new Map(geometry.mechanisms.flatMap((mechanism) =>
-    mechanism.kind === 'point' ? [[addressKey(mechanism.point), mechanism.name]] : []));
-  const names = new Map(geometry.mechanisms.map((mechanism) => [owner(mechanism.address)?.key, mechanism.name]));
-  const anchors = (geometry.anchors ?? []).map((anchor): SceneEnd => {
+  const posed = posedElements(geometry);
+  const points = new Map(posed.flatMap((mechanism) =>
+    mechanism.geometry.kind === 'point' ? [[addressKey(mechanism.geometry.point), mechanism.name]] : []));
+  const names = new Map(posed.map((mechanism) => [owner(mechanism.address)?.key, mechanism.name]));
+  const anchors = (geometry.frame.anchors ?? []).map((anchor): SceneEnd => {
     const of = owner(anchor.address);
     const name = points.get(addressKey(anchor.address)) ?? names.get(of?.key) ?? of?.id ?? studioName('anchor');
     return {
@@ -237,7 +245,7 @@ export function relateEnds(geometry: SceneModelGeometry, task: SceneGroup | unde
  * point. An end with no place at the frame (a signal not present, a computed point undefined) is not drawn.
  */
 export function termDrawings(record: TrialRecord | undefined, geometry: SceneModelGeometry, frame: number) {
-  const anchors = new Map((geometry.anchors ?? []).map((anchor) => [addressKey(anchor.address), anchor.position]));
+  const anchors = new Map((geometry.frame.anchors ?? []).map((anchor) => [addressKey(anchor.address), anchor.position]));
   const placed = (place: TrialRelation['first']): ScenePoint | undefined => {
     switch (place.kind) {
       case 'anchor': return anchors.get(addressKey(place.address));
@@ -305,6 +313,13 @@ export function taskGroup(task: SceneTask, record: TrialRecord | undefined, poss
  */
 export interface SceneTrial {
   readonly picked: TrialRecord | undefined;
+  /**
+   * What poses the Model: trials not yet run, drawn from `run` as `selection` draws them, whose picked one the Service
+   * poses at its initial state; or the result `result`, whose recorded samples pose it. Absent, the Model is at rest.
+   */
+  readonly source?:
+    | { readonly kind: 'planned'; readonly run: StudioSavedTrainKey; readonly selection: 'nominal' | 'sampled'; readonly seed: number }
+    | { readonly kind: 'recorded'; readonly result: string };
   /**
    * Under Mean, each condition's mean, the playhead's time from Align's epoch, and the recorded trials' state times;
    * `possible` then holds every recorded trial and nothing is picked.
