@@ -30,15 +30,15 @@ _PCA = DatasetPort(
     schema_ids=("feedbax.analysis.hidden_state_pca.v1",),
     optional_dimensions=("replicate", "checkpoint", "update"),
     variables={
-        "basis": FieldDescriptor(dims=("component", "hidden_unit"), units="1"),
-        "mean": FieldDescriptor(dims=("hidden_unit",), units="1"),
-        "scale": FieldDescriptor(dims=("hidden_unit",), units="1"),
-        "explained_variance": FieldDescriptor(dims=("component",), units="1"),
-        "explained_variance_ratio": FieldDescriptor(dims=("component",), units="1"),
-        "scores": FieldDescriptor(dims=(*_ROLLOUT_AXES, "component"), units="1"),
+        "basis": FieldDescriptor(dims=("component", "hidden_unit"), units="1", label="Basis"),
+        "mean": FieldDescriptor(dims=("hidden_unit",), units="1", label="Mean"),
+        "scale": FieldDescriptor(dims=("hidden_unit",), units="1", label="Scale"),
+        "explained_variance": FieldDescriptor(dims=("component",), units="1", label="Explained variance"),
+        "explained_variance_ratio": FieldDescriptor(dims=("component",), units="1", label="Explained variance ratio"),
+        "scores": FieldDescriptor(dims=(*_ROLLOUT_AXES, "component"), units="1", label="Scores"),
     },
     coordinates={
-        name: FieldDescriptor(dims=(name,))
+        name: FieldDescriptor(dims=(name,), label=name.replace("_", " ").capitalize())
         for name in ("replicate", "checkpoint", "update", "condition", "trial", "component", "hidden_unit")
     } | {
         "state_time": rollout_coordinates(None)["state_time"],
@@ -48,17 +48,17 @@ FIXED_POINTS = DatasetPort(
     schema_ids=("feedbax.analysis.fixed_points.v1",),
     optional_dimensions=("replicate",),
     variables={
-        "fixed_points": FieldDescriptor(dims=("condition", "candidate", "state_component")),
+        "fixed_points": FieldDescriptor(dims=("condition", "candidate", "state_component"), label="Fixed points"),
         "residual": FieldDescriptor(dims=("condition", "candidate"), label="Mean-square step residual"),
-        "finite": FieldDescriptor(dims=("condition", "candidate")),
-        "accepted": FieldDescriptor(dims=("condition", "candidate")),
-        "accepted_count": FieldDescriptor(dims=("condition",), units="1"),
+        "finite": FieldDescriptor(dims=("condition", "candidate"), label="Finite"),
+        "accepted": FieldDescriptor(dims=("condition", "candidate"), label="Accepted"),
+        "accepted_count": FieldDescriptor(dims=("condition",), units="1", label="Accepted count"),
     },
     coordinates={
-        "replicate": FieldDescriptor(dims=("replicate",)),
-        "condition": FieldDescriptor(dims=("condition",)),
-        "candidate": FieldDescriptor(dims=("candidate",)),
-        "state_component": FieldDescriptor(dims=("state_component",)),
+        "replicate": FieldDescriptor(dims=("replicate",), label="Replicate"),
+        "condition": FieldDescriptor(dims=("condition",), label="Condition"),
+        "candidate": FieldDescriptor(dims=("candidate",), label="Candidate"),
+        "state_component": FieldDescriptor(dims=("state_component",), label="State component"),
     },
 )
 

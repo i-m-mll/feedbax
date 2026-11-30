@@ -204,6 +204,16 @@ function Field({ model, form }: { model: FieldModel; form: ValueFieldForm }) {
           items={type.options.map((option, position) => ({ value: String(position), label: option.label }))}
           onValueChange={(position) => void submit({ kind: 'set', value: type.options[Number(position)].value })} />;
       }
+      case 'choices': {
+        const held = Array.isArray(value) ? value : [];
+        const holds = (option: FieldOption) => held.some((item) => JSON.stringify(item) === JSON.stringify(option.value));
+        return <span role="group" aria-labelledby={labelId} aria-describedby={describedBy} className="value-field-choices flex flex-wrap items-center gap-x-3">
+          {type.options.map((option) => <Checkbox key={JSON.stringify(option.value)} label={option.label} disabled={readOnly}
+            checked={holds(option)} onCheckedChange={(checked) => void submit({ kind: 'set', value: type.options
+              .filter((other) => other === option ? checked : holds(other)).map((other) => other.value) })} />)}
+          {marks}
+        </span>;
+      }
       case 'class':
         return <ClassPicker model={model} labelId={labelId} inline={boxed} readOnly={readOnly} submit={submit}
           chooseKind={chooseKind} mark={boxed ? undefined : marks} describedBy={describedBy} />;
@@ -268,7 +278,7 @@ const optionIndex = (options: readonly FieldOption[], value: unknown) =>
   options.findIndex((option) => JSON.stringify(option.value) === JSON.stringify(value));
 
 const textualKind = (kind: FieldModel['type']['kind']) =>
-  !['boolean', 'choice', 'class', 'vector', 'group', 'list'].includes(kind);
+  !['boolean', 'choice', 'choices', 'class', 'vector', 'group', 'list'].includes(kind);
 
 /**
  * The parts of the field's value, or of its unfilled draft: a Draw's, a list item's (a root that reads a list), a

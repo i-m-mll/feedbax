@@ -44,14 +44,20 @@ def rollout_signal_field(
 
 def rollout_coordinates(update_axis: UpdateAxis | None) -> dict[str, FieldDescriptor]:
     time = TrialFigureTime()
-    coordinates = {} if update_axis is None else {update_axis: FieldDescriptor(dims=(update_axis,), dtype="int")}
+    coordinates = {} if update_axis is None else {
+        update_axis: FieldDescriptor(dims=(update_axis,), dtype="int", label=update_axis.capitalize()),
+    }
     return {
         **coordinates,
-        "condition": FieldDescriptor(dims=("condition",), dtype="text"),
-        "trial": FieldDescriptor(dims=("trial",), dtype="text"),
-        "state_time": FieldDescriptor(dims=("state_time",), dtype="float", units="s", trial_time=time),
-        "transition_start": FieldDescriptor(dims=("transition",), dtype="float", units="s", trial_time=time),
-        "transition_end": FieldDescriptor(dims=("transition",), dtype="float", units="s", trial_time=time),
+        "condition": FieldDescriptor(dims=("condition",), dtype="text", label="Condition"),
+        "trial": FieldDescriptor(dims=("trial",), dtype="text", label="Trial"),
+        "state_time": FieldDescriptor(dims=("state_time",), dtype="float", units="s", label="Time", trial_time=time),
+        "transition_start": FieldDescriptor(
+            dims=("transition",), dtype="float", units="s", label="Transition start", trial_time=time,
+        ),
+        "transition_end": FieldDescriptor(
+            dims=("transition",), dtype="float", units="s", label="Transition end", trial_time=time,
+        ),
     }
 
 

@@ -80,7 +80,7 @@ def replicate_axis_index(dims: tuple[str, ...], after: str | None) -> int:
 
 
 def replica_coordinate(ids: tuple[str, ...] | None = None) -> FieldDescriptor:
-    return FieldDescriptor(dims=(REPLICATE_DIM,), inline_values=ids)
+    return FieldDescriptor(dims=(REPLICATE_DIM,), label="Replicate", inline_values=ids)
 
 
 class DatasetDescriptor(StrictModel):

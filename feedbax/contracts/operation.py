@@ -93,13 +93,18 @@ type Takes = Literal["all", "one"] | WholeDimensions
 one element of."""
 
 
+type DatasetSelector = Literal["dimension", "dimensions", "coordinates", "coordinate_value"]
+"""What a setting of a dataset port names: one dimension, several dimensions, several coordinates, or a coordinate
+and one of its values."""
+
+
 class DatasetInputPort(DatasetPort):
     schema_ids: Annotated[tuple[str, ...], Field(min_length=1)] | Literal["any"]
     label: str = Field(pattern=r"\S")
     kind: Literal["dataset"] = "dataset"
     takes: Takes = "all"
     replicates: Literal["map", "all"] = Field(default="map", exclude_if=lambda value: value == "map")
-    selectors: dict[str, Literal["dimension", "dimensions", "coordinates", "coordinate_value"]] = Field(
+    selectors: dict[str, DatasetSelector] = Field(
         default_factory=dict, exclude_if=lambda value: not value,
     )
     """Settings that select dimensions, coordinates or a coordinate member of this port."""
