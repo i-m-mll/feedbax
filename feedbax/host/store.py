@@ -1371,6 +1371,10 @@ class Store:
             raise HostError("invalid_request", "An authored Train Plan requires canonical admission.")
         project = require_text(record["project"], "project")
         root = require_text(command.get("store"), "store")
+        try:
+            store_id = self._success_view(root).store.read_store_id()
+        except (OSError, ValueError) as error:
+            raise HostError("invalid_request", "The authored Train Plan Store cannot be authenticated.") from error
         current = plan["requests"]
         if not isinstance(current, dict) or not all(
             isinstance(key, str) and isinstance(value, str) and TRAIN_REQUEST_ID.fullmatch(value)
@@ -1379,13 +1383,21 @@ class Store:
             raise HostError("invalid_request", "Invalid authored Train Plan request map.")
         for item, job in trains:
             payload = json.loads(job["launch"])["payload"]
+            launch_root = payload.get("manifest_root")
             if (
-                (job["project"], job["request"]) != (project, current.get(item["run_key"]))
-                or json.loads(job["data"]).get("manifest_root") != root
+                store_id is None or job["store_id"] != store_id
+                or job["request"] != current.get(item["run_key"])
+                or (payload.get("project_id"), payload.get("request_id")) != (job["project"], job["request"])
+                or not isinstance(launch_root, str) or json.loads(job["data"]).get("manifest_root") != launch_root
                 or payload.get("canonical_request") is None
-                or payload.get("manifest_root") != root
+                or (item["disposition"] != "attached" and (job["project"], launch_root) != (project, root))
             ):
                 raise HostError("invalid_request", "Admitted Train does not match the authored Plan.")
+            if launch_root != root:
+                try:
+                    self._require_completion_store(job, launch_root)
+                except CompletionFileError as error:
+                    raise HostError("invalid_request", "Admitted Train does not match the authored Plan.") from error
         key = plan_ref_key(project, root)
         previous = self.record_get(key)
         requests = {row["request_id"] for row in previous["rows"].values()} if previous else set()
