@@ -1,6 +1,8 @@
 import clsx from 'clsx';
 import { ChevronRight } from 'lucide-react';
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { PaneLayout } from '@window-shell/browser/layout';
+import { installSeparator, separatorValues } from '@window-shell/browser/separator';
 import { ScrollFade } from './ScrollFade';
 import { focusRing, glyph } from './styles';
 
@@ -14,6 +16,8 @@ export interface SectionProps {
   name: ReactNode;
   /** Id for the name, for a body that is labelled by it. */
   nameId?: string;
+  /** What a `SectionStack` keeps this section's share of its height under; without it, a key for this mount only. */
+  shareId?: string;
   level?: SectionLevel;
   /** Trailing commands, drawn at the header's far edge. */
   actions?: ReactNode;
@@ -36,7 +40,7 @@ const header: Record<SectionLevel, string> = {
 };
 
 export function Section({
-  name, nameId, level = 'drawer', actions, lead, control, open: controlled, defaultOpen = true, onOpenChange, children, className, bodyClassName,
+  name, nameId, shareId, level = 'drawer', actions, lead, control, open: controlled, defaultOpen = true, onOpenChange, children, className, bodyClassName,
 }: SectionProps) {
   const [uncontrolled, setUncontrolled] = useState(defaultOpen);
   const open = controlled ?? uncontrolled;
@@ -48,17 +52,29 @@ export function Section({
     onOpenChange?.(!open);
   };
   const content = <div className={bodyClassName}>{children}</div>;
+  const stack = useContext(Stack);
+  const sashed = level === 'drawer' && stack !== null;
+  const section = useRef<HTMLElement>(null);
+  const sash = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (sashed) return stack.install(sash.current!, section.current!);
+  }, [sashed, stack]);
   return (
     <section
+      ref={section}
       aria-labelledby={title}
       data-section={level}
+      data-section-key={sashed ? shareId ?? title : undefined}
       data-open={open || undefined}
       className={clsx(
         'flex min-w-0 shrink-0 flex-col',
+        sashed && 'relative',
         level === 'drawer' && '[[data-section=drawer][data-open]+&]:border-t [[data-section=drawer][data-open]+&]:border-shell-divider',
         className,
       )}
     >
+      {sashed && <div ref={sash} data-section-sash hidden role="separator" tabIndex={0} aria-labelledby={title} aria-controls={body}
+        className="shell-separator absolute inset-x-0 -top-[3px] z-10 h-[5px] cursor-row-resize hover:bg-[var(--studio-shell-selection)]" />}
       <div data-section-header className={clsx('flex h-row shrink-0 items-center gap-0.5', level !== 'field' && 'px-1', header[level], glyph)}>
         <button
           type="button"
@@ -166,35 +182,177 @@ function stopsOf(content: HTMLElement): readonly number[] | undefined {
   return [...new Set([...bottoms.slice(0, -1).filter((bottom) => bottom < end), end])].sort((a, b) => a - b);
 }
 
-function layout(stack: HTMLElement) {
-  const open: { section: HTMLElement; body: HTMLElement; fold: FoldBody }[] = [];
+/** A drawer section of a stack, in order. */
+interface Member {
+  section: HTMLElement;
+  body: HTMLElement;
+  key: string;
+  open: boolean;
+  /** The least its body takes while open: one row, the height of its header. */
+  least: number;
+}
+
+/** A stack's sections and the height their open bodies share. */
+function measure(stack: HTMLElement) {
+  const members: Member[] = [];
   let fixed = 0;
   for (const section of stack.children) {
     if (!(section instanceof HTMLElement) || section.dataset.section !== 'drawer') continue;
     const body = section.querySelector<HTMLElement>(':scope > [data-section-body]');
     if (!body) continue;
-    section.style.removeProperty('margin-bottom');
     fixed += section.offsetHeight - body.offsetHeight;
-    const content = body.firstElementChild as HTMLElement | null;
-    if (section.dataset.open === undefined) body.style.removeProperty('height');
-    else open.push({ section, body, fold: content
-      ? { content: content.getBoundingClientRect().height, stops: stopsOf(content) } : { content: 0 } });
+    const header = section.querySelector<HTMLElement>(':scope > [data-section-header]')!;
+    members.push({ section, body, key: section.dataset.sectionKey!, open: section.dataset.open !== undefined, least: header.offsetHeight });
   }
-  const { heights, rest } = shareHeight(open.map(({ fold }) => fold), stack.clientHeight - fixed);
-  open.forEach(({ body }, index) => { body.style.height = `${heights[index]}px`; });
-  if (rest > 0) open.at(-1)!.section.style.marginBottom = `${rest}px`;
+  return { members, available: stack.clientHeight - fixed };
 }
+
+/** Kept shares of a stack's body height, by section key. */
+export type SectionShares = Readonly<Partial<Record<string, number>>>;
+
+/**
+ * Heights for a stack's open sections. With no share kept, `shareHeight` gives them; otherwise the sections with a
+ * share split what the others leave in proportion to their shares, and the others split, as `shareHeight` does, what
+ * their shares leave or else at least their equal part of the stack.
+ */
+function sectionHeights(open: readonly { fold: FoldBody; share?: number; least: number }[], available: number) {
+  const kept = open.filter(({ share }) => share !== undefined);
+  const unkept = open.filter(({ share }) => share === undefined);
+  const total = kept.reduce((sum, { share }) => sum + share!, 0);
+  const left = !kept.length ? available
+    : !unkept.length ? 0
+    : Math.min(available, Math.max(available * (1 - total), (available * unkept.length) / open.length));
+  const shared = shareHeight(unkept.map(({ fold }) => fold), left);
+  const heights = open.map(({ share, least }) => share === undefined ? 0 : Math.max(least, (share / total) * (available - left)));
+  unkept.forEach((entry, at) => { heights[open.indexOf(entry)] = shared.heights[at]; });
+  const last = unkept.at(-1);
+  return { heights, rest: shared.rest, restOn: last ? open.indexOf(last) : -1 };
+}
+
+function layout(stack: HTMLElement, shares: SectionShares) {
+  const { members, available } = measure(stack);
+  const open = members.filter((member) => member.open);
+  for (const { section, body, open } of members) {
+    section.style.removeProperty('margin-bottom');
+    if (!open) body.style.removeProperty('height');
+  }
+  const { heights, rest, restOn } = sectionHeights(open.map(({ body, key, least }) => {
+    const content = body.firstElementChild as HTMLElement | null;
+    return {
+      fold: content ? { content: content.getBoundingClientRect().height, stops: stopsOf(content) } : { content: 0 },
+      share: shares[key], least,
+    };
+  }), available);
+  open.forEach(({ body }, index) => { body.style.height = `${heights[index]}px`; });
+  if (rest > 0) open[restOn].section.style.marginBottom = `${rest}px`;
+  members.forEach(({ section }, index) => {
+    const sash = section.querySelector<HTMLElement>(':scope > [data-section-sash]');
+    if (!sash) return;
+    const pane = index > 0 ? paneOf(members, index) : undefined;
+    sash.hidden = !pane;
+    if (pane) for (const [name, value] of Object.entries(separatorValues(pane, 'y'))) sash.setAttribute(name, String(value));
+  });
+}
+
+/** The open sections a sash on `members[index]` moves the boundary between: the nearest above it and at or below it. */
+function pairOf(members: readonly Member[], index: number) {
+  const above = members.slice(0, index).reverse().find(({ open }) => open);
+  const below = members.slice(index).find(({ open }) => open);
+  return above && below ? { above, below } : undefined;
+}
+
+const heightOf = (member: Member) => member.body.getBoundingClientRect().height;
+
+/** The lower section's body height, as a separator resizes it. */
+function paneOf(members: readonly Member[], index: number): PaneLayout | undefined {
+  const pair = pairOf(members, index);
+  if (!pair) return undefined;
+  const size = heightOf(pair.below);
+  const max = heightOf(pair.above) + size - pair.above.least;
+  return { open: true, size, min: Math.min(pair.below.least, max), max };
+}
+
+interface StackSashes {
+  install(sash: HTMLElement, section: HTMLElement): () => void;
+}
+
+const Stack = createContext<StackSashes | null>(null);
+
+const roundShare = (share: number) => Math.round(share * 1e4) / 1e4;
 
 /**
  * A column of drawer sections sharing its height. A folded section is its header; the open ones share the rest
- * (`shareHeight`), so with nothing overflowing the headers folded under the last open section sit at the bottom,
- * and with every section folded the headers stack from the top.
+ * (`sectionHeights`), so with nothing overflowing the headers folded under the last open section sit at the bottom,
+ * and with every section folded the headers stack from the top. The top edge of each header but the first is a sash
+ * that moves the boundary between the open sections around it, passing over folded ones; a moved boundary keeps every
+ * open section's share of the height, and a double click forgets the shares of the two it divides.
  */
-export function SectionStack({ children, className }: { children: ReactNode; className?: string }) {
+export function SectionStack({ children, className, shares: controlled, onSharesChange }: {
+  children: ReactNode;
+  className?: string;
+  shares?: SectionShares;
+  /** Shares to keep, and with `undefined` to forget. */
+  onSharesChange?: (change: Readonly<Record<string, number | undefined>>) => void;
+}) {
   const stack = useRef<HTMLDivElement>(null);
+  const [uncontrolled, setUncontrolled] = useState<SectionShares>({});
+  const shares = controlled ?? uncontrolled;
+  const kept = useRef(shares);
+  kept.current = shares;
+  const change = useRef(onSharesChange);
+  change.current = onSharesChange;
+  const commit = (update: Readonly<Record<string, number | undefined>>) => {
+    if (controlled === undefined) {
+      setUncontrolled((current) => {
+        const next: Partial<Record<string, number>> = { ...current };
+        for (const [key, share] of Object.entries(update)) if (share === undefined) delete next[key]; else next[key] = share;
+        return next;
+      });
+    }
+    change.current?.(update);
+  };
+  const commitRef = useRef(commit);
+  commitRef.current = commit;
+  const sashes = useMemo<StackSashes>(() => ({
+    install: (sash, section) => {
+      const at = () => {
+        const { members, available } = measure(section.parentElement!);
+        const index = members.findIndex((member) => member.section === section);
+        return { members, available, index, pair: pairOf(members, index) };
+      };
+      const place = (size: number) => {
+        const { members, available, pair } = at();
+        if (!pair) return undefined;
+        const total = heightOf(pair.above) + heightOf(pair.below);
+        pair.above.body.style.height = `${total - size}px`;
+        pair.below.body.style.height = `${size}px`;
+        return { members, available };
+      };
+      const uninstall = installSeparator(sash, {
+        axis: 'y',
+        direction: -1,
+        layout: () => { const { members, index } = at(); return paneOf(members, index) ?? { open: false, size: 0, min: 0, max: 0 }; },
+        onPreview: (size) => { if (size === null) layout(section.parentElement!, kept.current); else place(size); },
+        onResize: (size) => {
+          const placed = place(size);
+          if (!placed || placed.available <= 0) return;
+          const open = placed.members.filter((member) => member.open);
+          const heights = open.map(heightOf);
+          heights[heights.length - 1] += placed.available - heights.reduce((sum, height) => sum + height, 0);
+          commitRef.current(Object.fromEntries(open.map(({ key }, index) => [key, roundShare(heights[index] / placed.available)])));
+        },
+      });
+      const reset = () => {
+        const { pair } = at();
+        if (pair) commitRef.current({ [pair.above.key]: undefined, [pair.below.key]: undefined });
+      };
+      sash.addEventListener('dblclick', reset);
+      return () => { uninstall(); sash.removeEventListener('dblclick', reset); };
+    },
+  }), []);
   useLayoutEffect(() => {
     const node = stack.current!;
-    const update = () => layout(node);
+    const update = () => layout(node, kept.current);
     const sizes = new ResizeObserver(update);
     const sections = new MutationObserver(update);
     const observe = () => {
@@ -204,8 +362,8 @@ export function SectionStack({ children, className }: { children: ReactNode; cla
       for (const section of node.children) {
         sections.observe(section, { childList: true, attributes: true, attributeFilter: ['data-open'] });
         for (const part of section.children) {
-          const body = part instanceof HTMLElement && part.dataset.sectionBody !== undefined;
-          const measured = body ? part.firstElementChild : part;
+          if (!(part instanceof HTMLElement) || part.dataset.sectionSash !== undefined) continue;
+          const measured = part.dataset.sectionBody !== undefined ? part.firstElementChild : part;
           if (measured) sizes.observe(measured);
         }
       }
@@ -216,5 +374,8 @@ export function SectionStack({ children, className }: { children: ReactNode; cla
     update();
     return () => { sizes.disconnect(); sections.disconnect(); stackChildren.disconnect(); };
   }, []);
-  return <div ref={stack} data-section-stack className={clsx('flex h-full min-h-0 flex-col overflow-hidden', className)}>{children}</div>;
+  useLayoutEffect(() => { layout(stack.current!, shares); }, [shares]);
+  return <Stack.Provider value={sashes}>
+    <div ref={stack} data-section-stack className={clsx('flex h-full min-h-0 flex-col overflow-hidden', className)}>{children}</div>
+  </Stack.Provider>;
 }

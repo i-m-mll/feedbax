@@ -1851,7 +1851,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
           }} />
       </div>}
     </div> : null,
-    drawer: model && <Drawer>
+    drawer: model && <Drawer sections={sections}>
       {editTopology && <LibraryList sections={sections} section="model.library" name={studioName('library')} searchName="searchLibrary"
         state={studioReadState('library', registryQuery.data, registryQuery.error, () => { void registryQuery.refetch(); })}
         items={libraryItems} selected={libraryItem?.id} carried={componentCarry}

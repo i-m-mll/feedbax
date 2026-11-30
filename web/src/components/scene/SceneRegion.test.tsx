@@ -18,7 +18,7 @@ beforeEach(() => {
   });
 });
 
-const sections: DrawerSections = { isOpen: (_, initially = true) => initially, setOpen: () => {} };
+const sections: DrawerSections = { isOpen: (_, initially = true) => initially, setOpen: () => {}, shares: {}, changeShares: () => {} };
 
 function element(id: string, layer: SceneLayer, shape: SceneElement['shape']): SceneElement {
   const address: ElementAddress = { document: 'arm', address: { composites: ['mechanics'], element: { kind: 'component', id } } };

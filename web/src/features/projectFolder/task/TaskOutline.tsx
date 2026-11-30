@@ -27,7 +27,7 @@ export function TaskOutline({ sections, groups, selected, select }: {
   selected?: { readonly group: OutlineGroup; readonly id: string };
   select(group: OutlineGroup, id: string): void;
 }) {
-  return <Drawer>
+  return <Drawer sections={sections}>
     {groupOrder.map((group) => {
       const entries = groups[group];
       if (!entries?.length) return null;
