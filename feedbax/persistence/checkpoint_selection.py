@@ -13,7 +13,7 @@ from feedbax.contracts.effective_success import (
     RequestObject, exact_model_checkpoint_input, read_success_request,
 )
 from feedbax.contracts.request_refs import BatchMember, RequestId
-from feedbax.persistence.completion import CompletionFileError, verify_completion_files
+from feedbax.persistence.completion import CompletionFileError, completion_checkpoint, verify_completion_files
 
 
 @dataclass(frozen=True)
@@ -85,29 +85,21 @@ def verify_selected_publication(
     publication: dict,
     *,
     attempt: str,
-    project: str,
     request: str,
-    root: str,
+    root: Path,
     binding_sha256: str,
 ) -> dict:
     try:
-        checkpoint = publication["checkpoint"]
-        from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
-
-        pointer = CheckpointLatestPointer.model_validate(checkpoint["pointer"])
-        update = checkpoint["completed_updates"]
         product = publication["checkpoint_product"]
+        pointer = completion_checkpoint(root, product["checkpoint"]).pointer
+        update = pointer.completed_updates
         if (
             publication["key"] != f"checkpoint:{update}"
             or pointer.run_id != attempt
             or pointer.completed_updates != update
-            or checkpoint["checkpoint_root"] != str(PurePosixPath(root) / "checkpoints" / attempt)
-            or product["manifest_root"] != root
             or product["producer_job_id"] != attempt
-            or product["project_id"] != project
             or product["request_id"] != request
             or product["binding_sha256"] != binding_sha256
-            or product["checkpoint"] != checkpoint
         ):
             raise CompletionFileError(
                 "Publication differs from the exact admitted checkpoint subject."
@@ -120,7 +112,7 @@ def verify_selected_publication(
             != pointer.manifest_sha256
         ):
             raise CompletionFileError("Publication lacks its exact binding or transaction bytes.")
-        verify_completion_files(product, checkpoint_model=True)
+        verify_completion_files(root, product, checkpoint_model=True)
         return product
     except (KeyError, TypeError, ValueError) as error:
         raise CompletionFileError(f"Invalid selected checkpoint publication: {error}") from error
@@ -140,11 +132,11 @@ def selected_coordinates(selection: dict) -> tuple[int, ...]:
     return tuple(update for update in requested if update not in missing)
 
 
-def verify_dependency_files(binding: dict) -> None:
+def verify_dependency_files(root: Path, binding: dict) -> None:
     try:
         if "checkpoint_selection" not in binding:
             completion = binding["completion"]
-            verify_completion_files(completion, checkpoint_model=completion["request_id"].startswith("train:"))
+            verify_completion_files(root, completion, checkpoint_model=completion["request_id"].startswith("train:"))
             return
         selection = binding["checkpoint_selection"]
         requested = finite_coordinates(selection["requested"])
@@ -172,7 +164,7 @@ def verify_dependency_files(binding: dict) -> None:
                 ))
             ):
                 raise CompletionFileError("Malformed checkpoint coverage closure.")
-            verify_completion_files(product)
+            verify_completion_files(root, product)
         for coordinate, product in zip(available, selection["members"], strict=True):
             if (
                 product["checkpoint"]["completed_updates"] != coordinate
@@ -183,7 +175,7 @@ def verify_dependency_files(binding: dict) -> None:
                 raise CompletionFileError(
                     "Selected checkpoint does not belong to its exact lineage."
                 )
-            verify_completion_files(product, checkpoint_model=True)
+            verify_completion_files(root, product, checkpoint_model=True)
     except CompletionFileError:
         raise
     except (KeyError, TypeError, ValueError) as error:

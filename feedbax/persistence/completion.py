@@ -14,7 +14,9 @@ from feedbax._secure_fs import (
     open_existing_file,
 )
 from feedbax.contracts.artifact_custody import ContentObjectRef
+from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
 from feedbax.contracts.strict_json import strict_json_loads
+from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, content_object_relative_path
 from feedbax.persistence.store_damage import require_sound
 
@@ -50,13 +52,22 @@ def train_source_slots(launch: dict) -> frozenset[str] | None:
     return frozenset({"model", "extra"} if policy.state == "preserve" else {"model"})
 
 
-def _checkpoint_slot_paths(binding: dict) -> dict[str, Path]:
-    from feedbax.contracts.method_checkpoint import CheckpointLatestPointer, MethodCheckpointManifest, method_checkpoint_extra_path
+def completion_checkpoint(root: Path, checkpoint: dict) -> PublishedTrainingCheckpoint:
+    from feedbax.persistence.canonical_train import train_attempt_path
 
-    root = Path(binding["manifest_root"])
-    checkpoint = binding["checkpoint"]
-    pointer = CheckpointLatestPointer.model_validate(checkpoint["pointer"])
-    manifest = Path(checkpoint["checkpoint_root"]) / pointer.manifest_relative_path
+    pointer = CheckpointLatestPointer.model_validate(checkpoint)
+    return PublishedTrainingCheckpoint(
+        checkpoint_root=train_attempt_path(root, pointer.run_id),
+        completed_updates=pointer.completed_updates, pointer=pointer,
+    )
+
+
+def _checkpoint_slot_paths(root: Path, binding: dict) -> dict[str, Path]:
+    from feedbax.contracts.method_checkpoint import MethodCheckpointManifest, method_checkpoint_extra_path
+
+    checkpoint = completion_checkpoint(root, binding["checkpoint"])
+    pointer = checkpoint.pointer
+    manifest = checkpoint.checkpoint_root / pointer.manifest_relative_path
     with completion_file(root, manifest.relative_to(root).as_posix()) as (stream, _):
         data = stream.read()
     if hashlib.sha256(data).hexdigest() != pointer.manifest_sha256:
@@ -109,16 +120,15 @@ def completion_file(root: Path, relative: str) -> Iterator[tuple[BinaryIO, int]]
 
 
 def verify_completion_files(
-    binding: dict, *, train_slots: frozenset[str] | None = None, checkpoint_model: bool = False,
+    root: Path, binding: dict, *, train_slots: frozenset[str] | None = None, checkpoint_model: bool = False,
 ) -> None:
     """Rehash the producer-attested immutable byte closure before delivery."""
     try:
-        root = Path(binding["manifest_root"])
         files = binding["files"]
         if not root.is_absolute() or not isinstance(files, list) or not files:
             raise CompletionFileError("Completion requires an absolute root and file evidence.")
         store = ImmutableArtifactBlobProvider(root)
-        slots = _checkpoint_slot_paths(binding) if checkpoint_model or train_slots is not None else {}
+        slots = _checkpoint_slot_paths(root, binding) if checkpoint_model or train_slots is not None else {}
         selected = train_slots if train_slots is not None else frozenset({"model"})
         ignored = {
             path.as_posix() for name, path in slots.items()

@@ -3,63 +3,17 @@
 import json
 from collections.abc import Callable
 from pathlib import Path
-from typing import Annotated, Literal
 
 from fastapi import FastAPI, HTTPException
-from pydantic import Field, FiniteFloat, JsonValue
+from pydantic import JsonValue
 
-from feedbax.contracts.base import StrictModel
-from feedbax.contracts.model_address import ModelElementId
 from feedbax.contracts.project_inputs import ProjectName
+from feedbax.contracts.window_arrangement import WindowArrangement
 from feedbax.desktop.control import _read_private_json, _read_private_json_value, write_private_json
 from feedbax.project_folder import ProjectFolderLocation
 
 _MAX_BYTES = 128 * 1024
 _MAX_WINDOW_SESSION_BYTES = 1024 * 1024
-type _Slot = Literal["primary", "secondary"]
-type _View = Literal[
-    "runs", "model", "task", "objective", "training", "scene", "results", "analysis", "figures", "document",
-]
-
-
-class _ModelPath(StrictModel):
-    document: ProjectName
-    path: list[ModelElementId]
-
-
-class _Pin(StrictModel):
-    stepId: str
-    runId: str | None = None
-
-
-class _RunAddress(StrictModel):
-    stepId: str
-    runId: str
-
-
-class WindowArrangement(StrictModel):
-    mode: Literal["map", "both", "details"]
-    primaryView: _View
-    secondaryView: _View | None
-    mapDrawerOpen: bool
-    detailsDrawerOpen: bool
-    inspectorOpen: bool
-    mapHeight: FiniteFloat = Field(gt=0)
-    mapDrawerWidth: FiniteFloat = Field(gt=0)
-    detailsDrawerWidth: FiniteFloat = Field(gt=0)
-    inspectorWidth: FiniteFloat = Field(gt=0)
-    secondaryWidth: FiniteFloat = Field(gt=0)
-    modelPaths: dict[_Slot, _ModelPath] = Field(default_factory=dict)
-    sections: dict[str, bool] = Field(default_factory=dict)
-    sectionShares: dict[str, Annotated[FiniteFloat, Field(gt=0, le=1)]] = Field(default_factory=dict)
-    pins: dict[_Slot, _Pin] = Field(default_factory=dict)
-    stepId: str | None = None
-    focus: _RunAddress | None = None
-    clock: dict[str, JsonValue] | None = None
-    sceneAxes: Literal[False] | None = None
-    timeUnit: Literal["steps"] | None = None
-
-
 def _legacy_bindings(settings: Path, alias: str) -> list[object]:
     bindings = []
     try:

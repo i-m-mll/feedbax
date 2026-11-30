@@ -41,15 +41,17 @@ def test_shared_fixture_matches_the_route_bytes_and_roundtrips_float32(tmp_path)
     ], origin=segments[0]["start_exclusive"])
     arrays = None
 
-    def read(*, project, job_id, intervals):
+    def read(*, store, job_id, intervals):
         nonlocal arrays
-        assert project == "projection"
-        arrays = metric_interval_history(store, history, job_id=job_id, intervals=intervals)
+        arrays = metric_interval_history(ImmutableArtifactBlobProvider(store), history, job_id=job_id, intervals=intervals)
         return arrays
 
     app = FastAPI()
     app.include_router(router)
     app.state.job_service = SimpleNamespace(read_train_metric_history=read)
+    app.state.project_folders = SimpleNamespace(
+        read_authored_snapshot=lambda _project, **_scope: SimpleNamespace(store_path=tmp_path),
+    )
     client = TestClient(app)
     endpoint = f"/api/jobs/{fixture['reply']['job_id']}/training-metrics"
     response = client.get(endpoint, params={"project": "projection", "intervals": fixture["intervals"]})

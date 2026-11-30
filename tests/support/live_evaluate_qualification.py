@@ -40,7 +40,8 @@ def install():
     def append_timed(events, kind, data, **kwargs):
         append(events, kind, data, **kwargs)
         if kind in {"publication", "evaluation_point"}:
-            update = data["checkpoint"]["completed_updates"]
+            checkpoint = data["checkpoint_product"]["checkpoint"] if kind == "publication" else data["checkpoint"]
+            update = checkpoint["completed_updates"]
             now = perf_counter_ns()
             point_completed[update] = now
             if kind == "publication":

@@ -354,9 +354,13 @@ def train_metric_history(
     project: Annotated[str, Query(min_length=1)],
     intervals: Annotated[int, Query(ge=1, le=MAX_TRAIN_METRIC_INTERVALS)],
     request: Request,
+    response: Response,
 ) -> Response:
     try:
-        history = _jobs(request).read_train_metric_history(project=project, job_id=job_id, intervals=intervals)
+        store = _project_response(response, lambda: request.app.state.project_folders.read_authored_snapshot(
+            project, revision=None,
+        ).store_path)
+        history = _jobs(request).read_train_metric_history(store=store, job_id=job_id, intervals=intervals)
         return Response(orjson.dumps(history, option=orjson.OPT_SERIALIZE_NUMPY), media_type="application/json")
     except JobNotFound as exc:
         raise HTTPException(404, detail="No completed Train metric history for this attempt.") from exc

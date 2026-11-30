@@ -8,6 +8,7 @@ from datetime import timedelta
 from hashlib import sha256
 import json
 import re
+import shutil
 import sys
 
 import numpy as np
@@ -27,7 +28,7 @@ from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.studio_figure import FigureProduct
 from feedbax.jobs import JobService, plan_attempt_key
 from feedbax.examples import load_shipped_projects
-from feedbax.host import AdmissionItem
+from feedbax.host import AdmissionItem, HostError
 from feedbax.host.light_jobs import dataset_member
 from feedbax.host.store import Store
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -329,7 +330,7 @@ def test_run_uses_the_exact_checkpoint_a_stopped_train_holds(host, tmp_path, mon
     ))
     assert evaluated["state"] == "succeeded", evaluated["outcome"]
     (member,) = evaluated["edges"][0]["binding"]["checkpoint_selection"]["members"]
-    assert member["checkpoint"] == stopped["outcome"]["checkpoint"]
+    assert member["checkpoint"] == stopped["outcome"]["checkpoint"]["pointer"]
 
     training["n_batches"] = 7
     redefined = service.read(project, revision=save().revision)
@@ -338,7 +339,7 @@ def test_run_uses_the_exact_checkpoint_a_stopped_train_holds(host, tmp_path, mon
     assert not new_edge.settled
 
 
-def test_run_on_a_report_starts_the_confirmed_chain_once(host, tmp_path, monkeypatch):
+def test_run_on_a_report_starts_the_confirmed_chain_once(host, private_hosts, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
@@ -419,6 +420,72 @@ def test_run_on_a_report_starts_the_confirmed_chain_once(host, tmp_path, monkeyp
         for item in items[3:]:
             job = wait_until(lambda: job_row(host, item["job_id"], "succeeded") or job_row(host, item["job_id"], "failed"))
             assert job["state"] == "succeeded", job["outcome"]
+
+    shared = projects / "reaching" / "results"
+    project_a = folders.open("reaching").snapshot.project_id
+    forbidden = (str(shared).encode(), project_a.encode())
+    store_id = ImmutableArtifactBlobProvider(shared).store_id.encode()
+    leaks = []
+    for file in shared.rglob("*"):
+        if file.is_file():
+            data = file.read_bytes()
+            disallowed = forbidden if file == shared / "store.json" else (*forbidden, store_id)
+            if any(value in data for value in disallowed):
+                leaks.append(file.relative_to(shared))
+    assert not leaks, leaks
+    for job in host.jobs(project=project_a):
+        if completion := (job.get("outcome") or {}).get("completion"):
+            assert all(value not in json.dumps(completion).encode() for value in forbidden), job["id"]
+
+    copy = tmp_path / "other-folders" / "reaching"
+    shutil.copytree(projects / "reaching", copy, ignore=shutil.ignore_patterns("results"))
+    moved = copy / "results"
+    shared.rename(moved)
+    host_b = private_hosts / "reader"
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host_b))
+    with TestClient(create_app(projects_dir=copy.parent, automatic_run="off")) as client:
+        plan_response = client.get(path, params={"revision": revision, "window_map": True})
+        assert plan_response.status_code == 200, plan_response.text
+        window = plan_response.json()["window_map"]
+        assert {row["key"]["step"]: row["status"] for row in window["rows"]} == {
+            "train": "succeeded", "baseline": "succeeded", "analyze": "succeeded", "report": "succeeded",
+        }
+        assert not host_b.exists()
+        response = client.post(path, json={**body, "revision": revision, "token": token("shared-store")})
+        assert response.status_code == 202, response.text
+        assert [item["disposition"] for item in response.json()["items"]] == ["reused"] * 6
+        new_host = client.app.state.job_service.host
+        assert new_host.jobs() == []
+
+        definition["steps"]["baseline"]["base"]["inline"]["params"]["seed"] += 1
+        moved_folders = client.app.state.project_folders
+        _save_project(moved_folders, "reaching", Project.model_validate(definition))
+        new_revision = moved_folders.open("reaching").snapshot.revision
+        response = client.post(path, json={
+            "revision": new_revision, "token": token("evaluate-moved-store"), "run_keys": [key("baseline")],
+        })
+        assert response.status_code == 202, response.text
+        new_evaluate = next(item for item in response.json()["items"] if item["run_key"] == plan_attempt_key(
+            RunKey("default", "baseline", "default"),
+        ))
+        assert new_evaluate["disposition"] == "admitted"
+        evaluated = wait_until(lambda: (
+            job_row(new_host, new_evaluate["job_id"], "succeeded") or job_row(new_host, new_evaluate["job_id"], "failed")
+        ))
+        assert evaluated["state"] == "succeeded", evaluated["outcome"]
+        assert {job["request"].partition(":")[0] for job in new_host.jobs()} == {"evaluate"}
+        view = SuccessView(ImmutableArtifactBlobProvider(moved))
+        (bound,) = view.read_attempt(evaluated["id"]).receipt.inputs["subject"]
+        assert bound.evaluation_subject.terminal_receipt == view.authored_ref(request_ids[0])
+
+    original_train = next(job for job in host.jobs(project=project_a) if job["request"] == request_ids[0])
+    assert ImmutableArtifactBlobProvider(shared).store_id.encode() != store_id
+    with pytest.raises(HostError) as error:
+        host.checkpoint_for_export(
+            job_id=original_train["id"], project=project_a, manifest_root=str(shared),
+            update=original_train["progress"]["completed_updates"],
+        )
+    assert error.value.code == "checkpoint_unavailable"
 
 
 

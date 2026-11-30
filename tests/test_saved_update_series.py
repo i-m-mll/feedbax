@@ -337,5 +337,5 @@ def test_completed_resume_settles_gaps_while_its_parent_remains_resumable(host, 
         member["publication_cursor"] for member in selection["members"]
     ]
     assert [point.checkpoint.transaction_root_sha256 for point in curve.points] == [
-        member["checkpoint"]["pointer"]["transaction_root_sha256"] for member in selection["members"]
+        member["checkpoint"]["transaction_root_sha256"] for member in selection["members"]
     ]

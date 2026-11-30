@@ -13,7 +13,7 @@ from feedbax.contracts.jobs import JobError, StudioEvaluationCheckpointGap
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_refs import Sha256
 from feedbax.contracts.rollout import ResolvedRolloutMember
-from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
+from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
 
 LIVE_EVALUATE_POINT = "evaluation_point"
 EVALUATE_DRIVER = DriverIdentity(name="evaluate.rollout", revision=3479529567574847)
@@ -65,12 +65,12 @@ class FailedEvaluationPoint(StrictModel):
 
 class LiveEvaluationPoint(StrictModel):
     evaluation_job_id: str
-    checkpoint: PublishedTrainingCheckpoint
+    checkpoint: CheckpointLatestPointer
     result: Annotated[ScoredEvaluationPoint | FailedEvaluationPoint, Field(discriminator="status")]
 
     @property
     def root_id(self) -> str:
-        return live_point_root_id(self.evaluation_job_id, self.checkpoint.pointer.transaction_id)
+        return live_point_root_id(self.evaluation_job_id, self.checkpoint.transaction_id)
 
 
 

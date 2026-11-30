@@ -407,10 +407,12 @@ export function ProjectWindow({
   useLayoutEffect(() => installShortcuts<StudioCommand>(window, {
     commands() {
       const { palette, paletteCommands } = shortcutCommands.current;
-      const all = [palette, ...paletteCommands];
-      if (!document.activeElement?.closest('[data-studio-activity-panel]')) return all;
-      // The activity panel keeps the keys of selection commands from the page, and runs none of them.
-      return all.map((command) => command.selectionScoped ? { ...command, enabled: false, reason: undefined } : command);
+      // A key is a gesture: it is held like any other while the workspace settles, and runs then if its command
+      // applies, so every key is handed on whether or not its command applies now. The activity panel keeps the keys
+      // of selection commands from the page, and runs none of them.
+      const activity = !!document.activeElement?.closest('[data-studio-activity-panel]');
+      return [palette, ...paletteCommands].map((command) => activity && command.selectionScoped
+        ? { ...command, enabled: false, reason: undefined } : { ...command, enabled: true, reason: undefined });
     },
     applies(command, event) {
       if (command.id === 'addComponent' && !(event.target instanceof Element &&
