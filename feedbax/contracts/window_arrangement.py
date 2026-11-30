@@ -93,3 +93,5 @@ class WindowArrangement(StrictModel):
     clock: TrialClock | None = None
     sceneAxes: Literal[False] | None = None
     """Present when the Scene's axes are hidden; they are drawn by default."""
+    timeUnit: Literal["steps"] | None = None
+    """Present when read-only times are shown in steps; they are shown in seconds by default."""

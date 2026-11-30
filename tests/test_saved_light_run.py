@@ -1590,7 +1590,7 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(host, tmp_path, m
         product = FigureProduct.model_validate_json(speed.content)
         assert len({trace["line"]["color"] for trace in speed.json()["data"]}) == 2
         assert product.layout.meta.panels["speed"].model_dump(exclude_none=True) == {
-            "time": {}, "x_axis": "x", "y_axis": "y",
+            "time": {}, "time_title": "Time", "x_axis": "x", "y_axis": "y",
         }
         assert [run.model_dump() for run in product.layout.meta.runs["speed"]] == [
             {"job_id": by_request[request]["id"], "request_id": request}
