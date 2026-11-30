@@ -8,7 +8,7 @@ from graphlib import CycleError, TopologicalSorter
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from pydantic import JsonValue, ValidationError
+from pydantic import BaseModel, JsonValue, ValidationError
 
 from feedbax.application.stored_regions import compose_document
 from feedbax.contracts.analysis_document import (
@@ -24,6 +24,9 @@ from feedbax.contracts.analysis_document import (
 )
 from feedbax.contracts.base import validation_failures
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
+from feedbax.contracts.dataset_readers import (
+    DatasetInputNames, DatasetReader, OmittedDatasetField, OperationReads, check_omitted_fields, reader_fields,
+)
 from feedbax.contracts.figure_document import (
     STORED_FIGURE_DOCUMENT_SCHEMA_ID,
     PLOTLY_FIGURE_ROLE,
@@ -38,7 +41,7 @@ from feedbax.contracts.figure_document import (
     VariableBinding,
 )
 from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, replica_coordinate
-from feedbax.contracts.member_stack import MEMBER, labelled_members, shared_dataset_port, stack_layout
+from feedbax.contracts.member_stack import MEMBER, OmittedField, labelled_members, shared_dataset_port, stack_layout
 from feedbax.contracts.operation import (
     DatasetInputPort, DatasetOutputPort, DatasetPort, ModelPort, OperationDefinition, WholeDimensions,
     operation_input_port, require_dataset_fields, require_dataset_port,
@@ -147,6 +150,15 @@ class _ElementIssue(ValueError):
 type _Entries = tuple[SweepInputMember, ...]
 
 
+@dataclass(frozen=True)
+class _DatasetInput:
+    bindings: tuple[PlannedInput, ...]
+    port: DatasetPort
+    entries: _Entries
+    sources: Mapping[str, DatasetPort]
+    omitted: Mapping[str, OmittedField]
+
+
 def _fields(entries: _Entries, path: str) -> dict[str, FieldDescriptor]:
     try:
         return stack_layout(entries).fields() if entries else {}
@@ -217,6 +229,7 @@ class DatasetStepSource:
     name: LabelName
     ports: Mapping[str, DatasetPort]
     step_label: str
+    field_labels: Mapping[str, str]
 
 
 class _Lowerer:
@@ -258,7 +271,7 @@ class _Lowerer:
         for name, declaration in self.declarations.items():
             if isinstance(declaration, AnalyzeDatasetInput):
                 try:
-                    _, inputs[name], _ = self._input(StepInput(input=name), f"inputs.{name}")
+                    inputs[name] = self._input(StepInput(input=name), f"inputs.{name}").port
                 except _ElementIssue:
                     # The step input's own diagnostics explain a binding which does not resolve.
                     continue
@@ -266,7 +279,7 @@ class _Lowerer:
         for name, requests in self.elements.items():
             for product in requests[0].datasets:
                 try:
-                    _, port, _ = self._input(OperationDataset(element=name, product=product), f"{name}.{product}")
+                    port = self._input(OperationDataset(element=name, product=product), f"{name}.{product}").port
                 except _ElementIssue:
                     # An operation may run even when its datasets cannot be read as one stack.
                     continue
@@ -325,7 +338,7 @@ class _Lowerer:
         self,
         source: DatasetSource,
         path: str,
-    ) -> tuple[tuple[PlannedInput, ...], DatasetPort, _Entries]:
+    ) -> _DatasetInput:
         """The bindings of a dataset input, its port, and the labelled entries the stacked dataset holds."""
         if isinstance(source, OperationDataset):
             requests = None if source.unresolved else self.elements.get(source.element)
@@ -375,12 +388,15 @@ class _Lowerer:
 
     def _stacked_input(
         self, inputs: tuple[PlannedInput, ...], ports: Sequence[DatasetPort], path: str,
-    ) -> tuple[tuple[PlannedInput, ...], DatasetPort, _Entries]:
-        port, _ = shared_dataset_port(ports)
+    ) -> _DatasetInput:
+        port, omitted = shared_dataset_port(ports)
         if len(port.schema_ids) != 1:
             raise _ElementIssue(path, "Selected datasets must use the same dataset schema.")
         entries = self._entries(inputs, path)
-        return inputs, port.model_copy(update={"coordinates": _fields(entries, path) | port.coordinates}), entries
+        return _DatasetInput(
+            inputs, port.model_copy(update={"coordinates": _fields(entries, path) | port.coordinates}), entries,
+            {binding.member.key: source for binding, source in zip(inputs, ports, strict=True)}, omitted,
+        )
 
     def _entries(self, inputs: tuple[PlannedInput, ...], path: str) -> _Entries:
         """The labelled entries of a stack of bindings, as ``stack_dataset_members`` lays them out at run time.
@@ -413,7 +429,7 @@ class _Lowerer:
 
     def _operation_outputs(
         self, inputs: tuple[PlannedInput, ...], path: str,
-    ) -> tuple[tuple[PlannedInput, ...], DatasetPort, _Entries]:
+    ) -> _DatasetInput:
         """Operation outputs read by a wire or by a role, stacked flat by their labels."""
         ports = []
         for binding in inputs:
@@ -445,12 +461,9 @@ class _Lowerer:
         self,
         sources: Mapping[str, DatasetSource],
         roles: set[str],
-    ) -> tuple[dict[str, tuple[PlannedInput, ...]], dict[str, DatasetPort]]:
+    ) -> dict[str, _DatasetInput]:
         self._check_roles(sources, roles)
-        inputs, schemas = {}, {}
-        for role in sorted(roles):
-            inputs[role], schemas[role], _ = self._input(sources[role], f"inputs.{role}")
-        return inputs, schemas
+        return {role: self._input(sources[role], f"inputs.{role}") for role in sorted(roles)}
 
     @staticmethod
     def _check_roles(sources: Mapping[str, DatasetSource], roles: set[str]) -> None:
@@ -485,6 +498,59 @@ class _Lowerer:
                 names.setdefault(MEMBER, {}).setdefault(binding.member.key, name)
         return names
 
+    def _check_reads(
+        self, reader: DatasetReader, role: str, source: _DatasetInput,
+    ) -> None:
+        if source.omitted:
+            check_omitted_fields(
+                reader, role, source.port.dimensions, source.omitted,
+                [binding.member.key for binding in source.bindings],
+                self._dataset_input_names(role, source.bindings),
+            )
+
+    def _has_unpublished_reads(
+        self, reader: DatasetReader, role: str, source: _DatasetInput,
+    ) -> bool:
+        """Rollout descriptors publish additional fields when the worker has the result."""
+        if not any(
+            binding.producer in self.datasets
+            and isinstance(self.datasets[binding.producer].spec, EvaluationRequestSpec)
+            for binding in source.bindings if binding.producer is not None
+        ):
+            return False
+        fields = source.port.variables.keys() | source.port.coordinates.keys()
+        return any(name not in fields for _, name in reader_fields(reader, role, source.port.dimensions))
+
+    def _dataset_input_names(
+        self, role: str, bindings: tuple[PlannedInput, ...], names: LabelNames | None = None,
+    ) -> DatasetInputNames:
+        """Use the names already projected by Plan when a stack needs to identify members."""
+        names = self._names({role: bindings}) if names is None else names
+        members = names.get(MEMBER, {})
+        shown = {}
+        fields = {}
+        for binding in bindings:
+            key = binding.member.key
+            if binding.producer is not None and (source := self.datasets.get(binding.producer)) is not None:
+                for field, label in source.field_labels.items():
+                    fields.setdefault(field, label)
+                reference = binding.member.reference
+                if isinstance(reference, ProductRef) and (port := source.ports.get(reference.role)) is not None:
+                    for name, descriptor in (*port.variables.items(), *port.coordinates.items()):
+                        if descriptor.label is not None:
+                            fields.setdefault(name, descriptor.label)
+            if key in members:
+                shown[key] = members[key].printed
+            elif (element := self._producer(binding)) is not None:
+                mapped = [
+                    named.printed for label, value in element.mapped.items()
+                    if (named := names.get(label, {}).get(value.value_id)) is not None
+                ]
+                shown[key] = " · ".join(mapped) or LabelName(key, element.label, kind="element").printed
+            else:
+                shown[key] = binding.named.get("source", LabelName(key, kind="row")).printed
+        return DatasetInputNames(members=shown, fields=fields)
+
     def _record(
         self,
         name: str,
@@ -518,6 +584,10 @@ class _Lowerer:
             MappingProxyType(dict(mapped)),
             entries,
             label,
+            input_names=MappingProxyType({
+                role: self._dataset_input_names(role, bindings, names if len(inputs) == 1 else None)
+                for role, bindings in inputs.items()
+            }),
         ))
         self.encoded.append(encoded)
 
@@ -621,6 +691,34 @@ class _Lowerer:
             outputs[role] = fitted.with_replicate_axis(replica) if replica is not None else fitted
         return outputs
 
+    def _operation_shape(
+        self, definition: OperationDefinition, params: BaseModel,
+        inputs: Mapping[str, tuple[PlannedInput, ...]], datasets: Mapping[str, _DatasetInput],
+    ) -> tuple[dict[str, DatasetPort], _Entries]:
+        """Check one invocation's actual inputs and derive its output port and carried entries."""
+        schemas = {}
+        entries = {}
+        for role, source in datasets.items():
+            path = f"inputs.{role}"
+            expected = definition.inputs[role]
+            assert isinstance(expected, DatasetInputPort)
+            bindings = inputs[role]
+            if bindings != source.bindings:
+                source = self._stacked_input(bindings, [source.sources[item.member.key] for item in bindings], path)
+            self._check_reads(OperationReads(expected, params), role, source)
+            schemas[role] = source.port
+            entries[role] = source.entries
+            operation_output = any(binding.producer_element is not None for binding in bindings)
+            try:
+                fitted = require_dataset_port(source.port, expected, fields=operation_output)
+                if operation_output:
+                    for parameter, requirement in expected.for_dimensions(fitted.dimensions).selected_variables.items():
+                        require_dataset_fields(fitted.variables, {getattr(params, parameter): requirement})
+            except ValueError as error:
+                raise _ElementIssue(path, str(error)) from error
+        outputs = self._operation_ports(definition, inputs, schemas)
+        return outputs, _carried(entries, outputs)
+
     def operation(self, name: str, element: OperationElement) -> None:
         path = f"payload.operations.{name}"
         try:
@@ -639,25 +737,15 @@ class _Lowerer:
             definition = registered.value.definition
             self._check_roles(element.inputs, set(definition.inputs))
             inputs = {}
-            entries: dict[str, _Entries] = {}
-            schemas = {}
+            datasets = {}
             for role, expected in definition.inputs.items():
                 source = element.inputs[role]
                 wire_path = f"inputs.{role}"
                 if not isinstance(expected, DatasetPort):
                     inputs[role] = self._step_input(source, expected.kind, wire_path)
                     continue
-                inputs[role], actual, entries[role] = self._input(source, wire_path)
-                schemas[role] = actual
-                operation_output = any(binding.producer_element is not None for binding in inputs[role])
-                try:
-                    fitted = require_dataset_port(actual, expected, fields=operation_output)
-                    if operation_output:
-                        for parameter, requirement in expected.for_dimensions(fitted.dimensions).selected_variables.items():
-                            require_dataset_fields(fitted.variables, {getattr(params, parameter): requirement})
-                except ValueError as error:
-                    raise _ElementIssue(wire_path, str(error)) from error
-            outputs = self._operation_ports(definition, inputs, schemas)
+                datasets[role] = self._input(source, wire_path)
+                inputs[role] = datasets[role].bindings
             ports = {role: port for role, port in definition.inputs.items() if isinstance(port, DatasetInputPort)}
             groups = {
                 role: grouped for role, port in ports.items()
@@ -666,10 +754,8 @@ class _Lowerer:
             names = self._names(inputs)
             spec = AnalysisRequestSpec(analysis_type=registered.key, params=params.model_dump(mode="json"))
             if not groups:
-                self._record(
-                    name, spec, inputs, outputs, element.label, names,
-                    entries=_carried(entries, outputs),
-                )
+                outputs, entries = self._operation_shape(definition, params, inputs, datasets)
+                self._record(name, spec, inputs, outputs, element.label, names, entries=entries)
                 return
             requests = []
             for combination in self._paired(groups, "inputs"):
@@ -683,14 +769,12 @@ class _Lowerer:
                     if role in combination else bindings
                     for role, bindings in inputs.items()
                 }
-                inner = _carried(
-                    {role: self._entries(request[role], f"inputs.{role}") for role in entries}, outputs,
-                )
-                requests.append((mapped, request, inner))
+                outputs, inner = self._operation_shape(definition, params, request, datasets)
+                requests.append((mapped, request, outputs, inner))
             members = _member_ids([mapped for mapped, *_ in requests], names)
             if len(set(members)) != len(requests):
                 raise _ElementIssue("inputs", "Mapped requests repeat one combination of labels.")
-            for member, (mapped, request, inner) in zip(members, requests, strict=True):
+            for member, (mapped, request, outputs, inner) in zip(members, requests, strict=True):
                 self._record(
                     name, spec, request, outputs, element.label, names,
                     member=member, mapped=mapped, entries=inner,
@@ -699,6 +783,8 @@ class _Lowerer:
             self.problem(
                 f"{path}.{error.path}" if error.path else path, str(error), name, code=ResolutionCode.BAD_REFERENCE
             )
+        except OmittedDatasetField as error:
+            self.problem(f"{path}.{error.path}", str(error), name)
         except ValueError as error:
             self.problem(path, str(error), name)
 
@@ -706,16 +792,18 @@ class _Lowerer:
         path = f"payload.views.{name}"
         ((role, source),) = element.inputs.items()
         try:
-            bindings, schema, entries = self._input(source, f"inputs.{role}")
+            dataset = self._input(source, f"inputs.{role}")
         except _ElementIssue as error:
             self.problem(f"{path}.{error.path}", str(error), name, code=ResolutionCode.BAD_REFERENCE)
             return
         table = TableDocument(dataset=role, **element.table.model_dump())
-        inputs = {role: bindings}
+        inputs = {role: dataset.bindings}
         try:
-            stacked = tuple(stack_layout(entries).dimensions) if entries else ()
-            validate_table_bindings(table, schema, stacked=stacked)
-        except TableBindingError as error:
+            self._check_reads(table, role, dataset)
+            if not self._has_unpublished_reads(table, role, dataset):
+                stacked = tuple(stack_layout(dataset.entries).dimensions) if dataset.entries else ()
+                validate_table_bindings(table, dataset.port, stacked=stacked)
+        except (TableBindingError, OmittedDatasetField) as error:
             self.problem(f"{path}.table.{error.path}", str(error), name)
             return
         self._record(
@@ -770,14 +858,18 @@ class _Lowerer:
             return
         self.figures[name] = figure
         try:
-            inputs, schemas = self._inputs(element.inputs, set(figure.data))
+            datasets = self._inputs(element.inputs, set(figure.data))
         except _ElementIssue as error:
             self.problem(
                 f"{path}.{error.path}", str(error), name, code=ResolutionCode.BAD_REFERENCE
             )
             return
         try:
-            validate_figure_bindings(figure, schemas)
+            for role, dataset in datasets.items():
+                self._check_reads(figure, role, dataset)
+            if not any(self._has_unpublished_reads(figure, role, dataset) for role, dataset in datasets.items()):
+                validate_figure_bindings(figure, {role: dataset.port for role, dataset in datasets.items()})
+            inputs = {role: dataset.bindings for role, dataset in datasets.items()}
             self._record(
                 name,
                 RenderRequestSpec(document=figure),
@@ -786,7 +878,7 @@ class _Lowerer:
                 element.label,
                 self._names(inputs),
             )
-        except FigureBindingError as error:
+        except (FigureBindingError, OmittedDatasetField) as error:
             self.problem(f"{figure_path}.{error.path}", str(error), name)
         except ValueError as error:
             self.problem(figure_path, str(error), name)

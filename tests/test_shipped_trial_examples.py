@@ -11,7 +11,7 @@ import numpy as np
 from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
-from feedbax.contracts.project import RootDocument
+from feedbax.contracts.project import Project, RootDocument
 from feedbax.planner.project_plan import ElementKey, RunKey, compile_project
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
@@ -157,6 +157,63 @@ def test_shipped_trial_examples_plan_train_and_score_validation(tmp_path):
                 [[.4, -.05], [-.21126046, .43746396], [.2117449, -.44091574], [.7, -.05], [.4, .2], [.7, .2]],
                 rtol=0, atol=1e-6,
             )
+
+
+def test_set_signal_omission_points_to_the_figure_binding_and_operation_parameter():
+    data = load_shipped_projects()["point-mass-set-campaign"].model_dump(mode="json", by_alias=True, exclude_unset=True)
+    del data["steps"]["kick-analysis"]["inputs"]["states"]["where"]
+    drift = data["documents"]["command-kicks"]["payload"]["entries"]["drift"]
+    drift["label"] = "Constant drift test"
+    drift["task_variables"]["bias"]["label"] = "Drift signal test"
+    registries = new_application_registry_bundle()
+
+    def campaign():
+        return compile_project(
+            Project.model_validate(data), components=registries.components, functions=registries.expression_functions,
+            python_tasks=registries.python_tasks, training_methods=registries.training_methods,
+            operations=registries.operations,
+        )
+
+    original = campaign()
+    assert not original.diagnostics
+    producer = next(run for run in original.runs if run.key.step == "kick-check" and run.axis_keys["kick"] == "drift")
+    (field,) = (name for name, descriptor in producer.dataset_port.variables.items() if descriptor.label == "Drift signal test")
+    analysis = data["documents"]["kick-analysis"]["payload"]
+    analysis["operations"]["drift-only"] = analysis["operations"]["aligned"] | {
+        "label": "Uses the drift signal", "params": analysis["operations"]["aligned"]["params"] | {"velocity": field},
+    }
+    analysis["views"]["drift-trace"] = {
+        "label": "Drift trace",
+        "inputs": {"states": {"input": "states"}},
+        "figure": {
+            "data": ["states"], "layout": {"panel": {"row": 1, "col": 1}},
+            "layers": {"drift": {"mark": "line", "role": "states", "panel": "panel",
+                                "encode": {"x": "transition_start", "y": field}}},
+        },
+    }
+    analysis["views"]["runtime-trace"] = analysis["views"]["drift-trace"] | {
+        "label": "Reads the recorded variable",
+        "figure": {
+            "data": ["states"], "layout": {"panel": {"row": 1, "col": 1}},
+            "layers": {"bias": {"mark": "line", "role": "states", "panel": "panel",
+                               "encode": {"x": "transition_start", "y": "/v1/task/variable/bias"}}},
+        },
+    }
+
+    broken = campaign()
+
+    assert {problem.path for problem in broken.diagnostics} == {
+        "payload.operations.drift-only.params.velocity", "payload.views.drift-trace.figure.layers.drift.encode.y",
+    }
+    assert len(broken.diagnostics) == 2
+    assert ElementKey(RunKey("default", "kick-analysis", "default"), "runtime-trace") in broken.elements
+    for problem in broken.diagnostics:
+        assert "Drift signal test" in problem.detail
+        assert all(label in problem.detail for label in (
+            "Command pulse x Minus", "Command pulse x Plus", "Command pulse y Minus", "Command pulse y Plus",
+        ))
+        assert "Constant drift test" not in problem.detail
+        assert "kick=" not in problem.detail and field.rsplit("/", 1)[-1] not in problem.detail
 
 
 def test_shipped_kick_report_binds_one_table_to_the_four_command_pulses():

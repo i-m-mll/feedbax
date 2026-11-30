@@ -56,7 +56,7 @@ def rollout_coordinates(update_axis: UpdateAxis | None) -> dict[str, FieldDescri
 def rollout_dataset_port(
     signals: Iterable[ScopedValue | Signal], schema: str, update_axis: UpdateAxis | None,
     *, model_states: Sequence[RetainedStateField] = (), replicate: FieldDescriptor | None = None,
-    signal_labels: Mapping[str, str] | None = None,
+    signal_labels: Mapping[str, str | None] | None = None,
 ) -> DatasetPort:
     leading = rollout_leading(update_axis)
     fields = {}

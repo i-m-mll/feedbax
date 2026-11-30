@@ -1002,6 +1002,7 @@ class JobService(PlanJobReader):
             }
         payload = LightDelivery(
             report_figure_names=report_figure_names,
+            input_names=dict(node.input_names) if isinstance(node, PlannedElement) else {},
             project_id=project, manifest_root=Path(store.root), request=store_request(store, encoded), excluded=excluded,
             declaration=AdmittedDeclaration.of(operation) if operation is not None else None,
         )

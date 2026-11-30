@@ -18,6 +18,7 @@ from feedbax.contracts.artifact_custody import (
 )
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetProductRef
+from feedbax.contracts.dataset_readers import DatasetInputNames
 from feedbax.contracts.effective_success import (
     Bindings,
     BoundMember,
@@ -91,6 +92,8 @@ class LightDelivery(StrictModel):
     """The admitted operation or synthesis method; a Figure or Report delivery has none."""
     report_figure_names: dict[str, dict[str, FigureTaskNames]] = Field(default_factory=dict, exclude_if=lambda value: not value)
     """Current Task display names by Report figure role and Figure data role."""
+    input_names: dict[str, DatasetInputNames] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """Current printed names by dataset role, for reader diagnostics."""
 
     @field_validator("manifest_root")
     @classmethod

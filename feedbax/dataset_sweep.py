@@ -10,6 +10,7 @@ from pydantic import JsonValue
 
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import DatasetDescriptor, FieldDescriptor
+from feedbax.contracts.dataset_readers import DatasetInputNames, DatasetReader, check_omitted_fields
 from feedbax.contracts.member_stack import MEMBER, MemberFields, StackLayout, shared_member_fields, stack_layout
 from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputMember
 from feedbax.dataset import Dataset, Variable
@@ -109,6 +110,7 @@ def _stacked(field: FieldDescriptor, members: Sequence[FieldDescriptor], axes: t
 
 def stack_dataset_members(
     inputs: Sequence[tuple[SweepInputMember, Dataset]],
+    *, read: tuple[DatasetReader, str, DatasetInputNames] | None = None,
 ) -> Dataset:
     """Stack the fields held alike by every member along their labels, without reading variables.
 
@@ -135,6 +137,11 @@ def stack_dataset_members(
     ])
     kept_dims = {dim for field in (*common.variables.values(), *common.coordinates.values()) for dim in field.dims}
     dataset_dims = {name: size for name, size in base.dimensions.items() if name in kept_dims}
+    if read is not None and common.omitted:
+        reader, role, names = read
+        check_omitted_fields(
+            reader, role, kept_dims | dimensions.keys(), common.omitted, [member.key for member in members], names,
+        )
 
     attrs = {}
     for name in dict.fromkeys(name for descriptor in descriptors for name in descriptor.attrs):
