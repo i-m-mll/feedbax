@@ -138,8 +138,16 @@ class RegisteredOperation:
         if output.schema_ids == "input":
             assert output.carries is not None
             require_restricted_output(inputs[output.carries], resolved)
-        elif resolved.schema_ids != output.schema_ids or resolved.variables.keys() != output.variables.keys():
-            raise TypeError("resolved output must keep the operation's declared schema and variable names")
+        else:
+            if resolved.schema_ids != output.schema_ids or resolved.variables.keys() != output.variables.keys():
+                raise TypeError("resolved output must keep the operation's declared schema and variable names")
+            fields = resolved.variables | resolved.coordinates
+            for name, declared in (output.variables | output.coordinates).items():
+                fitted = fields.get(name)
+                if declared.dtype is None and (fitted is None or fitted.dtype is None):
+                    raise TypeError(f"resolved output field {name!r} must declare its dtype")
+                if declared.dtype is not None and fitted is not None and fitted.dtype != declared.dtype:
+                    raise TypeError(f"resolved output field {name!r} must preserve its declared dtype")
         return output.model_copy(update={
             "schema_ids": resolved.schema_ids, "variables": resolved.variables, "coordinates": resolved.coordinates,
             "optional_dimensions": resolved.optional_dimensions, "singleton_dimensions": resolved.singleton_dimensions,
