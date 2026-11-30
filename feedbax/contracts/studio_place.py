@@ -98,7 +98,7 @@ class StudioAnalysisPlace(StrictModel):
     element: str
     name: str
     field: Pointer | None = Field(default=None, exclude_if=lambda value: value is None)
-    """Pointer within the named element, such as /params/ddof, /inputs/states or /table/columns/0/value."""
+    """Pointer within the named element, such as /params/ddof or /figure/layers/bounds/select/member."""
 
 
 class StudioInputPlace(StrictModel):
@@ -170,7 +170,7 @@ def definition_place(
         relative = parts[3:] if (
             len(parts) > 3 and parts[0] == "payload" and parts[1] in ("operations", "views") and parts[2] == element
         ) else parts
-        field = pointer(relative) if len(relative) > 1 and relative[0] in ("params", "inputs", "table") else None
+        field = pointer(relative) if len(relative) > 1 and relative[0] in ("params", "inputs", "table", "figure") else None
         return StudioAnalysisPlace(part="analysis", element=element, name=element_name or element, field=field)
     if parts[:1] == ("inputs",) and len(parts) > 1:
         role, rest = parts[1], parts[2:]

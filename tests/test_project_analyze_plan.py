@@ -719,6 +719,54 @@ def test_element_aliases_share_identity_and_refusals_name_the_authored_element()
     assert set(refused.elements) == {ElementKey(_KEY, "align"), ElementKey(_KEY, "alias")}
 
 
+def test_figure_plans_stacked_member_keys_and_refuses_a_display_name_at_selection(host, tmp_path, monkeypatch):
+    project = _project()
+    project.steps["other"] = Step.model_validate(managed_evaluation_step("train") | {"label": "Other rollout"})
+    project.steps["analyze"].inputs["states"] = [StepReference(step="baseline"), StepReference(step="other")]
+    profile = project.documents["velocity-analysis"].payload["views"]["profile"]
+    profile["inputs"]["summary"] = {"input": "states"}
+    layers = project.documents["velocity-figure"].payload["layers"]
+    layers["bounds"] = {
+        "mark": "line", "role": "summary", "panel": "velocity", "group": ["member", "trial"],
+        "select": {"member": "baseline/default", "checkpoint": {"index": 0}},
+        "encode": {"x": "state_time", "y": {
+            "variable": "/v1/model/state/plant/effector~1position", "select": {"xy": "x"},
+        }}, "style": {"label": "{member}"},
+    }
+    operations = _operations()
+    plan = compile_project(project, operations=operations)
+    assert not plan.diagnostics
+    analyzed = plan.row(_KEY)
+    assert isinstance(analyzed, PlannedAnalyzeRun)
+    states = analyzed.dataset_inputs["states"]
+    assert states.coordinates["member"].inline_values == ("baseline/default", "other/default")
+    assert states.value_labels["member"] == {"baseline/default": "Baseline", "other/default": "Other rollout"}
+    assert _decode(plan, "profile").spec.names["member"] == states.value_labels["member"]
+
+    layers["bounds"]["select"]["member"] = "Baseline"
+    refused = compile_project(project, operations=operations)
+    assert ElementKey(_KEY, "profile") not in refused.elements
+    (problem,) = refused.diagnostics
+    assert problem.path == "payload.views.profile.figure.layers.bounds.select.member"
+    assert "Member" in problem.detail
+    for name, content in dump_text_project(project, ProjectConfiguration(project="reach", store="results")).items():
+        path = tmp_path / "reach" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    url = "/api/projects/reach"
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        revision = client.get(url).json()["revision"]
+        catalog = client.post(f"{url}/authoring/analyze", json={
+            "revision": revision, "key": {"variant": "default", "step": "analyze", "row": "default"},
+        })
+        assert catalog.status_code == 200, catalog.text
+        body = catalog.json()
+        assert body["states"]["value_labels"]["member"] == states.value_labels["member"]
+        (refusal,) = body["problems"]
+        assert refusal["place"]["field"] == "/figure/layers/bounds/select/member"
+
+
 def test_figure_binding_fails_closed():
     project = _project()
     operations = _operations()

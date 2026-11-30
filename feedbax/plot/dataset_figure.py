@@ -26,6 +26,7 @@ from feedbax.contracts.figure_document import (
     FigureBindingError,
     FigureDocument,
     FigureLayer,
+    IndexSelection,
     LineLayer,
     LineDash,
     LINE_DASH_STYLES,
@@ -36,12 +37,16 @@ from feedbax.contracts.figure_document import (
     TrajectoryLayer,
     VariableBinding,
     color_encoding,
+    coordinate_dimension,
     dash_binding_error,
     dash_coordinate,
     dash_encoding,
+    empty_coordinate_selection,
     figure_group_order,
+    matches_coordinate_value,
     ordinal_key,
     position_encodings,
+    stack_coordinate_selections,
     validate_figure_bindings,
 )
 from feedbax.contracts.member_stack import MEMBER
@@ -90,6 +95,7 @@ def _layer_groups(
 ) -> Iterator[Group]:
     member = source.descriptor.coords.get(MEMBER)
     coordinates = tuple(name for name in layer.group if name != MEMBER)
+    stack, remaining = stack_coordinate_selections(layer.select, source.descriptor.coords)
 
     def groups(positions, fixed):
         ordered = figure_group_order(
@@ -98,16 +104,37 @@ def _layer_groups(
         )
         return _groups(source, tuple(name for name, _ in ordered), positions, fixed)
 
-    if MEMBER not in layer.group or member is None or not member.dims:
+    if member is None or not (stack or MEMBER in layer.group and member.dims):
         for group, positions in groups(select_positions(source, layer.select, {}, {}), {}):
             yield group, positions, {}
         return
 
-    for indices, value in np.ndenumerate(source.read(MEMBER)):
-        fixed = dict(zip(member.dims, indices, strict=True))
-        positions = select_positions(source, layer.select, {dim: (index,) for dim, index in fixed.items()}, fixed)
+    members = [
+        (dict(zip(member.dims, indices, strict=True)), str(value))
+        for indices, value in np.ndenumerate(source.read(MEMBER))
+    ]
+    for name, choice in stack.items():
+        field = source.descriptor.coords[name]
+        if isinstance(choice, IndexSelection):
+            dimension = coordinate_dimension(field, source.descriptor.dimensions)
+            assert dimension is not None  # validated before rendering
+            members = [(fixed, key) for fixed, key in members if fixed[dimension] == choice.index]
+        else:
+            values = source.read(name)
+
+            def matches(fixed: Mapping[str, int]) -> bool:
+                value = values[tuple(fixed[dim] for dim in field.dims)]
+                return matches_coordinate_value(value.item() if isinstance(value, np.generic) else value, choice)
+
+            members = [(fixed, key) for fixed, key in members if matches(fixed)]
+        if not members:
+            raise empty_coordinate_selection(f"layers.{layer.name}.select.{name}", name, field)
+
+    for fixed, value in members:
+        positions = select_positions(source, remaining, {dim: (index,) for dim, index in fixed.items()}, fixed)
+        member_group = {MEMBER: value} if MEMBER in layer.group else {}
         for group, positions in groups(positions, fixed):
-            yield {MEMBER: str(value)} | group, positions, fixed
+            yield member_group | group, positions, fixed
 
 
 @dataclass(frozen=True)

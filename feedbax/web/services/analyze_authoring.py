@@ -12,6 +12,7 @@ from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.figure_document import FigureDocument, FigureTemplateRef, StoredFigureDocument, StoredSpanLayer, VariableBinding, validate_figure_bindings
 from feedbax.contracts.jobs import StudioProjectWindowMapProblem
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
+from feedbax.contracts.member_stack import MEMBER
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
 from feedbax.contracts.operation import (
@@ -596,6 +597,7 @@ def _states_port(
     return states.model_copy(update={
         "coordinates": coordinates,
         "singleton_dimensions": planned.singleton_dimensions,
+        "value_labels": planned.value_labels,
     })
 
 
@@ -698,7 +700,7 @@ def analyze_authoring(
             problem for problem in plan.diagnostics
             if (problem.variant, problem.step, problem.row) == (key.variant, key.step, key.row)
             and problem.element is not None
-            and path_parts(problem.path)[3:4] in (("params",), ("inputs",), ("table",))
+            and path_parts(problem.path)[3:4] in (("params",), ("inputs",), ("table",), ("figure",))
         )
         choices = setting_choices(
             analysis, registry, row,
@@ -706,11 +708,14 @@ def analyze_authoring(
         ) if analysis is not None and row is not None else {}
     except (JobConflict, JobNotFound, KeyError, ValueError) as error:
         raise ProjectFolderInvalid(diagnostic_detail(error)) from error
+    planned_states = row.dataset_inputs.get("states") if row is not None and states_available else None
+    member = planned_states.coordinates.get(MEMBER) if planned_states is not None else None
+    stack = planned_states if member is not None and member.dims else None
     return StudioAnalyzeAuthoring(
         revision=snapshot.revision,
         document=saved_document,
         operations=definitions,
-        states=states,
+        states=states or stack,
         operation_outputs={
             name: {role: DatasetOutputPort.model_validate(port, from_attributes=True) for role, port in ports.items()}
             for name, ports in row.dataset_outputs.items()

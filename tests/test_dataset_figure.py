@@ -510,6 +510,33 @@ def test_error_bounds_that_exclude_their_point_are_refused():
         render(document, {"summary": values})
 
 
+def test_two_layers_select_distinct_stack_members_by_key_through_a_rename():
+    data = stack_dataset_members([
+        (
+            SweepInputMember(key, {"method": SweepCoordinate(key)}),
+            Dataset.from_arrays({"y": Variable(np.array(values), ("sample",))}, coords={
+                "x": Variable(np.array([0, 1]), ("sample",)),
+            }),
+        )
+        for key, values in (("discrete/default", [2, 3]), ("continuous/default", [7, 9]))
+    ])
+    document = FigureDocument.model_validate({
+        "data": ["paths"], "layout": [{"name": "profile", "row": 1, "col": 1}],
+        "layers": [
+            {"name": name, "role": "paths", "panel": "profile", "mark": "line", "group": ["member"],
+             "select": {"member": key}, "encode": {"x": "x", "y": "y"}, "style": {"label": "{member}"}}
+            for name, key in (("continuous", "continuous/default"), ("discrete", "discrete/default"))
+        ],
+    })
+    names = {"member": {"discrete/default": "Discrete", "continuous/default": "Continuous"}}
+    drawn = render(document, {"paths": data}, names=names)
+    assert [(trace.name, list(trace.y)) for trace in drawn.data] == [("Continuous", [7, 9]), ("Discrete", [2, 3])]
+
+    names["member"]["discrete/default"] = "Pulse"
+    renamed = render(document, {"paths": data}, names=names)
+    assert [(trace.name, list(trace.y)) for trace in renamed.data] == [("Continuous", [7, 9]), ("Pulse", [2, 3])]
+
+
 def test_trajectory_scales_preserve_spatial_samples_and_group_values():
     hand = np.array([[[0, 0], [1, 2], [2, 5]], [[0, 0], [2, 2], [3, 6]]])
     pca = np.array([[[0, 1, 2], [3, 4, 5], [6, 7, 8]], [[10, 20, 30], [9, 8, 7], [5, 3, 1]]])
