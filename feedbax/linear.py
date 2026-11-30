@@ -975,11 +975,25 @@ def _lower(model: PreparedTrialExecution, controller: ModelAddress):
     ref = signals[_REFERENCE].reshape((steps, -1))
     if not _agree(ref, ref[0]):
         raise _Refused("Linear synthesis needs a reference fixed within each trial.", cut.reference_address)
+    observed_ports = {trace.selector for trace in execution.observations if trace.kind != "state_path"}
+    direct_operands = tuple(
+        (operand, source) for operand, source in execution.observation_origins if source in observed_ports
+    )
     for index in range(3):
         px, pu = jax.random.split(jax.random.fold_in(key, index))
         x_delta = jax.random.normal(px, xs.shape, dtype=xs.dtype)
-        u_delta = jax.random.normal(pu, values.shape, dtype=values.dtype).at[:, m:].set(0)
+        perturbed = jax.random.normal(pu, values.shape, dtype=values.dtype)
+        u_delta = perturbed.at[:, m:].set(0)
         plus_f, plus = evaluate(x_delta, u_delta)
+        if width > m and direct_operands:
+            _, disturbed = evaluate(x_delta, perturbed)
+            for operand, source in direct_operands:
+                if not _tree_agree(disturbed[source], plus[source]):
+                    signal = ".".join(model.signal_scope.paths[operand])
+                    raise _Refused(
+                        f"Objective signal {signal!r} depends on a disturbance or noise in its own step.",
+                        model.signal_scope.leaves[operand].port,
+                    )
         verify_randomness(x_delta, u_delta, plus_f, plus)
         _, minus = evaluate(-x_delta, -u_delta)
         _, twice = evaluate(2 * x_delta, 2 * u_delta)
@@ -1078,19 +1092,14 @@ def _reference_maps(
     ref, output, rhs = at_trial(origin)
     if not _agree(output, 0):
         raise _Refused("The measurement has an offset outside the reference equilibrium.", cut.reference_address)
-    centre_constraints = _centre_constraints(cost)
-    cost_rows = len(centre_constraints)
     gradient_scale = _magnitude(cost.Q, cost.Qf, cost.N, cost.R)
-    constraints = jnp.concatenate((
-        centre_constraints,
+    constraints = np.asarray(jnp.concatenate((
+        _centre_constraints(cost),
         jnp.tile(jnp.eye(A.shape[0], dtype=A.dtype) - A, (len(time), 1)),
-    ))
-
-    def agree_constraints(actual, expected, scale):
-        return _agree(actual[:cost_rows], expected[:cost_rows], scale=scale) and _agree(
-            actual[cost_rows:], expected[cost_rows:],
-        )
-
+    )))
+    norms = np.hypot.reduce(constraints, axis=1, initial=0)
+    nonzero = norms != 0
+    equilibrated = constraints[nonzero] / norms[nonzero, None]
     q, n = ref.shape[-1], A.shape[0]
     X = jnp.zeros((n, q), dtype=A.dtype)
     basis = jnp.zeros((q, 0), dtype=A.dtype)
@@ -1110,11 +1119,15 @@ def _reference_maps(
             new_ref, new_output, new_rhs, _ = pinned(g + delta)
             if not _agree(new_ref, ref + ref_jacobian @ delta) or not _agree(new_output, 0):
                 raise _Refused("The reference is not affine in the Task variables.", cut.reference_address)
-            if not agree_constraints(new_rhs, rhs + mixed @ delta, gradient_scale):
+            if not _agree(new_rhs, rhs + mixed @ delta, scale=gradient_scale):
                 raise _Refused("The Objective or equilibrium centre is not affine in the Task variables.", path=("objective",))
         G = np.asarray(ref_jacobian[0])
-        C, *_ = np.linalg.lstsq(np.asarray(constraints), np.asarray(mixed), rcond=None)
-        if not agree_constraints(constraints @ C, mixed, _magnitude(mixed[:cost_rows])):
+        mixed = np.asarray(mixed)
+        right_hand_side = mixed[nonzero] / norms[nonzero, None]
+        C, *_ = np.linalg.lstsq(equilibrated, right_hand_side, rcond=None)
+        if not _agree(mixed[~nonzero], 0, scale=gradient_scale) or not _agree(
+            equilibrated @ C, right_hand_side,
+        ):
             raise _Refused("The Task variables move the Objective centre outside the plant equilibrium.", path=("objective",))
         orthogonal, singular, right = np.linalg.svd(G, full_matrices=False)
         rank = int(np.sum(singular > singular[0] * max(G.shape) * np.finfo(G.dtype).eps))
@@ -1131,7 +1144,10 @@ def _reference_maps(
             raise _Refused(f"The reference does not carry the Objective centre's Task variable {name!r}.", cut.reference_address)
         basis = jnp.asarray(identified, dtype=A.dtype)
     centre = X @ ref[0]
-    if not agree_constraints(constraints @ centre, rhs, gradient_scale):
+    rhs = np.asarray(rhs)
+    if not _agree(rhs[~nonzero], 0, scale=gradient_scale) or not _agree(
+        equilibrated @ np.asarray(centre), rhs[nonzero] / norms[nonzero],
+    ):
         raise _Refused("The reference is not an equilibrium the Objective is centred on.", cut.reference_address)
     shifted = replace(
         cost,
