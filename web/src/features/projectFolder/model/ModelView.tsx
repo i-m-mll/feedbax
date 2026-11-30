@@ -1744,7 +1744,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     : component && selection ? componentInspector(selection, component)
     : attachment && selection ? attachmentInspector(selection, attachment)
     : ownerAddress ? ownerInspector(ownerAddress)
-    : <Inspector name={currentPath.length && owner && 'name' in owner ? String(owner.name) : labelOf(saved.project.documents, model.id)}
+    : <Inspector name={resolved?.entries.at(-1)?.name ?? labelOf(saved.project.documents, model.id)}
       type={currentPath.length ? undefined : studioName('model')}>
       {fieldRegion}
       {fields(projectedFields.length ? [] : modelFields(model.value,
