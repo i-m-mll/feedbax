@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from functools import cache
 from itertools import pairwise
 from operator import attrgetter
 
@@ -16,12 +17,12 @@ from feedbax.builtins.mechanics.linear_state_space import LinearStateSpacePlant
 from feedbax.compiler.acausal_compiler import compile_acausal_authoring_report
 from feedbax.compiler.linear_state_geometry import LinearStatePoint, linear_state_point, linear_state_points
 from feedbax.compiler.model_anchors import geometry_address, portable_model_anchors
-from feedbax.compiler.model_document import lower_planar_scene_interior
+from feedbax.compiler.model_document import inspect_model_signals, lower_planar_scene_interior, named_physical_elements
 from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.domain import DomainDiagnostic
 from feedbax.contracts.model_address import ComponentElement, ModelAddress
 from feedbax.contracts.model_document import (
-    CompositeComponent, GraphInterior, LeafComponent, ModelDocument,
+    CompositeComponent, GraphInterior, LeafComponent, ModelDocument, PhysicalInterior,
 )
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
 from feedbax.contracts.project import Project
@@ -36,7 +37,8 @@ from feedbax.contracts.studio_scene import (
     ScenePlanarGeometry,
     ScenePoint,
     ScenePointGeometry,
-    SceneGeometryElement, SceneRecordedElement, ScenePose,
+    SceneGeometryCannotBeBuilt, SceneGeometryElement, SceneGeometryMessage, SceneModelProblemCause,
+    ScenePose, SceneRecordedElement, SceneStateNotRetained,
     ScenePlanned, ScenePlannedRequest, SceneRecorded, SceneRecordedRequest, SceneRest, SceneRestRequest,
     StudioSceneDrawn, StudioSceneGeometryFrame,
 )
@@ -64,27 +66,24 @@ def _read_model(project: Project, document_id: str, registry: ComponentRegistry)
 def _compile_planar(
     model: ModelDocument,
     path: tuple[str, ...],
+    interior: PhysicalInterior,
     registry: ComponentRegistry,
-) -> tuple[CompiledPhysicalModel | None, list[DomainDiagnostic]]:
+) -> tuple[CompiledPhysicalModel | None, str | None]:
     try:
         graph = lower_planar_scene_interior(model, path, registry)
         report = compile_acausal_authoring_report(
             graph, node_path=list(path), component_registry=registry,
+            element_names=dict(named_physical_elements(interior)),
         )
-        if report.status == "error":
-            return None, [item for item in report.diagnostics if item.severity == "error"]
-        return compile_planar_model(graph), []
-    except ValueError as exc:
-        return None, [DomainDiagnostic(code="scene.invalid_model", message=str(exc))]
-    except ModuleNotFoundError as exc:
-        if exc.name != "mujoco":
+        if issue := next((item for item in report.diagnostics if item.severity == "error"), None):
+            return None, issue.problem_detail()
+        return compile_planar_model(graph), None
+    except ValueError as error:
+        return None, str(error)
+    except ModuleNotFoundError as error:
+        if error.name != "mujoco":
             raise
-        return None, [
-            DomainDiagnostic(
-                code="scene.mujoco_unavailable",
-                message="Planar Scene geometry requires the Feedbax MuJoCo extra.",
-            )
-        ]
+        return None, "Planar Scene geometry requires the Feedbax MuJoCo extra."
 
 
 def _component_address(path: tuple[str, ...]) -> ModelAddress:
@@ -378,29 +377,52 @@ def prepare_scene_geometry(
     document_id: str,
     request: SceneRestRequest | ScenePlannedRequest | SceneRecordedRequest,
     registry: ComponentRegistry,
-    *, planned: ScenePose | None = None,
+    *, planned: ScenePose | None = None, planned_failure: str | None = None,
 ) -> StudioSceneDrawn:
     """Project the same addressed elements into every frame of the Scene."""
     model = _read_model(project, document_id, registry)
-    mechanisms: list[tuple[SceneGeometryElement, MechanismPose]] = []
+    mechanisms: list[tuple[SceneGeometryElement, MechanismPose | None]] = []
+
+    @cache
+    def model_problems():
+        return inspect_model_signals(model, registry).problems
+
+    def cannot_build(element: SceneGeometryElement, detail: str) -> SceneGeometryCannotBeBuilt:
+        address = element.address
+        assert isinstance(address.element, ComponentElement)
+        scope = (*address.composites, address.element.id)
+        reference = next((
+            problem.address for problem in model_problems()
+            if problem.reason == detail and (problem.address == address or problem.address.composites[:len(scope)] == scope)
+        ), None)
+        return SceneGeometryCannotBeBuilt(
+            kind="geometry_cannot_be_built",
+            cause=SceneModelProblemCause(kind="model_problem", address=reference) if reference is not None
+            else SceneGeometryMessage(kind="message", message=detail),
+        )
 
     def visit(interior: GraphInterior, scope: tuple[str, ...]) -> None:
         for name, component in interior.components.items():
             path = (*scope, name)
-            if isinstance(component, LeafComponent):
-                pose = _prepare_portable_geometry(component, path, registry)
-            elif isinstance(component.interior, GraphInterior):
-                visit(component.interior, path)
-                continue
-            elif component.interior.physical_domain == "planar_multibody":
-                compiled, problems = _compile_planar(model, path, registry)
-                if compiled is None:
-                    raise ValueError(problems[0].message)
-                pose, _ = _prepare_native_geometry(compiled, path, component)
-            else:
-                continue
-            if pose is not None:
-                mechanisms.append((SceneGeometryElement(address=_component_address(path), name=component.name), pose))
+            element = SceneGeometryElement(address=_component_address(path), name=component.name)
+            pose = None
+            problem = None
+            try:
+                if isinstance(component, LeafComponent):
+                    pose = _prepare_portable_geometry(component, path, registry)
+                elif isinstance(component.interior, GraphInterior):
+                    visit(component.interior, path)
+                    continue
+                elif component.interior.physical_domain == "planar_multibody":
+                    compiled, problem = _compile_planar(model, path, component.interior, registry)
+                    if compiled is not None:
+                        pose, _ = _prepare_native_geometry(compiled, path, component)
+            except ValueError as error:
+                problem = str(error)
+            if problem is not None:
+                element = element.model_copy(update={"diagnostic": cannot_build(element, problem)})
+            if pose is not None or element.diagnostic is not None:
+                mechanisms.append((element, pose))
 
     visit(model.interior, ())
 
@@ -409,40 +431,43 @@ def prepare_scene_geometry(
         frame.geometry[element.address.to_text()] = geometry
         frame.anchors.extend(anchors)
 
-    if not isinstance(request, SceneRecordedRequest):
-        frame = StudioSceneGeometryFrame(geometry={})
-        if isinstance(request, ScenePlannedRequest) and planned is None:
-            raise ValueError("The planned trial has no reset pose.")
-        for element, pose in mechanisms:
-            try:
-                put(frame, element, pose(planned))
-            except _MissingState as error:
-                raise ValueError(f"The planned trial has no value for {task_start(model, error.address).name}.") from error
-        elements = [element for element, _ in mechanisms]
-        if isinstance(request, ScenePlannedRequest):
-            return ScenePlanned(kind="planned", elements=elements, frame=frame)
-        return SceneRest(kind="rest", elements=elements, frame=frame)
-
-    frames = [StudioSceneGeometryFrame(geometry={}) for _ in request.poses]
-    initial = StudioSceneGeometryFrame(geometry={}) if request.initial_pose is not None else None
-    elements = []
+    recorded = request if isinstance(request, SceneRecordedRequest) else None
+    values = recorded.poses if recorded is not None else (planned,)
+    frames = [StudioSceneGeometryFrame(geometry={}) for _ in values]
+    initial = StudioSceneGeometryFrame(geometry={}) if recorded and recorded.initial_pose is not None else None
+    elements: list[SceneGeometryElement] = []
     for element, pose in mechanisms:
-        diagnostic = None
-        try:
-            samples = [pose(values) for values in request.poses]
-        except _MissingState as error:
-            label = task_start(model, error.address).name
-            diagnostic = DomainDiagnostic(
-                code="scene.state_not_retained", severity="info",
-                message=f"{label} was not retained for this trial.",
-            )
+        diagnostic = element.diagnostic
+        if pose is not None and diagnostic is None:
+            try:
+                if isinstance(request, ScenePlannedRequest) and planned is None:
+                    raise ValueError(planned_failure or "The planned trial has no reset pose.")
+                samples = [pose(sample) for sample in values]
+            except _MissingState as error:
+                label = task_start(model, error.address).name
+                if recorded is not None:
+                    diagnostic = SceneStateNotRetained(
+                        kind="state_not_retained", message=f"{label} was not retained for this trial.",
+                    )
+                else:
+                    diagnostic = cannot_build(element, f"The planned trial has no value for {label}.")
+            except ValueError as error:
+                diagnostic = cannot_build(element, str(error))
+            else:
+                for frame, sample in zip(frames, samples, strict=True):
+                    put(frame, element, sample)
+                if initial is not None:
+                    try:
+                        put(initial, element, pose(recorded.initial_pose))
+                    except _MissingState:
+                        pass
+        if recorded is not None:
+            elements.append(SceneRecordedElement(address=element.address, name=element.name, diagnostic=diagnostic))
         else:
-            for frame, sample in zip(frames, samples, strict=True):
-                put(frame, element, sample)
-            if initial is not None:
-                try:
-                    put(initial, element, pose(request.initial_pose))
-                except _MissingState:
-                    pass
-        elements.append(SceneRecordedElement(address=element.address, name=element.name, diagnostic=diagnostic))
-    return SceneRecorded(kind="recorded", elements=elements, frames=frames, initial=initial)
+            elements.append(element.model_copy(update={"diagnostic": diagnostic}))
+
+    if isinstance(request, SceneRecordedRequest):
+        return SceneRecorded(kind="recorded", elements=elements, frames=frames, initial=initial)
+    if isinstance(request, ScenePlannedRequest):
+        return ScenePlanned(kind="planned", elements=elements, frame=frames[0])
+    return SceneRest(kind="rest", elements=elements, frame=frames[0])
