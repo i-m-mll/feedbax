@@ -14,3 +14,12 @@ Every file Feedbax writes states each fact once, in the form its author gave it.
 - An expression is stored as text.
 
 Compactness does not move work into a rollout, a training step or a keystroke. A new document kind registers a fixture with the harness.
+
+## Studio interface
+
+- The interface carries no explanatory prose and no banners.
+- Studio never shows a key. Every name is a label.
+- A Problem or refusal is stated once, on the object it is about. Other places point to it.
+- Text from an exception or a validator does not reach the interface unconverted.
+- An item shown only on hover takes no layout space.
+- The Inspector is never blank.
