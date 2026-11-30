@@ -7,7 +7,10 @@ import pytest
 
 from feedbax.analysis.operation_inputs import sample_operation_task
 from feedbax.application.composition import load_application
-from feedbax.builtins.linear_operations import LinearizeParameters, linearize as analyze_linearize
+from feedbax.builtins.dynamics_operations import FixedPointParameters, fixed_points
+from feedbax.builtins.linear_operations import (
+    LinearizeFixedPointsParameters, LinearizeParameters, linearize as analyze_linearize, linearize_fixed_points,
+)
 from feedbax.compiler.model_edit import apply_model_edit
 from feedbax.compiler.model_ports import ModelRegistryPorts
 from feedbax.contracts.expression_values import Level, ScopedValue, ValueType
@@ -37,7 +40,7 @@ def _port(owner, port, direction):
     })
 
 
-def _pair(delayed, *, grouped=False, objective=None):
+def _pair(delayed, *, grouped=False, objective=None, noise_sd=None):
     def wire(a, b, attachments=()):
         def end(value):
             owner, name = value.split(".")
@@ -57,6 +60,14 @@ def _pair(delayed, *, grouped=False, objective=None):
     )}
     parts["plant"]["revision"] = 3
     wires = {"drive": wire("inputs.command", "plant.force"), "observe": wire("plant.state", "outputs.position")}
+    if noise_sd is not None:
+        parts["plant"]["fields"]["A"] = (-5 * np.eye(4)).tolist()
+        parts |= {"noise": component("RandomSample", sd=noise_sd, shape=[2]), "sum": component("Sum")}
+        wires |= {
+            "drive": wire("inputs.command", "sum.in_0"),
+            "random-drive": wire("noise.output", "sum.in_1"),
+            "actuate": wire("sum.output", "plant.force"),
+        }
     if delayed:
         parts |= {"split": component("Split", sizes=[2, 2]), "sum": component("Sum")}
         wires |= {
@@ -136,6 +147,34 @@ def test_linearize_authored_plant_and_delay(delayed, grouped):
     np.testing.assert_allclose(result.C, expected_a[:4], atol=1e-15, rtol=0)
     np.testing.assert_allclose(result.D, B, atol=1e-15, rtol=0)
     assert result.A.dtype == np.dtype("float64")
+
+
+def test_equilibrium_operations_remove_model_noise_from_the_candidates_and_the_map():
+    """A loaded noise scale or a change of seed cannot move the deterministic equilibrium."""
+    results = []
+    with jax.enable_x64(True):
+        for scale, seed in ((0.0, 5), (0.8, 5), (0.8, 19)):
+            pair = _pair(False, noise_sd=scale)
+            assert isinstance(pair, PreparedTrialExecution), pair
+            model = pair.executable.graph
+            task = sample_operation_task(pair, seed=seed)
+            roots = fixed_points(model, task, FixedPointParameters(
+                transition=4, seed=seed, loss_tolerance=1e-12,
+            ))
+            assert roots.data("accepted")[0, 0]
+            linear = linearize_fixed_points(model, task, roots, LinearizeFixedPointsParameters(
+                inputs=(_port("inputs", "command", "input"),),
+                outputs=(_port("outputs", "position", "output"),),
+            ))
+            point = 2 * (B @ [.2, -.3])
+            np.testing.assert_allclose(roots.data("fixed_points")[0, 0], point, atol=5e-6, rtol=0)
+            np.testing.assert_allclose(linear.data("A")[0, 0], .5 * np.eye(4), atol=1e-15, rtol=0)
+            np.testing.assert_allclose(linear.data("nominal_output")[0, 0], point, atol=5e-6, rtol=0)
+            results.append((roots.data("fixed_points"), linear.data("nominal_output")))
+
+    for noisy in results[1:]:
+        for actual, expected in zip(noisy, results[0], strict=True):
+            np.testing.assert_array_equal(actual, expected)
 
 
 def test_opening_replaces_the_nominal_driver_at_the_authored_target():
