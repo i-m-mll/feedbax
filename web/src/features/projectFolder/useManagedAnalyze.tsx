@@ -23,7 +23,7 @@ import { LibraryList, type LibraryItem } from '@/features/projectWindow/LibraryL
 import { bindStudioCommand } from '@/features/projectWindow/studioCommands';
 import {
   AnalysisDocumentSchema, type AnalysisDocument, type InputBinding, type JsonPrimitive, type JsonValue, type OperationElement,
-  type ParamSchema, type PresentationPosition, type StudioAnalyzeAuthoring, type StudioAnalyzeChange, type StudioAnalyzeDeclare, type StudioProjectSnapshot,
+  type ParamSchema, type PresentationPosition, type StudioAnalyzeChange, type StudioAnalyzeDeclare, type StudioProjectSnapshot, type StudioProjectWindowMapProblem,
   type StudioDirectSettingChoices, type StudioSavedTrainKey, type StudioSavedTrainRuns, type SubsetTerms, type TrialMeanSelection,
 } from '@/generated/studioContracts';
 import { authoredPointer } from './authoredEdits';
@@ -44,6 +44,7 @@ import { savedRunId, stepSourceRows } from './projectWindowPlan';
 import { placeElement, placedField, type Reveal } from './projectWindowProblems';
 import { ProblemRow } from '@/features/projectWindow/StudioProblems';
 import { SavedFigureResult } from './SavedLightProducts';
+import { heldBindings, heldPartNames } from './figureNames';
 import { FigureLayers, type FigureMemberEdit } from './FigureLayers';
 import { holdsProducts, OperationProducts } from './OperationProducts';
 import { newTable, SavedTableResult, TableFields, tableHeaders, tablePlaces, type RoleFields } from './TableView';
@@ -138,23 +139,20 @@ export function useManagedAnalyze({
   const [naming, setNaming] = useState<{ scope: string; element: string }>();
   const cursor = useRef<{ scope: string; point: PresentationPosition }>(undefined);
   const { shape: catalogShape, basis } = catalogBasis({ saved, draft }, key?.step);
-  /** The catalog an edit's own review answered with, which describes the document after the edit. */
-  const edited = useRef<{ landed: Promise<string>; value: { shape?: string; review: StudioAnalyzeAuthoring } }>(undefined);
   const authoring = useQuery({
     queryKey: ['studio-analyze', saved.project_id, id, basis],
     queryFn: async ({ signal }) => {
-      const pending = edited.current;
-      if (pending && await pending.landed === basis) return pending.value;
-      return {
-        shape: catalogShape,
-        review: await readStudioAnalyze(saved.project_id, { revision: saved.revision, key: key! }, signal),
-      };
+      const review = await readStudioAnalyze(saved.project_id, { revision: saved.revision, key: key! }, signal);
+      const read = AnalysisDocumentSchema.safeParse(documentPayload(saved.project.documents, saved.composed, review.document));
+      return { run: id, shape: catalogShape, review, analysis: read.success ? read.data : undefined };
     },
     enabled: !!document && !!key && key.variant === projection?.window_map?.variants[0]?.id,
     placeholderData: keepPreviousData,
     staleTime: 30_000,
   });
   const catalog = authoring.data?.review;
+  /** The document the catalog is of, as its revision stores it. */
+  const catalogAnalysis = authoring.data?.analysis;
   /** Whether its commands apply; a gesture made while the workspace is unsettled waits for it. */
   const bindApplies = !!step && wholeStep && !outside;
   const catalogReady = !!catalog && catalog.document === document && authoring.data?.shape === catalogShape;
@@ -230,11 +228,16 @@ export function useManagedAnalyze({
     choose: (id: string) => { choosePick(selection, { kind: 'element', address: { document, element: { kind: 'named', id } } }); },
   } : null, [armed, document, selection]);
   /** The plan's Problems, with those the card's own read adds, such as a states input that reads no Evaluate runs. */
-  const cardProblems = useMemo(() => {
+  const cardProblems = (() => {
     const planned = projection?.window_map?.problems ?? [];
     const seen = new Set(planned.map((problem) => JSON.stringify(problem)));
-    return [...planned, ...(catalog?.problems ?? []).filter((problem) => !seen.has(JSON.stringify(problem)))];
-  }, [projection?.window_map?.problems, catalog?.problems]);
+    const current = (problem: StudioProjectWindowMapProblem) => {
+      const name = placeElement(problem.place);
+      const view = name ? analysis?.views?.[name] : undefined;
+      return !view || isTable(view) || JSON.stringify(view) === JSON.stringify(catalogAnalysis?.views?.[name!]);
+    };
+    return [...planned, ...(catalog?.problems ?? []).filter((problem) => current(problem) && !seen.has(JSON.stringify(problem)))];
+  })();
   const diagnostics = cardProblems.filter((problem) => id &&
     problem.variant === key?.variant && problem.step === key?.step && problem.row === key?.row);
   const planned = new Map(projection?.window_map?.analysis_elements?.filter(({ key }) => savedRunId(key) === id)
@@ -263,7 +266,7 @@ export function useManagedAnalyze({
 
   /**
    * Store `change` of the shown document for the chosen steps, as the service computes it, as one Undo entry, and give
-   * the Service's review of it.
+   * the Service's review of it. The review is of this edit alone: the catalog is read again for the revision it saves.
    */
   async function save(current: StudioProjectSnapshot, label: string, change: StudioAnalyzeChange) {
     if (!key || liveScope.current !== scope) throw new ProjectEditConflictError();
@@ -271,20 +274,12 @@ export function useManagedAnalyze({
       revision: current.revision, key, change, chosen_steps: [...chosen ?? []],
     });
     if (!reviewed.files?.length && !reviewed.created?.length) return reviewed;
-    let land!: (basis: string) => void;
-    edited.current = { landed: new Promise((resolve) => { land = resolve; }), value: { shape: undefined, review: reviewed } };
-    try {
-      const stored = editor.storeEdit(label, { files: reviewed.files ?? [], created: reviewed.created ?? [] }, {
-        reviewedRevision: current.revision,
-      });
-      await editor.flush();
-      const settled = await stored;
-      if (settled.status === 'refused') throw settled.error;
-    } finally {
-      const after = catalogBasis(editor.getSnapshot(), key.step);
-      edited.current.value.shape = after.shape;
-      land(after.basis);
-    }
+    const stored = editor.storeEdit(label, { files: reviewed.files ?? [], created: reviewed.created ?? [] }, {
+      reviewedRevision: current.revision,
+    });
+    await editor.flush();
+    const settled = await stored;
+    if (settled.status === 'refused') throw settled.error;
     return reviewed;
   }
   const ensured = (path: readonly string[]) => path.map((_, index) => ({
@@ -563,8 +558,15 @@ export function useManagedAnalyze({
   }
   const authoredFigure = figure && 'data' in figure.figure ? figure.figure : undefined;
   const figureValues = selected ? catalog?.figure_values[selected] : undefined;
+  const catalogView = selected && catalogReady && authoring.data?.run === id ? catalogAnalysis?.views?.[selected] : undefined;
+  const catalogFigure = catalogView && 'figure' in catalogView && 'data' in catalogView.figure
+    ? { figure: catalogView.figure, inputs: catalogView.inputs } : undefined;
   const layers = selected && authoredFigure && figureValues && <FigureLayers key={JSON.stringify([scope, selected])}
     figure={authoredFigure} values={figureValues} roles={figureRoles(selected)} port={figurePort}
+    bound={figure && catalogFigure
+      ? heldBindings(catalog?.figure_bindings?.[selected] ?? {}, catalogFigure, { figure: authoredFigure, inputs: figure.inputs })
+      : () => undefined}
+    named={catalogFigure ? heldPartNames(figureValues, catalogFigure.figure, authoredFigure) : { scales: {}, panels: {} }}
     refusal={roleRefusal(selected, layersPlace)}
     reason={(path) => fieldProblem(authoredPointer(['figure', ...path]))}
     edit={canEdit ? (label, edits) => void perform(

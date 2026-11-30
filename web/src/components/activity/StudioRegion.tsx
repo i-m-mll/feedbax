@@ -107,6 +107,11 @@ export function RegionSkeleton({ className }: { className?: string }) {
   return <div className={clsx('rounded bg-shell-divider motion-safe:animate-pulse', className)} />;
 }
 
+/** The place of one name while it is read. */
+export function NameLoading() {
+  return <RegionLoading><RegionSkeleton className="h-4 w-24" /></RegionLoading>;
+}
+
 const studioRegionSkeleton = <RegionSkeleton className="h-20" />;
 
 function RegionLoading({ children }: { children: ReactNode }) {

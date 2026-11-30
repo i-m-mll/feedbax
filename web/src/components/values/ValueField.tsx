@@ -4,6 +4,7 @@ import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type K
 import { createPortal } from 'react-dom';
 import type { JsonValue } from '@/generated/studioContracts';
 import { appTip } from '@window-shell/browser/tooltip';
+import { NameLoading } from '@/components/activity/StudioRegion';
 import {
   studioAccessibleName, studioFieldKindLabel, studioFieldLabel, studioFormat, studioName,
   studioParameterLabel,
@@ -24,7 +25,7 @@ import { TextField, type TextTerm } from '@/components/ui/TextField';
 import {
   callOf, callText, completions, drawCentre, drawOf, hasMark, kindEdit, kindOffers, shapeFrom, untilParts, untilText, valueKind,
   type ChangeMark as FieldChangeMark, type ChangeSource, type Completion, type FieldEdit, type FieldModel, type FieldOption,
-  type FieldRefusal, type ValueKind,
+  type FieldRefusal, type StoredChoice, type ValueKind,
 } from './fieldModel';
 import { DrawParts, startDraw } from './DrawParts';
 import { FormulaParts } from './FormulaParts';
@@ -200,11 +201,18 @@ function Field({ model: stored, form }: { model: FieldModel; form: ValueFieldFor
           {marks}
         </span>;
       case 'choice': {
-        const index = optionIndex(type.options, value);
+        // A choice just made is shown by the option it was made from.
+        const stored = sent || value === undefined ? undefined : model.storedChoice?.(value);
+        const index = !stored || stored.kind === 'named' ? optionIndex(type.options, value) : -1;
         return <Select aria-labelledby={labelId} aria-describedby={describedBy} className="w-full" disabled={readOnly}
-          value={index < 0 ? null : String(index)} placeholder={model.text === null ? studioName('mixed') : undefined}
+          value={index < 0 ? null : String(index)}
+          placeholder={model.text === null ? studioName('mixed') : stored?.kind === 'named' ? stored.label
+            : stored?.kind === 'unnamed' ? studioName('unnamed') : stored?.kind === 'refused' ? studioName('absent') : undefined}
+          loading={stored?.kind === 'loading' && <NameLoading />}
           trailing={problem || change} onOpenChange={model.listOpen}
-          items={type.options.map((option, position) => ({ value: String(position), label: option.label }))}
+          items={type.options.map((option, position) => ({
+            value: String(position), label: position === index && stored?.kind === 'named' ? stored.label : option.label,
+          }))}
           onValueChange={(position) => void submit({ kind: 'set', value: type.options[Number(position)].value })} />;
       }
       case 'choices': {
@@ -212,14 +220,24 @@ function Field({ model: stored, form }: { model: FieldModel; form: ValueFieldFor
         const held = Array.isArray(value) ? value : [];
         const key = (item: JsonValue | undefined) => JSON.stringify(item);
         const heldKeys = new Set(held.map(key));
-        const labelOf = (item: JsonValue) => type.options.find((option) => key(option.value) === key(item))?.label ?? studioName('absent');
+        const optionLabel = (item: JsonValue) => type.options.find((option) => key(option.value) === key(item))?.label;
+        const storedOf = (item: JsonValue) => {
+          const stored = model.storedChoice?.(item);
+          return sent && stored?.kind === 'loading' && optionLabel(item) !== undefined ? undefined : stored;
+        };
+        const labelOf = (item: JsonValue) => {
+          const stored = storedOf(item);
+          return stored ? storedName(stored) : optionLabel(item) ?? studioName('absent');
+        };
         const offered = type.options.filter((option) => !heldKeys.has(key(option.value)));
         return <div role="group" aria-labelledby={labelId} aria-describedby={describedBy} className="value-field-choices grid min-w-0 gap-0.5">
           {held.length > 0 && <ol className="grid min-w-0 gap-0.5">
             {held.map((item, index) => <li key={key(item)} className="flex min-w-0 items-center gap-1.5">
               <span className="w-4 shrink-0 text-right tabular-nums text-shell-muted">{index + 1}</span>
-              <span className="min-w-0 flex-1 truncate">{labelOf(item)}</span>
-              {!readOnly && <IconButton variant="ghost" size="mark" label={studioAccessibleName('remove', labelOf(item))}
+              <span className={clsx('min-w-0 flex-1 truncate', storedOf(item)?.kind === 'unnamed' && 'text-shell-muted')}>
+                {labelOf(item) ?? <NameLoading />}
+              </span>
+              {!readOnly && <IconButton variant="ghost" size="mark" label={studioAccessibleName('remove', labelOf(item) ?? label)}
                 icon={<X aria-hidden="true" />}
                 onClick={() => void submit({ kind: 'set', value: held.filter((other) => key(other) !== key(item)) })} />}
             </li>)}
@@ -287,6 +305,16 @@ function Field({ model: stored, form }: { model: FieldModel; form: ValueFieldFor
     </FieldRow>
     {parts(type.kind !== 'vector' && !!model.parts?.length)}
   </section>;
+}
+
+/** The name a stored value is shown by, unless it is still being read. */
+function storedName(stored: StoredChoice | undefined) {
+  switch (stored?.kind) {
+    case 'named': return stored.label;
+    case 'unnamed': return studioName('unnamed');
+    case 'refused': return studioName('absent');
+    default: return undefined;
+  }
 }
 
 const optionIndex = (options: readonly FieldOption[], value: unknown) =>

@@ -1,16 +1,18 @@
 import { ChartLine, Database, LayoutPanelTop, Minus, Palette, RectangleHorizontal, ScatterChart, Spline } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { studioFormat, studioName, studioParameterLabel, studioReason, type StudioNameId } from '@/components/activity/studioVocabulary';
+import { NameLoading } from '@/components/activity/StudioRegion';
 import { InspectorAddRow } from '@/components/ui/Inspector';
 import { MenuItem } from '@/components/ui/Menu';
 import { Tree } from '@/components/ui/Tree';
 import { rawField } from '@/components/values/adapters/raw';
-import type { FieldModel, FieldOption } from '@/components/values/fieldModel';
+import type { FieldModel, FieldOption, StoredChoice } from '@/components/values/fieldModel';
 import { ValueField } from '@/components/values/ValueField';
 import type {
   ColorEncoding, ContinuousColorScale, IndexSelection, JsonValue, OrdinalColorScale, StoredFigureDocument,
   LineStyle, StoredFigurePanel, StoredLineLayer, StudioAnalyzeFigureValues, StudioFigureColorScaleValues, StudioCoordinateChoice, StudioFigureLayerValues, StudioFigurePort, StoredPointsLayer, StoredRuleLayer, StoredSpanLayer, StoredTrajectoryLayer, VariableBinding,
 } from '@/generated/studioContracts';
+import type { BindingStatus, PartNames } from './figureNames';
 
 type Figure = StoredFigureDocument;
 type Layer = Figure['layers'][string];
@@ -21,6 +23,20 @@ type Selection = NonNullable<VariableBinding['select']>[string];
 type AddedMark = 'points' | 'rule' | 'span' | 'trajectory';
 /** The Problem of a member of the figure, at its path in the figure. */
 type Reason = (path: readonly string[]) => string | undefined;
+
+/** The label a value was chosen by, at its path in the figure, until the Service names it. */
+interface Pick { readonly path: readonly string[]; readonly value: JsonValue; readonly label: string }
+const samePlace = (pick: Pick, path: readonly string[], value: JsonValue) =>
+  JSON.stringify([pick.path, pick.value]) === JSON.stringify([path, value]);
+
+/** How a layer's pickers show what they store, and the choices made in them. */
+interface Names {
+  readonly bound: BindingStatus;
+  readonly scales: PartNames;
+  readonly panels: PartNames;
+  readonly picks: readonly Pick[];
+  pick(pick: Pick): void;
+}
 
 /** What a layer's fields hold of a choice that is not stored until the field it leads to is filled, by field. */
 interface LayerDrafts {
@@ -87,6 +103,8 @@ export function figureEdits(before: Figure, after: Figure): FigureMemberEdit[] {
 
 /** What the inspector shows the fields of: a layer, a named colour scale, or a panel. */
 type Part = { kind: 'layer' | 'scale' | 'panel'; name: string };
+/** A tree row's name, or its loading state. */
+const rowName = (part: PartNames[string] | undefined) => part ? { name: part.name } : { name: '', loading: <NameLoading /> };
 const partId = ({ kind, name }: Part) => JSON.stringify([kind, name]);
 const partOf = (id: string): Part => { const [kind, name] = JSON.parse(id) as [Part['kind'], string]; return { kind, name }; };
 
@@ -155,7 +173,7 @@ function newLayer(mark: AddedMark, figure: Figure): Layer {
 /** Adds a layer as one Undo entry, and gives the key the Service allocated it. */
 export type AddFigureLayer = (label: string, layer: Layer) => Promise<string | undefined>;
 
-export function FigureLayers({ figure, values, roles, port, edit, addLayer, refusal, reason }: {
+export function FigureLayers({ figure, values, roles, port, edit, addLayer, refusal, reason, bound, named }: {
   figure: Figure;
   /**
    * The figure's effective values, as the Service reads its stored form: each layer's name, and its looks. They are of
@@ -171,28 +189,47 @@ export function FigureLayers({ figure, values, roles, port, edit, addLayer, refu
   /** Why the figure's last layer edit was refused. */
   refusal?: string;
   reason?: Reason;
+  /** The Service's statuses of the figure's bindings, and its names of scales and panels, that hold of `figure`. */
+  bound: BindingStatus;
+  named: { readonly scales: PartNames; readonly panels: PartNames };
 }) {
   const [chosen, setChosen] = useState<Part>();
   const [drafts, setDrafts] = useState<Readonly<Record<string, LayerDrafts['held']>>>({});
+  /** The field the figure's last edit was made in, by its part and id. */
+  const [edited, setEdited] = useState<string>();
+  const [picks, setPicks] = useState<readonly Pick[]>([]);
+  const names: Names = {
+    bound, ...named, picks,
+    pick: (next) => setPicks((current) => [...current.filter((pick) => !samePlace(pick, next.path, next.value)), next]),
+  };
+  useEffect(() => {
+    if (picks.some(({ path, value }) => bound(path, value))) {
+      setPicks(picks.filter(({ path, value }) => !bound(path, value)));
+    }
+  }, [picks, bound]);
   const scales = figure.color_scales ?? {};
   const layer = chosen?.kind === 'layer' ? figure.layers[chosen.name] : undefined;
   const scale = chosen?.kind === 'scale' ? scales[chosen.name] : undefined;
   const panel = chosen?.kind === 'panel' ? figure.layout[chosen.name] : undefined;
   const change = edit && ((label: string, next: Figure) => edit(label, figureEdits(figure, next)));
   const add = async (mark: AddedMark) => {
+    setEdited(undefined);
     const key = await addLayer?.(studioName(mark), newLayer(mark, figure));
     if (key) setChosen({ kind: 'layer', name: key });
   };
   const addScale = () => {
+    setEdited(undefined);
     const name = freeKey('scale', (name) => name in scales);
     change?.(studioName('colorScale'), { ...figure, color_scales: { ...scales, [name]: { kind: 'continuous' } } });
     setChosen({ kind: 'scale', name });
   };
   const addRole = () => {
+    setEdited(undefined);
     const role = freeKey(`data-${figure.data.length + 1}`, (name) => figure.data.includes(name));
     change?.(studioName('dataRole'), { ...figure, data: [...figure.data, role] });
   };
   const remove = ({ kind, name }: Part) => {
+    setEdited(undefined);
     if (kind === 'layer') {
       setDrafts(({ [name]: _, ...kept }) => kept);
       const { [name]: _, ...rest } = figure.layers;
@@ -216,9 +253,11 @@ export function FigureLayers({ figure, values, roles, port, edit, addLayer, refu
   });
   const addable = edit && layer && layerValues && chosen ? selectable(layer, port(layer.role), layerDrafts(chosen.name)).addable : [];
   const shownFields = layer && layerValues && chosen
-    ? layerFields(figure, chosen.name, layer, layerValues, roles, port(layer.role), layerDrafts(chosen.name), change, reason)
+    ? layerFields(figure, chosen.name, layer, layerValues, roles, port(layer.role), layerDrafts(chosen.name), names, change, reason)
     : scale && scaleValues && chosen ? scaleFields(figure, chosen.name, scale, scaleValues, change)
       : panel && chosen ? panelFields(figure, chosen.name, panel, change) : [];
+  const fieldId = ({ id }: FieldModel) => JSON.stringify([chosen && partId(chosen), id]);
+  const refused = refusal ? shownFields.find((model) => fieldId(model) === edited) : undefined;
   return <>
     <Tree aria-label={studioName('layers')} selected={chosen && (layer || scale || panel) ? [partId(chosen)] : []}
       nodes={[
@@ -226,12 +265,11 @@ export function FigureLayers({ figure, values, roles, port, edit, addLayer, refu
           id: partId({ kind: 'layer', name: key }), name: values.layers[key].name, glyph: markGlyphs[item.mark],
           detail: studioName(item.mark),
         }] : []),
-        ...Object.keys(scales).map((name) => ({
-          id: partId({ kind: 'scale', name }), name, glyph: <Palette />, detail: studioName('colorScale'),
+        ...Object.keys(scales).map((key) => ({
+          id: partId({ kind: 'scale', name: key }), ...rowName(named.scales[key]), glyph: <Palette />, detail: studioName('colorScale'),
         })),
-        ...Object.entries(figure.layout).map(([key, item]) => ({
-          id: partId({ kind: 'panel', name: key }), name: item.title || key, glyph: <LayoutPanelTop />,
-          detail: studioName('panel'),
+        ...Object.keys(figure.layout).map((key) => ({
+          id: partId({ kind: 'panel', name: key }), ...rowName(named.panels[key]), glyph: <LayoutPanelTop />, detail: studioName('panel'),
         })),
       ]}
       onSelectedChange={(ids) => { const id = ids.at(-1); setChosen(id === undefined ? undefined : partOf(id)); }}
@@ -244,10 +282,18 @@ export function FigureLayers({ figure, values, roles, port, edit, addLayer, refu
       <MenuItem glyph={<Palette />} onClick={addScale}>{studioName('colorScale')}</MenuItem>
       <MenuItem glyph={<Database />} onClick={addRole}>{studioName('dataRole')}</MenuItem>
     </InspectorAddRow>}
-    {refusal && <p role="alert">{refusal}</p>}
+    {refusal && !refused && <p role="alert">{refusal}</p>}
     {shownFields.length > 0 && <div className="grid min-w-0 gap-1 pt-1">
-      {shownFields.map((model) =>
-        <ValueField key={JSON.stringify([chosen && partId(chosen), model.id, model.value])} model={model} />)}
+      {shownFields.map((model) => {
+        const { commit } = model;
+        return <ValueField key={JSON.stringify([fieldId(model), model.value])} model={{
+          ...model, reason: model === refused ? refusal : model.reason,
+          commit: commit && ((edit) => {
+            setEdited(fieldId(model));
+            return commit(edit);
+          }),
+        }} />;
+      })}
     </div>}
     {chosen && addable.length > 0 && <InspectorAddRow label={studioName('addSelection')}>
       {addable.map(({ value, label }) => <MenuItem key={value} onClick={() => layerDrafts(chosen.name).hold(`select.${value}`, true)}>
@@ -275,6 +321,11 @@ function fieldMaker(change: Change | undefined) {
   };
 }
 
+/** A coordinate's label, or that the data has no such coordinate. */
+const coordinateLabel = (port: StudioFigurePort | undefined, name: string) =>
+  [...port?.selection ?? [], ...port?.index_selection ?? []].find(({ value }) => value === name)?.label
+    ?? port?.fields[name]?.label ?? studioName('absent');
+
 /** The coordinates a layer's fields show a selection of, and those a selection can be added of. */
 function selectable(layer: Layer, port: StudioFigurePort | undefined, drafts: LayerDrafts) {
   const listed = port?.selection.filter(({ values }) => values.kind === 'listed') ?? [];
@@ -287,22 +338,25 @@ function selectable(layer: Layer, port: StudioFigurePort | undefined, drafts: La
   return { shown: [...stored, ...started.map(({ value }) => value)], addable };
 }
 
-/** `choices`, with each held value they do not offer kept as a choice under its own text. */
-function keeping(choices: readonly FieldOption[], ...held: readonly (JsonValue | undefined)[]): FieldOption[] {
-  const absent = held.filter((value): value is JsonValue => value !== undefined && value !== ''
-    && !choices.some((choice) => JSON.stringify(choice.value) === JSON.stringify(value)));
-  return [...choices, ...absent.map((value) => ({
-    value, label: String(value !== null && typeof value === 'object' && 'index' in value ? value.index : value),
-  }))];
-}
-
 const text = (value: JsonValue) => String(value).trim() || null;
 const none = () => studioName('noneChoice');
 /** The choice of a number where a field may be chosen: no field's name, which is text. */
 const numberChoice = 0;
 
+/** The named ones of a figure's scales or panels. */
+const namedOptions = (names: PartNames, keys: readonly string[]): FieldOption[] =>
+  keys.flatMap((key) => names[key] ? [{ value: key, label: names[key].name }] : []);
+/** `model`, a picker of scales or panels, whose stored one is loading until the Service names it. */
+const partPicker = (names: PartNames, model: FieldModel, keyOf: (value: JsonValue) => string | undefined): FieldModel => ({
+  ...model,
+  storedChoice: (value) => {
+    const key = keyOf(value);
+    return key === undefined ? undefined : names[key] ? { kind: 'named', label: names[key].name } : { kind: 'loading' };
+  },
+});
+
 function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigureLayerValues,
-  roles: Readonly<Record<string, string>>, port: StudioFigurePort | undefined, drafts: LayerDrafts,
+  roles: Readonly<Record<string, string>>, port: StudioFigurePort | undefined, drafts: LayerDrafts, names: Names,
   change?: Change, reason?: Reason): FieldModel[] {
   const field = fieldMaker(change);
   /** `model` with the Problem at `path` in the layer. */
@@ -311,16 +365,51 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
   const replaced = (next: Layer, document: Figure = figure): Figure => labelled(figure, layer, port,
     { ...document, layers: { ...document.layers, [key]: next } });
   const panels = Object.keys(figure.layout);
-  const options = (values: readonly string[], current?: string): FieldOption[] =>
-    [...new Set([...values, ...current ? [current] : []])].map((value) => ({ value, label: value }));
-  const choice = (values: readonly string[], current?: string) => ({ kind: 'choice' as const, options: options(values, current) });
+  /**
+   * `model`, a picker of the `held` values stored at `path`, as the Service names them and with their Problems, each at
+   * its own `place`. A value just chosen is shown by its choice until the Service names it.
+   */
+  const picker = (path: readonly string[], model: FieldModel, held: readonly JsonValue[], place = (_: JsonValue) => path): FieldModel => {
+    const { commit, type } = model;
+    const full = ['layers', key, ...path];
+    const holds = (value: JsonValue) => held.some((item) => JSON.stringify(item) === JSON.stringify(value));
+    const problems = held.flatMap((value) => {
+      const status = names.bound(full, value);
+      const problem = reason?.(['layers', key, ...place(value)]) ?? (status?.kind === 'problem' ? status.detail : undefined);
+      return problem ? [problem] : [];
+    });
+    return {
+      ...model,
+      reason: [...new Set(problems)].join('\n') || model.reason,
+      storedChoice: (value): StoredChoice | undefined => {
+        if (!holds(value)) return undefined;
+        const status = names.bound(full, value);
+        if (status?.kind === 'named') return status;
+        if (status) return { kind: status.kind === 'at_run' ? 'unnamed' : 'refused' };
+        const picked = names.picks.find((pick) => samePlace(pick, full, value));
+        return picked ? { kind: 'named', label: picked.label } : { kind: 'loading' };
+      },
+      commit: commit && ((edit) => {
+        if (edit.kind === 'set' && 'options' in type) {
+          for (const { value, label } of type.options) {
+            const chosen = Array.isArray(edit.value) ? edit.value.includes(value) : JSON.stringify(edit.value) === JSON.stringify(value);
+            if (chosen && !holds(value)) names.pick({ path: full, value, label });
+          }
+        }
+        return commit(edit);
+      }),
+    };
+  };
+  /** A picker of the one value stored at `path`. */
+  const one = (path: readonly string[], model: FieldModel, held: JsonValue | undefined) =>
+    picker(path, model, held === undefined ? [] : [held]);
   /** The Service's choices, each storing its value, or none. */
   const orNone = (choices: readonly FieldOption[]) =>
     ({ kind: 'choice' as const, options: [{ value: none(), label: none() }, ...choices] });
   const positions = port?.position ?? [];
   const common: FieldModel[] = [
-    ...panels.length > 1 ? [field('panel', choice(panels), layer.panel,
-      (panel) => replaced({ ...layer, panel: String(panel) }))] : [],
+    ...panels.length > 1 ? [partPicker(names.panels, field('panel', { kind: 'choice', options: namedOptions(names.panels, panels) }, layer.panel,
+      (panel) => replaced({ ...layer, panel: String(panel) })), String)] : [],
     ...figure.data.length > 1 ? [field('dataRole', {
       kind: 'choice' as const, options: figure.data.filter((role) => role in roles).map((role) => ({ value: role, label: roles[role] })),
     }, layer.role,
@@ -338,8 +427,7 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
   const chosen = selectable(layer, port, drafts).shown.map((name) => {
     const { [name]: selected, ...rest } = layer.select ?? {};
     const entry = port?.selection.find((choice) => choice.value === name);
-    const label = entry?.label ?? port?.index_selection.find((choice) => choice.value === name)?.label
-      ?? port?.fields[name]?.label ?? name;
+    const label = coordinateLabel(port, name);
     const set = (value: Selection | undefined) => {
       drafts.hold(`select.${name}`, undefined);
       const select = value === undefined ? rest : { ...layer.select, [name]: value };
@@ -349,7 +437,7 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
     const title = { id: `select.${name}`, label };
     const listed = entry?.values.kind === 'listed' ? entry.values.values : [];
     return at(['select', name], isIndex(selected) || selected === undefined && !listed.length ? positioned(title, selected, set)
-      : field(title, orNone(keeping(listed, selected)), selected, (value) => set(value === none() ? undefined : value as Selection)));
+      : one(['select', name], field(title, orNone(listed), selected, (value) => set(value === none() ? undefined : value as Selection)), selected));
   });
   const style = layer.style ?? {};
   const color = colorOf(layer);
@@ -364,7 +452,7 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
     const typed = held === undefined || drafts.held[id] !== undefined;
     const source = rawField({
       id, label: studioName(id), value: typed ? numberChoice : held,
-      type: { kind: 'choice', options: [{ value: numberChoice, label: studioName('value') }, ...keeping(positions, held)] },
+      type: { kind: 'choice', options: [{ value: numberChoice, label: studioName('value') }, ...positions] },
       change: change && ((entered) => {
         const number = entered === numberChoice;
         drafts.hold(id, number && held !== undefined ? numberChoice : undefined);
@@ -373,7 +461,7 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
         }
       }),
     });
-    return [at(['encode', id], source), ...typed ? [field(
+    return [typed ? one(['encode', id], at(['encode', id], source), undefined) : one(['encode', id], source, held), ...typed ? [field(
       { id: `${id}.value`, label: studioParameterLabel(studioName(id), studioName('value')) }, { kind: 'number' },
       typeof value === 'number' ? value : undefined, (entered) => {
         drafts.hold(id, undefined);
@@ -417,8 +505,8 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
     const place = [...path, 'select', name];
     if (isIndex(selected)) return at(place, positioned(titled(label), selected, set));
     if (values.kind === 'listed' || values.dtype === 'id' || values.dtype === 'boolean') {
-      return at(place, field(titled(label), orNone(keeping(values.kind === 'listed' ? values.values : [], selected)), selected ?? none(),
-        (entered) => set(entered === none() ? undefined : entered as Selection)));
+      return one(place, field(titled(label), orNone(values.kind === 'listed' ? values.values : []), selected ?? none(),
+        (entered) => set(entered === none() ? undefined : entered as Selection)), selected);
     }
     const title = titled(values.units ? studioFormat('withUnit', { name: label, unit: values.units }) : label);
     return at(place, field(title, { kind: 'string' }, selected ?? undefined, (entered) => {
@@ -432,20 +520,23 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
   /** A channel's selection along each dimension of its field that the layer does not fix and that is not trial time. */
   const selections = (id: StudioNameId, path: readonly string[], value: Encoding | undefined, set: (encoding: Encoding) => Layer) => {
     if (!port || !value) return [];
-    return (port.fields[variableOf(value)]?.dims ?? []).flatMap((dim) => {
-      const name = port.dimensions[dim];
-      const entry = port.selection.find((choice) => choice.value === name);
-      if (fixed.has(dim) || !entry || port.fields[name]?.trial_time) return [];
-      return [selection(id, path, entry, selectOf(value)[name], (next) => replaced(set(selecting(value, name, next))))];
-    });
+    const stored = selectOf(value);
+    const free = (port.fields[variableOf(value)]?.dims ?? []).filter((dim) => !fixed.has(dim)).map((dim) => port.dimensions[dim])
+      .filter((name) => !port.fields[name]?.trial_time && port.selection.some((choice) => choice.value === name));
+    return [...new Set([...free, ...Object.keys(stored)])].map((name) => selection(
+      id, path, port.selection.find((choice) => choice.value === name)
+        ?? { value: name, label: coordinateLabel(port, name), values: { kind: 'listed', values: [] } },
+      stored[name], (next) => replaced(set(selecting(value, name, next))),
+    ));
   };
   const channel = (id: 'xAxis' | 'yAxis', key: 'x' | 'y') => [
-    at(['encode', key], field(id, { kind: 'choice', options: keeping(positions, variableOf(encode[key])) }, variableOf(encode[key]) || undefined,
-      (value) => replaced(withEncode({ [key]: renamed(encode[key], String(value)) })))),
+    one(['encode', key], field(id, { kind: 'choice', options: positions }, variableOf(encode[key]) || undefined,
+      (value) => replaced(withEncode({ [key]: renamed(encode[key], String(value)) }))), variableOf(encode[key]) || undefined),
     ...selections(id, ['encode', key], encode[key], (next) => withEncode({ [key]: next })),
   ];
-  const group = at(['group'], field('groupBy', { kind: 'choices', options: keeping(port?.group ?? [], ...layer.group ?? []) }, layer.group ?? [],
-    (value) => replaced({ ...layer, group: value as string[] })));
+  const grouped = layer.group ?? [];
+  const group = picker(['group'], at(['group'], field('groupBy', { kind: 'choices', options: port?.group ?? [] }, grouped,
+    (value) => replaced({ ...layer, group: value as string[] }))), grouped, (name) => ['group', String(grouped.indexOf(name as string))]);
   /**
    * The scale that colours the layer, above the field it colours by, which the scale's kind offers. A scale chosen for a
    * layer with no colour is held until its field is chosen, since the layer stores both or neither.
@@ -462,11 +553,11 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
     return replaced({ ...layer, ...style.color != null && { style: unfixed }, encode: { ...encode, color: { field: by, scale } } } as Layer,
       'kind' in choice ? { ...figure, color_scales: { ...scales, [scale]: { kind: choice.kind } } } : figure);
   };
-  const colorScale = rawField({
+  const colorScale = partPicker(names.scales, rawField({
     id: 'colorScale', label: studioName('colorScale'), value: (scaled as JsonValue | undefined) ?? none(),
     type: { kind: 'choice', options: [
       { value: none(), label: none() },
-      ...options(Object.keys(scales), color?.scale).map(({ value, label }) => ({ value: { scale: value }, label })),
+      ...namedOptions(names.scales, Object.keys(scales)).map(({ value, label }) => ({ value: { scale: value }, label })),
       { value: { kind: 'continuous' }, label: studioName('newContinuous') },
       { value: { kind: 'ordinal' }, label: studioName('newOrdinal') },
     ] },
@@ -476,15 +567,13 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
       change(studioName('colorScale'), value === none() ? replaced({ ...layer, encode: uncolored } as Layer)
         : colored(color.field, value as ScaleChoice));
     }),
-  });
-  const coloring = [colorScale, ...scaled ? [at(['encode', 'color', 'field'], field('colorBy', {
-    kind: 'choice', options: keeping(
-      (scaleKind === 'continuous' ? port?.continuous_color : scaleKind && port?.ordinal_color) || [], color && variableOf(color.field),
-    ),
+  }), (value) => value !== null && typeof value === 'object' && 'scale' in value ? String(value.scale) : undefined);
+  const coloring = [colorScale, ...scaled ? [one(['encode', 'color', 'field'], field('colorBy', {
+    kind: 'choice', options: (scaleKind === 'continuous' ? port?.continuous_color : scaleKind && port?.ordinal_color) || [],
   }, color && variableOf(color.field), (value) => {
     drafts.hold('colorScale', undefined);
     return colored(renamed(color?.field, String(value)), scaled);
-  }))] : []];
+  }), color && variableOf(color.field))] : []];
   const read = [...chosen, group, ...channel('xAxis', 'x'), ...channel('yAxis', 'y')];
   /**
    * The line dash channel of a line or trajectory, bound to a coordinate in place of any fixed dash, and its looks with
@@ -499,7 +588,7 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
       const { line_dash: _, ...rest } = style;
       return replaced({ ...layer, style: value === none() ? rest : { ...rest, line_dash: value } } as Layer);
     });
-    const bound = at(['encode', 'line_dash'], field('dashBy', orNone(keeping(port?.line_dash ?? [], dash && variableOf(dash))), dash ? variableOf(dash) : none(), (value) => {
+    const bound = one(['encode', 'line_dash'], field('dashBy', orNone(port?.line_dash ?? []), dash ? variableOf(dash) : none(), (value) => {
       const { line_dash: _, ...unbound } = encode;
       if (value === none()) return replaced({ ...layer, encode: unbound } as Layer);
       const { line_dash: _fixed, ...unfixed } = style;
@@ -507,13 +596,13 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
         ...layer, ...layer.style?.line_dash != null && { style: unfixed },
         encode: { ...unbound, line_dash: renamed(dash, String(value)) },
       } as Layer);
-    }));
+    }), dash && variableOf(dash));
     return [bound, ...looks, ...dash ? [] : [fixedDash]];
   };
   if (layer.mark === 'points') {
     const { encode } = layer;
     const bounds = encode.error_y;
-    const bound = (id: 'lower' | 'upper') => at(['encode', 'error_y', id], field(id, orNone(keeping(positions, bounds && variableOf(bounds[id]))),
+    const bound = (id: 'lower' | 'upper') => one(['encode', 'error_y', id], field(id, orNone(positions),
       bounds ? variableOf(bounds[id]) : none(), (value) => {
         if (value === none()) {
           const { error_y: _, ...rest } = encode;
@@ -522,7 +611,7 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
         const variable = String(value);
         const next = bounds ? { ...bounds, [id]: renamed(bounds[id], variable) } : { lower: variable, upper: variable };
         return replaced({ ...layer, encode: { ...encode, error_y: next } });
-      }));
+      }), bounds && variableOf(bounds[id]));
     return [...common, ...read, bound('lower'), bound('upper'), ...coloring, ...looks,
       field('markerSize', { kind: 'number' }, layer.style?.marker_size ?? undefined, (size) => {
         const value = Number(size);
@@ -538,8 +627,8 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
       return replaced({ ...layer, encode: next ? { ...planar, z: next } : planar });
     };
     return [...common, ...read,
-      at(['encode', 'z'], field('zAxis', orNone(keeping(positions, z && variableOf(z))), z ? variableOf(z) : none(),
-        (value) => setZ(value === none() ? undefined : renamed(z, String(value))))),
+      one(['encode', 'z'], field('zAxis', orNone(positions), z ? variableOf(z) : none(),
+        (value) => setZ(value === none() ? undefined : renamed(z, String(value)))), z && variableOf(z)),
       ...selections('zAxis', ['encode', 'z'], z, (next) => ({ ...layer, encode: { ...encode, z: next } })),
       ...coloring, ...dashing(encode)];
   }

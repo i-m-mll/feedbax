@@ -1,16 +1,17 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it } from 'vitest';
-import type { StoredFigureDocument, StoredPointsLayer, StudioFigurePort } from '@/generated/studioContracts';
+import type { StoredFigureDocument, StoredPointsLayer, StudioFigureBinding, StudioFigurePort } from '@/generated/studioContracts';
 import { FigureLayers, figureEdits, type FigureEdit } from './FigureLayers';
+import { heldBindings, heldPartNames, type BindingStatus } from './figureNames';
 
 afterEach(cleanup);
 
 const line = (y: string) => ({ role: 'states', panel: 'main', mark: 'line', encode: { x: 'time', y } }) as const;
 const figure: StoredFigureDocument = {
   data: ['states'],
-  layout: { main: { row: 0, col: 0 } },
+  layout: { main: { row: 1, col: 1 } },
   layers: Object.fromEntries(Array.from({ length: 40 }, (_, index) => [`line-${index}`, line(`y${index}`)])),
 };
 
@@ -58,11 +59,13 @@ const points = { role: 'states', panel: 'main', mark: 'points', encode: { x: 'po
 type Read = Partial<Pick<StoredPointsLayer, 'select' | 'group' | 'encode'>>;
 
 async function chosenLayer(read: Read = {}, reason?: (path: readonly string[]) => string | undefined,
-  scales?: StoredFigureDocument['color_scales'], layer: StoredFigureDocument['layers'][string] = { ...points, ...read }) {
+  scales?: StoredFigureDocument['color_scales'], layer: StoredFigureDocument['layers'][string] = { ...points, ...read }, bound: BindingStatus = () => undefined) {
   const edits: Parameters<FigureEdit>[1][] = [];
-  render(<FigureLayers figure={{ data: ['states'], layout: { main: { row: 0, col: 0 } }, layers: { points: layer }, ...scales && { color_scales: scales } }}
+  const shown = (bound: BindingStatus, stored = layer, refusal?: string) => <FigureLayers figure={{ data: ['states'], layout: { main: { row: 1, col: 1 } }, layers: { points: stored }, ...scales && { color_scales: scales } }}
     values={{ layers: { points: { name: 'Samples' } }, color_scales: {} } as never} roles={{ states: 'States' }}
-    port={() => stacked} edit={(_, next) => { edits.push(next); }} reason={reason} />);
+    port={() => stacked} bound={bound}
+    named={{ scales: { ids: { name: 'Identity' }, amounts: { name: 'Amount' } }, panels: {} }} edit={(_, next) => { edits.push(next); }} reason={reason} refusal={refusal} />;
+  const { rerender, container } = render(shown(bound));
   await userEvent.click(screen.getByText('Samples'));
   const stored = (value: object) => waitFor(() => expect(edits).toEqual([
     [{ op: 'replace', path: ['layers', 'points'], value: { ...layer, ...value } }],
@@ -75,7 +78,7 @@ async function chosenLayer(read: Read = {}, reason?: (path: readonly string[]) =
     await userEvent.click(screen.getByRole('button', { name: 'Add Selection' }));
     await userEvent.click(await screen.findByRole('menuitem', { name: label }));
   }
-  return { edits, stored, choose, add };
+  return { edits, stored, choose, add, container, show: (...next: Parameters<typeof shown>) => rerender(shown(...next)) };
 }
 
 // Catches a picker that stores the printed name, which a rename would break, or that reorders the stack's members.
@@ -165,7 +168,7 @@ it('a layer keeps its colour field when its scale changes, and shows the Problem
     (path) => path.join('/') === 'layers/points/encode/color/field' ? 'Takes numbers' : undefined,
     { ids: { kind: 'ordinal' }, amounts: { kind: 'continuous' } });
   expect(screen.getByRole('combobox', { name: 'Color By' }).getAttribute('aria-describedby')).toBeTruthy();
-  await choose('Color Scale', 'amounts');
+  await choose('Color Scale', 'Amount');
   await stored({ encode: { ...encode, color: { field: 'load', scale: 'amounts' } } });
 });
 
@@ -185,4 +188,111 @@ it('a rule at a field changes to a number once it is typed', async () => {
   expect(edits).toEqual([]);
   await userEvent.type(screen.getByRole('textbox', { name: /At.*Value/ }), '2.5{Enter}');
   await stored({ encode: { axis: 'y', at: 2.5 } });
+});
+
+const statuses = (held: Readonly<Record<string, StudioFigureBinding>>): BindingStatus => (path, value) =>
+  held[JSON.stringify([path.slice(2).join('/'), value])];
+const status = (path: string, value: string, binding: StudioFigureBinding) => ({ [JSON.stringify([path, value])]: binding });
+
+// Catches a stored key shown while its name is read, a blank field, or one that cannot be changed meanwhile.
+it('a field whose name is still being read shows no key and can be changed', async () => {
+  const { stored, choose, container } = await chosenLayer({}, undefined, undefined, { ...points, encode: { x: 'hidden-key', y: 'load.value' } });
+  expect(screen.getByRole('combobox', { name: 'X' }).querySelector('[aria-busy="true"]')).toBeTruthy();
+  expect(container.textContent).not.toContain('hidden-key');
+  await choose('X', 'Hand position');
+  await stored({ encode: { x: 'position', y: 'load.value' } });
+});
+
+// Catches a value known only at run shown as refused or by its key, and one the picker cannot replace.
+it('a member known only at run reads Unnamed and is replaced in its picker', async () => {
+  const { stored, choose, container } = await chosenLayer({ select: { member: 'hidden-key' } }, undefined, undefined, undefined,
+    statuses(status('select/member', 'hidden-key', { kind: 'at_run' })));
+  expect(screen.getByRole('combobox', { name: 'Member' }).textContent).toContain('Unnamed');
+  expect(container.textContent).not.toContain('hidden-key');
+  await choose('Member', 'Quiet');
+  await stored({ select: { member: 'z/default' } });
+});
+
+// Catches a refused value shown blank or by its key, or without its Problem.
+it('a refused selection reads Absent with its Problem', async () => {
+  const { container } = await chosenLayer({ select: { member: 'hidden-key' } }, undefined, undefined, undefined,
+    statuses(status('select/member', 'hidden-key', { kind: 'problem', detail: 'No such member' })));
+  const member = screen.getByRole('combobox', { name: 'Member' });
+  expect(member.textContent).toContain('Absent');
+  expect(document.getElementById(member.getAttribute('aria-describedby')!)?.textContent).toBe('No such member');
+  expect(container.textContent).not.toContain('hidden-key');
+});
+
+// Catches a grouped name known only at run that reads Absent, or that cannot be removed.
+it('a group removes a name known only at run', async () => {
+  const { stored } = await chosenLayer({ group: ['hidden-key', 'member'] }, undefined, undefined, undefined, statuses({
+    ...status('group', 'hidden-key', { kind: 'at_run' }), ...status('group', 'member', { kind: 'named', label: 'Member' }),
+  }));
+  const [first, second] = within(screen.getByRole('group', { name: 'Group' })).getAllByRole('listitem');
+  expect([first.textContent, second.textContent]).toEqual([expect.stringContaining('Unnamed'), expect.stringContaining('Member')]);
+  await userEvent.click(within(first).getByRole('button', { name: 'Remove Unnamed' }));
+  await stored({ group: ['member'] });
+});
+
+// Catches a field that loads or shows its key after the author chooses, or keeps that label once the Service names it.
+it('a choice is shown by its label until the Service names it', async () => {
+  const { choose, show } = await chosenLayer();
+  await choose('X', 'Load');
+  const chosen = { ...points, encode: { ...points.encode, x: 'load.value' } };
+  show(() => undefined, chosen);
+  expect(screen.getByRole('combobox', { name: 'X' }).textContent).toContain('Load');
+  show(statuses(status('encode/x', 'load.value', { kind: 'named', label: 'Load (kg)' })), chosen);
+  expect(screen.getByRole('combobox', { name: 'X' }).textContent).toContain('Load (kg)');
+});
+
+// Catches a refusal that leaves the author to find which field it is about.
+it('a refused edit shows its refusal on the field edited', async () => {
+  const { choose, show } = await chosenLayer();
+  await choose('X', 'Load');
+  show(() => undefined, points, 'The file is read-only');
+  const x = screen.getByRole('combobox', { name: 'X' });
+  expect(document.getElementById(x.getAttribute('aria-describedby')!)?.textContent).toBe('The file is read-only');
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+const then = {
+  figure: { data: ['states'], layout: { main: { row: 1, col: 1 } }, layers: {
+    line: { ...points, group: ['member', 'load'], encode: { x: { variable: 'position', select: { xy: 'x' } }, y: 'load.value' } },
+  } } satisfies StoredFigureDocument,
+  inputs: { states: { input: 'states' } },
+};
+const answers: Readonly<Record<string, StudioFigureBinding>> = {
+  '/layers/line/encode/x': { kind: 'named', label: 'Hand position' },
+  '/layers/line/encode/y': { kind: 'problem', detail: 'Takes a number' },
+  '/layers/line/group/1': { kind: 'named', label: 'Load' },
+};
+
+// Catches a name given to another value, or lost by an edit that leaves its value and its data as they were.
+it('a name holds while its value and the data it is of are unchanged', () => {
+  const x = ['layers', 'line', 'encode', 'x'];
+  const now = (layer: object, inputs = then.inputs) => heldBindings(answers, then,
+    { figure: { ...then.figure, layers: { line: { ...then.figure.layers.line, ...layer } as StoredPointsLayer } }, inputs });
+  expect(now({ encode: { x: 'position', y: 'load.value' } })(x, 'position')).toEqual(answers['/layers/line/encode/x']);
+  expect(now({ encode: { x: 'load.value', y: 'load.value' } })(x, 'load.value')).toBeUndefined();
+  expect(now({}, { states: { input: 'other' } })(x, 'position')).toBeUndefined();
+  expect(now({ group: ['load'] })(['layers', 'line', 'group'], 'load')).toEqual(answers['/layers/line/group/1']);
+});
+
+// Catches a Problem that stays on a figure it may no longer be true of.
+it('a Problem holds only while the whole figure is unchanged', () => {
+  const y = ['layers', 'line', 'encode', 'y'];
+  expect(heldBindings(answers, then, then)(y, 'load.value')).toEqual(answers['/layers/line/encode/y']);
+  const retitled = { ...then, figure: { ...then.figure, layout: { main: { row: 1, col: 1, title: 'Reach' } } } };
+  expect(heldBindings(answers, then, retitled)(y, 'load.value')).toBeUndefined();
+});
+
+// Catches a generated name that stays on a scale or panel after another one takes its number, or is lost by an unrelated edit.
+it('the names of scales hold until any scale is added or titled, and those of panels apart from them', () => {
+  const figure: StoredFigureDocument = { ...then.figure, color_scales: { b: { kind: 'continuous' } } };
+  const values = { layers: {}, color_scales: { b: { name: 'Continuous 1', legend: true, palette: 'viridis' } },
+    panels: { main: { name: 'Row 1, column 1' } } } as const;
+  const restyled: StoredFigureDocument = { ...figure, color_scales: { b: { kind: 'continuous', palette: 'plasma' } } };
+  expect(heldPartNames(values, figure, restyled).scales).toEqual(values.color_scales);
+  const added: StoredFigureDocument = { ...figure, color_scales: { a: { kind: 'continuous' }, b: { kind: 'continuous' } } };
+  expect(heldPartNames(values, figure, added)).toEqual({ scales: {}, panels: values.panels });
 });
