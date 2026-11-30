@@ -1572,10 +1572,6 @@ def generate() -> str:
         step_seconds=TimeValue(value=0.01, unit="s"), ports=StoredModelPorts(), interior=StoredGraphInterior(),
     )
     blank_stored_objective = StoredObjectiveDocument(id="objective")
-    retention = RolloutSettings.model_json_schema()["properties"]["retention"]
-    retention_choices = {
-        "title": retention["title"], "default": retention["default"], "choices": retention["x-feedbax-choices"],
-    }
     acausal_report_defaults = {
         model.__name__: {
             name: field.get_default(call_default_factory=True)
@@ -1639,7 +1635,6 @@ def generate() -> str:
         "const trainMetricValueRefusal: z.ZodType<TrainMetricValue> = z.union([jsonNumber, jsonNull, z.array(trainMetricValueSchema)]);\n\n"
         f"{interfaces}\n\n"
         f"{authored_types}\n\n"
-        f"export const rolloutRetention = {json.dumps(retention_choices, indent=2)} as const;\n\n"
         f"export const acausalReportDefaults = {json.dumps(acausal_report_defaults, indent=2)};\n\n"
         f"export const blankTask = {json.dumps(BLANK_TASK.model_dump(mode='json'), indent=2)};\n"
         f"export const blankStoredModel = {json.dumps(stored_project_value(blank_stored_model), indent=2)} as const satisfies StoredModelDocument;\n"

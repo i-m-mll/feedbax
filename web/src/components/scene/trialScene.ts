@@ -336,8 +336,9 @@ export interface SceneTrial {
 
 /**
  * The Scene of what the clock shows: the mechanisms posed by the picked trial, its initial pose beneath, each recorded
- * track (the picked trial's heavier) and the task. Under Mean, the mechanisms in the mean initial pose alone, drawn
- * faint, each trial's tracks thin, each condition's mean path with its spread, and where the task's places may be.
+ * track (the picked trial's heavier) and the task. Under Mean, the mechanisms in the mean initial pose, drawn faint
+ * and listed with its coordinates, each trial's tracks thin, each condition's mean path with its spread, and where the
+ * task's places may be.
  */
 export function trialScene({ posed, rest, task, picked, possible, frame, trails, mean }: {
   posed: SceneModelGeometry;
@@ -353,8 +354,11 @@ export function trialScene({ posed, rest, task, picked, possible, frame, trails,
 }): Scene {
   if (mean) {
     const places = task && taskGroup(task, undefined, possible, 0);
+    const averaged = mechanismGroups(posed).map((group) => ({
+      ...group, elements: group.elements.map(({ shape: _shape, ...element }) => element),
+    }));
     return {
-      groups: places ? [places] : [],
+      groups: [...averaged, ...places ? [places] : []],
       ends: relateEnds(posed, places),
       ...termDrawings(undefined, posed, 0),
       rest: mechanismShapes(posed),
