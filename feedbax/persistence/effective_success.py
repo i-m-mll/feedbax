@@ -346,7 +346,7 @@ class SuccessView:
         return PublishedSuccess(receipt_ref, receipt)
 
     def owned_damage(self, attempt: str, ref: ContentObjectRef) -> str | None:
-        """Check only this result's current read dependencies for known damage."""
+        """Say why this result's current read dependencies cannot be read, without rereading its product bytes."""
         from feedbax.persistence.receipt_closure import ReceiptClosure
         if self.attempt_ref(attempt) != ref:
             raise ValueError(f"Receipt differs from the indexed attempt {attempt!r}")
@@ -356,10 +356,9 @@ class SuccessView:
             self._require_readable_train_metrics(receipt)
             for member in closure.owned_objects(ref):
                 require_sound(self.store, member)
-        except KnownDamage as error:
+        except (OSError, KeyError, ValueError) as error:
             return str(error)
         return None
-
 
     def authored_ref(self, request_id: RequestId) -> ContentObjectRef | None:
         return self._index.authored.get(request_id)
@@ -375,6 +374,10 @@ class SuccessView:
 
     def attempt_ref(self, attempt: str) -> ContentObjectRef | None:
         return self._index.attempts.get(attempt)
+
+    def receipt_attempt(self, ref: ContentObjectRef) -> str | None:
+        """The attempt the index commits this receipt to, without reading the receipt."""
+        return next((attempt for attempt, held in self._index.attempts.items() if held == ref), None)
 
     def read_attempt(self, attempt: str) -> PublishedSuccess | None:
         ref = self.attempt_ref(attempt)

@@ -146,6 +146,15 @@ def test_completed_short_train_metrics_plot_exact_updates(host, tmp_path, monkey
         assert "no supported metric history" in train["reason"]
         assert not jobs._receipt_matches(legacy_row)
 
+    fresh_host = tmp_path / "fresh-host"
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(fresh_host))
+    with TestClient(create_app(projects_dir=tmp_path / "projects", automatic_run="off")) as client:
+        plan = client.get(f"/api/projects/{project}/train-runs", params={"revision": snapshot.revision})
+        assert plan.status_code == 200, plan.text
+        (fresh,) = plan.json()["rows"]
+        assert (fresh["status"], fresh["reason"]) == (train["status"], train["reason"])
+        assert not fresh_host.exists()
+
 
 
 @pytest.mark.round(

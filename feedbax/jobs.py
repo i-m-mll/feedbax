@@ -2575,40 +2575,61 @@ def _planned_checkpoint_catalogs(plan: ProjectPlan) -> dict[RequestId, set[int]]
     return catalogs
 
 
+def _read_result(view: SuccessView, request: RequestId, ref: ContentObjectRef) -> Success | str:
+    """Read a result's receipt, or say why something the result owns cannot be read.
+
+    Raises ValueError or KeyError when the receipt is not a valid current receipt of the request.
+    """
+    from feedbax.contracts.artifact_custody import ArtifactBlobIntegrityError
+
+    try:
+        success = view.read_current_format(ref)
+    except (OSError, ArtifactBlobIntegrityError) as error:
+        return str(error)
+    if success.request.id != request:
+        raise ValueError("The Store receipt names a different request.")
+    return view.owned_damage(success.attempt, ref) or success
+
+
 def _owned_result_damage(view: SuccessView, job: dict[str, Any]) -> str | None:
     from feedbax.contracts.artifact_custody import ContentObjectRef
 
     try:
         ref = ContentObjectRef.model_validate(job["outcome"]["store_success"])
-        view.read_current_format(ref)
-        return view.owned_damage(job["id"], ref)
-    except (OSError, ValueError, KeyError) as error:
+        result = _read_result(view, job["request"], ref)
+    except (ValueError, KeyError) as error:
         return f"Cannot authenticate the committed result: {error}"
+    if isinstance(result, str):
+        return result
+    if result.attempt != job["id"]:
+        return "Cannot authenticate the committed result: its receipt names another attempt."
+    return None
 
 
 def _retained_plan_attempt(
     view: SuccessView, request: RequestId, ref: ContentObjectRef, observer: ProjectValidity | None,
 ) -> PlanJobAttempt | None:
+    """Project the Store's current result, or None when its receipt is not valid for the request."""
     from feedbax.persistence.effective_success import PublishedSuccess
-    from feedbax.persistence.store_damage import KnownDamage
+
+    def corrupt(attempt: str, reason: str) -> PlanJobAttempt:
+        return PlanJobAttempt(attempt, JobStatus.CORRUPT, None, None, reason, None, request_id=request)
 
     try:
-        success = view.read_current_format(ref)
-        attempt = success.attempt
-        if success.request.id != request:
-            raise ValueError("The current Store receipt names a different request.")
-        if (damage := view.owned_damage(attempt, ref)) is not None:
-            return PlanJobAttempt(attempt, JobStatus.CORRUPT, None, None, damage, None, request_id=request)
+        success = _read_result(view, request, ref)
+    except (ValueError, KeyError):
+        return None
+    if isinstance(success, str):
+        return corrupt(view.receipt_attempt(ref) or ref.sha256, success)
+    attempt = success.attempt
+    try:
         evaluation = _stored_evaluation(view, success)
         replicates = None
         if evaluation is not None:
             try:
                 replicates = _evaluation_replicates(view.store, evaluation.states)
             except (OSError, ValueError) as error:
-                return PlanJobAttempt(
-                    attempt, JobStatus.CORRUPT, None, None, f"Cannot read the retained Evaluate state descriptor: {error}",
-                    None, request_id=request,
-                )
+                return corrupt(attempt, f"Cannot read the retained Evaluate state descriptor: {error}")
         clock = success.continuation.clock if success.continuation is not None else None
         progress = JobProgress(
             completed_updates=clock.completed_updates, total_updates=clock.completed_updates,
@@ -2637,13 +2658,8 @@ def _retained_plan_attempt(
             replicates=replicates,
             target=success.target,
         )
-    except KnownDamage as error:
-        return PlanJobAttempt(
-            ref.sha256, JobStatus.CORRUPT, None, None, str(error),
-            None, request_id=request,
-        )
-    except (OSError, KeyError, ValueError):
-        return None
+    except (OSError, KeyError, ValueError) as error:
+        return corrupt(attempt, f"Cannot assess the committed result: {error}")
 
 
 def _stored_evaluation(view: SuccessView, success: Success) -> _VerifiedEvaluation | None:
