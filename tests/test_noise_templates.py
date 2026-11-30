@@ -9,6 +9,8 @@ from feedbax.application.composition import load_application
 from feedbax.compiler.graph import GraphDocument, compile_graph
 from feedbax.compiler.model_document import lower_model_document
 from feedbax.contracts.project_resolution import compose_document
+from feedbax.contracts.project_storage import apply_document_differences
+from feedbax.contracts.set_document import SetDocument, check_fit
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
 from tests.test_model_document_edits import _Project
 
@@ -36,15 +38,19 @@ def _end(component, port):
 
 
 def _rollout(project, document, signal):
-    payload = compose_document(project.project().documents.get, document).payload
+    (result,) = _outputs(compose_document(project.project().documents.get, document).payload, signal).values()
+    return result
+
+
+def _outputs(payload, signal):
     registry = load_application().bundle.components
     model = StoredModelDocument.model_validate(payload).lower(registry)
     lowered = lower_model_document(model, registry).graph
     prototypes = {bound: jax.ShapeDtypeStruct((3,), jnp.float32) for bound in lowered.input_bindings.values()}
     graph = compile_graph(GraphDocument(graph=lowered), registry, prototypes).graph
     key = jax.random.key(3)
-    (result,) = graph(dict.fromkeys(lowered.input_bindings, signal), graph.init_state(key=key), key=key)[0].values()
-    return np.asarray(result)
+    outputs = graph(dict.fromkeys(lowered.input_bindings, signal), graph.init_state(key=key), key=key)[0]
+    return {name: np.asarray(value) for name, value in outputs.items()}
 
 
 @pytest.mark.parametrize(("template", "zero_stays_zero"), [
@@ -142,3 +148,40 @@ def test_the_library_does_not_offer_input_and_an_author_cannot_place_one(tmp_pat
             "component": {"kind": "leaf", "label": "Target", "type": "feedbax.Input"},
         })
         assert refused.json()["result"]["status"] == "refused"
+
+
+def test_placed_copies_share_the_templates_wire_ids_and_a_set_reaches_one_copy_by_them(tmp_path):
+    project = _Project(tmp_path, {"documents": {"model": {
+        "schema": STORED_MODEL_DOCUMENT_SCHEMA_ID, "label": "Model", "payload": {
+            "step_seconds": "0.01 s",
+            "ports": {
+                "inputs": {"in": {"label": "Signal", "type": {"base": "real", "shape": [3]}}},
+                "outputs": {"left": {"label": "Left", "type": {}}, "right": {"label": "Right", "type": {}}},
+            },
+            "interior": {"wires": {
+                side: {"source": _SIGNAL, "target": {"owner": "outputs", "port": side}} for side in ("left", "right")
+            }},
+        },
+    }}, "steps": {}})
+    with project.client:
+        for side in ("left", "right"):
+            project.edit({
+                "op": "insert_component", "address": {"composites": [], "element": {"kind": "wire", "id": side}},
+                "id": f"noise-{side}", "component": {"kind": "definition", "definition": "feedbax.AdditiveNoise"},
+                "input_port": "input", "output_port": "output", "position": {"x": 20, "y": 30},
+            })
+        payload = project.composed("model")
+    copies = [payload["interior"]["components"][f"noise-{side}"]["interior"]["wires"] for side in ("left", "right")]
+    assert copies[0].keys() == copies[1].keys() and "sum-noise" in copies[0]
+
+    quiet = SetDocument.model_validate({"entries": {"quiet": {"label": "Quiet", "differences": {
+        "/interior/components/noise-left/interior/wires/sum-noise/attachments": {"value": {"silence": {
+            "kind": "intervention", "operation": "Scale", "operands": {"factor": {"kind": "value", "value": 0.0}},
+        }}},
+    }}}})
+    check_fit(quiet, payload)
+    placed = apply_document_differences(STORED_MODEL_DOCUMENT_SCHEMA_ID, payload, quiet.entries["quiet"].differences)
+    signal = jnp.asarray([1.0, -2.0, 0.5])
+    outputs = {name.lower(): value for name, value in _outputs(placed, signal).items()}
+    np.testing.assert_allclose(outputs["left"], signal)
+    assert not np.allclose(outputs["right"], signal)

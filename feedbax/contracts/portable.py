@@ -469,6 +469,8 @@ class GraphTemplate(ComponentOwner, ABC):
     """Labels of the components of the Model composite the template places, by node id."""
     exposed_members: ClassVar[tuple[str, ...]] = ()
     """Nodes whose fields the placed composite's Inspector shows."""
+    boundary_wire_ids: ClassVar[Mapping[str, str]] = {}
+    """Ids of the placed composite's wires that bind its boundary ports, by port."""
 
     @classmethod
     @abstractmethod

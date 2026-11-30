@@ -73,7 +73,22 @@ def _template_component(
         members[key] = members[key].model_copy(update={"name": label})
     for key in owner.exposed_members:
         members[key] = members[key].model_copy(update={"exposed": True})
-    return composite.model_copy(update={"interior": composite.interior.model_copy(update={"components": members})})
+    bindings = {
+        **{_binding_key("$inputs", port, *end): wire_id for port, end in graph.input_bindings.items()
+           if (wire_id := owner.boundary_wire_ids.get(port))},
+        **{_binding_key(*end, "$outputs", port): wire_id for port, end in graph.output_bindings.items()
+           if (wire_id := owner.boundary_wire_ids.get(port))},
+    }
+    wires = {bindings.get(key, key): wire for key, wire in composite.interior.wires.items()}
+    return composite.model_copy(update={"interior": composite.interior.model_copy(update={
+        "components": members, "wires": wires,
+    })})
+
+
+def _binding_key(source_node: str, source_port: str, target_node: str, target_port: str) -> str:
+    return WireSpec(
+        source_node=source_node, source_port=source_port, target_node=target_node, target_port=target_port,
+    ).authored_id()
 
 
 def _bypass_boundary_relays(components: dict, wires: dict[str, ModelWire]) -> None:
@@ -184,10 +199,10 @@ def _composite(
             attachments=attachments,
         )
     for port, (node, target) in graph.input_bindings.items():
-        key = WireSpec(source_node="$inputs", source_port=port, target_node=node, target_port=target).authored_id()
+        key = _binding_key("$inputs", port, node, target)
         wires[key] = ModelWire(source=InputBoundaryEnd(owner="inputs", port=port), target=_component_end(node, target))
     for port, (node, source) in graph.output_bindings.items():
-        key = WireSpec(source_node=node, source_port=source, target_node="$outputs", target_port=port).authored_id()
+        key = _binding_key(node, source, "$outputs", port)
         wires[key] = ModelWire(source=_component_end(node, source), target=OutputBoundaryEnd(owner="outputs", port=port))
     if len(wires) != len(graph.wires) + len(graph.input_bindings) + len(graph.output_bindings):
         raise ValueError(f"The template {name} repeats a wire")
