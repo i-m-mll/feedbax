@@ -132,10 +132,24 @@ export function traceTrial(figure: FigureProduct, index: number): string | undef
 
 /**
  * The traces as Plotly draws them: a trial is picked on the clock or by a click on its trace, so a per-trial trace has
- * no legend entry and no hover label, which for many trials would cover the plot.
+ * no legend entry and no hover label, which for many trials would cover the plot. A per-trial trace whose legend entry
+ * the Service shows stands for a category, such as a line dash, so its entry moves to an empty trace after the others,
+ * which the clock never hides.
  */
-export const plottedTraces = (figure: FigureProduct) => figure.data.map((trace, index) =>
-  traceTrial(figure, index) === undefined ? trace : { ...trace, showlegend: false, hoverinfo: 'none' });
+export function plottedTraces(figure: FigureProduct) {
+  const trials = figure.data.flatMap((trace, index) => traceTrial(figure, index) === undefined ? [] : [trace]);
+  const entries = trials.filter((trace) => trace.showlegend === true).map((trace) => ({
+    type: trace.type, mode: trace.mode, line: trace.line, name: trace.name, legendgroup: trace.legendgroup,
+    xaxis: trace.xaxis, yaxis: trace.yaxis, scene: trace.scene, showlegend: true, hoverinfo: 'skip',
+    ...Object.fromEntries(['x', 'y', 'z'].filter((axis) => axis in trace).map((axis) => [axis, [null]])),
+    meta: { ...trace.meta, group: {} },
+  }));
+  return [
+    ...figure.data.map((trace, index) =>
+      traceTrial(figure, index) === undefined ? trace : { ...trace, showlegend: false, hoverinfo: 'none' }),
+    ...entries,
+  ];
+}
 
 /** Plotly's restyle of every per-trial trace: whether it is drawn, its line width and its opacity. */
 export interface TrialRestyle {

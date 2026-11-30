@@ -21,7 +21,7 @@ import type {
 import { selectElement, type ElementSelectionStore } from '@/features/projectWindow/elementSelection';
 import { showProjectWindowView, type ProjectWindowState, type ProjectWindowView } from '@/features/projectWindow/projectWindowState';
 import { clockRun, type FigureClock } from './figureClock';
-import { recordedTrials, useSavedEvaluationScene, type StoredModel } from './managedProjectDetails';
+import { drawnEvaluation, recordedTrials, useSavedEvaluationScene, type StoredModel } from './managedProjectDetails';
 import type { TrialView } from './StudioTrialAuthoring';
 import { modelRegistry } from './model/modelGraph';
 import { batchRows, meanRows, nominalRows, trialRows, trialTermRows, type ShelfTask } from './task/shelfRows';
@@ -223,8 +223,12 @@ export function useTrialClock({
     : <span key={at} className="block">{problem.reason}</span>);
   const trails = pick?.trials === 'recorded' && <Button variant="ghost" pressed={clock.trails}
     onClick={() => change({ ...clock, trails: !clock.trails })}>{studioName('trails')}</Button>;
+  const result = drawnEvaluation(evaluation)?.result.job_id;
+  const source: SceneTrial['source'] = pick?.trials === 'recorded' ? result === undefined ? undefined : { kind: 'recorded', result }
+    : pick && run ? { kind: 'planned', run, selection: pick.trials === 'nominal' ? 'nominal' : 'sampled', seed: clock.seed } : undefined;
   const scene: SceneTrial = {
     picked,
+    source,
     possible,
     reading,
     trails: clock.trails,

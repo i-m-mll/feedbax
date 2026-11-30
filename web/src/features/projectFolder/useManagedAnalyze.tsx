@@ -491,11 +491,15 @@ export function useManagedAnalyze({
       id: JSON.stringify([target, role]), target, targetHandle: role,
       ...'input' in source ? { source: source.input } : { source: source.element, sourceHandle: source.product },
     })));
+  /** The port of the data bound to the selected view's `role`. */
+  function rolePort(role: string, view: View | undefined = figure) {
+    const source = view?.inputs[role];
+    return !source ? undefined : 'input' in source ? source.input === 'states' ? catalog?.states ?? undefined : undefined
+      : source.product ? catalog?.operation_outputs?.[source.element]?.[source.product] : undefined;
+  }
   /** The fields the data bound to the selected view's `role` offers. */
   function roleFields(role: string, view: View | undefined = figure): RoleFields {
-    const source = view?.inputs[role];
-    const port = !source ? undefined : 'input' in source ? source.input === 'states' ? catalog?.states ?? undefined : undefined
-      : source.product ? catalog?.operation_outputs?.[source.element]?.[source.product] : undefined;
+    const port = rolePort(role, view);
     return port ? offeredFields(port) : {};
   }
   /** The fields a table reads from its one input. */
@@ -550,7 +554,8 @@ export function useManagedAnalyze({
   const authoredFigure = figure && 'data' in figure.figure ? figure.figure : undefined;
   const figureValues = selected ? catalog?.figure_values[selected] : undefined;
   const layers = selected && authoredFigure && figureValues && <FigureLayers key={JSON.stringify([scope, selected])}
-    figure={authoredFigure} values={figureValues} roles={figureRoles(selected)} fields={roleFields} refusal={roleRefusal(selected, layersPlace)}
+    figure={authoredFigure} values={figureValues} roles={figureRoles(selected)} fields={roleFields}
+    coordinates={(role) => Object.keys(rolePort(role)?.coordinates ?? {})} refusal={roleRefusal(selected, layersPlace)}
     edit={canEdit ? (label, edits) => void perform(
       (current) => save(current, label, atFigure(['views', selected, 'figure'], edits)), canEdit, [selected, layersPlace],
     ) : undefined}

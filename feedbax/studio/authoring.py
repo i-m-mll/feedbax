@@ -17,6 +17,7 @@ from pydantic.fields import FieldInfo
 from feedbax.application.stored_regions import StoredRegionRegistries, compose_document
 from feedbax.compiler.model_templates import with_model_placement_reason
 from feedbax.contracts.base import validation_failures
+from feedbax.contracts.rollout import RolloutSettings
 from feedbax.contracts.train_settings import (
     authored_train_settings_model, is_train_sequence_schema, setting_schema_node, settings_error_path,
     validate_train_settings,
@@ -643,6 +644,20 @@ class _StepFields:
         self.field(
             seed, "Seed", params.get("seed", 0), StudioAuthoringNumber(kind="number", min=0, max=2**32 - 1, step=1),
             lambda value: [self.set(seed, value)],
+        )
+        retention = ("params", "retention")
+        declared = RolloutSettings.model_json_schema()["properties"]["retention"]
+
+        def retain(value: _Scalar) -> _Edit:
+            if value != declared["default"]:
+                return [self.set(retention, value)]
+            held = _get(self.current, retention[:-1])
+            return [OverridePatch(op="remove", path=".".join(retention))] if isinstance(held, dict) and "retention" in held else []
+
+        choices = declared["x-feedbax-choices"]
+        self.field(
+            retention, declared["title"], params.get("retention", declared["default"]),
+            _options({declared["default"]: choices[declared["default"]], **choices}), retain,
         )
         rule = params.get("trial_set")
         if isinstance(rule, dict) and rule.get("kind") == "sample":

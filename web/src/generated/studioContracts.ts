@@ -2281,12 +2281,34 @@ export interface ScenePointGeometry {
 export interface SceneGeometryElement {
   address: ModelAddress;
   name: string;
+  diagnostic?: SceneGeometryCannotBeBuilt | null;
+}
+
+export interface SceneGeometryCannotBeBuilt {
+  kind: "geometry_cannot_be_built";
+  cause: SceneModelProblemCause | SceneGeometryMessage;
+}
+
+export interface SceneGeometryMessage {
+  kind: "message";
+  message: string;
+}
+
+export interface SceneModelProblemCause {
+  kind: "model_problem";
+  address: ModelAddress;
+  code?: string | null;
+}
+
+export interface SceneStateNotRetained {
+  kind: "state_not_retained";
+  message: string;
 }
 
 export interface SceneRecordedElement {
   address: ModelAddress;
   name: string;
-  diagnostic?: DomainDiagnostic | null;
+  diagnostic?: SceneGeometryCannotBeBuilt | SceneStateNotRetained | null;
 }
 
 export interface SceneRestRequest {
@@ -6660,15 +6682,6 @@ export type feedbax__contracts__task_structure__RenameMember = {
   "id": string;
   "name": string;
 };
-
-export const rolloutRetention = {
-  "title": "Retain",
-  "default": "raw_states",
-  "choices": {
-    "observations": "Outputs",
-    "raw_states": "States"
-  }
-} as const;
 
 export const acausalReportDefaults = {
   "AcausalGraphSpec": {
@@ -11051,16 +11064,54 @@ export const SceneGeometryElementSchema: z.ZodType<SceneGeometryElement> = z.laz
     .object({
       "address": ModelAddressSchema,
       "name": z.string(),
+      "diagnostic": SceneGeometryCannotBeBuiltSchema.nullable().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<SceneGeometryElement>;
+
+export const SceneGeometryCannotBeBuiltSchema: z.ZodType<SceneGeometryCannotBeBuilt> = z.lazy(() =>
+  z
+    .object({
+      "kind": z.literal("geometry_cannot_be_built"),
+      "cause": z.union([SceneModelProblemCauseSchema, SceneGeometryMessageSchema]),
+    })
+    .strict()
+) as unknown as z.ZodType<SceneGeometryCannotBeBuilt>;
+
+export const SceneGeometryMessageSchema: z.ZodType<SceneGeometryMessage> = z.lazy(() =>
+  z
+    .object({
+      "kind": z.literal("message"),
+      "message": z.string(),
+    })
+    .strict()
+) as unknown as z.ZodType<SceneGeometryMessage>;
+
+export const SceneModelProblemCauseSchema: z.ZodType<SceneModelProblemCause> = z.lazy(() =>
+  z
+    .object({
+      "kind": z.literal("model_problem"),
+      "address": ModelAddressSchema,
+      "code": z.string().nullable().optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<SceneModelProblemCause>;
+
+export const SceneStateNotRetainedSchema: z.ZodType<SceneStateNotRetained> = z.lazy(() =>
+  z
+    .object({
+      "kind": z.literal("state_not_retained"),
+      "message": z.string(),
+    })
+    .strict()
+) as unknown as z.ZodType<SceneStateNotRetained>;
 
 export const SceneRecordedElementSchema: z.ZodType<SceneRecordedElement> = z.lazy(() =>
   z
     .object({
       "address": ModelAddressSchema,
       "name": z.string(),
-      "diagnostic": DomainDiagnosticSchema.nullable().optional(),
+      "diagnostic": z.union([SceneGeometryCannotBeBuiltSchema, SceneStateNotRetainedSchema]).nullable().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<SceneRecordedElement>;
@@ -11104,6 +11155,25 @@ export const SceneRestSchema: z.ZodType<SceneRest> = z.lazy(() =>
       "frame": StudioSceneGeometryFrameSchema,
     })
     .strict()
+    .superRefine((value, ctx) => {
+      if ((() => {
+          const addressKey = (address: ModelAddress) => JSON.stringify(
+            { ...address, composites: address.composites ?? [] },
+            (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
+              ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item,
+          );
+          const keys = new Set(value.elements.map(({ address }) => addressKey(address)));
+          if (keys.size !== value.elements.length) return true;
+          const drawn = new Set(value.elements.flatMap(({ address, diagnostic }) => diagnostic ? [] : [addressKey(address)]));
+          return [value.frame].some(({ geometry }) => Object.keys(geometry).length !== drawn.size ||
+            Object.keys(geometry).some((key) => !drawn.has(key)));
+        })()) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Every Scene element needs its geometry or one diagnostic.",
+        });
+      }
+    })
 ) as unknown as z.ZodType<SceneRest>;
 
 export const ScenePlannedSchema: z.ZodType<ScenePlanned> = z.lazy(() =>
@@ -11114,6 +11184,25 @@ export const ScenePlannedSchema: z.ZodType<ScenePlanned> = z.lazy(() =>
       "frame": StudioSceneGeometryFrameSchema,
     })
     .strict()
+    .superRefine((value, ctx) => {
+      if ((() => {
+          const addressKey = (address: ModelAddress) => JSON.stringify(
+            { ...address, composites: address.composites ?? [] },
+            (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
+              ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item,
+          );
+          const keys = new Set(value.elements.map(({ address }) => addressKey(address)));
+          if (keys.size !== value.elements.length) return true;
+          const drawn = new Set(value.elements.flatMap(({ address, diagnostic }) => diagnostic ? [] : [addressKey(address)]));
+          return [value.frame].some(({ geometry }) => Object.keys(geometry).length !== drawn.size ||
+            Object.keys(geometry).some((key) => !drawn.has(key)));
+        })()) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Every Scene element needs its geometry or one diagnostic.",
+        });
+      }
+    })
 ) as unknown as z.ZodType<ScenePlanned>;
 
 export const SceneRecordedSchema: z.ZodType<SceneRecorded> = z.lazy(() =>
@@ -11125,6 +11214,25 @@ export const SceneRecordedSchema: z.ZodType<SceneRecorded> = z.lazy(() =>
       "initial": StudioSceneGeometryFrameSchema.nullable().optional(),
     })
     .strict()
+    .superRefine((value, ctx) => {
+      if ((() => {
+          const addressKey = (address: ModelAddress) => JSON.stringify(
+            { ...address, composites: address.composites ?? [] },
+            (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
+              ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item,
+          );
+          const keys = new Set(value.elements.map(({ address }) => addressKey(address)));
+          if (keys.size !== value.elements.length) return true;
+          const drawn = new Set(value.elements.flatMap(({ address, diagnostic }) => diagnostic ? [] : [addressKey(address)]));
+          return value.frames.some(({ geometry }) => Object.keys(geometry).length !== drawn.size ||
+            Object.keys(geometry).some((key) => !drawn.has(key))) || (value.initial != null && Object.keys(value.initial.geometry).some((key) => !drawn.has(key)));
+        })()) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Every Scene element needs its geometry or one diagnostic.",
+        });
+      }
+    })
 ) as unknown as z.ZodType<SceneRecorded>;
 
 export const StudioSceneGeometryFrameSchema: z.ZodType<StudioSceneGeometryFrame> = z.lazy(() =>

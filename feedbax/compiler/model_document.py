@@ -197,14 +197,15 @@ def model_input_relay(port_id: str) -> str:
     return _generated("input", port_id)
 
 
-def _named_physical_elements(
+def named_physical_elements(
     interior: PhysicalInterior, ids: tuple[str, ...] = (), names: tuple[str, ...] = (),
 ) -> Iterator[tuple[str, str]]:
+    """Read the scoped authored labels used by physical compiler diagnostics."""
     for key, component in interior.components.items():
         path, title = (*ids, key), (*names, component.name)
         yield ".".join(path), ".".join(title)
         if component.kind == "composite" and isinstance(component.interior, PhysicalInterior):
-            yield from _named_physical_elements(component.interior, path, title)
+            yield from named_physical_elements(component.interior, path, title)
 
 
 @dataclass(frozen=True)
@@ -554,13 +555,10 @@ class _Lower:
                     child = self.physical(component.interior, component.ports, scope, substeps=substeps)
                     report = compile_acausal_authoring_report(
                         child, node_path=list(scope), component_registry=self.components,
-                        element_names=dict(_named_physical_elements(component.interior)),
+                        element_names=dict(named_physical_elements(component.interior)),
                     )
                     if issue := next((item for item in report.diagnostics if item.severity == "error"), None):
-                        detail = issue.message
-                        if issue.counts:
-                            detail += " (" + ", ".join(f"{name}={value}" for name, value in issue.counts.items()) + ")"
-                        raise self.problem(scope, "graph", detail)
+                        raise self.problem(scope, "graph", issue.problem_detail())
                     interface = derive_acausal_interface(child)
                     for direction, declared, actual in (
                         ("inputs", component.ports.inputs, interface.input_ports),

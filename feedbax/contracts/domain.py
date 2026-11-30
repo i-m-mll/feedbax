@@ -115,6 +115,12 @@ class DomainDiagnostic(BaseModel):
     location: dict[str, Any] | None = None
     details: dict[str, Any] = Field(default_factory=dict)
 
+    def problem_detail(self) -> str:
+        if not self.counts:
+            return self.message
+        counts = ", ".join(f"{name}={value}" for name, value in self.counts.items())
+        return f"{self.message} ({counts})"
+
 
 class DomainCompileReport(BaseModel):
     """Authoring-time structural compile report for one domain interior."""

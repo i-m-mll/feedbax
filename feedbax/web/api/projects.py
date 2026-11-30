@@ -356,15 +356,20 @@ def read_scene_geometry(
         if snapshot.revision != body.revision:
             raise ProjectRevisionConflict("project", snapshot.revision)
         bundle = request.app.state.bootstrap_state.bundle
-        planned = None
+        planned = failure = None
         try:
             if isinstance(body.draw, ScenePlannedRequest):
                 run = body.draw.run
                 documents, graph = read_run_trial_sample(
                     folders, project_id, body.revision, RunKey(run.variant, run.step, run.row), bundle,
                 )
-                planned = planned_scene_pose(documents, graph, body.draw, bundle)
-            drawn = prepare_scene_geometry(snapshot.project, body.document_id, body.draw, bundle.components, planned=planned)
+                try:
+                    planned = planned_scene_pose(documents, graph, body.draw, bundle)
+                except ValueError as error:
+                    failure = diagnostic_detail(error)
+            drawn = prepare_scene_geometry(
+                snapshot.project, body.document_id, body.draw, bundle.components, planned=planned, planned_failure=failure,
+            )
         except ValueError as error:
             raise ProjectFolderInvalid(diagnostic_detail(error)) from error
         return StudioSceneGeometryResponse(
