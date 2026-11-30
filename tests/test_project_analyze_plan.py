@@ -446,7 +446,7 @@ def test_managed_wire_review_uses_plan_ports_without_writing_a_draft():
     from feedbax.contracts.operation import DatasetPort
     from feedbax.contracts.studio_analyze import StudioAnalyzeWire
     from feedbax.project_folder import preview_authored_files
-    from feedbax.web.services.analyze_authoring import analyze_edit
+    from feedbax.web.services.analyze_authoring import OfferedDataset, analyze_edit
 
     project = _project()
     registry = _operations()
@@ -457,7 +457,7 @@ def test_managed_wire_review_uses_plan_ports_without_writing_a_draft():
     (draft_row,) = (row for row in compile_project(project, operations=registry).rows if isinstance(row, PlannedAnalyzeRun))
     assert draft_row.inputs["states"][0].producer == RunKey("default", "baseline", "default")
     states_port = registry.resolve("feedbax.aligned_velocity").value.definition.inputs["states"]
-    states = DatasetPort(schema_ids=(states_port.schema_ids[0],))
+    states = OfferedDataset(DatasetPort(schema_ids=(states_port.schema_ids[0],)), operation_output=False)
 
     def review(element, role, source):
         plan = compile_project(project, operations=registry)

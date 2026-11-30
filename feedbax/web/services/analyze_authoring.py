@@ -1,6 +1,7 @@
 """Project registered operation controls and store the edits of an Analyze step's analysis document."""
 
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from feedbax.contracts.base import diagnostic_detail
 from feedbax.application.stored_regions import compose_document
@@ -16,6 +17,7 @@ from feedbax.contracts.member_stack import MEMBER
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
 from feedbax.contracts.operation import (
+    DatasetInputPort,
     DatasetOutputPort,
     DatasetPort,
     ModelPort,
@@ -66,19 +68,32 @@ from feedbax.web.services.trial_scope import (
 )
 
 
+@dataclass(frozen=True, slots=True)
+class OfferedDataset:
+    """The port of a dataset a role could read, and whether an operation writes that dataset."""
+
+    port: DatasetPort
+    operation_output: bool
+
+
+def _require_offered(offered: OfferedDataset, expected: DatasetInputPort) -> None:
+    """Refuse what Plan refuses: the fields of an operation's output must match too."""
+    require_dataset_port(offered.port, expected, fields=offered.operation_output)
+
+
 def _port(
     source: DatasetSource,
     analysis: AnalysisDocument,
     registry: OperationRegistry,
-    states: DatasetPort | None,
-) -> DatasetPort:
+    states: OfferedDataset | None,
+) -> OfferedDataset:
     if isinstance(source, StepInput):
         if source.input != "states" or states is None:
             raise ValueError(f"Unknown Analyze input {source.input!r}.")
         return states
     try:
         operation = analysis.operations[source.element].operation
-        return registry.resolve(operation).value.definition.outputs[source.product]
+        return OfferedDataset(registry.resolve(operation).value.definition.outputs[source.product], True)
     except KeyError as error:
         raise ValueError(f"Unknown dataset output {source.element}.{source.product}.") from error
 
@@ -232,11 +247,11 @@ def _resolved_figures(
 
 
 def _sources(
-    analysis: AnalysisDocument, registry: OperationRegistry, states: DatasetPort | None,
+    analysis: AnalysisDocument, registry: OperationRegistry, states: OfferedDataset | None,
     row: PlannedAnalyzeRun | None, templates: FigureTemplateRegistry,
 ) -> dict[str, dict[str, list[SourceVerdict]]]:
     operations = {}
-    ports: list[tuple[DatasetSource, DatasetPort]] = []
+    ports: list[tuple[DatasetSource, OfferedDataset]] = []
     if states is not None:
         ports.append((StepInput(input="states"), states))
     for name, operation in analysis.operations.items():
@@ -247,13 +262,13 @@ def _sources(
         operations[name] = definition
         if row is not None:
             ports.extend(
-                (OperationDataset(element=name, product=product), port)
+                (OperationDataset(element=name, product=product), OfferedDataset(port, True))
                 for product, port in row.dataset_outputs.get(name, {}).items()
             )
     read = {source.input for source, _ in ports if isinstance(source, StepInput)}
     readers = [(StepInput(input=name), declared.kind) for name, declared in analysis.inputs.items() if name not in read]
 
-    def verdicts(element: str, fits: Callable[[DatasetPort], None] | None, kind: str = "dataset") -> list[SourceVerdict]:
+    def verdicts(element: str, fits: Callable[[OfferedDataset], None] | None, kind: str = "dataset") -> list[SourceVerdict]:
         """Each source of ``element``'s role, refused where it is not of ``kind`` or ``fits`` raises."""
         found = []
         for source, offered in ports:
@@ -280,7 +295,7 @@ def _sources(
     for name, definition in operations.items():
         for role, expected in definition.inputs.items():
             sources[name][role] = verdicts(name, None, expected.kind) if isinstance(expected, ModelPort | TaskPort) else verdicts(
-                name, lambda offered, expected=expected: require_dataset_port(offered, expected),
+                name, lambda offered, expected=expected: _require_offered(offered, expected),
             )
     for name, view in analysis.views.items():
         if isinstance(view, TableElement):
@@ -292,7 +307,7 @@ def _sources(
                 "data": (role,), "layers": tuple(layer for layer in figure.layers if layer.role == role),
             })
             sources[name][role] = verdicts(
-                name, lambda offered, use=use, role=role: validate_figure_bindings(use, {role: offered}),
+                name, lambda offered, use=use, role=role: validate_figure_bindings(use, {role: offered.port}),
             )
     return sources
 
@@ -322,7 +337,7 @@ def _operation_port(analysis: AnalysisDocument, element: str, role: str, registr
 
 
 def _wire_edit(
-    analysis: AnalysisDocument, wire: StudioAnalyzeWire, registry: OperationRegistry, states: DatasetPort | None,
+    analysis: AnalysisDocument, wire: StudioAnalyzeWire, registry: OperationRegistry, states: OfferedDataset | None,
 ):
     family = "operations" if wire.element in analysis.operations else "views"
     if family == "operations":
@@ -332,7 +347,7 @@ def _wire_edit(
             if declared is None or declared.kind != expected.kind:
                 raise ValueError(f"Choose a {expected.kind} for {wire.role!r}.")
         else:
-            require_dataset_port(_port(wire.source, analysis, registry, states), expected)
+            _require_offered(_port(wire.source, analysis, registry, states), expected)
     elif wire.element not in analysis.views:
         raise ValueError(f"Unknown figure {wire.element!r}.")
     return family, SetProjectValue(
@@ -478,7 +493,7 @@ def analyze_edit(
     change: StudioAnalyzeWire | StudioAnalyzeDeclare | StudioAnalyzeEdit | StudioAnalyzeRemove | StudioAnalyzeReset,
     chosen: frozenset[str],
     registry: OperationRegistry,
-    states: DatasetPort | None,
+    states: OfferedDataset | None,
     *,
     compile_candidate: Callable[[Project], ProjectPlan] | None = None,
 ) -> tuple[StoredEdit, ProjectPlan]:
@@ -519,7 +534,7 @@ def analyze_edit(
     candidate = preview_stored(project, stored)
     reviewed = compile_candidate(candidate) if compile_candidate is not None else compile_project(candidate, operations=registry)
     if family is not None:
-        _review_wire(reviewed, key, analysis, family, change, states)
+        _review_wire(reviewed, key, analysis, family, change, states.port if states is not None else None)
     if declared is not None:
         _review_declaration(reviewed, key, declared, change)
     return stored, reviewed
@@ -562,7 +577,7 @@ def _common_fields(
 
 def _states_port(
     service: ProjectPlanService, view: ProjectPlanRead, row: PlannedAnalyzeRun | None, key: RunKey, bound: bool,
-) -> DatasetPort | None:
+) -> OfferedDataset | None:
     """The ``states`` port of ``key`` once every Evaluate run it stacks is saved, or none when the step has no
     ``states`` input. Plan describes every field it declares. The saved states add the coordinate values Plan does not
     list, and the fields they share that Plan does not declare."""
@@ -571,7 +586,7 @@ def _states_port(
     bindings = row.inputs.get("states", ())
     planned = row.dataset_inputs.get("states")
     if any(binding.producer_element is not None for binding in bindings):
-        return planned
+        return OfferedDataset(planned, True) if planned is not None else None
     members = [binding.producer for binding in bindings]
     if not members or any(member is None or member.variant != key.variant for member in members):
         return None
@@ -602,7 +617,7 @@ def _states_port(
             )
     assert states is not None
     if planned is None:
-        return states
+        return OfferedDataset(states, False)
     coordinates = {
         name: field.model_copy(update={"inline_values": saved.inline_values})
         if field.inline_values is None and (saved := states.coordinates.get(name)) is not None
@@ -610,14 +625,14 @@ def _states_port(
         for name, field in planned.coordinates.items()
     }
     declared = planned.variables.keys() | planned.coordinates.keys()
-    return planned.model_copy(update={
+    return OfferedDataset(planned.model_copy(update={
         "variables": planned.variables | {
             name: field for name, field in states.variables.items() if name not in declared
         },
         "coordinates": coordinates | {
             name: field for name, field in states.coordinates.items() if name not in declared
         },
-    })
+    }), False)
 
 
 def _state_models(
@@ -729,7 +744,7 @@ def analyze_authoring(
     planned_states = row.dataset_inputs.get("states") if row is not None and states_available else None
     member = planned_states.coordinates.get(MEMBER) if planned_states is not None else None
     stack = planned_states if member is not None and member.dims else None
-    states = authoring_dataset_port(port) if (port := states or stack) is not None else None
+    states = authoring_dataset_port(port) if (port := states.port if states is not None else stack) is not None else None
     figure_inputs = {
         name: figure_port(authoring_dataset_port(port))
         for name, port in row.dataset_inputs.items()

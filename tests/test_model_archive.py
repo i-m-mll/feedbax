@@ -15,8 +15,10 @@ from pydantic import BaseModel
 
 from feedbax.analysis.operations import DatasetOutput, OperationDeclaration
 from feedbax.application.bundle import new_application_registry_bundle
+from feedbax.application.composition import build_application
 from feedbax.contracts.artifact_custody import ContentRetentionTarget, ContentRootRecord
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
+from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.effective_success import BoundMember
 from feedbax.contracts.graph import GraphSpec
 from feedbax.contracts.loaded_model import (
@@ -25,7 +27,8 @@ from feedbax.contracts.loaded_model import (
 from feedbax.contracts.model_checkpoint import ModelReplicaManifest
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.model_input import InitialModelSource, document_input_object, encode_document_input
-from feedbax.contracts.operation import DatasetPort, JaxOperation, ModelPort
+from feedbax.contracts.operation import DatasetInputPort, DatasetPort, JaxOperation, ModelPort
+from feedbax.contracts.rollout import RAW_STATES_SCHEMA, STATES_SCHEMA
 from feedbax.contracts.stored_model import StoredModelDocument
 from feedbax.contracts.task_document import StoredTaskDocument
 from feedbax.dataset import Dataset, Variable
@@ -271,6 +274,15 @@ def test_archive_fits_changed_noise_without_changing_learned_weights(tmp_path):
         )
 
 
+def _read_replicates(
+    states: Annotated[Dataset, DatasetInputPort(label="States", schema_ids=(RAW_STATES_SCHEMA, STATES_SCHEMA), replicates="all", variables={
+        "/v1/model/state/plant/effector~1velocity": FieldDescriptor(dims=("condition", "trial", "state_time", "xy")),
+    })],
+    params: _ReadoutSettings,
+) -> Annotated[Dataset, DatasetOutput("result", DatasetPort(schema_ids=("test.replicates.v1",)), label="Result")]:
+    raise AssertionError("This operation is planned and never run")
+
+
 def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archive, host, tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
 
@@ -286,6 +298,17 @@ def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archi
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
+    application = build_application()
+    application.bundle.operations.register_declaration(
+        _read_replicates, OperationDeclaration(settings_model=_ReadoutSettings),
+        key="tests.read_replicates", source=DistributionSource("tests", "tests", "0"),
+    )
+    application.bundle.seal()
+
+    async def supply_application():
+        return application
+
+    monkeypatch.setattr("feedbax.web.app.compose_application", supply_application)
     _, _, _, _, archive, _ = native_archive
     raw = _report_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     example = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
@@ -391,6 +414,46 @@ def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archi
         rendered = expect(client.get(products["profile"]["figure"]))
         # The legend names each replicate by its place among them, not by its id.
         assert [trace["name"] for trace in rendered["data"] if trace.get("showlegend", True)] == ["1", "2"]
+
+        def add_reader(name, inputs):
+            return expect(client.patch(path, json={
+                "revision": revision, "address": {"kind": "document", "id": "velocity-analysis"},
+                "patches": [{"op": "add", "path": f"/payload/operations/{name}", "value": {
+                    "label": name, "operation": "tests.read_replicates", "params": {}, "inputs": inputs,
+                }}],
+            }))["revision"]
+
+        def plan_problems():
+            return expect(client.get(f"{path}/train-runs", params={
+                "revision": revision, "window_map": True,
+            }))["window_map"]["problems"]
+
+        def states_refusal(reply):
+            (verdict,) = (item for item in reply["sources"]["wired"]["states"] if item["source"] == {"input": "states"})
+            return verdict.get("refused")
+
+        revision = add_reader("wired", {"states": {"input": "states"}})
+        assert not plan_problems()
+        revision = add_reader("unwired", {})
+        catalog = expect(client.post(f"{path}/authoring/analyze", json={"revision": revision, "key": key("analyze")}))
+        assert catalog["states"]["variables"]["/v1/model/state/plant/effector~1velocity"]["dims"] == [
+            "replicate", "condition", "trial", "state_time", "xy",
+        ]
+        edit = client.post(f"{path}/authoring/analyze", json={
+            "revision": revision, "key": key("analyze"),
+            "change": {"kind": "wire", "element": "unwired", "role": "states", "source": {"input": "states"}},
+        })
+        refusals = {"offered": states_refusal(catalog), "wire": edit.json().get("detail")}
+        assert refusals == {"offered": None, "wire": None}, refusals
+        change = expect(edit)
+        assert not change["problems"]
+        saved = expect(client.patch(path, json={
+            "revision": revision, "files": change["files"], "created": change["created"],
+        }))
+        revision = saved["revision"]
+        operations = saved["project"]["documents"]["velocity-analysis"]["payload"]["operations"]
+        assert operations["unwired"]["inputs"] == {"states": {"input": "states"}}
+        assert not plan_problems()
 
 
 def test_archive_import_creates_a_named_document_at_the_guarded_revision(native_archive, tmp_path):
