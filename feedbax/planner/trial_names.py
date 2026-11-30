@@ -7,7 +7,7 @@ from feedbax.contracts.expression_storage import lower_expression
 from feedbax.contracts.expression_values import NameValue, ValueBase
 from feedbax.contracts.member_family import NamedIndexValue, member_selections
 from feedbax.contracts.project import Document
-from feedbax.contracts.project_sweep import DEFAULT_SWEEP_ROW
+from feedbax.contracts.project_sweep import DEFAULT_SWEEP_ROW, TrialSetField
 from feedbax.contracts.rollout_dataset import trial_variable_key
 from feedbax.contracts.set_document import read_set
 from feedbax.contracts.task_document import StoredTaskDocument, TaskDocument
@@ -17,14 +17,28 @@ type TrialNameParts = Mapping[str, tuple[str, ...]]
 type TrialValueNames = Mapping[str, Mapping[str, str]]
 
 
-def trial_name_parts(
-    authored: StoredTaskDocument | None, task: TaskDocument, read: Callable[[str], Document | None],
-) -> TrialNameParts:
-    """Pair generated ids with their authored labels using the lowered Task's fixed Set choices."""
-    base_names = authored.validation_trial_labels() if authored is not None else {}
-    selectors = task.validation_set_choices()
+def listed_set_axis_labels(
+    task: TaskDocument, read: Callable[[str], Document | None], placements: Mapping[str, TrialSetField],
+) -> dict[str, str]:
+    """Resolve each listed selector's axis label from its placement or Set document."""
+    axes = set(task.validation_set_axes)
     labels = {}
+    for variable in task.variables:
+        if variable.id not in axes or variable.set_choices is None:
+            continue
+        if (placement := placements.get(variable.id)) is not None and placement.axis.label is not None:
+            labels[variable.id] = placement.axis.label
+        else:
+            source = read(variable.set_choices.set)
+            if source is not None and source.label is not None:
+                labels[variable.id] = source.label
+    return labels
+
+
+def _listed_entry_labels(task: TaskDocument, read: Callable[[str], Document | None]) -> dict[str, dict[str, str]]:
+    selectors = task.validation_set_choices()
     expanded_sets = {}
+    labels = {}
     for variable in task.variables:
         if variable.set_choices is None or variable.id not in selectors:
             continue
@@ -34,6 +48,15 @@ def trial_name_parts(
                 member.key: member.label for member in member_selections(read_set(read, document).entries)
             }
         labels[variable.id] = {entry: expanded_sets[document][entry] for entry in selectors[variable.id]}
+    return labels
+
+
+def trial_name_parts(
+    authored: StoredTaskDocument | None, task: TaskDocument, read: Callable[[str], Document | None],
+) -> TrialNameParts:
+    """Pair generated ids with their authored labels using the lowered Task's fixed Set choices."""
+    base_names = authored.validation_trial_labels() if authored is not None else {}
+    labels = _listed_entry_labels(task, read)
     names = {}
     for number, member in enumerate(task.validation_members(), 1):
         if member.id is None:
@@ -54,15 +77,7 @@ def trial_value_names(
     authored: StoredTaskDocument | None, task: TaskDocument, read: Callable[[str], Document | None],
 ) -> TrialValueNames:
     """Presentation names for stable listed Set entry IDs and directly assigned integer indices."""
-    result: dict[str, dict[str, str]] = {}
-    selectors = task.validation_set_choices()
-    for variable in task.variables:
-        if variable.id not in selectors or variable.set_choices is None:
-            continue
-        entries = read_set(read, variable.set_choices.set).entries
-        result[trial_variable_key(variable.id)] = {
-            member.key: member.label for member in member_selections(entries) if member.key in selectors[variable.id]
-        }
+    result = {trial_variable_key(axis): labels for axis, labels in _listed_entry_labels(task, read).items()}
     if authored is None:
         return result
     integers = {variable.id for variable in task.variables if variable.type.base == ValueBase.INTEGER
