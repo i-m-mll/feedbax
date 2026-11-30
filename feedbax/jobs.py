@@ -2234,7 +2234,7 @@ class JobService(PlanJobReader):
         if ref is None or any(job["state"] in _LIVE_STATES for job in jobs):
             return None
         try:
-            retained = view.read_receipt(ref)
+            retained = view.read_current_format(ref)
             if retained.request.id != candidate.request or view.owned_damage(retained.attempt, ref) is not None:
                 return None
         except (OSError, KeyError, ValueError):
@@ -2579,6 +2579,7 @@ def _owned_result_damage(view: SuccessView, job: dict[str, Any]) -> str | None:
 
     try:
         ref = ContentObjectRef.model_validate(job["outcome"]["store_success"])
+        view.read_current_format(ref)
         return view.owned_damage(job["id"], ref)
     except (OSError, ValueError, KeyError) as error:
         return f"Cannot authenticate the committed result: {error}"
@@ -2591,7 +2592,7 @@ def _retained_plan_attempt(
     from feedbax.persistence.store_damage import KnownDamage
 
     try:
-        success = view.read_receipt(ref)
+        success = view.read_current_format(ref)
         attempt = success.attempt
         if success.request.id != request:
             raise ValueError("The current Store receipt names a different request.")

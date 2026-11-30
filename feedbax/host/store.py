@@ -1297,7 +1297,7 @@ class Store:
             view = self._success_view(root)
             if view.authored_ref(request) != ref:
                 raise ValueError("The current Store receipt changed.")
-            receipt = view.read_receipt(ref)
+            receipt = view.read_current_format(ref)
             if (receipt.attempt, receipt.request.id) != (reused, request):
                 raise ValueError("The Store receipt differs from its admitted run.")
             if (damage := view.owned_damage(receipt.attempt, ref)) is not None:
