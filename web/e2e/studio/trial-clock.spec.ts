@@ -46,9 +46,12 @@ test('one clock plays every picked trial, its scrubber on the shelf\'s axis, and
   const track = (await clock.locator('[data-clock-track]').boundingBox())!;
   expect(Math.abs(track.x - span.x)).toBeLessThan(1);
   expect(Math.abs(track.width - span.width)).toBeLessThan(1);
-  expect(track.width).toBeGreaterThan(0.6 * (await footer.boundingBox())!.width);
+  expect(track.width).toBeGreaterThan(0.3 * (await footer.boundingBox())!.width);
+  const middle = track.y + track.height / 2;
   for (const button of await footer.getByRole('button').all()) {
-    expect((await button.boundingBox())!.y).toBeGreaterThanOrEqual(track.y + track.height);
+    const { y, height } = (await button.boundingBox())!;
+    expect(middle).toBeGreaterThan(y);
+    expect(middle).toBeLessThan(y + height);
   }
 
   await showTrials(page, 'All');
