@@ -35,7 +35,8 @@ function notify() {
 /**
  * A window that has not been connected for the grace period since a request failed shows the
  * service as unreachable, whatever the failure; it stays shown until the window is connected again.
- * A window still loading, with no request failed, shows nothing.
+ * A window still loading, with no request failed, shows nothing; past the grace it asks the
+ * service's health, whose failure counts as a failed request.
  */
 function showUnreachable() {
   if (state.kind === 'connected') {
@@ -77,8 +78,10 @@ async function probe() {
     serviceResponded();
   } catch {
     if (!probing) return;
+    failedSince ??= Date.now();
     probeFailed = true;
     settle();
+    showUnreachable();
     schedule(reconnectDelay(++attempt));
   }
 }
@@ -92,15 +95,24 @@ export function serviceResponded() {
   settle();
 }
 
-export function serviceDidNotRespond() {
+function askHealth(delay: number) {
   if (probing) return;
-  failedSince ??= Date.now();
   probing = true;
   attempt = 0;
   settle();
-  showUnreachable();
-  schedule(reconnectDelay(0));
+  schedule(delay);
 }
+
+export function serviceDidNotRespond() {
+  if (probing) return;
+  failedSince ??= Date.now();
+  askHealth(reconnectDelay(0));
+  showUnreachable();
+}
+
+setTimeout(() => {
+  if (state.kind !== 'connected') askHealth(0);
+}, unreachableGraceMs);
 
 /** Records whether the window's event stream is open; the stream reopens itself. */
 export function streamChanged(open: boolean) {

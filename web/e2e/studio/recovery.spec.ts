@@ -97,6 +97,9 @@ sharedTest('a window replaying its event history shows no unreachable alert', { 
   await page.goto(studio.origin + '/?project=' + project);
   await page.clock.resume();
   await Promise.all(held);
+  const health = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/health');
+  await page.clock.runFor(2_000);
+  expect((await health).ok()).toBe(true);
   await page.clock.runFor(10_000);
   const footer = page.locator('[data-studio-focus-region="bottom"]');
   await expect(page.locator('[data-studio-focus-region="map"]')).toBeVisible();
