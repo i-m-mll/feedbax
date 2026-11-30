@@ -546,6 +546,7 @@ def render(
     recorded_trials: Mapping[str, Sequence[FigureRecordedDataset]] | None = None,
     runs: Mapping[str, tuple[FigureRun, ...]] = MappingProxyType({}),
     task_names: Mapping[str, FigureTaskNames] = MappingProxyType({}),
+    binding_labels: Mapping[str, Mapping[str, str]] | None = None,
 ) -> go.Figure:
     """Render only the authored bindings and prepared values, printing ``names`` for the value IDs they cover."""
     sources = {
@@ -553,7 +554,9 @@ def render(
         for name, dataset in datasets.items()
         if name in figure.data
     }
-    validate_figure_bindings(figure, {name: source.descriptor for name, source in sources.items()})
+    validate_figure_bindings(
+        figure, {name: source.descriptor for name, source in sources.items()}, binding_labels=binding_labels,
+    )
     canvas = go.Figure(layout={"template": figure.theme if theme is None else theme})
     colors = cycle(canvas.layout.template.layout.colorway or qualitative.Plotly)
     color_groups, scales, guide_layers = _color_groups(figure, sources)

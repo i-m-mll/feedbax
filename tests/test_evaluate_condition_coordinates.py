@@ -31,6 +31,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evaluation_trial_records import read_trial_clock, read_trial_layout, read_trial_record
+from feedbax.planner.figure_names import figure_binding_labels
 from feedbax.planner.project_plan import ElementKey, RunKey, compile_project
 from feedbax.plot.dataset_figure import render
 from feedbax.plugins.declarations import DistributionSource
@@ -144,6 +145,8 @@ def test_analyze_can_plan_a_figure_grouped_by_an_authored_trial_variable():
         assert port.coordinates[DISTANCE].label == "Reach distance"
         assert port.coordinates[LOAD].label == "Load bank"
         assert {name: port.coordinates[name].inline_values for name in _COHORT_VALUES} == _COHORT_VALUES
+    element = plan.elements[ElementKey(analysis.key, "speeds")]
+    assert figure_binding_labels(plan.row, element)["speed"][BEARING] == "Bearing"
 
 
 def test_saved_trial_coordinates_feed_analyze_and_use_current_authored_group_names(host, tmp_path, monkeypatch):
@@ -381,13 +384,13 @@ def test_figure_splits_stacked_trial_coordinates_only_where_they_vary():
                 "trial": Variable(np.array(["a", "b"]), ("trial",)),
                 "state_time": Variable(np.array([0.0, 0.1]), ("state_time",)),
                 DISTANCE: Variable(np.array([[0.25, 0.75]]), ("condition", "trial")),
-                BEARING: Variable(np.array([bearings]), ("condition", "trial"), label="Bearing"),
+                BEARING: Variable(np.array([bearings]), ("condition", "trial")),
             },
         )
 
     def stack(second, *, outer="assay"):
         return stack_dataset_members([
-            (SweepInputMember(name, {outer: SweepCoordinate(name, axis_label="Assay")}), speed(bearings))
+            (SweepInputMember(name, {outer: SweepCoordinate(name)}), speed(bearings))
             for name, bearings in (("first", [-1, 1]), ("second", second))
         ])
 
@@ -402,7 +405,10 @@ def test_figure_splits_stacked_trial_coordinates_only_where_they_vary():
     layer["group"] = [BEARING]
     without_assay = StoredFigureDocument.model_validate(draft).lower()
     with pytest.raises(FigureBindingError, match="Bearing.*Assay") as error:
-        render(without_assay, {"speed": stack([-2, 2])})
+        render(
+            without_assay, {"speed": stack([-2, 2])},
+            binding_labels={"speed": {BEARING: "Bearing", "assay": "Assay", "trial": "Trial"}},
+        )
     assert error.value.path == "layers.samples.group"
     with pytest.raises(ValueError, match="Member labels collide.*condition"):
         stack([-2, 2], outer="condition")
