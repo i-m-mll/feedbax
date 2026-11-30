@@ -21,12 +21,24 @@ type Encoding = string | VariableBinding;
 type Position = Encoding | number;
 type Selection = NonNullable<VariableBinding['select']>[string];
 type AddedMark = 'points' | 'rule' | 'span' | 'trajectory';
+/** A field, with the values it offers under their labels when the Service names them. */
+type RoleField = FieldDescriptor & { readonly values?: readonly FieldOption[] };
 /** The fields a role's bound data offers, by name. */
-export type RoleFields = Readonly<Record<string, FieldDescriptor>>;
+export type RoleFields = Readonly<Record<string, RoleField>>;
 
-/** The fields a dataset port offers a figure: its variables, its selected variables and its coordinates. */
-export function offeredFields(port: Pick<DatasetPort, 'variables' | 'selected_variables' | 'coordinates'>): RoleFields {
-  return { ...port.variables, ...port.selected_variables, ...port.coordinates };
+/**
+ * The fields a dataset port offers a figure: its variables, its selected variables and its coordinates, a coordinate
+ * whose values are named with each value it stores, in order, under its label.
+ */
+export function offeredFields(port: Pick<DatasetPort, 'variables' | 'selected_variables' | 'coordinates' | 'value_labels'>): RoleFields {
+  const named = Object.entries(port.value_labels ?? {}).flatMap(([name, labels]) => {
+    const field = port.coordinates?.[name];
+    if (!field) return [];
+    const values = (field.inline_values ?? Object.keys(labels))
+      .flatMap((value) => String(value) in labels ? [{ value, label: labels[String(value)] }] : []);
+    return [[name, { ...field, values }] as const];
+  });
+  return { ...port.variables, ...port.selected_variables, ...port.coordinates, ...Object.fromEntries(named) };
 }
 
 const markGlyphs: Record<Layer['mark'], ReactNode> = {
@@ -116,8 +128,11 @@ function typedValue(text: string): string | number | boolean {
 function encodingLabel(encoding: Encoding, fields: RoleFields) {
   const variable = variableOf(encoding);
   const base = fields[variable]?.label ?? variable;
-  const select = Object.entries(selectOf(encoding)).map(([dim, value]) =>
-    `${dim} ${value !== null && typeof value === 'object' ? value.index : String(value)}`);
+  const select = Object.entries(selectOf(encoding)).map(([dim, value]) => {
+    const named = fields[dim]?.values?.find((offered) => offered.value === value);
+    return named ? `${fields[dim].label ?? dim} ${named.label}`
+      : `${dim} ${value !== null && typeof value === 'object' ? value.index : String(value)}`;
+  });
   return [base, ...select].join(' · ');
 }
 
@@ -151,7 +166,7 @@ function newLayer(mark: AddedMark, figure: Figure): Layer {
 /** Adds a layer as one Undo entry, and gives the key the Service allocated it. */
 export type AddFigureLayer = (label: string, layer: Layer) => Promise<string | undefined>;
 
-export function FigureLayers({ figure, values, roles, fields, coordinates, edit, addLayer, refusal }: {
+export function FigureLayers({ figure, values, roles, fields, coordinates, edit, addLayer, refusal, reason }: {
   figure: Figure;
   /**
    * The figure's effective values, as the Service reads its stored form: each layer's name, and its looks. They are of
@@ -168,6 +183,8 @@ export function FigureLayers({ figure, values, roles, fields, coordinates, edit,
   addLayer?: AddFigureLayer;
   /** Why the figure's last layer edit was refused. */
   refusal?: string;
+  /** The Problem of a member of the figure, at its path in the figure. */
+  reason?: (path: readonly string[]) => string | undefined;
 }) {
   const [chosen, setChosen] = useState<Part>();
   const scales = figure.color_scales ?? {};
@@ -202,7 +219,7 @@ export function FigureLayers({ figure, values, roles, fields, coordinates, edit,
     : kind === 'scale' && !Object.values(figure.layers).some((item) => colorOf(item)?.scale === name);
   const layerValues = chosen?.kind === 'layer' ? values.layers[chosen.name] : undefined;
   const scaleValues = chosen?.kind === 'scale' ? values.color_scales[chosen.name] : undefined;
-  const shownFields = layer && layerValues && chosen ? layerFields(figure, chosen.name, layer, layerValues, roles, fields(layer.role), coordinates(layer.role), change)
+  const shownFields = layer && layerValues && chosen ? layerFields(figure, chosen.name, layer, layerValues, roles, fields(layer.role), coordinates(layer.role), change, reason)
     : scale && scaleValues && chosen ? scaleFields(figure, chosen.name, scale, scaleValues, change)
       : panel && chosen ? panelFields(figure, chosen.name, panel, change) : [];
   return <>
@@ -260,7 +277,8 @@ const text = (value: JsonValue) => String(value).trim() || null;
 const none = () => studioName('noneChoice');
 
 function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigureLayerValues,
-  roles: Readonly<Record<string, string>>, offered: RoleFields, coordinates: readonly string[], change?: Change): FieldModel[] {
+  roles: Readonly<Record<string, string>>, offered: RoleFields, coordinates: readonly string[], change?: Change,
+  reason?: (path: readonly string[]) => string | undefined): FieldModel[] {
   const field = fieldMaker(change);
   const names = Object.keys(offered);
   const replaced = (next: Layer, document: Figure = figure): Figure => labelled(figure, layer, offered,
@@ -317,10 +335,22 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
   const encode = layer.encode;
   const withEncode = (next: Partial<typeof encode>) => ({ ...layer, encode: { ...encode, ...next } } as Layer);
   /** The dimensions a layer's group and selection already fix, which a channel's selection does not offer. */
-  const fixed = new Set([
-    ...Object.keys(layer.select ?? {}),
-    ...(layer.group ?? []).flatMap((name) => name === member ? offered[member]?.dims ?? [] : [name]),
-  ]);
+  const fixed = new Set([...Object.keys(layer.select ?? {}), ...layer.group ?? []]
+    .flatMap((name) => name === member ? offered[member]?.dims ?? [] : [name]));
+  /** The choice of one of a coordinate's named values, or none, holding the value itself. */
+  const valueChoice = (values: readonly FieldOption[]) =>
+    ({ kind: 'choice' as const, options: [{ value: none(), label: none() }, ...values] });
+  /** The layer's selection of each coordinate whose values are named. */
+  const chosen = Object.entries(offered).flatMap(([name, { label, values }]) => {
+    if (!values) return [];
+    const { [name]: selected, ...rest } = layer.select ?? {};
+    const model = field({ id: `select.${name}`, label: label ?? name }, valueChoice(values), selected ?? none(), (value) => {
+      const select = value === none() ? rest : { ...layer.select, [name]: value as Selection };
+      const { select: _, ...unselected } = layer;
+      return replaced((Object.keys(select).length ? { ...layer, select } : unselected) as Layer);
+    });
+    return [{ ...model, reason: reason?.(['layers', key, 'select', name]) }];
+  });
   /** A channel's selection of each coordinate of its field that the layer does not fix and that is not trial time. */
   const selections = (id: StudioNameId, value: Encoding | undefined, set: (encoding: Encoding) => Layer) => {
     if (!value) return [];
@@ -328,8 +358,14 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
     const free = dims.filter((dim) => !fixed.has(dim) && !offered[dim]?.trial_time && dim in offered);
     return free.map((dim) => {
       const selected = selectOf(value)[dim];
+      const { label, values } = offered[dim];
+      const named = (name: string) => ({ id: `${id}.${dim}`, label: studioParameterLabel(studioName(id), name), help: id });
+      if (values) {
+        return field(named(label ?? dim), valueChoice(values), selected ?? none(), (entered) =>
+          replaced(set(selecting(value, dim, entered === none() ? undefined : entered as Selection))));
+      }
       const shown = selected !== null && typeof selected === 'object' ? selected.index : selected;
-      return field({ id: `${id}.${dim}`, label: studioParameterLabel(studioName(id), dim), help: id },
+      return field(named(dim),
         { kind: 'string' }, shown ?? undefined, (entered) => {
           const typed = String(entered).trim();
           return replaced(set(selecting(value, dim, typed ? typedValue(typed) : undefined)));
@@ -365,7 +401,7 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
     ...color ? [field('colorScale', choice(Object.keys(figure.color_scales ?? {}), color.scale), color.scale,
       (scale) => replaced(withEncode({ color: { ...color, scale: String(scale) } })))] : [],
   ];
-  const read = [group, ...channel('xAxis', 'x'), ...channel('yAxis', 'y')];
+  const read = [...chosen, group, ...channel('xAxis', 'x'), ...channel('yAxis', 'y')];
   /**
    * The line dash channel of a line or trajectory, bound to a coordinate in place of any fixed dash, and its looks with
    * the fixed dash beside the colour while no coordinate is bound.
@@ -423,8 +459,8 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
       ...selections('zAxis', z, (next) => ({ ...layer, encode: { ...encode, z: next } })),
       ...coloring, ...dashing(encode)];
   }
-  if (layer.mark === 'line') return [...common, ...coloring, ...dashing(layer.encode)];
-  return [...common, ...coloring, ...looks];
+  if (layer.mark === 'line') return [...common, ...chosen, ...coloring, ...dashing(layer.encode)];
+  return [...common, ...chosen, ...coloring, ...looks];
 }
 
 const spatialAxes = ['x', 'y', 'z'] as const;

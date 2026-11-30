@@ -569,6 +569,7 @@ export function useManagedAnalyze({
   const layers = selected && authoredFigure && figureValues && <FigureLayers key={JSON.stringify([scope, selected])}
     figure={authoredFigure} values={figureValues} roles={figureRoles(selected)} fields={roleFields}
     coordinates={(role) => Object.keys(rolePort(role)?.coordinates ?? {})} refusal={roleRefusal(selected, layersPlace)}
+    reason={(path) => fieldProblem(authoredPointer(['figure', ...path]))}
     edit={canEdit ? (label, edits) => void perform(
       (current) => save(current, label, atFigure(['views', selected, 'figure'], edits)), canEdit, [selected, layersPlace],
     ) : undefined}
