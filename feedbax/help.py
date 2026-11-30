@@ -92,7 +92,9 @@ def _ids(key: str, *, inputs=(), outputs=(), params: Iterable[ParamSchema] = ())
 def declared_ids(bundle: ApplicationRegistryBundle) -> Iterator[str]:
     """The help id of every loaded declaration, port and parameter Studio shows."""
     from feedbax.component_registry.declarations import settings_schema
+    from feedbax.contracts.rollout import ROLLOUT_TYPE
 
+    yield f"{ROLLOUT_TYPE}/params/retention"
     for definition in bundle.components.list_all():
         yield from _ids(
             definition.name, inputs=definition.input_ports, outputs=definition.output_ports,

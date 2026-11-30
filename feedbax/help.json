@@ -1817,6 +1817,11 @@
       "tolerance": "Relative width of the gain bracket at which bisection stops."
     }
   },
+  "feedbax.rollout": {
+    "params": {
+      "retention": "Choose whether a rollout saves Model state or only its declared outputs."
+    }
+  },
   "feedbax.summarize_peak_velocity": {
     "help": "Mean and spread over trials of each trial's peak velocity, and when it occurs.",
     "inputs": {
