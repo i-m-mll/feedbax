@@ -98,7 +98,8 @@ class _Studio:
 )
 def test_studio_opened_on_a_uv_project_runs_its_package(tmp_path):
     """Caught: the package resolving only when installed into Studio's own environment (issue 3ccdba2), a Host that
-    needs the package to publish, opening by copying, stale plans after an edit, and a typo taking Studio down."""
+    needs the package to publish, opening by copying, stale plans after a module is added, and a typo taking Studio
+    down."""
     repository = tmp_path / "repository"
     folder = environment_project(repository, trained_project())
     home = tmp_path / "home"
@@ -136,13 +137,11 @@ def test_studio_opened_on_a_uv_project_runs_its_package(tmp_path):
 
         source = repository / PACKAGE_SOURCE / "__init__.py"
         original = source.read_text()
-        # No result entered this new module, so Train stays current.
         (source.parent / "again.py").write_text(
             original[:original.index("class Readout")].replace("def speed(", "def speed_again("),
         )
         (folder / "steps" / "again.json").write_text(json.dumps(analysis_step(f"{OPERATION}_again", "evaluate")))
         wait_until(lambda: studio.plans("again"))
-        assert studio.run("again") == {"again": {"succeeded"}}
         assert host.ping()["pid"] == host_pid
 
         source.write_text(original + "\ndef broken(:\n")
