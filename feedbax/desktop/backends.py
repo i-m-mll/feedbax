@@ -14,11 +14,10 @@ from threading import Lock
 
 from fastapi import HTTPException
 
+from feedbax._private_json import read_private_json, write_private_json
 from feedbax.backends import BackendProcess, BackendSupervisor
 from feedbax.contracts.base import StrictModel
-from feedbax.desktop.control import (
-    Endpoint, _ControlRefused, _read_private_json, bind_studio, call_control, write_private_json,
-)
+from feedbax.desktop.control import Endpoint, _ControlRefused, bind_studio, call_control
 from feedbax.desktop.release import AppPaths, Release
 from feedbax.host import HostClient, HostError, require_matching_host
 from feedbax.host.source import host_source
@@ -43,7 +42,7 @@ class BackendRecord(StrictModel):
 
     @classmethod
     def read(cls, path: Path) -> BackendRecord:
-        return cls.model_validate(_read_private_json(path, max_bytes=1024 * 1024))
+        return cls.model_validate(read_private_json(path, max_bytes=1024 * 1024))
 
     def write(self, path: Path) -> None:
         write_private_json(path, self.model_dump(mode="json"))

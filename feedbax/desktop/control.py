@@ -4,15 +4,13 @@ from __future__ import annotations
 
 import http.client
 import json
-import os
 import secrets
 import socket
-import stat
-import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from feedbax._private_json import read_private_json, write_private_json
 from feedbax.desktop.release import SERVICE_PROTOCOL, AppPaths, Release
 
 CONTROL_ROUTE = "/_desktop"
@@ -23,45 +21,6 @@ class _ControlRefused(ValueError):
     def __init__(self, status: int, detail: str) -> None:
         self.status = status
         super().__init__(detail)
-
-
-def write_private_json(path: Path, value: object) -> None:
-    fd, filename = tempfile.mkstemp(prefix=".write-", dir=path.parent)
-    temporary = Path(filename)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(value, stream, separators=(",", ":"))
-            stream.flush()
-            os.fsync(stream.fileno())
-        temporary.replace(path)
-        directory = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
-def _read_private_json(path: Path, *, max_bytes: int = 8192) -> dict:
-    value = _read_private_json_value(path, max_bytes=max_bytes)
-    if not isinstance(value, dict):
-        raise ValueError(f"invalid desktop service record: {path}")
-    return value
-
-
-def _read_private_json_value(path: Path, *, max_bytes: int) -> object:
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if (
-            not stat.S_ISREG(info.st_mode)
-            or info.st_uid != os.getuid()
-            or info.st_mode & 0o077
-            or info.st_size > max_bytes
-        ):
-            raise PermissionError(f"invalid private desktop service record: {path}")
-        return json.load(stream)
 
 
 @dataclass(frozen=True)
@@ -114,7 +73,7 @@ def call_control(path: Path, action: str, *, body: dict | None = None, timeout: 
 def bind_studio(paths: AppPaths, *, environment: Path | None = None) -> socket.socket:
     port_path = paths.control / _PORT
     try:
-        saved = _read_private_json(port_path, max_bytes=128 * 1024)
+        saved = read_private_json(port_path, max_bytes=128 * 1024)
     except FileNotFoundError:
         saved = {}
     ports = saved if environment is None else saved.setdefault("environments", {})

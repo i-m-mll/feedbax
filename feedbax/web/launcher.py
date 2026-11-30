@@ -14,7 +14,7 @@ from typing import Annotated, Literal, Protocol, TYPE_CHECKING
 from pydantic import Field, TypeAdapter
 
 from feedbax.contracts.base import StrictModel
-from feedbax.desktop.control import _read_private_json, write_private_json
+from feedbax._private_json import read_private_json, write_private_json
 
 if TYPE_CHECKING:
     from feedbax.project_folder import ProjectFolderLocation
@@ -75,7 +75,7 @@ class BrowserBackendRecord(StrictModel):
 
     @classmethod
     def read(cls, path: Path) -> BrowserBackendRecord:
-        return cls.model_validate(_read_private_json(path, max_bytes=1024 * 1024))
+        return cls.model_validate(read_private_json(path, max_bytes=1024 * 1024))
 
     def write(self, path: Path) -> None:
         write_private_json(path, self.model_dump(mode="json"))

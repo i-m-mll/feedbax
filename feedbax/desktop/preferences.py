@@ -12,7 +12,7 @@ from pydantic import JsonValue
 
 from feedbax.contracts.project_inputs import ProjectName
 from feedbax.contracts.window_arrangement import WindowArrangement
-from feedbax.desktop.control import _read_private_json, _read_private_json_value, write_private_json
+from feedbax._private_json import read_private_json, read_private_json_value, write_private_json
 from feedbax.project_folder import ProjectFolderLocation
 
 _MAX_BYTES = 128 * 1024
@@ -20,14 +20,14 @@ _MAX_WINDOW_SESSION_BYTES = 1024 * 1024
 def _legacy_bindings(settings: Path, alias: str) -> list[object]:
     bindings = []
     try:
-        windows = _read_private_json(settings / "studio-windows.json", max_bytes=_MAX_WINDOW_SESSION_BYTES)
+        windows = read_private_json(settings / "studio-windows.json", max_bytes=_MAX_WINDOW_SESSION_BYTES)
         if alias in windows:
             window = windows[alias]
             bindings.append(window.get("folder") if isinstance(window, dict) else None)
     except FileNotFoundError:
         pass
     try:
-        recents = _read_private_json_value(settings / "studio-recents.json", max_bytes=_MAX_WINDOW_SESSION_BYTES)
+        recents = read_private_json_value(settings / "studio-recents.json", max_bytes=_MAX_WINDOW_SESSION_BYTES)
         if not isinstance(recents, list):
             raise ValueError("invalid Studio recent projects")
         bindings.extend(entry.get("folder") for entry in recents if isinstance(entry, dict) and entry.get("id") == alias)
@@ -48,7 +48,7 @@ def register_preferences(app: FastAPI, path: Path) -> Callable[[str, ProjectFold
 
     def read() -> dict:
         try:
-            return _read_private_json(path, max_bytes=_MAX_BYTES)
+            return read_private_json(path, max_bytes=_MAX_BYTES)
         except FileNotFoundError:
             return {}
 

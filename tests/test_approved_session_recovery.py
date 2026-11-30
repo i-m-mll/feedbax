@@ -23,7 +23,7 @@ from feedbax.contracts.execution_target import KeepOpen, SessionTargetProfile
 from feedbax.contracts.jobs import StudioJobSubmission
 from feedbax.contracts.project import Project
 from feedbax.desktop.attestation import DesktopApproval
-from feedbax.desktop.control import write_private_json
+from feedbax._private_json import write_private_json
 from feedbax.desktop.release import AppPaths, Release
 from feedbax.desktop import remote_runs as installed_remote
 from feedbax.orchestration.repo_snapshot import seal_repo_snapshot

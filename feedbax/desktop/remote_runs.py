@@ -12,7 +12,7 @@ from feedbax._distribution_provenance import load_and_verify_provenance
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.execution_target import SessionTargetProfile
 from feedbax.desktop.attestation import DesktopApproval
-from feedbax.desktop.control import _read_private_json
+from feedbax._private_json import read_private_json
 from feedbax.desktop.release import AppPaths, Release
 from feedbax.host.io import private_directory
 from feedbax.orchestration.repo_snapshot import SealedRepoSnapshot, verify_repo_snapshot
@@ -41,7 +41,7 @@ class DesktopRunPod(StrictModel):
 
 def load_remote_runs(paths: AppPaths, release: Release) -> StudioRemoteRuns | None:
     try:
-        document = _read_private_json(paths.control / "runpod.json")
+        document = read_private_json(paths.control / "runpod.json")
     except FileNotFoundError:
         return None
     config = DesktopRunPod.model_validate(document)
