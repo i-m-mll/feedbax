@@ -74,6 +74,7 @@ from feedbax.contracts.dataset import DatasetDescriptor
 from feedbax.contracts.studio_analyze import (
     StudioAnalyzeAuthoring, StudioAnalyzeRequest, StudioOperationDatasetPage,
 )
+from feedbax.contracts.rollout import RolloutSettings
 from feedbax.contracts.studio_scene import (
     SceneAnchorGeometry,
     SceneLinkGeometry,
@@ -569,6 +570,7 @@ JOB_MODELS = (
 )
 
 AUTHORED_CONTRACT_MODELS = (
+    RolloutSettings,
     ReceiptValidity,
     ValidityAction,
     ValidityAcceptance,

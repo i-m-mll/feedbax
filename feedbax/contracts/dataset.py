@@ -17,6 +17,7 @@ from pydantic import (
 )
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
+from feedbax.contracts.expression_values import SignalSpace
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes, validate_canonical_json_v2
 from feedbax.contracts.request_refs import ContentRef, ReferenceValue, Sha256
@@ -57,6 +58,7 @@ class FieldDescriptor(StrictModel):
     quantity: StrictStr | None = None
     label: StrictStr | None = None
     frame: StrictStr | None = None
+    space: SignalSpace | None = Field(default=None, exclude_if=lambda value: value is None)
     trial_time: TrialFigureTime | None = None
     inline_values: tuple[JsonValue, ...] | None = None
 

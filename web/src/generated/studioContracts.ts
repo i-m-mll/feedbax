@@ -2290,7 +2290,7 @@ export interface StudioSceneGeometryFrame {
 export interface StudioSceneGeometryRequest {
   revision: string;
   document_id: string;
-  poses: Record<string, JsonValue>[];
+  poses?: Record<string, JsonValue>[] | null;
 }
 
 export interface StudioSceneGeometryResponse {
@@ -3429,6 +3429,7 @@ export type FieldDescriptor = {
   "quantity"?: string | null;
   "label"?: string | null;
   "frame"?: string | null;
+  "space"?: SignalSpace | null;
   "trial_time"?: TrialFigureTime | null;
   "inline_values"?: Array<JsonValue> | null;
 };
@@ -4130,6 +4131,14 @@ export type ReportText = {
 
 export type Rest = {
   "kind"?: "rest";
+};
+
+export type RolloutSettings = {
+  "seed": number;
+  "trial_policy"?: "paired";
+  "retention"?: "raw_states" | "observations";
+  "variation"?: VariationEdits;
+  "input_bindings"?: Record<string, string | null>;
 };
 
 export type RootDocument = {
@@ -6527,6 +6536,8 @@ export type VariableBinding = {
   "variable": Name;
   "select"?: Record<string, string | number | boolean | IndexSelection | null>;
 };
+
+export type VariationEdits = Array<OverridePatch> | Record<string, OverridePatch>;
 
 export type WeightPart = number;
 
@@ -10991,7 +11002,7 @@ export const StudioSceneGeometryRequestSchema: z.ZodType<StudioSceneGeometryRequ
     .object({
       "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
       "document_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
-      "poses": z.array(z.record(z.string(), jsonValueSchema)).min(1),
+      "poses": z.array(z.record(z.string(), jsonValueSchema)).min(1).nullable().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<StudioSceneGeometryRequest>;
@@ -12714,6 +12725,7 @@ export const FieldDescriptorSchema: z.ZodType<FieldDescriptor> = z.lazy(() =>
     "quantity": z.union([z.string(), z.null()]).optional(),
     "label": z.union([z.string(), z.null()]).optional(),
     "frame": z.union([z.string(), z.null()]).optional(),
+    "space": z.union([SignalSpaceSchema, z.null()]).optional(),
     "trial_time": z.union([TrialFigureTimeSchema, z.null()]).optional(),
     "inline_values": z.union([z.array(jsonValueSchema), z.null()]).optional(),
   }).strict()
@@ -13671,6 +13683,16 @@ export const RestSchema: z.ZodType<Rest> = z.lazy(() =>
     "kind": z.literal("rest").optional(),
   }).strict()
 ) as unknown as z.ZodType<Rest>;
+
+export const RolloutSettingsSchema: z.ZodType<RolloutSettings> = z.lazy(() =>
+  z.object({
+    "seed": z.number().int().safe().min(0).lt(4294967296),
+    "trial_policy": z.literal("paired").optional(),
+    "retention": z.union([z.literal("raw_states"), z.literal("observations")]).optional(),
+    "variation": VariationEditsSchema.optional(),
+    "input_bindings": z.record(z.string(), z.union([z.string(), z.null()])).optional(),
+  }).strict()
+) as unknown as z.ZodType<RolloutSettings>;
 
 export const RootDocumentSchema: z.ZodType<RootDocument> = z.lazy(() =>
   z.object({
@@ -16834,6 +16856,10 @@ export const VariableBindingSchema: z.ZodType<VariableBinding> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<VariableBinding>;
 
+export const VariationEditsSchema: z.ZodType<VariationEdits> = z.lazy(() =>
+  z.union([z.array(OverridePatchSchema), z.record(z.string(), OverridePatchSchema)])
+) as unknown as z.ZodType<VariationEdits>;
+
 export const WeightPartSchema: z.ZodType<WeightPart> = z.lazy(() =>
   z.number().finite().min(0)
 ) as unknown as z.ZodType<WeightPart>;
@@ -17021,6 +17047,7 @@ export const contractSchemas = {
   EvaluateModelRequest: EvaluateModelRequestSchema,
   EvaluateModelState: EvaluateModelStateSchema,
   ModelUndoRequest: ModelUndoRequestSchema,
+  RolloutSettings: RolloutSettingsSchema,
   ReceiptValidity: ReceiptValiditySchema,
   ValidityAction: ValidityActionSchema,
   ValidityAcceptance: ValidityAcceptanceSchema,
@@ -17245,6 +17272,7 @@ export interface ContractTypeMap {
   EvaluateModelRequest: EvaluateModelRequest;
   EvaluateModelState: EvaluateModelState;
   ModelUndoRequest: ModelUndoRequest;
+  RolloutSettings: RolloutSettings;
   ReceiptValidity: ReceiptValidity;
   ValidityAction: ValidityAction;
   ValidityAcceptance: ValidityAcceptance;
