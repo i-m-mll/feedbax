@@ -37,7 +37,8 @@ class _ProbeParameters(BaseModel):
 
 
 _PROBE = DatasetPort(
-    schema_ids=("test.objective-probe.v1",), variables={"has_objective": FieldDescriptor(dims=(), label="Has Objective")},
+    schema_ids=("test.objective-probe.v1",),
+    variables={"has_objective": FieldDescriptor(dims=(), dtype="bool", label="Has Objective")},
 )
 
 

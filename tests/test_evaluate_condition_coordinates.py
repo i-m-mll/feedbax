@@ -329,8 +329,8 @@ def test_task_port_conditions_and_seed_come_from_the_members_an_operation_receiv
         seed: int
 
     port = DatasetPort(
-        schema_ids=("test.trials",), variables={"used": FieldDescriptor(dims=("member",), label="Used")},
-        coordinates={"member": FieldDescriptor(dims=("member",), label="Member")},
+        schema_ids=("test.trials",), variables={"used": FieldDescriptor(dims=("member",), dtype="float", label="Used")},
+        coordinates={"member": FieldDescriptor(dims=("member",), dtype="text", label="Member")},
     )
 
     def sampled(
