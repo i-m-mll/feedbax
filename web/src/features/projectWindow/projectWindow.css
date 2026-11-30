@@ -90,12 +90,12 @@
 }
 
 .studio-window-map {
-  border-start-start-radius: var(--shell-inset-radius, var(--radius-lg));
+  border-start-start-radius: var(--shell-inset-radius);
 }
 
 .studio-window-details,
 .studio-window-panel:has(> .studio-window-details[hidden]) > .studio-window-map {
-  border-end-start-radius: var(--shell-inset-radius, var(--radius-lg));
+  border-end-start-radius: var(--shell-inset-radius);
 }
 
 .studio-window-map__full,
