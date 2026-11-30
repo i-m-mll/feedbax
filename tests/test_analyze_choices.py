@@ -168,13 +168,36 @@ def test_an_operation_with_an_unlabelled_output_field_is_refused():
     def unnamed(
         data: Annotated[Dataset, DatasetInputPort(label="Data", schema_ids=("tests.data",))], params: _Settings,
     ) -> Annotated[Dataset, DatasetOutput("result", DatasetPort(
-        schema_ids=("tests.result",), variables={"value": FieldDescriptor(dims=())},
+        schema_ids=("tests.result",), variables={"value": FieldDescriptor(dims=(), dtype="float")},
     ), label="Result")]:
         return data
 
     with pytest.raises(TypeError, match="labels"):
         OperationRegistry().register_declaration(
             unnamed, OperationDeclaration(settings_model=_Settings), key="tests.unnamed",
+            source=DistributionSource("tests", "tests", "0"),
+        )
+
+
+@pytest.mark.parametrize(("dtype", "resolved_dtypes", "reason"), [
+    (None, frozenset(), "output fields need dtypes"),
+    ("int", frozenset({"position"}), "resolved dtypes need untyped declared output fields"),
+])
+def test_registration_refuses_missing_or_conflicting_output_dtypes(dtype, resolved_dtypes, reason):
+    port = DatasetPort(schema_ids=("tests.result",), coordinates={
+        "position": FieldDescriptor(dims=("position",), dtype=dtype, label="Position"),
+    })
+
+    def declare(
+        data: Annotated[Dataset, DatasetInputPort(label="Data", schema_ids=("tests.data",))], params: _Settings,
+    ) -> Annotated[Dataset, DatasetOutput(
+        "result", port, label="Result", resolve=lambda _inputs, _params: port, resolved_dtypes=resolved_dtypes,
+    )]:
+        return data
+
+    with pytest.raises(TypeError, match=rf"{reason}.*position"):
+        OperationRegistry().register_declaration(
+            declare, OperationDeclaration(settings_model=_Settings), key="tests.position",
             source=DistributionSource("tests", "tests", "0"),
         )
 

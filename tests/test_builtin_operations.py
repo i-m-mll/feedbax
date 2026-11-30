@@ -137,9 +137,19 @@ def test_peak_uses_the_first_maximum_and_its_own_members_clock():
     np.testing.assert_array_equal(result.data("peak"), [[4., -2.], [8., 3.]])
     np.testing.assert_allclose(result.data("peak_at"), [[.02, .02], [.1, .35]])
     field = result.descriptor.variables["peak_at"]
-    assert (field.dims, field.units, field.trial_time) == (("model", "trial"), "s", clock)
+    assert (field.dims, field.units, field.trial_time, field.dtype) == (("model", "trial"), "s", clock, "float")
     np.testing.assert_array_equal(result.data("model"), ["left", "right"])
     assert "sample" not in result.descriptor.dimensions
+
+
+def test_peak_at_preserves_the_stored_text_member():
+    source = Dataset.from_arrays(
+        {"signal": Variable(np.array([1., 4., 2.]), ("case",))},
+        coords={"case": Variable(np.array(["carrier", "control", "offset"]), ("case",))},
+    )
+    result = peak(source, PeakParameters(variable="signal", over="case"))
+    assert result.data("peak_at").item() == "control"
+    assert result.descriptor.variables["peak_at"].dtype == "text"
 
 
 def test_registered_summary_resolves_each_producers_dimensions_and_units(tmp_path):
