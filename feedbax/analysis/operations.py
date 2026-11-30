@@ -10,12 +10,11 @@ from typing import TYPE_CHECKING, Annotated, Literal, get_args, get_origin, get_
 from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
 
 from feedbax.analysis.operation_inputs import VariableRefusal, selected_variable_failures
-from feedbax.contracts._request_codec import same_typed_value
 from feedbax.contracts.base import ValidationFailure
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.operation import (
     CoordinateValues, DatasetInputPort, DatasetOutputPort, DatasetPort, JaxOperation, ModelPort, ObjectiveWhen, OperationDefinition,
-    OperationInputPort, TaskPort, WholeDimensions,
+    OperationInputPort, TaskPort, WholeDimensions, require_restricted_output,
 )
 from feedbax.contracts.retained_state import STATE_FIELD
 from feedbax.dataset import Dataset
@@ -59,30 +58,6 @@ class OperationDeclaration(CallableDeclaration):
     numerical: JaxOperation | None = None
     signal_predicates: Mapping[str, ModelSignalPredicate] = field(default_factory=dict)
     variable_refusals: Mapping[str, VariableRefusal] = field(default_factory=dict)
-
-
-def _restricted_output(input_port: DatasetPort, output: DatasetPort) -> None:
-    detail = "The operation's restricted output must preserve its input schema and fields."
-    if (
-        input_port.schema_ids != output.schema_ids
-        or input_port.optional_dimensions != output.optional_dimensions
-        or not set(input_port.singleton_dimensions) <= set(output.singleton_dimensions) <= input_port.dimensions
-    ):
-        raise ValueError(detail)
-    for before, after in ((input_port.variables, output.variables), (input_port.coordinates, output.coordinates)):
-        if before.keys() != after.keys():
-            raise ValueError(detail)
-        for name, narrowed in after.items():
-            original = before[name]
-            if original.model_copy(update={"inline_values": None}) != narrowed.model_copy(update={"inline_values": None}):
-                raise ValueError(detail)
-            if narrowed.inline_values is not None:
-                known = iter(original.inline_values or ())
-                if not all(any(same_typed_value(value, candidate) for candidate in known) for value in narrowed.inline_values):
-                    raise ValueError("The operation's restricted output must preserve the order of known values.")
-    if any(input_port.value_labels.get(name, {}).get(value) != label
-           for name, labels in output.value_labels.items() for value, label in labels.items()):
-        raise ValueError(detail)
 
 
 def operation(
@@ -149,7 +124,7 @@ class RegisteredOperation:
             return resolved
         if output.schema_ids == "input":
             assert output.carries is not None
-            _restricted_output(inputs[output.carries], resolved)
+            require_restricted_output(inputs[output.carries], resolved)
         elif resolved.schema_ids != output.schema_ids or resolved.variables.keys() != output.variables.keys():
             raise TypeError("resolved output must keep the operation's declared schema and variable names")
         return output.model_copy(update={

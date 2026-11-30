@@ -11,6 +11,9 @@ from pydantic import (
     ConfigDict,
     Field,
     JsonValue,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
     StrictStr,
     field_validator,
     model_validator,
@@ -26,6 +29,9 @@ from feedbax.contracts.strict_json import strict_json_loads
 
 DATASET_MEDIA_TYPE = "application/vnd.safetensors"
 REPLICATE_DIM = "replicate"
+
+type CoordinateScalar = StrictStr | StrictInt | StrictFloat | StrictBool | None
+"""A scalar member of a dataset coordinate."""
 
 
 def _valid_name(value: str) -> str:

@@ -1,17 +1,14 @@
 """A rendered figure and the declarations that bind it to the Studio clock."""
 
-from pydantic import ConfigDict, Field, JsonValue, StrictBool, StrictFloat, StrictInt, StrictStr
+from pydantic import ConfigDict, Field, JsonValue, StrictStr
 
 from feedbax.contracts.base import StrictModel
-from feedbax.contracts.dataset import TrialFigureTime
-
-
-type FigureGroupValue = StrictStr | StrictInt | StrictFloat | StrictBool | None
+from feedbax.contracts.dataset import CoordinateScalar, TrialFigureTime
 
 
 class FigureTraceMeta(StrictModel):
     layer: str
-    group: dict[str, FigureGroupValue]
+    group: dict[str, CoordinateScalar]
 
 
 class FigureNames(StrictModel):

@@ -4,12 +4,12 @@ from collections.abc import Mapping
 from typing import Annotated, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, StrictFloat, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from feedbax.analysis.operation_inputs import OperationParametersInvalid, dataset_port
 from feedbax.analysis.operations import DatasetOutput, operation
 from feedbax.contracts.base import StrictModel, ValidationFailure
-from feedbax.contracts.dataset import FieldDescriptor, Name
+from feedbax.contracts.dataset import CoordinateScalar, FieldDescriptor, Name
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort, with_coordinate_value_labels
 from feedbax.dataset import Dataset, Variable
 
@@ -45,7 +45,7 @@ class ValueSelection(StrictModel):
     model_config = ConfigDict(title="Values")
     kind: Literal["values"]
     coordinate: Name
-    values: tuple[StrictStr | StrictBool | StrictInt | StrictFloat | None, ...] = Field(min_length=1)
+    values: tuple[CoordinateScalar, ...] = Field(min_length=1)
 
 
 class SelectParameters(StrictModel):

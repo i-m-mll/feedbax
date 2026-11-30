@@ -56,6 +56,7 @@ from feedbax.plugins.declarations import DistributionSource, ResolvedDeclaration
 if TYPE_CHECKING:
     from feedbax.analysis.operations import RegisteredOperation
     from feedbax.application.bundle import ApplicationRegistryBundle
+    from feedbax.dataset import Dataset
     from feedbax.synthesis.methods import RegisteredSynthesisMethod
 
 
@@ -356,14 +357,23 @@ def light_staging_target(ref: ContentObjectRef | ContentTreeRef) -> ContentReten
 
 
 def _verify_dataset_output(
-    store: ImmutableArtifactBlobProvider, product: Product, port: DatasetPort
+    store: ImmutableArtifactBlobProvider, product: Product, port: DatasetPort, *, restriction_of: Dataset | None = None,
 ) -> None:
     # Opening a dataset loads JAX; the Host admits light jobs and must not pay for it.
-    from feedbax.analysis.operation_inputs import verify_dataset
+    from feedbax.analysis.operation_inputs import dataset_port, verify_dataset
+    from feedbax.contracts.operation import require_restricted_output
     from feedbax.dataset_replicates import replicate_ids, select_replicate
     from feedbax.persistence.dataset import open_stored_dataset
 
     with open_stored_dataset(store, dataset_member(product)) as dataset:
+        if restriction_of is not None:
+            require_restricted_output(dataset_port(restriction_of), dataset_port(dataset))
+            before, after = restriction_of.descriptor.dimensions, dataset.descriptor.dimensions
+            if before.keys() != after.keys() or any(
+                size > before[dim] or (size == 0 and before[dim] != 0) for dim, size in after.items()
+            ):
+                raise ValueError("The operation's restricted output must narrow its input dimensions.")
+            return
         if not port.uses_replicate_axis and replicate_ids(dataset) is not None:
             dataset = select_replicate(dataset, 0)
         verify_dataset(dataset, port)
@@ -388,7 +398,17 @@ def _verify_staged_product(
             raise ValueError("Synthesize must publish one model replica.")
         return
     if definition is not None:
-        _verify_dataset_output(store, product, definition.outputs[product.name])
+        port = definition.outputs[product.name]
+        if port.schema_ids == "input":
+            from contextlib import ExitStack
+            from feedbax.host.light_worker import _dataset_inputs
+
+            assert isinstance(definition, OperationDefinition) and port.carries is not None
+            with ExitStack() as stack:
+                inputs = _dataset_inputs(store, request, {port.carries: bindings[port.carries]}, stack)
+                _verify_dataset_output(store, product, port, restriction_of=inputs[port.carries])
+        else:
+            _verify_dataset_output(store, product, port)
         return
     if product.descriptor is not None:
         raise ValueError(

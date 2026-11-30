@@ -16,10 +16,18 @@ from feedbax.contracts.project import Project
 from feedbax.contracts.rollout import RAW_STATES_SCHEMA, STATES_SCHEMA
 from feedbax.contracts.rollout_dataset import rollout_coordinates
 from feedbax.dataset import Dataset, Variable
+from feedbax.host.light_jobs import dataset_member
 from feedbax.host.operation_runtime import run_operation
+from feedbax.jobs import JobService
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.dataset import open_stored_dataset
+from feedbax.persistence.effective_success import SuccessView
 from feedbax.planner.project_plan import ElementKey, RunKey, compile_project
 from feedbax.plugins.declarations import DistributionSource
+from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.environment_project import rollout_project
+from tests.support.host import job_row, token, wait_until
+from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_managed_dynamics_operations import _dynamics_project
 
 
@@ -207,3 +215,37 @@ def test_restricted_output_waives_variable_selection_but_cannot_rename_a_field()
     assert problem.path == "payload.operations.slice"
     assert "restricted output must preserve its input schema and fields" in problem.detail
     assert not any(key.name == "slice" for key in plan.elements)
+
+
+def test_select_publishes_a_host_receipt_for_the_input_schema(host, tmp_path, registry):
+    """A successful restriction must become a saved product with the rollout's real schema."""
+    raw = rollout_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    task = raw["documents"]["simple-reaches-task"]["payload"]
+    task["fixed_steps"] = 3
+    task["epochs"]["move"]["end"]["length"] = "3 st"
+    slice_step = _operation({"kind": "position", "from": 1})
+    slice_step["params"]["dimension"] = "state_time"
+    raw["steps"]["subset"] = {
+        "kind": "analyze", "label": "After reset",
+        "base": {"inline": {
+            "inputs": {"states": {"kind": "dataset"}}, "operations": {"slice": slice_step},
+        }},
+        "inputs": {"states": {"step": "rollout"}},
+    }
+    folders = ProjectFolderService(tmp_path, components=registry.components, functions=registry.expression_functions,
+                                   operations=registry.operations)
+    _save_project(folders, "select", Project.model_validate(raw))
+    settled = folders.read_plan("select", revision=None)
+    jobs = JobService(host, registry)
+    for name in ("rollout", "subset"):
+        key = RunKey("default", name, "default")
+        (item,) = jobs.admit_plan(folders, settled, run_keys=(key,), token=token(name)).items
+        assert item.disposition == "admitted", item
+        job = wait_until(lambda: job_row(host, item.job_id, "succeeded") or job_row(host, item.job_id, "failed"))
+        assert job["state"] == "succeeded", job["outcome"]
+    store = ImmutableArtifactBlobProvider(settled.store_path)
+    receipt = SuccessView(store).read_attempt(item.job_id).receipt
+    (product,) = receipt.products["dataset"]
+    with open_stored_dataset(store, dataset_member(product)) as result:
+        assert result.descriptor.schema_id == RAW_STATES_SCHEMA
+        np.testing.assert_allclose(result.data("state_time"), [0.01, 0.02, 0.03])
