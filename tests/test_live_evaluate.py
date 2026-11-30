@@ -17,6 +17,7 @@ from feedbax.jobs import JobConflict, JobNotFound, JobService
 from feedbax.persistence.array_container import ArrayContainerReader
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.evidence import read_result_evidence
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.training.validation_placement import ValidationBudget, ValidationQualification, validation_runtime
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -230,7 +231,7 @@ _Events.append = append
     ]
     assert [entry["producer_job_id"] for entry in delegated] == [producer, resumed.job_id]
 
-    live = jobs.read_evaluation_result(project=plan.project_id, store=plan.store_path, job_id=evaluation)
+    live = jobs.read_evaluation_result(store=plan.store_path, job_id=evaluation)
     assert live._manifest().metadata["placement"] == "live"
     retained_curve = service.evaluation_objective(project, read)
     assert retained_curve.receipt == live.receipt
@@ -241,7 +242,7 @@ _Events.append = append
         assert dataset.data("update").tolist() == [2, 4, 6, 8]
     (late,) = jobs.admit_plan(folders, plan, run_keys=(rows["baseline"].key,), token=token("late")).items
     wait_until(lambda: job_row(host, late.job_id, "succeeded"))
-    ordinary_result = jobs.read_evaluation_result(project=plan.project_id, store=plan.store_path, job_id=late.job_id)
+    ordinary_result = jobs.read_evaluation_result(store=plan.store_path, job_id=late.job_id)
     assert job_row(host, late.job_id)["data"]["placement_detail"]["reason"] == "late"
     assert ordinary_result._manifest().metadata["placement"] == "ordinary"
     assert ordinary_result._manifest().artifacts[0].sha256 == live._manifest().artifacts[0].sha256
@@ -252,12 +253,14 @@ _Events.append = append
     assert first.receipt.products == second.receipt.products
     assert first.receipt.evaluation_manifest != second.receipt.evaluation_manifest
     assert second.receipt.supersedes == first.ref
-    assert first.receipt.trace is not None and second.receipt.trace is not None
+    first_evidence = read_result_evidence(store, first.receipt)
+    second_evidence = read_result_evidence(store, second.receipt)
+    assert first_evidence is not None and second_evidence is not None
     accepted_points = points(evaluation)
-    assert [ref.model_dump(mode="json") for ref in first.receipt.trace.prefixes] == [
+    assert [ref.model_dump(mode="json") for ref in first_evidence.trace.prefixes] == [
         point["result"]["evidence"] for point in accepted_points
     ]
-    assert second.receipt.trace.prefixes == ()
+    assert second_evidence.trace.prefixes == ()
     from feedbax.contracts.live_evaluate import BoundLiveEvaluationPoint
     from feedbax.contracts.receipt_validity import CheckConditions, ValidityCheckDelivery
     from feedbax.persistence.content_retention import require_active_root

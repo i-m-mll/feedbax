@@ -30,6 +30,7 @@ from feedbax.contracts.computation_validity import ComputationPrograms, Computat
 from feedbax.host.source_roster import SourceRoster
 from feedbax.revision import resolve_feedbax_provenance
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.evidence import store_source_roster
 from feedbax.plugins.bootstrap import importing_declarations
 from feedbax.plugins.declarations import ResolvedDeclaration, observe_declarations
 from feedbax.validity.environment import EnvironmentMismatch, EnvironmentSnapshot, InstalledInventory, read_environment
@@ -370,7 +371,7 @@ class WorkerRecorder:
                 next_index += 1
                 record = ObservationGeneration(
                     attempt=attempt.id, index=next_index,
-                    previous=generation, sources=changes, **changed_observations,
+                    previous=generation, sources=store_source_roster(store, changes), **changed_observations,
                 )
                 generation = store.store_object(canonical_json_v2_bytes(record.model_dump(mode="json")))
             if isinstance(computation, ComputationTrace):

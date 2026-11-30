@@ -233,7 +233,7 @@ def test_saved_synthesize_model_runs_evaluation_train_start_and_export(host, tmp
         job if (job := job_row(host, rolled_out.job_id)) and job["outcome"] is not None else None
     ))
     assert job["state"] == "succeeded", job["outcome"]
-    result = jobs.read_evaluation_result(project=plan.project_id, store=plan.store_path, job_id=rolled_out.job_id)
+    result = jobs.read_evaluation_result(store=plan.store_path, job_id=rolled_out.job_id)
     manifest = result._manifest()
     assert manifest.model_origin == SynthesizedModelOrigin(
         kind="synthesized", key=ModelProductKey(variant="default", step="synthesize", row=synthesis.row),

@@ -744,6 +744,7 @@ def check_evaluate(delivery: ValidityCheckDelivery) -> ValidityCheckEvidence:
     from feedbax.contracts.computation_validity import ComputationDifferent, ComputationUnconfirmable
     from feedbax.contracts.receipt_validity import CheckOutcome, ValidityCheckEvidence
     from feedbax.persistence.effective_success import SuccessView
+    from feedbax.persistence.evidence import read_result_evidence
     from feedbax.validity.computation import UnrecordableArguments, compare_computation
 
     code = None
@@ -752,7 +753,8 @@ def check_evaluate(delivery: ValidityCheckDelivery) -> ValidityCheckEvidence:
         receipt = SuccessView(store).read_owned_success(delivery.receipt).receipt
         if receipt.request.id != delivery.request_id or not delivery.request_id.startswith("evaluate:"):
             raise ValueError("Validity check names a different Evaluate receipt")
-        former = receipt.trace.computation if receipt.trace is not None else None
+        evidence = read_result_evidence(store, receipt)
+        former = evidence.trace.computation if evidence is not None else None
         present = EvaluationComputation(store)
         try:
             for prepared in _replay_preparations(receipt, store):
