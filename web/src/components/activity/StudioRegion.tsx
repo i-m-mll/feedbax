@@ -5,6 +5,7 @@ import { isStudioDefect, shownError, shownRenderFailure } from '@/api/shownError
 import { studioName, studioReason, studioRunStatus, type StudioNameId, type StudioRunStatusId } from './studioVocabulary';
 import { Button } from '@/components/ui/Button';
 import { Section } from '@/components/ui/Section';
+import { StudioName } from '@/help/StudioName';
 
 export interface StudioRegionIssue {
   reason: string;
@@ -136,10 +137,10 @@ function RegionFailure({ issue, retry, recoveryLabel = 'retry' }: {
           retry();
         }}
       >
-        {studioName(recoveryLabel)}
+        <StudioName id={recoveryLabel} />
       </Button>
       {issue.detail && issue.detail !== issue.reason && (
-        <Section level="field" name={studioName('details')} defaultOpen={false}>
+        <Section level="field" name={studioName('details')} help={'details'} defaultOpen={false}>
           <pre className="select-text whitespace-pre-wrap break-words text-xs text-shell-muted">{issue.detail}</pre>
         </Section>
       )}

@@ -82,5 +82,8 @@ def seed(home: str, project_id: str) -> str:
     return ProjectFolderService(root.parent).open(project_id).snapshot.project_id
 
 
+ACTIONS = {"seed": HomeSeed(seed)}
+
+
 if __name__ == "__main__":
-    print_action({"seed": HomeSeed(seed)})
+    print_action(ACTIONS)

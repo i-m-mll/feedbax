@@ -15,8 +15,7 @@ from feedbax.contracts.trial_record import (
     TaskEpochShare, TaskSignalAggregate, TaskTimelineCue, TaskVariableRange, TrialAggregate, TrialRecord,
     TrialRecords, TrialTerm, TrialTermAggregate,
 )
-from feedbax.contracts.model_address import ModelAddress
-from feedbax.contracts.task_document import SetInterventionKey
+from feedbax.contracts.rollout_dataset import intervention_key
 if TYPE_CHECKING:
     from feedbax.contracts.task_document import TaskDocument
     from feedbax.tasks.document import Trial
@@ -85,11 +84,8 @@ def intervention_windows(inputs: Mapping[str, object], document: TaskDocument | 
     windows = {}
     if document is not None:
         for signal in document.signals:
-            if signal.intervention is None or signal.id not in inputs:
+            if signal.id not in inputs or (key := intervention_key(signal)) is None:
                 continue
-            key = signal.intervention if signal.set_entry is None else SetInterventionKey(
-                address=ModelAddress.from_text(signal.intervention), **signal.set_entry.model_dump(),
-            ).to_text()
             active = np.asarray(inputs[signal.id], dtype=bool)
             windows[key] = active | windows.get(key, False)
     return windows

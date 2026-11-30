@@ -4487,6 +4487,11 @@
         "model": "feedbax.contracts.task_document.ValidationTrial"
       },
       {
+        "field": "figure_axis_names",
+        "migration": "report-printed-names",
+        "model": "feedbax.contracts.request_specs.ReportRequestSpec"
+      },
+      {
         "field": "figure_names",
         "migration": "report-printed-names",
         "model": "feedbax.contracts.request_specs.ReportRequestSpec"

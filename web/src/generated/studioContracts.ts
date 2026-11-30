@@ -1525,7 +1525,6 @@ export interface ParamSchema {
   option_labels?: Record<string, string> | null;
   option_fields?: Record<string, string[]> | null;
   option_descriptions?: Record<string, string> | null;
-  description?: string | null;
   required?: boolean;
   nested_schema?: ParamSchema[] | null;
 }
@@ -2389,6 +2388,17 @@ export interface StudioErrorReport {
   component_stack?: string;
 }
 
+export interface StudioHelp {
+  catalogue: Record<string, string>;
+  pending?: Record<string, string | null>;
+  editable?: boolean;
+}
+
+export interface StudioHelpEdit {
+  id: string;
+  text?: string | null;
+}
+
 export interface DomainCompileReport {
   schema_id?: "feedbax.spec.domain_compile_report";
   schema_version?: "feedbax.spec.domain_compile_report.v1";
@@ -2410,7 +2420,6 @@ export interface ComponentDefinition {
   name: string;
   headline: ComponentHeadline;
   category: string;
-  description: string;
   param_schema?: ParamSchema[];
   input_ports?: string[];
   output_ports?: string[];
@@ -3944,7 +3953,6 @@ export type OperationDefinition = {
   "owner_version": string;
   "renamed_from"?: Array<string>;
   "label": string;
-  "description": string;
   "param_schema": Array<ParamSchema>;
   "parameter_json_schema": Record<string, JsonValue>;
   "static_parameters": Array<string>;
@@ -5410,15 +5418,18 @@ export type StudioFieldSite = {
 export type StudioFigureBinding = StudioFigureBindingName | StudioFigureBindingAtRun | StudioFigureBindingProblem;
 
 export type StudioFigureBindingAtRun = {
+  "coordinate"?: StudioFigureSelectionCoordinate | null;
   "kind": "at_run";
 };
 
 export type StudioFigureBindingName = {
+  "coordinate"?: StudioFigureSelectionCoordinate | null;
   "kind": "named";
   "label": string;
 };
 
 export type StudioFigureBindingProblem = {
+  "coordinate"?: StudioFigureSelectionCoordinate | null;
   "kind": "problem";
   "detail": string;
 };
@@ -5427,6 +5438,16 @@ export type StudioFigureColorScaleValues = {
   "name": string;
   "legend": boolean;
   "palette": "viridis" | "cividis" | "plasma" | "turbo" | "category10" | "plotly" | "dark24";
+};
+
+export type StudioFigureCoordinateName = {
+  "kind": "named";
+  "label": string;
+};
+
+export type StudioFigureCoordinateProblem = {
+  "kind": "problem";
+  "detail": string;
 };
 
 export type StudioFigureLayerValues = {
@@ -5454,6 +5475,8 @@ export type StudioFigureRole = {
   "id": string;
   "name": string;
 };
+
+export type StudioFigureSelectionCoordinate = StudioFigureCoordinateName | StudioFigureCoordinateProblem;
 
 export type StudioInputPlace = {
   "part": "input";
@@ -5651,6 +5674,7 @@ export type StudioProjectListEntry = {
   "modified": string;
   "step_count": number;
   "place": "home" | "opened";
+  "location"?: string | null;
 };
 
 export type StudioProjectMemberNames = {
@@ -9725,7 +9749,6 @@ export const ParamSchemaSchema: z.ZodType<ParamSchema> = z.lazy(() =>
       "option_labels": z.record(z.string(), z.string()).nullable().optional(),
       "option_fields": z.record(z.string(), z.array(z.string())).nullable().optional(),
       "option_descriptions": z.record(z.string(), z.string()).nullable().optional(),
-      "description": z.string().nullable().optional(),
       "required": z.boolean().optional(),
       "nested_schema": z.array(ParamSchemaSchema).nullable().optional(),
     })
@@ -11362,6 +11385,25 @@ export const StudioErrorReportSchema: z.ZodType<StudioErrorReport> = z.lazy(() =
     .strict()
 ) as unknown as z.ZodType<StudioErrorReport>;
 
+export const StudioHelpSchema: z.ZodType<StudioHelp> = z.lazy(() =>
+  z
+    .object({
+      "catalogue": z.record(z.string(), z.string()),
+      "pending": z.record(z.string(), z.string().nullable()).optional(),
+      "editable": z.boolean().optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioHelp>;
+
+export const StudioHelpEditSchema: z.ZodType<StudioHelpEdit> = z.lazy(() =>
+  z
+    .object({
+      "id": z.string().min(1).max(512),
+      "text": z.string().max(4096).nullable().optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioHelpEdit>;
+
 export const DomainCompileReportSchema: z.ZodType<DomainCompileReport> = z.lazy(() =>
   z
     .object({
@@ -11402,7 +11444,6 @@ export const ComponentDefinitionSchema: z.ZodType<ComponentDefinition> = z.lazy(
       "name": z.string(),
       "headline": ComponentHeadlineSchema,
       "category": z.string(),
-      "description": z.string(),
       "param_schema": z.array(ParamSchemaSchema).optional(),
       "input_ports": z.array(z.string()).optional(),
       "output_ports": z.array(z.string()).optional(),
@@ -13651,7 +13692,6 @@ export const OperationDefinitionSchema: z.ZodType<OperationDefinition> = z.lazy(
     "owner_version": z.string(),
     "renamed_from": z.array(z.string()).optional(),
     "label": z.string(),
-    "description": z.string(),
     "param_schema": z.array(ParamSchemaSchema),
     "parameter_json_schema": z.record(z.string(), jsonValueSchema),
     "static_parameters": z.array(z.string()),
@@ -15633,12 +15673,14 @@ export const StudioFigureBindingSchema: z.ZodType<StudioFigureBinding> = z.lazy(
 
 export const StudioFigureBindingAtRunSchema: z.ZodType<StudioFigureBindingAtRun> = z.lazy(() =>
   z.object({
+    "coordinate": z.union([StudioFigureSelectionCoordinateSchema, z.null()]).optional(),
     "kind": z.literal("at_run"),
   }).strict()
 ) as unknown as z.ZodType<StudioFigureBindingAtRun>;
 
 export const StudioFigureBindingNameSchema: z.ZodType<StudioFigureBindingName> = z.lazy(() =>
   z.object({
+    "coordinate": z.union([StudioFigureSelectionCoordinateSchema, z.null()]).optional(),
     "kind": z.literal("named"),
     "label": z.string().min(1),
   }).strict()
@@ -15646,6 +15688,7 @@ export const StudioFigureBindingNameSchema: z.ZodType<StudioFigureBindingName> =
 
 export const StudioFigureBindingProblemSchema: z.ZodType<StudioFigureBindingProblem> = z.lazy(() =>
   z.object({
+    "coordinate": z.union([StudioFigureSelectionCoordinateSchema, z.null()]).optional(),
     "kind": z.literal("problem"),
     "detail": z.string().min(1),
   }).strict()
@@ -15658,6 +15701,20 @@ export const StudioFigureColorScaleValuesSchema: z.ZodType<StudioFigureColorScal
     "palette": z.union([z.union([z.literal("viridis"), z.literal("cividis"), z.literal("plasma"), z.literal("turbo")]), z.union([z.literal("category10"), z.literal("plotly"), z.literal("dark24")])]),
   }).strict()
 ) as unknown as z.ZodType<StudioFigureColorScaleValues>;
+
+export const StudioFigureCoordinateNameSchema: z.ZodType<StudioFigureCoordinateName> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("named"),
+    "label": z.string().min(1),
+  }).strict()
+) as unknown as z.ZodType<StudioFigureCoordinateName>;
+
+export const StudioFigureCoordinateProblemSchema: z.ZodType<StudioFigureCoordinateProblem> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("problem"),
+    "detail": z.string().min(1),
+  }).strict()
+) as unknown as z.ZodType<StudioFigureCoordinateProblem>;
 
 export const StudioFigureLayerValuesSchema: z.ZodType<StudioFigureLayerValues> = z.lazy(() =>
   z.object({
@@ -15692,6 +15749,10 @@ export const StudioFigureRoleSchema: z.ZodType<StudioFigureRole> = z.lazy(() =>
     "name": z.string().min(1),
   }).strict()
 ) as unknown as z.ZodType<StudioFigureRole>;
+
+export const StudioFigureSelectionCoordinateSchema: z.ZodType<StudioFigureSelectionCoordinate> = z.lazy(() =>
+  z.union([StudioFigureCoordinateNameSchema, StudioFigureCoordinateProblemSchema])
+) as unknown as z.ZodType<StudioFigureSelectionCoordinate>;
 
 export const StudioInputPlaceSchema: z.ZodType<StudioInputPlace> = z.lazy(() =>
   z.object({
@@ -15958,6 +16019,7 @@ export const StudioProjectListEntrySchema: z.ZodType<StudioProjectListEntry> = z
     "modified": z.string().datetime({ offset: true }),
     "step_count": z.number().int().safe().min(0),
     "place": z.union([z.literal("home"), z.literal("opened")]),
+    "location": z.union([z.string(), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectListEntry>;
 
@@ -17572,6 +17634,8 @@ export const contractSchemas = {
   StudioSceneGeometryRequest: StudioSceneGeometryRequestSchema,
   StudioSceneGeometryResponse: StudioSceneGeometryResponseSchema,
   StudioErrorReport: StudioErrorReportSchema,
+  StudioHelp: StudioHelpSchema,
+  StudioHelpEdit: StudioHelpEditSchema,
   StudioTrialReplayResponse: StudioTrialReplayResponseSchema,
   StudioSavedFigureMeanRequest: StudioSavedFigureMeanRequestSchema,
   FigureProduct: FigureProductSchema,
@@ -17797,6 +17861,8 @@ export interface ContractTypeMap {
   StudioSceneGeometryRequest: StudioSceneGeometryRequest;
   StudioSceneGeometryResponse: StudioSceneGeometryResponse;
   StudioErrorReport: StudioErrorReport;
+  StudioHelp: StudioHelp;
+  StudioHelpEdit: StudioHelpEdit;
   StudioTrialReplayResponse: StudioTrialReplayResponse;
   StudioSavedFigureMeanRequest: StudioSavedFigureMeanRequest;
   FigureProduct: FigureProduct;

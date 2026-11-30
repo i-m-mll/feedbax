@@ -17,6 +17,7 @@ import {
 } from '@/generated/studioContracts';
 import type { FigureMemberEdit } from './FigureLayers';
 import { LightResultChoice } from './SavedLightProducts';
+import { StudioName, studioLabel } from '@/help/StudioName';
 
 type Encoding = TableColumn['value'];
 type Selection = NonNullable<StoredTable['select']>[string];
@@ -116,9 +117,9 @@ export function TableFields({ table, values, fields, edit, problem, refusal }: {
     return next;
   };
   const shiftItems = (count: number, index: number, apply: (to: number) => void, remove?: () => void) => <>
-    <MenuItem disabled={index === 0} onClick={() => apply(index - 1)}>{studioName('moveEarlier')}</MenuItem>
-    <MenuItem disabled={index === count - 1} onClick={() => apply(index + 1)}>{studioName('moveLater')}</MenuItem>
-    {remove && <MenuItem disabled={count === 1} onClick={remove}>{studioName('remove')}</MenuItem>}
+    <MenuItem disabled={index === 0} onClick={() => apply(index - 1)}><StudioName id="moveEarlier" /></MenuItem>
+    <MenuItem disabled={index === count - 1} onClick={() => apply(index + 1)}><StudioName id="moveLater" /></MenuItem>
+    {remove && <MenuItem disabled={count === 1} onClick={remove}><StudioName id="remove" /></MenuItem>}
   </>;
   const message = (text: string | undefined) => text && <p role="alert">{text}</p>;
   const headers = tableHeaders(table, values, fields);
@@ -126,7 +127,7 @@ export function TableFields({ table, values, fields, edit, problem, refusal }: {
   return <div className="grid min-w-0 gap-2">
     {message(refusal)}
     <div className="grid gap-1">
-      <span className="font-medium">{studioName('rows')}</span>
+      <span className="font-medium"><StudioName id="tableRows" /></span>
       <Tree aria-label={studioName('rows')} selected={[]} onSelectedChange={() => undefined}
         nodes={table.rows.map((dim, index) => ({ id: `row:${index}`, name: fieldLabel(dim, fields[dim]), glyph: <Rows3 /> }))}
         menu={edit ? (node) => {
@@ -134,7 +135,7 @@ export function TableFields({ table, values, fields, edit, problem, refusal }: {
           return shiftItems(table.rows.length, index, (to) => setRows(moved(table.rows, index, to)),
             () => setRows(table.rows.filter((_, position) => position !== index)));
         } : undefined} />
-      {edit && dims.some((dim) => !table.rows.includes(dim)) && <InspectorAddRow label={studioAccessibleName('add', studioName('rows'))}>
+      {edit && dims.some((dim) => !table.rows.includes(dim)) && <InspectorAddRow label={studioAccessibleName('add', studioName('rows'))} help="tableRows">
         {dims.filter((dim) => !table.rows.includes(dim)).map((dim) => <MenuItem key={dim} onClick={() =>
           edit(studioName('rows'), [{ op: 'replace', path: ['rows'], value: [...table.rows, dim] },
             ...dim in select ? withoutSelection(select, dim) : []])}>{fieldLabel(dim, fields[dim])}</MenuItem>)}
@@ -142,7 +143,7 @@ export function TableFields({ table, values, fields, edit, problem, refusal }: {
       {message(table.rows.map((_, index) => problem(tablePlace.row(index))).find(Boolean))}
     </div>
     <div className="grid gap-1">
-      <span className="font-medium">{studioName('columns')}</span>
+      <span className="font-medium"><StudioName id="columns" /></span>
       <Tree aria-label={studioName('columns')} selected={column ? [`column:${at}`] : []}
         onSelectedChange={(ids) => { const id = ids.at(-1); if (id) setChosen(choose(id)); }}
         nodes={table.columns.map((item, index) => ({
@@ -154,7 +155,7 @@ export function TableFields({ table, values, fields, edit, problem, refusal }: {
           return shiftItems(table.columns.length, index, (to) => { setColumns(moved(table.columns, index, to)); setChosen(to); },
             () => setColumns(table.columns.filter((_, position) => position !== index)));
         } : undefined} />
-      {edit && <InspectorAddRow label={studioName('addColumn')}>
+      {edit && <InspectorAddRow {...studioLabel('addColumn')}>
         {names.map((name) => <MenuItem key={name} onClick={() => {
           setColumns([...table.columns, { value: name }]);
           setChosen(table.columns.length);
@@ -164,7 +165,7 @@ export function TableFields({ table, values, fields, edit, problem, refusal }: {
         : [problem(tablePlace.value(index)), problem(tablePlace.format(index))].filter(Boolean)
           .map((text) => <p key={`${index}:${text}`} role="alert">{headers[index]} · {text}</p>))}
       {column && <div className="grid gap-1 pt-1">
-        <label className="grid gap-1">{studioName('value')}
+        <label className="grid gap-1"><StudioName id="value" />
           <Select aria-label={studioName('value')} disabled={!edit} value={variableOf(column.value)}
             items={[...new Set([...names, variableOf(column.value)])].map((name) => ({ value: name, label: fieldLabel(name, fields[name]) }))}
             onValueChange={(name) => setColumn({
@@ -172,7 +173,7 @@ export function TableFields({ table, values, fields, edit, problem, refusal }: {
             })} />
           {message(problem(tablePlace.value(at)))}
         </label>
-        <label className="grid gap-1">{studioName('header')}
+        <label className="grid gap-1"><StudioName id="header" />
           <TextField key={JSON.stringify([at, column.header])} defaultValue={column.header ?? ''} disabled={!edit}
             placeholder={values?.columns[at]?.header ?? undefined}
             onBlur={({ currentTarget }) => {
@@ -189,7 +190,7 @@ export function TableFields({ table, values, fields, edit, problem, refusal }: {
       </div>}
     </div>
     {dims.some((dim) => !table.rows.includes(dim)) && <div className="grid gap-1">
-      <span className="font-medium">{studioName('select')}</span>
+      <span className="font-medium"><StudioName id="select" /></span>
       {dims.filter((dim) => !table.rows.includes(dim)).map((dim) => <label key={dim} className="grid gap-1">
         {fieldLabel(dim, fields[dim])}
         <TextField key={selectionText(select[dim])} defaultValue={selectionText(select[dim])} disabled={!edit}
@@ -218,7 +219,7 @@ function FormatField({ format, defaults, disabled, problem, onCommit }: {
   disabled: boolean; problem?: string; onCommit(format: string | undefined): void;
 }) {
   const [refused, setRefused] = useState(false);
-  return <label className="grid gap-1">{studioName('numberFormat')}
+  return <label className="grid gap-1"><StudioName id="numberFormat" />
     <TextField defaultValue={format ?? ''} disabled={disabled} placeholder={defaults?.format ?? undefined} invalid={refused || !!problem}
       onBlur={({ currentTarget }) => {
         const text = currentTarget.value.trim();

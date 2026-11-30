@@ -1,7 +1,8 @@
 import type {
   JsonValue, OperationDefinition, StudioDirectSettingChoices, StudioListedValues, StudioRunValues, StudioSettingChoices,
 } from '@/generated/studioContracts';
-import { studioFormat, studioName, studioReason } from '@/components/activity/studioVocabulary';
+import { studioFormat, studioReason, type StudioNameId } from '@/components/activity/studioVocabulary';
+import { studioLabel } from '@/help/StudioName';
 import type { FieldModel, FieldOption } from '../fieldModel';
 import { setPartDraft, type PartDraft } from '../partDrafts';
 import { constOf, fromJsonSchema, resolve, unionOf, type Schema } from './jsonSchema';
@@ -69,17 +70,18 @@ function coordinatesOf(choices: StudioDirectSettingChoices | undefined): readonl
  * The field of one or several values of a coordinate: its listed values offered, an integer or real known only at
  * run typed with its units, an id known only at run offered nothing.
  */
-function valuesField(id: string, label: string, several: boolean, values: CoordinateValues | undefined,
+function valuesField(id: string, name: Extract<StudioNameId, 'value' | 'values'>, several: boolean, values: CoordinateValues | undefined,
   held: JsonValue | undefined, put: ((next: JsonValue) => ReturnType<RawChange>) | undefined): FieldModel {
+  const { label, help } = studioLabel(name);
   if (values?.kind === 'listed') {
-    return rawField({ id, label, value: held, change: put, type: { kind: several ? 'choices' : 'choice', options: options(values.values) } });
+    return rawField({ id, label, help, value: held, change: put, type: { kind: several ? 'choices' : 'choice', options: options(values.values) } });
   }
   const typed = values?.dtype === 'integer' ? 'integer' : values?.dtype === 'real' ? 'number' : undefined;
-  if (!typed) return rawField({ id, label, value: held, type: { kind: several ? 'choices' : 'choice', options: [] } });
+  if (!typed) return rawField({ id, label, help, value: held, type: { kind: several ? 'choices' : 'choice', options: [] } });
   const named = values?.units ? studioFormat('withUnit', { name: label, unit: values.units }) : label;
-  if (!several) return rawField({ id, label: named, value: held, change: put, type: { kind: typed } });
+  if (!several) return rawField({ id, label: named, help, value: held, change: put, type: { kind: typed } });
   const field = rawField({
-    id, label: named, value: held, type: { kind: 'string' },
+    id, label: named, help, value: held, type: { kind: 'string' },
     change: put && ((text) => {
       const numbers = typedNumbers(String(text));
       if (!numbers) return studioReason('takesNumber', label);
@@ -125,7 +127,7 @@ function coordinateValueField(id: string, label: string, choices: StudioDirectSe
       if (union?.name === key) return [];
       if (key === 'coordinate') {
         return [rawField({
-          id: `${id}.coordinate`, label: studioName('field'), value: shown,
+          id: `${id}.coordinate`, ...studioLabel('field'), value: shown,
           type: { kind: 'choice', options: options(coordinates) },
           change: change && ((next) => paired
             ? setPartDraft(id, next === base.coordinate ? undefined
@@ -135,7 +137,7 @@ function coordinateValueField(id: string, label: string, choices: StudioDirectSe
       }
       if (key === 'value' || key === 'values') {
         const put = values && change && ((next: JsonValue) => write({ coordinate: shown ?? null, [key]: next }));
-        return [valuesField(`${id}.${key}`, studioName(key === 'values' ? 'values' : 'value'), key === 'values', values, drafted ? undefined : base[key], put)];
+        return [valuesField(`${id}.${key}`, key, key === 'values', values, drafted ? undefined : base[key], put)];
       }
       const field = fromJsonSchema(key, nested, base[key], {
         root: schema.root, write: complete && change ? ((_, next) => write({ [key]: next })) : undefined,

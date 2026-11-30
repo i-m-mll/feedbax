@@ -4,10 +4,13 @@ import { appTip } from '@window-shell/browser/tooltip';
 import clsx from 'clsx';
 import type { ReactNode } from 'react';
 import { disabledLook, focusRing, glyph } from './styles';
+import { helpAttributes, type HelpId } from '@/help/studioHelp';
 
 export interface Segment<Value extends string> {
   value: Value;
   label: string;
+  /** The help of what the label names. */
+  help?: HelpId;
   icon?: ReactNode;
   disabled?: boolean;
   attributes?: Readonly<Record<string, string | undefined>>;
@@ -40,6 +43,7 @@ export function SegmentedControl<Value extends string>(
           disabled={item.disabled}
           aria-label={item.icon ? item.label : undefined}
           {...(item.icon ? appTip(item.label) : {})}
+          {...helpAttributes(item.help)}
           {...item.attributes}
           className={clsx(
             'inline-flex select-none items-center justify-center gap-1.5 rounded-row border border-transparent text-shell-muted',

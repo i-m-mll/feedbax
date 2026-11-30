@@ -16,7 +16,7 @@ export interface TreeNode {
   loading?: ReactNode;
   glyph?: ReactNode;
   /** Secondary text after the name, cut before it. */
-  detail?: string;
+  detail?: ReactNode;
   trailing?: ReactNode;
   children?: readonly TreeNode[];
   disabled?: boolean;

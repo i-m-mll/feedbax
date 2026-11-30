@@ -72,6 +72,7 @@ import {
   type MapPlacement,
   type PipelineCardPresentation,
 } from './pipelineMapLayout';
+import { StudioName } from '@/help/StudioName';
 
 type StepRunSelection = Exclude<PipelineSelection, { kind: 'steps' }>;
 
@@ -429,7 +430,7 @@ export const StepCard = memo(function StepCard({
           style={{ width: `${100 * related / step.runs.length}%` }} />}
       </div> : <>
       {step.detail && <p data-map-detail className="-mt-1 truncate px-3 pb-1 text-xs">
-        <span className="text-shell-muted">{studioName(step.detail.name)}</span> {step.detail.value}
+        <span className="text-shell-muted"><StudioName id={step.detail.name} /></span> {step.detail.value}
       </p>}
       <div className="space-y-2 px-3 pb-2 empty:hidden">
         <PipelineRunMarks
@@ -739,7 +740,7 @@ function MapDrawer({ steps, newStep, framed = false, pending = false, selection,
     <nav aria-label={studioName('steps')} {...region} className={`flex min-h-0 flex-col ${framed ? 'h-full' : 'w-52 shrink-0 border-r border-shell-divider bg-shell-sidebar'}`}>
       {newStep && (
         <div className="shrink-0 px-1 pt-1">
-          <ListRow role="button" tabIndex={0} glyph={<Plus aria-hidden="true" />} name={studioName('newStep')}
+          <ListRow role="button" tabIndex={0} glyph={<Plus aria-hidden="true" />} name={<StudioName id="newStep" />}
             {...commandAttributes(newStep)} disabled={!newStep.enabled}
             onClick={newStep.run}
             onKeyDown={(event) => {

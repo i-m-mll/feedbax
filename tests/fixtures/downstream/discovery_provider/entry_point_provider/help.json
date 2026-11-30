@@ -1,0 +1,8 @@
+{
+  "entry_point_provider.ExternalGain": {
+    "help": "Fixture gain.",
+    "inputs": {
+      "input": "Fixture signal."
+    }
+  }
+}

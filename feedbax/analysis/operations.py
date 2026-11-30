@@ -349,7 +349,6 @@ class OperationRegistry:
             owner_version=source.version,
             renamed_from=declaration.renamed_from,
             label=declaration.label or function.__name__,
-            description=function.__doc__ or "",
             param_schema=list(schema.param_schema),
             parameter_json_schema=schema.parameter_json_schema,
             static_parameters=schema.static_parameters,

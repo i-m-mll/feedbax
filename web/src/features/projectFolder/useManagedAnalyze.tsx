@@ -1,4 +1,6 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { HelpText } from '@/help/HelpText';
+import { declarationHelpId, helpAttributes } from '@/help/studioHelp';
 import { baseChain, baseOf, documentPayload, stepDocument } from './documentPayload';
 import { ChartLine, Database, Sigma, Table2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -50,6 +52,7 @@ import { holdsProducts, OperationProducts } from './OperationProducts';
 import { newTable, SavedTableResult, TableFields, tableHeaders, tablePlaces, type RoleFields } from './TableView';
 import { ElementRequests, requestMember } from './ElementRequests';
 import type { GestureFailures } from './refusals';
+import { StudioName } from '@/help/StudioName';
 
 type Source = OperationElement['inputs'][string];
 type View = NonNullable<AnalysisDocument['views']>[string];
@@ -588,7 +591,8 @@ export function useManagedAnalyze({
     ) : undefined} />;
   const viewElement = figure ?? table;
   const inspector = selected && (operation || viewElement || selectedInput) && <Inspector name={operation || viewElement ? shown(selected) : inputName(selected)}
-    type={operation ? definition?.label ?? operation.operation : figure ? studioName('figures') : table ? studioName('table')
+    type={operation ? <span {...helpAttributes(declarationHelpId(operation.operation))}>{definition?.label ?? operation.operation}</span>
+      : figure ? <StudioName id="figures" /> : table ? <StudioName id="table" />
       : humanizeLabel(selectedInput!.kind ?? 'dataset')}
     attachments={layers || tableEditor}>
     {selected && selectedInput && key && inputRole && <InputEditor label={humanizeLabel(selected)} role={inputRole}
@@ -634,7 +638,7 @@ export function useManagedAnalyze({
     {mapped && selected && <ElementRequests requests={selectedElement.requests} selected={chosenMember}
       onSelect={(member) => setChosenRequest(member === undefined ? undefined : { scope, element: selected, member })} />}
     {operation && definition && key && <div className="grid gap-1">
-      <SettingsForm key={selected} schema={definition.parameter_json_schema} value={operation.params ?? {}}
+      <SettingsForm key={selected} schema={definition.parameter_json_schema} value={operation.params ?? {}} declaration={definition.key}
         projected={(path) => {
           // A parameter reads as authored: an unset one is drawn unset, not as its declared default.
           const schema = path.length === 1 && definition.param_schema.find(({ name }) => name === path[0]);
@@ -652,14 +656,14 @@ export function useManagedAnalyze({
             choices: settingChoices(schema.name), nested: (part) => settingChoices([schema.name, ...part].join('.')),
             schema: { property: declared, root },
             reason: (part) => fieldProblem(authoredPointer(['params', schema.name, ...part])),
-          }) : fromParamSchema(schema, value, change);
+          }) : fromParamSchema(schema, value, change, { declaration: definition.key });
         }}
         changed={(path) => changedAt(['operations', selected, 'params', ...path])}
         reason={(path) => fieldProblem(authoredPointer(['params', ...path]))}
         write={canEdit ? writeParameter : undefined} />
     </div>}
     {figure && selected && selectedFigure && <label className="grid gap-1">
-      {studioName('caption')}
+      <StudioName id="caption" />
       <TextField key={JSON.stringify([saved.revision, selected, selectedFigure.caption])}
         defaultValue={selectedFigure.caption ?? ''} disabled={!canEdit || !inlineFigure}
         onBlur={({ currentTarget }) => {
@@ -673,16 +677,17 @@ export function useManagedAnalyze({
   </Inspector>;
   const library = useMemo((): LibraryItem[] => catalog ? [
     ...catalog.operations.map((entry) => ({
-      id: entry.key, name: entry.label, group: studioName('operations'), glyph: <Sigma />, terms: entry.key,
+      id: entry.key, name: entry.label, group: studioName('operations'), groupHelp: 'operations' as const, glyph: <Sigma />, terms: entry.key,
       about: {
-        description: entry.description, inputs: Object.keys(entry.inputs), outputs: Object.keys(entry.outputs),
+        help: declarationHelpId(entry.key), inputs: Object.keys(entry.inputs), outputs: Object.keys(entry.outputs),
         parameters: entry.param_schema.map(({ name }) => name),
       },
     })),
-    { id: figureItem, name: humanizeLabel(figureItem), group: studioName('figures'), glyph: <ChartLine /> },
-    { id: tableItem, name: studioName('table'), group: studioName('figures'), glyph: <Table2 /> },
+    { id: figureItem, name: humanizeLabel(figureItem), group: studioName('figures'), groupHelp: 'figures' as const, glyph: <ChartLine /> },
+    { id: tableItem, name: studioName('table'), group: studioName('figures'), groupHelp: 'figures' as const, glyph: <Table2 /> },
     ...figureTemplates.map((entry) => ({
-      id: entry.key, name: entry.label, group: studioName('figures'), glyph: <ChartLine />, terms: entry.key,
+      id: entry.key, name: entry.label, group: studioName('figures'), groupHelp: 'figures' as const, glyph: <ChartLine />, terms: entry.key,
+      about: { help: declarationHelpId(entry.key), inputs: [], outputs: [], parameters: [] },
     })),
   ] : [], [catalog, figureTemplates]);
   function selectElement(id: string | null, extend = false) {
@@ -699,14 +704,14 @@ export function useManagedAnalyze({
       if (template) add('views', template.label, { figure: { template: id }, inputs: {} }, point);
     }
   }
-  const libraryInspector = shownItem && <Inspector name={shownItem.name} type={shownItem.group}>
-    {definitions.get(shownItem.id)?.description && <p className="text-shell-muted">{definitions.get(shownItem.id)!.description}</p>}
+  const libraryInspector = shownItem && <Inspector name={shownItem.name} type={<span {...helpAttributes(shownItem.groupHelp)}>{shownItem.group}</span>}>
+    {(definitions.has(shownItem.id) || figureTemplates.some(({ key }) => key === shownItem.id)) && <HelpText id={declarationHelpId(shownItem.id)} />}
     {canEdit && <Button className="justify-self-start" onClick={() => place(shownItem.id)}>
       {studioAccessibleName('add', shownItem.name)}
     </Button>}
   </Inspector>;
   const drawer = <Drawer sections={sections}>
-    <LibraryList sections={sections} section="analysis.library" name={studioName('library')} searchName="searchLibrary"
+    <LibraryList sections={sections} section="analysis.library" name={<StudioName id="library" />} searchName="searchLibrary"
       state={catalogState} items={library} selected={shownItem?.id} carried={canEdit ? operationCarry : undefined}
       onInspect={(id) => setInspected({ scope, id })}
       onPlace={canEdit ? (id) => place(id) : undefined} />
@@ -754,7 +759,7 @@ export function useManagedAnalyze({
       {catalog?.operations.filter(({ label }) => label.toLowerCase().includes(query.toLowerCase()))
         .map((entry) => <Button key={entry.key} variant="ghost" align="start" disabled={!canEdit}
           onClick={() => addOperation(entry.key, opened.point)}>
-          {entry.label}
+          <span {...helpAttributes(declarationHelpId(entry.key))}>{entry.label}</span>
         </Button>)}
     </Dialog>,
   };

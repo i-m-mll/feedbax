@@ -11,6 +11,8 @@ import { ApiRequestError, isRefusal } from '@/api/request';
 import { shownError } from '@/api/shownErrors';
 import { StudioRegion, studioReadState } from '@/components/activity/StudioRegion';
 import { evaluateOrigin, studioAccessibleName, studioFormat, studioFormatParts, studioName, studioReason } from '@/components/activity/studioVocabulary';
+import { HelpText } from '@/help/HelpText';
+import { declarationHelpId, helpAttributes, type HelpId } from '@/help/studioHelp';
 import { baseChain, baseOf, documentPayload } from '../documentPayload';
 import { labelOf } from '../memberLabels';
 import { canonicalJsonV2 } from '@/utils/canonicalJsonV2';
@@ -46,7 +48,7 @@ import { sendWithStore, type AskStore } from '../storeChoice';
 import { editedElement } from '@/components/ui/ChoiceMenu';
 import { ModelCanvas, type ModelCard, type ModelEdge } from './ModelCanvas';
 import {
-  attachmentFields, attachmentSources, operationOf, componentFields, modelFields, readSource, sharedFields, sourceValueField,
+  attachmentFields, attachmentSources, operationOf, componentFields, elementFieldHelp, modelFields, readSource, sharedFields, sourceValueField,
   type AttachmentSource, type FieldChange,
 } from './ModelInspector';
 import { AttachmentSourceRow } from './AttachmentSourceRow';
@@ -54,7 +56,7 @@ import { interventionWindow, windowDescription } from './interventionWindow';
 import { WindowEditor } from '../WindowEditor';
 import { windowEpochs } from '../StudioTrialAuthoring';
 import {
-  addressKey, isTemplate, libraryEntries, newEquations, at, attachmentAddress, boundaryPorts, componentPorts, endKey, fieldAddress, graphKind, modelPath,
+  addressKey, isTemplate, libraryEntries, newEquations, at, attachmentAddress, boundaryPorts, componentPorts, endKey, fieldAddress, graphKind, isEquations, modelPath,
   holds, modelRegistry, portId, portTypeLabel, registeredPorts, shortName, storedAttachment, wireEnd, withRemoved, chainItems,
   type Attachment, type Component, type LibraryEntry, type PhysicalInterior, type Port,
 } from './modelGraph';
@@ -68,6 +70,7 @@ import { awaitedValue, commandQueue } from '../commandQueue';
 import { modelOutline, type OutlineGroup } from './modelOutline';
 import { modelMemberKey } from '../memberKeys';
 import { sweepValueRuns, type ConfirmRunRemoval } from '../runRemoval';
+import { StudioName, studioLabel } from '@/help/StudioName';
 
 type Operation = ModelEditCommand['operation'];
 type Structural = NonNullable<ModelProjection['base_differences']>[number];
@@ -211,6 +214,17 @@ function attachmentName(item: Attachment) {
   return operation ? studioName(operation) : item.operation;
 }
 
+function AttachmentTitle({ item }: { item: Attachment }) {
+  const help = item.kind === 'intervention' ? operationOf(item) : item.kind === 'probe' ? 'addProbe' : item.kind;
+  return <span {...helpAttributes(help)}>{attachmentName(item)}</span>;
+}
+
+/** The help of what declares a component: a leaf's component type, or Equations. */
+function componentHelp(item: Component): HelpId | undefined {
+  if (item.kind === 'leaf') return declarationHelpId(item.type);
+  return isEquations(item) ? 'equations' : undefined;
+}
+
 function searchable({ name, group }: Pick<LibraryEntry, 'name' | 'group'>, query: string) {
   return (name + ' ' + group).toLowerCase().includes(query.toLowerCase().trim());
 }
@@ -237,11 +251,14 @@ function LeafChoices({ entries, query, choose, disabled }: {
     group.push(entry);
   }
   return <>{[...groups].map(([category, items], index) => <section key={category} aria-labelledby={`${categoryId}-${index}`} className="space-y-0.5">
-    <h3 id={`${categoryId}-${index}`} className="px-2 pt-1 text-xs text-shell-muted">{category}</h3>
+    <h3 id={`${categoryId}-${index}`} className="px-2 pt-1 text-xs text-shell-muted"
+      {...helpAttributes(items[0].groupHelp)}>{category}</h3>
     {items.map((entry) => <Button key={entry.id} variant="ghost" align="start" className="w-full"
       aria-label={studioAccessibleName('add', entry.name)} disabled={disabled || !!entry.definition.placement_reason}
       aria-description={entry.definition.placement_reason ?? undefined}
-      onClick={() => choose(entry)}>{entry.name}</Button>)}
+      onClick={() => choose(entry)}>
+      <span {...helpAttributes(entry.equations ? undefined : declarationHelpId(entry.definition.name))}>{entry.name}</span>
+    </Button>)}
   </section>)}</>;
 }
 
@@ -546,9 +563,17 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
       multipleRows: !evaluate && (fieldRows?.length ?? 0) > 1,
       selectedMembers: field.sweep ? selectedSweepValues?.get(field.sweep.id) : undefined,
     });
+    const ownerAddress = at(field.address, field.address.element.kind === 'field' ? field.address.element.parent : field.address.element);
+    const ownerElement = ownerAddress.element;
+    const shown = drawnModel ?? shownModel;
+    const declaration = ownerElement.kind === 'component' && shown
+      ? modelPath(shown, ownerAddress.composites).owner.interior.components?.[ownerElement.id] : undefined;
+    const help = declaration?.kind === 'leaf' && field.address.element.kind === 'field' && field.address.element.path[0] === 'fields'
+      ? declarationHelpId(declaration.type, { section: 'params', name: field.address.element.path.slice(1).filter((part) => typeof part === 'string').join('.') })
+      : field.address.element.kind === 'field' ? elementFieldHelp(field.address.element) : undefined;
     return {
-      owner: addressKey(at(field.address, field.address.element.kind === 'field' ? field.address.element.parent : field.address.element)),
-      field: { ...model, id: fieldName(field.address), reason: field.problems?.[0]?.reason, span: field.problems?.[0]?.span ?? undefined },
+      owner: addressKey(ownerAddress),
+      field: { ...model, id: fieldName(field.address), help, reason: field.problems?.[0]?.reason, span: field.problems?.[0]?.span ?? undefined },
     };
   }));
   /** The fields a selected owner projects for itself; a composite's Inspector also lists those of its exposed members. */
@@ -600,7 +625,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     }));
     /** The empty handles that add a boundary port by wiring to them; an interior's Inputs card lists signals instead. */
     const grow = (owner: 'inputs' | 'outputs'): Port => ({
-      end: { owner, port: newPort }, direction: owner === 'inputs' ? 'output' : 'input', name: studioName('addPort'), type: {}, growing: true,
+      end: { owner, port: newPort }, direction: owner === 'inputs' ? 'output' : 'input', name: studioName('addPort'), help: 'addPort', type: {}, growing: true,
     });
     /** The Inputs card lists the task's signals in the task's order, whether or not a port reads them yet. */
     const signalOrder = (port: Port) => signals.findIndex(({ id }) => id === (port.taskSignal ?? signalOf(port)));
@@ -629,11 +654,11 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   }, [owner, drawnInterior, registry, graph, projectedPorts, markedPorts, readSignals, currentPath.length, projection.data]);
   const entries = useMemo(() => libraryEntries(registryQuery.data ?? [], physical), [registryQuery.data, physical]);
   const entryOf = useMemo(() => new Map(entries.map((entry) => [entry.id, entry])), [entries]);
-  const libraryItems = useMemo(() => entries.map(({ id, name, group, definition, equations }): LibraryItem => ({
-    id, name, group, glyph: <Box />,
+  const libraryItems = useMemo(() => entries.map(({ id, name, group, groupHelp, definition, equations }): LibraryItem => ({
+    id, name, group, groupHelp, glyph: <Box />,
     refusal: definition.placement_reason ?? undefined,
-    about: equations ? { description: '', inputs: [], outputs: [], parameters: [] } : {
-      description: definition.description,
+    about: equations ? { inputs: [], outputs: [], parameters: [] } : {
+      help: declarationHelpId(definition.name),
       inputs: registeredPorts(definition, 'inputs').map(({ label }) => label),
       outputs: registeredPorts(definition, 'outputs').map(({ label }) => label),
       parameters: (definition.param_schema ?? []).map(({ name }) => name),
@@ -1253,7 +1278,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
       draggable: !ghost && editTopology && !locked && !pick,
       selectable: !!definition && !pick,
       data: {
-        address, name, headline, ports, collapsed: !!definition && collapsed, flipped: unplaced ? arranged?.get(id)?.flipped : awaitingText(address) ? landed.current.get(key)?.flipped : layout.flipped(address),
+        address, name, headline, help: definition ? componentHelp(definition) : id === inputCard ? 'inputs' : 'outputs', ports, collapsed: !!definition && collapsed, flipped: unplaced ? arranged?.get(id)?.flipped : awaitingText(address) ? landed.current.get(key)?.flipped : layout.flipped(address),
         locked: ghost || locked || !editTopology, physicalConnections: !!physical, stacked: definition?.kind === 'composite',
         ghost, change: definition && changeMark(address), portChanges: portChanges.get(id),
         selected: !!definition && selectedIds.has(key),
@@ -1594,7 +1619,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     if (!shown.length) return null;
     const items = (commands: ReturnType<typeof attachmentCommands>) => commands.map((command) =>
       <MenuItem key={command.id} {...commandAttributes(command)} onClick={command.run}>{command.label}</MenuItem>);
-    return <InspectorAddRow label={studioName('addAttachment')}>
+    return <InspectorAddRow {...studioLabel('addAttachment')}>
       {shown.map(({ label, commands }, index) => label
         ? <MenuGroup key={index}><MenuGroupLabel>{label}</MenuGroupLabel>{items(commands)}</MenuGroup>
         : items(commands))}
@@ -1611,7 +1636,12 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   const definitionOf = (item: Component | undefined) => item?.kind === 'leaf' ? registry.get(item.type) : undefined;
   const typeOf = (item: Component) => item.kind === 'composite' ? graphKind(item)
     : shortName(definitionOf(item)?.name ?? item.type);
-  const shownType = (name: string, type: string) => type === name ? undefined : type;
+  /** A component's title and type lines, each with the help of what declares it. */
+  const componentTitle = (item: Component) => {
+    const help = helpAttributes(componentHelp(item));
+    const type = typeOf(item);
+    return { name: <span {...help}>{item.label}</span>, type: type === item.label ? undefined : <span {...help}>{type}</span> };
+  };
   const components = componentsOnly ? selectedHere.flatMap((address) => {
     const item = address.element.kind === 'component' ? interior?.components?.[address.element.id] : undefined;
     return item ? [{ address, item }] : [];
@@ -1632,7 +1662,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
       }, false))?.reason : undefined,
     });
     const density = densityOf(address);
-    return <Inspector name={item.label} type={shownType(item.label, typeOf(item))}
+    return <Inspector {...componentTitle(item)}
       attachments={(attached.length || add) && <>{attachmentRows(attached)}{add}</>}>
       {fieldRegion}
       {fields(componentFields(item, definitionOf(item), rawChange(address), projectedNames,
@@ -1653,7 +1683,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
       const heading = `${fieldScope}-member-${addressKey(memberAddress)}`;
       const density = densityOf(memberAddress);
       return <section key={id} aria-labelledby={heading} data-member={id} className="grid gap-1 border-t border-shell-divider pt-1">
-        <span id={heading} className="text-xs text-shell-muted">{member.label}</span>
+        <span id={heading} className="text-xs text-shell-muted" {...helpAttributes(componentHelp(member))}>{member.label}</span>
         {rows(addressKey(memberAddress), [...projected, ...componentFields(member, definitionOf(member), rawChange(memberAddress), names,
           wiredPorts(composite.interior.wires, id))])}
         {density && <DensityStrip density={density} label={member.label} />}
@@ -1672,7 +1702,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
         : read.kind === 'wire' ? read.port?.element.kind === 'port' ? endLabel(read.port.element.end) : '' : undefined;
       const field = byId.get(source.field) ?? sourceValueField(source);
       const set = source.set;
-      return <AttachmentSourceRow key={JSON.stringify([addressKey(address), source.id, read.kind])} label={source.label} field={field}
+      return <AttachmentSourceRow key={JSON.stringify([addressKey(address), source.id, read.kind])} label={source.label} help={source.help} field={field}
         linked={linked} variables={variables} choose={set && ((variable) => void set({ kind: 'task', variable }))}
         pick={set && editTopology ? () => armSource(address, source) : undefined}
         clear={set && (source.clear ?? (async () => {
@@ -1684,20 +1714,20 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     const ownFields = projectedFields.filter(({ id }) => !consumed.has(id) && !id.startsWith('window.'));
     const windowLabel = `${fieldScope}-window`;
     const window = item.kind === 'intervention' && <div className="grid gap-1">
-      <span id={windowLabel} className="text-xs text-shell-muted">{studioName('window')}</span>
+      <span id={windowLabel} className="text-xs text-shell-muted"><StudioName id="window" /></span>
       <WindowEditor window={item.window} labelId={windowLabel} host={interventionWindow({
         item, epochs, change,
         projected: (site) => byId.get(['window', ...site].join('.')),
       })} />
     </div>;
     const order = canEvaluate && chain && chain.length > 1 && isAuthored(address) ? [rawField({
-      id: 'after', label: studioName('after'), value: chain[chain.indexOf(item) - 1]?.id ?? sourceAttachment,
-      type: { kind: 'choice', options: [{ value: sourceAttachment, label: studioName('source') },
+      id: 'after', ...studioLabel('after'), value: chain[chain.indexOf(item) - 1]?.id ?? sourceAttachment,
+      type: { kind: 'choice', options: [{ value: sourceAttachment, ...studioLabel('source') },
         ...chain.filter((entry) => entry.id !== item.id).map((entry) => ({ value: entry.id, label: attachmentName(entry) }))] },
       change: (after) => applyEvaluate('Move Attachment',
         { op: 'change', address, attachment: storedAttachment(item), after: after === sourceAttachment ? null : String(after) }, true),
     })] : [];
-    return <Inspector name={attachmentName(item)}>
+    return <Inspector name={<AttachmentTitle item={item} />}>
       {fieldRegion}
       {rows(fieldScope, [...ownFields, ...attachmentFields(item, change, projectedNames)])}
       {sourceRows}
@@ -1712,7 +1742,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     const attachmentsShown = (list.length || add) && <>{attachmentRows(list.map((item) => ({ owner: address, item })))}{add}</>;
     if (address.element.kind === 'port' && port) {
       const rename = editTopology && port.end.owner !== 'component' ? rawField({
-        id: 'name', label: studioName('name'), type: { kind: 'string' }, value: port.name,
+        id: 'name', ...studioLabel('name'), type: { kind: 'string' }, value: port.name,
         change: async (name) => String(name).trim()
           ? (await attempt(studioName('rename'), { op: 'rename', address, name: String(name).trim() }, false))?.reason
           : studioReason('takesText', studioName('name')),
@@ -1720,15 +1750,15 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
       const reason = addressedProblems.get(addressKey(address))
         ?? (port.direction === 'input' ? targetProblems.get(endKey(wireEnd(port))) : undefined);
       const type = portTypeLabel(port);
-      return <Inspector name={<span data-port-name>{port.name}</span>} type={type !== port.name ? type : undefined} attachments={attachmentsShown}>
+      return <Inspector name={<span data-port-name {...helpAttributes(port.help)}>{port.name}</span>} type={type !== port.name ? type : undefined} attachments={attachmentsShown}>
         {reason && <MentionRow name={port.name} detail={reason} placeShown={false} />}
         {rename && rows(addressKey(address), [rename])}
       </Inspector>;
     }
     const wire = address.element.kind === 'wire' ? interior?.wires?.[address.element.id] : undefined;
     const reason = addressedProblems.get(addressKey(address));
-    return <Inspector name={wire ? <Shown text={wireName(wire.source, wire.target)} /> : studioName('wire')}
-      type={wire ? studioName('wire') : undefined} attachments={attachmentsShown}>
+    return <Inspector name={wire ? <Shown text={wireName(wire.source, wire.target)} /> : <StudioName id="wire" />}
+      type={wire ? <StudioName id="wire" /> : undefined} attachments={attachmentsShown}>
       {reason && <MentionRow name={studioName('wire')} detail={reason} placeShown={false} />}
     </Inspector>;
   }
@@ -1739,7 +1769,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     const scope = addressKey(address);
     if (element.kind === 'component') {
       const item = drawnInterior?.components?.[element.id];
-      return item && <Inspector name={item.label} type={shownType(item.label, typeOf(item))}>
+      return item && <Inspector {...componentTitle(item)}>
         {rows(scope, componentFields(item, definitionOf(item), undefined, noNames))}
       </Inspector>;
     }
@@ -1747,17 +1777,20 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
       const owner = at(address, element.parent);
       const item = [...removedAttachments(owner), ...owner.element.kind === 'wire'
         ? chainItems(drawnInterior?.wires?.[owner.element.id]?.attachments) : []].find(({ id }) => id === element.id);
-      return item && <Inspector name={attachmentName(item)}>{rows(scope, attachmentFields(item, undefined, noNames))}</Inspector>;
+      return item && <Inspector name={<AttachmentTitle item={item} />}>{rows(scope, attachmentFields(item, undefined, noNames))}</Inspector>;
     }
     const ends = element.kind === 'wire' ? drawnInterior?.wires?.[element.id] : undefined;
-    return <Inspector name={ends ? <Shown text={wireName(ends.source, ends.target)} /> : studioName('wire')} type={studioName('wire')} />;
+    return <Inspector name={ends ? <Shown text={wireName(ends.source, ends.target)} /> : <StudioName id="wire" />} type={ends ? <StudioName id="wire" /> : undefined} />;
   }
 
-  const inspector = libraryItem ? <Inspector name={libraryItem.name} type={libraryItem.group}>
-    {!libraryItem.equations && libraryItem.definition.description && <p className="text-shell-muted">{libraryItem.definition.description}</p>}
+  const inspector = libraryItem ? <Inspector name={libraryItem.name}
+    type={<span {...helpAttributes(libraryItem.groupHelp)}>{libraryItem.group}</span>}>
+    {!libraryItem.equations && <HelpText id={declarationHelpId(libraryItem.definition.name)} />}
     {editTopology && <Button className="justify-self-start" onClick={() => add(libraryItem)}>{studioAccessibleName('add', libraryItem.name)}</Button>}
   </Inspector> : !model ? null
-    : components.length > 1 ? <Inspector name={studioFormat('elementCount', { count: components.length, name: studioName('components').toLowerCase() })}>
+    : components.length > 1 ? <Inspector name={<span {...helpAttributes('components')}>
+      {studioFormat('elementCount', { count: components.length, name: studioName('components').toLowerCase() })}
+    </span>}>
       {fieldRegion}
       {fields(sharedFields(components.map(({ address, item }) =>
         componentFields(item, definitionOf(item), rawChange(address), projectedNames))))}
@@ -1767,7 +1800,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     : attachment && selection ? attachmentInspector(selection, attachment)
     : ownerAddress ? ownerInspector(ownerAddress)
     : <Inspector name={resolved?.entries.at(-1)?.name ?? labelOf(saved.project.documents, model.id)}
-      type={currentPath.length ? undefined : studioName('model')}>
+      type={currentPath.length ? undefined : <StudioName id="model" />}>
       {fieldRegion}
       {fields(projectedFields.length ? [] : modelFields(model.value,
         editTopology && !fieldBodies.length && !currentPath.length
@@ -1823,7 +1856,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     refusal: refused,
     path: model && (!!resolved?.entries.length || readOnly && !editTopology) && <>
       {!!resolved?.entries.length && <nav className="flex min-w-0 items-center gap-1" aria-label={studioName('modelPath')}>
-        <IconButton label={studioName('modelRoot')} icon={<House />} onClick={() => go([])} />
+        <IconButton {...studioLabel('modelRoot')} icon={<House />} onClick={() => go([])} />
         {resolved.entries.map(({ id, name }, index) => <Button key={id} variant="ghost"
           onClick={() => go(currentPath.slice(0, index + 1))}>› {name}</Button>)}
       </nav>}
@@ -1919,14 +1952,14 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
       </div>}
     </div> : null,
     drawer: model && <Drawer sections={sections}>
-      {editTopology && <LibraryList sections={sections} section="model.library" name={studioName('library')} searchName="searchLibrary"
+      {editTopology && <LibraryList sections={sections} section="model.library" name={<StudioName id="library" />} searchName="searchLibrary"
         state={studioReadState('library', registryQuery.data, registryQuery.error, () => { void registryQuery.refetch(); })}
         items={libraryItems} selected={libraryItem?.id} carried={componentCarry}
         onInspect={(id) => setLibraryItem(entryOf.get(id))}
         onPlace={(id) => { const entry = entryOf.get(id); if (entry) add(entry); }} />}
-      <DrawerSection sections={sections} id="model.outline" name={studioName('outline')}>
+      <DrawerSection sections={sections} id="model.outline" name={studioName('outline')} help={'outline'}>
         {outline?.groups.map(({ group, nodes: rows }) => <DrawerSection key={group} sections={sections} id={`model.outline.${group}`}
-          level="group" name={studioName(group)}>
+          level="group" name={studioName(group)} help={group}>
           <Tree ref={(handle) => { if (handle) outlineTrees.current.set(group, handle); else outlineTrees.current.delete(group); }}
           aria-label={studioName(group)} nodes={rows}
           selected={selected.flatMap((address) => { const row = outlineRow(address); return row && outline.groupOf.get(row) === group ? [row] : []; })}

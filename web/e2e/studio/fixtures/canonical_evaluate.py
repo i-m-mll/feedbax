@@ -107,6 +107,36 @@ def seed_stated_objectives(home: str, project_id: str):
     return _seed(home, project_id, raw)
 
 
+def seed_analyze_objective(home: str, project_id: str):
+    """The stated-objectives project with two Analyze steps whose linearization reads the Objective: `Trained` reads
+    the Train's Model, and `Initial` reads the Model document, whose producer states no Objective."""
+    raw = document_project(authored_documents())
+    score = deepcopy(raw["documents"]["objective"])
+    score["label"] = "Score"
+    score["payload"]["terms"]["effort"]["weight"] = 2
+    raw["documents"]["score"] = score
+    port = {"composites": [], "element": {"kind": "port", "end": {"owner": "inputs", "port": "task-input"}}}
+    raw["documents"]["linearization"] = {"schema": ANALYSIS_SCHEMA, "label": "Linearization", "payload": {
+        "inputs": {"model": {"kind": "model"}, "task": {"kind": "task"}},
+        "operations": {"scored": {
+            "label": "Scored",
+            "operation": "feedbax.linearize",
+            "inputs": {"model": {"input": "model"}, "task": {"input": "task"}},
+            "params": {"inputs": [port], "outputs": ["objective"]},
+        }},
+    }}
+    task = {"kind": "task", "source": {"document": "task"}}
+    for name, label, model in (
+        ("trained", "Trained", {"step": "train", "checkpoint": "last"}),
+        ("initial", "Initial", {"kind": "initial_model", "source": {"document": "reach-model"}}),
+    ):
+        raw["steps"][name] = {
+            "label": label, "kind": "analyze", "base": {"document": "linearization"},
+            "inputs": {"model": model, "task": task},
+        }
+    return _seed(home, project_id, raw)
+
+
 def seed_eight_trials(home: str, project_id: str):
     """The evaluation project with a task of eight validation trials, which the baseline records every one of."""
     raw = _evaluation_project()
@@ -474,6 +504,7 @@ def observe(home: str, project: str, revision: str, trial_index: str):
 
 ACTIONS = {
     "seed": HomeSeed(seed),
+    "seed-analyze-objective": HomeSeed(seed_analyze_objective),
     "seed-eight-trials": HomeSeed(seed_eight_trials),
     "seed-stated-objectives": HomeSeed(seed_stated_objectives),
     "seed-own-trials": HomeSeed(seed_own_trials),

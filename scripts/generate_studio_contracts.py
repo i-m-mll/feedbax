@@ -171,6 +171,8 @@ from feedbax.contracts.array_values import (
 )
 from feedbax.contracts.studio_api import (
     StudioErrorReport,
+    StudioHelp,
+    StudioHelpEdit,
     ComponentDetailResponse,
     DomainListResponse,
     ComponentListPayload,
@@ -922,6 +924,8 @@ MODEL_TYPES: list[type[BaseModel]] = [
     StudioSceneGeometryResponse,
     DomainRegistryPayload,
     StudioErrorReport,
+    StudioHelp,
+    StudioHelpEdit,
     DomainCompileReport,
     ComponentHeadline,
     ComponentDefinition,
@@ -1116,6 +1120,8 @@ CONTRACT_MODEL_NAMES = [
     "StudioSceneGeometryRequest",
     "StudioSceneGeometryResponse",
     "StudioErrorReport",
+    "StudioHelp",
+    "StudioHelpEdit",
     "StudioTrialReplayResponse",
     "StudioSavedFigureMeanRequest",
     "FigureProduct",

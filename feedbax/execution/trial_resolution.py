@@ -532,6 +532,17 @@ def compile_trial_objective(
     return compile_objective(objective, names, functions, task=task, use=use, nominal=nominal)
 
 
+def objective_observation_sources(
+    scorer: ObjectiveExecutor, signals: ModelMeasureScope, outputs: tuple[RolloutModelOutput, ...],
+) -> Iterator[tuple[ScopedValue, ResolvedSignalLeaf, str, bool]]:
+    """The model samples a compiled Objective reads, under their stored origin addresses."""
+    projected = {output.address for output in outputs if output.projected}
+    for operand in scorer.names:
+        if (leaf := signals.leaves.get(operand.id)) is not None:
+            is_projected = operand.id in projected
+            yield operand, leaf, operand.id if is_projected else (leaf.origin or leaf.address).to_text(), is_projected
+
+
 def resolve_trial_execution(
     model: ModelDocument,
     task: TaskDocument | PythonTaskSelection,
@@ -571,21 +582,15 @@ def resolve_trial_execution(
         observations: dict[str, GraphTraceRequest] = {}
         origins: list[tuple[str, str]] = []
         if objective is not None:
-            projected = {output.address for output in interface.rollout_outputs if output.projected}
             scorer = compile_trial_objective(
                 objective, signal_scope, compiled_task, functions, use=objective_use, nominal=nominal,
             )
             if not isinstance(scorer, ObjectiveExecutor):
                 return scorer
-            for operand in scorer.names:
-                leaf = signal_scope.leaves.get(operand.id)
-                if leaf is None:
-                    continue
-                if operand.id in projected:
-                    origin = operand.id
+            for operand, leaf, origin, projected in objective_observation_sources(scorer, signal_scope, interface.rollout_outputs):
+                if projected:
                     request = GraphTraceRequest("graph_output", origin, port=leaf.name, leaf=leaf.path)
                 else:
-                    origin = (leaf.origin or leaf.address).to_text()
                     request = _signal_trace(leaf, origin, pairing.lowered.graph, components)
                 origins.append((operand.id, origin))
                 observations.setdefault(origin, request)

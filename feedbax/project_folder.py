@@ -928,7 +928,10 @@ class ProjectFolderLocation:
             _, directory, info = chain[-1]
             if self.identity != (info.st_dev, info.st_ino):
                 raise ProjectFolderNotFound("The selected project folder was replaced")
-            read_text_project_declaration(self.path, directory, expected=expected)
+            try:
+                read_text_project_declaration(self.path, directory, expected=expected)
+            except (OSError, ProjectReadError) as error:
+                raise ProjectFolderInvalid(str(error)) from error
 
 
 @contextmanager

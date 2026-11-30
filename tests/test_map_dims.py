@@ -125,12 +125,12 @@ def test_a_dimensions_parameter_plans_a_request_per_other_label_and_a_figure_spl
     assert len(summary.entries) == 8
 
     figure = base["documents"]["velocity-figure"]["payload"]["layers"]["bounds"]
-    figure["group"] = ["source", "model", "nothing"]
+    figure["group"] = ["member", "nothing"]
     (problem,) = (problem for problem in _compile(base).diagnostics if problem.step == "analyze")
     assert "nothing" in problem.detail
 
     align["params"]["whole"] = ["nothing"]
-    figure["group"] = ["source", "model", "mass"]
+    figure["group"] = ["member"]
     (problem,) = (problem for problem in _compile(base).diagnostics if problem.element == "align")
     assert problem.path == "payload.operations.align.params.whole"
 

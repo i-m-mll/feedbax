@@ -9,6 +9,7 @@ import type {
   SubsetTerms,
 } from '@/generated/studioContracts';
 import { labelOf, nameIn, variantNames, type VariantNames } from './memberLabels';
+import { studioLabel } from '@/help/StudioName';
 
 export type SavedTrainRow = StudioSavedTrainRuns['rows'][number];
 
@@ -458,7 +459,7 @@ export function projectWindowPlan(
       documentUses: projected?.document_uses,
       inputs,
       sweeps: drawnAxes([
-        ...modelAxis ? [[gatheredModelAxis, { label: studioName('model'), values: new Map([...modelAxis].map(([model, name]) =>
+        ...modelAxis ? [[gatheredModelAxis, { ...studioLabel('model'), values: new Map([...modelAxis].map(([model, name]) =>
           [model, { id: model, label: name, valueLabel: name }])) }] as const] : [],
         ...sweepsByStep.get(id) ?? [],
       ].map(([axis, { label, values }]): StepAxis => {

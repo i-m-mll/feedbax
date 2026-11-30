@@ -1,4 +1,6 @@
 import { Search } from 'lucide-react';
+import { HelpText } from '@/help/HelpText';
+import type { HelpId } from '@/help/studioHelp';
 import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { HoverCard, HoverCardTrigger, createHoverCardHandle } from '@/components/ui/HoverCard';
 import { CarryChip, carry, type CarryKind } from '@/components/ui/carry';
@@ -9,11 +11,14 @@ import { StudioRegion, type StudioRegionState } from '@/components/activity/Stud
 import { studioName, type StudioNameId } from '@/components/activity/studioVocabulary';
 import { DrawerSection, type DrawerSections } from './DrawerForms';
 import type { ProjectWindowSection } from './projectWindowState';
+import { StudioName } from '@/help/StudioName';
 
 export interface LibraryItem {
   id: string;
   name: string;
   group: string;
+  /** The help of the group's name. */
+  groupHelp?: HelpId;
   glyph?: ReactNode;
   /** Further text a search matches, beside the name and group. */
   terms?: string;
@@ -24,7 +29,7 @@ export interface LibraryItem {
 }
 
 export interface LibraryAbout {
-  description: string;
+  help?: HelpId;
   inputs: readonly string[];
   outputs: readonly string[];
   parameters: readonly string[];
@@ -54,10 +59,10 @@ function AboutCard({ item: { name, about, refusal } }: { item: LibraryItem & { a
   return <div className="grid gap-2">
     <div className="font-medium">{name}</div>
     {refusal && <p role="status">{refusal}</p>}
-    {about.description && <p className="text-shell-muted">{about.description}</p>}
+    {about.help && <HelpText id={about.help} />}
     {lists.length > 0 && <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
       {lists.map((list) => <div key={list} className="contents">
-        <dt className="text-shell-muted">{studioName(list)}</dt>
+        <dt className="text-shell-muted"><StudioName id={list} /></dt>
         <dd className="min-w-0 break-words font-mono text-sm">{about[list].join(', ')}</dd>
       </div>)}
     </dl>}
@@ -113,7 +118,7 @@ export function LibraryList({
   return <DrawerSection sections={sections} id={section} name={name} lead={searchRegion}>
     <StudioRegion state={state}>
       {[...groups].map(([group, list], index) => <DrawerSection key={group} sections={sections} id={groupKey(group)}
-        level="group" name={group} nameId={`${names}-${index}`} initially={false} forceOpen={!!search}>
+        level="group" name={group} help={list[0].groupHelp} nameId={`${names}-${index}`} initially={false} forceOpen={!!search}>
         <div role="listbox" aria-labelledby={`${names}-${index}`} className="grid gap-px px-1 pb-1">
           {list.map((item) => {
             const placeable = !item.refusal;

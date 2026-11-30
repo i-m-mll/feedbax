@@ -3,29 +3,24 @@
 import os
 import signal
 import socket
+import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
+from threading import Lock
 from urllib.error import URLError
 from urllib.request import urlopen
 
 import pytest
 
-from feedbax.web.launcher import Chosen, LauncherChannel, Opened, Refused
-from scripts.studio_dev import STUDIO_RUNTIME, Backend, FolderLauncher, Runtime
+from feedbax.backends import BackendProcess
+from feedbax.desktop.release import AppPaths
+from feedbax.project_environment import ENVIRONMENT_VARIABLE
+from feedbax.web.launcher import BrowserBackendRecord, Chosen, LauncherChannel, Opened, Refused
+from scripts.studio_dev import STUDIO_RUNTIME, BrowserBackend, BrowserBackends, FolderLauncher, Runtime
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
-
-
-class _Backend:
-    def __init__(self, runtime: Runtime) -> None:
-        self.runtime = runtime
-        self.replaced: list[Runtime] = []
-
-    def replace(self, runtime: Runtime) -> None:
-        self.replaced.append(runtime)
-        self.runtime = runtime
 
 
 @pytest.fixture
@@ -34,20 +29,19 @@ def scope():
         yield stack
 
 
-def _launcher(scope, picker, runtime: Runtime = STUDIO_RUNTIME) -> tuple[LauncherChannel, _Backend]:
-    folders = FolderLauncher(3108, set(), picker)
-    folders.backend = backend = _Backend(runtime)
-    return LauncherChannel(folders.serve(scope)), backend
+def _launcher(scope, picker) -> LauncherChannel:
+    return LauncherChannel(FolderLauncher(picker).serve(scope))
 
 
 def _project(folder: Path) -> Path:
     folder.mkdir(parents=True)
+    (folder / f"{folder.name}.feedbax").write_text('{"schema_version":"feedbax.project.v1","store":"results"}')
     return folder
 
 
 def test_a_cancelled_dialog_chooses_nothing_and_a_chosen_folder_is_returned(scope, tmp_path):
     choice = tmp_path / "choice"
-    channel, _ = _launcher(scope, [sys.executable, "tests/support/folder_picker.py", str(choice)])
+    channel = _launcher(scope, [sys.executable, "tests/support/folder_picker.py", str(choice)])
     assert channel.choose() == Chosen(folder=None)
     choice.write_text(f"{tmp_path}/chosen/\n")
     assert channel.choose() == Chosen(folder=tmp_path / "chosen")
@@ -56,7 +50,7 @@ def test_a_cancelled_dialog_chooses_nothing_and_a_chosen_folder_is_returned(scop
 def test_one_folder_dialog_at_a_time(scope, tmp_path):
     held = tmp_path / "held"
     os.mkfifo(held)
-    channel, _ = _launcher(scope, ["cat", str(held)])
+    channel = _launcher(scope, ["cat", str(held)])
     with ThreadPoolExecutor(1) as pool:
         first = pool.submit(channel.choose)
         with held.open("w") as dialog:
@@ -67,39 +61,73 @@ def test_one_folder_dialog_at_a_time(scope, tmp_path):
 
 
 def test_a_failed_dialog_is_refused_with_its_reason(scope):
-    channel, _ = _launcher(scope, [sys.executable, "-c", "import sys; sys.exit('no window server')"])
+    channel = _launcher(scope, [sys.executable, "-c", "import sys; sys.exit('no window server')"])
     refused = channel.choose()
     assert isinstance(refused, Refused) and not refused.busy and "no window server" in refused.reason
 
 
-def test_an_opened_folder_is_listed_until_removed_and_another_environment_replaces_the_backend(scope, tmp_path):
-    other = Runtime(Path("/elsewhere/bin/python"), Path("/elsewhere"), {})
-    channel, backend = _launcher(scope, None, runtime=other)
+def test_an_opened_folder_has_a_stable_or_separate_origin_and_is_listed_until_removed(scope, tmp_path, monkeypatch):
+    """Caught: opening a second environment changes the first window's origin or opens without listing it."""
+    paths = AppPaths.resolve(instance_root=tmp_path / "home")
+    paths.config.mkdir(parents=True)
+    folders = FolderLauncher(None)
+    socket_path = folders.serve(scope)
+    backends = BrowserBackends(paths, None, "fixture", socket_path)
+    scope.callback(backends.supervisor.close)
+    folders.backends = backends
+    channel = LauncherChannel(socket_path)
     folder = _project(tmp_path / "opened")
+    other = _project(tmp_path / "other")
+    nested = _project(other / "nested")
+    runtime = Runtime(Path(sys.executable), other, {ENVIRONMENT_VARIABLE: str(other)})
+    (other / "pyproject.toml").touch()
+    monkeypatch.setattr("scripts.studio_dev.backend_runtime", lambda path: runtime if path.is_relative_to(other) else STUDIO_RUNTIME)
+    starts = []
+
+    def start(root, _runtime, _ports):
+        port = 3108 + len(starts)
+        starts.append(root)
+        record = BrowserBackendRecord(root=root, port=port, backend_port=port, folders=(), frontend=None)
+        return BrowserBackend(ExitStack(), paths.config / f"{port}.json", record, Lock())
+
+    monkeypatch.setattr(backends, "_start", start)
     assert channel.folders().folders == [] and not channel.folders().dialog
 
     opened = channel.add(folder, listed=True)
     assert isinstance(opened, Opened) and opened.location.startswith("http://127.0.0.1:3108/?project=external-")
     assert channel.folders().folders == [folder]
-    assert backend.replaced == [STUDIO_RUNTIME], "a folder of Studio's own runtime opened in another environment"
-
-    assert isinstance(channel.add(_project(tmp_path / "home-project"), listed=False), Opened)
-    assert channel.folders().folders == [folder]
-    assert backend.replaced == [STUDIO_RUNTIME], "an open in the running environment replaced the backend"
+    one, two = channel.add(other, listed=True), channel.add(nested, listed=False)
+    assert isinstance(one, Opened) and one.location.startswith("http://127.0.0.1:3109/")
+    assert isinstance(two, Opened) and two.location.startswith("http://127.0.0.1:3109/")
+    assert channel.add(folder, listed=True) == opened
+    assert starts == [None, other]
+    assert channel.folders().folders == [folder, other]
+    assert set(channel.folders().locations.values()) == {opened.location, one.location, two.location}
 
     channel.remove(folder)
-    assert channel.folders().folders == []
+    assert channel.folders().folders == [other]
     assert folder.is_dir()
 
 
-def _backend(scope, tmp_path, app: str) -> tuple[Backend, int]:
+def _backend(scope, tmp_path, app: str) -> tuple[BackendProcess, int]:
     listener = scope.enter_context(socket.socket())
     listener.bind(("127.0.0.1", 0))
     command = [
         "-B", "-m", "feedbax.web.serve", "--owner", str(os.getpid()), "--app", app,
         "--frontend-port", "3108", "--rules", "http://127.0.0.1:9",
     ]
-    return Backend(scope, command, listener, STUDIO_RUNTIME, tmp_path / "backend.pid"), listener.getsockname()[1]
+    fd = listener.fileno()
+
+    def spawn():
+        process = subprocess.Popen(
+            [sys.executable, *command, "--fd", str(fd)], pass_fds=(fd,), process_group=0,
+        )
+        (tmp_path / "backend.pid").write_text(f"{process.pid}\n")
+        return process
+
+    backend = BackendProcess(spawn, "test")
+    scope.callback(backend.close)
+    return backend, listener.getsockname()[1]
 
 
 def _serving_pid(port: int) -> int | None:

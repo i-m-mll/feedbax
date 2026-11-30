@@ -3,6 +3,7 @@ import clsx from 'clsx';
 import { useRef, type CSSProperties, type PointerEvent, type ReactNode } from 'react';
 import { appTip } from '@window-shell/browser/tooltip';
 import { studioName } from '@/components/activity/studioVocabulary';
+import { helpAttributes, type HelpId } from '@/help/studioHelp';
 import { Button } from '@/components/ui/Button';
 import { StatusMark } from '@/components/ui/StatusMark';
 import { elementKey, isModelAddress, type ElementAddress } from '@/features/projectWindow/elementSelection';
@@ -42,6 +43,7 @@ export interface ShelfBar {
 export type ShelfRow = {
   readonly key: string;
   readonly name: ShownText;
+  readonly help?: HelpId;
   readonly glyph?: ReactNode;
   readonly problem?: string;
 } & (
@@ -110,7 +112,7 @@ function Segment({ segment, origin, duration, step, chosen }: {
   const missing = holdsMissing(name) || undefined;
   return <>
     <span role={selects ? 'button' : undefined} tabIndex={selects ? -1 : undefined}
-      aria-label={ended ? `${text}, ${studioName(ended)}` : text} aria-invalid={missing}
+      aria-label={ended ? `${text}, ${studioName(ended === 'condition' ? 'endCondition' : ended)}` : text} aria-invalid={missing}
       aria-pressed={selects ? chosen : undefined} {...{ [markAttribute]: key }} data-start={start} data-end={end} data-ended={ended}
       className={clsx('absolute inset-y-0 flex min-w-0 items-center overflow-hidden rounded-sm border px-1 text-xs',
         chosen ? 'border-shell-foreground' : 'border-shell-control', dashedFrom === undefined && 'bg-shell-field')}
@@ -190,7 +192,8 @@ export function Shelf({ rows, start = 0, duration, stepSeconds, time, onTimeChan
     ? { gridTemplateColumns: `${Math.max(0, span.left)}px ${span.width}px minmax(0,1fr)` }
     : { gridTemplateColumns: '7rem minmax(0,1fr) auto' };
   const nameCell = span ? 'pl-3 pr-2' : 'pl-3';
-  const nameOf = (row: ShelfRow) => <>{row.glyph}<span className="truncate font-mono" onPointerOverCapture={tipWhenCut}><Shown text={row.name} /></span>
+  const nameOf = (row: ShelfRow) => <>{row.glyph}<span className="truncate font-mono" {...helpAttributes(row.help)}
+    onPointerOverCapture={tipWhenCut}><Shown text={row.name} /></span>
     {row.problem && <StatusMark status="cannot_run" label={row.problem} className="ml-auto" />}</>;
   return <section ref={section} aria-label={studioName('shelf')} aria-disabled={unavailable ? true : undefined}
     className={clsx('relative grid max-h-[40vh] min-w-0 grid-rows-[minmax(0,1fr)_auto] items-start gap-y-1 py-2', !span && 'gap-x-2')}

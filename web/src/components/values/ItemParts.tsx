@@ -2,6 +2,7 @@ import { studioName } from '@/components/activity/studioVocabulary';
 import type { StudioFieldName } from '@/generated/studioContracts';
 import type { FieldEdit, FieldModel } from './fieldModel';
 import { ValueField } from './ValueField';
+import { studioLabel } from '@/help/StudioName';
 
 /** The repetition a bracket's cell reads by, as its site names it. */
 const repetition = 'i';
@@ -55,7 +56,7 @@ export function ItemParts({ model, read }: { model: FieldModel; read: ListRead }
   const base = { names: model.names, functions: model.functions, kinds: [], kind: 'value', text: null } as const;
   const parts: FieldModel[] = [
     {
-      ...base, id: model.id + '.list', label: studioName('variable'), value: read.list.id,
+      ...base, id: model.id + '.list', ...studioLabel('listRead'), value: read.list.id,
       type: { kind: 'choice', options: lists.map(({ id, name }) => ({ value: id, label: name })) },
       commit: commit && ((edit) => {
         const list = lists.find(({ id }) => id === chosen(edit));
@@ -63,9 +64,9 @@ export function ItemParts({ model, read }: { model: FieldModel; read: ListRead }
       }),
     },
     {
-      ...base, id: model.id + '.item', label: studioName('item'), value: read.item ?? null,
+      ...base, id: model.id + '.item', ...studioLabel('item'), value: read.item ?? null,
       type: { kind: 'choice', options: [
-        ...inRepeat(model) ? [{ value: 'each', label: studioName('eachRepeat') }] : [],
+        ...inRepeat(model) ? [{ value: 'each', ...studioLabel('eachRepeat') }] : [],
         ...Array.from({ length: count }, (_, item) => ({ value: item, label: String(item) })),
       ] },
       commit: commit && ((edit) => {

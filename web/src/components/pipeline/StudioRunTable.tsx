@@ -2,7 +2,7 @@ import { appTip } from "@window-shell/browser/tooltip";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { StudioCollectionProgress, StudioRunCompleted, StudioRunProgress, StudioRunStatus } from "@/components/activity/StudioRunStatus";
-import { studioBytes, studioDateTime, studioDuration, studioName, studioRunReason, studioRunStatus } from "@/components/activity/studioVocabulary";
+import { studioBytes, studioDateTime, studioDuration, studioName, studioRunReason, studioRunStatus, type StudioNameId } from "@/components/activity/studioVocabulary";
 import { StatusMark, statusCounted, uncountedRun } from "@/components/ui/StatusMark";
 import type { PlanEvaluationRecord, PlanRunView, PlanStepView, PlanSweepView } from "@/features/pipeline/planView";
 import {
@@ -19,6 +19,7 @@ import { rulePickSurface } from "@/features/projectWindow/elementSelection";
 import { CommandContextMenu, type RunMenu } from "./CommandContextMenu";
 import type { AxisMenu } from "./PipelineRunMarks";
 import { DocumentPicker } from "@/features/projectWindow/DocumentPicker";
+import { StudioName } from '@/help/StudioName';
 
 const gutter = "pl-1 pr-2 text-right";
 
@@ -27,6 +28,7 @@ const rowControls = "button, a, input, select, textarea, [role=button], [role=me
 
 /** What an Evaluate's run table shows of each run's retained result, after its status. */
 const recordColumns = ["trials", "replicates", "duration", "finished", "size"] as const;
+const columnNames = { trials: "trials", replicates: "replicates", duration: "duration", finished: "finished", size: "recordSize", progress: "progress" } as const satisfies Record<typeof recordColumns[number] | "progress", StudioNameId>;
 const count = new Intl.NumberFormat();
 
 function recordCell({ trials, replicates, span, sizeBytes }: PlanEvaluationRecord, column: typeof recordColumns[number]) {
@@ -175,12 +177,12 @@ export function StudioRunTable({ step, state, onSelectionChange, rows, related, 
         <thead className="sticky top-0 z-10">
           <tr aria-rowindex={1}>
             <TableHeaderCell aria-hidden="true" className={gutter} />
-            {named && <TableHeaderCell scope="col">{studioName("run")}</TableHeaderCell>}
-            {showVariant && <TableHeaderCell scope="col">{studioName("variant")}</TableHeaderCell>}
+            {named && <TableHeaderCell scope="col"><StudioName id="runColumn" /></TableHeaderCell>}
+            {showVariant && <TableHeaderCell scope="col"><StudioName id="variant" /></TableHeaderCell>}
             {sweeps.map((sweep) => <AxisHead key={sweep.id} step={step.id} sweep={sweep} axisMenu={axisMenu} />)}
-            <TableHeaderCell scope="col">{studioName("status")}</TableHeaderCell>
+            <TableHeaderCell scope="col"><StudioName id="status" /></TableHeaderCell>
             {(evaluates ? recordColumns : ["progress"] as const).map((column) =>
-              <TableHeaderCell key={column} scope="col">{studioName(column)}</TableHeaderCell>)}
+              <TableHeaderCell key={column} scope="col"><StudioName id={columnNames[column]} /></TableHeaderCell>)}
           </tr>
         </thead>
         <tbody>

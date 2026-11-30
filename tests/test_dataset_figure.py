@@ -12,7 +12,7 @@ from feedbax.builtins.figure_templates import VelocitySummary, VelocitySummarySe
 from feedbax.builtins.summary_operations import SummaryParameters
 from feedbax.application.composition import load_application
 from feedbax.analysis.report_document import render as render_report
-from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, TrialFigureTime
+from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, FieldDescriptor, TrialFigureTime
 from feedbax.contracts.effective_success import BoundMember, success_content_ref
 from feedbax.contracts.figure_document import (
     FigureBindingError,
@@ -38,6 +38,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_dataset, publish_dataset
 from feedbax.plot.dataset_figure import render
 from feedbax.plot.figure_labels import project_figure_task_labels
+from feedbax.web.services.figure_choices import figure_bindings
 
 
 def _dashed_paths(targets):
@@ -105,7 +106,7 @@ def test_published_speed_figure_keeps_trial_order_and_checkpoint_samples(tmp_pat
     document = template.function(template.settings_model.model_validate({"checkpoint_index": 1}))
     operation = bundle.operations.resolve("feedbax.trial_speed")
     port = operation.value.definition.outputs["speed"]
-    validate_figure_bindings(document, {"speed": port})
+    validate_figure_bindings(document, {"speed": _declared_single_member(port)})
 
     time = np.array([0.0, 0.02, 0.07])
     velocity = np.array([
@@ -183,6 +184,11 @@ def test_published_speed_figure_keeps_trial_order_and_checkpoint_samples(tmp_pat
     ]
 
 
+def _declared_single_member(port):
+    member = FieldDescriptor(dims=(), dtype="text", label="Member", stack_kind="member", inline_values=("baseline",))
+    return port.model_copy(update={"coordinates": port.coordinates | {"member": member}})
+
+
 def _velocity_summary_port():
     registry = load_application().bundle.operations
     velocity = registry.resolve("feedbax.aligned_velocity").value.definition.outputs["velocity"]
@@ -190,9 +196,9 @@ def _velocity_summary_port():
         {"dataset": velocity}, SummaryParameters(variable="parallel_velocity", over=("trial",), ddof=1),
     )
     assert isinstance(port, DatasetPort)
-    return port.model_copy(update={"coordinates": {
+    return _declared_single_member(port.model_copy(update={"coordinates": {
         name: field for name, field in velocity.coordinates.items() if set(field.dims) <= port.dimensions
-    }})
+    }}))
 
 
 def test_velocity_report_references_the_saved_band_with_condition_order_and_physical_time(
@@ -334,8 +340,83 @@ def test_unknown_band_channel_is_refused_against_the_operation_declaration():
     document = VelocitySummary(VelocitySummarySettings()).model_dump(mode="json")
     document["layers"][0]["encode"]["upper"] = "missing_upper"
     port = _velocity_summary_port()
-    with pytest.raises(ValueError, match="trial-summary.*upper.*missing_upper"):
+    with pytest.raises(FigureBindingError) as refusal:
         validate_figure_bindings(FigureDocument.model_validate(document), {"summary": port})
+    assert refusal.value.path == "layers.trial-summary.encode.upper"
+    assert "missing_upper" not in str(refusal.value)
+
+
+def test_figure_catalog_names_stored_bindings_for_every_mark():
+    """A stored channel selection must stay visible when its inspector is reopened."""
+    chosen = {"variable": "signal", "select": {"xy": "x"}}
+    figure = FigureDocument.model_validate({
+        "data": ["states"],
+        "layout": [{"name": "plot", "row": 1, "col": 1}, {"name": "space", "row": 1, "col": 2}],
+        "color_scales": {"scale": {"kind": "continuous"}, "category": {"kind": "ordinal"}},
+        "layers": [
+            {"name": "curve", "mark": "line", "role": "states", "panel": "plot", "group": ["trial"],
+             "encode": {"x": chosen, "y": chosen, "color": {"field": chosen, "scale": "scale"},
+                        "line_dash": {"variable": "trial", "select": {"xy": "x"}}}},
+            {"name": "trajectory", "mark": "trajectory", "role": "states", "panel": "space",
+             "encode": {"x": chosen, "y": chosen, "z": chosen}},
+            {"name": "band", "mark": "band", "role": "states", "panel": "plot",
+             "encode": {"x": chosen, "y": chosen, "lower": chosen, "upper": chosen}},
+            {"name": "points", "mark": "points", "role": "states", "panel": "plot",
+             "encode": {"x": chosen, "y": chosen, "color": {"field": chosen, "scale": "category"},
+                        "error_y": {"lower": chosen, "upper": chosen}}},
+            {"name": "rule", "mark": "rule", "role": "states", "panel": "plot", "group": ["trial"],
+             "select": {"checkpoint": {"index": 0}}, "encode": {"axis": "x", "at": chosen}},
+            {"name": "span", "mark": "span", "role": "states", "panel": "plot", "group": ["trial"],
+             "select": {"checkpoint": {"index": 1}}, "encode": {"axis": "x", "start": chosen, "end": chosen}},
+            {"name": "constant", "mark": "rule", "role": "states", "panel": "plot",
+             "select": {"condition": "future-condition"}, "encode": {"axis": "x", "at": 2}},
+        ],
+    })
+    port = DatasetPort(
+        schema_ids=("test.states",),
+        variables={"signal": FieldDescriptor(dims=("trial", "xy"), dtype="float", label="Signal")},
+        coordinates={
+            "trial": FieldDescriptor(dims=("trial",), dtype="int", label="Trial"),
+            "xy": FieldDescriptor(dims=("xy",), dtype="text", label="Cartesian component", inline_values=("x", "y")),
+            "checkpoint": FieldDescriptor(dims=("checkpoint",), dtype="int", label="Checkpoint", inline_values=(1, 2)),
+            "condition": FieldDescriptor(dims=("condition",), dtype="text", label="Condition"),
+        },
+        value_labels={"xy": {"x": "X", "y": "Y"}},
+    )
+    status = figure_bindings(figure, {"states": port})
+    expected = {
+        "curve": ("x", "y", "color/field", "line_dash"),
+        "trajectory": ("x", "y", "z"),
+        "band": ("x", "y", "lower", "upper"),
+        "points": ("x", "y", "color/field", "error_y/lower", "error_y/upper"),
+        "rule": ("at",),
+        "span": ("start", "end"),
+    }
+    paths = set()
+    for layer, channels in expected.items():
+        for channel in channels:
+            key = f"/layers/{layer}/encode/{channel}"
+            paths.update((key, f"{key}/select/xy"))
+            assert status[key].kind == "named"
+            choice = status[f"{key}/select/xy"]
+            assert choice.kind == "named" and choice.label == "X"
+            assert choice.coordinate is not None and choice.coordinate.label == "Cartesian component"
+    for layer in ("curve", "rule", "span"):
+        key = f"/layers/{layer}/group/0"
+        paths.add(key)
+        assert status[key].kind == "named" and status[key].label == "Trial"
+    for layer in ("rule", "span"):
+        key = f"/layers/{layer}/select/checkpoint"
+        paths.add(key)
+        assert status[key].kind == "named" and status[key].coordinate.label == "Checkpoint"
+    constant = "/layers/constant/encode/at"
+    paths.add(constant)
+    assert status[constant].kind == "named" and status[constant].label == "2"
+    at_run = "/layers/constant/select/condition"
+    paths.add(at_run)
+    assert status[at_run].kind == "at_run"
+    assert status[at_run].coordinate is not None and status[at_run].coordinate.label == "Condition"
+    assert set(status) == paths
 
 
 def test_sparse_panels_keep_authored_positions_and_share_their_rendered_range():
@@ -537,22 +618,22 @@ def test_two_layers_select_distinct_stack_members_by_key_through_a_rename():
     assert [(trace.name, list(trace.y)) for trace in renamed.data] == [("Continuous", [7, 9]), ("Pulse", [2, 3])]
 
 
-def test_stack_identity_axis_and_hover_print_labels_without_merging_values():
-    source_keys = ["members-" + digit * 64 for digit in ("a", "b", "c")]
+def test_stack_member_axis_and_hover_print_labels_without_merging_values():
+    member_keys = ["members-" + digit * 64 for digit in ("a", "b", "c")]
     data = stack_dataset_members([
         (
-            SweepInputMember(f"run-{index}", {"source": SweepCoordinate(key)}),
+            SweepInputMember(key, {"source": SweepCoordinate(key)}),
             Dataset.from_arrays({"y": Variable(np.array(index), ())}),
         )
-        for index, key in enumerate(source_keys)
+        for index, key in enumerate(member_keys)
     ])
     figure = FigureDocument.model_validate({
         "data": ["values"], "layout": [{"name": "plot", "row": 1, "col": 1}],
         "layers": [{"name": "points", "role": "values", "panel": "plot", "mark": "points",
-                    "encode": {"x": "source", "y": "y"}}],
+                    "encode": {"x": "member", "y": "y"}}],
     })
-    drawn = render(figure, {"values": data}, names={"source": dict.fromkeys(source_keys[:2], "Replicated")})
-    assert list(drawn.data[0].x) == source_keys
+    drawn = render(figure, {"values": data}, names={"member": dict.fromkeys(member_keys[:2], "Replicated")})
+    assert list(drawn.data[0].x) == member_keys
     assert list(drawn.layout.xaxis.ticktext) == ["Replicated", "Replicated", ""]
     assert [sample[0] for sample in drawn.data[0].customdata] == list(drawn.layout.xaxis.ticktext)
     assert "%{customdata[0]}" in drawn.data[0].hovertemplate

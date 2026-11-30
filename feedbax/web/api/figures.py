@@ -13,7 +13,6 @@ class RegistryItem(BaseModel):
     """Studio-enumerable figure registry item."""
 
     name: str
-    description: str
     metadata: dict[str, Any] = {}
 
 
@@ -24,7 +23,6 @@ async def list_figure_templates(request: Request) -> list[RegistryItem]:
     return [
         RegistryItem(
             name=template.key,
-            description=template.description,
             metadata={
                 "label": template.label,
                 "renamed_from": list(template.renamed_from),

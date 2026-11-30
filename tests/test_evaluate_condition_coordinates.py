@@ -32,7 +32,6 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evaluation_trial_records import read_trial_clock, read_trial_layout, read_trial_record
-from feedbax.planner.figure_names import figure_binding_labels
 from feedbax.planner.project_plan import ElementKey, RunKey, compile_project
 from feedbax.plot.dataset_figure import render
 from feedbax.plugins.declarations import DistributionSource
@@ -148,10 +147,10 @@ def test_analyze_can_plan_a_figure_grouped_by_an_authored_trial_variable():
         assert {name: port.coordinates[name].inline_values for name in _COHORT_VALUES} == _COHORT_VALUES
         assert port.value_labels[BEARING] == {"-1": "Leftward", "1": "Rightward"}
         assert port.value_labels[LOAD] == {"quiet": "Quiet", "shift": "Shifted"}
-        assert port.value_labels.keys() == {BEARING, LOAD, listed_set_entry_key("load"), "trial"}
+        assert port.value_labels.keys() - {"member", "xy"} == {BEARING, LOAD, listed_set_entry_key("load"), "trial"}
         assert port.value_labels["trial"]["reach-0-left--load=quiet"] == "Reach 0.25 m Leftward · Quiet"
     element = plan.elements[ElementKey(analysis.key, "speeds")]
-    assert figure_binding_labels(plan.row, element)["speed"][BEARING] == "Bearing"
+    assert element.input_names["speed"].fields[BEARING] == "Bearing"
 
 
 def test_listed_set_family_coordinates_keep_ids_and_current_names(host, tmp_path, monkeypatch):

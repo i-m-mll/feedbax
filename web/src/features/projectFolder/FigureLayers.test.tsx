@@ -344,6 +344,22 @@ it('a channel selection of a coordinate the data lacks is Absent and can be remo
   await stored({ encode: { ...points.encode, color: { field: 'load', scale: 'ids' } } });
 });
 
+// Catches a stored selection titled Absent although the Service names its coordinate, which the data's choices leave out.
+it('a stored selection is titled by the name the Service gives its coordinate', async () => {
+  const { container } = await chosenLayer({ select: { 'hidden-key': 'v' } }, undefined, undefined, undefined,
+    statuses(status('select/hidden-key', 'v', { kind: 'named', label: 'Slow', coordinate: { kind: 'named', label: 'Pace' } })));
+  expect(screen.getByRole('combobox', { name: 'Pace' }).textContent).toContain('Slow');
+  expect(container.textContent).not.toContain('hidden-key');
+});
+
+// Catches a refused coordinate titled as one the data has, or whose Problem is lost because its value has none.
+it('a stored selection of a refused coordinate is titled Absent with the coordinate\'s Problem', async () => {
+  await chosenLayer({ select: { member: 'a/default' } }, undefined, undefined, undefined,
+    statuses(status('select/member', 'a/default', { kind: 'at_run', coordinate: { kind: 'problem', detail: 'No such coordinate' } })));
+  const row = screen.getByRole('combobox', { name: 'Absent' });
+  expect(document.getElementById(row.getAttribute('aria-describedby')!)?.textContent).toBe('No such coordinate');
+});
+
 // Catches a channel that hides the selection it stores, or stores one under another channel.
 it('a rule\'s At, a line\'s Dash By and a point\'s bounds take selections', async () => {
   const at = { ...rule, encode: { axis: 'y', at: { variable: 'position', select: { xy: 'x' } } } } as const;

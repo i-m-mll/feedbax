@@ -21,6 +21,7 @@ from feedbax.orchestration.targets import TargetRegistry
 from feedbax.application.composition import compose_application
 from feedbax.validity.admission import QUICK_RECEIPT_DURATION
 from feedbax.project_environment import PackageAvailability, running_environment
+from feedbax.project_folder import ProjectFolderLocation
 
 from feedbax.web.api import (
     components,
@@ -29,6 +30,7 @@ from feedbax.web.api import (
     figures,
     folders,
     graphs,
+    help,
     inspection,
     jobs,
     penzai,
@@ -69,6 +71,7 @@ def create_app(
     rules: str | None = None,
     host: HostClient | None = None,
     opened_folders: tuple[tuple[Path, tuple[int, int] | None], ...] = (),
+    opened_location: Callable[[str], ProjectFolderLocation | None] | None = None,
 ) -> FastAPI:
     """Serve Studio; ``launcher`` holds the project folders opened in place, wherever they lie, and opens more, and
     ``rules`` is the origin of the rules process the Interface asks for structure draws."""
@@ -90,11 +93,9 @@ def create_app(
                 app.state.bootstrap_state.bundle.package_sources, app.state.bootstrap_state.failures,
                 running_environment(),
             ),
+            opened_location=opened_location,
         )
-        openings = opened_folders
-        if launcher is not None:
-            openings += tuple((folder, None) for folder in launcher.folders().folders)
-        for folder, identity in openings:
+        for folder, identity in opened_folders:
             try:
                 app.state.project_folders.open_native_folder(folder, identity)
             except (OSError, ValueError):
@@ -176,6 +177,7 @@ def create_app(
     )
 
     app.include_router(figures.router, prefix="/api/figures", tags=["figures"])
+    app.include_router(help.router)
 
     return app
 
@@ -188,12 +190,13 @@ def create_studio_app(
     rules: str | None = None,
     host: HostClient | None = None,
     opened_folders: tuple[tuple[Path, tuple[int, int] | None], ...] = (),
+    opened_location: Callable[[str], ProjectFolderLocation | None] | None = None,
 ) -> FastAPI:
     """Start a Studio Service on the same JAX cache as the workers it submits to."""
     jax_cache.install(jax_cache.directory_for_host(private_directory(default_root())))
     return create_app(
         desktop_release=desktop_release, remote_runs=remote_runs, launcher=launcher,
-        rules=rules, host=host, opened_folders=opened_folders,
+        rules=rules, host=host, opened_folders=opened_folders, opened_location=opened_location,
     )
 
 

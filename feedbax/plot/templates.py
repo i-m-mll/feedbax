@@ -45,7 +45,6 @@ def figure_template(
 class RegisteredFigureTemplate:
     key: str
     label: str
-    description: str
     function: Callable[[BaseModel], FigureDocument]
     settings_model: type[BaseModel]
     renamed_from: tuple[str, ...]
@@ -81,7 +80,6 @@ class FigureTemplateRegistry:
         entry = RegisteredFigureTemplate(
             key=key,
             label=declaration.label or function.__name__,
-            description=function.__doc__ or "",
             function=function,
             settings_model=declaration.settings_model,
             renamed_from=declaration.renamed_from,

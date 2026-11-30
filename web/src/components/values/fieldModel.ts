@@ -4,6 +4,7 @@ import type {
   StudioAddClassMember, StudioFigureBindingName, StudioRemoveClassMember, StudioValueStructure, TextSpan, ValueType,
 } from '@/generated/studioContracts';
 import type { EvaluateOrigin } from '@/components/activity/studioVocabulary';
+import type { HelpId } from '@/help/studioHelp';
 
 /**
  * What a field holds, which decides its widget. A `choices` field holds several of its options, in their order. A vector, list or group is drawn through its parts. A class is a group
@@ -17,6 +18,7 @@ export type FieldType =
 export interface FieldOption {
   readonly value: JsonValue;
   readonly label: string;
+  readonly help?: HelpId;
 }
 
 /**
@@ -115,6 +117,8 @@ export interface FieldModel {
   /** The `data-field` of the field's row, by which a command that goes to the field finds it. */
   readonly anchor?: string;
   readonly label: string;
+  /** The id of the help its label shows. */
+  readonly help?: HelpId;
   readonly type: FieldType;
   readonly unit?: string;
   readonly text: string | null;

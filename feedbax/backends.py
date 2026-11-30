@@ -8,8 +8,10 @@ import signal
 import subprocess
 import time
 from collections.abc import Callable
-from contextlib import suppress
-from threading import Lock
+from contextlib import ExitStack, suppress
+from pathlib import Path
+from threading import Lock, Thread
+from typing import Protocol
 
 _LOG = logging.getLogger("uvicorn.error")
 
@@ -65,3 +67,55 @@ class BackendProcess:
                     return code
                 _LOG.warning("Studio backend %s killed by %s, restarting.", self._name, signal.Signals(-code).name)
                 self._process = self._spawn()
+
+
+class _ManagedBackend(Protocol):
+    def close(self) -> None: ...
+
+
+class BackendSupervisor[Backend: _ManagedBackend]:
+    """Keep a backend per environment until its owner exits."""
+
+    def __init__(self, exited: Callable[[int | Exception], None]) -> None:
+        self._exited = exited
+        self._lock = Lock()
+        self._gates: dict[Path | None, Lock] = {}
+        self._active: dict[Path | None, Backend] = {}
+        self._closed = False
+
+    def gate(self, root: Path | None) -> Lock:
+        with self._lock:
+            return self._gates.setdefault(root, Lock())
+
+    def serve(self, root: Path | None, start: Callable[[], Backend]) -> Backend | None:
+        with self._lock:
+            if self._closed:
+                return None
+            if root not in self._active:
+                self._active[root] = start()
+            return self._active[root]
+
+    def active(self) -> tuple[Backend, ...]:
+        with self._lock:
+            return tuple(self._active.values())
+
+    def watch(self, process: BackendProcess, name: str) -> None:
+        def run() -> None:
+            try:
+                code = process.wait()
+            except Exception as error:
+                self._exited(error)
+            else:
+                if code is not None:
+                    self._exited(code)
+
+        Thread(target=run, name=name, daemon=True).start()
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            active = tuple(self._active.values())
+            self._active.clear()
+        with ExitStack() as scope:
+            for backend in active:
+                scope.callback(backend.close)

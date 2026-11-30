@@ -113,36 +113,6 @@ def _dataset_source_port(row: Callable[[RunKey], PlannedRow | None], binding: Pl
     return None
 
 
-def figure_binding_labels(
-    row: Callable[[RunKey], PlannedRow | None], figure: PlannedElement,
-) -> dict[str, dict[str, str]]:
-    """The current display names available for runtime Figure refusals."""
-    names = dataset_view_names(row, (figure,))
-    labels = {}
-    for role, bindings in figure.inputs.items():
-        by_name: dict[str, set[str]] = {}
-        pending = list(bindings)
-        visited = set()
-        while pending:
-            binding = pending.pop()
-            if (port := _dataset_source_port(row, binding)) is not None:
-                for name, coordinate in port.coordinates.items():
-                    if coordinate.label is not None:
-                        by_name.setdefault(name, set()).add(coordinate.label)
-            for name, coordinate in binding.coordinates.items():
-                if coordinate.axis_label is not None:
-                    by_name.setdefault(name, set()).add(coordinate.axis_label)
-            if (key := binding.element) is not None and key not in visited:
-                visited.add(key)
-                producer = row(key.run)
-                assert isinstance(producer, PlannedAnalyzeRun)
-                pending.extend(parent for inputs in producer.elements[key].inputs.values() for parent in inputs)
-        labels[role] = {
-            name: next(iter(found)) for name, found in by_name.items() if len(found) == 1
-        } | names[role].axes
-    return {role: named for role, named in labels.items() if named}
-
-
 def report_printed_names(
     row: Callable[[RunKey], PlannedRow | None], inputs: Mapping[str, PlannedInput],
 ) -> ReportPrintedNames:

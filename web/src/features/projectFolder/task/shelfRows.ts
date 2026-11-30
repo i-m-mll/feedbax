@@ -79,7 +79,7 @@ export function nominalRows(task: ShelfTask): ShelfRow[] {
     };
   });
   return [
-    { kind: 'segments', key: 'epochs', name: studioName('epochs'), segments },
+    { kind: 'segments', key: 'epochs', name: studioName('epochs'), help: 'epochs', segments },
     ...task.signals.map((signal): ShelfRow => ({
       kind: 'bars', key: `signal:${signal.id}`, name: signal.name, selects: named(task.document, `signal:${signal.id}`),
       bars: joined(segments.flatMap(({ start, end }, index) =>
@@ -124,8 +124,8 @@ function interventionRows(task: ShelfTask, recorded: readonly string[], drawn: (
   const interventions = task.interventions;
   if (!interventions) return [];
   const glyph = createElement('span', { 'aria-hidden': true, className: 'shrink-0 text-xs' }, '◇');
-  const row = (key: string, name: ShelfRow['name'], selects: ElementAddress): ShelfRow =>
-    ({ kind: 'bars', key: `intervention:${key}`, name, glyph, selects, bars: drawn(key) });
+  const row = (key: string, name: ShelfRow['name'], selects: ElementAddress, help?: 'intervention'): ShelfRow =>
+    ({ kind: 'bars', key: `intervention:${key}`, name, help, glyph, selects, bars: drawn(key) });
   const known = new Map(interventions.items.map((item) => [addressKey(item.address), item]));
   const added = [...new Set(recorded)].filter((key) => !known.has(key)).flatMap((key): ShelfRow[] => {
     const parsed: unknown = JSON.parse(key);
@@ -136,7 +136,7 @@ function interventionRows(task: ShelfTask, recorded: readonly string[], drawn: (
     }
     const address = ModelAddressSchema.safeParse(parsed);
     return address.success && address.data.element.kind === 'attachment'
-      ? [row(key, studioName('intervention'), { document: interventions.document, address: address.data })] : [];
+      ? [row(key, studioName('intervention'), { document: interventions.document, address: address.data }, 'intervention')] : [];
   });
   return [...[...known].map(([key, { address, name }]) => row(key, name, { document: interventions.document, address })), ...added];
 }
@@ -157,7 +157,7 @@ export const trialTermRows = (task: ShelfTask, record: TrialRecord, stepSeconds:
 export function trialRows(task: ShelfTask, record: TrialRecord, stepSeconds: number): ShelfRow[] {
   return [
     {
-      kind: 'segments', key: 'epochs', name: studioName('epochs'),
+      kind: 'segments', key: 'epochs', name: studioName('epochs'), help: 'epochs',
       segments: record.timeline.flatMap(({ epoch, start, end, outcome }, index) => end > start ? [{
         key: `${epoch}:${index}`, name: epochName(task, epoch), start: start * stepSeconds, end: end * stepSeconds,
         selects: named(task.document, `epoch:${epoch}`), ended: endedBy(outcome),
@@ -225,7 +225,7 @@ export function meanRows(task: ShelfTask, { shelf }: TrialMean): ShelfRow[] {
     ...end.upper > end.lower && { spread: { least: end.lower, greatest: end.upper } },
   }] : []).sort((a, b) => a.start - b.start);
   return [
-    { kind: 'segments', key: 'epochs', name: studioName('epochs'), segments },
+    { kind: 'segments', key: 'epochs', name: studioName('epochs'), help: 'epochs', segments },
     ...task.signals.map((signal): ShelfRow => ({
       kind: 'bars', key: `signal:${signal.id}`, name: signal.name, selects: named(task.document, `signal:${signal.id}`),
       bars: shareBars(shelf.signals[signal.id] ?? [], shelf.times),

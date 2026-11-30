@@ -49,9 +49,11 @@ import { filesRemoval, type ConfirmRunRemoval } from './runRemoval';
 import { sendWithStore, type AskStore } from './storeChoice';
 import { SweepTargetItem, type SweepTarget } from './StudioTrainAuthoringForm';
 import { TaskOutline, type OutlineGroup } from './task/TaskOutline';
-import { WindowCell, WindowEditor, type WindowEpochChoice, type WindowHost } from './WindowEditor';
+import { positionNames, WindowCell, WindowEditor, type WindowEpochChoice, type WindowHost } from './WindowEditor';
 import { FamilyCount, FamilyOver, familyText, type FamilyIndex } from './FamilyOver';
 import { entryMarks, taskVariableName } from './task/setEntries';
+import { StudioName, studioLabel } from '@/help/StudioName';
+import type { HelpId } from '@/help/studioHelp';
 
 type Change = NonNullable<StudioTrialAuthoringRequest['change']>;
 type Relation = Extract<Change, { kind: 'relate' }>;
@@ -91,10 +93,10 @@ export function changedAt(view: TrialView, document: 'task' | 'objective', path:
 
 /** A field the service projects in a step's Task or Objective, marked with its first stored Problem. */
 export function trialField(view: TrialView, projection: StudioTrialField, label: string, runs: TrialRuns | undefined,
-  options: Omit<FieldViewOptions, 'sites'>): FieldModel {
+  { help, ...options }: Omit<FieldViewOptions, 'sites'> & { help?: HelpId }): FieldModel {
   const [problem] = projection.problems ?? [];
   return {
-    ...fromFieldView({ ...projection, label, effective: runs?.selected ? projection.effective : null }, view, options),
+    ...fromFieldView({ ...projection, label, effective: runs?.selected ? projection.effective : null }, view, options), help,
     reason: problem?.reason, span: problem?.span ?? undefined, menus: view.menus(projection.path), nameMarks: entryMarks(view),
   };
 }
@@ -274,7 +276,7 @@ export function TrialTaskForm({ view, commit }: { view: TrialView; commit?: Comm
   return <div className="grid max-w-2xl gap-4 text-sm">
     {!task && source}
     {task && <section className="grid gap-1" aria-label={studioName('parameters')}>
-      <FieldRow label={studioName('task')} labelId={typeLabel}>
+      <FieldRow {...studioLabel('task')} labelId={typeLabel}>
         <CatalogPicker aria-labelledby={typeLabel} aria-describedby={typeChange ? typeChangeId : undefined} className="w-full"
           trailing={typeChange && <FieldChange change={typeChange} id={typeChangeId}
             onReset={() => { void typeChange.reset!().then((refusal) => setError(reasonOf(refusal))); }} />}
@@ -284,7 +286,7 @@ export function TrialTaskForm({ view, commit }: { view: TrialView; commit?: Comm
             write(authoredPointer(['type']), key, true), write(authoredPointer(['params']), {}, has(task, 'params')),
           ])))} />
       </FieldRow>
-      {type && <SettingsForm schema={type.parameter_schema} value={params}
+      {type && <SettingsForm schema={type.parameter_schema} value={params} declaration={type.type}
         origin={(path) => {
           const origin = view.origin(view.task_field_sources?.[path[0]] ?? view.task_source);
           return origin?.kind === 'trained' && !changedAt(view, 'task', authoredPointer(['params', ...path]))
@@ -382,14 +384,14 @@ export function TrialTaskInspector({ view, commit, selected: { kind, id: key }, 
   }
   if (kind === 'epoch') {
     const epoch = view.epochs.find(({ id }) => id === key);
-    return epoch ? <Inspector name={epoch.name} type={studioName('epochs')} /> : null;
+    return epoch ? <Inspector name={epoch.name} type={<StudioName id="epochs" />} /> : null;
   }
   if (kind === 'trial') return <ValidationTrialInspector view={view} commit={commit} id={key} />;
   const input = view.inputs.find(({ id }) => id === key);
   if (!input) return null;
-  return <Inspector name={input.name} type={studioName('modelInputs')}>
+  return <Inspector name={input.name} type={<StudioName id="modelInputs" />}>
     <ValueField key={JSON.stringify([input.id, input.signal_id])} model={rawField({
-      id: 'signal', label: studioName('signals'), value: input.signal_id ?? '',
+      id: 'signal', ...studioLabel('signals'), value: input.signal_id ?? '',
       type: { kind: 'choice', options: [
         { value: '', label: studioDefinitionStatus('unbound') },
         ...view.signals.map(({ id, name }) => ({ value: id, label: humanizeLabel(name) })),
@@ -414,16 +416,16 @@ function ValidationTrialInspector({ view, commit, id }: { view: TrialView; commi
     if (!projection) throw new Error(`The validation trial field ${authoredPointer(path)} has no projection`);
     return memberField(view, 'task', path, projection.label, `${authoredPointer(path)}`, commit);
   });
-  const name = rawField({ id: `${id}:label`, label: studioName('name'), type: { kind: 'string' }, value: trial.label,
+  const name = rawField({ id: `${id}:label`, ...studioLabel('name'), type: { kind: 'string' }, value: trial.label,
     changed: changedAt(view, 'task', authoredPointer([...member, 'label']), commit),
     change: commit && ((value: JsonValue) => typeof value === 'string' && value.trim()
       ? commit(studioAccessibleName('set', studioName('name')), { kind: 'task', edits: [write(authoredPointer([...member, 'label']), value.trim(), true)] })
       : undefined) });
   const groups = [['variables', given('variables')], ['epochSteps', given('epoch_steps')]] as const;
-  return <Inspector name={trial.label} type={studioName('validationTrials')}>
+  return <Inspector name={trial.label} type={<StudioName id="validationTrials" />}>
     <ValueField key={trial.label} model={name} />
     {over && <FamilyOver {...over} />}
-    {groups.map(([group, fields]) => fields.length > 0 && <Section key={group} level="group" name={studioName(group)} bodyClassName="grid gap-1">
+    {groups.map(([group, fields]) => fields.length > 0 && <Section key={group} level="group" name={studioName(group)} help={group} bodyClassName="grid gap-1">
       {fields.map((field) => <ValueField key={field.id + JSON.stringify(field.value ?? field.text)} model={field} />)}
     </Section>)}
   </Inspector>;
@@ -504,7 +506,7 @@ function termFields(view: TrialView, key: string, term: StoredObjectiveTerm, com
     if (!projection) throw new Error(`The Objective's ${field} of term ${key} has no field`);
     const sweep = projection.sweep?.id;
     const model = trialField(view, projection, label, runs, {
-      id: key + field, changed: changed(field),
+      id: key + field, help: field, changed: changed(field),
       commit: commit && ((edit) => commit('Set ' + label, { kind: 'expression', path: projection.path, edit })),
       selectedMembers: sweep ? runs?.values(sweep) : undefined,
       chooseMember: sweep && runs?.choose ? (value, extend) => runs.choose!(sweep, value, extend) : undefined,
@@ -516,16 +518,16 @@ function termFields(view: TrialView, key: string, term: StoredObjectiveTerm, com
   const values = view.objective_term_values[key];
   if (!values) throw new Error(`The Objective's term ${key} has no values`);
   return {
-    name: rawField({ id: key + 'name', label: studioName('name'), type: { kind: 'string' },
+    name: rawField({ id: key + 'name', ...studioLabel('name'), type: { kind: 'string' },
       value: term.label ?? '', change: set('label', studioName('name')), changed: changed('label') }),
-    enabled: rawField({ id: key + 'enabled', label: studioName('enabled'), type: { kind: 'boolean' },
+    enabled: rawField({ id: key + 'enabled', ...studioLabel('enabled'), type: { kind: 'boolean' },
       value: values.enabled, change: set('enabled', studioName('enabled')), changed: changed('enabled') }),
     measure: expression('measure'),
     weight: expression('weight'),
-    reduction: rawField({ id: key + 'reduction', label: studioName('reduction'),
+    reduction: rawField({ id: key + 'reduction', ...studioLabel('reduction'),
       value: values.reduction, change: set('reduction', humanizeLabel('reduction')), changed: changed('reduction'), type: { kind: 'choice', options:
-        ([['mean', 'mean'], ['sum', 'sum'], ['last', 'last'], ['max', 'maximum']] as const)
-          .map(([value, name]) => ({ value, label: studioName(name) })) } }),
+        ([['mean', 'stepMean'], ['sum', 'sum'], ['last', 'lastStep'], ['max', 'maximum']] as const)
+          .map(([value, name]) => ({ value, ...studioLabel(name) })) } }),
   };
 }
 
@@ -590,11 +592,11 @@ export function familyOver(view: TrialView, document: 'task' | 'objective', memb
       };
     }) };
   });
-  const combination = rawField({ id: `${at()}:combination`, label: studioName('combination'),
+  const combination = rawField({ id: `${at()}:combination`, ...studioLabel('combination'),
     value: family.combination ?? 'cross', changed: changedAt(view, document, at('combination'), commit),
     change: commit && ((value: JsonValue) => save(studioAccessibleName('set', studioName('combination')),
       [write(at('combination'), value, has(family, 'combination'))])),
-    type: { kind: 'choice', options: (['cross', 'zip'] as const).map((value) => ({ value, label: studioName(value) })) } });
+    type: { kind: 'choice', options: (['cross', 'zip'] as const).map((value) => ({ value, ...studioLabel(value) })) } });
   return { indices, combination };
 }
 
@@ -616,7 +618,7 @@ function termWindow(view: TrialView, key: string, term: StoredObjectiveTerm, com
       if (!projection) throw new Error(`The Objective's window offset ${pointer} has no field`);
       const label = studioName(site[2]);
       return trialField(view, projection, label, runs, {
-        id: key + site.join('-'),
+        id: key + site.join('-'), help: positionNames[site[2]],
         changed: changedAt(view, 'objective', authoredPointer(['terms', key, 'window', ...site]), commit),
         commit: commit && ((edit) => commit(studioAccessibleName('set', label), { kind: 'expression', path: projection.path, edit })),
       });
@@ -685,11 +687,11 @@ export function TrialObjectiveTable({ view, commit, addTerm, selected, select, r
   return <Table aria-label={studioName('objectiveTerms')} held={1} heldEnd columns={columns.map((id) => columnWidths[id])}
     box={{ ref: box, axis: 'both', className: 'h-full min-h-0' }}
     moveRow={move}
-    addRow={{ label: studioName('addTerm'), disabled: !addTerm || !sources.length, items: sources.map((source) =>
+    addRow={{ ...studioLabel('addTerm'), disabled: !addTerm || !sources.length, items: sources.map((source) =>
       <MenuItem key={source.id} onClick={() => { void add(source); }}>{humanizeLabel(source.name)}</MenuItem>) }}>
     <thead className="sticky top-0 z-10"><TableHeaderRow>{columns.map((id) =>
       <TableHeaderCell scope="col" key={id} className={clsx(id === 'enabled' && 'text-center')}>
-        {studioName(columnNames[id])}
+        <StudioName id={columnNames[id]} />
       </TableHeaderCell>)}
     </TableHeaderRow></thead>
     <tbody>{Object.entries(terms).map(([key, term], index) => {
@@ -704,13 +706,13 @@ export function TrialObjectiveTable({ view, commit, addTerm, selected, select, r
       };
       return <TableRow key={key} selected={selected?.term === key && !selected.field} sortable={move && { id: key, label: studioAccessibleName('move', name) }}
         menu={commit && { label: studioAccessibleName('term', name), items: <>
-          <MenuItem onClick={() => setRenaming(key)}>{studioName('rename')}</MenuItem>
-          <MenuItem disabled={index === 0} onClick={() => { void move?.(key, index - 1); }}>{studioName('moveEarlier')}</MenuItem>
+          <MenuItem onClick={() => setRenaming(key)}><StudioName id="rename" /></MenuItem>
+          <MenuItem disabled={index === 0} onClick={() => { void move?.(key, index - 1); }}><StudioName id="moveEarlier" /></MenuItem>
           <MenuItem disabled={index === keys.length - 1} onClick={() => { void move?.(key, index + 1); }}>
-            {studioName('moveLater')}
+            <StudioName id="moveLater" />
           </MenuItem>
           <MenuItem onClick={() => { void save(studioAccessibleName('remove', studioName('term')), [{ op: 'remove', path: termPath(key) }], true); }}>
-            {studioName('remove')}
+            <StudioName id="remove" />
           </MenuItem>
         </> }}>
         {!commit ? <TableRowHeader {...cell('name')}><span className="flex items-center gap-1">{name}{count}</span></TableRowHeader>
@@ -761,10 +763,10 @@ export function TrialObjectiveInspector({ view, commit, selected, runs, shown }:
   const order: (TermField | 'window')[] = ['name', 'measure', 'window', 'weight', 'enabled', 'reduction'];
   const name = termName(term, Object.keys(terms).indexOf(key));
   const period = view.period_seconds;
-  return <Inspector name={name} type={term.label ? studioName('term') : undefined}>
+  return <Inspector name={name} type={term.label ? <StudioName id="term" /> : undefined}>
     {shown && period != null && <TermTrace label={name} term={key} shown={shown} stepSeconds={period} />}
     {order.map((field) => field === 'window'
-      ? <FieldRow key="window" label={studioName('window')} labelId={windowLabel} actions={windowHost.changed && <ChangedMark
+      ? <FieldRow key="window" {...studioLabel('window')} labelId={windowLabel} actions={windowHost.changed && <ChangedMark
         tip={changeTip(windowHost.changed.from)} reset={windowHost.changed.reset && (() => { void windowHost.changed!.reset!(); })} />}>
         <WindowEditor window={term.window} host={windowHost} labelId={windowLabel} />
       </FieldRow>
@@ -799,12 +801,12 @@ export function TrialSweepItems({ editor, project, revision, run, onChoose }: {
     sweepable(authoredPointer(['task', 'variables', key, 'value']))) : [];
   const terms = Object.entries(data.objective?.terms ?? {}).flatMap(([key, term], index) =>
     sweepable(authoredPointer(['objective', 'terms', key, 'weight'])) ? [{ key, term, index }] : []);
-  const task: SweepTarget = { kind: 'group', label: studioName('task'), members: variables.map(([key, { label }]) => ({
+  const task: SweepTarget = { kind: 'group', ...studioLabel('task'), members: variables.map(([key, { label }]) => ({
     kind: 'field', label, anchor: variableAnchor(key),
   })) };
-  const objective: SweepTarget = { kind: 'group', label: studioName('objective'), members: terms.map(({ key, term, index }) => ({
+  const objective: SweepTarget = { kind: 'group', ...studioLabel('objective'), members: terms.map(({ key, term, index }) => ({
     kind: 'group', label: termName(term, index),
-    members: [{ kind: 'field', label: humanizeLabel('weight'), anchor: weightAnchor(key) }],
+    members: [{ kind: 'field', ...studioLabel('weight'), anchor: weightAnchor(key) }],
   })) };
   return <>
     {variables.length > 0 && <SweepTargetItem target={task} onChoose={(anchor) => onChoose(anchor, 'task')} />}

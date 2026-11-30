@@ -532,9 +532,16 @@ def put_project_presentation(
 def list_projects(request: Request, response: Response) -> StudioProjectList:
     launcher = request.app.state.launcher
     opened = launcher.folders() if launcher is not None else None
-    return _project_response(response, lambda: request.app.state.project_folders.list_projects(
+    projects = _project_response(response, lambda: request.app.state.project_folders.list_projects(
         opened.folders if opened is not None else (), open_folder=opened is not None and opened.dialog,
     ))
+    if opened is not None:
+        projects.projects = [
+            entry.model_copy(update={"location": opened.locations[entry.project_id]})
+            if entry.project_id in opened.locations else entry
+            for entry in projects.projects
+        ]
+    return projects
 
 
 @router.post("", status_code=201, response_model_exclude_unset=True)

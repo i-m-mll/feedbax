@@ -110,7 +110,7 @@ test('binds lists of selections to an Evaluate subject and an Analyze dataset ro
   await edit(() => wire(page, 'train_b', 'conditions_b'));
   expect(Object.keys(await requests('conditions_b'))).toHaveLength(6);
 
-  // An Analyze dataset role lists two Evaluate steps, and its figure splits by source.
+  // An Analyze dataset role lists two Evaluate steps, and its figure splits by member.
   const inputNames = analyzeInputNames(page);
   await mapStep(page, 'analyze').click();
   await openView(page, 'analysis');
@@ -131,8 +131,8 @@ test('binds lists of selections to an Evaluate subject and an Analyze dataset ro
   const figures = page.getByRole('tabpanel', { name: 'Figures', exact: true });
   await activate(page, figures.getByRole('button', { name: 'Profile', exact: true }));
   const legend = figures.locator('svg.main-svg text.legendtext');
-  await expect(legend.filter({ hasText: /^Conditions (?!b )/ }).first()).toBeVisible({ timeout: jobTimeout });
-  await expect(legend.filter({ hasText: /^Conditions b / }).first()).toBeVisible();
+  await expect(legend.filter({ hasText: /\bMass 1(?:\s|$)/ }).first()).toBeVisible({ timeout: jobTimeout });
+  await expect(legend.filter({ hasText: /\bMass 0\.5(?:\s|$)/ }).first()).toBeVisible();
   // Each trace is a distinct run and condition, so no two legend entries share a name, and a run with no value
   // on a grouped label names none.
   const names = await legend.allTextContents();

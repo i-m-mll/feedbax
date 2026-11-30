@@ -23,6 +23,25 @@ test('the start page stays until a project is opened from its row, and makes non
   await expect(page.getByRole('tree', { name: 'Steps', exact: true })).toBeVisible();
 });
 
+// Catches a saved project opened on the start page's own origin when the launcher serves it from its environment's.
+test('a listed project with a location opens there', async ({ page, request, studio }) => {
+  const project: string = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.canonical_evaluate', 'seed', studio.home, 'located'));
+  const { name } = (await (await request.get('/api/projects')).json() as StudioProjectList).projects
+    .find(({ project_id }) => project_id === project)!;
+  const location = `http://127.0.0.1:9/?project=${project}`;
+  await page.route('**/api/projects', async (route) => {
+    const listed = await (await route.fetch()).json() as StudioProjectList;
+    await route.fulfill({ json: { ...listed, projects: listed.projects.map((entry) => (
+      entry.project_id === project ? { ...entry, location } : entry
+    )) } });
+  });
+  await page.route(location, (route) => route.fulfill({ contentType: 'text/html', body: '<title>elsewhere</title>' }));
+  await page.goto('/');
+  const table = page.getByRole('dialog', { name: 'Studio', exact: true }).getByRole('table', { name: 'Projects', exact: true });
+  await table.getByRole('link', { name, exact: true }).click();
+  await expect(page).toHaveURL(location);
+});
+
 // Catches a project window with no way back to the project list: its name in the title bar and Projects in the command
 // palette both open the start page.
 test('the project\'s name and the palette\'s Projects return to the start page', async ({ page, studio }) => {

@@ -9,8 +9,10 @@ from pydantic import Field, ValidationError
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.expression_registry import Evaluation
 from feedbax.contracts.expression_values import DrawValue, Level, ValueBase
-from feedbax.contracts.project_sources import pointer
-from feedbax.contracts.rollout_dataset import XY, RolloutModelOutput, rollout_signal_field, trial_variable_key
+from feedbax.contracts.rollout_dataset import (
+    XY, RolloutModelOutput, point_field as _point_field, task_field as _task_field, term_field as _term_field,
+    trial_variable_key,
+)
 from feedbax.contracts.semantic_values import model_state_address, retained_model_address, semantic_key
 from feedbax.contracts.studio_place import path_parts
 from feedbax.contracts.trial_clock import TrialClockChoice, TrialMeanOptions
@@ -24,6 +26,7 @@ if TYPE_CHECKING:
     from feedbax.contracts.dataset import DatasetDescriptor
     from feedbax.contracts.task_document import TaskDocument
     from feedbax.dataset import Dataset, Variable
+    from feedbax.execution.evaluation_fields import EvaluationFields
     from feedbax.execution.trial_execution import TrialEvaluation
     from feedbax.runtime.raw_state import RawStateLayout
     from feedbax.tasks.document import TrialSource
@@ -55,21 +58,9 @@ def read_trial_layout(descriptor: DatasetDescriptor) -> RecordedTrialLayout:
         raise ValueError("The retained trial layout is unreadable. Run Evaluate again.") from error
 
 
-def _task_field(facet: str, name: str) -> str:
-    return pointer(("v1", "task", facet, name))
-
-
-def _term_field(facet: str, name: str) -> str:
-    return "objective" + pointer((facet, name))
-
-
-def _point_field(term: str, index: int, facet: str) -> str:
-    return "objective" + pointer(("point_places", term, str(index), facet))
-
-
 def trial_dataset_fields(
     task: TrialSource, evaluated: TrialEvaluation, layout: RawStateLayout, *,
-    leading: tuple[str, ...], document: TaskDocument | None = None,
+    declaration: EvaluationFields, leading: tuple[str, ...], document: TaskDocument | None = None,
     observation_origins: tuple[tuple[str, str], ...] = (),
     places: TrialPlacePlan | None = None,
     model_outputs: tuple[RolloutModelOutput, ...] = (),
@@ -81,69 +72,45 @@ def trial_dataset_fields(
     trial = evaluated.trials
     fields: dict[str, Variable] = {}
     coords = trial_variable_coordinates(task.interface, trial.variables, dimension="trial", leading=leading, task=document)
-    trial_axes = (*leading, "trial")
-    transition_axes = (*trial_axes, "transition")
-    variable_levels = {value.id: value.level for value in task.interface.variables}
-    signals = {value.id: value for value in task.interface.signals}
 
-    def add_xy():
-        if "xy" not in coords:
-            coords["xy"] = Variable(np.asarray(["x", "y"]), XY.dims)
-
-    def put(path, value, axes, *, point=False):
-        array = np.asarray(value)
-        additional = array.ndim - (len(axes) - len(leading))
-        if point and additional == 1 and array.shape[-1] == 2:
-            add_xy()
-            fields[path] = Variable(
-                array.reshape((1,) * len(leading) + array.shape), (*axes, "xy"),
-                units="m", frame="world",
-            )
-        else:
-            extra = tuple(f"{path}:axis{i}" for i in range(additional))
-            fields[path] = Variable(array.reshape((1,) * len(leading) + array.shape), (*axes, *extra))
+    def put(path, value):
+        variable = declaration.variable(path, value, leading)
+        fields[path] = variable
+        if "xy" in variable.dims and "xy" not in coords:
+            coords["xy"] = Variable(np.asarray(XY.inline_values), XY.dims)
 
     for field, values in zip(
         ("epoch_start", "epoch_end", "epoch_outcome"), trial.epochs, strict=True,
     ):
-        put(field, values, (*trial_axes, "epoch"))
+        put(field, values)
     for key, value in trial.inits.items():
-        put(_task_field("initial", key), value, trial_axes)
+        put(_task_field("initial", key), value)
     for key, value in trial.inputs.items():
-        signal = signals[key]
-        name, descriptor = rollout_signal_field(key, signal.type, leading)
-        array = np.asarray(value)
-        fields[name] = Variable.from_field(
-            array.reshape((1,) * len(leading) + array.shape),
-            descriptor.model_copy(update={"dtype": None}), descriptor.dims,
-        )
-        if "xy" in descriptor.dims:
-            add_xy()
-        put(_task_field("presence", key), trial.present[key], transition_axes)
+        put(semantic_key("task", "output", (), key), value)
+        put(_task_field("presence", key), trial.present[key])
     for key, value in trial.variables.items():
         path = trial_variable_key(key)
         if path in coords:
             continue
-        axes = transition_axes if variable_levels[key] == Level.STEP else trial_axes
-        put(path, value, axes)
+        put(path, value)
     for key, value in (trial.variable_defined or {}).items():
-        put(_task_field("variable_defined", key), value, transition_axes)
+        put(_task_field("variable_defined", key), value)
     for address, mask in intervention_windows(trial.inputs, document).items():
-        put(_task_field("intervention_window", address), mask, transition_axes)
+        put(_task_field("intervention_window", address), mask)
     for name, trace in (evaluated.term_traces or {}).items():
-        put(_term_field("steps", name), trace.steps, transition_axes)
+        put(_term_field("steps", name), trace.steps)
         if trace.values is not None:
-            put(_term_field("values", name), np.where(trace.steps, trace.values, 0.0), transition_axes)
+            put(_term_field("values", name), np.where(trace.steps, trace.values, 0.0))
         if trace.weight is not None:
             defined = trace.weight.defined & np.isfinite(trace.weight.value)
-            put(_term_field("weights", name), np.where(defined, trace.weight.value, 0.0), transition_axes)
-            put(_term_field("weight_defined", name), defined, transition_axes)
-        put(_term_field("trial_coverage", name), trace.covered, trial_axes)
-        put(_term_field("trial_values", name), np.where(trace.covered, trace.reduced.value, 0.0), trial_axes)
+            put(_term_field("weights", name), np.where(defined, trace.weight.value, 0.0))
+            put(_term_field("weight_defined", name), defined)
+        put(_term_field("trial_coverage", name), trace.covered)
+        put(_term_field("trial_values", name), np.where(trace.covered, trace.reduced.value, 0.0))
         for index, observed in enumerate(trace.points):
             values, defined = finite_points(observed.value, observed.defined)
-            put(_point_field(name, index, "values"), values, transition_axes, point=True)
-            put(_point_field(name, index, "defined"), defined, transition_axes)
+            put(_point_field(name, index, "values"), values)
+            put(_point_field(name, index, "defined"), defined)
     raw_states = {
         model_state_address(value.field.key).to_text(): value.field.key for value in layout.values
         if value.field.key.startswith("/v1/model/state/")
@@ -159,23 +126,18 @@ def trial_dataset_fields(
             samples = evaluated.retained[operand]
             if not np.isfinite(samples).all():
                 raise FloatingPointError(f"Nonfinite observations at {origin}")
-            put(path, samples, transition_axes)
+            put(path, samples)
             observations[origin] = path
     positions = [value.field.key for value in layout.values if value.field.position]
     for output in model_outputs:
         key = output.key
-        descriptor = output.descriptor(leading)
         samples = np.asarray(evaluated.history[key])
         if not np.isfinite(samples).all():
             raise FloatingPointError(f"Nonfinite observations at {output.address}")
-        fields[key] = Variable.from_field(
-            samples.reshape((1,) * len(leading) + samples.shape), descriptor, descriptor.dims,
-        )
+        put(key, samples)
         observations[output.address] = key
-        if "xy" in descriptor.dims:
-            add_xy()
-            if output.reset_readable and descriptor.space == "point":
-                positions.append(key)
+        if "xy" in fields[key].dims and output.reset_readable and fields[key].space == "point":
+            positions.append(key)
 
     choices = {
         variable.id for variable in document.variables

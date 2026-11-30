@@ -3,6 +3,7 @@ import { ChevronRight } from 'lucide-react';
 import { createContext, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { PaneLayout } from '@window-shell/browser/layout';
 import { installSeparator, separatorValues } from '@window-shell/browser/separator';
+import { helpAttributes, type HelpId } from '@/help/studioHelp';
 import { ScrollFade } from './ScrollFade';
 import { focusRing, glyph } from './styles';
 
@@ -14,6 +15,8 @@ export type SectionLevel = 'drawer' | 'group' | 'field';
 
 export interface SectionProps {
   name: ReactNode;
+  /** The id of the help the name shows. */
+  help?: HelpId;
   /** Id for the name, for a body that is labelled by it. */
   nameId?: string;
   /** What a `SectionStack` keeps this section's share of its height under; without it, a key for this mount only. */
@@ -40,7 +43,7 @@ const header: Record<SectionLevel, string> = {
 };
 
 export function Section({
-  name, nameId, shareId, level = 'drawer', actions, lead, control, open: controlled, defaultOpen = true, onOpenChange, children, className, bodyClassName,
+  name, help, nameId, shareId, level = 'drawer', actions, lead, control, open: controlled, defaultOpen = true, onOpenChange, children, className, bodyClassName,
 }: SectionProps) {
   const [uncontrolled, setUncontrolled] = useState(defaultOpen);
   const open = controlled ?? uncontrolled;
@@ -87,7 +90,7 @@ export function Section({
             focusRing,
           )}
         >
-          <span id={title} className="min-w-0 truncate">{name}</span>
+          <span id={title} className="min-w-0 truncate" {...helpAttributes(help)}>{name}</span>
           <ChevronRight aria-hidden data-section-disclosure
             className={clsx('text-shell-muted transition-transform', open && 'rotate-90')} />
         </button>

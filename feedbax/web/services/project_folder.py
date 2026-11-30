@@ -79,6 +79,7 @@ class ProjectFolderService(ProjectFolder):
         figure_templates: FigureTemplateRegistry | None = None,
         load_examples: Callable[[], Mapping[str, ShippedExample]] = dict,
         packages: PackageAvailability | None = None,
+        opened_location: Callable[[str], ProjectFolderLocation | None] | None = None,
     ) -> None:
         super().__init__(
             root, operations=operations, components=components, functions=functions,
@@ -90,6 +91,17 @@ class ProjectFolderService(ProjectFolder):
         self.trial_views = TrialViews()
         self._task_choice_problems: OrderedDict[tuple[object, ...], tuple[Problem, ...]] = OrderedDict()
         self._task_choice_lock = Lock()
+        self._opened_location = opened_location
+
+    def _folder(self, project_id: str) -> ProjectFolderLocation:
+        try:
+            return super()._folder(project_id)
+        except ProjectFolderNotFound:
+            location = self._opened_location(project_id) if self._opened_location is not None else None
+            if location is None:
+                raise
+            self._remember_location(location)
+            return location
 
     def task_choice_problems(
         self, key: tuple[object, ...], prepare: Callable[[], tuple[Problem, ...]],

@@ -22,6 +22,7 @@ import {
   type Scene, type SceneCamera, type SceneElement, type SceneFit, type SceneEnd, type SceneEndPlace, type SceneLayer, type SceneMark, type SceneShape,
   type SceneTool, type SceneView,
 } from './sceneView';
+import { StudioName, studioLabel } from '@/help/StudioName';
 
 /** The window's selection as the Scene sees it: the key of the selected element, and a choice of one by its address. */
 interface SceneSelection {
@@ -496,7 +497,7 @@ export function SceneTools({ tool, commands }: { tool: SceneTool; commands: Read
 
 /** The strip's toggle of the Scene's axes, pressed while they are drawn. */
 export function SceneAxesToggle({ axes }: { axes: SceneAxes }) {
-  return <IconButton label={studioName('axes')} icon={<Axis3d />} tipPlacement="right" pressed={axes.shown}
+  return <IconButton {...studioLabel('axes')} icon={<Axis3d />} tipPlacement="right" pressed={axes.shown}
     onClick={() => axes.show(!axes.shown)} />;
 }
 
@@ -508,11 +509,11 @@ export function SceneLayers({ layers, hidden, onToggle }: {
   return (
     <Menu>
       <MenuTrigger disabled={!layers.length}
-        render={<IconButton label={studioName('layers')} icon={<Layers />} tipPlacement="right" />} />
+        render={<IconButton {...studioLabel('layers')} icon={<Layers />} tipPlacement="right" />} />
       <MenuContent side="right" aria-label={studioName('layers')}>
         {layers.map((layer) => (
           <MenuCheckboxItem key={layer} checked={!hidden.has(layer)} onCheckedChange={() => onToggle(layer)}>
-            {studioName(layer)}
+            <StudioName id={layer} />
           </MenuCheckboxItem>
         ))}
       </MenuContent>
@@ -565,15 +566,15 @@ function MarkerChoice({ element, marker, mark, choose }: {
   return <span className="contents" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}
     onKeyDown={(event) => event.stopPropagation()}>
     <Menu>
-      <MenuTrigger render={<IconButton size="mark" label={studioName('marker')} icon={<MarkerGlyph marker={marker} mark={mark} />} tipPlacement="right" />} />
+      <MenuTrigger render={<IconButton size="mark" {...studioLabel('marker')} icon={<MarkerGlyph marker={marker} mark={mark} />} tipPlacement="right" />} />
       <MenuContent side="right" aria-label={studioAccessibleName('marker', element.name)}>
         <MenuRadioGroup value={marker.shape} onValueChange={(shape: Marker['shape']) => change({ ...marker, shape })}>
           {markerShapes.map((shape) => <MenuRadioItem key={shape} value={shape}
-            glyph={<MarkerGlyph marker={{ shape, filled: marker.filled }} mark={mark} />}>{studioName(shape)}</MenuRadioItem>)}
+            glyph={<MarkerGlyph marker={{ shape, filled: marker.filled }} mark={mark} />}><StudioName id={shape} /></MenuRadioItem>)}
         </MenuRadioGroup>
         <MenuSeparator />
         <MenuCheckboxItem checked={marker.filled} closes onCheckedChange={(filled) => change({ ...marker, filled })}>
-          {studioName('filled')}
+          <StudioName id="filled" />
         </MenuCheckboxItem>
       </MenuContent>
     </Menu>
@@ -631,8 +632,8 @@ export function SceneDrawer({ sections, scene, selected, onSelect, checkpoints, 
   return (
     <Drawer sections={sections}>
       {checkpoints && (
-        <DrawerSection sections={sections} id="scene.checkpoint" name={studioName('checkpoint')} bodyClassName="grid gap-1 p-1">
-          <FieldRow label={studioName('checkpoint')} labelId={checkpointLabel}>
+        <DrawerSection sections={sections} id="scene.checkpoint" name={studioName('checkpoint')} help={'checkpoint'} bodyClassName="grid gap-1 p-1">
+          <FieldRow {...studioLabel('checkpoint')} labelId={checkpointLabel}>
             <Select aria-labelledby={checkpointLabel} value={String(checkpoints.selected)}
               items={checkpoints.choices.map((coordinate) => ({ value: String(coordinate), label: String(coordinate) }))}
               onValueChange={(value) => checkpoints.onSelect(Number(value))} />
@@ -640,7 +641,7 @@ export function SceneDrawer({ sections, scene, selected, onSelect, checkpoints, 
         </DrawerSection>
       )}
       {outline.nodes.length > 0 && (
-        <DrawerSection sections={sections} id="scene.outline" name={studioName('outline')}>
+        <DrawerSection sections={sections} id="scene.outline" name={studioName('outline')} help={'outline'}>
           <Tree key={outline.nodes.map(({ id }) => id).join(' ')} aria-label={studioName('outline')} nodes={outline.nodes}
             defaultExpanded={outline.nodes.map(({ id }) => id)}
             selected={selected && outline.addresses.has(selected) ? [selected] : []}

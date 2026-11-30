@@ -11,6 +11,7 @@ import { useTimeUnit } from '@/components/timeline/timeText';
 import { axisAttribute, FigureClockContext, figureInUnit, marksTrials, plottedTraces, timePanels, traceTrial, trialRestyle, type TimePanel } from './figureClock';
 import { Button } from '@/components/ui/Button';
 import { Section } from '@/components/ui/Section';
+import { StudioName } from '@/help/StudioName';
 
 type Fields = Record<string, unknown>;
 
@@ -240,8 +241,8 @@ export function LightResultChoice({ history, holds, className, children }: {
     {(showPrevious || current && previous) && <div className="flex items-center gap-2">
       {showPrevious && <StatusMark status="stale" label={studioRunStatus('stale')} />}
       {current && previous && <>
-        <Button pressed={!showPrevious} onClick={() => setPreviousSelected(false)}>{studioName('currentResult')}</Button>
-        <Button pressed={showPrevious} onClick={() => setPreviousSelected(true)}>{studioName('previousResult')}</Button>
+        <Button pressed={!showPrevious} onClick={() => setPreviousSelected(false)}><StudioName id="currentResult" /></Button>
+        <Button pressed={showPrevious} onClick={() => setPreviousSelected(true)}><StudioName id="previousResult" /></Button>
       </>}
     </div>}
     {children(shown)}
@@ -271,7 +272,7 @@ export function SavedFigureResult({ history, name, project, revision, mean }: {
 
 export function SavedReportResult({ url }: { url: string }) {
   const [open, setOpen] = useState(false);
-  return <Section level="group" name={studioName('result')} open={open} onOpenChange={setOpen}>
+  return <Section level="group" name={studioName('result')} help={'result'} open={open} onOpenChange={setOpen}>
     {open && <iframe aria-label={studioName('report')} src={url} sandbox="allow-scripts allow-same-origin"
       className="h-[28rem] w-full rounded-shell-control border border-shell-divider" />}
   </Section>;

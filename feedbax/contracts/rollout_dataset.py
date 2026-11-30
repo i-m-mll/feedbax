@@ -1,26 +1,51 @@
 """The fields a rollout publishes for its Task signals and trial clock."""
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from typing import Literal
 from dataclasses import dataclass
 
 from feedbax.contracts.dataset import FieldDType, FieldDescriptor, TrialFigureTime
 from feedbax.contracts.expression_units import canonical_unit
 from feedbax.contracts.expression_values import LENGTH, Level, ScopedValue, ValueBase, ValueType
-from feedbax.contracts.operation import DatasetPort, common_coordinate_value_labels, with_coordinate_value_labels
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_refs import BestRank, ContentRef, ProductRef, UpdateSeriesMember, is_synthesized_model_product
 from feedbax.contracts.model_values import SignalLeafPath
-from feedbax.contracts.retained_state import RetainedStateField, sampled_quantity
+from feedbax.contracts.model_address import ModelAddress
+from feedbax.contracts.retained_state import sampled_quantity
 from feedbax.contracts.semantic_values import semantic_key
-from feedbax.contracts.task_document import Signal, TaskDocument
+from feedbax.contracts.task_document import SetInterventionKey, Signal, TaskDocument
 
 
 type UpdateAxis = Literal["checkpoint", "update"]
-XY = FieldDescriptor(dims=("xy",), dtype="text")
+XY_NAMES = {"x": "X", "y": "Y"}
+XY = FieldDescriptor(dims=("xy",), dtype="text", label="Cartesian component", inline_values=tuple(XY_NAMES))
 _SIGNAL_DTYPES: dict[ValueBase, FieldDType] = {
     ValueBase.REAL: "float", ValueBase.INTEGER: "int", ValueBase.BOOLEAN: "bool",
 }
+
+
+def value_dtype(type_: ValueType) -> FieldDType:
+    return _SIGNAL_DTYPES[type_.base]
+
+
+def task_field(facet: str, name: str) -> str:
+    return pointer(("v1", "task", facet, name))
+
+
+def term_field(facet: str, name: str) -> str:
+    return "objective" + pointer((facet, name))
+
+
+def point_field(term: str, index: int, facet: str) -> str:
+    return "objective" + pointer(("point_places", term, str(index), facet))
+
+
+def intervention_key(signal: Signal) -> str | None:
+    if signal.intervention is None or signal.set_entry is None:
+        return signal.intervention
+    return SetInterventionKey(
+        address=ModelAddress.from_text(signal.intervention), **signal.set_entry.model_dump(),
+    ).to_text()
 
 
 def rollout_update_axis(subject: ContentRef | ProductRef | BestRank) -> UpdateAxis | None:
@@ -113,7 +138,7 @@ def trial_variable_fields(
 
 
 def trial_variable_key(variable_id: str) -> str:
-    return pointer(("v1", "task", "variable", variable_id))
+    return task_field("variable", variable_id)
 
 
 def listed_set_entry_key(axis: str) -> str:
@@ -129,83 +154,3 @@ def is_listed_set_family_key(key: str) -> bool:
 
     parts = path_parts(key)
     return len(parts) == 6 and parts[:3] == ("v1", "task", "variable") and parts[4] == "family"
-
-
-def rollout_dataset_port(
-    signals: Iterable[ScopedValue | Signal], schema: str, update_axis: UpdateAxis | None,
-    *, model_states: Sequence[RetainedStateField] = (), replicate: FieldDescriptor | None = None,
-    signal_labels: Mapping[str, str] | None = None,
-    model_outputs: Sequence[RolloutModelOutput] = (),
-    output_labels: Mapping[str, str] | None = None,
-    trial_variables: Mapping[str, FieldDescriptor] | None = None,
-    trial_ids: tuple[str, ...] | None = None,
-    value_labels: Mapping[str, Mapping[str, str]] | None = None,
-) -> DatasetPort:
-    leading = rollout_leading(update_axis)
-    fields = {}
-    for signal in signals:
-        key, descriptor = rollout_signal_field(signal.id, signal.type, leading)
-        label = signal_labels.get(signal.id, signal.name) if signal_labels is not None else signal.name
-        fields[key] = descriptor.model_copy(update={"label": label})
-    fields.update({
-        state.key: state.descriptor((*leading, "trial")).model_copy(update={"dtype": state.dtype})
-        for state in model_states
-    })
-    if model_outputs:
-        assert output_labels is not None
-        fields.update({
-            output.key: output.descriptor(
-                leading, label=".".join((output_labels.get(output.port, output.port), *map(str, output.path))),
-            )
-            for output in model_outputs
-        })
-    coordinates = rollout_coordinates(update_axis) | {
-        axis: FieldDescriptor(dims=(axis,), dtype="int") for state in model_states for axis in state.axes if axis != "xy"
-    }
-    if any("xy" in field.dims for field in fields.values()):
-        coordinates["xy"] = XY
-    if trial_ids is not None:
-        coordinates["trial"] = coordinates["trial"].model_copy(update={"inline_values": trial_ids})
-    if trial_variables:
-        coordinates.update(trial_variables)
-    port = DatasetPort(
-        schema_ids=(schema,), variables=fields, coordinates=coordinates, singleton_dimensions=("condition",),
-    )
-    if value_labels:
-        port = with_coordinate_value_labels(port, value_labels)
-    return port.with_replicate_axis(replicate, after=update_axis) if replicate is not None else port
-
-
-def common_rollout_port(ports: Sequence[DatasetPort]) -> DatasetPort:
-    """Fields a Figure can read regardless of which rollout supplies it."""
-    first = ports[0]
-    if len(ports) == 1:
-        return first
-
-    def common(fields: Sequence[Mapping[str, FieldDescriptor]]) -> dict[str, FieldDescriptor]:
-        shared = {}
-        for key, descriptor in fields[0].items():
-            label, values = descriptor.label, descriptor.inline_values
-            for other in fields[1:]:
-                candidate = other.get(key)
-                if candidate is None or candidate.model_copy(update={
-                    "label": descriptor.label, "inline_values": descriptor.inline_values,
-                }) != descriptor:
-                    break
-                if label != candidate.label:
-                    label = None
-                if values != candidate.inline_values:
-                    values = None
-            else:
-                shared[key] = descriptor.model_copy(update={"label": label, "inline_values": values})
-        return shared
-
-    port = DatasetPort(
-        schema_ids=tuple(dict.fromkeys(schema for port in ports for schema in port.schema_ids)),
-        variables=common([port.variables for port in ports]),
-        coordinates=common([port.coordinates for port in ports]),
-        singleton_dimensions=tuple(
-            dim for dim in first.singleton_dimensions if all(dim in port.singleton_dimensions for port in ports[1:])
-        ),
-    )
-    return with_coordinate_value_labels(port, common_coordinate_value_labels(port.value_labels for port in ports))

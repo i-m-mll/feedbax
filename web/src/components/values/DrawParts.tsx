@@ -3,6 +3,7 @@ import { studioFieldLabel, studioName } from '@/components/activity/studioVocabu
 import { centred, drawFamilies, drawText, parameterLabel, perIsFree, withFamily, type DrawDraft, type FieldModel } from './fieldModel';
 import { partDraft, setPartDraft } from './partDrafts';
 import { ValueField } from './ValueField';
+import { studioLabel } from '@/help/StudioName';
 
 /**
  * Starts a draw in the field around `centre`: of the site's first family that has a centre, with `centre` as it, or
@@ -39,7 +40,7 @@ export function DrawParts({ model, draw }: { model: FieldModel; draw: DrawDraft 
   const base = { names: model.names, functions: model.functions, kinds: [], kind: 'value' } as const;
   const parts: FieldModel[] = [
     {
-      ...base, id: model.id + '.family', label: studioName('family'), text: null, value: draw.family,
+      ...base, id: model.id + '.family', ...studioLabel('family'), text: null, value: draw.family,
       type: { kind: 'choice', options: families.map(({ id, label }) => ({ value: id, label })) },
       commit: commit && ((edit) => {
         const chosen = edit.kind === 'set' && families.find(({ id }) => id === edit.value);
@@ -53,9 +54,9 @@ export function DrawParts({ model, draw }: { model: FieldModel; draw: DrawDraft 
         : Promise.resolve(undefined)),
     })),
     ...perIsFree(model) ? [{
-      ...base, id: model.id + '.per', label: studioName('per'), text: null, value: draw.per,
+      ...base, id: model.id + '.per', ...studioLabel('per'), text: null, value: draw.per,
       type: { kind: 'choice', options: [
-        { value: 'trial', label: studioName('trial') }, { value: 'run', label: studioName('run') },
+        { value: 'trial', ...studioLabel('drawPerTrial') }, { value: 'run', ...studioLabel('drawPerRun') },
       ] },
       commit: commit && ((edit: Parameters<NonNullable<FieldModel['commit']>>[0]) =>
         edit.kind === 'set' && edit.value !== draw.per

@@ -1,11 +1,27 @@
 """Verify dataset naming and laziness on authored sweep members."""
 
+from hashlib import sha256
+import json
+
 import numpy as np
 import pytest
 
+from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, FieldDescriptor
+from feedbax.contracts.dataset_readers import DatasetInputNames, omitted_field_errors
+from feedbax.contracts.effective_success import Product
+from feedbax.contracts.member_stack import COMPARED_MEMBERS, PRESENTATION_MEMBERS, MemberFields, shared_member_fields
 from feedbax.contracts.project_sweep import Sweep, SweepCoordinate, SweepInputMember, expand_sweep
+from feedbax.contracts.request_identity import encode_request
+from feedbax.contracts.request_refs import InputMember, ProductRef
+from feedbax.contracts.request_specs import AnalysisRequestSpec, RenderRequestSpec
+from feedbax.contracts.table_document import TableDocument
 from feedbax.dataset import Dataset, Variable
 from feedbax.dataset_sweep import stack_dataset_members
+from feedbax.host.light_jobs import LightDelivery
+from feedbax.host.light_worker import main
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.dataset import publish_dataset
+from feedbax.persistence.effective_success import SuccessView, store_request
 
 
 def _bound_members():
@@ -100,6 +116,59 @@ def test_sparse_members_preserve_authored_order_and_structured_coordinate_values
     assert data.data("condition.value").tolist() == [{"mass": 2}, {"mass": 1}, None]
 
 
+def test_stack_reads_shared_values_and_drops_missing_and_differently_shaped_fields():
+    first = Dataset.from_arrays({
+        "shared": Variable(np.array([2, 1]), ("trial",)),
+        "only-first": Variable(np.array([1, 2, 3]), ("private",)),
+        "different-width": Variable(np.array([3, 4]), ("component",)),
+    })
+    second = Dataset.from_arrays({
+        "shared": Variable(np.array([8, 5]), ("trial",)),
+        "different-width": Variable(np.array([4, 5, 6]), ("component",)),
+    })
+
+    stacked = stack_dataset_members([(SweepInputMember("first"), first), (SweepInputMember("second"), second)])
+
+    assert stacked.descriptor.variables.keys() == {"shared"}
+    assert stacked.descriptor.dimensions == {"member": 2, "trial": 2}
+    np.testing.assert_array_equal(stacked.data("shared"), [[2, 1], [8, 5]])
+
+
+@pytest.mark.parametrize(("attribute", "values", "kept"), [
+    ("label", ("Force", "Load"), True),
+    ("label", ("Force", None), True),
+    ("inline_values", ((1.0, 2.0), (3.0, 4.0)), True),
+    ("stack_kind", ("axis", None), True),
+    ("units", ("N", "kN"), False),
+    ("quantity", ("force", "load"), False),
+    ("space", ("point", "free"), False),
+    ("frame", ("world", "joint"), False),
+    ("dtype", ("int", "float"), False),
+])
+def test_stack_compares_only_the_scientific_description(attribute, values, kept):
+    """A name that differs must not hide a field, and a unit that differs must not merge one."""
+    fields = [FieldDescriptor(dims=("trial",), dtype="float", units="N").model_copy(update={attribute: value})
+              for value in values]
+    for ordered in (fields, fields[::-1]):
+        shared = shared_member_fields([MemberFields({}, {"load": field}) for field in ordered])
+        assert ("load" in shared.coordinates, "load" in shared.omitted) == (kept, not kept)
+        if kept:
+            assert getattr(shared.coordinates["load"], attribute) is None
+            continue
+        reader = TableDocument(dataset="states", rows=["trial"], columns=[{"value": "load"}])
+        names = DatasetInputNames(members={"a": "First run", "b": "Second run"}, fields={"load": "Load"})
+        (problem,) = omitted_field_errors(reader, "states", {"trial"}, shared.omitted, ["a", "b"], names)
+        assert problem.path == "columns.0.value"
+        assert all(name in str(problem) for name in ("Load", "First run", "Second run"))
+
+
+def test_every_descriptor_member_is_compared_or_presentation():
+    """An unclassified member would be taken from the first row without comparing the others."""
+    classified = (*COMPARED_MEMBERS, *PRESENTATION_MEMBERS)
+    assert len(classified) == len(set(classified))
+    assert FieldDescriptor.model_fields.keys() == set(classified)
+
+
 def test_sweep_name_collision_and_conflicting_id_are_refused():
     inputs, _ = _bound_members()
     source = inputs[0][1]
@@ -179,3 +248,42 @@ def test_same_condition_models_stack_on_labels_and_share_equal_coordinates():
     assert single.data("model").item() == "fast"
     with pytest.raises(ValueError, match="collide.*condition"):
         stack_dataset_members([(SweepInputMember("one", {"condition": SweepCoordinate("x")}), inputs[0][1])])
+
+
+def test_worker_names_a_field_omitted_because_its_size_differs(tmp_path, monkeypatch):
+    """Plan may not know a size, so only the worker can tell a reader which rows differ."""
+    store = ImmutableArtifactBlobProvider(tmp_path / "store")
+    members, origins = [], {}
+    for key, size in (("short", 2), ("long", 3)):
+        saved = publish_dataset(store, Dataset.from_arrays(
+            {"response": Variable(np.zeros(size), ("sample",))}, schema_id="fixture.response.v1",
+        ))
+        producer = store_request(store, encode_request(AnalysisRequestSpec(analysis_type=f"fixture.{key}"), {}))
+        published = SuccessView(store).publish(producer, attempt=f"source-{key}", products={"data": (Product(
+            name="data", content=saved.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE}),
+            descriptor={"descriptor_sha256": saved.descriptor_sha256},
+        ),)})
+        origins[producer.id] = published.ref.model_dump(mode="json")
+        members.append(InputMember(key=key, reference=ProductRef(request_id=producer.id, role="data")))
+    table = TableDocument.model_validate({"dataset": "data", "rows": ["member"], "columns": [{"value": "response"}]})
+    delivery = LightDelivery(
+        project_id="fixture", manifest_root=store.root,
+        request=store_request(store, encode_request(RenderRequestSpec(document=table), {"data": tuple(members)})),
+        input_names={"data": DatasetInputNames(
+            members={"short": "Short test row", "long": "Long test row"}, fields={"response": "Test response"},
+        )},
+    )
+    payload, bindings, log = (tmp_path / name for name in ("delivery.json", "bindings.json", "events.jsonl"))
+    payload.write_text(delivery.model_dump_json())
+    bindings.write_text(json.dumps({"bindings": [], "origins": origins}))
+    log.touch()
+    for name, value in {
+        "JOB_ID": "test-attempt", "EVENT_LOG": str(log), "INPUT": str(payload), "COMPLETION_BINDINGS": str(bindings),
+        "COMPLETION_BINDINGS_SHA256": sha256(bindings.read_bytes()).hexdigest(),
+    }.items():
+        monkeypatch.setenv(f"FEEDBAX_HOST_{name}", value)
+
+    assert main([]) == 1
+    error = json.loads(log.read_text())["data"]["error"]
+    assert error["code"] == "omitted_dataset_field"
+    assert all(label in error["message"] for label in ("Test response", "Short test row", "Long test row"))

@@ -1,7 +1,7 @@
 import { holdsMissing, Shown, type ShownText } from '@/components/ui/ShownText';
 import { useId, useRef, type ReactNode } from 'react';
 import { useDraft } from '@/hooks/useDraft';
-import { studioAccessibleName, studioFormat, studioName, studioReason } from '@/components/activity/studioVocabulary';
+import { studioAccessibleName, studioFormat, studioName, studioReason, type StudioNameId } from '@/components/activity/studioVocabulary';
 import { Button } from '@/components/ui/Button';
 import { Checkbox } from '@/components/ui/Checkbox';
 import { NumberField } from '@/components/ui/NumberField';
@@ -21,6 +21,7 @@ import { chosenDocument, documentChoice, documentGroup } from './referenceChoice
 import type { ShownDocuments } from './memberLabels';
 import { ScrollFade } from '@/components/ui/ScrollFade';
 import '@/components/values/valueField.css';
+import { StudioName, studioLabel } from '@/help/StudioName';
 
 type Choice = { id: string; label: ShownText };
 
@@ -30,6 +31,7 @@ export type StepField = 'input' | 'objective' | 'checkpoint' | `subset.${number}
 /** A field group's members, one step in; no space at all when the group's control is all there is. */
 const members = 'value-field-parts grid gap-1 empty:hidden';
 const checkpointKinds: readonly CheckpointKind[] = ['last', 'at', 'list', 'every'];
+const checkpointKindNames = { last: 'lastCheckpoint', at: 'at', list: 'checkpointList', every: 'every' } as const satisfies Record<CheckpointKind, StudioNameId>;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 /** The field of each kind that a refusal of the step lands on. */
 const firstMember: Record<CheckpointKind, CheckpointDraftField | undefined> = {
@@ -77,7 +79,7 @@ export function CheckpointEditor({ initial, step, kinds = checkpointKinds, range
   }
   function number(field: 'at' | 'every' | 'from' | 'through', value: number | null, next: (value: number | null) => CheckpointDraft) {
     const why = reason(field);
-    return <FieldRow key={field} label={studioName(field === 'at' ? 'update' : field)} htmlFor={`${ids}-${field}`}>
+    return <FieldRow key={field} {...studioLabel(field === 'at' ? 'update' : field)} htmlFor={`${ids}-${field}`}>
       <NumberField ref={field === firstMember[draft.kind] ? first : undefined} id={`${ids}-${field}`}
         min={field === 'at' ? 0 : 1} step={1} value={value} invalid={why !== undefined} disabled={disabled} readOnly={readOnly}
         aria-describedby={why ? `${ids}-${field}-problem` : undefined}
@@ -91,19 +93,19 @@ export function CheckpointEditor({ initial, step, kinds = checkpointKinds, range
     event.preventDefault();
     event.stopPropagation();
     setDraft(saved);
-  }}><Section level="field" name={step ?? name} bodyClassName={members}
+  }}><Section level="field" name={step ?? name} help="checkpoint" bodyClassName={members}
     control={<>
       <Select aria-label={studioAccessibleName('checkpoint', step)} value={draft.kind}
         disabled={fixed}
         aria-invalid={draft.kind === 'last' && problem !== undefined}
         aria-describedby={draft.kind === 'last' && problem ? `${ids}-last-problem` : undefined}
         trailing={draft.kind === 'last' && problem && <FieldProblem reason={problem} id={`${ids}-last-problem`} />}
-        items={kinds.map((kind) => ({ value: kind, label: studioName(kind) }))}
+        items={kinds.map((kind) => ({ value: kind, ...studioLabel(checkpointKindNames[kind]) }))}
         finalFocus={() => first.current}
         onValueChange={(kind) => commit(kind === saved.kind ? saved : emptyCheckpointDraft(kind))} />
     </>}>
       {draft.kind === 'at' && number('at', draft.at, (at) => ({ kind: 'at', at }))}
-      {draft.kind === 'list' && <FieldRow label={studioName('updates')} htmlFor={`${ids}-updates`}>
+      {draft.kind === 'list' && <FieldRow {...studioLabel('updates')} htmlFor={`${ids}-updates`}>
         <TextField ref={first} id={`${ids}-updates`} value={draft.updates} spellCheck={false} readOnly={readOnly}
           disabled={disabled} invalid={updatesReason !== undefined}
           aria-describedby={updatesReason ? `${ids}-updates-problem` : undefined}
@@ -123,7 +125,7 @@ export function CheckpointEditor({ initial, step, kinds = checkpointKinds, range
         {number('through', draft.through, (through) => ({ ...draft, through }))}
       </div>}
       {onToSweep && <Button className="justify-self-start" disabled={disabled || !same(draft, saved)} onClick={onToSweep}>
-        {studioName('toSweep')}
+        <StudioName id="toSweep" />
       </Button>}
   </Section></div>;
 }
@@ -161,17 +163,17 @@ export function TrialsEditor({ initial, domain, disabled, refusal, count: savedC
   }
   const choices = domain.kind === 'fixed'
     ? [
-      { value: 'every_condition', label: studioName('everyCondition') },
-      { value: 'conditions', label: studioName('selectedConditions'), disabled: !domain.conditions.length },
+      { value: 'every_condition', ...studioLabel('everyCondition') },
+      { value: 'conditions', ...studioLabel('selectedConditions'), disabled: !domain.conditions.length },
       ...rule.kind === 'sample' ? [{ value: 'sample', label: studioReason('unavailable', studioName('sample')), disabled: true }] : [],
     ]
     : [
       ...!validTrialSet(rule, domain) && rule.kind !== 'sample'
         ? [{ value: rule.kind, label: studioReason('unavailable', studioName('conditions')), disabled: true }] : [],
-      { value: 'sample', label: studioName('sample') },
+      { value: 'sample', ...studioLabel('sample') },
     ];
   const sampling = rule.kind === 'sample' && domain.kind === 'sampler';
-  return <Section level="field" name={studioName('trials')} bodyClassName={members}
+  return <Section level="field" name={studioName('trials')} help={'trials'} bodyClassName={members}
     control={<>
       <Select aria-label={studioName('trials')} value={rule.kind} disabled={disabled} items={choices}
         aria-invalid={!sampling && refusal !== undefined} finalFocus={() => first.current}
@@ -191,7 +193,7 @@ export function TrialsEditor({ initial, domain, disabled, refusal, count: savedC
         id, label: name ?? studioFormat('trialOf', { index: index + 1, count: domain.conditions.length }) }))} selected={rule.ids} disabled={disabled}
         onToggle={(id, checked) => commit({ kind: 'conditions', ids: toggle(rule.ids, id, checked) })} />
     </fieldset>}
-    {sampling && (initial.kind === 'sample' && savedCount || <FieldRow label={studioName('count')} htmlFor={count}>
+    {sampling && (initial.kind === 'sample' && savedCount || <FieldRow {...studioLabel('sampleCount')} htmlFor={count}>
       <NumberField ref={first} id={count} min={1} max={10_000} step={1} disabled={disabled} invalid={refusal !== undefined}
         aria-describedby={refusal ? `${count}-problem` : undefined}
         trailing={refusal && <FieldProblem reason={refusal} id={`${count}-problem`} />}
@@ -210,7 +212,7 @@ export function SubjectTask({ task, project, documents, onChoose }: {
   onChoose?: (document: string) => void;
 }) {
   const label = useId();
-  return <FieldRow label={studioName('task')} labelId={label}>
+  return <FieldRow {...studioLabel('task')} labelId={label}>
     <ReferenceField label={studioName('task')} aria-labelledby={label} groups={[documentGroup(project, 'task')]}
       value={task === undefined ? null : documentChoice(documents, 'task', task)}
       onChoose={onChoose && ((choice) => { const document = chosenDocument(choice); if (document) onChoose(document); })} />

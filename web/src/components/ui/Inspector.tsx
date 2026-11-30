@@ -1,6 +1,7 @@
 import clsx from 'clsx';
 import { Plus } from 'lucide-react';
 import { useId, type ReactNode } from 'react';
+import { helpAttributes, type HelpId } from '@/help/studioHelp';
 import { ListRow } from './ListRow';
 import { Menu, MenuContent, MenuTrigger } from './Menu';
 
@@ -32,10 +33,11 @@ export function Inspector({ name, type, children, attachments, className }: Insp
 }
 
 /** The `+` row that ends an inspector's attachments; its items are the attachments that can be added. */
-export function InspectorAddRow({ label, children }: { label: string; children: ReactNode }) {
+export function InspectorAddRow({ label, help, children }: { label: string; help?: HelpId; children: ReactNode }) {
   return (
     <Menu>
-      <MenuTrigger nativeButton={false} render={<ListRow role="button" tabIndex={0} aria-label={label} glyph={<Plus />} name="" />} />
+      <MenuTrigger nativeButton={false} render={<ListRow role="button" tabIndex={0} aria-label={label} glyph={<Plus />} name=""
+        {...helpAttributes(help)} />} />
       <MenuContent aria-label={label}>{children}</MenuContent>
     </Menu>
   );

@@ -43,7 +43,8 @@ export function heldBindings(
     if (grouped === undefined ? !same(storedAt(before, field), value) : grouped < 0) return undefined;
     const status = statuses[authoredPointer(grouped === undefined ? path : [...path, String(grouped)])];
     if (!status && unchanged) throw new Error('The catalog has no status of a stored binding.', { cause: path });
-    return status?.kind === 'problem' && !unchanged ? undefined : status;
+    const refused = status?.kind === 'problem' || status?.coordinate?.kind === 'problem';
+    return refused && !unchanged ? undefined : status;
   };
 }
 
