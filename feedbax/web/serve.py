@@ -21,7 +21,7 @@ from uvicorn.supervisors import ChangeReload
 from feedbax.host.platform import end_with
 from feedbax.plugins.bootstrap import installed_packages
 from feedbax.project_environment import editable_source
-from feedbax.web.launcher import LAUNCHER_VARIABLE, LauncherChannel
+from feedbax.web.launcher import BrowserBackendRecord, LAUNCHER_VARIABLE, LauncherChannel
 from feedbax.web.origin import StudioOrigin, frontend_origins
 
 OWNER_VARIABLE = "FEEDBAX_STUDIO_OWNER"
@@ -29,6 +29,7 @@ APP_VARIABLE = "FEEDBAX_STUDIO_APP"
 FRONTEND_VARIABLE = "FEEDBAX_STUDIO_FRONTEND_PORT"
 RULES_VARIABLE = "FEEDBAX_STUDIO_RULES"
 DESKTOP_RECORD_VARIABLE = "FEEDBAX_STUDIO_DESKTOP_RECORD"
+BROWSER_RECORD_VARIABLE = "FEEDBAX_STUDIO_BROWSER_RECORD"
 STUDIO_APP = "feedbax.web.serve:studio_app"
 
 
@@ -39,9 +40,28 @@ def _end_with_owner() -> None:
 
 def studio_app() -> ASGIApp:
     from feedbax.web.app import create_studio_app
+    from feedbax.host import HostClient
+    from feedbax.project_environment import running_environment
 
     channel = os.environ.get(LAUNCHER_VARIABLE)
-    return create_studio_app(launcher=LauncherChannel(Path(channel)) if channel else None, rules=os.environ[RULES_VARIABLE])
+    record = os.environ.get(BROWSER_RECORD_VARIABLE)
+    if record is None:
+        return create_studio_app(rules=os.environ[RULES_VARIABLE])
+    path = Path(record)
+
+    def opened(project: str):
+        for entry in BrowserBackendRecord.read(path).folders:
+            location = entry.location
+            if location.project_id == project:
+                return location
+        return None
+
+    return create_studio_app(
+        launcher=LauncherChannel(Path(channel)) if channel else None,
+        rules=os.environ[RULES_VARIABLE], host=HostClient(interpreter=None) if running_environment() else None,
+        opened_folders=tuple((folder.path, folder.identity) for folder in BrowserBackendRecord.read(path).folders),
+        opened_location=opened,
+    )
 
 
 def served_app() -> ASGIApp:
@@ -51,7 +71,25 @@ def served_app() -> ASGIApp:
         return desktop_app(Path(record))
     target = os.environ[APP_VARIABLE]
     app = studio_app() if target == STUDIO_APP else import_from_string(target)
+    if record := os.environ.get(BROWSER_RECORD_VARIABLE):
+        frontend = BrowserBackendRecord.read(Path(record)).frontend
+        if frontend is not None:
+            app = _preview(app, frontend)
     return StudioOrigin(app, origins=frontend_origins(int(os.environ[FRONTEND_VARIABLE])))
+
+
+def _preview(app: ASGIApp, path: Path) -> ASGIApp:
+    from starlette.staticfiles import StaticFiles
+
+    static = StaticFiles(directory=path, html=True)
+
+    async def serve(scope, receive, send) -> None:
+        selected = app
+        if scope["type"] == "http" and not scope["path"].startswith("/api/"):
+            selected = static
+        await selected(scope, receive, send)
+
+    return serve
 
 
 def desktop_app(record_path: Path) -> ASGIApp:
@@ -140,6 +178,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--rules", help="the origin of the rules process the launcher started")
     parser.add_argument("--desktop-record", type=Path, help="the desktop supervisor's private backend record")
     parser.add_argument("--control-fd", type=int, help="serve native control on this inherited socket")
+    parser.add_argument("--browser-record", type=Path, help="the browser launcher's private backend record")
+    parser.add_argument("--also-fd", type=int, help="accept local tooling on this additional inherited socket")
     args = parser.parse_args(argv)
     os.environ[OWNER_VARIABLE] = str(args.owner)
     _end_with_owner()
@@ -164,7 +204,13 @@ def main(argv: list[str] | None = None) -> None:
             os.environ[RULES_VARIABLE] = args.rules
             if args.launcher is not None:
                 os.environ[LAUNCHER_VARIABLE] = str(args.launcher)
-            _serve([listener], watched)
+            if args.browser_record is not None:
+                os.environ[BROWSER_RECORD_VARIABLE] = str(args.browser_record)
+            if args.also_fd is None:
+                _serve([listener], watched)
+            else:
+                with socket.socket(fileno=args.also_fd) as second:
+                    _serve([listener, second], watched)
 
 
 if __name__ == "__main__":
