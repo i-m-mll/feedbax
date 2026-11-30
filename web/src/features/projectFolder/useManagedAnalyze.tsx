@@ -61,15 +61,28 @@ type TableView = Extract<View, { table: unknown }>;
 const isTable = (view: View): view is TableView => 'table' in view;
 
 /**
- * What the step's authoring catalog depends on: the step's shape (its base, sweep, deltas and states input, which the
- * operations and their choices depend on) and the saved project revision, since its Changed marks, input sources and
- * variable names read the document, its bases and the Task upstream.
+ * The job of the result of each Evaluate run wired into the run `id`, in the order of the Evaluate runs' ids: null where
+ * it has no result.
  */
-function catalogBasis({ saved, draft }: Pick<ProjectEditSnapshot, 'saved' | 'draft'>, stepId: string | undefined) {
+function evaluateResults(map: StudioSavedTrainRuns['window_map'], id: string | undefined) {
+  const wired = new Set(map?.edges.filter(({ to_key }) => savedRunId(to_key) === id).map(({ from_key }) => savedRunId(from_key)));
+  return (map?.evaluations ?? []).map(({ key, result }) => ({ run: savedRunId(key), job: result?.job_id ?? null }))
+    .filter(({ run }) => wired.has(run)).sort((a, b) => a.run < b.run ? -1 : 1).map(({ job }) => job);
+}
+
+/**
+ * What the step's authoring catalog depends on: the step's shape (its base, sweep, deltas and states input, which the
+ * operations and their choices depend on), the saved project revision, since its Changed marks, input sources and
+ * variable names read the document, its bases and the Task upstream, and `results`, the results of the Evaluate runs it
+ * reads, whose saved states the input sources are checked against.
+ */
+function catalogBasis(
+  { saved, draft }: Pick<ProjectEditSnapshot, 'saved' | 'draft'>, stepId: string | undefined, results: readonly (string | null)[],
+) {
   const step = stepId ? draft.steps?.[stepId] : undefined;
   if (step?.kind !== 'analyze') return { shape: undefined, basis: JSON.stringify([]) };
   const shape = JSON.stringify([step.base, step.sweep, step.deltas, step.inputs?.states]);
-  return { shape, basis: JSON.stringify([shape, saved.revision]) };
+  return { shape, basis: JSON.stringify([shape, saved.revision, results]) };
 }
 type RefusalPlace = 'dialog' | readonly [string, string];
 
@@ -141,7 +154,8 @@ export function useManagedAnalyze({
   /** The operation or figure whose label is being edited on its canvas card. */
   const [naming, setNaming] = useState<{ scope: string; element: string }>();
   const cursor = useRef<{ scope: string; point: PresentationPosition }>(undefined);
-  const { shape: catalogShape, basis } = catalogBasis({ saved, draft }, key?.step);
+  const results = useMemo(() => evaluateResults(projection?.window_map, id), [projection?.window_map, id]);
+  const { shape: catalogShape, basis } = catalogBasis({ saved, draft }, key?.step, results);
   const authoring = useQuery({
     queryKey: ['studio-analyze', saved.project_id, id, basis],
     queryFn: async ({ signal }) => {
