@@ -9,7 +9,7 @@ import type { FieldModel, FieldOption } from '@/components/values/fieldModel';
 import { ValueField } from '@/components/values/ValueField';
 import type {
   ColorEncoding, ContinuousColorScale, DatasetPort, FieldDescriptor, JsonValue, OrdinalColorScale, StoredFigureDocument,
-  StoredFigurePanel, StoredLineLayer, StudioAnalyzeFigureValues, StudioFigureColorScaleValues, StudioFigureLayerValues, StoredPointsLayer, StoredRuleLayer, StoredSpanLayer, StoredTrajectoryLayer, VariableBinding,
+  LineStyle, StoredFigurePanel, StoredLineLayer, StudioAnalyzeFigureValues, StudioFigureColorScaleValues, StudioFigureLayerValues, StoredPointsLayer, StoredRuleLayer, StoredSpanLayer, StoredTrajectoryLayer, VariableBinding,
 } from '@/generated/studioContracts';
 
 type Figure = StoredFigureDocument;
@@ -38,6 +38,10 @@ const palettes: Record<ColorScale['kind'], readonly string[]> = {
   ordinal: ['category10', 'plotly', 'dark24'],
 };
 const member = 'member';
+const dashNames = {
+  solid: 'solidLine', dash: 'dashedLine', dot: 'dottedLine', dashdot: 'dashDotLine', longdash: 'longDashLine',
+  longdashdot: 'longDashDotLine',
+} satisfies Record<NonNullable<LineStyle['line_dash']>, StudioNameId>;
 
 /** An edit of one member of a figure, addressed by its path in the figure. */
 export type FigureMemberEdit =
@@ -360,10 +364,20 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
       (scale) => replaced(withEncode({ color: { ...color, scale: String(scale) } })))] : [],
   ];
   const read = [group, ...channel('xAxis', 'x'), ...channel('yAxis', 'y')];
-  /** The line dash channel of a line or trajectory, bound to a coordinate in place of any fixed dash. */
+  /**
+   * The line dash channel of a line or trajectory, bound to a coordinate in place of any fixed dash, and its looks with
+   * the fixed dash beside the colour while no coordinate is bound.
+   */
   const dashing = (encode: StoredLineLayer['encode'] | StoredTrajectoryLayer['encode']) => {
     const dash = encode.line_dash ?? undefined;
-    return field('dashBy', optional(coordinates, dash && variableOf(dash)), dash ? variableOf(dash) : none(), (value) => {
+    const fixedDash = field('lineDash', {
+      kind: 'choice', options: [{ value: none(), label: none() },
+        ...Object.entries(dashNames).map(([value, name]) => ({ value, label: studioName(name) }))],
+    }, style.line_dash ?? none(), (value) => {
+      const { line_dash: _, ...rest } = style;
+      return replaced({ ...layer, style: value === none() ? rest : { ...rest, line_dash: value } } as Layer);
+    });
+    const bound = field('dashBy', optional(coordinates, dash && variableOf(dash)), dash ? variableOf(dash) : none(), (value) => {
       const { line_dash: _, ...unbound } = encode;
       if (value === none()) return replaced({ ...layer, encode: unbound } as Layer);
       const { line_dash: _fixed, ...unfixed } = style;
@@ -372,6 +386,7 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
         encode: { ...unbound, line_dash: renamed(dash, String(value)) },
       } as Layer);
     });
+    return [bound, ...looks, ...dash ? [] : [fixedDash]];
   };
   if (layer.mark === 'points') {
     const { encode } = layer;
@@ -404,9 +419,9 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
       field('zAxis', optional(names, z && variableOf(z)), z ? variableOf(z) : none(),
         (value) => setZ(value === none() ? undefined : renamed(z, String(value)))),
       ...selections('zAxis', z, (next) => ({ ...layer, encode: { ...encode, z: next } })),
-      ...coloring, dashing(encode), ...looks];
+      ...coloring, ...dashing(encode)];
   }
-  if (layer.mark === 'line') return [...common, ...coloring, dashing(layer.encode), ...looks];
+  if (layer.mark === 'line') return [...common, ...coloring, ...dashing(layer.encode)];
   return [...common, ...coloring, ...looks];
 }
 

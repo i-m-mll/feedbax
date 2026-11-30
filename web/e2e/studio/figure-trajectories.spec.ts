@@ -13,8 +13,8 @@ const position = '/v1/model/state/plant/effector~1position';
 const tab = (page: Page, name: string) => page.getByRole('tab', { name, exact: true });
 
 // Catches trajectories, colour and dash channels, scales or 3D panels that the inspector does not save, that the Service
-// does not draw as authored (no colour bar, one dash for every condition, no scene), or that a reopened project no longer
-// draws.
+// does not draw as authored (no colour bar, one dash for every condition, no dash guide, no scene), or that a reopened
+// project no longer draws.
 test('authors coloured hand paths and 3D hidden-state trajectories in the figure inspector', { tag: '@round' }, async ({ page, request, studio }) => {
   const project: string = JSON.parse(await runProjectFixture(
     'web.e2e.studio.fixtures.figure_trajectories', 'seed', studio.home, 'figure-trajectories',
@@ -79,6 +79,8 @@ test('authors coloured hand paths and 3D hidden-state trajectories in the figure
   await edit(() => enter(box('X xy'), 'x'));
   await edit(() => enter(box('Y xy'), 'y'));
   await edit(() => pick(choice('Color By'), 'mass.value'));
+  const fixed = await edit(() => pick(choice('Dash'), 'Dashed'));
+  expect(figureOf(fixed, 'hands', 'hand-paths').layers.trajectory.style?.line_dash).toBe('dash');
   await edit(() => pick(choice('Dash By'), 'condition'));
   await row('scale').click();
   await edit(() => pick(choice('Palette'), 'cividis'));
@@ -142,6 +144,9 @@ test('authors coloured hand paths and 3D hidden-state trajectories in the figure
     const dashes = await drawn('Hand paths').locator('.scatterlayer path.js-line')
       .evaluateAll((paths) => new Set(paths.map((path) => getComputedStyle(path).strokeDasharray)).size);
     expect(dashes).toBe(2);
+    const guide = await drawn('Hand paths').locator('.legend .traces .legendlines path')
+      .evaluateAll((paths) => paths.map((path) => getComputedStyle(path).strokeDasharray));
+    expect(new Set(guide).size).toBe(2);
   };
   await draws();
   await page.reload();
