@@ -42,7 +42,8 @@ from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, replica_co
 from feedbax.contracts.member_stack import MEMBER, labelled_members, stack_layout
 from feedbax.contracts.operation import (
     CoordinateValues, DatasetInputPort, DatasetOutputPort, DatasetPort, ModelPort, WholeDimensions, carried_coordinates,
-    operation_input_port, require_dataset_fields, require_dataset_port, with_coordinate_value_labels,
+    common_coordinate_value_labels, operation_input_port, require_dataset_fields, require_dataset_port,
+    with_coordinate_value_labels,
 )
 from feedbax.contracts.project import Document, Payload, json_pointer_parts
 from feedbax.planner.project_plan import (
@@ -67,7 +68,8 @@ from feedbax.contracts.request_specs import (
 )
 from feedbax.contracts.rollout import ROLLOUT_TYPE, RolloutParameters, authored_variation
 from feedbax.contracts.retained_state import STATE_FIELD, state_component_indices
-from feedbax.contracts.rollout_dataset import common_rollout_port, trial_variable_key
+from feedbax.contracts.rollout_dataset import common_rollout_port
+from feedbax.planner.trial_names import TrialValueNames
 from feedbax.contracts.table_document import TABLE_ROLE, TableBindingError, TableDocument, TablePort, validate_table_bindings
 from feedbax.plugins.declarations import UnknownDeclaration, missing_declaration
 
@@ -150,7 +152,7 @@ class _ElementIssue(ValueError):
 
 
 type _Entries = tuple[SweepInputMember, ...]
-type _TaskTrialFields = Callable[[str, PlannedInput, PlannedInput, str], dict[str, FieldDescriptor]]
+type _TaskTrialFields = Callable[[str, PlannedInput, PlannedInput, str], tuple[dict[str, FieldDescriptor], TrialValueNames]]
 type _ModelStateField = Callable[[str, PlannedInput, PlannedInput, str], tuple[FieldDescriptor, dict[str, str]]]
 type ModelSelectorChoices = dict[str, dict[str, tuple[tuple[JsonValue, str], ...]]]
 
@@ -459,7 +461,7 @@ class _Lowerer:
             ports.append(output)
 
         metadata = {"__all__": {"inline_values", "label"}}
-        exclude = {"label": True, "variables": metadata, "coordinates": metadata}
+        exclude = {"label": True, "variables": metadata, "coordinates": metadata, "value_labels": True}
         prototype = ports[0]
         schema = prototype.model_dump(exclude=exclude)
         if any(port.model_dump(exclude=exclude) != schema for port in ports[1:]):
@@ -474,7 +476,9 @@ class _Lowerer:
             })
         entries = self._entries(inputs, path)
         labels = _fields(entries, path)
-        return inputs, _with_stack(prototype.model_copy(update={"coordinates": coordinates}), labels), entries
+        port = _with_stack(prototype.model_copy(update={"coordinates": coordinates, "value_labels": {}}), labels)
+        port = with_coordinate_value_labels(port, common_coordinate_value_labels(p.value_labels for p in ports))
+        return inputs, port, entries
 
     def _step_input(
         self, source: DatasetSource, kind: str, path: str,
@@ -675,26 +679,33 @@ class _Lowerer:
             fitted = registered.resolve_output(fitted_inputs, params)
             if isinstance(fitted, tuple):
                 raise OperationParametersInvalid(fitted)
-            if registered.output_resolver is None and (source := schemas.get(port.carries)) is not None:
-                inherited = carried_coordinates(source.coordinates, fitted.dimensions)
-                fitted = fitted.model_copy(update={
-                    "coordinates": inherited | fitted.coordinates,
-                    "singleton_dimensions": tuple(dict.fromkeys((
-                        *fitted.singleton_dimensions,
-                        *(dim for dim in source.singleton_dimensions if dim in fitted.dimensions),
-                    ))),
-                })
+            if (source := schemas.get(port.carries)) is not None:
+                if registered.output_resolver is None:
+                    inherited = carried_coordinates(source.coordinates, fitted.dimensions)
+                    fitted = fitted.model_copy(update={
+                        "coordinates": inherited | fitted.coordinates,
+                        "singleton_dimensions": tuple(dict.fromkeys((
+                            *fitted.singleton_dimensions,
+                            *(dim for dim in source.singleton_dimensions if dim in fitted.dimensions),
+                        ))),
+                    })
+                fitted = with_coordinate_value_labels(fitted, source.value_labels)
             if port.member_dimension is not None:
                 assert port.carries is not None and model is not None
                 task_source = sources[port.carries]
                 assert isinstance(task_source, StepInput)
                 try:
-                    fields = self.task_trial_fields(task_source.input, inputs[port.carries][0], model, port.member_dimension)
+                    fields, names = self.task_trial_fields(
+                        task_source.input, inputs[port.carries][0], model, port.member_dimension,
+                    )
                 except (KeyError, ValueError) as error:
                     raise _ElementIssue(f"inputs.{port.carries}", str(error)) from error
-                inherited = carried_coordinates({trial_variable_key(name): field for name, field in fields.items()},
-                                                fitted.dimensions)
-                fitted = fitted.model_copy(update={"coordinates": inherited | fitted.coordinates})
+                inherited = carried_coordinates(fields, fitted.dimensions)
+                coordinates = inherited | fitted.coordinates
+                if (members := fields.get(port.member_dimension)) is not None:
+                    dimension = coordinates[port.member_dimension]
+                    coordinates[port.member_dimension] = dimension.model_copy(update={"inline_values": members.inline_values})
+                fitted = with_coordinate_value_labels(fitted.model_copy(update={"coordinates": coordinates}), names)
             if port.model_state_dimension is not None:
                 assert model_role is not None and model is not None and registered.prepared_task is not None
                 model_source = sources[model_role]

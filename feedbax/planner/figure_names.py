@@ -4,7 +4,7 @@ from collections.abc import Callable, Iterable, Mapping
 from functools import cache
 
 from feedbax.contracts.figure_document import RuleLayer, SpanLayer
-from feedbax.contracts.operation import DatasetPort
+from feedbax.contracts.operation import DatasetPort, common_coordinate_value_labels
 from feedbax.contracts.request_refs import ProductRef
 from feedbax.contracts.request_specs import ReportFigureNames
 from feedbax.contracts.studio_figure import FigureNames, FigureTaskNames
@@ -20,17 +20,6 @@ def _shared(groups: Iterable[dict[str, str]]) -> dict[str, str]:
         names = set(group.items())
         agreed = names if agreed is None else agreed & names
     return dict(sorted(agreed or ()))
-
-
-def _shared_values(groups: Iterable[Mapping[str, Mapping[str, str]]]) -> dict[str, dict[str, str]]:
-    triples = None
-    for group in groups:
-        found = {(field, key, name) for field, labels in group.items() for key, name in labels.items()}
-        triples = found if triples is None else triples & found
-    result: dict[str, dict[str, str]] = {}
-    for field, key, name in sorted(triples or ()):
-        result.setdefault(field, {})[key] = name
-    return result
 
 
 def source_task_names(
@@ -55,7 +44,7 @@ def source_task_names(
             return FigureTaskNames(axes={
                 name: field.label for name, field in run.dataset_port.variables.items()
                 if name.startswith("/v1/task/output/") and field.label is not None
-            }, variables=dict(run.task_variable_labels), coordinates=run.trial_value_names)
+            }, variables=dict(run.task_variable_labels))
         return FigureTaskNames(variables={})
 
     return source_names
@@ -67,7 +56,7 @@ def shared_task_names(sources: Iterable[FigureTaskNames]) -> FigureTaskNames:
     return FigureTaskNames(
         axes=_shared(source.axes for source in sources),
         variables=_shared(source.variables for source in sources),
-        coordinates=_shared_values(source.coordinates for source in sources),
+        coordinates=common_coordinate_value_labels(source.coordinates for source in sources),
     )
 
 
@@ -93,7 +82,9 @@ def figure_task_names(
                     for name, field in port.coordinates.items():
                         if name.startswith("/v1/task/variable/") and (label := field.label) is not None:
                             axes[name] = f"{label} ({field.units})" if field.units and field.units != "1" else label
-                names.append(task.model_copy(update={"axes": axes}))
+                names.append(task.model_copy(update={
+                    "axes": axes, "coordinates": port.value_labels if port is not None else {},
+                }))
 
     return {role: shared_task_names(sources) for role, sources in roles.items()}
 

@@ -96,15 +96,19 @@ def project_figure_task_labels(
             row_name := base_names.get(MEMBER, {}).get(member)
         ) is not None:
             printed["condition"] = row_name
-        before = layer_group_label(layer, printed)
-        for field in legend_coordinate_fields(layer) & group.keys():
-            if (label := task.coordinates.get(field, {}).get(str(group[field]))) is not None:
-                printed[field] = label
-        label = layer_group_label(layer, printed)
         extra = trace.__pydantic_extra__
-        if before != label and extra.get("name") == before:
-            extra["name"] = label
-            changed = True
+        aliases = {
+            field: label for field in legend_coordinate_fields(layer) & group.keys()
+            if (label := task.coordinates.get(field, {}).get(str(group[field]))) is not None
+        }
+        if aliases:
+            name = extra.get("name")
+            trial_is_named = "trial" in aliases and name == extra.get("legendgroup")
+            if trial_is_named or name == layer_group_label(layer, printed):
+                label = layer_group_label(layer, printed | aliases)
+                if name != label:
+                    extra["name"] = label
+                    changed = True
 
         view = figure.layout.meta.panels[layer.panel]
         for dimension, field in categorical_axis_fields(panels[layer.panel], layer).items():
