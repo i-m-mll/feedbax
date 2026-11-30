@@ -334,8 +334,9 @@ test('Saved Train compares authenticated receipts after a partial run and stoppe
   async function compare() {
     await openResultsSlot(page);
     await results.getByRole('button', { name: 'Compare Results', exact: true }).click();
-    await expect(results.getByRole('region', { name: 'Compare Results', exact: true })).toContainText(changed.change!.path);
-    await expect(results.getByRole('region', { name: 'Compare Results', exact: true })).toContainText(/0\s*→\s*7/);
+    const comparison = results.getByRole('region', { name: 'Compare Results', exact: true });
+    await expect(comparison.getByText('Seed · 0 → 7', { exact: true })).toBeVisible();
+    await expect(comparison).not.toContainText(changed.change!.path);
     await expect(loss.locator('polyline')).toHaveCount(2);
     await expectLoss(changedJob, await retainedLoss(changedJob));
     await expectLoss(firstJob, await retainedLoss(firstJob));
