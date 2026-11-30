@@ -1581,7 +1581,8 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(host, tmp_path, m
             hand = "/v1/model/state/plant/effector~1position"
             producer = next(run for run in plan.runs if run.request_id == receipt.request.id)
             declared = producer.dataset_port.variables[hand]
-            assert declared == data.descriptor.variables[hand]
+            assert declared.model_copy(update={"dtype": None}) == data.descriptor.variables[hand]
+            assert declared.dtype == data.field_dtype(hand)
             assert declared.dims == ("checkpoint", "condition", "trial", "state_time", "xy")
             conditions.extend(data.data("condition").tolist())
             assert data.data("trial").tolist() == _TRIALS
