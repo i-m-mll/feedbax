@@ -3649,12 +3649,18 @@ export type ModelGraphFitProblem = {
   "detail": string;
 };
 
+export type ModelLiteralChoice = {
+  "value": string | number | boolean;
+  "label": string;
+};
+
 export type ModelOrigin = InitialModelOrigin | LoadedModelOrigin | TrainedModelOrigin | SynthesizedModelOrigin;
 
 export type ModelPort = {
   "label": string;
   "kind"?: "model";
-  "selectors"?: Record<string, "model_states" | "model_signals">;
+  "selectors"?: Record<string, ModelSelector>;
+  "literal_choices"?: Record<string, Array<ModelLiteralChoice>>;
 };
 
 export type ModelProductKey = {
@@ -3662,6 +3668,8 @@ export type ModelProductKey = {
   "step": string;
   "row": string;
 };
+
+export type ModelSelector = "model_states" | "model_signals" | "model_wires";
 
 export type ModelSignalSource = DelayInitialValue | DelayInitialTask | DelayInitialWire;
 
@@ -5287,7 +5295,7 @@ export type StudioModelPlace = {
 };
 
 export type StudioNameChoices = {
-  "kind": "variable" | "dimension" | "dimensions" | "coordinates" | "model_states" | "model_signals";
+  "kind": "variable" | "dimension" | "dimensions" | "coordinates" | "model_states" | "model_signals" | "model_wires";
   "choices": Array<StudioChoice>;
 };
 
@@ -12874,6 +12882,13 @@ export const ModelGraphFitProblemSchema: z.ZodType<ModelGraphFitProblem> = z.laz
   }).strict()
 ) as unknown as z.ZodType<ModelGraphFitProblem>;
 
+export const ModelLiteralChoiceSchema: z.ZodType<ModelLiteralChoice> = z.lazy(() =>
+  z.object({
+    "value": z.union([z.string(), z.number().int().safe(), z.number().finite(), z.boolean()]),
+    "label": z.string().regex(new RegExp("\\S")),
+  }).strict()
+) as unknown as z.ZodType<ModelLiteralChoice>;
+
 export const ModelOriginSchema: z.ZodType<ModelOrigin> = z.lazy(() =>
   z.union([InitialModelOriginSchema, LoadedModelOriginSchema, TrainedModelOriginSchema, SynthesizedModelOriginSchema])
 ) as unknown as z.ZodType<ModelOrigin>;
@@ -12882,7 +12897,8 @@ export const ModelPortSchema: z.ZodType<ModelPort> = z.lazy(() =>
   z.object({
     "label": z.string().regex(new RegExp("\\S")),
     "kind": z.literal("model").optional(),
-    "selectors": z.record(z.string(), z.union([z.literal("model_states"), z.literal("model_signals")])).optional(),
+    "selectors": z.record(z.string(), ModelSelectorSchema).optional(),
+    "literal_choices": z.record(z.string(), z.array(ModelLiteralChoiceSchema)).optional(),
   }).strict()
 ) as unknown as z.ZodType<ModelPort>;
 
@@ -12893,6 +12909,10 @@ export const ModelProductKeySchema: z.ZodType<ModelProductKey> = z.lazy(() =>
     "row": z.string(),
   }).strict()
 ) as unknown as z.ZodType<ModelProductKey>;
+
+export const ModelSelectorSchema: z.ZodType<ModelSelector> = z.lazy(() =>
+  z.union([z.literal("model_states"), z.literal("model_signals"), z.literal("model_wires")])
+) as unknown as z.ZodType<ModelSelector>;
 
 export const ModelSignalSourceSchema: z.ZodType<ModelSignalSource> = z.lazy(() =>
   z.union([DelayInitialValueSchema, DelayInitialTaskSchema, DelayInitialWireSchema])
@@ -15091,7 +15111,7 @@ export const StudioModelPlaceSchema: z.ZodType<StudioModelPlace> = z.lazy(() =>
 
 export const StudioNameChoicesSchema: z.ZodType<StudioNameChoices> = z.lazy(() =>
   z.object({
-    "kind": z.union([z.literal("variable"), z.literal("dimension"), z.literal("dimensions"), z.literal("coordinates"), z.literal("model_states"), z.literal("model_signals")]),
+    "kind": z.union([z.literal("variable"), z.literal("dimension"), z.literal("dimensions"), z.literal("coordinates"), z.literal("model_states"), z.literal("model_signals"), z.literal("model_wires")]),
     "choices": z.array(StudioChoiceSchema),
   }).strict()
 ) as unknown as z.ZodType<StudioNameChoices>;

@@ -10,7 +10,7 @@ import jax.tree_util as jtu
 
 from feedbax.component_registry import ComponentRegistry
 from feedbax.compiler.graph_schema import _component_port_dimension
-from feedbax.compiler.model_ports import derives_input_width
+from feedbax.compiler.model_ports import ModelRegistryPorts, derives_input_width
 from feedbax.compiler.resolution import GraphParameterResolution
 from feedbax.contracts.acausal import AcausalGraphSpec
 from feedbax.contracts.expression_storage import MAX_AUTHORED_EXPRESSION_TEXT
@@ -18,7 +18,7 @@ from feedbax.contracts.expression_units import UNITS
 from feedbax.contracts.expression_values import (
     DIMENSIONLESS, CallValue, Dimensions, Level, LiteralValue, ScopedValue, SignalSpace, ValueBase, ValueType,
 )
-from feedbax.contracts.graph import ComponentSpec, StudioTaskDataSpec
+from feedbax.contracts.graph import ComponentSpec, GraphSpec, StudioTaskDataSpec
 from feedbax.contracts.model_address import (
     ComponentPortAddress, ComponentPortEnd, FieldElement, InputBoundaryEnd, ModelAddress, OutputBoundaryEnd,
     PortElement, SignalSource, SignalTarget, WireElement,
@@ -37,6 +37,7 @@ class ResolvedSignalLeaf:
     name: str
     _facts: _Facts
     origin: ModelAddress | None
+    prototype_base: ValueBase | None
 
     @property
     def type(self) -> ValueType | None:
@@ -133,7 +134,7 @@ class ModelMeasureScope:
 
 
 def model_signal_paths(
-    model: ModelDocument, signals: Iterable[ResolvedSignalLeaf],
+    model: ModelDocument, signals: Iterable[ResolvedSignalLeaf], *, authority: ModelRegistryPorts | None = None,
 ) -> Iterator[tuple[ResolvedSignalLeaf, tuple[str, ...]]]:
     """Name each signal from its authored owners and port."""
     owners: dict[tuple[str, ...], ModelDocument | CompositeComponent] = {(): model}
@@ -158,6 +159,10 @@ def model_signal_paths(
             if end.component not in owner.interior.components:
                 continue
             prefix = (*prefix, owner.interior.components[end.component].name)
+            if authority is not None:
+                label = _display_port_label(owner, end, end.direction, authority)
+                if label is None:
+                    continue
         elif isinstance(end, OutputBoundaryEnd):
             if scope:
                 prefix = (*prefix, "Outputs")
@@ -167,6 +172,43 @@ def model_signal_paths(
                 prefix = (*prefix, "Inputs")
             label = next((port.name for port in owner.ports.inputs if port.id == end.port), label)
         yield leaf, (*prefix, label, *map(str, leaf.path))
+
+
+def opening_target(graph: GraphSpec, address: ModelAddress) -> tuple[str, str] | None:
+    """Read the compiler wire that drives the authored opening's target input."""
+    if not isinstance(address.element, WireElement):
+        return None
+    for key in address.composites:
+        branch = (graph.subgraphs or {}).get(key)
+        if not isinstance(branch, GraphSpec):
+            return None
+        graph = branch
+    return next(
+        ((wire.target_node, wire.target_port) for wire in graph.wires if wire.id == address.element.id),
+        None,
+    )
+
+
+def model_wire_paths(
+    model: ModelDocument, graph: GraphSpec, authority: ModelRegistryPorts,
+) -> Iterator[tuple[ModelAddress, str]]:
+    """Label each authored causal wire with an independently driven compiled target."""
+    def collect(owner: ModelDocument | CompositeComponent, scope: tuple[str, ...], names: tuple[str, ...]):
+        for key, wire in owner.interior.wires.items():
+            address = ModelAddress(composites=scope, element=WireElement(kind="wire", id=key))
+            if opening_target(graph, address) is None:
+                continue
+            source = _display_port_label(owner, wire.source, "output", authority)
+            target = _display_port_label(owner, wire.target, "input", authority)
+            if source is None or target is None:
+                continue
+            label = f"{_wire_end_label(owner, wire.source, source)} → {_wire_end_label(owner, wire.target, target)}"
+            yield address, " · ".join((*names, label))
+        for key, component in owner.interior.components.items():
+            if isinstance(component, CompositeComponent):
+                yield from collect(component, (*scope, key), (*names, component.name))
+
+    yield from collect(model, (), ())
 
 
 def model_measure_scope(model: ModelDocument, signals: ModelSignalTable) -> ModelMeasureScope:
@@ -416,9 +458,32 @@ class _Incoming:
     label: str | None = None
 
 
-def _wire_end_label(owner: ModelDocument | CompositeComponent, end: SignalSource | SignalTarget, port: _Port) -> str:
+def _display_port_label(
+    owner: ModelDocument | CompositeComponent, end: SignalSource | SignalTarget | ComponentPortAddress,
+    direction: str, authority: ModelRegistryPorts,
+) -> str | None:
+    if isinstance(end, ComponentPortEnd):
+        component = owner.interior.components[end.component]
+        if not isinstance(component, CompositeComponent):
+            if direction not in {"input", "output"}:
+                return None
+            if port := authority.port(component.model_dump(mode="json"), direction, end.port):
+                return port.label
+            return None
+        owner = component
+    elif isinstance(end, InputBoundaryEnd):
+        direction = "input"
+    else:
+        direction = "output"
+    if direction not in {"input", "output"}:
+        return None
+    ports = owner.ports.inputs if direction == "input" else owner.ports.outputs
+    return next((port.name for port in ports if port.id == end.port), None)
+
+
+def _wire_end_label(owner: ModelDocument | CompositeComponent, end: SignalSource | SignalTarget, port: str) -> str:
     card = owner.interior.components[end.component].name if isinstance(end, ComponentPortEnd) else end.owner.title()
-    return f"{card} · {port.name}"
+    return f"{card} · {port}"
 
 
 @dataclass(frozen=True)
@@ -583,7 +648,7 @@ class _Resolve:
             if source is None or target is None:
                 continue
             address = ModelAddress(composites=scope, element=WireElement(kind="wire", id=name))
-            label = f"{_wire_end_label(owner, wire.source, source)} → {_wire_end_label(owner, wire.target, target)}"
+            label = f"{_wire_end_label(owner, wire.source, source.name)} → {_wire_end_label(owner, wire.target, target.name)}"
             self.routes.append(_Route(source, target, address, bool(wire.attachments), label))
 
     def authored_node(self, component) -> ComponentSpec | None:
@@ -775,6 +840,7 @@ class _Resolve:
                     shape = proto.shape if proto.shape is not None else facts.shape
                 leaves.append(ResolvedSignalLeaf(
                     port.address, path, port.name, _Facts(base, shape, facts.dimensions, facts.unit, facts.space), row.origin,
+                    proto.base,
                 ))
             by_port[key] = tuple(leaves)
             claims[key] = {path: local[key, path].facts for path in port.paths}

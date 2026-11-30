@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, replace
 from inspect import Parameter, signature
 from typing import TYPE_CHECKING, Annotated, Literal, get_args, get_origin, get_type_hints
 
-from pydantic import BaseModel, JsonValue
+from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
 
 from feedbax.analysis.operation_inputs import selected_variable_failures
 from feedbax.contracts.base import ValidationFailure
@@ -27,6 +27,7 @@ from feedbax.tasks.registry import PythonTaskInstance
 
 
 if TYPE_CHECKING:
+    from feedbax.compiler.model_ports import ModelRegistryPorts
     from feedbax.compiler.model_signals import ModelSignalTable, ResolvedSignalLeaf
     from feedbax.contracts.model_document import ModelDocument
     from feedbax.execution.trial_execution import TrialExecution
@@ -83,14 +84,14 @@ class RegisteredOperation:
     signal_predicates: Mapping[str, ModelSignalPredicate] = field(default_factory=dict)
 
     def signal_choices(
-        self, setting: str, model: ModelDocument, table: ModelSignalTable,
+        self, setting: str, model: ModelDocument, table: ModelSignalTable, authority: ModelRegistryPorts,
     ) -> tuple[tuple[JsonValue, str], ...]:
         from feedbax.compiler.model_signals import model_signal_paths
 
         predicate = self.signal_predicates.get(setting)
         return tuple(
             (leaf.address.model_dump(mode="json"), " · ".join(path))
-            for leaf, path in model_signal_paths(model, table.leaves)
+            for leaf, path in model_signal_paths(model, table.leaves, authority=authority)
             if predicate is None or predicate(leaf)
         )
 
@@ -235,8 +236,20 @@ class OperationRegistry:
                 for selector in port.selectors.values():
                     if isinstance(selector, CoordinateValues) and selector.coordinate not in port.coordinates:
                         raise TypeError(f"coordinate selector names undeclared coordinate {selector.coordinate!r}")
-            if isinstance(port, ModelPort) and (missing := port.selectors.keys() - model.model_fields.keys()):
-                raise TypeError(f"Model selectors are missing from params: {sorted(missing)}")
+            if isinstance(port, ModelPort):
+                if missing := port.selectors.keys() - model.model_fields.keys():
+                    raise TypeError(f"Model selectors are missing from params: {sorted(missing)}")
+                for setting, choices in port.literal_choices.items():
+                    if port.selectors.get(setting) != "model_signals":
+                        raise TypeError(f"literal choices require a Model-signal selector: {setting!r}")
+                    annotation = model.model_fields[setting].annotation
+                    item = get_args(annotation)[0] if get_origin(annotation) in (tuple, list) else annotation
+                    adapter = TypeAdapter(item)
+                    for choice in choices:
+                        try:
+                            adapter.validate_python(choice.value, strict=True)
+                        except ValidationError as error:
+                            raise TypeError(f"Model selector {setting!r} does not admit {choice.value!r}") from error
             if isinstance(port, TaskPort) and (port.seed_parameter is not None or port.seed_input is not None):
                 if prepared_task is None or prepared_task[0] != name:
                     raise TypeError("a sampling seed requires a sampled Task input")
