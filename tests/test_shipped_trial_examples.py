@@ -183,7 +183,10 @@ def test_each_reader_of_an_omitted_set_signal_gets_a_problem_at_every_use():
     original = campaign()
     assert not original.diagnostics
     producer = next(run for run in original.runs if run.key.step == "kick-check" and run.axis_keys["kick"] == "drift")
-    (field,) = (name for name, descriptor in producer.dataset_port.variables.items() if descriptor.label == "Drift signal test")
+    (field,) = (
+        name for name, descriptor in producer.dataset_port.variables.items()
+        if descriptor.label == "Drift signal test" and name.startswith("/v1/task/output/")
+    )
     analysis = data["documents"]["kick-analysis"]["payload"]
     analysis["operations"]["drift-only"] = analysis["operations"]["aligned"] | {
         "label": "Uses the drift signal", "params": analysis["operations"]["aligned"]["params"] | {"velocity": field, "target": field},
@@ -202,8 +205,8 @@ def test_each_reader_of_an_omitted_set_signal_gets_a_problem_at_every_use():
         "inputs": {"states": {"input": "states"}},
         "table": {"rows": ["trial"], "columns": [{"value": field}, {"value": field, "format": ".2g"}]},
     }
-    analysis["views"]["runtime-trace"] = analysis["views"]["drift-trace"] | {
-        "label": "Reads the recorded variable",
+    analysis["views"]["variable-trace"] = analysis["views"]["drift-trace"] | {
+        "label": "Reads the drift variable",
         "figure": {
             "data": ["states"], "layout": {"panel": {"row": 1, "col": 1}},
             "layers": {"bias": {"mark": "line", "role": "states", "panel": "panel",
@@ -220,8 +223,8 @@ def test_each_reader_of_an_omitted_set_signal_gets_a_problem_at_every_use():
         "payload.views.drift-table.table.columns.1.value",
         "payload.views.drift-trace.figure.layers.drift.encode.y",
         "payload.views.drift-trace.figure.layers.drift.group.0",
+        "payload.views.variable-trace.figure.layers.bias.encode.y",
     ]
-    assert ElementKey(RunKey("default", "kick-analysis", "default"), "runtime-trace") in broken.elements
     for problem in broken.diagnostics:
         assert "Drift signal test" in problem.detail
         assert all(label in problem.detail for label in (
@@ -256,7 +259,10 @@ def test_plan_and_the_worker_name_a_differently_labelled_signal_alike():
     plan = campaign()
     assert not plan.diagnostics, plan.diagnostics
     variables = plan.row(analysis).dataset_inputs["states"].variables
-    (field,) = (name for name, descriptor in variables.items() if descriptor.label == joined)
+    (field,) = (
+        name for name, descriptor in variables.items()
+        if descriptor.label == joined and name.startswith("/v1/task/output/")
+    )
 
     entries["still"] = {"label": "Still test row"}
     table = {"rows": ["trial"], "columns": [{"value": field}]}

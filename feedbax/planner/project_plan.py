@@ -5364,7 +5364,6 @@ class _Compiler:
                 datasets[source.producer] = DatasetStepSource(
                     spec, LabelName(row.key.row, row.label, kind="row"), ports,
                     member_name(self.variants[row.key.variant].steps, row.key.step),
-                    {pointer(("v1", "task", "variable", key)): label for key, label in row.task_variable_labels.items()},
                 )
         (elements, encoded, problems, figures, dataset_inputs, dataset_outputs,
          objective_required, model_selector_choices) = lower_analyze(

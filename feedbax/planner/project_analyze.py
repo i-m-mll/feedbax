@@ -26,7 +26,7 @@ from feedbax.contracts.analysis_document import (
 )
 from feedbax.contracts.base import diagnostic_detail, validation_failures
 from feedbax.contracts.dataset_readers import (
-    DatasetInputNames, DatasetReader, OmittedDatasetField, OperationReads, omitted_field_errors, reader_fields,
+    DatasetInputNames, DatasetReader, OmittedDatasetField, OperationReads, omitted_field_errors,
 )
 from feedbax.contracts.figure_document import (
     STORED_FIGURE_DOCUMENT_SCHEMA_ID,
@@ -42,7 +42,7 @@ from feedbax.contracts.figure_document import (
     VariableBinding,
 )
 from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, replica_coordinate
-from feedbax.contracts.member_stack import MEMBER, OmittedField, joined_label, labelled_members, shared_dataset_port, stack_layout
+from feedbax.contracts.member_stack import MEMBER, OmittedField, labelled_members, shared_dataset_port, stack_layout
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.operation import (
     CoordinateValues, DatasetInputPort, DatasetOutputPort, DatasetPort, ModelPort, ModelSelector, WholeDimensions, carried_coordinates,
@@ -225,7 +225,6 @@ class DatasetStepSource:
     name: LabelName
     ports: Mapping[str, DatasetPort]
     step_label: str
-    field_labels: Mapping[str, str]
 
 
 class _Lowerer:
@@ -403,24 +402,11 @@ class _Lowerer:
             raise _ElementIssue(path, "Selected datasets must use the same dataset schema.")
         entries = self._entries(inputs, path)
         port = self._stack_port(port, inputs, entries, path)
-        undeclared = [labels for binding in inputs for labels in self._undeclared_labels(binding)]
         labels = {
-            name: joined_label(source.get(name) for source in undeclared)
-            for name in dict.fromkeys(name for source in undeclared for name in source)
-        } | {
             name: field.label
             for name, field in (*omitted.items(), *port.variables.items(), *port.coordinates.items()) if field.label
         }
-        return _DatasetInput(
-            inputs, port, entries, omitted, {name: label for name, label in labels.items() if label},
-        )
-
-    def _undeclared_labels(self, binding: PlannedInput) -> Iterable[Mapping[str, str]]:
-        """The labels a member's source gives fields that its port may not declare."""
-        if (element := self._producer(binding)) is not None:
-            return [names.fields for names in element.input_names.values()]
-        source = self.datasets.get(binding.producer) if binding.producer is not None else None
-        return [source.field_labels] if source is not None else []
+        return _DatasetInput(inputs, port, entries, omitted, labels)
 
     def _stack_port(
         self, port: DatasetPort, inputs: tuple[PlannedInput, ...], entries: _Entries, path: str,
@@ -559,19 +545,6 @@ class _Lowerer:
             [binding.member.key for binding in source.bindings],
             self._dataset_input_names(role, source.bindings, source.labels),
         ))
-
-    def _has_unpublished_reads(
-        self, reader: DatasetReader, role: str, source: _DatasetInput,
-    ) -> bool:
-        """Rollout descriptors publish additional fields when the worker has the result."""
-        if not any(
-            binding.producer in self.datasets
-            and isinstance(self.datasets[binding.producer].spec, EvaluationRequestSpec)
-            for binding in source.bindings if binding.producer is not None
-        ):
-            return False
-        fields = source.port.variables.keys() | source.port.coordinates.keys()
-        return any(name not in fields for _, name in reader_fields(reader, role, source.port.dimensions))
 
     def _dataset_input_names(
         self, role: str, bindings: tuple[PlannedInput, ...], fields: Mapping[str, str],
@@ -1008,9 +981,8 @@ class _Lowerer:
         if self._refuse_omitted_reads(name, f"{path}.table", [(table, role, dataset)]):
             return
         try:
-            if not self._has_unpublished_reads(table, role, dataset):
-                stacked = tuple(stack_layout(dataset.entries).dimensions) if dataset.entries else ()
-                validate_table_bindings(table, dataset.port, stacked=stacked)
+            stacked = tuple(stack_layout(dataset.entries).dimensions) if dataset.entries else ()
+            validate_table_bindings(table, dataset.port, stacked=stacked)
         except TableBindingError as error:
             self.problem(f"{path}.table.{error.path}", str(error), name)
             return
@@ -1078,9 +1050,8 @@ class _Lowerer:
                 error.path: error for role, dataset in datasets.items()
                 for error in self._omitted_reads(figure, role, dataset)
             }
-            if not any(self._has_unpublished_reads(figure, role, dataset) for role, dataset in datasets.items()):
-                for error in figure_binding_errors(figure, schemas):
-                    problems.setdefault(error.path, error)
+            for error in figure_binding_errors(figure, schemas):
+                problems.setdefault(error.path, error)
             if problems:
                 for error in problems.values():
                     binding = error.parts if isinstance(error, FigureBindingError) else None

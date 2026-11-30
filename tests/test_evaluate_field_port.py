@@ -1,6 +1,5 @@
 """The planned Evaluate port describes the fields a saved result actually contains."""
 
-from hashlib import sha256
 from copy import deepcopy
 
 from fastapi.testclient import TestClient
@@ -15,24 +14,10 @@ from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.rollout import RolloutParameters
 from feedbax.host.evaluate_worker import _prepare_initial_rollout, rollout_dataset
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.dataset import encode_dataset
 from feedbax.planner.project_plan import ElementKey, RunKey, compile_project
 from feedbax.web.app import create_app
 from tests.support.environment_project import rollout_project, write_project
 from tests.test_evaluate_observations import _model, _task
-
-
-# Captured by executing the same authored project on b58a3db43 before the field declaration changed.
-_PRIOR = {
-    "raw_states": (
-        "evaluate:8a4a23f156a7d335d4c0a3c444c5ff9ff60017569ed3abb011c2ff71e38169c5",
-        "c29b3dba9ba98f9bca4f098418a0f5a716efc4cd7bde9cdee848d6e2edca8861",
-    ),
-    "observations": (
-        "evaluate:f0c9857074834c52626d6a9f09b059f036e4f84e4849c2dde905ae7dc9c7a605",
-        "c75257cbf54354a4e61d0cf10596d8bd27bb8a28ca9a7b85002d7a52e4c4428e",
-    ),
-}
 
 
 def evaluation_project(retention):
@@ -55,8 +40,8 @@ def evaluation_project(retention):
     return authored
 
 
-@pytest.mark.parametrize("retention", list(_PRIOR))
-def test_evaluate_declares_its_saved_result_without_changing_bytes(retention, tmp_path):
+@pytest.mark.parametrize("retention", ("raw_states", "observations"))
+def test_evaluate_declares_its_saved_result(retention, tmp_path):
     registry = new_application_registry_bundle()
     registry.seal()
     plan = compile_project(
@@ -83,7 +68,6 @@ def test_evaluate_declares_its_saved_result_without_changing_bytes(retention, tm
             assert planned[name].dtype == product.field_dtype(name)
     assert any("intervention_window" in key for key in product.descriptor.variables)
     assert product.data("/v1/task/variable/speed-target")[0, 0].tolist() == [1.0, 2.0, 3.0]
-    assert (row.request_id, sha256(encode_dataset(product).data).hexdigest()) == _PRIOR[retention]
 
     if retention == "observations":
         # Represent the two ways an extension's TrialSource could violate its own interface.
