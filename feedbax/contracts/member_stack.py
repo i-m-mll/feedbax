@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import product
 from math import prod
 
@@ -53,12 +53,18 @@ class SharedFields:
 
 
 def joined_label(labels: Iterable[str | None]) -> str | None:
-    """The one label of a field its members may label differently, in member order."""
+    """The label Plan shows for a field its members may label differently, in member order.
+
+    It changes when any member is relabelled, so stacked data never holds it.
+    """
     return " / ".join(dict.fromkeys(label for label in labels if label)) or None
 
 
 def shared_member_fields(members: Sequence[MemberFields]) -> SharedFields:
-    """Match fields on scientific metadata and dimensions whose sizes are available."""
+    """Match fields on scientific metadata and dimensions whose sizes are available.
+
+    A field keeps a label, or any other presentation member, only where every member that holds it agrees.
+    """
     variables: dict[str, FieldDescriptor] = {}
     coordinates: dict[str, FieldDescriptor] = {}
     omitted = {}
@@ -77,34 +83,44 @@ def shared_member_fields(members: Sequence[MemberFields]) -> SharedFields:
             description = tuple(getattr(descriptor, attribute) for attribute in COMPARED_MEMBERS)
             shape = tuple(member.sizes.get(dim) for dim in descriptor.dims)
             groups.setdefault((is_coordinate, description, shape), []).append(index)
-        label = joined_label(descriptor.label for descriptor in held)
+        differing = {
+            attribute: None for attribute in PRESENTATION_MEMBERS
+            if any(getattr(field, attribute) != getattr(held[0], attribute) for field in held[1:])
+        }
         if missing or len(groups) != 1:
+            label = None if "label" in differing else held[0].label
             omitted[name] = OmittedField(label, tuple(missing), tuple(tuple(group) for group in groups.values()))
             continue
         destination = coordinates if name in members[0].coordinates else variables
-        destination[name] = held[0].model_copy(update={
-            attribute: None for attribute in PRESENTATION_MEMBERS
-            if any(getattr(field, attribute) != getattr(held[0], attribute) for field in held[1:])
-        } | {"label": label})
+        destination[name] = held[0].model_copy(update=differing)
     return SharedFields(variables, coordinates, omitted)
 
 
 def shared_dataset_port(ports: Sequence[DatasetPort]) -> tuple[DatasetPort, dict[str, OmittedField]]:
-    """The published fields Plan knows across the selected ports."""
+    """The published fields Plan knows across the selected ports, with the labels it shows for them."""
     if len(ports) == 1:
         return ports[0], {}
     common = shared_member_fields([MemberFields(port.variables, port.coordinates) for port in ports])
+
+    def shown(name: str) -> str | None:
+        fields = (port.variables.get(name) or port.coordinates.get(name) for port in ports)
+        return joined_label(field.label for field in fields if field is not None)
+
+    def labelled(fields: Mapping[str, FieldDescriptor]) -> dict[str, FieldDescriptor]:
+        return {name: field.model_copy(update={"label": shown(name)}) for name, field in fields.items()}
+
     port = DatasetPort(
         schema_ids=tuple(dict.fromkeys(schema for port in ports for schema in port.schema_ids)),
-        variables=common.variables,
-        coordinates=common.coordinates,
+        variables=labelled(common.variables),
+        coordinates=labelled(common.coordinates),
     )
     port = port.model_copy(update={"singleton_dimensions": tuple(
         dim for dim in ports[0].singleton_dimensions
         if dim in port.dimensions and all(dim in other.singleton_dimensions for other in ports[1:])
     )})
     labels = common_coordinate_value_labels(source.value_labels for source in ports)
-    return with_coordinate_value_labels(port, labels), common.omitted
+    omitted = {name: replace(absence, label=shown(name)) for name, absence in common.omitted.items()}
+    return with_coordinate_value_labels(port, labels), omitted
 
 
 def _same(left: SweepCoordinate, right: SweepCoordinate) -> bool:

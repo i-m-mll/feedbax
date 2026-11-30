@@ -124,6 +124,7 @@ def test_stack_reads_shared_values_and_drops_missing_and_differently_shaped_fiel
 
 @pytest.mark.parametrize(("attribute", "values", "kept"), [
     ("label", ("Force", "Load"), True),
+    ("label", ("Force", None), True),
     ("inline_values", ((1.0, 2.0), (3.0, 4.0)), True),
     ("stack_kind", ("axis", None), True),
     ("units", ("N", "kN"), False),
@@ -140,8 +141,7 @@ def test_stack_compares_only_the_scientific_description(attribute, values, kept)
         shared = shared_member_fields([MemberFields({}, {"load": field}) for field in ordered])
         assert ("load" in shared.coordinates, "load" in shared.omitted) == (kept, not kept)
         if kept:
-            expected = " / ".join(field.label for field in ordered) if attribute == "label" else None
-            assert getattr(shared.coordinates["load"], attribute) == expected
+            assert getattr(shared.coordinates["load"], attribute) is None
             continue
         reader = TableDocument(dataset="states", rows=["trial"], columns=[{"value": "load"}])
         names = DatasetInputNames(members={"a": "First run", "b": "Second run"}, fields={"load": "Load"})
@@ -215,12 +215,12 @@ def test_same_condition_models_stack_on_labels_and_share_equal_coordinates():
     data = stack_dataset_members(inputs)
     assert reads == []
     assert data.descriptor.variables["v"].dims == ("model", "mass", "checkpoint", "condition", "trial", "state_time")
-    assert data.descriptor.variables["v"].label == "fast velocity / slow velocity"
+    assert data.descriptor.variables["v"].label is None
     assert data.data("model").tolist() == ["fast", "slow"]
     assert data.data("mass.value").tolist() == [2.0, 1.0]
     assert data.data("source").item() == "conditions"
     assert data.descriptor.coords["trial"].dims == ("trial",)
-    assert data.descriptor.coords["trial"].label == "fast trial / slow trial"
+    assert data.descriptor.coords["trial"].label is None
     assert data.descriptor.coords["condition"].dims == ("mass", "condition")
     assert data.data("condition").tolist() == [["heavy"], ["nominal"]]
     assert data.descriptor.attrs == {"state_lifetime": "trial"}

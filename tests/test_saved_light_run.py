@@ -228,6 +228,99 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_p
         assert new_evaluation["request_id"] == unreadable["request_id"]
 
 
+def test_relabelling_one_member_renames_its_stacked_field_without_changing_results(host, tmp_path, monkeypatch):
+    """A joined label in a request or a product would put results out of date, or change them, on a relabel."""
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv("JAX_ENABLE_X64", "0")
+    definition = report_task_names_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    reach = definition["documents"]["simple-reaches-task"]
+    hold = definition["documents"]["hold-task"] = deepcopy(reach)
+    reach_signal, hold_signal = (task["payload"]["signals"]["target_pos"] for task in (reach, hold))
+    reach_signal["label"], hold_signal["label"] = "Reach target", "Hold target"
+    steps = definition["steps"]
+    del steps["report"], definition["documents"]["targets-report"]
+    steps["hold"] = deepcopy(steps["rollout"]) | {"label": "Hold"}
+    steps["hold"]["inputs"]["task"]["source"]["document"] = "hold-task"
+    steps["plot"]["inputs"]["states"] = [{"step": "rollout"}, {"step": "hold"}]
+    analysis = definition["documents"]["targets-analysis"]["payload"]
+    analysis["operations"] = {"selected": {
+        "operation": "feedbax.select", "label": "Select trials", "inputs": {"dataset": {"input": "states"}},
+        "params": {"dimension": "trial", "selection": {"kind": "position", "from": 0, "to": 1}},
+    }}
+    analysis["views"]["target"]["figure"]["layers"]["target-x"]["group"] = ["member", "trial"]
+    field = "/v1/task/output/target_pos"
+    analysis["views"]["table"] = {
+        "label": "Target values", "inputs": {"states": {"input": "states"}},
+        "table": {"rows": ["source", "condition", "trial", "transition", "xy"], "columns": [{"value": field}]},
+    }
+    path = "/api/projects/stack"
+    folders = ProjectFolderService(tmp_path)
+    _save_project(folders, "stack", Project.model_validate(definition))
+    plot = {"variant": "default", "step": "plot", "row": "default"}
+    store = ImmutableArtifactBlobProvider(tmp_path / "stack" / "results")
+
+    def succeeded(job_ids):
+        for job_id in job_ids:
+            job = wait_until(lambda: (
+                observed if (observed := job_row(host, job_id)) and observed["outcome"] is not None else None
+            ))
+            assert job["state"] == "succeeded", job["outcome"]
+
+    def products(elements):
+        return {
+            name: {
+                role: [(item.content, item.descriptor) for item in items]
+                for role, items in SuccessView(store).read_attempt(request["result"]["job_id"]).receipt.products.items()
+            }
+            for name, request in elements.items()
+        }
+
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        def current():
+            revision = client.get(path).json()["revision"]
+            response = client.get(f"{path}/train-runs", params={"revision": revision, "window_map": True})
+            assert response.status_code == 200, response.text
+            window = response.json()["window_map"]
+            assert not window["problems"], window["problems"]
+            elements = {element["name"]: element["requests"][0] for element in window["analysis_elements"]}
+            assert elements.keys() == {"selected", "target", "table"}
+            return revision, window, elements
+
+        def heading(elements):
+            response = client.get(elements["table"]["result"]["products"]["table"])
+            assert response.status_code == 200, response.text
+            (column,) = response.json()["columns"]
+            return column["header"]
+
+        revision, _, _ = current()
+        submitted = client.post(f"{path}/train-runs", json={
+            "revision": revision, "token": token("stack"),
+            "run_keys": [plot | {"step": step} for step in ("rollout", "hold", "plot")],
+        })
+        assert submitted.status_code == 202, submitted.text
+        succeeded(item["job_id"] for item in submitted.json()["items"])
+        _, _, before = current()
+        assert heading(before).startswith(f"{reach_signal['label']} / {hold_signal['label']}")
+        stored = products(before)
+
+        hold_signal["label"] = "Held position"
+        _save_project(folders, "stack", Project.model_validate(definition))
+        _, window, relabelled = current()
+        assert heading(relabelled).startswith(f"{reach_signal['label']} / {hold_signal['label']}")
+        assert {row["status"] for row in (*window["evaluations"], *relabelled.values())} == {"succeeded"}
+        assert {name: (item["request_id"], item["result"]["job_id"]) for name, item in relabelled.items()} == {
+            name: (item["request_id"], item["result"]["job_id"]) for name, item in before.items()
+        }
+
+        assert main(["run", str(tmp_path / "stack"), "plot"]) == 0
+        started = {job["id"] for job in host.jobs()} - {item["job_id"] for item in submitted.json()["items"]}
+        succeeded(started)
+        _, _, rerun = current()
+        assert all(rerun[name]["result"]["job_id"] != before[name]["result"]["job_id"] for name in before)
+        assert products(rerun) == stored
+
+
 def _saved_light_definition(*, paired=False):
     project = _report_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     evaluation = managed_evaluation_definition()
