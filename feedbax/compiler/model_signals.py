@@ -400,9 +400,23 @@ class _Incoming:
     label: str | None = None
 
 
-def _wire_end_label(owner: ModelDocument | CompositeComponent, end: SignalSource | SignalTarget, port: _Port) -> str:
-    card = owner.interior.components[end.component].name if isinstance(end, ComponentPortEnd) else end.owner.title()
-    return f"{card} · {port.name}"
+def _wire_end_label(owner: ModelDocument | CompositeComponent, end: SignalSource | SignalTarget) -> str:
+    if isinstance(end, ComponentPortEnd):
+        component = owner.interior.components[end.component]
+        if isinstance(component, CompositeComponent):
+            declarations = (*component.ports.inputs, *component.ports.outputs)
+            port = next(item.name for item in declarations if item.id == end.port)
+        else:
+            port = end.port
+        return f"{component.name} · {port}"
+    declarations = owner.ports.inputs if end.owner == "inputs" else owner.ports.outputs
+    return f"{end.owner.title()} · {next(item.name for item in declarations if item.id == end.port)}"
+
+
+def wire_label(owner: ModelDocument | CompositeComponent, wire_id: str) -> str:
+    """The label Studio shows for a wire: its source and target, each as card · port."""
+    wire = owner.interior.wires[wire_id]
+    return f"{_wire_end_label(owner, wire.source)} → {_wire_end_label(owner, wire.target)}"
 
 
 @dataclass(frozen=True)
@@ -567,7 +581,7 @@ class _Resolve:
             if source is None or target is None:
                 continue
             address = ModelAddress(composites=scope, element=WireElement(kind="wire", id=name))
-            label = f"{_wire_end_label(owner, wire.source, source)} → {_wire_end_label(owner, wire.target, target)}"
+            label = wire_label(owner, name)
             self.routes.append(_Route(source, target, address, bool(wire.attachments), label))
 
     def authored_node(self, component) -> ComponentSpec | None:

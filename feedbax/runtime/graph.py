@@ -48,26 +48,30 @@ _ResetInputLookup = Callable[[str], PyTree]
 class InitialOrderError(ValueError):
     """Delay Initials that cannot be evaluated at trial start.
 
-    ``delays`` holds the ``(model_wire_id, model_delay_id)`` of each Delay involved, the first being the one
-    whose Initial source takes the Problem.
+    ``delays`` holds the ``(composites, model_wire_id, model_delay_id)`` of each Delay involved, the first being
+    the one whose Initial source takes the Problem.
     """
 
-    def __init__(self, message: str, delays: tuple[tuple[str, str], ...]):
+    def __init__(self, message: str, delays: tuple[tuple[tuple[str, ...], str, str], ...]):
         super().__init__(message)
         self.delays = delays
 
+    def within(self, composite: str) -> "InitialOrderError":
+        """The same refusal, raised from the graph that holds ``composite``."""
+        return InitialOrderError(str(self), tuple(((composite, *scope), wire, delay) for scope, wire, delay in self.delays))
 
-def _delay_identity(wire: "Wire") -> tuple[str, str] | None:
+
+def _delay_identity(wire: "Wire") -> tuple[tuple[str, ...], str, str] | None:
     initializer = wire.recurrent_initializer or {}
     if "model_delay_id" in initializer:
-        return initializer["model_wire_id"], initializer["model_delay_id"]
+        return (), initializer["model_wire_id"], initializer["model_delay_id"]
     return None
 
 
 def _delay_name(wire: "Wire") -> str:
     identity = _delay_identity(wire)
     if identity is not None:
-        return f"Delay {identity[1]!r} on wire {identity[0]!r}"
+        return f"Delay {identity[2]!r} on wire {identity[1]!r}"
     return f"recurrent edge {wire.source_node}.{wire.source_port} -> {wire.target_node}.{wire.target_port}"
 
 

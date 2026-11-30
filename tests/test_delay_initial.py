@@ -143,10 +143,11 @@ def test_delay_initial_receives_trial_context_and_trains_encoder(initial, nested
         assert not np.array_equal(updated, encoder.weight)
 
 
-def test_initials_reading_each_other_are_one_problem_naming_both_delays():
-    document = _model(_ENCODED, nested=False).model_dump(mode="json")
-    interior = document["interior"]
-    interior["components"]["mixer"] = {"kind": "leaf", "name": "Mixer", "type": "feedbax.Linear", "fields": {"output_size": 2}}
+@pytest.mark.parametrize("nested", [False, True], ids=["root", "composite"])
+def test_initials_reading_each_other_are_one_problem_naming_both_delays(nested):
+    document = _model(_ENCODED, nested=nested).model_dump(mode="json")
+    interior = document["interior"]["components"]["core"]["interior"] if nested else document["interior"]
+    interior["components"]["mixer"] = {"kind": "leaf", "name": "Scrambler", "type": "feedbax.Linear", "fields": {"output_size": 2}}
     del interior["wires"]["context"]
     interior["wires"] |= {
         "mix": _wire(_end("cell", "hidden"), _end("mixer", "input")),
@@ -162,5 +163,8 @@ def test_initials_reading_each_other_are_one_problem_naming_both_delays():
     )
     assert isinstance(result, tuple) and len(result) == 1, result
     problem, = result
-    assert problem.model_address.element.path == ("initial_source",)
-    assert "'lag'" in problem.reason and "'echo'" in problem.reason
+    address = problem.model_address
+    assert address.composites == (("core",) if nested else ())
+    assert address.element.path == ("initial_source",) and address.element.parent.id in {"lag", "echo"}
+    assert "Scrambler" in problem.reason and "Cell" in problem.reason
+    assert "lag" not in problem.reason and "echo" not in problem.reason

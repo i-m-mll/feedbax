@@ -22,7 +22,9 @@ from feedbax.compiler.model_document import (
 )
 from feedbax.compiler.model_document import declared_model_input_prototypes as declared_model_input_prototypes
 from feedbax.compiler.model_reset import ModelResetField
-from feedbax.compiler.model_signals import ModelMeasureScope, ResolvedSignalLeaf, boundary_signal_port, model_measure_scope
+from feedbax.compiler.model_signals import (
+    ModelMeasureScope, ResolvedSignalLeaf, boundary_signal_port, model_measure_scope, wire_label,
+)
 from feedbax.compiler.resolution import ParameterResolutionError, ParameterResolutionErrors
 from feedbax.contracts.retained_state import RetainedStateField
 from feedbax.contracts.graph import GraphSpec
@@ -72,6 +74,7 @@ class ResolvedTrialExecution:
     task_source: TaskDocument | PythonTaskSelection
     signal_scope: ModelMeasureScope
     retained_state_fields: tuple[RetainedStateField, ...]
+    model: ModelDocument
 
     def realize(
         self,
@@ -84,7 +87,7 @@ class ResolvedTrialExecution:
                 self.graph, initialization_key=initialization_key, artifact_provider=artifact_provider,
             )
         except GraphCompilationError as error:
-            return _graph_problems(error)
+            return _graph_problems(error, self.model)
         return PreparedTrialExecution(
             executable, self.execution, self.objective, self.lowered, self.task_source, self.graph, self.signal_scope,
         )
@@ -572,7 +575,7 @@ def resolve_trial_execution(
     except ModelCompilationProblem as error:
         return model_compilation_problems(error)
     except GraphCompilationError as error:
-        return _graph_problems(error)
+        return _graph_problems(error, model)
     task_reads = tuple(
         TrialModelOutput(name.id, leaf.name, leaf.path, name.type)
         for name in compiled_task.interface.model_outputs
@@ -589,6 +592,7 @@ def resolve_trial_execution(
         pairing.task_source,
         signal_scope,
         interface.retained_state_fields,
+        model,
     )
 
 
@@ -604,17 +608,19 @@ def model_compilation_problems(error: ModelCompilationProblem) -> tuple[Problem,
     )
 
 
-def _graph_problems(error: GraphCompilationError) -> tuple[Problem, ...]:
+def _graph_problems(error: GraphCompilationError, model: ModelDocument) -> tuple[Problem, ...]:
     if isinstance(error.__cause__, InitialOrderError) and error.__cause__.delays:
-        wire, delay = error.__cause__.delays[0]
+        delays = error.__cause__.delays
+        labels = " and ".join(f"the Delay on {_wire_label(model, scope, wire)}" for scope, wire, _ in delays)
+        scope, wire, delay = delays[0]
         address = ModelAddress.model_validate({
-            "composites": [],
+            "composites": list(scope),
             "element": {"kind": "field", "path": ["initial_source"], "parent": {
                 "kind": "attachment", "parent": {"kind": "wire", "id": wire}, "id": delay,
             }},
         })
         return (Problem(
-            code=ProblemCode.STRUCTURE, reason=str(error.__cause__),
+            code=ProblemCode.STRUCTURE, reason=f"The Initials of {labels} read each other's first values.",
             path=("model", *address.stored_path()), model_address=address,
         ),)
     return tuple(
@@ -625,3 +631,10 @@ def _graph_problems(error: GraphCompilationError) -> tuple[Problem, ...]:
         )
         for item in error.record.diagnostics
     )
+
+
+def _wire_label(model: ModelDocument, scope: tuple[str, ...], wire: str) -> str:
+    owner = model
+    for composite in scope:
+        owner = owner.interior.components[composite]
+    return wire_label(owner, wire)
