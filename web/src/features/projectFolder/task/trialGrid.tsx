@@ -104,7 +104,7 @@ function grid(view: TrialView, task: StoredTaskDocument, types: readonly StudioN
     return {
       id: key, name: signal.label, type, valueType: signal.type, cells,
       absent: projected(view, ['signals', key, 'absent'],
-        { id: `absent:${key}`, label: studioName('absent'), commit, name: signal.label }),
+        { id: `absent:${key}`, ...studioLabel('absent'), commit, name: signal.label }),
     };
   });
   const repeats = Object.entries(task.repeats ?? {}).map(([key, repeat]): TaskRepeat => ({
