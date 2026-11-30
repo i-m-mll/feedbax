@@ -170,6 +170,9 @@ def _ports(registry: ComponentRegistry, component_type: str, params: dict[str, A
     return list(layout.input_ports), list(layout.output_ports)
 
 
+_RANDOM_SAMPLE_FAMILIES = {"low": "uniform", "high": "uniform", "probability": "bernoulli"}
+
+
 def _contextualize_params(
     component_type: str,
     param_name: str | None,
@@ -201,6 +204,8 @@ def _contextualize_params(
         params.pop("n_steps", None)
     elif component_type == "feedbax.DelayedReaches" and param_name == "move_epochs":
         params["hold_epochs"] = [0]
+    elif component_type == "feedbax.RandomSample" and param_name in _RANDOM_SAMPLE_FAMILIES:
+        params["family"] = _RANDOM_SAMPLE_FAMILIES[param_name]
     elif component_type == "feedbax.DynamicsMatrixPerturb":
         params.setdefault("mass", 1.0)
     elif (
@@ -315,6 +320,7 @@ def test_registered_buildable_component_param_round_trips(
 
         if param_name is not None and (
             (component_type, param_name) == ("feedbax.DelayedReaches", "move_epochs")
+            or component_type == "feedbax.RandomSample"
             or (
                 component_type in _SHAPED_SIGNAL_TYPES
                 and param_name in {"input_shape", "input_dtype"}
