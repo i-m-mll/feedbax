@@ -33,10 +33,10 @@ def _shared_values(groups: Iterable[Mapping[str, Mapping[str, str]]]) -> dict[st
     return result
 
 
-def figure_task_names(
-    row: Callable[[RunKey], PlannedRow | None], figures: Iterable[PlannedElement],
-) -> dict[str, FigureTaskNames]:
-    """Resolve current names by data role, following Analyze elements to their Evaluate rows."""
+def source_task_names(
+    row: Callable[[RunKey], PlannedRow | None],
+) -> Callable[[RunKey | ElementKey | None], FigureTaskNames]:
+    """The current Task names of a dataset source, following Analyze elements to their Evaluate rows."""
     def element(key: ElementKey) -> PlannedElement:
         run = row(key.run)
         assert isinstance(run, PlannedAnalyzeRun)
@@ -46,15 +46,10 @@ def figure_task_names(
     def source_names(key: RunKey | ElementKey | None) -> FigureTaskNames:
         if isinstance(key, ElementKey):
             source = element(key)
-            sources = [
+            return shared_task_names(
                 source_names(binding.element or binding.producer)
                 for bindings in source.inputs.values() for binding in bindings
                 if isinstance(binding.member.reference, ProductRef)
-            ]
-            return FigureTaskNames(
-                axes=_shared(source.axes for source in sources),
-                variables=_shared(source.variables for source in sources),
-                coordinates=_shared_values(source.coordinates for source in sources),
             )
         if key is not None and isinstance(run := row(key), PlannedRun) and run.dataset_port is not None:
             return FigureTaskNames(axes={
@@ -62,6 +57,25 @@ def figure_task_names(
                 if name.startswith("/v1/task/output/") and field.label is not None
             }, variables=dict(run.task_variable_labels), coordinates=run.trial_value_names)
         return FigureTaskNames(variables={})
+
+    return source_names
+
+
+def shared_task_names(sources: Iterable[FigureTaskNames]) -> FigureTaskNames:
+    """The names every one of ``sources`` gives alike."""
+    sources = tuple(sources)
+    return FigureTaskNames(
+        axes=_shared(source.axes for source in sources),
+        variables=_shared(source.variables for source in sources),
+        coordinates=_shared_values(source.coordinates for source in sources),
+    )
+
+
+def figure_task_names(
+    row: Callable[[RunKey], PlannedRow | None], figures: Iterable[PlannedElement],
+) -> dict[str, FigureTaskNames]:
+    """Resolve current names by data role, following Analyze elements to their Evaluate rows."""
+    source_names = source_task_names(row)
 
     roles: dict[str, list[FigureTaskNames]] = {}
     for figure in figures:
@@ -81,14 +95,7 @@ def figure_task_names(
                             axes[name] = f"{label} ({field.units})" if field.units and field.units != "1" else label
                 names.append(task.model_copy(update={"axes": axes}))
 
-    return {
-        role: FigureTaskNames(
-            axes=_shared(source.axes for source in sources),
-            variables=_shared(source.variables for source in sources),
-            coordinates=_shared_values(source.coordinates for source in sources),
-        )
-        for role, sources in roles.items()
-    }
+    return {role: shared_task_names(sources) for role, sources in roles.items()}
 
 
 def _figure_source_port(row: Callable[[RunKey], PlannedRow | None], binding: PlannedInput) -> DatasetPort | None:
