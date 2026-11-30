@@ -9,7 +9,7 @@ from feedbax.contracts.base import StrictModel
 from feedbax.contracts.dataset import DimensionSize, Name
 from feedbax.contracts.figure_document import ContinuousPalette, OrdinalPalette, StoredFigureDocument, StoredFigureLayer
 from feedbax.contracts.jobs import StudioProjectWindowMapProblem, StudioSavedTrainKey
-from feedbax.contracts.operation import DatasetOutputPort, DatasetPort, OperationDefinition
+from feedbax.contracts.operation import DatasetOutputPort, DatasetPort, OperationDefinition, SelectorSetting
 from feedbax.contracts.project import DocumentEdit, Pointer, Sha256
 from feedbax.contracts.project_inputs import DocumentInputReference, NonemptyText, ProjectName, StepReference
 from feedbax.contracts.stored_members import StoredMemberKey
@@ -161,7 +161,7 @@ class StudioDependentChoices(StrictModel):
     """The choices available for each name accepted by another setting."""
 
     kind: Literal["by_setting"]
-    setting: Name
+    setting: SelectorSetting
     by_value: dict[Name, StudioDirectSettingChoices]
 
 
@@ -190,7 +190,7 @@ class StudioAnalyzeAuthoring(StrictModel):
     by receiving element and role."""
     input_names: dict[ProjectName, NonemptyText] = Field(default_factory=dict)
     """Each declared input's name: what the step binds it to, or its kind while it is unbound."""
-    choices: dict[ProjectName, dict[Name, StudioSettingChoices]] = Field(default_factory=dict)
+    choices: dict[ProjectName, dict[SelectorSetting, StudioSettingChoices]] = Field(default_factory=dict)
     """Each operation element's choices for the settings its dataset inputs declare, from its planned input ports."""
     figure: StoredFigureDocument
     figure_values: dict[ProjectName, StudioAnalyzeFigureValues]

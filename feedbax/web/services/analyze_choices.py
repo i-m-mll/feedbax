@@ -56,7 +56,7 @@ def setting_choices(
             bound[role] = (expected, port)
             choices.update(_port_choices(registered, expected, port, models))
         for expected, port in bound.values():
-            for name, selector in expected.selectors.items():
+            for setting, selector in expected.selectors.items():
                 if not isinstance(selector, DependentDatasetSelector):
                     continue
                 role, kind = registered.named_settings[selector.setting]
@@ -65,8 +65,8 @@ def setting_choices(
                     names = tuple(choice.value for choice in direct.choices if isinstance(choice.value, str))
                 else:
                     names = tuple(named_fields(bound[role][1], kind)) if role in bound else ()
-                predicate = registered.choice_predicates[name]
-                choices[name] = StudioDependentChoices(kind="by_setting", setting=selector.setting, by_value={
+                predicate = registered.choice_predicates[setting]
+                choices[setting] = StudioDependentChoices(kind="by_setting", setting=selector.setting, by_value={
                     value: _selector_choices(selector.selector, port, lambda field: predicate(value, field))
                     for value in names
                 })
