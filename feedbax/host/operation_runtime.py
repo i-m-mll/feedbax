@@ -13,7 +13,7 @@ from feedbax.contracts.model_input import (
     InitialModelSource,
     read_document_input,
 )
-from feedbax.contracts.operation import DatasetPort, ModelPort, TaskPort
+from feedbax.contracts.operation import DatasetInputPort, ModelPort, TaskPort
 from feedbax.contracts.objective_document import ObjectiveDocument
 from feedbax.contracts.retained_state import STATE_FIELD, state_field_components
 from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
@@ -25,6 +25,7 @@ from feedbax.analysis.operation_inputs import (
     sample_operation_task,
     verify_dataset,
 )
+from feedbax.analysis.selector_settings import selected_coordinates
 from feedbax.dataset_replicates import replicate_ids, select_replicate, stack_replicates
 from feedbax.tasks.document import PendingTrial
 from feedbax.tasks.registry import resolve_python_task_instance
@@ -162,7 +163,7 @@ def run_operation(
     mapped = {}
     for role, dataset in datasets.items():
         port = definition.inputs[role]
-        assert isinstance(port, DatasetPort)
+        assert isinstance(port, DatasetInputPort)
         if port.uses_replicate_axis or (coordinates := replicate_ids(dataset)) is None:
             verify_dataset(dataset, port, parameters)
             continue
@@ -173,16 +174,18 @@ def run_operation(
         mapped[role] = {key: position for position, key in enumerate(coordinates)}
 
     ((output_role, output),) = definition.outputs.items()
+    choices = parameters.model_dump(mode="json", by_alias=True) if operation.value.setting_paths else {}
 
     def execute(inputs) -> Dataset:
         ports = {}
         for name, value in inputs.items():
             if isinstance(value, Dataset):
                 port = definition.inputs[name]
-                assert isinstance(port, DatasetPort)
+                assert isinstance(port, DatasetInputPort)
                 selected = (getattr(parameters, setting) for setting in port.selected_variables
                             if port.schema_ids == "any" or setting in operation.value.variable_refusals)
-                ports[name] = dataset_port(value, selected=selected)
+                coordinates = selected_coordinates(port, choices, operation.value.setting_paths) if choices else ()
+                ports[name] = dataset_port(value, selected=selected, selected_coordinates=coordinates)
         fitted = operation.value.resolve_output(ports, parameters)
         if isinstance(fitted, tuple):
             raise OperationParametersInvalid(fitted)
@@ -226,14 +229,15 @@ def run_operation(
             expected = state_field_components(pair.retained_state.fields)
             if tuple(result.data(STATE_FIELD).tolist()) != expected:
                 raise ValueError("The delivered state coordinate differs from the resolved Model layout.")
-        verify_dataset(result, fitted)
+        verify_dataset(result, fitted, check_dtypes=True)
         if operation.value.output_resolver is not None:
             actual = dataset_port(result)
             for provided, expected in ((actual.variables, fitted.variables), (actual.coordinates, fitted.coordinates)):
                 if output.schema_ids == "input" and provided.keys() != expected.keys():
                     raise ValueError("The operation's restricted output must preserve its input fields.")
                 for name, field in expected.items():
-                    if provided[name].model_dump(exclude={"inline_values"}) != field.model_dump(exclude={"inline_values"}):
+                    properties = {"inline_values", "dtype"}
+                    if provided[name].model_dump(exclude=properties) != field.model_dump(exclude=properties):
                         raise ValueError(f"Operation output field {name!r} does not match its resolved port")
                     if output.schema_ids == "input" and field.inline_values is not None and (
                         provided[name].inline_values != field.inline_values
@@ -249,7 +253,7 @@ def run_operation(
         for role, positions in mapped.items():
             dataset = select_replicate(datasets[role], positions[key])
             port = definition.inputs[role]
-            assert isinstance(port, DatasetPort)
+            assert isinstance(port, DatasetInputPort)
             verify_dataset(dataset, port, parameters)
             inputs[role] = dataset
         if model is not None:
