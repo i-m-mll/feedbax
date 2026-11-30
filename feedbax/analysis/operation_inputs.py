@@ -7,11 +7,10 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import jax
-import numpy as np
 
 from feedbax.contracts.base import ValidationFailure
 from feedbax.contracts.model_input import DocumentInput, TaskInputSource
-from feedbax.contracts.dataset import FieldDescriptor
+from feedbax.contracts.dataset import FieldDType, FieldDescriptor
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort
 from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
 from feedbax.dataset import Dataset
@@ -70,21 +69,23 @@ class OperationParametersInvalid(ValueError):
         super().__init__("\n".join(f"{failure.path('params')}: {failure.message}" for failure in failures))
 
 
-def dataset_port(dataset: Dataset, *, selected: Iterable[str] = ()) -> DatasetPort:
+def dataset_port(
+    dataset: Dataset, *, selected: Iterable[str] = (), selected_coordinates: Iterable[str] = (),
+) -> DatasetPort:
     descriptor = dataset.descriptor
-    variables = dict(descriptor.variables)
-    for name in selected:
-        field = variables.get(name)
-        if field is not None:
-            index = tuple(0 if descriptor.dimensions[dim] else slice(None) for dim in field.dims)
-            dtype = dataset.data(name, index).dtype
-            kind = next((kind for type_, kind in (
-                (np.floating, "float"), (np.integer, "int"), (np.complexfloating, "complex"), (np.bool_, "bool"),
-            ) if jax.dtypes.issubdtype(dtype, type_)), "text")
-            variables[name] = field.model_copy(update={"dtype": kind})
+
+    def concrete(fields: Mapping[str, FieldDescriptor], names: Iterable[str]) -> dict[str, FieldDescriptor]:
+        result = dict(fields)
+        for name in names:
+            field = fields.get(name)
+            if field is not None:
+                result[name] = field.model_copy(update={"dtype": dataset.field_dtype(name)})
+        return result
+
     return DatasetPort(
         schema_ids=(descriptor.schema_id or descriptor.schema_version,),
-        variables=variables, coordinates=descriptor.coords,
+        variables=concrete(descriptor.variables, selected),
+        coordinates=concrete(descriptor.coords, selected_coordinates),
         singleton_dimensions=tuple(name for name, size in descriptor.dimensions.items() if size == 1),
     )
 
@@ -112,8 +113,15 @@ def selected_variable_failures(
     return tuple(failures)
 
 
+def require_dtype(dataset: Dataset, name: str, expected: FieldDType | None) -> None:
+    if expected is not None:
+        actual = dataset.field_dtype(name)
+        if actual is not None and actual != expected:
+            raise ValueError(f"Dataset field {name!r} requires dtype {expected!r}, got {actual!r}.")
+
+
 def verify_dataset(
-    dataset: Dataset, port: DatasetPort, parameters: BaseModel | None = None,
+    dataset: Dataset, port: DatasetPort, parameters: BaseModel | None = None, *, check_dtypes: bool = False,
 ) -> tuple[str, ...]:
     """Check a dataset against a port and return the stacking dimensions in front of its declared fields.
 
@@ -136,6 +144,9 @@ def verify_dataset(
         dims = _leading(name, descriptor.coords.get(name), field)
         if [dim for dim in stacking if dim in dims] != list(dims):
             raise ValueError(f"Dataset coordinate {name!r} is stacked on {dims}, outside {stacking}.")
+    if check_dtypes:
+        for name, field in (variables | port.coordinates).items():
+            require_dtype(dataset, name, field.dtype)
     return stacking
 
 
