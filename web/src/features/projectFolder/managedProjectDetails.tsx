@@ -6,7 +6,7 @@ import { fetchSavedEvaluationReplay } from '@/api/jobs';
 import type { MapDocumentScope } from '@/components/pipeline/StudioPipelineMap';
 import { CanvasStrip } from '@/components/canvas/CanvasStrip';
 import { canvasViewportCommands } from '@/components/canvas/StudioCanvas';
-import { SceneCanvas, SceneDrawer, SceneElementInspector, SceneLayers, SceneTools, sceneContents, type SceneAxes, type SceneMarking, type SceneRelate } from '@/components/scene/SceneRegion';
+import { SceneAxesToggle, SceneCanvas, SceneDrawer, SceneElementInspector, SceneLayers, SceneTools, sceneContents, type SceneAxes, type SceneMarking, type SceneRelate } from '@/components/scene/SceneRegion';
 import { recordedStates, trialScene, type SceneTrial, type StateValues } from '@/components/scene/trialScene';
 import { emptyScene, fittedCamera, sceneElements, zoomScene, type Scene, type SceneCamera, type SceneLayer, type SceneTool, type SceneView } from '@/components/scene/sceneView';
 import { useSceneGeometry } from '@/components/scene/useSceneGeometry';
@@ -301,14 +301,14 @@ function useSceneDetail({ editor, activeView, sceneTrial, checkpoints, elements,
         if (next.has(layer)) next.delete(layer);
         else next.add(layer);
         setLayers({ scope: sceneScope, value: next });
-      }} /></>}>
+      }} /><SceneAxesToggle axes={sceneAxes} /></>}>
       <div className="min-h-0 flex-1">
         <SceneCanvas view={view} camera={camera} onCameraChange={onCameraChange} hiddenLayers={hiddenLayers} fitToSlot tool={tool} axes={sceneAxes.shown}
           onRelate={relate} {...selection} />
       </div>
     </CanvasStrip> : null,
     drawer: (scene || checkpoints) && <SceneDrawer sections={drawerSections} scene={scene ?? emptyScene} checkpoints={checkpoints}
-      selected={selection.selected} onSelect={selection.onSelect} marking={marking} axes={sceneAxes} />,
+      selected={selection.selected} onSelect={selection.onSelect} marking={marking} />,
     inspector: scene && selection.selected ? <SceneElementInspector scene={scene} selected={selection.selected} /> : null,
   };
 }

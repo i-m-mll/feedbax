@@ -47,7 +47,7 @@ describe('Scene regions', () => {
           <SceneLayers layers={sceneContents(view).layers} hidden={hidden} onToggle={(layer) => setHidden(new Set([layer]))} />
           <SceneCanvas view={view} selected={selected} onSelect={onSelect}
             camera={camera} onCameraChange={onCameraChange} hiddenLayers={hidden} axes />
-          <SceneDrawer sections={sections} scene={scene} selected={selected} onSelect={onSelect} axes={{ shown: true, show: () => {} }} />
+          <SceneDrawer sections={sections} scene={scene} selected={selected} onSelect={onSelect} />
           <SceneElementInspector scene={scene} selected={selected} />
         </>
       );
