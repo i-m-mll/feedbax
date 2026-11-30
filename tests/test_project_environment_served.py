@@ -9,7 +9,7 @@ import signal
 import socket
 import subprocess
 import sys
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
@@ -63,15 +63,19 @@ class _Studio:
                 status[row["key"]["step"]].add(row["status"])
         return status
 
-    def run(self, *steps: str) -> dict[str, set[str]]:
+    def run(self, *steps: str, start_trains: tuple[str, ...] = ()) -> dict[str, set[str]]:
         revision, window = self.window()
         body = json.dumps({
             "revision": revision, "token": f"served-{os.getpid()}-{'-'.join(steps)}",
             "run_keys": [row["key"] for row in window["rows"] if row["key"]["step"] in steps],
+            "start_trains": [row["key"] for row in window["rows"] if row["key"]["step"] in start_trains],
         }).encode()
-        with urlopen(Request(f"{self.project}/train-runs", data=body, headers={"content-type": "application/json"}),
-                     timeout=HANG_SECONDS) as response:
-            assert response.status == 202
+        try:
+            with urlopen(Request(f"{self.project}/train-runs", data=body, headers={"content-type": "application/json"}),
+                         timeout=HANG_SECONDS) as response:
+                assert response.status == 202
+        except HTTPError as error:
+            raise AssertionError(error.read().decode()) from error
         return wait_until(lambda: self.settled(steps))
 
     def settled(self, steps: tuple[str, ...]) -> dict[str, set[str]] | None:
@@ -138,7 +142,7 @@ def test_studio_opened_on_a_uv_project_runs_its_package(tmp_path):
                           .replace("def speed(", "def speed_again("))
         (folder / "steps" / "again.json").write_text(json.dumps(analysis_step(f"{OPERATION}_again", "evaluate")))
         wait_until(lambda: studio.plans("again"))
-        assert studio.run("again") == {"again": {"succeeded"}}
+        assert studio.run("again", start_trains=("train",)) == {"again": {"succeeded"}}
         assert host.ping()["pid"] == host_pid
 
         edited = source.read_text()
