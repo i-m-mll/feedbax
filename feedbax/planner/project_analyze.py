@@ -8,7 +8,7 @@ from graphlib import CycleError, TopologicalSorter
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from pydantic import JsonValue, ValidationError
+from pydantic import BaseModel, JsonValue, ValidationError
 
 from feedbax.analysis.operation_inputs import OperationParametersInvalid
 from feedbax.application.stored_regions import compose_document
@@ -40,6 +40,7 @@ from feedbax.contracts.figure_document import (
 )
 from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, replica_coordinate
 from feedbax.contracts.member_stack import MEMBER, labelled_members, stack_layout
+from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.operation import (
     CoordinateValues, DatasetInputPort, DatasetOutputPort, DatasetPort, ModelPort, WholeDimensions, carried_coordinates,
     common_coordinate_value_labels, operation_input_port, require_dataset_fields, require_dataset_port,
@@ -154,6 +155,9 @@ class _ElementIssue(ValueError):
 type _Entries = tuple[SweepInputMember, ...]
 type _TaskTrialFields = Callable[[str, PlannedInput, PlannedInput, str], tuple[dict[str, FieldDescriptor], TrialValueNames]]
 type _ModelStateField = Callable[[str, PlannedInput, PlannedInput, str], tuple[FieldDescriptor, dict[str, str]]]
+type _ModelSignalChoices = Callable[
+    [str, PlannedInput | None, PlannedInput, RegisteredOperation, str], tuple[tuple[JsonValue, str], ...]
+]
 type ModelSelectorChoices = dict[str, dict[str, tuple[tuple[JsonValue, str], ...]]]
 
 
@@ -253,6 +257,7 @@ class _Lowerer:
         figure_templates: FigureTemplateRegistry | None,
         task_trial_fields: _TaskTrialFields,
         model_state_field: _ModelStateField,
+        model_signal_choices: _ModelSignalChoices,
         objective_bound: bool,
     ):
         self.key = key
@@ -270,6 +275,7 @@ class _Lowerer:
         self.objective_required = False
         self.task_trial_fields = task_trial_fields
         self.model_state_field = model_state_field
+        self.model_signal_choices = model_signal_choices
         self.model_selector_choices: ModelSelectorChoices = {}
         self.elements: dict[str, list[PlannedElement]] = {}
         self.figures: dict[str, FigureDocument] = {}
@@ -734,6 +740,35 @@ class _Lowerer:
             outputs[role] = fitted.with_replicate_axis(replica) if replica is not None else fitted
         return outputs
 
+    def _check_signal_settings(
+        self, name: str, element: OperationElement, registered: RegisteredOperation,
+        inputs: Mapping[str, tuple[PlannedInput, ...]], params: BaseModel,
+    ) -> None:
+        for role, port in registered.definition.inputs.items():
+            if not isinstance(port, ModelPort):
+                continue
+            for setting, kind in port.selectors.items():
+                if kind != "model_signals":
+                    continue
+                source = element.inputs[role]
+                assert isinstance(source, StepInput)
+                task = inputs[registered.prepared_task[0]][0] if registered.prepared_task is not None else None
+                try:
+                    choices = self.model_signal_choices(source.input, task, inputs[role][0], registered, setting)
+                except (KeyError, ValueError) as error:
+                    raise _ElementIssue(f"inputs.{role}", str(error)) from error
+                self.model_selector_choices.setdefault(name, {})[setting] = choices
+                selected = getattr(params, setting)
+                many = isinstance(selected, (tuple, list))
+                values = [value for value, _ in choices]
+                for index, address in enumerate(selected if many else (selected,)):
+                    if isinstance(address, ModelAddress) and address.model_dump(mode="json") in values:
+                        continue
+                    suffix = f".{index}" if many else ""
+                    raise _ElementIssue(
+                        f"params.{setting}{suffix}", "Choose a signal of the bound Model accepted by this setting.",
+                    )
+
     def operation(self, name: str, element: OperationElement) -> None:
         path = f"payload.operations.{name}"
         try:
@@ -782,6 +817,7 @@ class _Lowerer:
                         state_component_indices(field.inline_values, selected)
                     except ValueError as error:
                         raise _ElementIssue(f"params.{setting}", str(error)) from error
+            self._check_signal_settings(name, element, registered.value, inputs, params)
             if requires_objective:
                 if objective := self.step_inputs.get("objective"):
                     inputs["objective"] = objective
@@ -949,13 +985,14 @@ def lower_analyze(
     objective_bound: bool = False,
     task_trial_fields: _TaskTrialFields,
     model_state_field: _ModelStateField,
+    model_signal_choices: _ModelSignalChoices,
 ) -> tuple[
     dict[ElementKey, PlannedElement], list[EncodedRequest], list[ProjectDiagnostic], dict[str, FigureDocument],
     dict[str, DatasetPort], dict[str, dict[str, DatasetPort]], bool, ModelSelectorChoices,
 ]:
     lower = _Lowerer(
         key, document_ids, document_pointers, documents, step_inputs, datasets, upstream, operations,
-        figure_templates, task_trial_fields, model_state_field, objective_bound,
+        figure_templates, task_trial_fields, model_state_field, model_signal_choices, objective_bound,
     )
     lower.problems.extend(document_problems)
     try:

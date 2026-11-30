@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -111,6 +111,10 @@ class ModelSignalTable:
         return None
 
     @property
+    def leaves(self) -> tuple[ResolvedSignalLeaf, ...]:
+        return tuple(leaf for leaves in self._ports.values() for leaf in leaves)
+
+    @property
     def readable_leaves(self) -> tuple[ResolvedSignalLeaf, ...]:
         def output(leaf: ResolvedSignalLeaf) -> bool:
             end = _port_element(leaf.port).end
@@ -118,7 +122,7 @@ class ModelSignalTable:
                 isinstance(end, ComponentPortAddress) and end.direction == "output"
             )
 
-        return tuple(leaf for leaves in self._ports.values() for leaf in leaves if output(leaf))
+        return tuple(leaf for leaf in self.leaves if output(leaf))
 
 
 @dataclass(frozen=True)
@@ -128,14 +132,12 @@ class ModelMeasureScope:
     leaves: dict[str, ResolvedSignalLeaf]
 
 
-def model_measure_scope(model: ModelDocument, signals: ModelSignalTable) -> ModelMeasureScope:
-    """Expose one name per readable output leaf, retaining IDs and display paths separately."""
+def model_signal_paths(
+    model: ModelDocument, signals: Iterable[ResolvedSignalLeaf],
+) -> Iterator[tuple[ResolvedSignalLeaf, tuple[str, ...]]]:
+    """Name each signal from its authored owners and port."""
     owners: dict[tuple[str, ...], ModelDocument | CompositeComponent] = {(): model}
     labels: dict[tuple[str, ...], tuple[str, ...]] = {(): ()}
-    names: list[ScopedValue] = []
-    paths: dict[str, tuple[str, ...]] = {}
-    leaves: dict[str, ResolvedSignalLeaf] = {}
-    used: set[str] = set()
 
     def owner_at(scope: tuple[str, ...]) -> ModelDocument | CompositeComponent:
         if scope not in owners:
@@ -146,12 +148,7 @@ def model_measure_scope(model: ModelDocument, signals: ModelSignalTable) -> Mode
             labels[scope] = (*labels[scope[:-1]], owner.name)
         return owners[scope]
 
-    ordered = sorted(signals.readable_leaves, key=lambda leaf: bool(
-        leaf.port.composites or isinstance(_port_element(leaf.port).end, ComponentPortAddress)
-    ))
-    for leaf in ordered:
-        if leaf.type is None:
-            continue
+    for leaf in signals:
         end = _port_element(leaf.port).end
         scope = leaf.port.composites
         owner = owner_at(scope)
@@ -165,14 +162,33 @@ def model_measure_scope(model: ModelDocument, signals: ModelSignalTable) -> Mode
             if scope:
                 prefix = (*prefix, "Outputs")
             label = next((port.name for port in owner.ports.outputs if port.id == end.port), label)
-        path = (*prefix, label, *map(str, leaf.path))
+        elif isinstance(end, InputBoundaryEnd):
+            if scope:
+                prefix = (*prefix, "Inputs")
+            label = next((port.name for port in owner.ports.inputs if port.id == end.port), label)
+        yield leaf, (*prefix, label, *map(str, leaf.path))
+
+
+def model_measure_scope(model: ModelDocument, signals: ModelSignalTable) -> ModelMeasureScope:
+    """Expose one name per readable output leaf, retaining IDs and display paths separately."""
+    names: list[ScopedValue] = []
+    paths: dict[str, tuple[str, ...]] = {}
+    leaves: dict[str, ResolvedSignalLeaf] = {}
+    used: set[str] = set()
+    ordered = sorted(signals.readable_leaves, key=lambda leaf: bool(
+        leaf.port.composites or isinstance(_port_element(leaf.port).end, ComponentPortAddress)
+    ))
+    for leaf, path in model_signal_paths(model, ordered):
+        if (leaf_type := leaf.type) is None:
+            continue
         address = leaf.address.to_text()
         name = ".".join(path)
         if name in used:
+            end, scope = _port_element(leaf.port).end, leaf.port.composites
             identity = ".".join((*scope, getattr(end, "component", end.port), end.port, *map(str, leaf.path)))
             name = f"{name} [{identity}]"
         used.add(name)
-        names.append(ScopedValue(id=address, name=name, type=leaf.type, level=Level.STEP))
+        names.append(ScopedValue(id=address, name=name, type=leaf_type, level=Level.STEP))
         paths[address] = path
         leaves[address] = leaf
     return ModelMeasureScope(tuple(names), paths, leaves)
