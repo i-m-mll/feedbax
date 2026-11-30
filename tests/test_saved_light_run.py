@@ -814,7 +814,10 @@ def test_saved_operation_products_can_be_read_without_a_figure(host, tmp_path, m
     definition = _report_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     shipped = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
     task = shipped["documents"]["simple-reaches-task"]
-    del task["payload"]["validation_trials"]
+    authored = task["payload"]["validation_trials"]
+    task["payload"]["validation_trials"] = {
+        "left": authored["trial-1"] | {"label": "Left reach"}, "right": authored["trial-2"] | {"label": "Right reach"},
+    }
     task["payload"]["fixed_steps"] = 8
     task["payload"]["epochs"]["move"]["end"]["length"] = "8 st"
     definition["documents"] = {
@@ -828,7 +831,7 @@ def test_saved_operation_products_can_be_read_without_a_figure(host, tmp_path, m
             "kind": "evaluate",
             "base": {"inline": {"evaluation_type": "feedbax.rollout", "params": {
                 "seed": 17, "trial_policy": "paired", "variation": [],
-                "trial_set": {"kind": "sample", "count": 2}, "input_bindings": {"target_pos": "target_pos"},
+                "trial_set": {"kind": "every_condition"}, "input_bindings": {"target_pos": "target_pos"},
             }}},
             "inputs": {
                 "subject": {"kind": "initial_model", "source": {"document": "point-mass"}},
@@ -874,13 +877,15 @@ def test_saved_operation_products_can_be_read_without_a_figure(host, tmp_path, m
         descriptor = expect(client.get(url))
         assert descriptor["variables"]["mean"]["units"] == "m/s"
         assert descriptor["variables"]["mean"]["dims"] == ["condition", "state_time"]
+        assert descriptor["coords"]["condition"]["inline_values"] == ["Baseline"]
         total = descriptor["dimensions"]["state_time"]
         assert expect(client.get(f"{url}/values", params={"field": "count", "offset": total - 2, "limit": 3})) == {
             "field": "count", "offset": total - 2, "total": total, "values": [2, 2],
         }
         aligned = elements["align"]["result"]
         velocity = aligned["products"]["velocity"]
-        assert expect(client.get(f"{velocity}/values", params={"field": "trial"}))["values"] == _TRIALS
+        assert expect(client.get(velocity))["coords"]["trial"]["inline_values"] == ["Left reach", "Right reach"]
+        assert expect(client.get(f"{velocity}/values", params={"field": "trial"}))["values"] == ["Left reach", "Right reach"]
         sample = expect(client.get(f"{velocity}/values", params={
             "field": "parallel_velocity", "offset": total - 2, "limit": 4,
         }))
