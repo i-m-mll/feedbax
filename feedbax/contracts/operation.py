@@ -19,6 +19,8 @@ class DatasetPort(StrictModel):
     coordinates: dict[str, FieldDescriptor] = Field(default_factory=dict)
     optional_dimensions: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     """Declared scientific axes preserved when present in the bound dataset."""
+    singleton_dimensions: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
+    """Axes Plan knows contain exactly one member."""
 
     @property
     def dimensions(self) -> frozenset[str]:
@@ -73,6 +75,7 @@ class DatasetPort(StrictModel):
                 name: field for name, field in self.coordinates.items()
                 if not field.dims or not absent.issuperset(field.dims)
             }),
+            "singleton_dimensions": tuple(dim for dim in self.singleton_dimensions if dim not in absent),
         })
 
 
@@ -97,7 +100,9 @@ class DatasetInputPort(DatasetPort):
 class DatasetOutputPort(DatasetPort):
     label: str = Field(pattern=r"\S")
     carries: str | None = Field(default=None, exclude_if=lambda value: value is None)
-    """The input role whose labelled entries the output carries, when roles it takes whole carry different ones."""
+    """The input role whose surviving coordinates and labelled entries this output carries."""
+    member_dimension: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The output dimension that indexes a carried Task's trials."""
 
 
 class ModelPort(StrictModel):
@@ -109,6 +114,8 @@ class TaskPort(StrictModel):
     label: str = Field(pattern=r"\S")
     kind: Literal["task"] = "task"
     task_key: str | None = None
+    seed_parameter: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    seed_input: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 OperationInputPort = Annotated[DatasetInputPort | ModelPort | TaskPort, Field(discriminator="kind")]
@@ -142,6 +149,13 @@ class OperationDefinition(StrictModel):
     inputs: dict[str, OperationInputPort]
     outputs: dict[str, DatasetOutputPort]
     numerical: JaxOperation | None = None
+
+
+def carried_coordinates(
+    coordinates: Mapping[str, FieldDescriptor], dimensions: Collection[str],
+) -> dict[str, FieldDescriptor]:
+    """Inherit fields whose dimensions all survive in the product."""
+    return {name: field for name, field in coordinates.items() if all(dim in dimensions for dim in field.dims)}
 
 def operation_input_port(actual: DatasetPort, expected: DatasetPort) -> DatasetPort:
     """The input visible to one invocation after any implicit replica mapping."""

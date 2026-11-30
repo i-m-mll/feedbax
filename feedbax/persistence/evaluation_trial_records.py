@@ -10,7 +10,7 @@ from feedbax.contracts.base import StrictModel
 from feedbax.contracts.expression_registry import Evaluation
 from feedbax.contracts.expression_values import DrawValue, Level, ValueBase
 from feedbax.contracts.project_sources import pointer
-from feedbax.contracts.rollout_dataset import XY, rollout_signal_field
+from feedbax.contracts.rollout_dataset import XY, rollout_signal_field, trial_variable_key
 from feedbax.contracts.semantic_values import model_state_address, semantic_key
 from feedbax.contracts.studio_place import path_parts
 from feedbax.contracts.trial_clock import TrialClockChoice, TrialMeanOptions
@@ -18,6 +18,7 @@ from feedbax.contracts.trial_record import TaskTimelineCue, TrialRecord, TrialSt
 from feedbax.execution.trial_clock import TrialClockRecord
 from feedbax.execution.trial_places import BoundTermPlaces, TrialPlacePlan, finite_points, project_term_places
 from feedbax.execution.trial_record import intervention_windows, trial_weight_values
+from feedbax.trial_dataset_coordinates import trial_variable_coordinates
 
 if TYPE_CHECKING:
     from feedbax.contracts.dataset import DatasetDescriptor
@@ -78,7 +79,7 @@ def trial_dataset_fields(
 
     trial = evaluated.trials
     fields: dict[str, Variable] = {}
-    coords: dict[str, Variable] = {}
+    coords = trial_variable_coordinates(task.interface, trial.variables, dimension="trial", leading=leading, task=document)
     trial_axes = (*leading, "trial")
     transition_axes = (*trial_axes, "transition")
     variable_levels = {value.id: value.level for value in task.interface.variables}
@@ -118,8 +119,11 @@ def trial_dataset_fields(
             add_xy()
         put(_task_field("presence", key), trial.present[key], transition_axes)
     for key, value in trial.variables.items():
+        path = trial_variable_key(key)
+        if path in coords:
+            continue
         axes = transition_axes if variable_levels[key] == Level.STEP else trial_axes
-        put(_task_field("variable", key), value, axes)
+        put(path, value, axes)
     for key, value in (trial.variable_defined or {}).items():
         put(_task_field("variable_defined", key), value, transition_axes)
     for address, mask in intervention_windows(trial.inputs, document).items():
@@ -198,7 +202,7 @@ def read_trial_clock(
     return TrialClockRecord(
         id=trial_id,
         values={
-            variable: dataset.data(_task_field("variable", variable), selection).tolist()
+            variable: dataset.data(trial_variable_key(variable), selection).tolist()
             for variable in layout.discrete_variables
         },
         timeline=read_trial_timeline(dataset, selection, layout),
@@ -211,7 +215,8 @@ def read_trial_record(
 ) -> TrialRecord:
     """Read exactly the selected member, without touching unrelated retained states."""
     groups: dict[str, dict] = {}
-    for path in dataset.descriptor.variables:
+    descriptor = dataset.descriptor
+    for path in (*descriptor.variables, *descriptor.coords):
         parts = path_parts(path)
         if len(parts) == 4 and parts[:2] == ("v1", "task"):
             _, _, facet, key = parts

@@ -4,8 +4,34 @@ from collections.abc import Mapping
 
 from pydantic import JsonValue
 
-from feedbax.contracts.figure_document import FigureDocument, VariableBinding, position_encodings
-from feedbax.contracts.studio_figure import FigureProduct, FigureTaskNames
+from feedbax.contracts.figure_document import FigureDocument, FigureLayer, VariableBinding, position_encodings
+from feedbax.contracts.studio_figure import FigureGroupValue, FigureProduct, FigureTaskNames
+
+
+class _EmptyGroupLabel(str):
+    def __repr__(self) -> str:
+        return ""
+
+    def __format__(self, spec: str) -> str:
+        return ""
+
+
+class _NamedGroupLabel(str):
+    def __new__(cls, name: str, value: FigureGroupValue):
+        label = super().__new__(cls, name)
+        label.value = value
+        return label
+
+    def __format__(self, spec: str) -> str:
+        return format(self.value, spec) if spec else str(self)
+
+
+def layer_group_label(layer: FigureLayer, group: Mapping[str, FigureGroupValue]) -> str:
+    template = layer.style.label or layer.name
+    if None not in group.values():
+        return template.format_map(group)
+    values = {name: _EmptyGroupLabel() if value is None else value for name, value in group.items()}
+    return " ".join(template.format_map(values).split())
 
 
 def _axis_title(layout: dict[str, JsonValue], reference: str) -> dict[str, JsonValue] | None:
@@ -23,15 +49,28 @@ def project_figure_task_labels(
     content: bytes, document: FigureDocument, names: Mapping[str, FigureTaskNames],
 ) -> bytes:
     """Name inferred Task axes on a view of the exact saved figure."""
-    if not any(role.axes for role in names.values()):
+    if not any(role.axes or role.coordinates for role in names.values()):
         return content
     layers = {layer.name: layer for layer in document.layers}
     figure = FigureProduct.model_validate_json(content)
     first_layers = {}
+    changed = False
     for trace in figure.data:
         layer = layers[trace.meta.layer]
         first_layers.setdefault(layer.panel, layer)
-    changed = False
+        task = names.get(layer.role)
+        if task is None or not task.coordinates:
+            continue
+        group = trace.meta.group
+        printed = {
+            field: _NamedGroupLabel(label, value) if (label := task.coordinates.get(field, {}).get(str(value))) else value
+            for field, value in group.items()
+        }
+        raw_label = layer_group_label(layer, group)
+        label = layer_group_label(layer, printed)
+        if raw_label != label and trace.__pydantic_extra__.get("name") == raw_label:
+            trace.__pydantic_extra__["name"] = label
+            changed = True
     for panel in document.layout:
         layer = first_layers.get(panel.name)
         if layer is None or (task := names.get(layer.role)) is None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from feedbax.contracts.model_input import DocumentInput, TaskInputSource
@@ -11,7 +12,40 @@ from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
 from feedbax.dataset import Dataset
 
 if TYPE_CHECKING:
+    import jax
     from pydantic import BaseModel
+    from feedbax.execution.trial_execution import TrialExecution
+    from feedbax.execution.trial_resolution import PreparedTrialExecution
+    from feedbax.tasks.document import PendingTrial, Trial
+
+
+@dataclass(frozen=True)
+class SampledTask[Prepared: (TrialExecution, PreparedTrialExecution)]:
+    """The paired Task and the exact members supplied to a numerical operation."""
+
+    prepared: Prepared
+    ids: tuple[str, ...]
+    trials: Trial | PendingTrial
+    keys: jax.Array
+
+
+def sample_operation_task[Prepared: (TrialExecution, PreparedTrialExecution)](
+    prepared: Prepared, *, seed: int | None = None,
+) -> SampledTask[Prepared]:
+    import jax
+
+    from feedbax.execution.trial_execution import TrialExecution, sample_evaluation_trials, sample_trial
+    from feedbax.tasks.document import TaskParameters
+
+    execution = prepared if isinstance(prepared, TrialExecution) else prepared.execution
+    ids = execution.task.condition_ids or ("0",)
+    key = jax.random.key(seed if seed is not None else 0)
+    if seed is None and not execution.task.condition_ids:
+        trial = sample_trial(execution.task, TaskParameters(), key, key)
+        trials, keys = jax.tree.map(lambda value: value[None], trial), key[None]
+    else:
+        trials, keys = sample_evaluation_trials(execution.task, TaskParameters(), key=key, trial_ids=ids)
+    return SampledTask(prepared, ids, trials, keys)
 
 
 def _leading(name: str, actual: FieldDescriptor | None, required: FieldDescriptor) -> tuple[str, ...]:

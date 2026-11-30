@@ -17,6 +17,7 @@ class FigureTraceMeta(StrictModel):
 class FigureTaskNames(StrictModel):
     axes: dict[str, str]
     variables: dict[str, str]
+    coordinates: dict[str, dict[str, str]] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
 
 class FigurePanelMeta(StrictModel):

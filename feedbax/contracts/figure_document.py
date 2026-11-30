@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Annotated, Generic, Literal, TypeVar
 
 from pydantic import AfterValidator, Field, JsonValue, StrictBool, StrictFloat, StrictInt, StrictStr, model_validator
@@ -438,7 +438,7 @@ def validate_figure_bindings(
         path = f"layers.{layer.name}"
         schema = schemas[layer.role]
         coords = schema.coords if isinstance(schema, DatasetDescriptor) else schema.coordinates
-        sizes = schema.dimensions if isinstance(schema, DatasetDescriptor) else {}
+        sizes = schema.dimensions if isinstance(schema, DatasetDescriptor) else dict.fromkeys(schema.singleton_dimensions, 1)
         fields = schema.variables | coords
         if MEMBER in layer.group and (member := coords.get(MEMBER)) is not None:
             axes = set(member.dims)
@@ -448,6 +448,10 @@ def validate_figure_bindings(
                 else field
                 for name, field in coords.items()
             }
+        fixed = _validate_coordinates(layer.select, coords, sizes, path + ".select")
+        grouped = _validate_coordinates(
+            tuple(name for name in layer.group if name != MEMBER), coords, sizes, path + ".group", fixed,
+        )
         for channel, encoding in layer_encodings(layer):
             if isinstance(encoding, float):
                 continue
@@ -457,27 +461,26 @@ def validate_figure_bindings(
                     f"{path}.encode.{channel}",
                     f"Layer {layer.name!r} channel {channel!r} names unknown field {variable!r}.",
                 )
+            selected = fixed | grouped
             if isinstance(encoding, VariableBinding):
-                _validate_coordinates(
+                selected |= _validate_coordinates(
                     encoding.select,
                     coords,
                     sizes,
                     f"{path}.encode.{channel}.select",
-                    f"channel {channel!r} of {layer.name!r}",
+                    selected,
                 )
-        _validate_coordinates(
-            layer.select, coords, sizes, path + ".select", f"selection of {layer.name!r}"
-        )
-        _validate_coordinates(
-            tuple(name for name in layer.group if name != MEMBER), coords, sizes, path + ".group", f"group of {layer.name!r}",
-        )
+            if variable in coords:
+                _validate_coordinates((variable,), coords, sizes, f"{path}.encode.{channel}", selected)
 
 
-def coordinate_dimension(field: FieldDescriptor, sizes: Mapping[str, int]) -> str | None:
+def coordinate_dimension(
+    field: FieldDescriptor, sizes: Mapping[str, int], *, fixed: Collection[str] = (),
+) -> str | None:
     """The one dimension a coordinate labels: its only dimension, or its only one longer than one."""
     if len(field.dims) == 1:
         return field.dims[0]
-    longer = [dim for dim in field.dims if sizes.get(dim, 2) != 1]
+    longer = [dim for dim in field.dims if sizes.get(dim, 2) != 1 and dim not in fixed]
     if len(longer) == 1:
         return longer[0]
     return field.dims[-1] if field.dims and not longer else None
@@ -488,10 +491,20 @@ def _validate_coordinates(
     coords: Mapping[str, FieldDescriptor],
     sizes: Mapping[str, int],
     path: str,
-    context: str,
-) -> None:
+    fixed: Collection[str] = (),
+) -> set[str]:
+    resolved = set(fixed)
     for name in names:
-        if name not in coords or coordinate_dimension(coords[name], sizes) is None:
+        if name not in coords:
+            raise FigureBindingError(path, f"Unknown coordinate {name!r}.")
+        field = coords[name]
+        dimension = coordinate_dimension(field, sizes, fixed=resolved)
+        if dimension is None:
+            remaining = [dim for dim in field.dims if dim not in resolved and sizes.get(dim, 2) != 1]
+            axes = ", ".join((coords[dim].label or dim) if dim in coords else dim for dim in remaining)
             raise FigureBindingError(
-                path, f"Figure {context} requires a one-dimensional coordinate {name!r}."
+                path, f"Coordinate {field.label or name!r} still varies along {axes}. Select a member or group by an axis.",
             )
+        if isinstance(names, tuple) or isinstance(names[name], IndexSelection) or name == dimension:
+            resolved.add(dimension)
+    return resolved

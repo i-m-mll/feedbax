@@ -15,7 +15,7 @@ from feedbax.analysis.operations import DatasetOutput, operation
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.analysis.operation_inputs import verify_dataset
-from feedbax.contracts.operation import DatasetInputPort, DatasetPort
+from feedbax.contracts.operation import DatasetInputPort, DatasetPort, carried_coordinates
 from feedbax.dataset import Dataset, Variable
 from feedbax.contracts.rollout import RAW_STATES_SCHEMA, STATES_SCHEMA
 from feedbax.contracts.rollout_dataset import rollout_coordinates
@@ -151,8 +151,7 @@ def _product(port: DatasetPort, source: Dataset, stacking: tuple[str, ...], arra
     dims = {*stacking, *(dim for field in port.variables.values() for dim in field.dims)}
     coords = {
         name: Variable.from_field(source.data(name), field, field.dims)
-        for name, field in descriptor.coords.items()
-        if set(field.dims) <= dims
+        for name, field in carried_coordinates(descriptor.coords, dims).items()
     }
     return Dataset.from_arrays(
         {
@@ -168,7 +167,7 @@ def _product(port: DatasetPort, source: Dataset, stacking: tuple[str, ...], arra
 def aligned_velocity(
     states: Annotated[Dataset, _STATES],
     params: AlignedVelocityParameters,
-) -> Annotated[Dataset, DatasetOutput("velocity", _VELOCITY, label="Aligned velocity")]:
+) -> Annotated[Dataset, DatasetOutput("velocity", _VELOCITY, label="Aligned velocity", carries="states")]:
     """Project world velocity along and across the direction from reset to the selected target."""
     stacking = verify_dataset(states, _STATES, params)
     if any(states.descriptor.coords[name].dims != (dim,) for name, dim in (
@@ -209,7 +208,7 @@ def aligned_velocity(
 def trial_speed(
     states: Annotated[Dataset, _SPEED_STATES],
     params: TrialSpeedParameters,
-) -> Annotated[Dataset, DatasetOutput("speed", _SPEED, label="Trial speed")]:
+) -> Annotated[Dataset, DatasetOutput("speed", _SPEED, label="Trial speed", carries="states")]:
     """Take the magnitude of each trial's recorded world velocity at each state sample."""
     stacking = verify_dataset(states, _SPEED_STATES, params)
     speed = np.linalg.norm(np.asarray(states.data(params.velocity)), axis=-1)
@@ -247,7 +246,7 @@ def _velocity_samples(velocity: Dataset, params: VelocitySummaryParameters) -> t
 def summarize_velocity(
     velocity: Annotated[Dataset, _VELOCITY_INPUT],
     params: VelocitySummaryParameters,
-) -> Annotated[Dataset, DatasetOutput("summary", _SUMMARY, label="Velocity summary")]:
+) -> Annotated[Dataset, DatasetOutput("summary", _SUMMARY, label="Velocity summary", carries="velocity")]:
     """Summarize one velocity component over trials at each checkpoint, condition, and sample."""
     stacking = verify_dataset(velocity, _VELOCITY, params)
     values, trial_axis = _velocity_samples(velocity, params)
@@ -259,7 +258,7 @@ def summarize_velocity(
 def summarize_peak_velocity(
     velocity: Annotated[Dataset, _VELOCITY_INPUT],
     params: VelocitySummaryParameters,
-) -> Annotated[Dataset, DatasetOutput("summary", _PEAK_SUMMARY, label="Peak velocity summary")]:
+) -> Annotated[Dataset, DatasetOutput("summary", _PEAK_SUMMARY, label="Peak velocity summary", carries="velocity")]:
     """Summarize each trial's maximum velocity and the time of its first occurrence."""
     stacking = verify_dataset(velocity, _VELOCITY, params)
     values, trial_axis = _velocity_samples(velocity, params)

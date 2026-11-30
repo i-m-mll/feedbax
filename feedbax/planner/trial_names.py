@@ -2,14 +2,19 @@
 
 from collections.abc import Callable, Iterable, Mapping
 
-from feedbax.contracts.member_family import member_selections
+from feedbax.contracts.expression_sequence import structural_integer
+from feedbax.contracts.expression_storage import lower_expression
+from feedbax.contracts.expression_values import NameValue, ValueBase
+from feedbax.contracts.member_family import NamedIndexValue, member_selections
 from feedbax.contracts.project import Document
 from feedbax.contracts.project_sweep import DEFAULT_SWEEP_ROW
+from feedbax.contracts.rollout_dataset import trial_variable_key
 from feedbax.contracts.set_document import read_set
 from feedbax.contracts.task_document import StoredTaskDocument, TaskDocument
 
 
 type TrialNameParts = Mapping[str, tuple[str, ...]]
+type TrialValueNames = Mapping[str, Mapping[str, str]]
 
 
 def trial_name_parts(
@@ -43,3 +48,45 @@ def trial_name_parts(
 def numbered_trial_parts(ids: Iterable[str]) -> TrialNameParts:
     """Python Tasks declare trial IDs and order, without a separate label rule."""
     return {id: (f"Trial {number}",) for number, id in enumerate(ids, 1)}
+
+
+def trial_value_names(
+    authored: StoredTaskDocument | None, task: TaskDocument, read: Callable[[str], Document | None],
+) -> TrialValueNames:
+    """Presentation names for stable listed Set entry IDs and directly assigned integer indices."""
+    result: dict[str, dict[str, str]] = {}
+    selectors = task.validation_set_choices()
+    for variable in task.variables:
+        if variable.id not in selectors or variable.set_choices is None:
+            continue
+        entries = read_set(read, variable.set_choices.set).entries
+        result[trial_variable_key(variable.id)] = {
+            member.key: member.label for member in member_selections(entries) if member.key in selectors[variable.id]
+        }
+    if authored is None:
+        return result
+    integers = {variable.id for variable in task.variables if variable.type.base == ValueBase.INTEGER
+                and not variable.type.shape and variable.count is None}
+    names: dict[str, dict[str, set[str]]] = {}
+    for rule in task.validation_trials:
+        stored = authored.validation_trials.get(rule.id) if rule.id is not None else None
+        if stored is None or stored.over is None:
+            continue
+        for variable, expression in rule.variables.items():
+            if variable not in integers or not isinstance(expression, NameValue):
+                continue
+            options = stored.over.get(expression.reference)
+            if not isinstance(options, dict):
+                continue
+            for option in options.values():
+                if not isinstance(option, NamedIndexValue) or option.label is None:
+                    continue
+                try:
+                    value = structural_integer(lower_expression(option.value))
+                except ValueError:
+                    continue
+                names.setdefault(variable, {}).setdefault(str(value), set()).add(option.label)
+    result.update({trial_variable_key(variable): {value: next(iter(labels)) for value, labels in values.items()
+                                                 if len(labels) == 1}
+                   for variable, values in names.items()})
+    return result

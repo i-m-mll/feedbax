@@ -3130,6 +3130,7 @@ export type DatasetInputPort = {
   "selected_variables"?: Record<string, FieldDescriptor>;
   "coordinates"?: Record<string, FieldDescriptor>;
   "optional_dimensions"?: Array<string>;
+  "singleton_dimensions"?: Array<string>;
   "label": string;
   "kind"?: "dataset";
   "takes"?: Takes;
@@ -3141,8 +3142,10 @@ export type DatasetOutputPort = {
   "selected_variables"?: Record<string, FieldDescriptor>;
   "coordinates"?: Record<string, FieldDescriptor>;
   "optional_dimensions"?: Array<string>;
+  "singleton_dimensions"?: Array<string>;
   "label": string;
   "carries"?: string | null;
+  "member_dimension"?: string | null;
 };
 
 export type DatasetPort = {
@@ -3151,6 +3154,7 @@ export type DatasetPort = {
   "selected_variables"?: Record<string, FieldDescriptor>;
   "coordinates"?: Record<string, FieldDescriptor>;
   "optional_dimensions"?: Array<string>;
+  "singleton_dimensions"?: Array<string>;
 };
 
 export type DetachMember = {
@@ -6204,6 +6208,8 @@ export type TaskPort = {
   "label": string;
   "kind"?: "task";
   "task_key"?: string | null;
+  "seed_parameter"?: string | null;
+  "seed_input"?: string | null;
 };
 
 export type TaskStructureChange = AddMember | RemoveMember | feedbax__contracts__task_structure__RenameMember | MoveMember | SetType | SetSpan | MakeAbsent | MakePresent | SetLink | RepeatEpochs | SetRepeatCount | RemoveRepeat | SetVariableCount | SetVariableMarker;
@@ -12103,6 +12109,7 @@ export const DatasetInputPortSchema: z.ZodType<DatasetInputPort> = z.lazy(() =>
     "selected_variables": z.record(z.string(), FieldDescriptorSchema).optional(),
     "coordinates": z.record(z.string(), FieldDescriptorSchema).optional(),
     "optional_dimensions": z.array(z.string()).optional(),
+    "singleton_dimensions": z.array(z.string()).optional(),
     "label": z.string().regex(new RegExp("\\S")),
     "kind": z.literal("dataset").optional(),
     "takes": TakesSchema.optional(),
@@ -12116,8 +12123,10 @@ export const DatasetOutputPortSchema: z.ZodType<DatasetOutputPort> = z.lazy(() =
     "selected_variables": z.record(z.string(), FieldDescriptorSchema).optional(),
     "coordinates": z.record(z.string(), FieldDescriptorSchema).optional(),
     "optional_dimensions": z.array(z.string()).optional(),
+    "singleton_dimensions": z.array(z.string()).optional(),
     "label": z.string().regex(new RegExp("\\S")),
     "carries": z.union([z.string(), z.null()]).optional(),
+    "member_dimension": z.union([z.string(), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<DatasetOutputPort>;
 
@@ -12128,6 +12137,7 @@ export const DatasetPortSchema: z.ZodType<DatasetPort> = z.lazy(() =>
     "selected_variables": z.record(z.string(), FieldDescriptorSchema).optional(),
     "coordinates": z.record(z.string(), FieldDescriptorSchema).optional(),
     "optional_dimensions": z.array(z.string()).optional(),
+    "singleton_dimensions": z.array(z.string()).optional(),
   }).strict()
 ) as unknown as z.ZodType<DatasetPort>;
 
@@ -16191,6 +16201,8 @@ export const TaskPortSchema: z.ZodType<TaskPort> = z.lazy(() =>
     "label": z.string().regex(new RegExp("\\S")),
     "kind": z.literal("task").optional(),
     "task_key": z.union([z.string(), z.null()]).optional(),
+    "seed_parameter": z.union([z.string(), z.null()]).optional(),
+    "seed_input": z.union([z.string(), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<TaskPort>;
 
