@@ -18,6 +18,7 @@ from jax.tree_util import DictKey, GetAttrKey, SequenceKey
 from feedbax.builtins.runtime.channel import toggle_channel_noise
 from feedbax.builtins.runtime.components import Noise
 from feedbax.compiler.model_reset import ModelResetError
+from feedbax.compiler.model_signals import opening_target
 from feedbax.contracts.expression_values import Level, Problem, ProblemCode
 from feedbax.contracts.graph import GraphSpec
 from feedbax.contracts.model_address import (
@@ -331,13 +332,11 @@ def _signal(model: PreparedTrialExecution, address: ModelAddress) -> _Signal:
 
 
 def _opened_port(model: PreparedTrialExecution, address: ModelAddress) -> ScopedPort:
-    element, scope = address.element, address.composites
-    if not isinstance(element, WireElement):
+    if not isinstance(address.element, WireElement):
         raise _Refused("An opening must name a Model wire.", address)
-    spec = _graph_at(model.resolution.graph, scope)
-    for wire in spec.wires:
-        if wire.id == element.id:
-            return ScopedPort((*scope, wire.target_node), wire.target_port)
+    if target := opening_target(model.resolution.graph, address):
+        node, port = target
+        return ScopedPort((*address.composites, node), port)
     raise _Refused("The wire has no independently driven input to open.", address)
 
 

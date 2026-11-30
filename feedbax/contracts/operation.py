@@ -169,10 +169,19 @@ class DatasetOutputPort(DatasetPort):
     """The output dimension partitioned by the bound Model's independent state fields."""
 
 
+type ModelSelector = Literal["model_states", "model_signals", "model_wires"]
+
+
+class ModelLiteralChoice(StrictModel):
+    value: str | int | float | bool
+    label: str = Field(pattern=r"\S")
+
+
 class ModelPort(StrictModel):
     label: str = Field(pattern=r"\S")
     kind: Literal["model"] = "model"
-    selectors: dict[str, Literal["model_states", "model_signals"]] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    selectors: dict[str, ModelSelector] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    literal_choices: dict[str, tuple[ModelLiteralChoice, ...]] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
 
 class ObjectiveWhen(StrictModel):

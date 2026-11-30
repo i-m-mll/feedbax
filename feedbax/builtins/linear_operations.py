@@ -25,7 +25,9 @@ from feedbax.contracts.base import StrictModel
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.expression_values import ValueBase
 from feedbax.contracts.model_address import ModelAddress
-from feedbax.contracts.operation import CoordinateValues, DatasetInputPort, DatasetPort, JaxOperation, ModelPort, ObjectiveWhen, TaskPort
+from feedbax.contracts.operation import (
+    CoordinateValues, DatasetInputPort, DatasetPort, JaxOperation, ModelLiteralChoice, ModelPort, ObjectiveWhen, TaskPort,
+)
 from feedbax.contracts.retained_state import STATE_FIELD, state_component_indices
 from feedbax.dataset import Dataset, Variable
 from feedbax.execution.trial_execution import trial_model_key
@@ -76,7 +78,13 @@ _TRIAL_GAIN = _GAIN.for_dimensions(TRAJECTORY_AXES).model_copy(update={"optional
 _TRAJECTORY_TASK = TaskPort(
     label="Task", objective=ObjectiveWhen(parameter="outputs", value="objective"), seed_parameter="seed",
 )
-_TRAJECTORY_MODEL = ModelPort(label="Model", selectors={"hold": "model_signals"})
+_LINEARIZATION_MODEL = ModelPort(label="Model", selectors={
+    "inputs": "model_signals", "outputs": "model_signals", "openings": "model_wires",
+})
+_TRAJECTORY_MODEL = ModelPort(
+    label="Model", selectors={**_LINEARIZATION_MODEL.selectors, "hold": "model_signals"},
+    literal_choices={"outputs": (ModelLiteralChoice(value="objective", label="Objective"),)},
+)
 _PEAK = DatasetPort(
     schema_ids=("feedbax.analysis.peak_gain.v1",),
     optional_dimensions=_BATCH_AXES,
@@ -159,11 +167,15 @@ def _require_linearization(result):
     return result
 
 
-def _holdable_signal(leaf: ResolvedSignalLeaf) -> bool:
-    return (kind := leaf.type) is not None and kind.base == ValueBase.REAL
+def _real_signal(leaf: ResolvedSignalLeaf) -> bool:
+    return leaf.prototype_base == ValueBase.REAL
 
 
-@operation(settings=LinearizeParameters, label="Linearize", numerical=_CPU, signal_predicates={"hold": _holdable_signal})
+_LINEAR_SIGNALS = {"inputs": _real_signal, "outputs": _real_signal}
+_TRAJECTORY_SIGNALS = {**_LINEAR_SIGNALS, "hold": _real_signal}
+
+
+@operation(settings=LinearizeParameters, label="Linearize", numerical=_CPU, signal_predicates=_TRAJECTORY_SIGNALS)
 def linearize(
     model: Annotated[Graph, _TRAJECTORY_MODEL],
     task: Annotated[SampledTask[PreparedTrialExecution], _TRAJECTORY_TASK],
@@ -177,9 +189,9 @@ def linearize(
     return trajectory_linearization_dataset(tuple(_trial_linearizations(task, params, about=params.about)))
 
 
-@operation(settings=LinearizeFixedPointsParameters, label="Linearize at fixed points", numerical=_CPU)
+@operation(settings=LinearizeFixedPointsParameters, label="Linearize at fixed points", numerical=_CPU, signal_predicates=_LINEAR_SIGNALS)
 def linearize_fixed_points(
-    model: Annotated[Graph, ModelPort(label="Model")],
+    model: Annotated[Graph, _LINEARIZATION_MODEL],
     task: Annotated[SampledTask[PreparedTrialExecution], TaskPort(label="Task", seed_input="roots")],
     roots: Annotated[Dataset, _ROOTS_INPUT],
     params: LinearizeFixedPointsParameters,
@@ -298,7 +310,7 @@ def _trial_gain_record(result: Linearization, params: InducedGainParameters):
 
 @operation(
     settings=TrialGainParameters, label="Induced gain of trials", numerical=_CPU,
-    signal_predicates={"hold": _holdable_signal},
+    signal_predicates=_TRAJECTORY_SIGNALS,
 )
 def trial_gain(
     model: Annotated[Graph, _TRAJECTORY_MODEL],

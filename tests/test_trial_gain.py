@@ -177,6 +177,21 @@ def test_noise_mode_keeps_the_named_evaluate_sample_even_without_a_validation_fa
     np.testing.assert_array_equal(realised.data("nominal_output"), off.data("nominal_output"))
 
 
+def test_input_selection_order_sets_the_matrix_column_order():
+    plant_force = _port("plant", "force", "input")
+    with jax.enable_x64(True):
+        pair = _pair(_model(noise=False), _task(1))
+        sampled = sample_operation_task(pair)
+        graph = pair.executable.graph
+        forward = linearize(graph, sampled, LinearizeParameters(inputs=(_DRIVE, plant_force), outputs=(_RESPONSE,)))
+        reverse = linearize(graph, sampled, LinearizeParameters(inputs=(plant_force, _DRIVE), outputs=(_RESPONSE,)))
+
+    assert np.any(forward.data("D")[..., 0] != 0)
+    np.testing.assert_array_equal(forward.data("D")[..., 1], 0)
+    for matrix in ("B", "D"):
+        np.testing.assert_array_equal(reverse.data(matrix), forward.data(matrix)[..., ::-1])
+
+
 @pytest.mark.parametrize("noise", ["off", "realised"])
 def test_streamed_gains_match_the_saved_matrix_route_without_retaining_a_matrix_product(noise):
     seed = 19

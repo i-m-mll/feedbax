@@ -46,7 +46,7 @@ from feedbax.contracts.objective_document import (
     STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID, ObjectiveDocument, StoredObjectiveDocument, objective_weight_title,
 )
 from feedbax.contracts.model_values import model_owner_problem
-from feedbax.contracts.operation import DatasetPort
+from feedbax.contracts.operation import DatasetPort, ModelSelector
 from feedbax.contracts.studio_authoring import InputProducer, InputRole
 from feedbax.contracts.studio_place import StudioTaskStart, authored_task_link_path, path_parts, task_start, variation_targets
 from feedbax.contracts.project import (
@@ -5220,12 +5220,15 @@ class _Compiler:
         *,
         objective_bound: bool,
     ) -> PlannedAnalyzeRun:
-        from feedbax.compiler.model_document import inspect_model_signals
+        from feedbax.compiler.model_document import inspect_model_signals, lower_model_document
+        from feedbax.compiler.model_ports import ModelRegistryPorts
+        from feedbax.compiler.model_signals import model_wire_paths
         from feedbax.planner.model_state import planned_state_field
         from feedbax.planner.project_analyze import DatasetStepSource, lower_analyze
         from feedbax.trial_dataset_coordinates import planned_trial_variable_fields
 
         pairs: dict[tuple[int, int], tuple[TrialPair, ModelDocument]] = {}
+        authority = ModelRegistryPorts(self.components or _builtin_model_registry())
 
         def pair(task: PlannedInput, model: PlannedInput) -> tuple[TrialPair, ModelDocument]:
             identity = id(task), id(model)
@@ -5278,16 +5281,26 @@ class _Compiler:
             paired, display = pair(task, model)
             return planned_state_field(paired.model.retained_state, display_model(role, display), dimension)
 
-        def signal_choices(
+        def address_choices(
             role: str, task: PlannedInput | None, model: PlannedInput, operation: RegisteredOperation, setting: str,
+            selector: ModelSelector,
         ) -> tuple[tuple[JsonValue, str], ...]:
             if task is None:
-                display = self.analyze_model_document(model)
-                table = inspect_model_signals(display, self.components or _builtin_model_registry())
+                paired, resolved_model = None, self.analyze_model_document(model)
             else:
-                paired, display = pair(task, model)
-                table = paired.model.signals
-            return operation.signal_choices(setting, display_model(role, display), table)
+                paired, resolved_model = pair(task, model)
+            display = display_model(role, resolved_model)
+            if selector == "model_wires":
+                lowered = paired.lowered if paired is not None else lower_model_document(
+                    resolved_model, authority.registry,
+                    supplied_inputs=frozenset(port.name for port in resolved_model.ports.inputs),
+                )
+                return tuple(
+                    (address.model_dump(mode="json"), label)
+                    for address, label in model_wire_paths(display, lowered.graph, authority)
+                )
+            table = paired.model.signals if paired is not None else inspect_model_signals(resolved_model, authority.registry)
+            return operation.signal_choices(setting, display, table, authority)
 
         datasets: dict[RunKey, DatasetStepSource] = {}
         for sources in inputs.values():
@@ -5328,7 +5341,7 @@ class _Compiler:
             objective_bound=objective_bound,
             task_trial_fields=trial_fields,
             model_state_field=state_field,
-            model_signal_choices=signal_choices,
+            model_address_choices=address_choices,
         )
         self.diagnostics.extend(problems)
         for request in encoded:
