@@ -286,7 +286,7 @@ class FolderLauncher:
 
     def serve(self, scope: ExitStack) -> Path:
         """Answer the backend on a socket in a new owner-only directory, until ``scope`` closes; return its path."""
-        directory = Path(mkdtemp(prefix="feedbax-launcher-"))
+        directory = Path(mkdtemp(prefix="feedbax-launcher-", dir="/tmp"))
         scope.callback(shutil.rmtree, directory, ignore_errors=True)
         path = directory / "channel.sock"
         answer = self.answer
