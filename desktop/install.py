@@ -264,7 +264,12 @@ def install(archive: Path, receipt_path: Path, disposition: str) -> dict:
             }
             _record(journal, document)
             recorded = True
-            outcome = _replace(journal, document, destination, lock, prepared=True)
+            try:
+                outcome = _replace(journal, document, destination, lock, prepared=True)
+            except BaseException:
+                if candidate.exists() and not (stage / "previous.app").exists():
+                    _finish(journal, document, destination)
+                raise
             if outcome["status"] == "deferred":
                 _finish(journal, document, destination)
             return outcome
