@@ -7,7 +7,7 @@ import sqlite3
 
 from feedbax.contracts.live_evaluate import LIVE_EVALUATE_POINT, LiveEvaluationObservation, LiveEvaluationPoint, ScoredEvaluationPoint
 from feedbax.persistence.checkpoint_selection import requested_checkpoint_selection, verify_selected_publication
-from feedbax.persistence.completion import CompletionFileError, completion_checkpoint
+from feedbax.persistence.completion import CompletionFileError
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.jobs import JobReceipt, StudioEvaluationCheckpoint, StudioEvaluationObjectiveSeries
 from feedbax.contracts.objective_document import ObjectiveDocument
@@ -109,7 +109,7 @@ def authenticate_point(
         json.loads(publication["data"]), attempt=producer["id"],
         request=producer["request"], root=root, binding_sha256=json.loads(accepted_binding["data"])["binding_sha256"],
     )
-    if completion_checkpoint(root, product["checkpoint"]).pointer != point.checkpoint:
+    if product["checkpoint"] != point.checkpoint.model_dump(mode="json"):
         raise CompletionFileError("Live Evaluate point differs from its exact checkpoint.")
     if isinstance(point.result, ScoredEvaluationPoint):
         if point.result.member.coordinate != update:
@@ -163,7 +163,6 @@ def live_objective_series(
             point.evaluation_job_id != job_id or selected.producer_request_id != producer_request
             or selected.producer_job_id != checkpoint.run_id
             or selected.producer_job_id not in observation.lineage
-            or checkpoint.checkpoint_root != store.root / "checkpoints" / selected.producer_job_id
             or update not in requested or update in seen_updates
         ):
             raise ValueError("Live objective differs from its selected publication.")

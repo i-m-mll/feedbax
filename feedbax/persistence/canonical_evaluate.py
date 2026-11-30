@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from pydantic import Field, ValidationError, model_validator
+from pydantic import Field, TypeAdapter, ValidationError, model_validator
 
 from feedbax.checkpoint_coordinates import finite_coordinates
 from feedbax.contracts.artifact_custody import ContentObjectRef
@@ -20,6 +20,7 @@ from feedbax.contracts.jobs import (
     StudioEvaluationCheckpoint, StudioEvaluationCheckpointGap,
     StudioEvaluationObjectivePoint, StudioEvaluationObjectiveSeries, StudioEvaluationObjectiveTerm,
 )
+from feedbax.contracts.live_evaluate import BoundLiveEvaluationPoint
 from feedbax.contracts.loaded_model import (
     IMPORTED_MODEL_MEDIA_TYPE, ImportedModelProvenance, ImportedModelSource, decode_imported_model_document,
 )
@@ -73,6 +74,7 @@ if TYPE_CHECKING:
 
 
 ROLLOUT_JAX_BACKEND = "cpu"
+_LIVE_POINTS = TypeAdapter(tuple[BoundLiveEvaluationPoint, ...])
 ROLLOUT_JAX_ENABLE_X64 = False
 type EvaluationSubject = ProductRef | BestRank | ContentRef
 
@@ -403,6 +405,7 @@ def evaluation_subject_provenance(binding: dict) -> tuple[list[ParentRef], Prove
             },
         }
         if "live_evaluation_points" in binding:
+            _LIVE_POINTS.validate_python(binding["live_evaluation_points"])
             metadata["live_evaluation_points"] = binding["live_evaluation_points"]
         train = []
         if "gaps" in selection:
@@ -480,6 +483,8 @@ def decode_evaluation_manifest(
         or manifest.status != "completed"
     ):
         raise ValueError("Evaluation manifest does not certify this completed request attempt.")
+    if "live_evaluation_points" in manifest.provenance.metadata:
+        _LIVE_POINTS.validate_python(manifest.provenance.metadata["live_evaluation_points"])
     raw_request = store.get_object(manifest.request)
     _, params, subject = decode_rollout_request(request_id, raw_request)
     if (manifest.loaded_model is not None) != (
