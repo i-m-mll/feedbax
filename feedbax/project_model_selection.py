@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from feedbax.application.task_signals import model_task_signals
-from feedbax.contracts.expression_units import UNITS
+from feedbax.contracts.expression_units import canonical_unit
 from feedbax.contracts.expression_values import ScopedValue
 from feedbax.contracts.model_document import SignalType
 from feedbax.contracts.stored_model import StoredModelDocument
@@ -23,8 +23,7 @@ if TYPE_CHECKING:
 
 def task_signal(item: ScopedValue) -> ModelTaskSignal:
     type_ = item.type
-    unit = next((name for name, unit in UNITS.items()
-                 if name and name != "st" and unit.scale == 1 and unit.dimensions == type_.dimensions), None)
+    unit = canonical_unit(type_.dimensions)
     return ModelTaskSignal(id=item.id, label=item.name, type=SignalType(
         base=type_.base, shape=type_.shape, unit=unit, space=type_.space,
     ))

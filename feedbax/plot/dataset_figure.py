@@ -14,7 +14,9 @@ import plotly.graph_objects as go
 from plotly.colors import qualitative
 from pydantic import JsonValue
 
-from feedbax.analysis.dataset_selection import DatasetViewSource, Label, Positions, replicate_names, select_positions
+from feedbax.analysis.dataset_selection import (
+    DatasetViewSource, Label, Positions, fixed_positions, replicate_names, select_positions,
+)
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import FieldDescriptor, TrialFigureTime
 from feedbax.contracts.figure_document import (
@@ -46,26 +48,11 @@ from feedbax.execution.trial_clock import (
 from feedbax.plot.colors import color_add_alpha
 from feedbax.plot.figure_colors import ColorSample, ResolvedColorScale, resolve_color_scale
 from feedbax.plot.figure_grid import AxisReference, FigureTrace, assemble_figure_grid
+from feedbax.plot.figure_labels import layer_group_label
 from feedbax.plot.figure_trial_clock import FigureRecordedDataset, FigureTrialSource
 
 
 type Group = tuple[dict[str, Label], Positions, dict[str, int]]
-
-
-class _EmptyGroupLabel(str):
-    def __repr__(self) -> str:
-        return ""
-
-    def __format__(self, spec: str) -> str:
-        return ""
-
-
-def _layer_label(layer: FigureLayer, group: Mapping[str, Label]) -> str:
-    template = layer.style.label or layer.name
-    if None not in group.values():
-        return template.format_map(group)
-    values = {name: _EmptyGroupLabel() if value is None else value for name, value in group.items()}
-    return " ".join(template.format_map(values).split())
 
 
 def _groups(
@@ -79,7 +66,7 @@ def _groups(
         return
 
     name, *rest = coordinates
-    dimension, labels = source.coordinate(name, member)
+    dimension, labels = source.coordinate(name, fixed_positions(member, positions))
     groups: dict[tuple[bool, Label], list[int]] = {}
     for index in positions.get(dimension, range(len(labels))):
         value = labels[index]
@@ -495,7 +482,7 @@ def _trial_traces(
                 samples = AlignedSeries(time, np.column_stack(tuple(positions.values())), trial.alignment.span)
                 series.append(samples)
                 inside = (time >= trial.alignment.span.start) & (time <= trial.alignment.span.end)
-                label = _layer_label(layer, row.group)
+                label = layer_group_label(layer, row.group)
                 if is_time:
                     positions["x"] = time
                 traces.append(_path_trace(
@@ -573,7 +560,7 @@ def render(
             if isinstance(layer, RuleLayer | SpanLayer):
                 for group, positions, member in _layer_groups(source, layer):
                     printed = source.group_names(group)
-                    label = _layer_label(layer, printed)
+                    label = layer_group_label(layer, printed)
                     references[layer.panel].extend(
                         _references(source, layer, positions, member, label, layer.style.color or next(colors))
                     )
@@ -615,7 +602,7 @@ def render(
                             printed, group, channels, color, _trial_samples(source, channels["x"], positions), record, options,
                         ))
                     else:
-                        label = _layer_label(layer, printed)
+                        label = layer_group_label(layer, printed)
                         drawn = _draw(layer, channels, label, color, group=group)
                         layer_legends.append((label, group.get(MEMBER), drawn))
                         traces[layer.panel].extend(drawn)

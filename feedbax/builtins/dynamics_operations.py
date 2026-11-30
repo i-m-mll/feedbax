@@ -12,18 +12,18 @@ import numpy as np
 from pydantic import Field
 
 from feedbax.analysis.fp_finder import FixedPointFinder, fp_adam_optimizer
+from feedbax.analysis.operation_inputs import SampledTask
 from feedbax.analysis.operations import DatasetOutput, operation
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.dataset import FieldDescriptor
-from feedbax.contracts.operation import DatasetInputPort, DatasetPort, JaxOperation, ModelPort, TaskPort
+from feedbax.contracts.operation import DatasetInputPort, DatasetPort, JaxOperation, ModelPort, TaskPort, carried_coordinates
 from feedbax.contracts.rollout import RAW_STATES_SCHEMA
 from feedbax.contracts.rollout_dataset import rollout_coordinates
 from feedbax.dataset import Dataset, Variable
-from feedbax.execution.trial_execution import TrialExecution, sample_evaluation_trials
+from feedbax.execution.trial_execution import TrialExecution
 from feedbax.pca import PCACentering, PCANormalization, fit_pca_samples
 from feedbax.runtime._graph_key_schedule import derive_key
 from feedbax.runtime.graph import Graph
-from feedbax.tasks.document import TaskParameters
 
 
 _CPU = JaxOperation(backend="cpu", floating_point_bits=32)
@@ -76,7 +76,7 @@ class HiddenStatePCAParameters(StrictModel):
 def hidden_state_pca(
     states: Annotated[Dataset, DatasetInputPort(label="States", schema_ids=(RAW_STATES_SCHEMA,), takes="one")],
     params: HiddenStatePCAParameters,
-) -> Annotated[Dataset, DatasetOutput("pca", _PCA, label="Hidden-state PCA")]:
+) -> Annotated[Dataset, DatasetOutput("pca", _PCA, label="Hidden-state PCA", carries="states")]:
     """Fit one basis on a saved rollout and project every retained trial into the same axes."""
     descriptor = states.descriptor
     if (field := descriptor.variables.get(params.state)) is None:
@@ -103,8 +103,7 @@ def hidden_state_pca(
     }
     coordinates = {
         name: Variable.from_field(states.data(name), coordinate, coordinate.dims)
-        for name, coordinate in descriptor.coords.items()
-        if all(axis in axes for axis in coordinate.dims)
+        for name, coordinate in carried_coordinates(descriptor.coords, axes).items()
     }
     coordinates["component"] = Variable(np.arange(1, params.n_components + 1), ("component",))
     coordinates["hidden_unit"] = Variable(states.data(unit), ("hidden_unit",))
@@ -127,17 +126,18 @@ class FixedPointParameters(StrictModel):
 @operation(settings=FixedPointParameters, label="Fixed points", numerical=_CPU)
 def fixed_points(
     model: Annotated[Graph, ModelPort(label="Model")],
-    task: Annotated[TrialExecution, TaskPort(label="Task")],
+    task: Annotated[SampledTask[TrialExecution], TaskPort(label="Task", seed_parameter="seed")],
     params: FixedPointParameters,
-) -> Annotated[Dataset, DatasetOutput("roots", _FIXED_POINTS, label="Fixed points")]:
+) -> Annotated[Dataset, DatasetOutput(
+    "roots", _FIXED_POINTS, label="Fixed points", carries="task", member_dimension="condition",
+)]:
     """Find equilibria of the Model's Step state with Task inputs and randomness held at one transition."""
-    if params.transition >= task.task.n_steps:
+    execution = task.prepared
+    if params.transition >= execution.task.n_steps:
         raise ValueError("The fixed-point transition is outside the Task.")
-    trial_ids = task.task.condition_ids or ("0",)
-    key = jax.random.key(params.seed)
-    trials, keys = sample_evaluation_trials(task.task, TaskParameters(), key=key, trial_ids=trial_ids)
-    _, history, evaluated = task.execute_batch(
-        model, trials, keys, capture_state=lambda state, carry: (state, carry or {}),
+    trial_ids, keys = task.ids, task.keys
+    _, history, evaluated = execution.execute_batch(
+        model, task.trials, keys, capture_state=lambda state, carry: (state, carry or {}),
     )
     assert history is not None
     # State sample k is the state immediately before transition k.
@@ -152,11 +152,11 @@ def fixed_points(
     finder = FixedPointFinder(fp_adam_optimizer(), enable_log=False)
     fits = []
     for index, state in enumerate(states):
-        if any(not bool(evaluated.present[signal][index, params.transition]) for _, signal in task.input_bindings):
+        if any(not bool(evaluated.present[signal][index, params.transition]) for _, signal in execution.input_bindings):
             raise ValueError(f"Task condition {trial_ids[index]!r} has no input at transition {params.transition}.")
         held = {
             port: evaluated.inputs[signal][index, params.transition]
-            for port, signal in task.input_bindings
+            for port, signal in execution.input_bindings
         }
         _, unravel = ravel_pytree(state)
         step_key = derive_key(keys[index], "trial-model")

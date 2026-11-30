@@ -32,13 +32,10 @@ class DatasetViewSource:
     def coordinate(self, name: str, member: Mapping[str, int]) -> tuple[str, list[Label]]:
         field = self.descriptor.coords[name]
         data = self.read(name)
-        inner = tuple(dim for dim in field.dims if dim not in member)
-        if len(field.dims) > 1 and inner != field.dims and inner:
-            data = data[tuple(member.get(dim, slice(None)) for dim in field.dims)]
-            field = field.model_copy(update={"dims": inner})
-        dimension = coordinate_dimension(field, self.descriptor.dimensions)
+        dimension = coordinate_dimension(field, self.descriptor.dimensions, fixed=member)
         if dimension is None:
             raise ValueError(f"Coordinate {name!r} labels more than one dimension.")
+        data = data[tuple(slice(None) if dim == dimension else member.get(dim, 0) for dim in field.dims)]
         labels = data.reshape(-1).tolist()
         if any(
             value is not None and not isinstance(value, (str, int, float, bool)) for value in labels
@@ -68,7 +65,7 @@ def select_positions(
 ) -> Positions:
     result = positions.copy()
     for name, selection in selections.items():
-        dimension, labels = source.coordinate(name, member)
+        dimension, labels = source.coordinate(name, fixed_positions(member, result))
         candidates = result.get(dimension, range(len(labels)))
         if isinstance(selection, IndexSelection):
             matched = tuple(index for index in candidates if index == selection.index)
@@ -83,6 +80,11 @@ def select_positions(
             raise ValueError(f"Selection {name!r}={selection!r} matches no coordinate values.")
         result[dimension] = matched
     return result
+
+
+def fixed_positions(member: Mapping[str, int], positions: Positions) -> dict[str, int]:
+    """Indices already fixed by a stack member, group or selection."""
+    return dict(member) | {dim: indices[0] for dim, indices in positions.items() if len(indices) == 1}
 
 
 def replicate_names(dataset: Dataset) -> dict[str, Mapping[str, str]]:

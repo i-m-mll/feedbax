@@ -601,9 +601,18 @@ def _states_port(
                 coordinates=_common_fields(states.coordinates, descriptor.coords),
             )
     assert states is not None
+    if planned is None:
+        return states
+    coordinates = planned.coordinates | states.coordinates
+    coordinates.update({
+        name: field.model_copy(update={"label": planned.coordinates[name].label})
+        for name, field in states.coordinates.items()
+        if name in planned.coordinates and planned.coordinates[name].label is not None
+    })
     return states.model_copy(update={
-        "coordinates": planned.coordinates | states.coordinates,
-    }) if planned is not None else states
+        "coordinates": coordinates,
+        "singleton_dimensions": planned.singleton_dimensions,
+    })
 
 
 def _state_models(

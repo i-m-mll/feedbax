@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, replace
 from graphlib import CycleError, TopologicalSorter
 from types import MappingProxyType
@@ -40,7 +40,7 @@ from feedbax.contracts.figure_document import (
 from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, replica_coordinate
 from feedbax.contracts.member_stack import MEMBER, labelled_members, stack_layout
 from feedbax.contracts.operation import (
-    DatasetInputPort, DatasetOutputPort, DatasetPort, ModelPort, OperationDefinition, WholeDimensions,
+    DatasetInputPort, DatasetOutputPort, DatasetPort, ModelPort, OperationDefinition, WholeDimensions, carried_coordinates,
     operation_input_port, require_dataset_fields, require_dataset_port,
 )
 from feedbax.contracts.project import Document, Payload, json_pointer_parts
@@ -65,7 +65,7 @@ from feedbax.contracts.request_specs import (
     SynthesisRequestSpec,
 )
 from feedbax.contracts.rollout import ROLLOUT_TYPE, RolloutParameters, authored_variation
-from feedbax.contracts.rollout_dataset import common_rollout_port
+from feedbax.contracts.rollout_dataset import common_rollout_port, trial_variable_key
 from feedbax.contracts.table_document import TABLE_ROLE, TableBindingError, TableDocument, TablePort, validate_table_bindings
 from feedbax.plugins.declarations import UnknownDeclaration, missing_declaration
 
@@ -146,6 +146,7 @@ class _ElementIssue(ValueError):
 
 
 type _Entries = tuple[SweepInputMember, ...]
+type _TaskTrialFields = Callable[[str, PlannedInput, PlannedInput, str], dict[str, FieldDescriptor]]
 
 
 def _fields(entries: _Entries, path: str) -> dict[str, FieldDescriptor]:
@@ -153,6 +154,16 @@ def _fields(entries: _Entries, path: str) -> dict[str, FieldDescriptor]:
         return stack_layout(entries).fields() if entries else {}
     except ValueError as error:
         raise _ElementIssue(path, str(error)) from error
+
+
+def _with_stack(port: DatasetPort, fields: Mapping[str, FieldDescriptor]) -> DatasetPort:
+    return port.model_copy(update={
+        "coordinates": dict(fields) | port.coordinates,
+        "singleton_dimensions": tuple(
+            dimension for dimension in port.singleton_dimensions
+            if all(dimension not in field.dims for field in fields.values())
+        ),
+    })
 
 
 def _function_of(label: str, whole: set[str], bindings: tuple[PlannedInput, ...]) -> bool:
@@ -194,7 +205,7 @@ def _carried(entries: Mapping[str, _Entries], outputs: Mapping[str, DatasetPort 
             distinct.append(found)
     if len(distinct) <= 1:
         return distinct[0] if distinct else ()
-    named = {port.carries for port in outputs.values() if isinstance(port, DatasetOutputPort) and port.carries}
+    named = {port.carries for port in outputs.values() if isinstance(port, DatasetOutputPort) and port.carries in entries}
     if len(named) != 1 or (role := named.pop()) not in entries:
         roles = sorted(role for role, found in entries.items() if found)
         raise _ElementIssue("", f"Inputs {roles!r} carry different labels; its output names none of them to carry.")
@@ -232,6 +243,7 @@ class _Lowerer:
         upstream: Mapping[ElementKey, PlannedElement],
         operations: OperationRegistry,
         figure_templates: FigureTemplateRegistry | None,
+        task_trial_fields: _TaskTrialFields,
     ):
         self.key = key
         self.document_ids = document_ids
@@ -244,6 +256,7 @@ class _Lowerer:
         self.declarations: Mapping[str, AnalyzeInput] = {}
         self.element_names: dict[str, str] = {}
         self.figure_templates = figure_templates
+        self.task_trial_fields = task_trial_fields
         self.elements: dict[str, list[PlannedElement]] = {}
         self.figures: dict[str, FigureDocument] = {}
         self.encoded: list[EncodedRequest] = []
@@ -376,7 +389,7 @@ class _Lowerer:
         if len(port.schema_ids) != 1:
             raise _ElementIssue(path, "Selected datasets must use the same dataset schema.")
         entries = self._entries(inputs, path)
-        return inputs, port.model_copy(update={"coordinates": _fields(entries, path) | port.coordinates}), entries
+        return inputs, _with_stack(port, _fields(entries, path)), entries
 
     def _entries(self, inputs: tuple[PlannedInput, ...], path: str) -> _Entries:
         """The labelled entries of a stack of bindings, as ``stack_dataset_members`` lays them out at run time.
@@ -429,7 +442,7 @@ class _Lowerer:
             raise _ElementIssue(path, "Stacked operation outputs must have one dataset port.")
         entries = self._entries(inputs, path)
         labels = _fields(entries, path)
-        return inputs, ports[0].model_copy(update={"coordinates": {**labels, **ports[0].coordinates}}), entries
+        return inputs, _with_stack(ports[0], labels), entries
 
     def _step_input(
         self, source: DatasetSource, kind: str, path: str,
@@ -594,8 +607,11 @@ class _Lowerer:
 
     def _operation_ports(
         self, definition: OperationDefinition, inputs: Mapping[str, tuple[PlannedInput, ...]],
-        schemas: Mapping[str, DatasetPort],
+        schemas: Mapping[str, DatasetPort], sources: Mapping[str, DatasetSource],
     ) -> dict[str, DatasetPort]:
+        model = next((
+            inputs[role][0] for role, expected in definition.inputs.items() if isinstance(expected, ModelPort)
+        ), None)
         replica = next((
             replica_coordinate(inputs[role][0].model_replicas)
             for role, expected in definition.inputs.items() if isinstance(expected, ModelPort)
@@ -620,6 +636,26 @@ class _Lowerer:
         outputs = {}
         for role, port in definition.outputs.items():
             fitted = port.for_dimensions(dimensions) if schemas or replica is not None else port
+            if (source := schemas.get(port.carries)) is not None:
+                inherited = carried_coordinates(source.coordinates, fitted.dimensions)
+                fitted = fitted.model_copy(update={
+                    "coordinates": inherited | fitted.coordinates,
+                    "singleton_dimensions": tuple(dict.fromkeys((
+                        *fitted.singleton_dimensions,
+                        *(dim for dim in source.singleton_dimensions if dim in fitted.dimensions),
+                    ))),
+                })
+            if port.member_dimension is not None:
+                assert port.carries is not None and model is not None
+                task_source = sources[port.carries]
+                assert isinstance(task_source, StepInput)
+                try:
+                    fields = self.task_trial_fields(task_source.input, inputs[port.carries][0], model, port.member_dimension)
+                except (KeyError, ValueError) as error:
+                    raise _ElementIssue(f"inputs.{port.carries}", str(error)) from error
+                inherited = carried_coordinates({trial_variable_key(name): field for name, field in fields.items()},
+                                                fitted.dimensions)
+                fitted = fitted.model_copy(update={"coordinates": inherited | fitted.coordinates})
             outputs[role] = fitted.with_replicate_axis(replica) if replica is not None else fitted
         return outputs
 
@@ -659,7 +695,7 @@ class _Lowerer:
                             require_dataset_fields(fitted.variables, {getattr(params, parameter): requirement})
                 except ValueError as error:
                     raise _ElementIssue(wire_path, str(error)) from error
-            outputs = self._operation_ports(definition, inputs, schemas)
+            outputs = self._operation_ports(definition, inputs, schemas, element.inputs)
             ports = {role: port for role, port in definition.inputs.items() if isinstance(port, DatasetInputPort)}
             groups = {
                 role: grouped for role, port in ports.items()
@@ -807,13 +843,14 @@ def lower_analyze(
     operations: OperationRegistry,
     *,
     figure_templates: FigureTemplateRegistry | None = None,
+    task_trial_fields: _TaskTrialFields,
 ) -> tuple[
     dict[ElementKey, PlannedElement], list[EncodedRequest], list[ProjectDiagnostic], dict[str, FigureDocument],
     dict[str, DatasetPort], dict[str, dict[str, DatasetPort]],
 ]:
     lower = _Lowerer(
         key, document_ids, document_pointers, documents, step_inputs, datasets, upstream, operations,
-        figure_templates,
+        figure_templates, task_trial_fields,
     )
     lower.problems.extend(document_problems)
     try:

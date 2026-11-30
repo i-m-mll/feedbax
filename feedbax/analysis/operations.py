@@ -34,7 +34,8 @@ class DatasetOutput:
     port: DatasetPort
     label: str = field(kw_only=True)
     carries: str | None = None
-    """The input role whose labelled entries the output carries, when roles taken whole carry different ones."""
+    """The input role whose surviving coordinates and labelled entries this output carries."""
+    member_dimension: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -64,7 +65,7 @@ class RegisteredOperation:
     parameter_model: type[BaseModel]
     definition: OperationDefinition
     task_parameters: type[BaseModel] | None
-    prepared_task: tuple[str, type[TrialExecution] | type[PreparedTrialExecution]] | None = None
+    prepared_task: tuple[str, type[TrialExecution] | type[PreparedTrialExecution], bool] | None = None
 
 
 def _port_annotation(annotation: object) -> tuple[object, object]:
@@ -85,18 +86,21 @@ def _input_port(value_type: object, metadata: object) -> tuple[OperationInputPor
             return metadata, None
         raise TypeError("a model input must take a Feedbax Graph")
     if isinstance(metadata, TaskPort):
+        from feedbax.analysis.operation_inputs import SampledTask
         from feedbax.execution.trial_execution import TrialExecution
-
         from feedbax.execution.trial_resolution import PreparedTrialExecution
 
-        if metadata.task_key is None and value_type in (TaskDocument, TrialExecution, PreparedTrialExecution):
+        if metadata.task_key is None and (
+            value_type in (TaskDocument, PreparedTrialExecution) or get_origin(value_type) is SampledTask
+            and get_args(value_type) in ((TrialExecution,), (PreparedTrialExecution,))
+        ):
             return metadata, None
         if metadata.task_key is not None and get_origin(value_type) is PythonTaskInstance:
             validate_declaration_key(metadata.task_key)
             (settings,) = get_args(value_type)
             if isinstance(settings, type) and issubclass(settings, BaseModel):
                 return metadata, settings
-        raise TypeError("a task input must take a TaskDocument, TrialExecution, PreparedTrialExecution, or declared PythonTaskInstance")
+        raise TypeError("a task input must take a TaskDocument, SampledTask, or declared PythonTaskInstance")
     raise TypeError("expected a Dataset, ModelPort, or TaskPort annotation")
 
 
@@ -132,11 +136,13 @@ class OperationRegistry:
                 if settings is not None:
                     task_parameters = settings
                 if isinstance(port, TaskPort):
-                    from feedbax.execution.trial_execution import TrialExecution
+                    from feedbax.analysis.operation_inputs import SampledTask
                     from feedbax.execution.trial_resolution import PreparedTrialExecution
 
-                    if value_type is TrialExecution or value_type is PreparedTrialExecution:
-                        prepared_task = name, value_type
+                    if get_origin(value_type) is SampledTask:
+                        prepared_task = name, get_args(value_type)[0], True
+                    elif value_type is PreparedTrialExecution:
+                        prepared_task = name, value_type, False
         if not inputs:
             raise TypeError("operation requires a named input")
         if sum(isinstance(port, ModelPort) for port in inputs.values()) > 1:
@@ -150,14 +156,36 @@ class OperationRegistry:
         value_type, output = _port_annotation(annotations.get("return"))
         if value_type is not Dataset or not isinstance(output, DatasetOutput):
             raise TypeError("expected a Dataset return annotation with DatasetOutput metadata")
-        for port in inputs.values():
+        for name, port in inputs.items():
             if isinstance(port, DatasetInputPort):
                 if missing := port.selected_variables.keys() - model.model_fields.keys():
                     raise TypeError(f"dataset selectors are missing from params: {sorted(missing)}")
                 if isinstance(port.takes, WholeDimensions) and port.takes.parameter not in model.model_fields:
                     raise TypeError(f"dimensions parameter {port.takes.parameter!r} is missing from params")
-        if output.carries is not None and not isinstance(inputs.get(output.carries), DatasetInputPort):
-            raise TypeError(f"output carries {output.carries!r}, which is not a dataset input")
+            if isinstance(port, TaskPort) and (port.seed_parameter is not None or port.seed_input is not None):
+                if prepared_task is None or prepared_task[0] != name or not prepared_task[2]:
+                    raise TypeError("a sampling seed requires a sampled Task input")
+                if port.seed_parameter is not None:
+                    if port.seed_input is not None:
+                        raise TypeError("a Task seed must have one source")
+                    seed = model.model_fields.get(port.seed_parameter)
+                    if seed is None or seed.annotation is not int:
+                        raise TypeError(f"Task seed parameter {port.seed_parameter!r} requires an Integer setting")
+                elif not isinstance(inputs.get(port.seed_input), DatasetInputPort):
+                    raise TypeError(f"Task seed input {port.seed_input!r} is not a dataset")
+        if output.carries is not None:
+            carried = inputs.get(output.carries)
+            if isinstance(carried, TaskPort):
+                if output.member_dimension not in output.port.dimensions:
+                    raise TypeError("a carried Task requires a member dimension in the output port")
+                if prepared_task is None or prepared_task[0] != output.carries or not prepared_task[2]:
+                    raise TypeError("a carried Task requires a sampled Task argument")
+            elif not isinstance(carried, DatasetInputPort):
+                raise TypeError(f"output carries {output.carries!r}, which is not a Task or dataset input")
+            elif output.member_dimension is not None:
+                raise TypeError("a carried dataset already has its dimensions")
+        elif output.member_dimension is not None:
+            raise TypeError("a member dimension requires a carried Task")
         schema = settings_schema(model)
         definition = OperationDefinition(
             key=key,
@@ -172,7 +200,7 @@ class OperationRegistry:
             inputs=inputs,
             outputs={output.name: DatasetOutputPort(
                 **output.port.model_dump(include=set(DatasetPort.model_fields)),
-                label=output.label, carries=output.carries,
+                label=output.label, carries=output.carries, member_dimension=output.member_dimension,
             )},
             numerical=declaration.numerical,
         )

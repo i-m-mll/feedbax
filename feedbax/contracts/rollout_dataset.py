@@ -4,12 +4,14 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Literal
 
 from feedbax.contracts.dataset import FieldDType, FieldDescriptor, TrialFigureTime
-from feedbax.contracts.expression_values import LENGTH, ScopedValue, ValueBase, ValueType
+from feedbax.contracts.expression_units import canonical_unit
+from feedbax.contracts.expression_values import LENGTH, Level, ScopedValue, ValueBase, ValueType
 from feedbax.contracts.operation import DatasetPort
+from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_refs import BestRank, ContentRef, ProductRef, UpdateSeriesMember, is_synthesized_model_product
 from feedbax.contracts.retained_state import RetainedStateField
 from feedbax.contracts.semantic_values import semantic_key
-from feedbax.contracts.task_document import Signal
+from feedbax.contracts.task_document import Signal, TaskDocument
 
 
 type UpdateAxis = Literal["checkpoint", "update"]
@@ -53,10 +55,35 @@ def rollout_coordinates(update_axis: UpdateAxis | None) -> dict[str, FieldDescri
     }
 
 
+def trial_variable_fields(
+    variables: Iterable[ScopedValue], dims: tuple[str, ...], *,
+    task: TaskDocument | None = None, labels: Mapping[str, str] | None = None,
+) -> dict[str, FieldDescriptor]:
+    """Describe scalar variables that a Task chooses separately for each trial."""
+    listed = task.validation_set_axes if task is not None else ()
+    assigned = task.validation_trials[0].variables if task is not None else {}
+    return {
+        variable.id: FieldDescriptor(
+            dims=dims,
+            dtype="text" if variable.id in listed else _SIGNAL_DTYPES[variable.type.base],
+            units=None if variable.id in listed else canonical_unit(variable.type.dimensions),
+            label=labels.get(variable.id, variable.name) if labels is not None else None,
+        )
+        for variable in variables
+        if variable.level < Level.STEP and not variable.type.shape and variable.list_count is None
+        and (variable.level == Level.TRIAL or variable.id in assigned or variable.id in listed)
+    }
+
+
+def trial_variable_key(variable_id: str) -> str:
+    return pointer(("v1", "task", "variable", variable_id))
+
+
 def rollout_dataset_port(
     signals: Iterable[ScopedValue | Signal], schema: str, update_axis: UpdateAxis | None,
     *, model_states: Sequence[RetainedStateField] = (), replicate: FieldDescriptor | None = None,
     signal_labels: Mapping[str, str] | None = None,
+    trial_variables: Mapping[str, FieldDescriptor] | None = None,
 ) -> DatasetPort:
     leading = rollout_leading(update_axis)
     fields = {}
@@ -70,7 +97,11 @@ def rollout_dataset_port(
     }
     if any("xy" in field.dims for field in fields.values()):
         coordinates["xy"] = XY
-    port = DatasetPort(schema_ids=(schema,), variables=fields, coordinates=coordinates)
+    if trial_variables:
+        coordinates.update({trial_variable_key(name): field for name, field in trial_variables.items()})
+    port = DatasetPort(
+        schema_ids=(schema,), variables=fields, coordinates=coordinates, singleton_dimensions=("condition",),
+    )
     return port.with_replicate_axis(replicate, after=update_axis) if replicate is not None else port
 
 
@@ -98,4 +129,7 @@ def common_rollout_port(ports: Sequence[DatasetPort]) -> DatasetPort:
         schema_ids=tuple(dict.fromkeys(schema for port in ports for schema in port.schema_ids)),
         variables=common([port.variables for port in ports]),
         coordinates=common([port.coordinates for port in ports]),
+        singleton_dimensions=tuple(
+            dim for dim in first.singleton_dimensions if all(dim in port.singleton_dimensions for port in ports[1:])
+        ),
     )

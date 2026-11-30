@@ -10,7 +10,8 @@ import jax
 import numpy as np
 from pydantic import JsonValue
 
-from feedbax.contracts.dataset import DatasetDescriptor, FieldDescriptor, TrialFigureTime
+from feedbax.contracts.dataset import DatasetDescriptor, FieldDType, FieldDescriptor, TrialFigureTime
+from feedbax.contracts.operation import carried_coordinates
 
 
 type Array = jax.Array | np.ndarray
@@ -27,6 +28,7 @@ class Variable:
 
     data: Array
     dims: Dimensions
+    dtype: FieldDType | None = field(default=None, kw_only=True)
     units: str | None = field(default=None, kw_only=True)
     quantity: str | None = field(default=None, kw_only=True)
     label: str | None = field(default=None, kw_only=True)
@@ -36,7 +38,7 @@ class Variable:
     @classmethod
     def from_field(cls, data: Array, field: FieldDescriptor, dims: Dimensions) -> Variable:
         return cls(
-            data, dims, units=field.units, quantity=field.quantity, label=field.label, frame=field.frame,
+            data, dims, dtype=field.dtype, units=field.units, quantity=field.quantity, label=field.label, frame=field.frame,
             trial_time=field.trial_time,
         )
 
@@ -140,6 +142,7 @@ class Dataset:
                 raise ValueError(f"field {name!r} has unsupported dtype {data.dtype}")
             descriptions[name] = FieldDescriptor(
                 dims=variable.dims,
+                dtype=variable.dtype,
                 units=variable.units,
                 quantity=variable.quantity,
                 label=variable.label,
@@ -176,6 +179,27 @@ class Dataset:
     def descriptor(self) -> DatasetDescriptor:
         """Return a metadata snapshot for inspection or serialization."""
         return self._descriptor.model_copy(deep=True)
+
+    def inherit_coordinates(self, source: Dataset, *, attrs: Mapping[str, JsonValue] | None = None) -> Dataset:
+        """Bind surviving coordinates lazily, giving local fields precedence."""
+        output = self._descriptor
+        inherited = carried_coordinates(source._descriptor.coords, output.dimensions)
+        inherited = {name: field for name, field in inherited.items()
+                     if name not in output.coords and name not in output.variables}
+        if not inherited and not attrs:
+            return self
+        for name in inherited:
+            if source._descriptor.shape(name) != tuple(output.dimensions[dim] for dim in inherited[name].dims):
+                raise ValueError(f"Carried coordinate {name!r} differs in size from the operation result")
+        descriptor = output.model_copy(update={
+            "coords": output.coords | inherited,
+            "attrs": output.attrs | dict(attrs or {}),
+        })
+        return Dataset.bind(
+            descriptor,
+            tensor_shapes={name: descriptor.shape(name) for name in descriptor.tensor_names},
+            load_tensor=lambda name, index: (source if name in inherited else self).data(name, index),
+        )
 
     def data(self, name: str, index: Index = ()) -> Array:
         """Read a field or a leading slice, forwarding the selection to its loader."""
