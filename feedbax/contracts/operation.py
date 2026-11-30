@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field, JsonValue
 from feedbax.contracts._request_codec import same_typed_value
 
 from feedbax.contracts.base import StrictModel
-from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, replicate_axis_index
+from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, Name, replicate_axis_index
 from feedbax.contracts.graph import ParamSchema
 
 
@@ -138,7 +138,18 @@ class CoordinateValues(StrictModel):
     coordinate: str = Field(min_length=1)
 
 
-type DatasetSelector = Literal["dimension", "dimensions", "coordinates", "coordinate_value"] | CoordinateValues
+type DirectDatasetSelector = Literal["dimension", "dimensions", "coordinate", "coordinates", "coordinate_value"]
+
+
+class DependentDatasetSelector(StrictModel):
+    """A selector whose choices depend on another named setting of the operation."""
+
+    kind: Literal["by_setting"] = "by_setting"
+    setting: Name
+    selector: DirectDatasetSelector
+
+
+type DatasetSelector = DirectDatasetSelector | CoordinateValues | DependentDatasetSelector
 """What a setting of a dataset port names: one dimension, several dimensions, several coordinates, a coordinate and
 one of its values, or values of one fixed coordinate."""
 
@@ -259,6 +270,30 @@ def operation_input_port(actual: DatasetPort, expected: DatasetPort) -> DatasetP
     if not actual.uses_replicate_axis or expected.uses_replicate_axis:
         return actual
     return actual._without_dimensions({REPLICATE_DIM})
+
+
+def require_restricted_output(input_port: DatasetPort, output: DatasetPort) -> None:
+    detail = "The operation's restricted output must preserve its input schema and fields."
+    if (
+        input_port.schema_ids != output.schema_ids
+        or input_port.optional_dimensions != output.optional_dimensions
+        or not set(input_port.singleton_dimensions) <= set(output.singleton_dimensions) <= input_port.dimensions
+    ):
+        raise ValueError(detail)
+    for before, after in ((input_port.variables, output.variables), (input_port.coordinates, output.coordinates)):
+        if before.keys() != after.keys():
+            raise ValueError(detail)
+        for name, narrowed in after.items():
+            original = before[name]
+            if original.model_copy(update={"inline_values": None}) != narrowed.model_copy(update={"inline_values": None}):
+                raise ValueError(detail)
+            if narrowed.inline_values is not None:
+                known = iter(original.inline_values or ())
+                if not all(any(same_typed_value(value, candidate) for candidate in known) for value in narrowed.inline_values):
+                    raise ValueError("The operation's restricted output must preserve the order of known values.")
+    if any(input_port.value_labels.get(name, {}).get(value) != label
+           for name, labels in output.value_labels.items() for value, label in labels.items()):
+        raise ValueError(detail)
 
 
 def require_dataset_port(actual: DatasetPort, expected: DatasetPort, *, fields: bool = True) -> DatasetPort:

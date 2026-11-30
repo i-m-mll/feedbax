@@ -4,13 +4,13 @@ from collections.abc import Mapping
 from typing import Annotated, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, StrictFloat, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from feedbax.analysis.operation_inputs import OperationParametersInvalid, dataset_port
 from feedbax.analysis.operations import DatasetOutput, operation
 from feedbax.contracts.base import StrictModel, ValidationFailure
-from feedbax.contracts.dataset import FieldDescriptor, Name
-from feedbax.contracts.operation import DatasetInputPort, DatasetPort, with_coordinate_value_labels
+from feedbax.contracts.dataset import CoordinateScalar, FieldDescriptor, Name
+from feedbax.contracts.operation import DatasetInputPort, DatasetPort, DependentDatasetSelector, with_coordinate_value_labels
 from feedbax.dataset import Dataset, Variable
 
 
@@ -45,7 +45,7 @@ class ValueSelection(StrictModel):
     model_config = ConfigDict(title="Values")
     kind: Literal["values"]
     coordinate: Name
-    values: tuple[StrictStr | StrictBool | StrictInt | StrictFloat | None, ...] = Field(min_length=1)
+    values: tuple[CoordinateScalar, ...] = Field(min_length=1)
 
 
 class SelectParameters(StrictModel):
@@ -55,8 +55,24 @@ class SelectParameters(StrictModel):
 
 _INPUT = DatasetInputPort(
     label="Dataset", schema_ids="any", replicates="all",
-    selectors={"dimension": "dimension", "selection": "coordinate_value"},
+    selectors={
+        "dimension": "dimension",
+        "selection.range.coordinate": DependentDatasetSelector(setting="dimension", selector="coordinate"),
+        "selection.values.coordinate": DependentDatasetSelector(setting="dimension", selector="coordinate_value"),
+    },
 )
+
+
+def _values_coordinate(dimension: str, field: FieldDescriptor) -> bool:
+    return field.dims == (dimension,)
+
+
+def _range_coordinate(dimension: str, field: FieldDescriptor) -> bool:
+    return _values_coordinate(dimension, field) and (
+        field.dtype in ("int", "float")
+        or field.dtype is None and field.inline_values is not None
+        and all(type(value) in (int, float) for value in field.inline_values)
+    )
 
 
 def _positions(
@@ -77,18 +93,14 @@ def _positions(
             positions = np.arange(start, stop, stride, dtype=np.intp)
     else:
         coordinate = port.coordinates.get(selection.coordinate)
-        if coordinate is None or coordinate.dims != (dimension,):
+        matches = _range_coordinate if isinstance(selection, RangeSelection) else _values_coordinate
+        if coordinate is None or not matches(dimension, coordinate):
+            required = "a numeric coordinate" if isinstance(selection, RangeSelection) else "a coordinate"
             raise OperationParametersInvalid((ValidationFailure(
-                ("selection", "coordinate"), "Choose a coordinate of this dimension alone.", "value_error",
+                ("selection", selection.kind, "coordinate"), f"Choose {required} of this dimension alone.", "value_error",
             ),))
         values = coordinate.inline_values if values is None else values
         if isinstance(selection, RangeSelection):
-            if coordinate.dtype not in (None, "int", "float") or (
-                values is not None and any(type(value) not in (int, float) for value in values)
-            ):
-                raise OperationParametersInvalid((ValidationFailure(
-                    ("selection", "coordinate"), "Choose a numeric coordinate.", "value_error",
-                ),))
             lower = -np.inf if selection.minimum is None else selection.minimum
             upper = np.inf if selection.maximum is None else selection.maximum
             if lower > upper:
@@ -102,10 +114,17 @@ def _positions(
             return None
         else:
             wanted = {(type(value) is bool, value) for value in selection.values}
-            positions = np.asarray([
-                index for index, value in enumerate(values)
-                if type(value) in (int, float, bool, str, type(None)) and (type(value) is bool, value) in wanted
-            ], dtype=np.intp)
+            found = set()
+            matched = []
+            for index, value in enumerate(values):
+                if type(value) in (int, float, bool, str, type(None)) and (key := (type(value) is bool, value)) in wanted:
+                    matched.append(index)
+                    found.add(key)
+            if found and found != wanted:
+                raise OperationParametersInvalid((ValidationFailure(
+                    ("selection", "values", "values"), "Choose only values of this coordinate.", "value_error",
+                ),))
+            positions = np.asarray(matched, dtype=np.intp)
     if not positions.size:
         raise OperationParametersInvalid((ValidationFailure(("selection",), "The selection has no members.", "value_error"),))
     return positions
@@ -158,7 +177,10 @@ def _select_port(inputs: Mapping[str, DatasetPort], parameters: BaseModel) -> Da
     return with_coordinate_value_labels(narrowed, {})
 
 
-@operation(settings=SelectParameters, label="Select")
+@operation(settings=SelectParameters, label="Select", choice_predicates={
+    "selection.range.coordinate": _range_coordinate,
+    "selection.values.coordinate": _values_coordinate,
+})
 def select(
     dataset: Annotated[Dataset, _INPUT],
     params: SelectParameters,

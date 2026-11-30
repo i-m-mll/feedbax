@@ -345,7 +345,8 @@ def read_analyze_authoring(
 def read_scene_geometry(
     project_id: ProjectName, body: StudioSceneGeometryRequest, request: Request, response: Response,
 ) -> StudioSceneGeometryResponse:
-    from feedbax.contracts.studio_scene import ScenePlannedRequest
+    from feedbax.contracts.studio_scene import ScenePlannedRequest, SceneRecordedRequest
+    from feedbax.jobs import JobConflict, JobNotFound
     from feedbax.planner.project_plan import RunKey
     from feedbax.studio.scene_geometry import planned_scene_pose, prepare_scene_geometry
     from feedbax.web.services.trial_authoring import read_run_trial_sample
@@ -356,9 +357,13 @@ def read_scene_geometry(
         if snapshot.revision != body.revision:
             raise ProjectRevisionConflict("project", snapshot.revision)
         bundle = request.app.state.bootstrap_state.bundle
-        planned = failure = None
+        planned = failure = retained = None
         try:
-            if isinstance(body.draw, ScenePlannedRequest):
+            if isinstance(body.draw, SceneRecordedRequest):
+                saved = folders.read_plan(project_id, revision=body.revision)
+                result = request.app.state.job_service.read_evaluation_result(store=saved.store_path, job_id=body.draw.result)
+                retained = result.recorded_pose_addresses(bundle.components)
+            elif isinstance(body.draw, ScenePlannedRequest):
                 run = body.draw.run
                 documents, graph = read_run_trial_sample(
                     folders, project_id, body.revision, RunKey(run.variant, run.step, run.row), bundle,
@@ -368,9 +373,12 @@ def read_scene_geometry(
                 except ValueError as error:
                     failure = diagnostic_detail(error)
             drawn = prepare_scene_geometry(
-                snapshot.project, body.document_id, body.draw, bundle.components, planned=planned, planned_failure=failure,
+                snapshot.project, body.document_id, body.draw, bundle.components,
+                planned=planned, planned_failure=failure, retained=retained,
             )
-        except ValueError as error:
+        except JobNotFound as error:
+            raise HTTPException(404, detail="No retained Evaluate result for this Scene.", headers=_NO_STORE) from error
+        except (ValueError, JobConflict) as error:
             raise ProjectFolderInvalid(diagnostic_detail(error)) from error
         return StudioSceneGeometryResponse(
             project_id=project_id, revision=body.revision, document_id=body.document_id, drawn=drawn,

@@ -5,12 +5,12 @@ from math import prod
 from typing import Annotated
 
 import numpy as np
-from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt, StrictStr
+from pydantic import BaseModel, Field
 
 from feedbax.analysis.operation_inputs import OperationParametersInvalid, dataset_port, selected_variable_failures
 from feedbax.analysis.operations import DatasetOutput, OutputResolver, operation
 from feedbax.contracts.base import StrictModel, ValidationFailure
-from feedbax.contracts.dataset import FieldDescriptor, Name
+from feedbax.contracts.dataset import CoordinateScalar, FieldDescriptor, Name
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort, carried_coordinates
 from feedbax.dataset import Dataset, Variable
 
@@ -67,7 +67,7 @@ class PeakParameters(VariableParameters):
 
 class BaselineMember(StrictModel):
     coordinate: Name
-    value: StrictStr | StrictBool | StrictInt | StrictFloat
+    value: CoordinateScalar
 
 
 class DifferenceParameters(VariableParameters):

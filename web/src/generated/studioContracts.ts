@@ -3146,7 +3146,7 @@ export type BandLayer = {
   "name": Name;
   "role": Name;
   "panel": Name;
-  "select"?: Record<string, string | number | boolean | IndexSelection | null>;
+  "select"?: Record<string, CoordinateScalar | IndexSelection>;
   "group"?: Array<Name>;
   "mark": "band";
   "encode": BandEncodings;
@@ -3263,6 +3263,8 @@ export type CooccurringSetTrials = {
   "weights"?: Record<string, SetEntryParts>;
 };
 
+export type CoordinateScalar = string | number | boolean | null;
+
 export type CoordinateValues = {
   "kind"?: "coordinate_value";
   "coordinate": string;
@@ -3335,7 +3337,13 @@ export type DatasetPort = {
   "singleton_dimensions"?: Array<string>;
 };
 
-export type DatasetSelector = "dimension" | "dimensions" | "coordinates" | "coordinate_value" | CoordinateValues;
+export type DatasetSelector = DirectDatasetSelector | CoordinateValues | DependentDatasetSelector;
+
+export type DependentDatasetSelector = {
+  "kind"?: "by_setting";
+  "setting": Name;
+  "selector": DirectDatasetSelector;
+};
 
 export type DetachMember = {
   "kind": "detach";
@@ -3358,6 +3366,8 @@ export type Dimensions = {
   "luminosity"?: number;
   "angle"?: number;
 };
+
+export type DirectDatasetSelector = "dimension" | "dimensions" | "coordinate" | "coordinates" | "coordinate_value";
 
 export type Document = RootDocument | BasedDocument;
 
@@ -3700,7 +3710,7 @@ export type LineLayer = {
   "name": Name;
   "role": Name;
   "panel": Name;
-  "select"?: Record<string, string | number | boolean | IndexSelection | null>;
+  "select"?: Record<string, CoordinateScalar | IndexSelection>;
   "group"?: Array<Name>;
   "mark": "line";
   "encode": LineEncodings;
@@ -4001,7 +4011,7 @@ export type PointsLayer = {
   "name": Name;
   "role": Name;
   "panel": Name;
-  "select"?: Record<string, string | number | boolean | IndexSelection | null>;
+  "select"?: Record<string, CoordinateScalar | IndexSelection>;
   "group"?: Array<Name>;
   "mark": "points";
   "encode": PointsEncodings;
@@ -4233,7 +4243,7 @@ export type RuleLayer = {
   "name": Name;
   "role": Name;
   "panel": Name;
-  "select"?: Record<string, string | number | boolean | IndexSelection | null>;
+  "select"?: Record<string, CoordinateScalar | IndexSelection>;
   "group"?: Array<Name>;
   "mark": "rule";
   "encode": RuleEncodings;
@@ -4501,7 +4511,7 @@ export type SpanLayer = {
   "name": Name;
   "role": Name;
   "panel": Name;
-  "select"?: Record<string, string | number | boolean | IndexSelection | null>;
+  "select"?: Record<string, CoordinateScalar | IndexSelection>;
   "group"?: Array<Name>;
   "mark": "span";
   "encode": SpanEncodings;
@@ -4596,7 +4606,7 @@ export type StoredAddressedMembers_StoredMemberKey_ = Record<string, StoredMembe
 export type StoredBandLayer = {
   "role": Name;
   "panel": Name;
-  "select"?: Record<string, string | number | boolean | IndexSelection | null>;
+  "select"?: Record<string, CoordinateScalar | IndexSelection>;
   "group"?: Array<Name>;
   "mark": "band";
   "encode": BandEncodings;
@@ -4701,7 +4711,7 @@ export type StoredLength = {
 export type StoredLineLayer = {
   "role": Name;
   "panel": Name;
-  "select"?: Record<string, string | number | boolean | IndexSelection | null>;
+  "select"?: Record<string, CoordinateScalar | IndexSelection>;
   "group"?: Array<Name>;
   "mark": "line";
   "encode": LineEncodings;
@@ -4809,7 +4819,7 @@ export type StoredPhysicalPort = {
 export type StoredPointsLayer = {
   "role": Name;
   "panel": Name;
-  "select"?: Record<string, string | number | boolean | IndexSelection | null>;
+  "select"?: Record<string, CoordinateScalar | IndexSelection>;
   "group"?: Array<Name>;
   "mark": "points";
   "encode": PointsEncodings;
@@ -4830,7 +4840,7 @@ export type StoredRepeat = {
 export type StoredRuleLayer = {
   "role": Name;
   "panel": Name;
-  "select"?: Record<string, string | number | boolean | IndexSelection | null>;
+  "select"?: Record<string, CoordinateScalar | IndexSelection>;
   "group"?: Array<Name>;
   "mark": "rule";
   "encode": RuleEncodings;
@@ -4861,7 +4871,7 @@ export type StoredSignalOutput = {
 export type StoredSpanLayer = {
   "role": Name;
   "panel": Name;
-  "select"?: Record<string, string | number | boolean | IndexSelection | null>;
+  "select"?: Record<string, CoordinateScalar | IndexSelection>;
   "group"?: Array<Name>;
   "mark": "span";
   "encode": SpanEncodings;
@@ -4871,7 +4881,7 @@ export type StoredSpanLayer = {
 export type StoredTable = {
   "rows": Array<Name>;
   "columns": Array<TableColumn>;
-  "select"?: Record<string, string | number | boolean | IndexSelection | null>;
+  "select"?: Record<string, CoordinateScalar | IndexSelection>;
 };
 
 export type StoredTaskDocument = {
@@ -4890,7 +4900,7 @@ export type StoredTime = AuthoredExpressionText;
 export type StoredTrajectoryLayer = {
   "role": Name;
   "panel": Name;
-  "select"?: Record<string, string | number | boolean | IndexSelection | null>;
+  "select"?: Record<string, CoordinateScalar | IndexSelection>;
   "group"?: Array<Name>;
   "mark": "trajectory";
   "encode": TrajectoryEncodings;
@@ -5261,6 +5271,14 @@ export type StudioDensity = {
   "values": Array<number>;
 };
 
+export type StudioDependentChoices = {
+  "kind": "by_setting";
+  "setting": Name;
+  "by_value": Record<string, StudioDirectSettingChoices>;
+};
+
+export type StudioDirectSettingChoices = StudioNameChoices | StudioValueChoices | StudioMemberChoices;
+
 export type StudioDocumentChoice = {
   "revision": Sha256;
   "files": Array<StudioProjectFilePatch>;
@@ -5479,7 +5497,7 @@ export type StudioModelPlace = {
 };
 
 export type StudioNameChoices = {
-  "kind": "variable" | "dimension" | "dimensions" | "coordinates" | "model_states" | "model_signals" | "model_wires";
+  "kind": "variable" | "dimension" | "dimensions" | "coordinate" | "coordinates" | "model_states" | "model_signals" | "model_wires";
   "choices": Array<StudioChoice>;
 };
 
@@ -5900,7 +5918,8 @@ export type StudioRunSelection = {
 
 export type StudioRunValues = {
   "kind": "at_run";
-  "numeric": boolean;
+  "dtype": "integer" | "real" | "boolean" | "id";
+  "units"?: string | null;
 };
 
 export type StudioSavedLightHistory = {
@@ -5977,7 +5996,7 @@ export type StudioSetsOfferedRequest = {
   "step": string;
 };
 
-export type StudioSettingChoices = StudioNameChoices | StudioValueChoices | StudioMemberChoices;
+export type StudioSettingChoices = StudioNameChoices | StudioValueChoices | StudioMemberChoices | StudioDependentChoices;
 
 export type StudioStepNameReference = {
   "kind": "step";
@@ -6417,7 +6436,7 @@ export type TableContentColumn = {
 export type TableDocument = {
   "rows": Array<Name>;
   "columns": Array<TableColumn>;
-  "select"?: Record<string, string | number | boolean | IndexSelection | null>;
+  "select"?: Record<string, CoordinateScalar | IndexSelection>;
   "dataset": Name;
 };
 
@@ -6497,7 +6516,7 @@ export type TrajectoryLayer = {
   "name": Name;
   "role": Name;
   "panel": Name;
-  "select"?: Record<string, string | number | boolean | IndexSelection | null>;
+  "select"?: Record<string, CoordinateScalar | IndexSelection>;
   "group"?: Array<Name>;
   "mark": "trajectory";
   "encode": TrajectoryEncodings;
@@ -6609,7 +6628,7 @@ export type Variable = {
 
 export type VariableBinding = {
   "variable": Name;
-  "select"?: Record<string, string | number | boolean | IndexSelection | null>;
+  "select"?: Record<string, CoordinateScalar | IndexSelection>;
 };
 
 export type VariationEdits = Array<OverridePatch> | Record<string, OverridePatch>;
@@ -12492,7 +12511,7 @@ export const BandLayerSchema: z.ZodType<BandLayer> = z.lazy(() =>
     "name": NameSchema,
     "role": NameSchema,
     "panel": NameSchema,
-    "select": z.record(NameSchema, z.union([z.string(), z.number().int().safe(), z.number().finite(), z.boolean(), IndexSelectionSchema, z.null()])).optional(),
+    "select": z.record(NameSchema, z.union([CoordinateScalarSchema, IndexSelectionSchema])).optional(),
     "group": z.array(NameSchema).optional(),
     "mark": z.literal("band"),
     "encode": BandEncodingsSchema,
@@ -12656,6 +12675,10 @@ export const CooccurringSetTrialsSchema: z.ZodType<CooccurringSetTrials> = z.laz
   }).strict()
 ) as unknown as z.ZodType<CooccurringSetTrials>;
 
+export const CoordinateScalarSchema: z.ZodType<CoordinateScalar> = z.lazy(() =>
+  z.union([z.string(), z.number().int().safe(), z.number().finite(), z.boolean(), z.null()])
+) as unknown as z.ZodType<CoordinateScalar>;
+
 export const CoordinateValuesSchema: z.ZodType<CoordinateValues> = z.lazy(() =>
   z.object({
     "kind": z.literal("coordinate_value").optional(),
@@ -12745,8 +12768,16 @@ export const DatasetPortSchema: z.ZodType<DatasetPort> = z.lazy(() =>
 ) as unknown as z.ZodType<DatasetPort>;
 
 export const DatasetSelectorSchema: z.ZodType<DatasetSelector> = z.lazy(() =>
-  z.union([z.union([z.literal("dimension"), z.literal("dimensions"), z.literal("coordinates"), z.literal("coordinate_value")]), CoordinateValuesSchema])
+  z.union([DirectDatasetSelectorSchema, CoordinateValuesSchema, DependentDatasetSelectorSchema])
 ) as unknown as z.ZodType<DatasetSelector>;
+
+export const DependentDatasetSelectorSchema: z.ZodType<DependentDatasetSelector> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("by_setting").optional(),
+    "setting": NameSchema,
+    "selector": DirectDatasetSelectorSchema,
+  }).strict()
+) as unknown as z.ZodType<DependentDatasetSelector>;
 
 export const DetachMemberSchema: z.ZodType<DetachMember> = z.lazy(() =>
   z.object({
@@ -12779,6 +12810,10 @@ export const DimensionsSchema: z.ZodType<Dimensions> = z.lazy(() =>
     "angle": z.number().int().safe().optional(),
   }).strict()
 ) as unknown as z.ZodType<Dimensions>;
+
+export const DirectDatasetSelectorSchema: z.ZodType<DirectDatasetSelector> = z.lazy(() =>
+  z.union([z.literal("dimension"), z.literal("dimensions"), z.literal("coordinate"), z.literal("coordinates"), z.literal("coordinate_value")])
+) as unknown as z.ZodType<DirectDatasetSelector>;
 
 export const DocumentSchema: z.ZodType<Document> = z.lazy(() =>
   z.union([RootDocumentSchema, BasedDocumentSchema])
@@ -13244,7 +13279,7 @@ export const LineLayerSchema: z.ZodType<LineLayer> = z.lazy(() =>
     "name": NameSchema,
     "role": NameSchema,
     "panel": NameSchema,
-    "select": z.record(NameSchema, z.union([z.string(), z.number().int().safe(), z.number().finite(), z.boolean(), IndexSelectionSchema, z.null()])).optional(),
+    "select": z.record(NameSchema, z.union([CoordinateScalarSchema, IndexSelectionSchema])).optional(),
     "group": z.array(NameSchema).optional(),
     "mark": z.literal("line"),
     "encode": LineEncodingsSchema,
@@ -13659,7 +13694,7 @@ export const PointsLayerSchema: z.ZodType<PointsLayer> = z.lazy(() =>
     "name": NameSchema,
     "role": NameSchema,
     "panel": NameSchema,
-    "select": z.record(NameSchema, z.union([z.string(), z.number().int().safe(), z.number().finite(), z.boolean(), IndexSelectionSchema, z.null()])).optional(),
+    "select": z.record(NameSchema, z.union([CoordinateScalarSchema, IndexSelectionSchema])).optional(),
     "group": z.array(NameSchema).optional(),
     "mark": z.literal("points"),
     "encode": PointsEncodingsSchema,
@@ -13973,7 +14008,7 @@ export const RuleLayerSchema: z.ZodType<RuleLayer> = z.lazy(() =>
     "name": NameSchema,
     "role": NameSchema,
     "panel": NameSchema,
-    "select": z.record(NameSchema, z.union([z.string(), z.number().int().safe(), z.number().finite(), z.boolean(), IndexSelectionSchema, z.null()])).optional(),
+    "select": z.record(NameSchema, z.union([CoordinateScalarSchema, IndexSelectionSchema])).optional(),
     "group": z.array(NameSchema).optional(),
     "mark": z.literal("rule"),
     "encode": RuleEncodingsSchema,
@@ -14329,7 +14364,7 @@ export const SpanLayerSchema: z.ZodType<SpanLayer> = z.lazy(() =>
     "name": NameSchema,
     "role": NameSchema,
     "panel": NameSchema,
-    "select": z.record(NameSchema, z.union([z.string(), z.number().int().safe(), z.number().finite(), z.boolean(), IndexSelectionSchema, z.null()])).optional(),
+    "select": z.record(NameSchema, z.union([CoordinateScalarSchema, IndexSelectionSchema])).optional(),
     "group": z.array(NameSchema).optional(),
     "mark": z.literal("span"),
     "encode": SpanEncodingsSchema,
@@ -14456,7 +14491,7 @@ export const StoredBandLayerSchema: z.ZodType<StoredBandLayer> = z.lazy(() =>
   z.object({
     "role": NameSchema,
     "panel": NameSchema,
-    "select": z.record(NameSchema, z.union([z.string(), z.number().int().safe(), z.number().finite(), z.boolean(), IndexSelectionSchema, z.null()])).optional(),
+    "select": z.record(NameSchema, z.union([CoordinateScalarSchema, IndexSelectionSchema])).optional(),
     "group": z.array(NameSchema).optional(),
     "mark": z.literal("band"),
     "encode": BandEncodingsSchema,
@@ -14599,7 +14634,7 @@ export const StoredLineLayerSchema: z.ZodType<StoredLineLayer> = z.lazy(() =>
   z.object({
     "role": NameSchema,
     "panel": NameSchema,
-    "select": z.record(NameSchema, z.union([z.string(), z.number().int().safe(), z.number().finite(), z.boolean(), IndexSelectionSchema, z.null()])).optional(),
+    "select": z.record(NameSchema, z.union([CoordinateScalarSchema, IndexSelectionSchema])).optional(),
     "group": z.array(NameSchema).optional(),
     "mark": z.literal("line"),
     "encode": LineEncodingsSchema,
@@ -14777,7 +14812,7 @@ export const StoredPointsLayerSchema: z.ZodType<StoredPointsLayer> = z.lazy(() =
   z.object({
     "role": NameSchema,
     "panel": NameSchema,
-    "select": z.record(NameSchema, z.union([z.string(), z.number().int().safe(), z.number().finite(), z.boolean(), IndexSelectionSchema, z.null()])).optional(),
+    "select": z.record(NameSchema, z.union([CoordinateScalarSchema, IndexSelectionSchema])).optional(),
     "group": z.array(NameSchema).optional(),
     "mark": z.literal("points"),
     "encode": PointsEncodingsSchema,
@@ -14804,7 +14839,7 @@ export const StoredRuleLayerSchema: z.ZodType<StoredRuleLayer> = z.lazy(() =>
   z.object({
     "role": NameSchema,
     "panel": NameSchema,
-    "select": z.record(NameSchema, z.union([z.string(), z.number().int().safe(), z.number().finite(), z.boolean(), IndexSelectionSchema, z.null()])).optional(),
+    "select": z.record(NameSchema, z.union([CoordinateScalarSchema, IndexSelectionSchema])).optional(),
     "group": z.array(NameSchema).optional(),
     "mark": z.literal("rule"),
     "encode": RuleEncodingsSchema,
@@ -14843,7 +14878,7 @@ export const StoredSpanLayerSchema: z.ZodType<StoredSpanLayer> = z.lazy(() =>
   z.object({
     "role": NameSchema,
     "panel": NameSchema,
-    "select": z.record(NameSchema, z.union([z.string(), z.number().int().safe(), z.number().finite(), z.boolean(), IndexSelectionSchema, z.null()])).optional(),
+    "select": z.record(NameSchema, z.union([CoordinateScalarSchema, IndexSelectionSchema])).optional(),
     "group": z.array(NameSchema).optional(),
     "mark": z.literal("span"),
     "encode": SpanEncodingsSchema,
@@ -14855,7 +14890,7 @@ export const StoredTableSchema: z.ZodType<StoredTable> = z.lazy(() =>
   z.object({
     "rows": z.array(NameSchema).min(1),
     "columns": z.array(TableColumnSchema).min(1),
-    "select": z.record(NameSchema, z.union([z.string(), z.number().int().safe(), z.number().finite(), z.boolean(), IndexSelectionSchema, z.null()])).optional(),
+    "select": z.record(NameSchema, z.union([CoordinateScalarSchema, IndexSelectionSchema])).optional(),
   }).strict()
 ) as unknown as z.ZodType<StoredTable>;
 
@@ -14880,7 +14915,7 @@ export const StoredTrajectoryLayerSchema: z.ZodType<StoredTrajectoryLayer> = z.l
   z.object({
     "role": NameSchema,
     "panel": NameSchema,
-    "select": z.record(NameSchema, z.union([z.string(), z.number().int().safe(), z.number().finite(), z.boolean(), IndexSelectionSchema, z.null()])).optional(),
+    "select": z.record(NameSchema, z.union([CoordinateScalarSchema, IndexSelectionSchema])).optional(),
     "group": z.array(NameSchema).optional(),
     "mark": z.literal("trajectory"),
     "encode": TrajectoryEncodingsSchema,
@@ -15370,6 +15405,18 @@ export const StudioDensitySchema: z.ZodType<StudioDensity> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<StudioDensity>;
 
+export const StudioDependentChoicesSchema: z.ZodType<StudioDependentChoices> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("by_setting"),
+    "setting": NameSchema,
+    "by_value": z.record(NameSchema, StudioDirectSettingChoicesSchema),
+  }).strict()
+) as unknown as z.ZodType<StudioDependentChoices>;
+
+export const StudioDirectSettingChoicesSchema: z.ZodType<StudioDirectSettingChoices> = z.lazy(() =>
+  z.union([StudioNameChoicesSchema, StudioValueChoicesSchema, StudioMemberChoicesSchema])
+) as unknown as z.ZodType<StudioDirectSettingChoices>;
+
 export const StudioDocumentChoiceSchema: z.ZodType<StudioDocumentChoice> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
@@ -15655,7 +15702,7 @@ export const StudioModelPlaceSchema: z.ZodType<StudioModelPlace> = z.lazy(() =>
 
 export const StudioNameChoicesSchema: z.ZodType<StudioNameChoices> = z.lazy(() =>
   z.object({
-    "kind": z.union([z.literal("variable"), z.literal("dimension"), z.literal("dimensions"), z.literal("coordinates"), z.literal("model_states"), z.literal("model_signals"), z.literal("model_wires")]),
+    "kind": z.union([z.literal("variable"), z.literal("dimension"), z.literal("dimensions"), z.literal("coordinate"), z.literal("coordinates"), z.literal("model_states"), z.literal("model_signals"), z.literal("model_wires")]),
     "choices": z.array(StudioChoiceSchema),
   }).strict()
 ) as unknown as z.ZodType<StudioNameChoices>;
@@ -16192,7 +16239,8 @@ export const StudioRunSelectionSchema: z.ZodType<StudioRunSelection> = z.lazy(()
 export const StudioRunValuesSchema: z.ZodType<StudioRunValues> = z.lazy(() =>
   z.object({
     "kind": z.literal("at_run"),
-    "numeric": z.boolean(),
+    "dtype": z.union([z.literal("integer"), z.literal("real"), z.literal("boolean"), z.literal("id")]),
+    "units": z.union([z.string(), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioRunValues>;
 
@@ -16291,7 +16339,7 @@ export const StudioSetsOfferedRequestSchema: z.ZodType<StudioSetsOfferedRequest>
 ) as unknown as z.ZodType<StudioSetsOfferedRequest>;
 
 export const StudioSettingChoicesSchema: z.ZodType<StudioSettingChoices> = z.lazy(() =>
-  z.union([StudioNameChoicesSchema, StudioValueChoicesSchema, StudioMemberChoicesSchema])
+  z.union([StudioNameChoicesSchema, StudioValueChoicesSchema, StudioMemberChoicesSchema, StudioDependentChoicesSchema])
 ) as unknown as z.ZodType<StudioSettingChoices>;
 
 export const StudioStepNameReferenceSchema: z.ZodType<StudioStepNameReference> = z.lazy(() =>
@@ -16851,7 +16899,7 @@ export const TableDocumentSchema: z.ZodType<TableDocument> = z.lazy(() =>
   z.object({
     "rows": z.array(NameSchema).min(1),
     "columns": z.array(TableColumnSchema).min(1),
-    "select": z.record(NameSchema, z.union([z.string(), z.number().int().safe(), z.number().finite(), z.boolean(), IndexSelectionSchema, z.null()])).optional(),
+    "select": z.record(NameSchema, z.union([CoordinateScalarSchema, IndexSelectionSchema])).optional(),
     "dataset": NameSchema,
   }).strict()
 ) as unknown as z.ZodType<TableDocument>;
@@ -16957,7 +17005,7 @@ export const TrajectoryLayerSchema: z.ZodType<TrajectoryLayer> = z.lazy(() =>
     "name": NameSchema,
     "role": NameSchema,
     "panel": NameSchema,
-    "select": z.record(NameSchema, z.union([z.string(), z.number().int().safe(), z.number().finite(), z.boolean(), IndexSelectionSchema, z.null()])).optional(),
+    "select": z.record(NameSchema, z.union([CoordinateScalarSchema, IndexSelectionSchema])).optional(),
     "group": z.array(NameSchema).optional(),
     "mark": z.literal("trajectory"),
     "encode": TrajectoryEncodingsSchema,
@@ -17109,7 +17157,7 @@ export const VariableSchema: z.ZodType<Variable> = z.lazy(() =>
 export const VariableBindingSchema: z.ZodType<VariableBinding> = z.lazy(() =>
   z.object({
     "variable": NameSchema,
-    "select": z.record(NameSchema, z.union([z.string(), z.number().int().safe(), z.number().finite(), z.boolean(), IndexSelectionSchema, z.null()])).optional(),
+    "select": z.record(NameSchema, z.union([CoordinateScalarSchema, IndexSelectionSchema])).optional(),
   }).strict()
 ) as unknown as z.ZodType<VariableBinding>;
 
