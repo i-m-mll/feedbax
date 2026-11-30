@@ -232,8 +232,15 @@ class TrainFieldResponse(StudioFieldSiteTables):
     """Per sweep, the values whose runs the edit removes from the project."""
 
 
+class ModelDensity(StrictModel):
+    address: ModelAddress
+    density: StudioDensity
+
+
 class ModelFieldResponse(StudioFieldSiteTables):
     fields: list[ModelFieldView] = Field(default_factory=list)
+    densities: list[ModelDensity] = Field(default_factory=list)
+    """The density of each Random sample whose fields are shown."""
     files: list[StudioProjectFilePatch] = Field(default_factory=list)
     created: list[CreateNamedDocument] = Field(default_factory=list)
     problems: list[Problem] = Field(default_factory=list)

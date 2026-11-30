@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from functools import partial
 from math import isnan
 from typing import Annotated, Any, ClassVar, Literal, Optional, Self, cast, get_args
@@ -15,22 +15,17 @@ from equinox import field
 from equinox.nn import State, StateIndex
 from jaxtyping import Array, PRNGKeyArray, PyTree
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
-from pydantic import Field as ConfigField
 
-import feedbax._vendor.jax_cookbook.tree as jtree
 from feedbax.contracts.component_history import Change, History
 from feedbax.contracts.component import PortType, PortTypeSpec
 from feedbax.contracts.model_values import ModelFacts
 from feedbax.contracts.portable import (
     ComponentOptions,
-    ConfigBinding,
     MissingPrototypeInput,
     Ports,
     default_configuration,
 )
 from feedbax.runtime.graph import Component, GraphNode
-from feedbax.runtime.noise import Normal
-from feedbax.runtime.prototypes import input_passthrough_output_prototype
 
 
 def _float_param(value):
@@ -90,69 +85,12 @@ def _match_signal_dtype(signal, result):
     return result
 
 
-class AddNoiseParams(TransformParams): ...
-
-
 class NetworkValueParams(TransformParams):
     unit_spec: Optional[PyTree] = None
 
 
 class ConstantInputParams(TransformParams):
     arrays: Optional[PyTree] = None
-
-
-class _AddNoiseConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    scale: float = ConfigField(default=1.0)
-    active: bool = ConfigField(default=False)
-
-
-class AddNoise(Component):
-    """Adds noise to a signal."""
-
-    config: ClassVar[type[BaseModel]] = _AddNoiseConfig
-    config_bindings: ClassVar = (
-        ConfigBinding("params_index.init", group=AddNoiseParams, argument="params"),
-    )
-
-    ports: ClassVar[Ports] = Ports(
-        inputs={"input": PortType(label="Input", dtype="any")}, outputs={"output": PortType(label="Output", dtype="any")}
-    )
-    component_options: ClassVar[ComponentOptions] = ComponentOptions(
-        output_prototype_fn=input_passthrough_output_prototype
-    )
-
-    noise_func: Callable[[PRNGKeyArray, Array], Array] = field(default_factory=Normal)
-    params_index: StateIndex
-
-    def __init__(
-        self,
-        noise_func: Optional[Callable[[PRNGKeyArray, Array], Array]] = None,
-        params: Optional[AddNoiseParams] = None,
-    ):
-        if params is None:
-            params = self.config_bindings[0].materialize(default_configuration(type(self)))
-        if noise_func is None:
-            noise_func = Normal()
-        self.noise_func = noise_func
-        self.params_index = StateIndex(_strong_typed(params))
-
-    def __call__(self, inputs: dict[str, PyTree], state: State, *, key: PRNGKeyArray):
-        params: AddNoiseParams = state.get(self.params_index)
-        signal = inputs["input"]
-
-        def apply_noise():
-            keys = jtree.random_split_like_tree(key, signal)
-            noise = jt.map(lambda x, leaf_key: self.noise_func(leaf_key, x), signal, keys)
-            return jt.map(
-                lambda x, n: _match_signal_dtype(x, x + params.scale * n),
-                signal,
-                noise,
-            )
-
-        output = jax.lax.cond(params.active, apply_noise, lambda: signal)
-        return {"output": output}, state
 
 
 _PayloadDtype = Literal["float16", "bfloat16", "float32", "float64"]

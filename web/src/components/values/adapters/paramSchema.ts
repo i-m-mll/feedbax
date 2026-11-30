@@ -22,7 +22,7 @@ function element(id: string, label: string, value: JsonValue, change: RawChange 
  * declaration metadata, which a caller whose unset values take it supplies as the value.
  */
 export function fromParamSchema(schema: ParamSchema, value: JsonValue | undefined, change?: RawChange,
-  { id = schema.name, options = schema.options?.map((option) => ({ value: option, label: option })) }:
+  { id = schema.name, options = schema.options?.map((option) => ({ value: option, label: schema.option_labels?.[option] ?? option })) }:
   { id?: string; options?: readonly FieldOption[] } = {}): FieldModel {
   const label = humanizeLabel(schema.name);
   const current = value ?? null;

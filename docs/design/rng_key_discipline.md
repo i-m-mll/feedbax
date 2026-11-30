@@ -21,17 +21,8 @@ only child keys to downstream stochastic work.
 ## Current owned streams
 
 - `AbstractTask.sample_trial` and `AbstractTask.validation_trials` use separate streams for trial generation and dependency evaluation.
-- `AddNoise` splits per signal PyTree leaf.
 - `SimpleStagedNetwork` splits separate streams for stochastic hidden cells and
   network-level hidden noise.
 - Hutchinson reducers require an explicit key and split it by sample.
 - Legacy evaluation state pickle filenames include a digest of the evaluation key
   when manifest-canonical state cache identity is not used.
-
-## Review gate
-
-Run `scripts/check_rng_discipline.py` to catch the reviewed RNG anti-patterns
-that motivated this convention: validation stream reuse, HOLD/REACH key reuse,
-one-key PyTree noise, fixed Hutchinson defaults, and PRNG-less legacy state cache
-filenames. The gate is intentionally narrow; it is a regression tripwire, not a
-complete static analysis for every valid JAX key misuse.

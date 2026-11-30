@@ -261,12 +261,8 @@
     "activation": "relu",
     "final_activation": "identity"
   },
-  "feedbax.builtins.runtime.components._NoiseConfig": {
-    "mean": 0.0,
-    "std": 1.0,
-    "shape": [
-      1
-    ]
+  "feedbax.builtins.runtime.components._OperandsConfig": {
+    "n_inputs": 2
   },
   "feedbax.builtins.runtime.components._PulseConfig": {
     "amplitude": 1.0,
@@ -279,6 +275,17 @@
     "slope": 1.0,
     "intercept": 0.0,
     "dt": 0.01
+  },
+  "feedbax.builtins.runtime.components._RandomSampleConfig": {
+    "family": "normal",
+    "shape": [
+      1
+    ],
+    "low": 0.0,
+    "high": 1.0,
+    "mean": 0.0,
+    "sd": 1.0,
+    "probability": 0.5
   },
   "feedbax.builtins.runtime.components._RateLimiterConfig": {
     "max_rate": 1.0,
@@ -341,10 +348,6 @@
     "n_dims": 1,
     "input_shape": null,
     "input_dtype": null
-  },
-  "feedbax.builtins.runtime.signal_transforms._AddNoiseConfig": {
-    "scale": 1.0,
-    "active": false
   },
   "feedbax.builtins.runtime.signal_transforms._ConstantInputParams": {
     "active": false,
@@ -427,6 +430,7 @@
     "dt": 0.01,
     "max_isometric_force": 1.0
   },
+  "feedbax.builtins.templates.noise_templates._NoiseConfig": {},
   "feedbax.builtins.templates.subgraph._SubgraphConfig": {},
   "feedbax.builtins.templates.templates.RecurrentControllerConfig": {
     "input_size": 6,
@@ -1184,7 +1188,6 @@
     "inference": false,
     "dtype": "float32"
   },
-  "feedbax.contracts.portable.MultiplyConfig": {},
   "feedbax.contracts.portable.MusclePathConfig": {
     "path_points": null,
     "moment_arm": null,
@@ -1363,7 +1366,6 @@
     "active": false
   },
   "feedbax.contracts.portable.SubtractConfig": {},
-  "feedbax.contracts.portable.SumConfig": {},
   "feedbax.contracts.portable.TorqueSensorConfig": {},
   "feedbax.contracts.portable.TorqueSourceConfig": {},
   "feedbax.contracts.portable.TorsionalSpringConfig": {

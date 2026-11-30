@@ -39,7 +39,7 @@ def test_loaded_model_evaluates_and_initializes_train_in_a_new_project(host, tmp
     model = raw["documents"][model_name]
     interior = model["payload"]["interior"]
     interior["components"].update({
-        "motor-noise": {"kind": "leaf", "label": "Motor noise", "type": "feedbax.Noise", "fields": {"shape": [2]}},
+        "motor-noise": {"kind": "leaf", "label": "Motor noise", "type": "feedbax.RandomSample", "fields": {"shape": [2]}},
         "actuate": {"kind": "leaf", "label": "Actuate", "type": "feedbax.Sum"},
     })
 
@@ -47,14 +47,14 @@ def test_loaded_model_evaluates_and_initializes_train_in_a_new_project(host, tmp
         return {"owner": "component", "component": component, "port": name}
 
     interior["wires"].update({
-        "control-wire": {"source": interior["wires"]["plant-wire"]["source"], "target": port("actuate", "a")},
-        "noise-wire": {"source": port("motor-noise", "output"), "target": port("actuate", "b")},
+        "control-wire": {"source": interior["wires"]["plant-wire"]["source"], "target": port("actuate", "in_0")},
+        "noise-wire": {"source": port("motor-noise", "output"), "target": port("actuate", "in_1")},
     })
     interior["wires"]["plant-wire"]["source"] = port("actuate", "output")
     raw["documents"]["quiet-model"] = {
         "label": "Quiet model",
         "schema": model["schema"], "base": {"document": model_name},
-        "differences": {"/interior/components/motor-noise/fields/std": {"value": 0.0}},
+        "differences": {"/interior/components/motor-noise/fields/sd": {"value": 0.0}},
     }
 
     def quiet(step):

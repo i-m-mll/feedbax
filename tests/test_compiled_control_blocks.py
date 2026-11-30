@@ -159,7 +159,6 @@ def test_programmatic_pid_unbounded_limits_survive_serialization() -> None:
         ("PID", "error"),
         ("PIDDiscrete", "error"),
         ("Channel", "input"),
-        ("AddNoise", "input"),
         ("Activation", "input"),
     ],
 )

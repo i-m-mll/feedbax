@@ -99,7 +99,7 @@ def test_stateful_dtype_survives_scan_and_serialization(component_type, nested) 
     leaf = GraphSpec(
         nodes={
             "sum": ComponentSpec(
-                type="feedbax.Sum", input_ports=["a", "b"], output_ports=["output"]
+                type="feedbax.Sum", input_ports=["in_0", "in_1"], output_ports=["output"]
             ),
             "reshape": ComponentSpec(
                 type="feedbax.Reshape",
@@ -130,7 +130,7 @@ def test_stateful_dtype_survives_scan_and_serialization(component_type, nested) 
             ),
         ],
         input_ports=["input"],
-        input_bindings={"input": ("sum", "a")},
+        input_bindings={"input": ("sum", "in_0")},
         output_ports=["output"],
         output_bindings={"output": ("stateful", "output")},
     )
@@ -216,7 +216,7 @@ def test_stateful_prototype_declarations_and_schema_migration() -> None:
 
     spec = GraphSpec(
         nodes={
-            "source": ComponentSpec(type="feedbax.Sum", input_ports=["a"], output_ports=["output"]),
+            "source": ComponentSpec(type="feedbax.Sum", params={"n_inputs": 1}, input_ports=["in_0"], output_ports=["output"]),
             "target": ComponentSpec(
                 type="feedbax.DelayLine",
                 params={"delay": 1},
@@ -236,7 +236,7 @@ def test_stateful_prototype_declarations_and_schema_migration() -> None:
     with pytest.raises(ValueError, match="dtype mismatch"):
         infer_node_input_prototypes(
             spec,
-            {("source", "a"): jnp.zeros(3, dtype=jnp.float16), ("target", "input"): jnp.zeros(3)},
+            {("source", "in_0"): jnp.zeros(3, dtype=jnp.float16), ("target", "input"): jnp.zeros(3)},
             {},
             components,
         )

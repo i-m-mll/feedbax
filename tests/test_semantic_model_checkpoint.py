@@ -112,8 +112,8 @@ def test_model_document_checkpoints_command_multiplied_by_noise(tmp_path):
     command = {"id": "command", "name": "command", "type": {"base": "real", "shape": [2]}}
     product = {"id": "product", "name": "product", "type": {"base": "real", "shape": [2]}}
     noise_out = {"owner": "component", "component": "noise", "port": "output"}
-    multiply_a = {"owner": "component", "component": "multiply", "port": "a"}
-    multiply_b = {"owner": "component", "component": "multiply", "port": "b"}
+    multiply_a = {"owner": "component", "component": "multiply", "port": "in_0"}
+    multiply_b = {"owner": "component", "component": "multiply", "port": "in_1"}
     multiply_out = {"owner": "component", "component": "multiply", "port": "output"}
     model = ModelDocument.model_validate({
         "step_seconds": 0.01,
@@ -122,8 +122,8 @@ def test_model_document_checkpoints_command_multiplied_by_noise(tmp_path):
             "components": {
                 "multiply": {"kind": "leaf", "name": "Multiply", "type": "feedbax.Multiply"},
                 "noise": {
-                    "kind": "leaf", "name": "Noise", "type": "feedbax.Noise",
-                    "fields": {"mean": 0.5, "std": 0.25, "shape": [2]},
+                    "kind": "leaf", "name": "Noise", "type": "feedbax.RandomSample",
+                    "fields": {"mean": 0.5, "sd": 0.25, "shape": [2]},
                 },
             },
             "wires": {

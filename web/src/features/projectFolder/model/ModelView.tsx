@@ -27,6 +27,7 @@ import { Tree, type TreeHandle, type TreeNode } from '@/components/ui/Tree';
 import { Select } from '@/components/ui/Select';
 import { TextField } from '@/components/ui/TextField';
 import { ChangeMark, type ChangeMarkProps } from '@/components/ui/ChangeMark';
+import { DensityStrip } from '@/components/values/DrawParts';
 import { ValueField, changeTip } from '@/components/values/ValueField';
 import { fromFieldView, type SourceNaming } from '@/components/values/adapters/fieldView';
 import { rawField } from '@/components/values/adapters/raw';
@@ -544,6 +545,9 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   const memberFields = (member: ModelAddress) => fieldBodies.length === 1
     ? projectedEntries[0]!.filter(({ owner }) => owner === addressKey(member)).map(({ field }) => field) : [];
   const projectedFields = sharedFields(projectedLists);
+  /** The density of the Random sample at `address`, where the selection shows its fields. */
+  const densityOf = (address: ModelAddress) => fieldBodies.length === 1
+    ? fieldsData?.[0]?.densities?.find((item) => addressKey(item.address) === addressKey(address))?.density : undefined;
   const fieldScope = JSON.stringify([saved.project_id, model?.id, fieldRows, fieldOwners.map(addressKey)]);
   const ownNames = projectedLists.map((list) => new Set(list.map(({ id }) => id.split('.').at(-1)!)));
   const projectedNames = new Set([...ownNames[0] ?? []].filter((name) => ownNames.every((names) => names.has(name))));
@@ -1615,10 +1619,12 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
         op: 'set_field', address: fieldAddress(address, 'exposed'), value: value === true,
       }, false))?.reason : undefined,
     });
+    const density = densityOf(address);
     return <Inspector name={item.label} type={shownType(item.label, typeOf(item))}
       attachments={(attached.length || add) && <>{attachmentRows(attached)}{add}</>}>
       {fieldRegion}
       {fields(componentFields(item, definitionOf(item), rawChange(address), projectedNames))}
+      {density && <DensityStrip density={density} label={item.label} />}
       {exposure && rows(addressKey(address), [exposure])}
       {item.kind === 'composite' && memberSections(address, item)}
     </Inspector>;
@@ -1632,9 +1638,11 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
       const projected = memberFields(memberAddress);
       const names = new Set(projected.map((field) => field.id.split('.').at(-1)!));
       const heading = `${fieldScope}-member-${addressKey(memberAddress)}`;
+      const density = densityOf(memberAddress);
       return <section key={id} aria-labelledby={heading} data-member={id} className="grid gap-1 border-t border-shell-divider pt-1">
         <span id={heading} className="text-xs text-shell-muted">{member.label}</span>
         {rows(addressKey(memberAddress), [...projected, ...componentFields(member, definitionOf(member), rawChange(memberAddress), names)])}
+        {density && <DensityStrip density={density} label={member.label} />}
         {member.kind === 'composite' && memberSections(memberAddress, member)}
       </section>;
     });

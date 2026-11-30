@@ -28,6 +28,8 @@ export type Port = {
   readonly mark?: 'task' | 'objective' | 'intervention';
   readonly taskSignal?: string;
   readonly growing?: boolean;
+  /** An interchangeable operand, drawn without its name. */
+  readonly unnamed?: boolean;
 };
 export type Registry = ReadonlyMap<string, ComponentDefinition>;
 
@@ -132,7 +134,7 @@ export function libraryEntries(definitions: readonly ComponentDefinition[], doma
         id: `${definition.name}:${equations}`, name: humanizeLabel(equations), group: studioName('equations'), definition, equations,
       }));
     }
-    if (definition.is_composite && !isTemplate(definition)) return [];
+    if (definition.library === false || (definition.is_composite && !isTemplate(definition))) return [];
     const group = isTemplate(definition) ? studioName('templates') : definition.category;
     if (!domain) return definition.domain === 'feedbax.domain.causal' ? [{ ...own, group }] : [];
     if (definition.is_composite) return [];
@@ -202,12 +204,14 @@ function leafPorts(id: string, component: StoredLeafComponent, definition: Compo
     }
     const grow = direction === 'input' && policy?.direction === 'input' && policy.auto_resize_minimum != null &&
       policy.generated_name_template ? generated(policy, ports.length - fixed.length) : undefined;
+    const unnamed = direction === 'input' && policy?.direction === 'input' && !!policy.interchangeable;
     return (grow ? [...ports, grow] : ports).map(({ port, type }) => {
       const kind = type.kind === 'conserving' ? 'physical' : direction;
       return {
         end: { owner: 'component', component: id, direction: kind, port },
         direction: kind, name: grow?.port === port ? studioName('addInput') : type.label, growing: grow?.port === port,
         type: kind === 'physical' ? type.physical_domain ?? '' : signalType(type),
+        ...unnamed && !fixed.includes(port) ? { unnamed: true } : {},
       } satisfies Port;
     });
   }).filter((port, index, all) => port.direction !== 'physical' || all.findIndex((item) =>

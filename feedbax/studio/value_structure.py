@@ -4,7 +4,7 @@ from math import isfinite
 
 from feedbax.contracts.expression_values import CallValue, DrawValue, FieldValue, LiteralValue, Site
 from feedbax.contracts.studio_field import StudioDensity, StudioValueStructure
-from feedbax.contracts.expression_registry import FunctionRegistry
+from feedbax.contracts.expression_registry import Function, FunctionRegistry
 from feedbax.contracts.expression_text import print_field
 
 _DENSITY_POINTS = 48
@@ -26,7 +26,14 @@ def _density(draw: DrawValue, functions: FunctionRegistry) -> StudioDensity | No
         return None
     if len({arg.unit for arg in draw.args}) > 1:
         return None
-    density = function.density(*(float(arg.value) for arg in draw.args))
+    return draw_density(function, tuple(float(arg.value) for arg in draw.args))
+
+
+def draw_density(function: Function, args: tuple[float, ...]) -> StudioDensity | None:
+    """The density of the draw ``function`` at its numeric parameters ``args``, where it has one."""
+    if function.density is None:
+        return None
+    density = function.density(*args)
     if density is None or not (isfinite(density.low) and isfinite(density.high)):
         return None
     import numpy as np

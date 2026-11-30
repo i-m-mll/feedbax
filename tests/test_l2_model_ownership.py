@@ -20,8 +20,8 @@ def test_noise_source_can_drive_an_authored_model():
         "ports": {"outputs": [{"id": "sample", "name": "sample", "type": {"shape": [2]}}]},
         "interior": {
             "components": {"noise": {
-                "kind": "leaf", "name": "Noise", "type": "feedbax.Noise",
-                "fields": {"mean": 2.0, "std": 0.5, "shape": [2]},
+                "kind": "leaf", "name": "Noise", "type": "feedbax.RandomSample",
+                "fields": {"mean": 2.0, "sd": 0.5, "shape": [2]},
             }},
             "wires": {"sample": {
                 "source": {"owner": "component", "component": "noise", "port": "output"},

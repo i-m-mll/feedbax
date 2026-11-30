@@ -69,7 +69,8 @@ export function DrawParts({ model, draw }: { model: FieldModel; draw: DrawDraft 
   </div>;
 }
 
-function DensityStrip({ density, label }: { density: StudioDensity; label: string }) {
+/** A draw's density over its bulk, as a filled curve. */
+export function DensityStrip({ density, label }: { density: StudioDensity; label: string }) {
   const { values } = density;
   const step = 100 / Math.max(values.length - 1, 1);
   const line = values.map((value, index) => `${index ? 'L' : 'M'}${(index * step).toFixed(2)},${(16 - value * 14).toFixed(2)}`).join(' ');

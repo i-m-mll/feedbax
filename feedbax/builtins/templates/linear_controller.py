@@ -57,8 +57,8 @@ class LinearController(GraphTemplate):
             "reference": _node("Input", ("input",)),
             "initial": _node("Subtract", ("a", "b"), "out"),
             "estimate": _node("Input", ("input",)),
-            "prediction": _node("Sum", ("a", "b", "c")),
-            "expected-measurement": _node("Sum", ("a", "b")),
+            "prediction": _node("Sum", ("in_0", "in_1", "in_2"), n_inputs=3),
+            "expected-measurement": _node("Sum", ("in_0", "in_1")),
             "innovation": _node("Subtract", ("a", "b"), "out"),
             "command": _node("Scale", ("input",), scale=-1.0, fixed=True),
         }
@@ -73,13 +73,13 @@ class LinearController(GraphTemplate):
             ("estimate.output", "K.input"),
             ("K.output", "command.input"),
             ("command.output", "B.input"),
-            ("H.output", "expected-measurement.a"),
-            ("Y.output", "expected-measurement.b"),
+            ("H.output", "expected-measurement.in_0"),
+            ("Y.output", "expected-measurement.in_1"),
             ("expected-measurement.output", "innovation.b"),
             ("innovation.out", "L.input"),
-            ("A.output", "prediction.a"),
-            ("B.output", "prediction.b"),
-            ("L.output", "prediction.c"),
+            ("A.output", "prediction.in_0"),
+            ("B.output", "prediction.in_1"),
+            ("L.output", "prediction.in_2"),
         )
         wires = []
         for source, target in connections:

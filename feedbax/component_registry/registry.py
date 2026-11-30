@@ -511,6 +511,7 @@ class ComponentRegistry:
             input_ports=meta.input_ports,
             output_ports=meta.output_ports,
             icon=meta.icon,
+            library=meta.library,
             default_params={} if meta.is_composite else meta.default_params,
             port_types=meta.port_types,
             dynamic_port_policy=meta.dynamic_port_policy,
