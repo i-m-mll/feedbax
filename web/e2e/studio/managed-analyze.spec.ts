@@ -1,5 +1,5 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
-import { type Page, type Request } from '@playwright/test';
+import type { Page, Request } from '@playwright/test';
 import {
   analysisDocumentSchemaId, type StudioJobSnapshot, type StudioProjectDocument, type StudioProjectSnapshot,
   type StudioSavedTrainRuns,
@@ -8,6 +8,7 @@ import { appendManagedFiles, enter, mapStep, runProjectFixture, mapCard } from '
 import { pick, popupListbox } from './fixtures/controls';
 import { chooseStepKind, tabTo } from './fixtures/studioKeyboard';
 import { managedAnalyzeSpeedLibrary } from './fixtures/seeds/managedAnalyze';
+import { analyzeCatalog, choiceLabel } from './fixtures/serviceViews';
 import { payloadOf } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
@@ -169,24 +170,28 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@rou
   await item('Aligned velocity').click();
   if (!await inspector.isVisible()) await page.getByRole('button', { name: 'Show Inspector', exact: true }).click();
   await expect(inspector.getByText('Aligned velocity', { exact: true })).toBeVisible();
-  // An edit's own review answers with the catalog after it, so an edit asks the service once.
-  const reviews: unknown[] = [];
-  const countReview = (sent: Request) => {
-    if (new URL(sent.url()).pathname === reviewPath) reviews.push(sent.postDataJSON()?.change?.kind ?? 'read');
-  };
-  page.on('request', countReview);
+  // Each edit asks for its own review and, once it is saved, for the catalog once.
+  const asked: Request[] = [];
+  const ask = (sent: Request) => { if (new URL(sent.url()).pathname === reviewPath) asked.push(sent); };
+  const kinds = () => asked.map((sent) => sent.postDataJSON()?.change?.kind ?? 'read');
+  page.on('request', ask);
   await edit(() => page.keyboard.press('Enter'));
+  await expect.poll(kinds).toEqual(['edit', 'read']);
+  await (await asked[1].response())!.finished();
   await expect(search).toHaveValue('velocity');
   await expect(item('Aligned velocity')).toBeFocused();
   await search.fill('summarize');
   await tabTo(page, item('Summarize'));
   await edit(() => page.keyboard.press('Enter'));
+  await expect.poll(kinds).toEqual(['edit', 'read', 'edit', 'read']);
+  await (await asked[3].response())!.finished();
   await expect(item('Summarize')).toBeFocused();
   await analysis.getByRole('group', { name: 'Select Aligned velocity', exact: true }).click();
   // A new operation's unset choice reads empty, not as a mixed selection.
   await expect(inspector.getByRole('combobox', { name: 'Position', exact: true })).toHaveText('');
-  page.off('request', countReview);
-  expect(reviews).toEqual(['edit', 'edit']);
+  // Catches an extra read made once the last one is answered and drawn.
+  page.off('request', ask);
+  expect(kinds()).toEqual(['edit', 'read', 'edit', 'read']);
   const role = (name: string) => inspector.getByRole('combobox', { name, exact: true });
   // The settings offer the variables of the states the element reads, so the states come first.
   await edit(() => pick(role('States'), 'Baseline'));
@@ -268,16 +273,21 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@rou
   await edit(() => pick(role('Data 2'), 'Peak · Peak'));
   await addMark('Points');
   await edit(() => pick(inspector.getByRole('region', { name: 'Data field', exact: true }).getByRole('combobox'), 'Data 2'));
-  await edit(() => pick(role('X'), 'peak_at'));
-  await edit(() => pick(role('Y'), 'peak'));
+  const { position } = (await analyzeCatalog(request, path, 'analyze')).figure_outputs!.peak.peak;
+  await edit(() => pick(role('X'), choiceLabel(position, 'peak_at')));
+  const bounded = await edit(() => pick(role('Y'), choiceLabel(position, 'peak')));
   // A new points layer takes the band's bounds, which a peak has none of.
-  await expect(role('Lower')).toHaveText('lower');
+  expect(Object.values(summary(bounded).layers)[1]).toMatchObject({
+    mark: 'points', encode: { error_y: { lower: 'lower', upper: 'upper' } },
+  });
+  await expect(role('Lower')).toHaveText('Absent');
   await edit(() => pick(role('Lower'), 'None'));
   await addMark('Rule');
-  await edit(() => enter(inspector.getByRole('textbox', { name: 'At', exact: true }), '0.05'));
+  const number = (name: string) => inspector.getByRole('textbox', { name: new RegExp(`^${name}\\b.*\\bValue$`) });
+  await edit(() => enter(number('At'), '0.05'));
   await addMark('Span');
-  await edit(() => enter(inspector.getByRole('textbox', { name: 'Start', exact: true }), '0.1'));
-  const marked = await edit(() => enter(inspector.getByRole('textbox', { name: 'End', exact: true }), '0.3'));
+  await edit(() => enter(number('Start'), '0.1'));
+  const marked = await edit(() => enter(number('End'), '0.3'));
   expect(Object.values(summary(marked).layers)).toMatchObject([
     { mark: 'band' },
     { mark: 'points', encode: { x: 'peak_at', y: 'peak' } },

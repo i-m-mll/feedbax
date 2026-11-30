@@ -15,7 +15,7 @@ import {
   parseContract, type FieldDescriptor, type JsonValue, type StoredTable, type StudioAnalyzeTableValues, type StudioSavedLightHistory,
   type TableColumn,
 } from '@/generated/studioContracts';
-import type { FigureMemberEdit, RoleFields } from './FigureLayers';
+import type { FigureMemberEdit } from './FigureLayers';
 import { LightResultChoice } from './SavedLightProducts';
 import { StudioName, studioLabel } from '@/help/StudioName';
 
@@ -25,6 +25,9 @@ type Selection = NonNullable<StoredTable['select']>[string];
 const variableOf = (encoding: Encoding) => typeof encoding === 'string' ? encoding : encoding.variable;
 const columnBounds = { least: '4rem', greatest: '16rem' };
 const formatPattern = /^\.(\d|1\d)[efg%]$/;
+
+/** The fields a table's data offers, by name. */
+export type RoleFields = Readonly<Record<string, FieldDescriptor>>;
 
 /** The dataset's dimensions, in the order its fields first name them. */
 function dimensionsOf(fields: RoleFields) {

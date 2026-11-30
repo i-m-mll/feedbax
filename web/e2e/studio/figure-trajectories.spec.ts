@@ -1,15 +1,17 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
 import type { Locator, Page } from '@playwright/test';
 import {
-  analysisDocumentSchemaId, type StoredFigureDocument, type StudioProjectDocument, type StudioProjectSnapshot,
+  analysisDocumentSchemaId, type StoredFigureDocument, type StudioJobSubmission, type StudioProjectDocument, type StudioProjectSnapshot,
 } from '../../src/generated/studioContracts';
 import { enter, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
-import { pick } from './fixtures/controls';
-import { payloadOf } from './fixtures/stored';
+import { pick, popupListbox } from './fixtures/controls';
+import { analyzeCatalog, choiceLabel } from './fixtures/serviceViews';
+import { payloadOf, submittedFor } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
 const position = '/v1/model/state/plant/effector~1position';
+const target = '/v1/task/output/target_pos';
 const tab = (page: Page, name: string) => page.getByRole('tab', { name, exact: true });
 
 // Catches trajectories, colour and dash channels, scales or 3D panels that the inspector does not save, that the Service
@@ -25,6 +27,8 @@ test('authors coloured hand paths and 3D hidden-state trajectories in the figure
   const layers = inspector.getByRole('tree', { name: 'Layers', exact: true });
   const choice = (name: string) => inspector.getByRole('combobox', { name, exact: true });
   const box = (name: string) => inspector.getByRole('textbox', { name, exact: true });
+  /** A channel's selection of the coordinate `label` names. */
+  const part = (channel: string, label: string) => new RegExp(`^${channel}\\b.*\\b${label}$`);
   const mutation = (method: string, route: string) => page.waitForResponse((response) =>
     response.request().method() === method && new URL(response.url()).pathname === route);
   async function edit(action: () => Promise<unknown>) {
@@ -46,8 +50,12 @@ test('authors coloured hand paths and 3D hidden-state trajectories in the figure
     await tab(page, 'Runs').click();
     const admitted = mutation('POST', path + '/train-runs');
     await page.getByRole('tabpanel', { name: 'Runs', exact: true }).getByRole('button', { name: 'Run', exact: true }).click();
-    expect((await admitted).status()).toBe(202);
-    await expect(page.getByRole('table', { name: 'Runs', exact: true }).getByText('Done', { exact: true }).first())
+    const admission = await admitted;
+    expect(admission.status()).toBe(202);
+    // An Analyze run answers with an item for each of its elements.
+    const runs = new Set(submittedFor((await admission.json() as StudioJobSubmission).items, step)
+      .map(({ run_key }) => run_key.split('/elements/')[0]));
+    await expect(page.getByRole('table', { name: 'Runs', exact: true }).getByText('Done', { exact: true }).nth(runs.size - 1))
       .toBeVisible({ timeout: jobTimeout });
   }
   const row = (name: string) => layers.getByRole('treeitem', { name: new RegExp(`^${name}\\b`) });
@@ -75,14 +83,24 @@ test('authors coloured hand paths and 3D hidden-state trajectories in the figure
   await addTrajectory();
   await removeRow('Line');
   await row('Trajectory').click();
-  await edit(() => pick(choice('X'), position));
-  await edit(() => enter(box('X xy'), 'x'));
-  await edit(() => enter(box('Y xy'), 'y'));
-  await edit(() => pick(choice('Color By'), 'mass.value'));
+  const states = (await analyzeCatalog(request, path, 'hands')).figure_inputs!.states;
+  const xy = states.selection.find(({ value }) => value === 'xy')!;
+  const direction = (value: string) => choiceLabel(xy.values.kind === 'listed' ? xy.values.values : [], value);
+  // Fields can share a label, so the option is the one at the key's place among those with its label.
+  const name = choiceLabel(states.position, position);
+  const place = states.position.filter(({ label }) => label === name).findIndex(({ value }) => value === position);
+  await edit(async () => {
+    await choice('X').click();
+    await popupListbox(page).getByRole('option', { name, exact: true }).nth(place).click();
+  });
+  await edit(() => pick(inspector.getByRole('combobox', { name: part('X', xy.label) }), direction('x')));
+  await edit(() => pick(inspector.getByRole('combobox', { name: part('Y', xy.label) }), direction('y')));
+  await pick(choice('Color Scale'), 'New Continuous');
+  await edit(() => pick(choice('Color By'), choiceLabel(states.continuous_color, 'mass.value')));
   const fixed = await edit(() => pick(choice('Dash'), 'Dashed'));
   expect(figureOf(fixed, 'hands', 'hand-paths').layers.trajectory.style?.line_dash).toBe('dash');
-  await edit(() => pick(choice('Dash By'), 'condition'));
-  await row('scale').click();
+  await edit(() => pick(choice('Dash By'), choiceLabel(states.line_dash, 'condition')));
+  await row((await analyzeCatalog(request, path, 'hands')).figure_values['hand-paths'].color_scales.scale.name).click();
   await edit(() => pick(choice('Palette'), 'cividis'));
   const hands = await edit(() => enter(box('Title'), 'Mass (kg)'));
   expect(figureOf(hands, 'hands', 'hand-paths')).toMatchObject({
@@ -104,14 +122,17 @@ test('authors coloured hand paths and 3D hidden-state trajectories in the figure
   await addTrajectory();
   await removeRow('Line');
   await row('Trajectory').click();
-  await edit(() => pick(choice('X'), 'scores'));
-  await edit(() => enter(box('X component'), '1'));
-  await edit(() => enter(box('Y component'), '2'));
-  await edit(() => pick(choice('Z'), 'scores'));
-  const hidden = await edit(() => enter(box('Z component'), '3'));
-  await edit(() => pick(choice('Color By'), 'condition'));
-  await row('scale').click();
-  const dynamics = await edit(() => pick(choice('Kind'), 'ordinal'));
+  const pca = (await analyzeCatalog(request, path, 'dynamics')).figure_outputs!.pca.pca;
+  const scores = choiceLabel(pca.position, 'scores');
+  const component = pca.selection.find(({ value }) => value === 'component')!.label;
+  const componentOf = (channel: string) => inspector.getByRole('textbox', { name: part(channel, component) });
+  await edit(() => pick(choice('X'), scores));
+  await edit(() => enter(componentOf('X'), '1'));
+  await edit(() => enter(componentOf('Y'), '2'));
+  await edit(() => pick(choice('Z'), scores));
+  const hidden = await edit(() => enter(componentOf('Z'), '3'));
+  await pick(choice('Color Scale'), 'New Ordinal');
+  const dynamics = await edit(() => pick(choice('Color By'), choiceLabel(pca.ordinal_color, 'condition')));
   const figure = figureOf(dynamics, 'dynamics', 'hidden');
   expect(figure).toMatchObject({
     color_scales: { scale: { kind: 'ordinal' } },
@@ -152,5 +173,30 @@ test('authors coloured hand paths and 3D hidden-state trajectories in the figure
   await page.reload();
   await draws();
   const reopened = await request.get(path + '/open');
-  expect(figureOf((await reopened.json() as StudioProjectDocument).snapshot, 'dynamics', 'hidden')).toEqual(figure);
+  const { snapshot } = await reopened.json() as StudioProjectDocument;
+  expect(figureOf(snapshot, 'dynamics', 'hidden')).toEqual(figure);
+
+  // Catches a saved Evaluate's fields named by what was saved, or by their keys, once a signal is renamed.
+  const renamed = await request.patch(path, { data: { revision: snapshot.revision, files: [
+    { address: { kind: 'document', id: 'simple-reaches-task' }, patches: [
+      { op: 'replace', path: '/payload/signals/target_pos/label', value: 'Cue place' },
+    ] },
+    { address: { kind: 'document', id: 'hands' }, patches: [{ op: 'add', path: '/payload/views/cues', value: {
+      label: 'Cues', inputs: { states: { input: 'states' } }, table: { rows: ['xy'], columns: [{ value: target }] },
+    } }] },
+  ] } });
+  expect(renamed.ok(), await renamed.text()).toBe(true);
+  await page.reload();
+  await openFigure('hands', 'Hand paths');
+  await row('Trajectory').click();
+  await choice('X').click();
+  const offered = popupListbox(page);
+  await expect(offered.getByRole('option', { name: 'Cue place', exact: true })).toBeVisible();
+  await expect(offered).not.toContainText('/v1/');
+  await page.keyboard.press('Escape');
+  await expect(inspector).not.toContainText('/v1/');
+  await openFigure('hands', 'Cues');
+  await expect(inspector.getByRole('tree', { name: 'Columns', exact: true }).getByRole('treeitem')).toHaveText('Cue place (m)');
+  await expect(choice('Value')).toHaveText('Cue place');
+  await expect(inspector).not.toContainText('/v1/');
 });

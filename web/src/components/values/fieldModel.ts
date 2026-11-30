@@ -1,7 +1,7 @@
 import type { PartDraft } from './partDrafts';
 import type {
   DrawCadence, ExpressionPartSite, FieldKind, FieldKindEdit, FieldNameEdit, FieldTextEdit, FieldValue, StudioFieldFunction, JsonValue, Level, NodePath, StudioFieldName,
-  StudioAddClassMember, StudioRemoveClassMember, StudioValueStructure, TextSpan, ValueType,
+  StudioAddClassMember, StudioFigureBindingName, StudioRemoveClassMember, StudioValueStructure, TextSpan, ValueType,
 } from '@/generated/studioContracts';
 import type { EvaluateOrigin } from '@/components/activity/studioVocabulary';
 import type { HelpId } from '@/help/studioHelp';
@@ -20,6 +20,14 @@ export interface FieldOption {
   readonly label: string;
   readonly help?: HelpId;
 }
+
+/**
+ * How a picker shows a stored value: by its name, as one no name is known of before a run, as one its source refuses
+ * (the field's `reason` says why), or as one whose name is still being read.
+ */
+export type StoredChoice =
+  | StudioFigureBindingName
+  | { readonly kind: 'unnamed' | 'refused' | 'loading' };
 
 /**
  * An edit the field asks its source to make. A source answers with a reason when it refuses. A swept class field adds
@@ -160,6 +168,11 @@ export interface FieldModel {
   /** The levels of a name that belongs to a tree (a Model's states under its components), by the name's id. */
   readonly namePaths?: Readonly<Record<string, readonly string[]>>;
   readonly commit?: FieldCommit;
+  /**
+   * How each stored value of a choice or choices field is shown, for a source that names them apart from its options. A
+   * value it gives nothing for, such as an option that stores none, is shown by its option.
+   */
+  readonly storedChoice?: (value: JsonValue) => StoredChoice | undefined;
   /** Told as a choice's list opens and closes. */
   readonly listOpen?: (open: boolean) => void;
 }

@@ -9,7 +9,7 @@ test.use({ viewport: { width: 1440, height: 900 } });
 async function trainToDone(request: Parameters<typeof seedManagedProject>[0], files: Parameters<typeof seedManagedProject>[1]) {
   const { snapshot, projectPath } = await seedManagedProject(request, files);
   const admission = await request.post(`${projectPath}/train-runs`, { data: {
-    token: 'metric-labels', revision: snapshot.revision,
+    token: `metric-labels-${snapshot.project_id}`, revision: snapshot.revision,
     run_keys: [{ variant: 'default', step: 'train', row: 'default' }],
   } });
   expect(admission.status(), await admission.text()).toBe(202);
