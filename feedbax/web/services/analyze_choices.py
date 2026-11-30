@@ -120,6 +120,12 @@ def _dimensions(port: DatasetPort) -> list[StudioChoice]:
 
 
 def _values(field: FieldDescriptor, names: Mapping[str, str]) -> StudioListedValues | StudioRunValues:
+    """A coordinate's planned values; where a port declares the coordinate without its values but Plan labels its
+    members, the labelled members."""
+    if field.inline_values is None and names:
+        return StudioListedValues(kind="listed", values=[
+            StudioChoice(value=int(key) if field.dtype == "int" else key, label=label) for key, label in names.items()
+        ])
     if field.inline_values is None:
         return StudioRunValues(kind="at_run", numeric=field.dtype in ("int", "float"))
     return StudioListedValues(kind="listed", values=list(_named_values(field, names)))

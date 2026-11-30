@@ -52,6 +52,8 @@ def test_choices_follow_the_wired_element_and_name_trial_coordinates_before_a_ru
     assert [(value.value, value.label) for value in _values(baseline, BEARING).values] == [(-1, "Leftward"), (1, "Rightward")]
     assert [value.value for value in _values(baseline, DISTANCE).values] == [0.25, 0.75]
     assert all("m" in value.label for value in _values(baseline, DISTANCE).values)
+    trials = _values(baseline, "trial").values
+    assert len(trials) == 8 and all(value.label != value.value for value in trials)
 
     raw = _project()
     raw["documents"]["loads"]["payload"]["entries"]["quiet"]["label"] = "Calm"
