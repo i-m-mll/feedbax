@@ -3134,7 +3134,7 @@ export type BandLayer = {
 export type BandStyle = {
   "label"?: string | null;
   "color"?: string | null;
-  "line_dash"?: "solid" | "dot" | "dash" | "longdash" | "dashdot" | "longdashdot" | null;
+  "line_dash"?: "solid" | "dash" | "dot" | "dashdot" | "longdash" | "longdashdot" | null;
   "line_width"?: number | null;
   "showlegend"?: boolean | null;
   "band_alpha"?: number;
@@ -3671,6 +3671,7 @@ export type LineEncodings = {
   "x": Name | VariableBinding;
   "y": Name | VariableBinding;
   "color"?: ColorEncoding | null;
+  "line_dash"?: Name | VariableBinding | null;
 };
 
 export type LineLayer = {
@@ -3687,7 +3688,7 @@ export type LineLayer = {
 export type LineStyle = {
   "label"?: string | null;
   "color"?: string | null;
-  "line_dash"?: "solid" | "dot" | "dash" | "longdash" | "dashdot" | "longdashdot" | null;
+  "line_dash"?: "solid" | "dash" | "dot" | "dashdot" | "longdash" | "longdashdot" | null;
   "line_width"?: number | null;
   "showlegend"?: boolean | null;
 };
@@ -3988,7 +3989,7 @@ export type PointsLayer = {
 export type PointsStyle = {
   "label"?: string | null;
   "color"?: string | null;
-  "line_dash"?: "solid" | "dot" | "dash" | "longdash" | "dashdot" | "longdashdot" | null;
+  "line_dash"?: "solid" | "dash" | "dot" | "dashdot" | "longdash" | "longdashdot" | null;
   "line_width"?: number | null;
   "showlegend"?: boolean | null;
   "marker_size"?: number | null;
@@ -4488,7 +4489,7 @@ export type SpanLayer = {
 export type SpanStyle = {
   "label"?: string | null;
   "color"?: string | null;
-  "line_dash"?: "solid" | "dot" | "dash" | "longdash" | "dashdot" | "longdashdot" | null;
+  "line_dash"?: "solid" | "dash" | "dot" | "dashdot" | "longdash" | "longdashdot" | null;
   "line_width"?: number | null;
   "showlegend"?: boolean | null;
   "fill_alpha"?: number;
@@ -6466,6 +6467,7 @@ export type TrajectoryEncodings = {
   "x": Name | VariableBinding;
   "y": Name | VariableBinding;
   "color"?: ColorEncoding | null;
+  "line_dash"?: Name | VariableBinding | null;
   "z"?: Name | VariableBinding | null;
 };
 
@@ -12394,7 +12396,7 @@ export const BandStyleSchema: z.ZodType<BandStyle> = z.lazy(() =>
   z.object({
     "label": z.union([z.string(), z.null()]).optional(),
     "color": z.union([z.string(), z.null()]).optional(),
-    "line_dash": z.union([z.union([z.literal("solid"), z.literal("dot"), z.literal("dash"), z.literal("longdash"), z.literal("dashdot"), z.literal("longdashdot")]), z.null()]).optional(),
+    "line_dash": z.union([z.union([z.literal("solid"), z.literal("dash"), z.literal("dot"), z.literal("dashdot"), z.literal("longdash"), z.literal("longdashdot")]), z.null()]).optional(),
     "line_width": z.union([z.number().finite().gt(0), z.null()]).optional(),
     "showlegend": z.union([z.boolean(), z.null()]).optional(),
     "band_alpha": z.number().finite().min(0).max(1).optional(),
@@ -13125,6 +13127,7 @@ export const LineEncodingsSchema: z.ZodType<LineEncodings> = z.lazy(() =>
     "x": z.union([NameSchema, VariableBindingSchema]),
     "y": z.union([NameSchema, VariableBindingSchema]),
     "color": z.union([ColorEncodingSchema, z.null()]).optional(),
+    "line_dash": z.union([NameSchema, VariableBindingSchema, z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<LineEncodings>;
 
@@ -13145,7 +13148,7 @@ export const LineStyleSchema: z.ZodType<LineStyle> = z.lazy(() =>
   z.object({
     "label": z.union([z.string(), z.null()]).optional(),
     "color": z.union([z.string(), z.null()]).optional(),
-    "line_dash": z.union([z.union([z.literal("solid"), z.literal("dot"), z.literal("dash"), z.literal("longdash"), z.literal("dashdot"), z.literal("longdashdot")]), z.null()]).optional(),
+    "line_dash": z.union([z.union([z.literal("solid"), z.literal("dash"), z.literal("dot"), z.literal("dashdot"), z.literal("longdash"), z.literal("longdashdot")]), z.null()]).optional(),
     "line_width": z.union([z.number().finite().gt(0), z.null()]).optional(),
     "showlegend": z.union([z.boolean(), z.null()]).optional(),
   }).strict()
@@ -13560,7 +13563,7 @@ export const PointsStyleSchema: z.ZodType<PointsStyle> = z.lazy(() =>
   z.object({
     "label": z.union([z.string(), z.null()]).optional(),
     "color": z.union([z.string(), z.null()]).optional(),
-    "line_dash": z.union([z.union([z.literal("solid"), z.literal("dot"), z.literal("dash"), z.literal("longdash"), z.literal("dashdot"), z.literal("longdashdot")]), z.null()]).optional(),
+    "line_dash": z.union([z.union([z.literal("solid"), z.literal("dash"), z.literal("dot"), z.literal("dashdot"), z.literal("longdash"), z.literal("longdashdot")]), z.null()]).optional(),
     "line_width": z.union([z.number().finite().gt(0), z.null()]).optional(),
     "showlegend": z.union([z.boolean(), z.null()]).optional(),
     "marker_size": z.union([z.number().finite().gt(0), z.null()]).optional(),
@@ -14230,7 +14233,7 @@ export const SpanStyleSchema: z.ZodType<SpanStyle> = z.lazy(() =>
   z.object({
     "label": z.union([z.string(), z.null()]).optional(),
     "color": z.union([z.string(), z.null()]).optional(),
-    "line_dash": z.union([z.union([z.literal("solid"), z.literal("dot"), z.literal("dash"), z.literal("longdash"), z.literal("dashdot"), z.literal("longdashdot")]), z.null()]).optional(),
+    "line_dash": z.union([z.union([z.literal("solid"), z.literal("dash"), z.literal("dot"), z.literal("dashdot"), z.literal("longdash"), z.literal("longdashdot")]), z.null()]).optional(),
     "line_width": z.union([z.number().finite().gt(0), z.null()]).optional(),
     "showlegend": z.union([z.boolean(), z.null()]).optional(),
     "fill_alpha": z.number().finite().min(0).max(1).optional(),
@@ -16836,6 +16839,7 @@ export const TrajectoryEncodingsSchema: z.ZodType<TrajectoryEncodings> = z.lazy(
     "x": z.union([NameSchema, VariableBindingSchema]),
     "y": z.union([NameSchema, VariableBindingSchema]),
     "color": z.union([ColorEncodingSchema, z.null()]).optional(),
+    "line_dash": z.union([NameSchema, VariableBindingSchema, z.null()]).optional(),
     "z": z.union([NameSchema, VariableBindingSchema, z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<TrajectoryEncodings>;

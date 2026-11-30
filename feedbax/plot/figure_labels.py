@@ -5,7 +5,9 @@ from string import Formatter
 
 from pydantic import JsonValue
 
-from feedbax.contracts.figure_document import FigureDocument, FigureLayer, FigurePanel, VariableBinding, position_encodings
+from feedbax.contracts.figure_document import (
+    FigureDocument, FigureLayer, FigurePanel, VariableBinding, dash_coordinate, position_encodings,
+)
 from feedbax.contracts.member_stack import MEMBER
 from feedbax.contracts.studio_figure import FigureGroupValue, FigureNames, FigureProduct
 
@@ -18,12 +20,21 @@ class _EmptyGroupLabel(str):
         return ""
 
 
-def layer_group_label(layer: FigureLayer, group: Mapping[str, FigureGroupValue]) -> str:
+def layer_group_label(
+    layer: FigureLayer, group: Mapping[str, FigureGroupValue], *, dash_label: str | None = None,
+) -> str:
+    dash = dash_coordinate(layer)
+    if dash_label is None and dash is not None and group.get(dash) is not None:
+        dash_label = str(group[dash])
+    if dash_label is not None and layer.style.label is None:
+        return dash_label
     template = layer.style.label or layer.name
     if None not in group.values():
-        return template.format_map(group)
-    values = {name: _EmptyGroupLabel() if value is None else value for name, value in group.items()}
-    return " ".join(template.format_map(values).split())
+        label = template.format_map(group)
+    else:
+        values = {name: _EmptyGroupLabel() if value is None else value for name, value in group.items()}
+        label = " ".join(template.format_map(values).split())
+    return f"{label} · {dash_label}" if dash_label is not None and dash not in _template_fields(layer) else label
 
 
 def _axis(layout: dict[str, JsonValue], reference: str | None) -> dict[str, JsonValue] | None:
@@ -60,14 +71,21 @@ def categorical_axis_fields(panel: FigurePanel, layer: FigureLayer) -> dict[str,
     return fields
 
 
-def legend_coordinate_fields(layer: FigureLayer) -> frozenset[str]:
-    """A numerical format requests the value itself, even when it has a name."""
-    if layer.style.showlegend is False or layer.style.label is None:
+def _template_fields(layer: FigureLayer) -> frozenset[str]:
+    if layer.style.label is None:
         return frozenset()
     return frozenset(
         field for _, field, specification, conversion in Formatter().parse(layer.style.label)
-        if field is not None and field in layer.group and not specification and not conversion
+        if field is not None and not specification and not conversion
     )
+
+
+def legend_coordinate_fields(layer: FigureLayer) -> frozenset[str]:
+    """A numerical format requests the value itself, even when it has a name."""
+    if layer.style.showlegend is False:
+        return frozenset()
+    fields = _template_fields(layer).intersection(layer.group)
+    return fields | {dash} if (dash := dash_coordinate(layer)) is not None else fields
 
 
 def project_figure_task_labels(
@@ -101,6 +119,8 @@ def project_figure_task_labels(
             field: label for field in legend_coordinate_fields(layer) & group.keys()
             if (label := task.coordinates.get(field, {}).get(str(group[field]))) is not None
         }
+        dash = dash_coordinate(layer)
+        dash_alias = aliases.pop(dash, None) if dash is not None and dash not in _template_fields(layer) else None
         if aliases:
             name = extra.get("name")
             trial_is_named = "trial" in aliases and name == extra.get("legendgroup")
@@ -109,6 +129,14 @@ def project_figure_task_labels(
                 if name != label:
                     extra["name"] = label
                     changed = True
+        if dash_alias is not None and (name := extra.get("name")) is not None:
+            old = str(printed[dash])
+            if layer.style.label is None and name == old:
+                extra["name"] = dash_alias
+                changed = changed or name != dash_alias
+            elif name.endswith(suffix := f" · {old}"):
+                extra["name"] = name.removesuffix(suffix) + f" · {dash_alias}"
+                changed = changed or dash_alias != old
 
         view = figure.layout.meta.panels[layer.panel]
         for dimension, field in categorical_axis_fields(panels[layer.panel], layer).items():

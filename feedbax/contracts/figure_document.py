@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping
-from typing import Annotated, Generic, Literal, TypeVar
+from typing import Annotated, Generic, Literal, TypeVar, get_args
 
 from pydantic import AfterValidator, Field, JsonValue, StrictBool, StrictFloat, StrictInt, StrictStr, model_validator
 
@@ -89,17 +89,21 @@ def ordinal_key(value: PaletteValue) -> tuple[bool, PaletteValue]:
     return isinstance(value, bool), value
 
 
-class LineEncodings(StrictModel):
+class PositionEncodings(StrictModel):
     x: Encoding
     y: Encoding
     color: ColorEncoding | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class LineEncodings(PositionEncodings):
+    line_dash: Encoding | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class TrajectoryEncodings(LineEncodings):
     z: Encoding | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
-class BandEncodings(LineEncodings):
+class BandEncodings(PositionEncodings):
     lower: Encoding
     upper: Encoding
 
@@ -111,7 +115,7 @@ class ErrorBounds(StrictModel):
     upper: Encoding
 
 
-class PointsEncodings(LineEncodings):
+class PointsEncodings(PositionEncodings):
     error_y: ErrorBounds | None = None
 
 
@@ -129,10 +133,14 @@ class SpanEncodings(StrictModel):
     end: ReferenceValue
 
 
+LineDash = Literal["solid", "dash", "dot", "dashdot", "longdash", "longdashdot"]
+LINE_DASH_STYLES: tuple[LineDash, ...] = get_args(LineDash)
+
+
 class LineStyle(StrictModel):
     label: str | None = None
     color: str | None = None
-    line_dash: Literal["solid", "dot", "dash", "longdash", "dashdot", "longdashdot"] | None = None
+    line_dash: LineDash | None = None
     line_width: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     showlegend: bool | None = None
 
@@ -243,7 +251,16 @@ def is_spatial_layer(layer: FigureLayer) -> bool:
 
 
 def color_encoding(layer: FigureLayer) -> ColorEncoding | None:
-    return layer.encode.color if isinstance(layer.encode, LineEncodings) else None
+    return layer.encode.color if isinstance(layer.encode, PositionEncodings) else None
+
+
+def dash_encoding(layer: FigureLayer) -> Encoding | None:
+    return layer.encode.line_dash if isinstance(layer.encode, LineEncodings) else None
+
+
+def dash_coordinate(layer: FigureLayer) -> Name | None:
+    encoding = dash_encoding(layer)
+    return encoding.variable if isinstance(encoding, VariableBinding) else encoding
 
 
 class StoredFigurePanel(StrictModel):
@@ -417,13 +434,21 @@ def position_encodings(layer: FigureLayer) -> tuple[tuple[str, ReferenceValue], 
 def layer_encodings(layer: FigureLayer) -> tuple[tuple[str, ReferenceValue], ...]:
     channels = position_encodings(layer)
     color = color_encoding(layer)
-    return (*channels, ("color.field", color.field)) if color is not None else channels
+    if color is not None:
+        channels = (*channels, ("color.field", color.field))
+    if (dash := dash_encoding(layer)) is not None:
+        channels = (*channels, ("line_dash", dash))
+    return channels
 
 
 class FigureBindingError(ValueError):
     def __init__(self, path: str, detail: str):
         super().__init__(detail)
         self.path = path
+
+
+def dash_binding_error(path: str, count: int) -> FigureBindingError:
+    return FigureBindingError(path, f"Line dash supports {len(LINE_DASH_STYLES)} distinct values; this binding has {count}.")
 
 
 def validate_figure_bindings(
@@ -438,6 +463,8 @@ def validate_figure_bindings(
         raise FigureBindingError("data", f"Missing figure data roles: {sorted(missing)}")
     for layer in figure.layers:
         path = f"layers.{layer.name}"
+        if dash_encoding(layer) is not None and layer.style.line_dash is not None:
+            raise FigureBindingError(path + ".style.line_dash", "Choose either a fixed line dash or a line dash encoding.")
         schema = schemas[layer.role]
         coords = schema.coords if isinstance(schema, DatasetDescriptor) else schema.coordinates
         if binding_labels is not None and (labels := binding_labels.get(layer.role)):
@@ -479,6 +506,15 @@ def validate_figure_bindings(
                 )
             if variable in coords:
                 _validate_coordinates((variable,), coords, sizes, f"{path}.encode.{channel}", selected)
+            if channel == "line_dash":
+                binding = f"{path}.encode.{channel}"
+                if variable not in coords:
+                    raise FigureBindingError(binding, "Line dash requires a coordinate.")
+                values = coords[variable].inline_values
+                if values is not None and not layer.select and not getattr(encoding, "select", None):
+                    count = len({ordinal_key(value) for value in values if value is not None})
+                    if count > len(LINE_DASH_STYLES):
+                        raise dash_binding_error(binding, count)
 
 
 def coordinate_dimension(
