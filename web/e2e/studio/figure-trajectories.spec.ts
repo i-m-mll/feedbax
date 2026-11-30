@@ -82,7 +82,13 @@ test('authors coloured hand paths and 3D hidden-state trajectories in the figure
   const states = (await analyzeCatalog(request, path, 'hands')).figure_inputs!.states;
   const xy = states.selection.find(({ value }) => value === 'xy')!;
   const direction = (value: string) => choiceLabel(xy.values.kind === 'listed' ? xy.values.values : [], value);
-  await edit(() => pick(choice('X'), choiceLabel(states.position, position)));
+  // Fields can share a label, so the option is the one at the key's place among those with its label.
+  const name = choiceLabel(states.position, position);
+  const place = states.position.filter(({ label }) => label === name).findIndex(({ value }) => value === position);
+  await edit(async () => {
+    await choice('X').click();
+    await popupListbox(page).getByRole('option', { name, exact: true }).nth(place).click();
+  });
   await edit(() => pick(inspector.getByRole('combobox', { name: part('X', xy.label) }), direction('x')));
   await edit(() => pick(inspector.getByRole('combobox', { name: part('Y', xy.label) }), direction('y')));
   await pick(choice('Color Scale'), 'New Continuous');
