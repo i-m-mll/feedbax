@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cached_property
 import json
 from sqlite3 import Row
 from typing import TYPE_CHECKING
@@ -47,10 +48,15 @@ class CurrentCheckpoints:
         self.producers: dict[RequestId, _Producer | None] = {}
         self.native: dict[tuple[str, str | None, CheckpointSelection | None], dict | None] = {}
 
+    @cached_property
+    def store_id(self) -> str | None:
+        return self.view.store.read_store_id()
+
     def _belongs(self, row: Row, request: RequestId) -> bool:
         return (
-            (row["project"], row["request"]) == (self.project, request)
-            and json.loads(row["data"]).get("manifest_root") == self.root
+            row["request"] == request
+            and self.host._shares_scope(row, self.project, self.store_id)
+            and (self.store_id is not None or json.loads(row["data"]).get("manifest_root") == self.root)
         )
 
     def _native_anchor(self, row: Row | None, request: RequestId) -> tuple[str | None, tuple[str, ...]]:
@@ -59,7 +65,7 @@ class CurrentCheckpoints:
             path.append(row["id"])
             if row["continues"] is None:
                 launch, data = json.loads(row["launch"]), json.loads(row["data"])
-                if is_checkpoint_producer(launch, continues=None, manifest_root=self.root,
+                if is_checkpoint_producer(launch, continues=None, manifest_root=launch["payload"].get("manifest_root"),
                                           collected=data.get("collected_train", False)):
                     return row["id"], tuple(path)
                 break
@@ -79,6 +85,11 @@ class CurrentCheckpoints:
             row = self.host.get(success.attempt)
             anchor, path = self._native_anchor(row, request) if row is not None else (None, ())
             return _Producer(success.attempt, anchor, success.attempt, success, path or (success.attempt,))
+
+        if (live := self.host._live_job(self.project, request, self.store_id)) is not None:
+            anchor, path = self._native_anchor(live, request)
+            if anchor is not None:
+                return _Producer(live["id"], anchor, None, None, path)
 
         native, collected = [], []
         for row in self.host.db.execute(

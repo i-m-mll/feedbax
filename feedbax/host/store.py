@@ -32,7 +32,7 @@ from feedbax.persistence.checkpoint_selection import (
 from feedbax.persistence.completion import CompletionFileError, train_source_slots, verify_completion_files
 from feedbax.host.deferred_reuse import DEFERRED_REUSE_SCHEMA, DeferredAdmissions
 from feedbax.host.plan_history import advance_plan, plan_ref_key
-from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, TRAINING_ENTRYPOINT, TERMINAL_STATES, HostError, can_resume_attempt
+from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT, TERMINAL_STATES, HostError, can_resume_attempt
 from feedbax.host.records import TerminalReuse
 from feedbax.persistence.store_damage import inspect_without_recording
 
@@ -74,8 +74,6 @@ CREATE TABLE IF NOT EXISTS jobs (
     stdout_offset INTEGER NOT NULL DEFAULT 0,
     stderr_offset INTEGER NOT NULL DEFAULT 0
 );
-CREATE UNIQUE INDEX IF NOT EXISTS one_live_job ON jobs(project, request)
-    WHERE state IN ('queued','assigned','running','stopping');
 CREATE INDEX IF NOT EXISTS jobs_by_state ON jobs(state, slot, seq);
 CREATE INDEX IF NOT EXISTS jobs_by_continues ON jobs(continues, seq);
 CREATE TABLE IF NOT EXISTS edges (
@@ -147,12 +145,21 @@ def dump(value, *, sort_keys: bool = False) -> str:
 
 
 def _canonical_binding_conflicts(
-    launch: dict, stored_launch: str, *, evaluate: bool, live: bool = False,
+    launch: dict, stored_launch: str, *, evaluate: bool, live: bool = False, shared_store: bool = False,
 ) -> bool:
     recorded = json.loads(stored_launch)
+    payload, stored = launch["payload"], recorded["payload"]
+    if shared_store and payload.get("project_id") != stored.get("project_id"):
+        location = {"project_id", "manifest_root"}
+        if launch["warm_entrypoint"] == TRAINING_ENTRYPOINT:
+            location.add("resume")
+        return (
+            launch["warm_entrypoint"] != recorded["warm_entrypoint"]
+            or dump({key: value for key, value in payload.items() if key not in location}, sort_keys=True)
+            != dump({key: value for key, value in stored.items() if key not in location}, sort_keys=True)
+        )
     if evaluate or LIGHT_ENTRYPOINT in (launch.get("warm_entrypoint"), recorded.get("warm_entrypoint")):
         return dump(launch, sort_keys=True) != dump(recorded, sort_keys=True)
-    payload, stored = launch["payload"], recorded["payload"]
     if payload.get("canonical_request") is None and stored.get("canonical_request") is None:
         return False
     if live:
@@ -165,6 +172,17 @@ def require_text(value, field: str) -> str:
     if not isinstance(value, str) or not value:
         raise HostError("invalid_request", f"{field} must be a nonempty string.")
     return value
+
+
+def _managed_store_id(launch: dict) -> str | None:
+    if launch["warm_entrypoint"] not in MANAGED_ENTRYPOINTS:
+        return None
+    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+
+    root = launch["payload"].get("manifest_root")
+    if not isinstance(root, str) or not Path(root).is_absolute():
+        raise ValueError("Managed jobs require an explicit Store.")
+    return ImmutableArtifactBlobProvider(root).read_store_id()
 
 
 def _scheduled_checkpoint(update: int, spec: DocumentTrainingRequestSpec) -> bool:
@@ -211,6 +229,7 @@ class Store:
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.executescript(SCHEMA + live_evaluate.SCHEMA + DEFERRED_REUSE_SCHEMA)
+        self._upgrade_job_keys()
         self.deferred = DeferredAdmissions(self)
         if "authenticated_completion" not in {
             row["name"] for row in self.db.execute("PRAGMA table_info(edges)")
@@ -224,6 +243,60 @@ class Store:
         self.event_head = self.db.execute("SELECT coalesce(max(cursor), 0) FROM events").fetchone()[
             0
         ]
+
+    def _upgrade_job_keys(self) -> None:
+        if "store_id" in {row["name"] for row in self.db.execute("PRAGMA table_info(jobs)")}:
+            return
+        with self.db:
+            self.db.execute("BEGIN")
+            self.db.execute("ALTER TABLE jobs ADD COLUMN store_id TEXT")
+            self.db.execute("ALTER TABLE jobs ADD COLUMN preexisting_collision INTEGER NOT NULL DEFAULT 0")
+            seen = set()
+            for row in self.db.execute(f"SELECT * FROM jobs WHERE state IN {LIVE} ORDER BY seq").fetchall():
+                try:
+                    store_id = _managed_store_id(json.loads(row["launch"]))
+                except (OSError, ValueError):
+                    # The bound location can be missing or damaged after an upgrade.
+                    continue
+                if store_id is None:
+                    continue
+                key = (store_id, row["request"])
+                self.db.execute(
+                    "UPDATE jobs SET store_id=?, preexisting_collision=? WHERE id=?",
+                    (store_id, key in seen, row["id"]),
+                )
+                seen.add(key)
+            self.db.execute("DROP INDEX IF EXISTS one_live_job")
+            self.db.execute(f"""
+                CREATE UNIQUE INDEX one_live_job_by_store ON jobs(store_id, request)
+                WHERE state IN {LIVE} AND store_id IS NOT NULL AND NOT preexisting_collision
+            """)
+            self.db.execute(f"""
+                CREATE UNIQUE INDEX one_live_job_by_project ON jobs(project, request)
+                WHERE state IN {LIVE} AND store_id IS NULL
+            """)
+            self.db.execute("CREATE INDEX jobs_by_store ON jobs(store_id, request, state, seq)")
+
+    @staticmethod
+    def _shares_scope(source: sqlite3.Row, project: str, store_id: str | None) -> bool:
+        if store_id is None:
+            return source["store_id"] is None and source["project"] == project
+        if source["store_id"] is not None:
+            return source["store_id"] == store_id
+        try:
+            return _managed_store_id(json.loads(source["launch"])) == store_id
+        except (OSError, ValueError):
+            return False
+
+    def _live_job(self, project: str, request: str, store_id: str | None) -> sqlite3.Row | None:
+        scope, identity = (
+            ("store_id=?", store_id) if store_id is not None
+            else ("store_id IS NULL AND project=?", project)
+        )
+        return self.db.execute(
+            f"SELECT * FROM jobs WHERE {scope} AND request=? AND state IN {LIVE} ORDER BY seq LIMIT 1",
+            (identity, request),
+        ).fetchone()
 
     def get(self, job_id: str) -> sqlite3.Row | None:
         return self.db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
@@ -666,12 +739,12 @@ class Store:
     def _light_parents(self, project: str, root: str, expected: frozenset[str], parents: Sequence[str]) -> list[sqlite3.Row]:
         rows = []
         seen = set()
+        store_id = self._success_view(root).store.read_store_id()
         for parent_id in parents:
             source = self.get(parent_id)
-            if source is None or source["project"] != project or source["request"] in seen:
-                raise ValueError("Light dependency is missing, repeated or outside the admitted project.")
-            payload = json.loads(source["launch"])["payload"]
-            if payload.get("manifest_root") != root or source["request"] not in expected:
+            if source is None or source["request"] in seen:
+                raise ValueError("Light dependency is missing or repeated.")
+            if not self._shares_scope(source, project, store_id) or source["request"] not in expected:
                 raise ValueError("Light dependency differs from its canonical producer or Store.")
             seen.add(source["request"])
             rows.append(source)
@@ -859,6 +932,13 @@ class Store:
                     )
                     continue
                 self._validate_job(job)
+                try:
+                    store_id = _managed_store_id(job["launch"])
+                    if store_id is None and job["launch"]["warm_entrypoint"] in MANAGED_ENTRYPOINTS:
+                        raise ValueError("The bound Store has no identity.")
+                except (OSError, ValueError) as error:
+                    raise HostError("invalid_request", str(error)) from error
+                job["store_id"] = store_id
                 deferred_reuse = item.get("deferred_reuse")
                 force_execution = item.get("force_execution", False)
                 if type(force_execution) is not bool or (force_execution and deferred_reuse is not None):
@@ -1019,9 +1099,9 @@ class Store:
                         continue
                     source_payload = json.loads(source["launch"])["payload"]
                     if (
-                        source["project"] != job["project"]
+                        not self._shares_scope(source, job["project"], store_id)
                         or source["request"] != checkpoint.get("request_id")
-                        or source_payload.get("manifest_root") != payload.get("manifest_root")
+                        or (store_id is None and source_payload.get("manifest_root") != payload.get("manifest_root"))
                         or source_payload.get("canonical_request") is None
                     ):
                         raise HostError("invalid_request", f"{input_path}: checkpoint edge differs from its canonical input.")
@@ -1048,10 +1128,7 @@ class Store:
                     ).fetchone()
                     if continued:
                         raise HostError("invalid_resume", "This run already has a continuation.")
-                live = self.db.execute(
-                    f"SELECT id, continues, launch, data FROM jobs WHERE project=? AND request=? AND state IN {LIVE}",
-                    (job["project"], job["request"]),
-                ).fetchone()
+                live = self._live_job(job["project"], job["request"], store_id)
                 matching = by_id if by_id is not None else live
                 different_target = matching is not None and (
                     attempt_target(json.loads(matching["data"]).get("target")) != target
@@ -1064,7 +1141,10 @@ class Store:
                     and self._parents(matching["id"], pending_parents) != light_parents
                 )
                 if by_id is not None:
-                    if (by_id["project"], by_id["request"]) != (job["project"], job["request"]):
+                    if (
+                        (by_id["project"], by_id["request"]) != (job["project"], job["request"])
+                        or not self._shares_scope(by_id, job["project"], store_id)
+                    ):
                         raise HostError(
                             "job_id_conflict", "Job id already names a different request."
                         )
@@ -1078,7 +1158,7 @@ class Store:
                     job_id, disposition = by_id["id"], "admitted"
                 elif live is not None:
                     if different_target or different_light_parents or _canonical_binding_conflicts(
-                        job["launch"], live["launch"], evaluate=evaluate, live=True,
+                        job["launch"], live["launch"], evaluate=evaluate, live=True, shared_store=store_id is not None,
                     ) or (
                         checkpoint_parents is not None
                         and frozenset(self._parents(live["id"], pending_parents, completion=True)) != checkpoint_parents
@@ -1144,8 +1224,8 @@ class Store:
 
     def insert_queued(self, job: dict) -> sqlite3.Row:
         self.db.execute(
-            "INSERT INTO jobs(id, project, request, launch, slot, data) VALUES (?,?,?,?,?,?)",
-            (job["id"], job["project"], job["request"], dump(job["launch"]), job["slot"], dump(job["data"])),
+            "INSERT INTO jobs(id, project, store_id, request, launch, slot, data) VALUES (?,?,?,?,?,?,?)",
+            (job["id"], job["project"], job["store_id"], job["request"], dump(job["launch"]), job["slot"], dump(job["data"])),
         )
         row = self.get(job["id"])
         assert row is not None
@@ -1276,9 +1356,10 @@ class Store:
             raise HostError("invalid_request", "Admission cursor must be a nonnegative integer.")
         settled = self.db.execute(
             """SELECT 1 FROM events e JOIN jobs j ON j.id=e.job
-               WHERE e.project=? AND e.cursor>? AND e.kind='terminal'
+               WHERE (j.store_id=? OR (j.store_id IS NULL AND e.project=?))
+               AND e.cursor>? AND e.kind='terminal'
                AND j.request=? AND j.state='succeeded' LIMIT 1""",
-            (job["project"], checked_through, job["request"]),
+            (job["store_id"], job["project"], checked_through, job["request"]),
         ).fetchone()
         if settled:
             raise HostError(
@@ -1321,11 +1402,13 @@ class Store:
             if parent is None:
                 missing = True
                 continue
+            parent_launch = json.loads(parent["launch"])
             if (
-                parent["project"] != job["project"] or parent["request"] not in expected
+                not self._shares_scope(parent, job["project"], job["store_id"]) or parent["request"] not in expected
                 or not TRAIN_REQUEST_ID.fullmatch(parent["request"])
                 or not is_checkpoint_producer(
-                    json.loads(parent["launch"]), continues=parent["continues"], manifest_root=root,
+                    parent_launch, continues=parent["continues"],
+                    manifest_root=parent_launch["payload"].get("manifest_root") if job["store_id"] else root,
                     collected=json.loads(parent["data"]).get("collected_train", False),
                 )
             ):
@@ -1401,10 +1484,10 @@ class Store:
             completion = edge.get("authenticated_completion", False)
             source = self.get(parent)
             if completion:
-                if source is None or source["project"] != job["project"]:
+                if source is None or not self._shares_scope(source, job["project"], job["store_id"]):
                     raise HostError(
                         "invalid_request",
-                        "Completion requires an admitted producer in the same project.",
+                        "Completion requires an admitted producer in the same Store.",
                     )
                 satisfied = False
             elif publication:
@@ -1463,6 +1546,7 @@ class Store:
         job_id: str | None,
         include_launch: bool,
         job_ids: list[str] | None = None,
+        live_store_id: str | None = None,
     ) -> list[dict]:
         """Read job rows and their lifecycle times. Older venue mirrors recorded only local custody time."""
         selection = "AND jobs.id IN (" + ",".join("?" * len(job_ids)) + ")" if job_ids else ""
@@ -1487,9 +1571,10 @@ class Store:
                     AND kind=CASE WHEN jobs.state='reused' THEN 'reused' ELSE 'terminal' END
                     ORDER BY cursor LIMIT 1
                 )
-                WHERE (? IS NULL OR jobs.project=?) AND (? IS NULL OR jobs.request=?)
+                WHERE (? IS NULL OR jobs.project=? OR (jobs.store_id=? AND jobs.state IN {LIVE}))
+                AND (? IS NULL OR jobs.request=?)
                 AND (? IS NULL OR jobs.id=?) {selection} ORDER BY jobs.seq""",
-            (project, project, request, request, job_id, job_id, *(job_ids or ())),
+            (project, project, live_store_id, request, request, job_id, job_id, *(job_ids or ())),
         )
         result = []
         for row in rows:
@@ -1498,6 +1583,7 @@ class Store:
                 for key in (
                     "id",
                     "project",
+                    "store_id",
                     "request",
                     "slot",
                     "continues",

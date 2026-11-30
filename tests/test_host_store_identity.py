@@ -1,0 +1,93 @@
+"""One managed request uses its Store's identity across folder locations."""
+
+from contextlib import closing
+from dataclasses import replace
+from pathlib import Path
+import sys
+
+from feedbax.host import AdmissionItem, Job, Launch
+from feedbax.host.protocol import TRAINING_ENTRYPOINT
+from feedbax.host.store import Store, dump
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+
+
+REQUEST = "train:" + "a" * 64
+
+
+def train(attempt: str, project: str, folder: Path, store: ImmutableArtifactBlobProvider) -> Job:
+    return Job(
+        id=attempt, project=project, request=REQUEST,
+        launch=Launch(
+            (sys.executable,), project_root=str(folder), warm_entrypoint=TRAINING_ENTRYPOINT,
+            payload={
+                "manifest_root": str(store.root), "project_id": project, "request_id": REQUEST,
+                "canonical_request": {"request": "fixed-request"},
+            },
+        ),
+    )
+
+
+def admit(host: Store, job: Job) -> dict:
+    result = host.admit(job.id, [AdmissionItem(job.id, job).to_payload()], {})
+    (item,) = result["items"]
+    return item
+
+
+def test_same_store_attaches_across_folders_and_another_store_admits(tmp_path):
+    store = ImmutableArtifactBlobProvider(tmp_path / "shared")
+    independent = ImmutableArtifactBlobProvider(tmp_path / "independent")
+    store_id, independent_id = store.store_id, independent.store_id
+    host = Store(tmp_path / "host.sqlite3")
+    with closing(host.db):
+        first = train("first", "folder-a", tmp_path / "a", store)
+        second = train("second", "folder-b", tmp_path / "b", store)
+        other_store = train("other-store", "folder-a", tmp_path / "a", independent)
+
+        assert admit(host, first)["disposition"] == "admitted"
+        attached = admit(host, second)
+        assert (attached["job_id"], attached["disposition"]) == (first.id, "attached")
+        assert admit(host, other_store)["disposition"] == "admitted"
+
+        filters = {"project": second.project, "request": REQUEST, "job_id": None, "include_launch": False}
+        assert host.jobs_snapshot(**filters)["jobs"] == []
+        (shared,) = host.jobs_snapshot(**filters, live_store_id=store_id)["jobs"]
+        assert (shared["id"], shared["store_id"]) == (first.id, store_id)
+        (distinct,) = host.jobs_snapshot(**filters, live_store_id=independent_id)["jobs"]
+        assert distinct["id"] == other_store.id
+
+
+def test_upgrade_keeps_existing_activity_and_fences_preexisting_live_collisions(tmp_path, monkeypatch):
+    store = ImmutableArtifactBlobProvider(tmp_path / "shared")
+    store_id = store.store_id
+    db_path = tmp_path / "host.sqlite3"
+    first = train("first", "folder-a", tmp_path / "a", store)
+    second = train("second", "folder-b", tmp_path / "b", store)
+    with monkeypatch.context() as previous:
+        previous.setattr(Store, "_upgrade_job_keys", lambda _: None)
+        host = Store(db_path)
+        with closing(host.db), host.db:
+            host.db.execute("""
+                CREATE UNIQUE INDEX one_live_job ON jobs(project, request)
+                WHERE state IN ('queued','assigned','running','stopping')
+            """)
+            for job in (first, second):
+                launch = AdmissionItem(job.id, job).to_payload()["job"]["launch"]
+                host.db.execute(
+                    "INSERT INTO jobs(id, project, request, launch, slot, data) VALUES (?,?,?,?,?,?)",
+                    (job.id, job.project, job.request, dump(launch), "compute", "{}"),
+                )
+                host.append(host.get(job.id), "queued", {})
+
+    host = Store(db_path)
+    with closing(host.db):
+        assert [event["job_id"] for event in host.events(0, [second.project], 10)["events"]] == [second.id]
+        observed = host.jobs_snapshot(
+            project="folder-c", request=REQUEST, job_id=None, include_launch=False, live_store_id=store_id,
+        )
+        assert {job["id"] for job in observed["jobs"]} == {first.id, second.id}
+        third = train("third", "folder-c", tmp_path / "c", store)
+        assert admit(host, third)["job_id"] == first.id
+        host.stop([first.id], "force")
+        assert admit(host, replace(third, id="fourth"))["job_id"] == second.id
+        host.stop([second.id], "force")
+        assert admit(host, replace(third, id="fifth"))["disposition"] == "admitted"

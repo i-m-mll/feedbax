@@ -352,6 +352,7 @@ class HostClient:
         terminal_train: tuple[str, list[str]] | None = None,
         checkpoint_admission: tuple[str, list[str]] | None = None,
         attempt_addresses: tuple[str, list[str]] | None = None,
+        live_store_id: str | None = None,
     ) -> JobsSnapshot:
         snapshot = cast(
             JobsSnapshot,
@@ -363,6 +364,7 @@ class HostClient:
                 job_id=job_id,
                 job_ids=list(job_ids),
                 include_launch=include_launch,
+                **({"live_store_id": live_store_id} if live_store_id is not None else {}),
                 **({"record_keys": list(record_keys)} if record_keys else {}),
                 **({"terminal_train": list(terminal_train)} if terminal_train is not None else {}),
                 **({"checkpoint_admission": list(checkpoint_admission)} if checkpoint_admission is not None else {}),
