@@ -281,6 +281,8 @@ class PlanJobAttempts:
 
     cursor: int
     by_request: Mapping[RequestId, tuple[PlanJobAttempt, ...]]
+    host_answered: bool
+    """Whether a Host answered; without one, only results the Store holds are known."""
     plan_ref: AuthoredTrainPlanRef | None = None
     checkpoint_producers: frozenset[RequestId] = frozenset()
     checkpoint_catalogs: Mapping[RequestId, tuple[int, ...]] = field(default_factory=dict)
@@ -359,6 +361,7 @@ class PlanJobReader:
         store_id = provider.read_store_id()
         key = plan_ref_key(project, manifest_root)
         include_producers = any(request.startswith("evaluate:") for request in requests)
+        host_answered = True
         try:
             snapshot = self.host.jobs_snapshot(
                 project=project, start_host=False, record_keys=(key,), include_launch=include_producers,
@@ -370,6 +373,7 @@ class PlanJobReader:
         except HostError as error:
             if not isinstance(error.__cause__, (FileNotFoundError, ConnectionRefusedError)):
                 raise
+            host_answered = False
             snapshot = JobsSnapshot(cursor=0, oldest_cursor=0, jobs=[])
         plan_ref = cast(AuthoredTrainPlanRef | None, snapshot.get("records", {}).get(key))
         wanted = set(requests)
@@ -529,6 +533,7 @@ class PlanJobReader:
         return PlanJobAttempts(
             snapshot["cursor"],
             MappingProxyType({request: tuple(rows) for request, rows in attempts.items()}),
+            host_answered,
             plan_ref,
             frozenset(catalogs),
             MappingProxyType(catalogs),
