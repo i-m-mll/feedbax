@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from functools import cached_property
 from typing import NamedTuple
 
 import jax
@@ -24,6 +25,7 @@ from feedbax.compiler.model_reset import ModelResetPlan
 from feedbax.contracts.expression_registry import Evaluation
 from feedbax.contracts.expression_values import NodePath, ValueBase, ValueType
 from feedbax.contracts.model_values import SignalLeafPath
+from feedbax.contracts.rollout_dataset import RolloutModelOutput
 from feedbax.tasks.document import DocumentTask, PendingTrial, TaskParameters, Trial, TrialSource
 
 
@@ -90,6 +92,28 @@ class TrialExecution:
     observation_origins: tuple[tuple[str, str], ...]
     task_reads: tuple[TrialModelOutput, ...] = ()
     driven_defaults: tuple[tuple[str, np.ndarray], ...] = ()
+    model_outputs: tuple[RolloutModelOutput, ...] = ()
+
+    @cached_property
+    def traces(self) -> tuple[GraphTraceRequest, ...]:
+        requests = {request.selector: request for request in self.observations}
+        for output in self.model_outputs:
+            requests[output.address] = GraphTraceRequest(
+                "graph_output", output.address, port=output.port, leaf=output.path,
+            )
+        return tuple(requests.values())
+
+    def _retained(self, retained, history, reset, trial):
+        if self.model_outputs:
+            samples = {}
+            for output in self.model_outputs:
+                steps = retained[output.address]
+                if output.reset_readable:
+                    first = signal_leaf_value(reset.outputs[output.port], output.path)
+                    steps = jnp.concatenate((jnp.expand_dims(first, axis=0), steps), axis=0)
+                samples[output.key] = steps
+            history = (history or {}) | samples
+        return {operand: retained[origin] for operand, origin in self.observation_origins}, history, trial
 
     def _drive(self, graph, pending, key, capture_state, input_overrides):
         task = self.task
@@ -117,7 +141,7 @@ class TrialExecution:
             cycle, state, previous = carry
             state, model_inputs, samples = task_step(state, k, previous, overrides)
             outputs, model_state, cycle, retained = graph.step_with_trace(
-                model_inputs, model_state, cycle, key=key, trace=self.observations, t=k,
+                model_inputs, model_state, cycle, key=key, trace=self.traces, t=k,
             )
             return (retained, samples), model_state, (cycle, state, reads(outputs))
 
@@ -134,7 +158,7 @@ class TrialExecution:
             init_step_carry=(reset.cycle_init, task_state, reads(reset.outputs)),
             state_view_fn=view, finish_outputs=finish, checkpoint=graph.checkpoint, save_history=capture_state is not None,
         )
-        return {operand: retained[origin] for operand, origin in self.observation_origins}, history, trial
+        return self._retained(retained, history, reset, trial)
 
     def _run(
         self, graph, trial, key, *, capture_state=None, input_overrides=None,
@@ -159,10 +183,10 @@ class TrialExecution:
             key=key,
             n_steps=self.task.n_steps,
             cycle_init=reset.cycle_init,
-            trace=self.observations,
+            trace=self.traces,
             capture_state=capture_state,
         )
-        return {operand: retained[origin] for operand, origin in self.observation_origins}, history, trial
+        return self._retained(retained, history, reset, trial)
 
     def rollout(
         self, graph: Graph, trial: Trial | PendingTrial, key: jax.Array, *,
