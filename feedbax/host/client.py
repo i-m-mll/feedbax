@@ -109,7 +109,7 @@ def require_matching_host(host: "HostClient") -> None:
     expected = host_source()
     running = host.ping()
     source = running.get("source")
-    if source != expected:
+    if not isinstance(source, dict) or source.get("sha256") != expected["sha256"]:
         reported_path = source.get("package", "unreported") if isinstance(source, dict) else "unreported"
         reported_digest = source.get("sha256", "unreported") if isinstance(source, dict) else "unreported"
         raise HostError(

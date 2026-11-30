@@ -1,7 +1,10 @@
 """App-local settings and window preferences served only by the desktop service."""
 
+import fcntl
 import json
+import os
 from collections.abc import Callable
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -79,6 +82,15 @@ def _legacy_bindings(settings: Path, alias: str) -> list[object]:
 
 
 def register_preferences(app: FastAPI, path: Path) -> Callable[[str, ProjectFolderLocation], None]:
+    @contextmanager
+    def writing():
+        fd = os.open(path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+
     def read() -> dict:
         try:
             return _read_private_json(path, max_bytes=_MAX_BYTES)
@@ -94,25 +106,27 @@ def register_preferences(app: FastAPI, path: Path) -> Callable[[str, ProjectFold
         alias = location.path.name
         if alias == project_id:
             return
-        preferences = read()
-        windows = preferences.get("windows", {})
-        if alias not in windows:
-            return
-        bindings = _legacy_bindings(path.parent, alias)
-        expected = {"path": str(location.path), "identity": list(location.identity)}
-        if bindings and all(folder == expected for folder in bindings):
-            windows.setdefault(project_id, windows.pop(alias))
-            save(preferences)
+        with writing():
+            preferences = read()
+            windows = preferences.get("windows", {})
+            if alias not in windows:
+                return
+            bindings = _legacy_bindings(path.parent, alias)
+            expected = {"path": str(location.path), "identity": list(location.identity)}
+            if bindings and all(folder == expected for folder in bindings):
+                windows.setdefault(project_id, windows.pop(alias))
+                save(preferences)
 
     @app.get("/api/desktop/preferences/app")
     async def get_settings() -> dict[str, JsonValue]:
         return read().get("app", {})
 
     @app.put("/api/desktop/preferences/app", status_code=204)
-    async def set_settings(settings: dict[str, JsonValue]) -> None:
-        preferences = read()
-        preferences["app"] = settings
-        save(preferences)
+    def set_settings(settings: dict[str, JsonValue]) -> None:
+        with writing():
+            preferences = read()
+            preferences["app"] = settings
+            save(preferences)
 
     @app.get("/api/desktop/preferences/windows/{project_id}", response_model_exclude_unset=True)
     async def get_arrangement(project_id: ProjectName) -> WindowArrangement | None:
@@ -120,9 +134,10 @@ def register_preferences(app: FastAPI, path: Path) -> Callable[[str, ProjectFold
         return WindowArrangement.model_validate(value) if value is not None else None
 
     @app.put("/api/desktop/preferences/windows/{project_id}", status_code=204)
-    async def set_arrangement(project_id: ProjectName, arrangement: WindowArrangement) -> None:
-        preferences = read()
-        preferences.setdefault("windows", {})[project_id] = arrangement.model_dump(mode="json", exclude_unset=True)
-        save(preferences)
+    def set_arrangement(project_id: ProjectName, arrangement: WindowArrangement) -> None:
+        with writing():
+            preferences = read()
+            preferences.setdefault("windows", {})[project_id] = arrangement.model_dump(mode="json", exclude_unset=True)
+            save(preferences)
 
     return rebind_arrangement

@@ -94,7 +94,7 @@ def test_native_entry_opens_start_and_project_windows(tmp_path, monkeypatch):
     response = control.post(ticket_url, json={})
     assert response.status_code == 200, response.text
     default_ticket = response.json()
-    assert set(default_ticket) == {"ticket"}
+    assert "project" not in default_ticket
     default = exchange(default_ticket["ticket"])
     assert default.status_code == 204
     assert default.headers["x-feedbax-start"] == "1"

@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from fastapi import HTTPException
 from starlette.concurrency import run_in_threadpool
@@ -22,7 +23,9 @@ from feedbax.desktop.control import CONTROL_ROUTE, Endpoint
 from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web.services.project_folder import ProjectFolderNotFound
 
-_COOKIE = "feedbax_studio"
+if TYPE_CHECKING:
+    from feedbax.desktop.backends import Backends
+
 _CONNECT = CONTROL_ROUTE + "/connect"
 _EXCHANGE = CONTROL_ROUTE + "/exchange"
 _BOOTSTRAP = """<!doctype html>
@@ -80,11 +83,12 @@ class _Ticket:
 
 
 class DesktopTransport:
-    def __init__(self, app, endpoint: Endpoint) -> None:
+    def __init__(self, app, endpoint: Endpoint, *, session: str | None = None) -> None:
         self.app = app
         self.endpoint = endpoint
         self.host = f"127.0.0.1:{endpoint.port}"
-        self.session = secrets.token_urlsafe(32)
+        self.session = session if session is not None else secrets.token_urlsafe(32)
+        self.cookie = f"feedbax_studio_{endpoint.port}"
         self.tickets: dict[str, _Ticket] = {}
 
     def issue_ticket(self, destination: str | _SpecialWindow) -> str:
@@ -99,7 +103,10 @@ class DesktopTransport:
     def register_ticket_route(
         self, is_stopping: Callable[[], bool],
         *, rebind_arrangement: Callable[[str, ProjectFolderLocation], None] | None = None,
+        backends: Backends | None = None,
     ) -> None:
+        endpoint = {"origin": self.endpoint.origin, "generation": self.endpoint.generation}
+
         @self.app.post(CONTROL_ROUTE + "/ticket")
         async def ticket(request: _TicketRequest):
             if is_stopping():
@@ -109,32 +116,45 @@ class DesktopTransport:
                 request.project_id is not None, request.activity,
             )) > 1:
                 raise HTTPException(422, "Select one folder, declaration, project, or Activity.")
-            if request.folder_identity is not None and request.project_folder is None:
+            if request.folder_identity is not None and request.project_folder is None and request.project_file is None:
                 raise HTTPException(422, "Restoring a project requires its folder.")
             if request.activity:
-                return {"ticket": self.issue_ticket(_SpecialWindow.ACTIVITY)}
+                return endpoint | {"ticket": self.issue_ticket(_SpecialWindow.ACTIVITY)}
             folders = self.app.state.project_folders
+            declaration = None
             try:
                 if request.project_folder is not None:
-                    document, location = await run_in_threadpool(
-                        folders.open_native_folder, request.project_folder, request.folder_identity,
+                    location = await run_in_threadpool(
+                        folders.select_native_folder, request.project_folder, request.folder_identity,
                     )
                 elif request.project_file is not None:
-                    document, location = await run_in_threadpool(folders.open_native_document, request.project_file)
+                    location = await run_in_threadpool(
+                        folders.select_native_document, request.project_file, request.folder_identity,
+                    )
+                    declaration = request.project_file.name
                 elif request.project_id is not None:
-                    document, location = await run_in_threadpool(folders.open_native_id, request.project_id)
+                    routed = backends.location(request.project_id) if backends is not None else None
+                    if routed is None:
+                        location = await run_in_threadpool(folders.select_native_id, request.project_id)
+                    else:
+                        location = await run_in_threadpool(folders.select_native_folder, routed.path, routed.identity)
                 else:
-                    return {"ticket": self.issue_ticket(_SpecialWindow.START)}
+                    return endpoint | {"ticket": self.issue_ticket(_SpecialWindow.START)}
+                if backends is not None:
+                    routed = await run_in_threadpool(backends.ticket, location, declaration)
+                    if routed is not None:
+                        return routed
+                document = await run_in_threadpool(folders.open_native_selection, location, declaration=declaration)
                 if is_stopping():
                     raise HTTPException(503, "Studio service is stopping")
                 project_id = document.snapshot.project_id
                 if rebind_arrangement is not None and location.path.parent == folders.root:
-                    rebind_arrangement(project_id, location)
+                    await run_in_threadpool(rebind_arrangement, project_id, location)
             except ProjectFolderNotFound as error:
                 raise HTTPException(404, "The selected Studio project folder is missing.") from error
             except (OSError, ValueError) as error:
                 raise HTTPException(422, str(error)) from error
-            return {
+            return endpoint | {
                 "ticket": self.issue_ticket(project_id),
                 "project": {"id": project_id, "title": document.configuration.project},
                 "folder": {"path": str(location.path), "identity": location.identity},
@@ -143,8 +163,12 @@ class DesktopTransport:
 
         @self.app.post(CONTROL_ROUTE + "/represented-project", include_in_schema=False)
         async def represented_project(request: _RepresentedProject):
-            if is_stopping() or request.generation != self.endpoint.generation:
+            if is_stopping():
                 raise HTTPException(409, "The project window needs to reconnect.")
+            if request.generation != self.endpoint.generation:
+                if backends is None:
+                    raise HTTPException(409, "The project window needs to reconnect.")
+                return await run_in_threadpool(backends.represented, request.generation, request.model_dump(mode="json"))
             try:
                 path = await run_in_threadpool(
                     self.app.state.project_folders.represented_declaration,
@@ -163,8 +187,10 @@ class DesktopTransport:
         host = connection.headers.get("host")
         origin = connection.headers.get("origin")
         path = scope["path"]
-        is_browser = scope["server"] == ("127.0.0.1", self.endpoint.port)
-        if scope["server"] is None and host == "localhost" and origin is None:
+        server = scope["server"]
+        is_browser = server == ("127.0.0.1", self.endpoint.port)
+        is_private = server is None or server[1] is None
+        if is_private and host == "localhost" and origin is None:
             if scope["type"] == "http" and path.startswith(f"{CONTROL_ROUTE}/"):
                 await self.app(scope, receive, send)
                 return
@@ -200,7 +226,7 @@ class DesktopTransport:
                 response.headers[ticket.destination.value] = "1"
             else:
                 response.headers["x-feedbax-project"] = ticket.destination
-            response.set_cookie(_COOKIE, self.session, httponly=True, samesite="strict")
+            response.set_cookie(self.cookie, self.session, httponly=True, samesite="strict")
         elif (
             path.startswith(f"{CONTROL_ROUTE}/")
             or not self._authenticated(connection)
@@ -224,7 +250,7 @@ class DesktopTransport:
         await response(scope, receive, send)
 
     def _authenticated(self, connection: HTTPConnection) -> bool:
-        cookie = connection.cookies.get(_COOKIE, "")
+        cookie = connection.cookies.get(self.cookie, "")
         return cookie.isascii() and hmac.compare_digest(cookie, self.session)
 
     @staticmethod
