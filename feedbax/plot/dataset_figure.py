@@ -45,7 +45,7 @@ from feedbax.execution.trial_clock import (
 )
 from feedbax.plot.colors import color_add_alpha
 from feedbax.plot.figure_colors import ColorSample, ResolvedColorScale, resolve_color_scale
-from feedbax.plot.figure_grid import AxisReference, FigureTrace, assemble_figure_grid
+from feedbax.plot.figure_grid import AxisReference, AxisTitle, FigureTrace, assemble_figure_grid
 from feedbax.plot.figure_trial_clock import FigureRecordedDataset, FigureTrialSource
 
 
@@ -117,10 +117,14 @@ class _Samples:
     positions: tuple[int, ...] | None
 
     @property
-    def label(self) -> str:
-        name = "Task signal" if self.name.startswith("/v1/task/output/") else self.name.replace("_", " ")
-        title = self.field.label or self.field.quantity or name
-        return f"{title} ({self.field.units})" if self.field.units else title
+    def label(self) -> AxisTitle:
+        if self.field.trial_time is not None:
+            name = "Time"
+        elif self.name.startswith("/v1/task/output/"):
+            name = "Task signal"
+        else:
+            name = self.name.replace("_", " ")
+        return AxisTitle(self.field.label or self.field.quantity or name, self.field.units)
 
 
 def _encoded(
@@ -166,9 +170,9 @@ def _color_sample(source: DatasetViewSource, encoding: Encoding, group: Group, t
         raise ValueError("A color channel requires finite numerical values.")
     shown = str(source.printed(sample.name, value))
     axis = sample.field.label or sample.field.quantity
-    if axis and (title or sample.label).partition(" (")[0].casefold() == axis.casefold():
+    if axis and (title or sample.label.text).partition(" (")[0].casefold() == axis.casefold():
         shown = shown.removeprefix(axis + " ")
-    return ColorSample(value, shown, sample.label, sample.field.units)
+    return ColorSample(value, shown, sample.label.text, sample.field.units)
 
 
 def _color_groups(
@@ -562,7 +566,7 @@ def render(
     color_groups, scales, guide_layers = _color_groups(figure, sources)
     traces: dict[str, list[FigureTrace]] = {panel.name: [] for panel in figure.layout}
     references: dict[str, list[AxisReference]] = {panel.name: [] for panel in figure.layout}
-    inferred_labels: dict[str, dict[str, str]] = {}
+    inferred_labels: dict[str, dict[str, AxisTitle]] = {}
     panel_times: dict[str, TrialFigureTime | None] = {}
     mean_panel_times: dict[str, TrialFigureTime] = {}
     mean_legends: list[_MeanLegend] = []

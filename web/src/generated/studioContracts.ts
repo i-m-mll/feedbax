@@ -652,6 +652,7 @@ export interface WindowArrangement {
   focus?: ProjectWindowRun | null;
   clock?: TrialClock | null;
   sceneAxes?: false | null;
+  timeUnit?: "steps" | null;
 }
 
 export interface ComponentPortEnd {
@@ -2474,6 +2475,7 @@ export interface FigurePanelMeta {
   y_axis: string;
   z_axis?: string | null;
   time?: TrialFigureTime | null;
+  time_title?: string | null;
 }
 
 export interface FigureRun {
@@ -7987,6 +7989,7 @@ export const WindowArrangementSchema: z.ZodType<WindowArrangement> = z.lazy(() =
       "focus": ProjectWindowRunSchema.nullable().optional(),
       "clock": TrialClockSchema.nullable().optional(),
       "sceneAxes": z.literal(false).nullable().optional(),
+      "timeUnit": z.literal("steps").nullable().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<WindowArrangement>;
@@ -11194,6 +11197,7 @@ export const FigurePanelMetaSchema: z.ZodType<FigurePanelMeta> = z.lazy(() =>
       "y_axis": z.string(),
       "z_axis": z.string().nullable().optional(),
       "time": TrialFigureTimeSchema.nullable().optional(),
+      "time_title": z.string().nullable().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<FigurePanelMeta>;
