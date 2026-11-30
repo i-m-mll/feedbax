@@ -128,7 +128,10 @@ def authored_variation(edits: VariationEdits) -> Iterator[tuple[str, OverridePat
 class RolloutSettings(StrictModel):
     seed: int = Field(strict=True, ge=0, lt=2**32)
     trial_policy: Literal["paired"] = "paired"
-    retention: Literal["raw_states", "observations"] = "raw_states"
+    retention: Literal["raw_states", "observations"] = Field(
+        default="raw_states", title="Retain",
+        json_schema_extra={"x-feedbax-choices": {"raw_states": "States", "observations": "Outputs"}},
+    )
     variation: VariationEdits = ()
     input_bindings: dict[str, str | None] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
@@ -162,7 +165,14 @@ class RolloutParameters(RolloutSettings):
 
     def condition_id(self) -> str:
         payload = self.model_dump(mode="json")
+        # The trial key schedule qualifies the request, but does not name a different condition.
+        edits = payload["variation"]
+        for edit in edits.values() if isinstance(edits, dict) else edits:
+            if edit["path"] == "task" and isinstance(task := edit.get("value"), dict):
+                task.pop("validation_trial_keys", None)
         if self.best_variant_tasks:
+            for task in payload["best_variant_tasks"].values():
+                task.pop("validation_trial_keys", None)
             return canonical_sha256({name: payload[name] for name in ("variation", "best_variant_tasks")})
         return canonical_sha256(payload["variation"])
 

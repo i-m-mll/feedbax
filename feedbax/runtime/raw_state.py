@@ -270,7 +270,9 @@ def _bind_carries(graph: Graph, authored: GraphSpec, scope: tuple[str, ...]) -> 
 def bind_raw_state(
     graph: Graph, authored: GraphSpec, *, selected: frozenset[str] | None = None,
 ) -> RawStateLayout:
-    """Require one declaration for each qualified runtime state leaf and carry."""
+    """Bind the selected state leaves, or the complete raw layout if selection is absent."""
+    if selected == frozenset():
+        return RawStateLayout(())
     initial = init_state_from_component(graph)
 
     def bind(current: Graph, spec: GraphSpec, scope: tuple[str, ...]):

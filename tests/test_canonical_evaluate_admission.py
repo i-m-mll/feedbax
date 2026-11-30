@@ -503,7 +503,8 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     with observation_result.open_states() as dataset:
         assert dataset.descriptor.schema_id == STATES_SCHEMA
         assert "source_graph_sha256" not in dataset.descriptor.attrs
-        np.testing.assert_array_equal(dataset.data(position)[0, 0], base_pos)
+        assert not any(name.startswith(("/v1/model/state/", "/v1/model/carry/")) for name in dataset.descriptor.variables)
+        assert any(name.startswith("/v1/model/output/") for name in dataset.descriptor.variables)
 
     (raw_attempt,) = host.jobs(job_id=submitted_items[0].job_id, include_launch=True)
     view = SuccessView(store)

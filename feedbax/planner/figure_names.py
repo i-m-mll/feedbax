@@ -79,9 +79,12 @@ def figure_task_names(
                     for name, label in task.axes.items():
                         if (field := port.variables.get(name)) is not None:
                             axes[name] = f"{label} ({field.units})" if field.units else label
-                    for name, field in port.coordinates.items():
-                        if name.startswith("/v1/task/variable/") and (label := field.label) is not None:
-                            axes[name] = f"{label} ({field.units})" if field.units and field.units != "1" else label
+                    for fields, prefix in (
+                        (port.coordinates, "/v1/task/variable/"), (port.variables, "/v1/model/output/"),
+                    ):
+                        for name, field in fields.items():
+                            if name.startswith(prefix) and (label := field.label) is not None:
+                                axes[name] = f"{label} ({field.units})" if field.units and field.units != "1" else label
                 names.append(task.model_copy(update={
                     "axes": axes, "coordinates": port.value_labels if port is not None else {},
                 }))

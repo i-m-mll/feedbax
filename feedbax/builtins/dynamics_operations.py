@@ -131,12 +131,12 @@ def fixed_points(
     "roots", FIXED_POINTS, label="Fixed points", carries="task",
     member_dimension="condition", model_state_dimension="state_component",
 )]:
-    """Find equilibria of the Model's Step state with Task inputs and randomness held at one transition."""
+    """Find equilibria of the noiseless Model Step with Task inputs held at one transition."""
     prepared = task.prepared
     assert prepared.executable.graph is model
-    samples = equilibrium_samples(prepared, params.transition, task.ids, task.trials, task.keys)
+    graph, samples = equilibrium_samples(prepared, params.transition, task.ids, task.trials, task.keys)
     authored = prepared.executable.resolved.graph
-    layout, capture, restore, _ = flatten_step_state(model, authored, samples[0].state, samples[0].carry)
+    layout, capture, restore, _ = flatten_step_state(graph, authored, samples[0].state, samples[0].carry)
     candidates = jnp.stack([capture(sample.state, sample.carry) for sample in samples])
     if not candidates.shape[-1]:
         raise ValueError("Fixed points require a nonempty floating-point Model Step state.")
@@ -150,7 +150,7 @@ def fixed_points(
     for sample in samples:
         def advance(vector):
             current, recurrent = restore(sample.state, sample.carry, vector)
-            _, after, recurrent = model.step(sample.inputs, current, recurrent, key=sample.key, t=params.transition)
+            _, after, recurrent = graph.step(sample.inputs, current, recurrent, key=sample.key, t=params.transition)
             return capture(after, recurrent)
 
         fits.append(finder.find_and_filter(

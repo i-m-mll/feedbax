@@ -7,7 +7,10 @@ import pytest
 
 from feedbax.analysis.operation_inputs import sample_operation_task
 from feedbax.application.composition import load_application
-from feedbax.builtins.linear_operations import LinearizeParameters, linearize as analyze_linearize
+from feedbax.builtins.dynamics_operations import FixedPointParameters, fixed_points
+from feedbax.builtins.linear_operations import (
+    LinearizeFixedPointsParameters, LinearizeParameters, linearize as analyze_linearize, linearize_fixed_points,
+)
 from feedbax.compiler.model_edit import apply_model_edit
 from feedbax.compiler.model_ports import ModelRegistryPorts
 from feedbax.contracts.expression_values import Level, ScopedValue, ValueType
@@ -37,7 +40,7 @@ def _port(owner, port, direction):
     })
 
 
-def _pair(delayed, *, grouped=False, objective=None):
+def _pair(delayed, *, grouped=False, objective=None, passthrough=False, noise_sd=None):
     def wire(a, b, attachments=()):
         def end(value):
             owner, name = value.split(".")
@@ -57,6 +60,14 @@ def _pair(delayed, *, grouped=False, objective=None):
     )}
     parts["plant"]["revision"] = 3
     wires = {"drive": wire("inputs.command", "plant.force"), "observe": wire("plant.state", "outputs.position")}
+    if noise_sd is not None:
+        parts["plant"]["fields"]["A"] = (-5 * np.eye(4)).tolist()
+        parts |= {"noise": component("RandomSample", sd=noise_sd, shape=[2]), "sum": component("Sum")}
+        wires |= {
+            "drive": wire("inputs.command", "sum.in_0"),
+            "random-drive": wire("noise.output", "sum.in_1"),
+            "actuate": wire("sum.output", "plant.force"),
+        }
     if delayed:
         parts |= {"split": component("Split", sizes=[2, 2]), "sum": component("Sum")}
         wires |= {
@@ -67,10 +78,17 @@ def _pair(delayed, *, grouped=False, objective=None):
             "feedback": wire("split.out_0", "sum.in_1"),
             "actuate": wire("sum.output", "plant.force"),
         }
+    input_ports = [{"id": "command", "name": "command", "type": {"shape": [2]}}]
+    output_ports = [{"id": "position", "name": "state view", "type": {"shape": [4]}}]
+    if passthrough:
+        input_ports.append({
+            "id": "target", "name": "target", "type": {"shape": [4]}, "default": {"value": [.3, .2, .1, .8]},
+        })
+        output_ports.append({"id": "aim", "name": "aim", "type": {"shape": [4]}})
+        wires["aim"] = wire("inputs.target", "outputs.aim")
     model = ModelDocument.model_validate({
         "step_seconds": .1, "ports": {
-            "inputs": [{"id": "command", "name": "command", "type": {"shape": [2]}}],
-            "outputs": [{"id": "position", "name": "state view", "type": {"shape": [4]}}],
+            "inputs": input_ports, "outputs": output_ports,
         },
         "interior": {"components": parts, "wires": wires},
     })
@@ -136,6 +154,34 @@ def test_linearize_authored_plant_and_delay(delayed, grouped):
     np.testing.assert_allclose(result.C, expected_a[:4], atol=1e-15, rtol=0)
     np.testing.assert_allclose(result.D, B, atol=1e-15, rtol=0)
     assert result.A.dtype == np.dtype("float64")
+
+
+def test_equilibrium_operations_remove_model_noise_from_the_candidates_and_the_map():
+    """A loaded noise scale or a change of seed cannot move the deterministic equilibrium."""
+    results = []
+    with jax.enable_x64(True):
+        for scale, seed in ((0.0, 5), (0.8, 5), (0.8, 19)):
+            pair = _pair(False, noise_sd=scale)
+            assert isinstance(pair, PreparedTrialExecution), pair
+            model = pair.executable.graph
+            task = sample_operation_task(pair, seed=seed)
+            roots = fixed_points(model, task, FixedPointParameters(
+                transition=4, seed=seed, loss_tolerance=1e-12,
+            ))
+            assert roots.data("accepted")[0, 0]
+            linear = linearize_fixed_points(model, task, roots, LinearizeFixedPointsParameters(
+                inputs=(_port("inputs", "command", "input"),),
+                outputs=(_port("outputs", "position", "output"),),
+            ))
+            point = 2 * (B @ [.2, -.3])
+            np.testing.assert_allclose(roots.data("fixed_points")[0, 0], point, atol=5e-6, rtol=0)
+            np.testing.assert_allclose(linear.data("A")[0, 0], .5 * np.eye(4), atol=1e-15, rtol=0)
+            np.testing.assert_allclose(linear.data("nominal_output")[0, 0], point, atol=5e-6, rtol=0)
+            results.append((roots.data("fixed_points"), linear.data("nominal_output")))
+
+    for noisy in results[1:]:
+        for actual, expected in zip(noisy, results[0], strict=True):
+            np.testing.assert_array_equal(actual, expected)
 
 
 def test_opening_replaces_the_nominal_driver_at_the_authored_target():
@@ -237,3 +283,32 @@ def test_linearization_refuses_an_indefinite_objective_at_its_step():
     (problem,) = refused
     assert problem.path == ("objective",)
     assert "not positive semidefinite at step 5" in problem.reason
+
+
+def test_objective_conditions_on_an_unperturbed_passthrough_target():
+    objective = StoredObjectiveDocument.model_validate({
+        "id": "tracking",
+        "terms": {
+            "error": {
+                "measure": "sqnorm(lag(outputs.position, 1) - outputs.aim)", "weight": 4, "reduction": "sum",
+            },
+        },
+    }).lower()
+    drive = _port("inputs", "command", "input")
+    target = _port("inputs", "target", "input")
+    with jax.enable_x64(True):
+        pairing = _pair(False, objective=objective, passthrough=True)
+        assert isinstance(pairing, PreparedTrialExecution), pairing
+        trial = _trial(pairing)
+        result = linearize(pairing, trial, inputs=(drive,), outputs=("objective",))
+        refused = linearize(pairing, trial, inputs=(drive, target), outputs=("objective",))
+
+    assert isinstance(result, Linearization), result
+    _, _, c, d = result.trajectory_matrices()
+    np.testing.assert_allclose(c[:-1], np.broadcast_to(2 * A, c[:-1].shape), atol=1e-15, rtol=0)
+    np.testing.assert_allclose(d[:-1], np.broadcast_to(2 * B, d[:-1].shape), atol=1e-15, rtol=0)
+    np.testing.assert_array_equal(c[-1], np.zeros_like(c[-1]))
+    np.testing.assert_array_equal(d[-1], np.zeros_like(d[-1]))
+    (problem,) = refused
+    assert problem.path == ("objective", "terms", "error")
+    assert "Objective term 'error'" in problem.reason and "couples steps" in problem.reason

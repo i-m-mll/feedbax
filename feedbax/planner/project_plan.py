@@ -4066,7 +4066,9 @@ class _Compiler:
                 dataset_port=(
                     rollout_dataset_port(
                         paired.task.interface.signals, settings.states_schema, None,
-                        model_states=paired.model.retained_state_fields,
+                        model_states=paired.model.retained_state_fields if settings.retention == "raw_states" else (),
+                        model_outputs=paired.model.rollout_outputs if settings.retention == "observations" else (),
+                        output_labels={port.id: port.name for port in effective_model.ports.outputs},
                         replicate=replica_coordinate(replica_ids) if len(replica_ids) > 1 else None,
                         signal_labels={key: signal.label for key, signal in authored_task.signals.items()}
                         if authored_task is not None else None,
@@ -4249,9 +4251,10 @@ class _Compiler:
                 variant = _restore_evaluation_task_origins(variant, task_origins)
             refusals = ()
             paired_task = None
-            state_fields = model_source.evaluation_states
+            state_fields = model_source.evaluation_states if settings.retention == "raw_states" else ()
+            model_outputs = ()
             if (
-                objective is not None or settings.input_bindings
+                settings.retention == "observations" or objective is not None or settings.input_bindings
                 or variant.task != documents.task_source or variant.graph != model_source.evaluation_graph
             ):
                 functions = self.functions or _builtin_expression_registry()
@@ -4277,7 +4280,10 @@ class _Compiler:
                 else:
                     assert not isinstance(pairing, tuple)
                     paired_task = pairing.task
-                    state_fields = pairing.model.retained_state_fields
+                    if settings.retention == "observations":
+                        model_outputs = pairing.model.rollout_outputs
+                    else:
+                        state_fields = pairing.model.retained_state_fields
                     if objective is not None:
                         refusals = tuple(ProjectDiagnostic(
                             ResolutionCode.INVALID_PAYLOAD, problem.path, problem.detail, key.step,
@@ -4338,7 +4344,8 @@ class _Compiler:
                 lowered, refusals,
                 rollout_dataset_port(
                     signals, settings.states_schema, update_axis,
-                    model_states=state_fields, replicate=replicate,
+                    model_states=state_fields, model_outputs=model_outputs, replicate=replicate,
+                    output_labels={port.id: port.name for port in model_source.model.ports.outputs},
                     signal_labels={key: signal.label for key, signal in authored_task.signals.items()}
                     if authored_task is not None else None,
                     trial_variables=planned_trial_variable_fields(

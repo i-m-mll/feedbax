@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from feedbax.application.project_parsimony import restated_default_advice
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.model_document import ModelTime
 from feedbax.contracts.project import BasedDocument, Project
@@ -102,6 +103,87 @@ def _two_readers(data):
     data["steps"]["other"] = deepcopy(data["steps"]["fee"])
     data["steps"]["other"]["base"]["inline"]["seed"] = 1
     return data
+
+
+@pytest.mark.parametrize("based", [False, True])
+def test_saved_model_commands_omit_defaults_and_keep_authored_keys(tmp_path, based):
+    signal = {"label": "Drive", "type": {"shape": [2]}}
+    source = {"owner": "inputs", "port": "drive"}
+    target = {"owner": "outputs", "port": "original"}
+    model = {"schema": STORED_MODEL_DOCUMENT_SCHEMA_ID, "label": "Base", "payload": {
+        "step_seconds": "0.01 s", "ports": {"inputs": {"drive": signal}, "outputs": {"original": signal}},
+        "interior": {"components": {
+            "previous": {"kind": "leaf", "label": "Previous", "type": "feedbax.Identity"},
+        }, "wires": {
+            "original": {"source": source, "target": target},
+        }},
+    }}
+    documents = {"model": model}
+    name = "model"
+    if based:
+        name = "derived"
+        documents[name] = {"schema": STORED_MODEL_DOCUMENT_SCHEMA_ID, "label": "Derived", "base": {"document": "model"}}
+    project = _Project(tmp_path, {"documents": documents})
+    graph = {"composites": [], "element": {"kind": "graph"}}
+    commands = [
+        {"op": "add_component", "graph": graph, "id": "relay",
+         "component": {"kind": "leaf", "label": "Relay", "type": "feedbax.Identity"}, "position": {"x": 0, "y": 0}},
+        {"op": "add_port", "graph": graph, "direction": "output",
+         "port": {"id": "extra", "name": "Extra", "type": {"shape": [2]}}},
+        {"op": "connect", "graph": graph, "id": "capture", "source": source,
+         "target": {"owner": "outputs", "port": "extra"}},
+    ]
+    with project.client:
+        for command in commands:
+            project.edit(command, document=name)
+        path = project.root / "documents" / f"{name}.json"
+        raw = json.loads(path.read_bytes())
+        if based:
+            assert raw["differences"]["/interior/components/relay"]["value"] == commands[0]["component"]
+            wire = raw["differences"]["/interior/wires/capture"]["value"]
+            raw["differences"]["/interior/components/relay"]["value"].update(revision=None, exposed=False)
+            wire["attachments"] = {}
+            path.write_text(json.dumps(raw))
+            expected_paths = {
+                "/differences/~1interior~1components~1relay/value/revision",
+                "/differences/~1interior~1components~1relay/value/exposed",
+                "/differences/~1interior~1wires~1capture/value/attachments",
+            }
+            assert expected_paths <= {item.path for item in restated_default_advice(load_text_project(project.root))}
+            project.edit({
+                "op": "add_port", "graph": graph, "direction": "output",
+                "port": {"id": "other", "name": "Other", "type": {"shape": [2]}},
+            }, document=name)
+        assert not restated_default_advice(load_text_project(project.root))
+        saved = project.composed(name)
+        assert "relay" in saved["interior"]["components"]
+        assert saved["ports"]["outputs"]["extra"] == {"label": "Extra", "type": {"shape": [2]}}
+        assert saved["interior"]["wires"]["capture"] == {"source": source, "target": commands[-1]["target"]}
+
+
+def test_reconnecting_under_an_inherited_wire_key_only_changes_its_target(tmp_path):
+    project = _Project(tmp_path, _data())
+    model = project.composed("model")
+    wire, old = next(iter(model["interior"]["wires"].items()))
+    target = {"owner": "outputs", "port": "rerouted"}
+    graph = {"composites": [], "element": {"kind": "graph"}}
+    with project.client:
+        project.edit({"op": "add_port", "graph": graph, "direction": "output",
+                      "port": {"id": "rerouted", "name": "Rerouted", "type": {}}})
+        snapshot = project.snapshot()
+        response = project.client.post(f"{_URL}/files", json={"revision": snapshot["revision"], "files": [{
+            "kind": "document", "id": "derived", "document": {
+                "schema": STORED_MODEL_DOCUMENT_SCHEMA_ID, "base": {"document": "model"}, "label": "Derived",
+            },
+        }]})
+        assert response.is_success, response.text
+        project.edit({"op": "delete", "selection": [{"composites": [], "element": {"kind": "wire", "id": wire}}]},
+                     document="derived")
+        project.edit({"op": "connect", "graph": graph, "id": wire, "source": old["source"], "target": target},
+                     document="derived")
+    saved = project.project().documents["derived"]
+    assert set(saved.differences) == {f"/interior/wires/{wire}/target"}
+    assert project.composed("derived")["interior"]["wires"][wire] == old | {"target": target}
 
 
 def test_wiring_new_outputs_assigns_names_used_by_objective_authoring(tmp_path):

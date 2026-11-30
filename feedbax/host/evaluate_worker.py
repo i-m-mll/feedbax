@@ -217,7 +217,10 @@ def resolve_rollout(
         cohort = task if isinstance(task, DocumentTask) else paired.task_source
         trials = resolve_trial_ids(params.trial_set, cohort, python_conditions=task.condition_ids)
         assert isinstance(trials, tuple)
-        scorer = RolloutScorer(paired.execution, paired.objective, params.seed, trials, places=places)
+        execution = paired.execution
+        if params.retention == "observations":
+            execution = replace(execution, model_outputs=paired.rollout_outputs)
+        scorer = RolloutScorer(execution, paired.objective, params.seed, trials, places=places)
     except ValueError as error:
         raise CannotRun("/params/trial_set", str(error)) from error
     return ResolvedRollout(paired, variant, source_pair, scorer, chosen)
@@ -317,7 +320,7 @@ def _prepare_weighted_rollout(
             replica_ids=restored.replica_ids if replicas else (),
         )
     return _prepared_rollout(
-        resolved, restored.graphs[0], member, slot=slot, replicas=replicas,
+        resolved, restored.graphs[0], member, params, slot=slot, replicas=replicas,
     )
 
 
@@ -355,20 +358,23 @@ def _prepare_initial_rollout(
     member = ResolvedInitialRollout(
         initial_model=refs["subject"].sha256, model=model, task=effective_task, trials=resolved.scorer.trials,
     )
-    return _prepared_rollout(resolved, executable.graph, member)
+    return _prepared_rollout(resolved, executable.graph, member, params)
 
 
 def _prepared_rollout(
     resolved: ResolvedRollout, graph: Graph,
     member: ResolvedRolloutMember | ResolvedInitialRollout | ResolvedSynthesizedRollout,
-    *, slot: SemanticModelSlot | None = None,
+    params: RolloutParameters, *, slot: SemanticModelSlot | None = None,
     replicas: tuple[tuple[str, Graph], ...] = (),
 ) -> PreparedRollout:
     from feedbax.runtime.raw_state import StateLayoutError, bind_raw_state
 
     paired, variant = resolved.paired, resolved.variant
     try:
-        layout = bind_raw_state(graph, paired.executable.resolved.graph)
+        layout = bind_raw_state(
+            graph, paired.executable.resolved.graph,
+            selected=frozenset() if params.retention == "observations" else None,
+        )
     except StateLayoutError as error:
         raise CannotRun(error.path, str(error)) from error
     return PreparedRollout(
@@ -426,18 +432,18 @@ def rollout_dataset(
     effective_graph = paired.executable.resolved.graph
     slot, layout = prepared.slot, prepared.layout
     assert evaluated.history is not None
-    history = jax.tree.map(np.asarray, evaluated.history)
-    n_trials = evaluated.trials.epochs.starts.shape[0]
-    trials = [jax.tree.map(lambda value: value[i], history) for i in range(n_trials)]
     leading = rollout_leading(update_axis)
 
     def expand(value):
         array = np.asarray(value)
         return array.reshape((1,) * len(leading) + array.shape)
 
-    variables, state_coordinates = layout.dataset_fields(
-        trials, axes=(*leading, "trial"),
-    )
+    variables, state_coordinates = {}, {}
+    if layout.values:
+        history = jax.tree.map(np.asarray, evaluated.history)
+        n_trials = evaluated.trials.epochs.starts.shape[0]
+        trials = [jax.tree.map(lambda value: value[i], history) for i in range(n_trials)]
+        variables, state_coordinates = layout.dataset_fields(trials, axes=(*leading, "trial"))
     if evaluated.objective is not None:
         for name, term in evaluated.objective.terms.items():
             if not np.isfinite(term.value):
@@ -450,7 +456,8 @@ def rollout_dataset(
     document = variant.task if isinstance(variant.task, TaskDocument) else None
     trial_fields, trial_coordinates, record_layout = trial_dataset_fields(
         paired.execution.task, evaluated, layout, leading=leading, document=document,
-        observation_origins=paired.execution.observation_origins,
+        observation_origins=paired.execution.observation_origins if params.retention == "raw_states" else (),
+        model_outputs=prepared.scorer.execution.model_outputs,
         places=prepared.scorer.places,
     )
     variables.update(trial_fields)
