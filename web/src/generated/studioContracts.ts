@@ -4368,6 +4368,11 @@ export type SetLink = {
   "variable": string | null;
 };
 
+export type SetMemberCoordinates = {
+  "entry": string;
+  "family": Record<string, string | LiteralValue>;
+};
+
 export type SetProjectValue = {
   "op": "add" | "replace";
   "path": DifferencePointer;
@@ -4417,6 +4422,7 @@ export type SetValue = {
 export type SetVariableChoices = {
   "set": string;
   "entries": Array<string | null>;
+  "members"?: Record<string, SetMemberCoordinates>;
 };
 
 export type SetVariableCount = {
@@ -14162,6 +14168,13 @@ export const SetLinkSchema: z.ZodType<SetLink> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<SetLink>;
 
+export const SetMemberCoordinatesSchema: z.ZodType<SetMemberCoordinates> = z.lazy(() =>
+  z.object({
+    "entry": z.string(),
+    "family": z.record(z.string(), z.union([z.string(), LiteralValueSchema])),
+  }).strict()
+) as unknown as z.ZodType<SetMemberCoordinates>;
+
 export const SetProjectValueSchema: z.ZodType<SetProjectValue> = z.lazy(() =>
   z.object({
     "op": z.union([z.literal("add"), z.literal("replace")]),
@@ -14228,6 +14241,7 @@ export const SetVariableChoicesSchema: z.ZodType<SetVariableChoices> = z.lazy(()
   z.object({
     "set": z.string(),
     "entries": z.array(z.union([z.string(), z.null()])),
+    "members": z.record(z.string(), SetMemberCoordinatesSchema).optional(),
   }).strict()
 ) as unknown as z.ZodType<SetVariableChoices>;
 
