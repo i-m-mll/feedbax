@@ -1336,10 +1336,16 @@ export interface ModelFieldRequest {
   edit?: FieldTextEdit | FieldKindEdit | FieldNameEdit | FieldResetEdit | null;
 }
 
+export interface ModelDensity {
+  address: ModelAddress;
+  density: StudioDensity;
+}
+
 export interface ModelFieldResponse {
   sites?: Record<string, StudioFieldSite>;
   function_lists?: Record<string, StudioFieldFunction[]>;
   fields?: ModelFieldView[];
+  densities?: ModelDensity[];
   files?: StudioProjectFilePatch[];
   created?: CreateNamedDocument[];
   problems?: Problem[];
@@ -1515,6 +1521,8 @@ export interface ParamSchema {
   max?: number | null;
   step?: number | null;
   options?: string[] | null;
+  option_labels?: Record<string, string> | null;
+  option_fields?: Record<string, string[]> | null;
   option_descriptions?: Record<string, string> | null;
   description?: string | null;
   required?: boolean;
@@ -2065,6 +2073,7 @@ export interface DynamicPortPolicy {
   dynamic_port_type: PortType;
   auto_resize_minimum?: number | null;
   concatenate_to_output?: string | null;
+  interchangeable?: boolean;
 }
 
 export interface RepresentationParamPathBinding {
@@ -2339,6 +2348,8 @@ export interface ComponentDefinition {
   input_ports?: string[];
   output_ports?: string[];
   icon?: string;
+  library?: boolean;
+  replaced_by_input?: Record<string, string>;
   default_params?: Record<string, number | string | boolean | null | unknown[] | Record<string, unknown>>;
   port_types?: PortTypeSpec | null;
   dynamic_port_policy?: DynamicPortPolicy | null;
@@ -9205,12 +9216,22 @@ export const ModelFieldRequestSchema: z.ZodType<ModelFieldRequest> = z.lazy(() =
     .strict()
 ) as unknown as z.ZodType<ModelFieldRequest>;
 
+export const ModelDensitySchema: z.ZodType<ModelDensity> = z.lazy(() =>
+  z
+    .object({
+      "address": ModelAddressSchema,
+      "density": StudioDensitySchema,
+    })
+    .strict()
+) as unknown as z.ZodType<ModelDensity>;
+
 export const ModelFieldResponseSchema: z.ZodType<ModelFieldResponse> = z.lazy(() =>
   z
     .object({
       "sites": z.record(z.string(), StudioFieldSiteSchema).optional(),
       "function_lists": z.record(z.string(), z.array(StudioFieldFunctionSchema)).optional(),
       "fields": z.array(ModelFieldViewSchema).optional(),
+      "densities": z.array(ModelDensitySchema).optional(),
       "files": z.array(StudioProjectFilePatchSchema).optional(),
       "created": z.array(CreateNamedDocumentSchema).optional(),
       "problems": z.array(ProblemSchema).optional(),
@@ -9474,6 +9495,8 @@ export const ParamSchemaSchema: z.ZodType<ParamSchema> = z.lazy(() =>
       "max": z.number().finite().nullable().optional(),
       "step": z.number().finite().nullable().optional(),
       "options": z.array(z.string()).nullable().optional(),
+      "option_labels": z.record(z.string(), z.string()).nullable().optional(),
+      "option_fields": z.record(z.string(), z.array(z.string())).nullable().optional(),
       "option_descriptions": z.record(z.string(), z.string()).nullable().optional(),
       "description": z.string().nullable().optional(),
       "required": z.boolean().optional(),
@@ -10461,10 +10484,11 @@ export const DynamicPortPolicySchema: z.ZodType<DynamicPortPolicy> = z.lazy(() =
       "dynamic_port_type": PortTypeSchema,
       "auto_resize_minimum": z.number().int().safe().gte(0).nullable().optional(),
       "concatenate_to_output": z.string().nullable().optional(),
+      "interchangeable": z.boolean().optional(),
     })
     .strict()
     .superRefine((input, ctx) => {
-      const value = { ...{"input_name_params": [], "output_name_params": [], "fixed_input_ports": [], "fixed_output_ports": [], "generated_index_origin": 0, "minimum_count": 1}, ...input };
+      const value = { ...{"input_name_params": [], "output_name_params": [], "fixed_input_ports": [], "fixed_output_ports": [], "generated_index_origin": 0, "minimum_count": 1, "interchangeable": false}, ...input };
       if (value.count_mode === 'names' && (value.count_param != null || value.direction != null || value.generated_name_template != null || !(value.input_name_params?.length || value.output_name_params?.length) || hasDuplicate(value.input_name_params ?? []) || hasDuplicate(value.output_name_params ?? []) || value.input_name_params?.some((name) => !name) || value.output_name_params?.some((name) => !name))) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
@@ -10985,6 +11009,8 @@ export const ComponentDefinitionSchema: z.ZodType<ComponentDefinition> = z.lazy(
       "input_ports": z.array(z.string()).optional(),
       "output_ports": z.array(z.string()).optional(),
       "icon": z.string().optional(),
+      "library": z.boolean().optional(),
+      "replaced_by_input": z.record(z.string(), z.string()).optional(),
       "default_params": z.record(z.string(), z.union([z.number().int().safe(), z.number().finite(), z.string(), z.boolean(), z.null(), z.array(z.unknown()), z.record(z.string(), z.unknown())])).optional(),
       "port_types": PortTypeSpecSchema.nullable().optional(),
       "dynamic_port_policy": DynamicPortPolicySchema.nullable().optional(),
