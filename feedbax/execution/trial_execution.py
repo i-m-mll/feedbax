@@ -24,6 +24,7 @@ from feedbax.compiler.model_reset import ModelResetPlan
 from feedbax.contracts.expression_registry import Evaluation
 from feedbax.contracts.expression_values import NodePath, ValueBase, ValueType
 from feedbax.contracts.model_values import SignalLeafPath
+from feedbax.contracts.rollout import trial_indices
 from feedbax.tasks.document import DocumentTask, PendingTrial, TaskParameters, Trial, TrialSource
 
 
@@ -47,7 +48,13 @@ def sample_evaluation_trials(
     """Prepare the same trials for a preview or a rollout of the given Evaluate rows."""
     if not trial_ids:
         raise ValueError("Evaluate needs at least one trial")
-    keys = derive_named_keys(key, ("evaluate-trial",), trial_ids)
+    scope = ("evaluate-trial",)
+    keys = derive_named_keys(key, scope, trial_ids)
+    if isinstance(task, DocumentTask) and task.paired_trial_ids is not None:
+        trial_indices(trial_ids, task.condition_ids)
+        paired_keys = derive_named_keys(key, scope, tuple(task.paired_trial_ids[id] for id in trial_ids))
+        trials = task.evaluation(parameters, key, trial_ids, paired_keys, entry_keys=keys)
+        return trials, paired_keys
     if task.condition_ids:
         trials = task.evaluation(parameters, key, trial_ids, keys)
     else:

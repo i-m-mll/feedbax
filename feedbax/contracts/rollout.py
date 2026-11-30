@@ -162,7 +162,14 @@ class RolloutParameters(RolloutSettings):
 
     def condition_id(self) -> str:
         payload = self.model_dump(mode="json")
+        # The trial key schedule qualifies the request, but does not name a different condition.
+        edits = payload["variation"]
+        for edit in edits.values() if isinstance(edits, dict) else edits:
+            if edit["path"] == "task" and isinstance(task := edit.get("value"), dict):
+                task.pop("validation_trial_keys", None)
         if self.best_variant_tasks:
+            for task in payload["best_variant_tasks"].values():
+                task.pop("validation_trial_keys", None)
             return canonical_sha256({name: payload[name] for name in ("variation", "best_variant_tasks")})
         return canonical_sha256(payload["variation"])
 
