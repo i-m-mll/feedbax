@@ -10,7 +10,7 @@ from pydantic import JsonValue
 
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import DatasetDescriptor, FieldDescriptor
-from feedbax.contracts.dataset_readers import DatasetInputNames, DatasetReader, check_omitted_fields
+from feedbax.contracts.dataset_readers import DatasetInputNames, DatasetReader, omitted_field_errors
 from feedbax.contracts.member_stack import MEMBER, MemberFields, StackLayout, shared_member_fields, stack_layout
 from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputMember
 from feedbax.dataset import Dataset, Variable
@@ -139,9 +139,10 @@ def stack_dataset_members(
     dataset_dims = {name: size for name, size in base.dimensions.items() if name in kept_dims}
     if read is not None and common.omitted:
         reader, role, names = read
-        check_omitted_fields(
+        for error in omitted_field_errors(
             reader, role, kept_dims | dimensions.keys(), common.omitted, [member.key for member in members], names,
-        )
+        ):
+            raise error
 
     attrs = {}
     for name in dict.fromkeys(name for descriptor in descriptors for name in descriptor.attrs):

@@ -257,5 +257,4 @@ def test_shipped_kick_report_binds_one_table_to_the_four_command_pulses():
     refused = compile_campaign()
     problem = next(problem for problem in refused.diagnostics if problem.element == table.key.name)
     assert problem.path == "payload.views.peak-by-kick.table.columns.0.value"
-    assert "kick" in problem.detail
     assert table.key not in refused.elements

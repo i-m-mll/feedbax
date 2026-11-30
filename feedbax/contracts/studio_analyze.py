@@ -6,7 +6,7 @@ from pydantic import Field, JsonValue
 
 from feedbax.contracts.analysis_document import DatasetSource
 from feedbax.contracts.base import StrictModel
-from feedbax.contracts.dataset import DimensionSize, Name
+from feedbax.contracts.dataset import DimensionSize, FieldDescriptor, Name
 from feedbax.contracts.figure_document import ContinuousPalette, OrdinalPalette, StoredFigureDocument, StoredFigureLayer
 from feedbax.contracts.jobs import StudioProjectWindowMapProblem, StudioSavedTrainKey
 from feedbax.contracts.operation import DatasetOutputPort, DatasetPort, OperationDefinition, SelectorSetting
@@ -86,13 +86,19 @@ class StudioFigureLayerValues(StrictModel):
 
 
 class StudioFigureColorScaleValues(StrictModel):
+    name: NonemptyText
     legend: bool
     palette: ContinuousPalette | OrdinalPalette
+
+
+class StudioFigurePanelValues(StrictModel):
+    name: NonemptyText
 
 
 class StudioAnalyzeFigureValues(StrictModel):
     layers: dict[StoredMemberKey, StudioFigureLayerValues]
     color_scales: dict[Name, StudioFigureColorScaleValues]
+    panels: dict[StoredMemberKey, StudioFigurePanelValues]
 
 
 class StudioAnalyzeTableColumnValues(StrictModel):
@@ -136,6 +142,61 @@ class StudioCoordinateChoice(StrictModel):
     value: Name
     label: NonemptyText
     values: Annotated[StudioListedValues | StudioRunValues, Field(discriminator="kind")]
+
+
+class StudioFigurePort(StrictModel):
+    """The fields and binding choices a figure can author on one planned dataset source."""
+
+    fields: dict[Name, FieldDescriptor]
+    dimensions: dict[Name, Name]
+    """The coordinate that names each selectable dimension."""
+    position: list[StudioChoice]
+    continuous_color: list[StudioChoice]
+    ordinal_color: list[StudioChoice]
+    line_dash: list[StudioChoice]
+    group: list[StudioChoice]
+    selection: list[StudioCoordinateChoice]
+    index_selection: list[StudioChoice]
+    """Coordinates that can also be selected by a zero-based position."""
+
+
+class StudioFigureCoordinateName(StrictModel):
+    kind: Literal["named"]
+    label: NonemptyText
+
+
+class StudioFigureCoordinateProblem(StrictModel):
+    kind: Literal["problem"]
+    detail: NonemptyText
+
+
+type StudioFigureSelectionCoordinate = Annotated[
+    StudioFigureCoordinateName | StudioFigureCoordinateProblem, Field(discriminator="kind"),
+]
+
+
+class _StudioFigureBinding(StrictModel):
+    coordinate: StudioFigureSelectionCoordinate | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The coordinate's own status when this binding stores a selection of one of its values."""
+
+
+class StudioFigureBindingName(_StudioFigureBinding):
+    kind: Literal["named"]
+    label: NonemptyText
+
+
+class StudioFigureBindingAtRun(_StudioFigureBinding):
+    kind: Literal["at_run"]
+
+
+class StudioFigureBindingProblem(_StudioFigureBinding):
+    kind: Literal["problem"]
+    detail: NonemptyText
+
+
+type StudioFigureBinding = Annotated[
+    StudioFigureBindingName | StudioFigureBindingAtRun | StudioFigureBindingProblem, Field(discriminator="kind"),
+]
 
 
 class StudioValueChoices(StrictModel):
@@ -199,6 +260,12 @@ class StudioAnalyzeAuthoring(StrictModel):
     """Each table's default column headings and formats, in authored column order."""
     figure_roles: dict[ProjectName, dict[Name, NonemptyText]] = Field(default_factory=dict)
     """Each view's data roles, in the figure's order, with the name Studio shows for each."""
+    figure_inputs: dict[ProjectName, StudioFigurePort] = Field(default_factory=dict)
+    """Figure authoring projections of the Analyze step's bound dataset inputs."""
+    figure_outputs: dict[ProjectName, dict[ProjectName, StudioFigurePort]] = Field(default_factory=dict)
+    """Figure authoring projections of the Analyze step's operation outputs, by element and product."""
+    figure_bindings: dict[ProjectName, dict[Pointer, StudioFigureBinding]] = Field(default_factory=dict)
+    """The status of each stored binding, by figure and pointer relative to its figure document."""
     created_layer: StoredMemberKey | None = Field(default=None, exclude_if=lambda key: key is None)
     changed: list[Pointer] = Field(default_factory=list)
     """The pointers at which the document's composed content differs from its base's."""

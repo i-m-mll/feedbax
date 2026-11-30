@@ -7,12 +7,24 @@ from dataclasses import dataclass, field
 from itertools import product
 from math import prod
 
-from feedbax.contracts.dataset import FieldDescriptor
+from pydantic import JsonValue
+
+from feedbax.contracts.dataset import FieldDescriptor, FieldDType
 from feedbax.contracts.operation import DatasetPort, common_coordinate_value_labels, with_coordinate_value_labels
-from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputMember, sweep_value_identity_bytes
+from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputMember, sweep_axis_name, sweep_value_identity_bytes
 from feedbax.contracts.request_refs import InputMember
 
 MEMBER = "member"
+STEP_IDENTITY_COORDINATES = frozenset(("source", "model"))
+
+
+def _axis_value_dtype(values: Sequence[JsonValue]) -> FieldDType:
+    kinds = {type(value) for value in values}
+    if kinds == {int}:
+        return "int"
+    if kinds == {bool}:
+        return "bool"
+    return "float" if kinds <= {int, float} else "text"
 
 
 @dataclass(frozen=True)
@@ -55,7 +67,7 @@ def shared_member_fields(members: Sequence[MemberFields]) -> SharedFields:
                 continue
             labels.add(descriptor.label)
             label = label or descriptor.label
-            metadata = descriptor.model_copy(update={"label": None, "inline_values": None})
+            metadata = descriptor.model_copy(update={"label": None, "inline_values": None, "stack_kind": None})
             shape = tuple(member.sizes.get(dim) for dim in descriptor.dims)
             groups.setdefault((is_coordinate, metadata, shape), []).append(index)
         if missing or len(groups) != 1:
@@ -64,14 +76,13 @@ def shared_member_fields(members: Sequence[MemberFields]) -> SharedFields:
         (is_coordinate, _, _), = groups
         destination = coordinates if is_coordinate else variables
         first = members[0].coordinates if is_coordinate else members[0].variables
-        values = first[name].inline_values
-        if any(
-            (member.coordinates if is_coordinate else member.variables)[name].inline_values != values
-            for member in members[1:]
-        ):
-            values = None
+        held = [(member.coordinates if is_coordinate else member.variables)[name] for member in members]
         destination[name] = first[name].model_copy(update={
-            "label": label if len(labels) == 1 else None, "inline_values": values,
+            "label": label if len(labels) == 1 else None,
+            **{
+                attribute: None for attribute in ("inline_values", "stack_kind")
+                if any(getattr(field, attribute) != getattr(held[0], attribute) for field in held[1:])
+            },
         })
     return SharedFields(variables, coordinates, omitted)
 
@@ -127,13 +138,33 @@ class StackLayout:
     def fields(self) -> dict[str, FieldDescriptor]:
         """The coordinates the stack adds, including its known ordered member IDs."""
         fields = {MEMBER: FieldDescriptor(
-            dims=self.dims(MEMBER), dtype="text", label="Member",
+            dims=self.dims(MEMBER), dtype="text", label="Member", stack_kind="member",
             inline_values=tuple(member.key for member in self.members),
         )}
-        for label in (*self.varying, *self.constant):
-            fields[label] = FieldDescriptor(dims=self.dims(label))
-            if any(label in member.coordinates and member.coordinates[label].value is not None for member in self.members):
-                fields[f"{label}.value"] = FieldDescriptor(dims=self.dims(label))
+        for name in (*self.varying, *self.constant):
+            dims = self.dims(name)
+            axis = (
+                (self.constant[name],) if name in self.constant else self.values[name] if self.values else
+                tuple(member.coordinates.get(name) for member in self.members)
+            )
+            if name in STEP_IDENTITY_COORDINATES:
+                fields[name] = FieldDescriptor(dims=dims, dtype="text", stack_kind="step_identity")
+                continue
+            known = [coordinate for coordinate in axis if coordinate is not None]
+            label = sweep_axis_name(known) if any(coordinate.axis_label for coordinate in known) else (
+                name.replace("_", " ").replace("-", " ").capitalize()
+            )
+            fields[name] = FieldDescriptor(
+                dims=dims, dtype="text", label=label, stack_kind="axis",
+                inline_values=tuple(coordinate.value_id if coordinate is not None else None for coordinate in axis),
+            )
+            values = tuple(coordinate.value if coordinate is not None else None for coordinate in axis)
+            if any(value is not None for value in values):
+                units = {coordinate.unit for coordinate in known if coordinate.value is not None}
+                fields[f"{name}.value"] = FieldDescriptor(
+                    dims=dims, dtype=_axis_value_dtype(values), label=label, stack_kind="axis_value",
+                    units=units.pop() if len(units) == 1 else None, inline_values=values,
+                )
         return fields
 
 

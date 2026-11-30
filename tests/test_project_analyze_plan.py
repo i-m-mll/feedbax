@@ -422,8 +422,9 @@ def test_analyze_projects_effective_styles_without_adding_them_to_the_figure(hos
         assert values == {
             "layers": {"bounds": {"name": "Band"}, "hold": {"name": "Span", "fill_alpha": 0.15},
                        "hidden": {"name": "Span 2", "fill_alpha": 0}},
-            "color_scales": {"speed": {"legend": True, "palette": "viridis"},
-                             "group": {"legend": False, "palette": "category10"}},
+            "color_scales": {"speed": {"name": "Continuous 1", "legend": True, "palette": "viridis"},
+                             "group": {"name": "Ordinal 1", "legend": False, "palette": "category10"}},
+            "panels": {"velocity": {"name": "Row 1, column 1"}},
         }
 
         prepared = client.post(f"{url}/authoring/analyze", json=body | {
@@ -763,8 +764,83 @@ def test_figure_plans_stacked_member_keys_and_refuses_a_display_name_at_selectio
         assert catalog.status_code == 200, catalog.text
         body = catalog.json()
         assert body["states"]["value_labels"]["member"] == states.value_labels["member"]
+        assert set(body["states"]["coordinates"]).isdisjoint({"source", "model"})
+        figure_port = body["figure_inputs"]["states"]
+        assert figure_port["dimensions"]["source"] == "member"
+        members, = [choice for choice in figure_port["selection"] if choice["value"] == "member"]
+        assert members["values"]["values"] == [
+            {"value": "baseline/default", "label": "Baseline"},
+            {"value": "other/default", "label": "Other rollout"},
+        ]
+        assert "checkpoint" in [choice["value"] for choice in figure_port["index_selection"]]
+        assert body["figure_bindings"]["profile"]["/layers/bounds/encode/y/select/xy"] == {
+            "kind": "named", "label": "X",
+            "coordinate": {"kind": "named", "label": "Cartesian component"},
+        }
+        assert body["figure_bindings"]["profile"]["/layers/bounds/select/member"]["kind"] == "problem"
         (refusal,) = body["problems"]
         assert refusal["place"]["field"] == "/figure/layers/bounds/select/member"
+
+
+def test_figure_catalog_matches_plan_for_sweeps_and_shared_color_scales(host, tmp_path, monkeypatch):
+    project = _project()
+    project.steps["conditions"] = _conditions()
+    project.steps["conditions"].sweep.axes["mass"].label = "Arm mass"
+    project.steps["analyze"].inputs["states"] = StepReference(step="conditions")
+    profile = project.documents["velocity-analysis"].payload["views"]["profile"]
+    profile["inputs"]["summary"] = {"input": "states"}
+    figure = project.documents["velocity-figure"].payload
+    figure["color_scales"] = {"mass": {"kind": "ordinal"}}
+    layer = {
+        "mark": "line", "role": "summary", "panel": "velocity", "group": ["mass"], "select": {"mass": "heavy"},
+        "encode": {"x": "mass.value", "y": "/v1/model/state/plant/effector~1position",
+                   "color": {"field": "mass", "scale": "mass"}},
+    }
+    figure["layers"] = {"first": layer, "second": deepcopy(layer)}
+    operations = _operations()
+    valid = compile_project(project, operations=operations)
+    assert not valid.diagnostics, valid.diagnostics
+    assert ElementKey(_KEY, "profile") in valid.elements
+
+    figure["color_scales"]["mass"]["kind"] = "continuous"
+    refused = compile_project(project, operations=operations)
+    assert {problem.path for problem in refused.diagnostics} == {
+        f"payload.views.profile.figure.layers.{name}.encode.color.field" for name in ("first", "second")
+    }
+    assert ElementKey(_KEY, "profile") not in refused.elements
+
+    for name, content in dump_text_project(project, ProjectConfiguration(project="reach", store="results")).items():
+        path = tmp_path / "reach" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    url = "/api/projects/reach"
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        revision = client.get(url).json()["revision"]
+        response = client.post(f"{url}/authoring/analyze", json={
+            "revision": revision, "key": {"variant": "default", "step": "analyze", "row": "default"},
+        })
+    assert response.status_code == 200, response.text
+    catalog = response.json()
+    offered = catalog["figure_inputs"]["states"]
+    assert offered["fields"]["mass"]["dtype"] == "text"
+    assert offered["fields"]["mass.value"]["dtype"] == "int"
+    assert offered["dimensions"]["mass"] == "mass"
+    for kind, expected in (("position", "mass.value"), ("continuous_color", "mass.value"),
+                           ("group", "mass"), ("ordinal_color", "mass"), ("line_dash", "mass")):
+        assert [choice["value"] for choice in offered[kind] if choice["label"] == "Arm mass"] == [expected]
+    statuses = catalog["figure_bindings"]["profile"]
+    assert statuses["/layers/first/encode/x"] == {"kind": "named", "label": "Arm mass"}
+    assert statuses["/layers/first/encode/color/field"]["kind"] == "problem"
+
+    first = figure["layers"]["first"]
+    first["group"] = ["source"]
+    first["select"] = {"source": "digest"}
+    first["encode"]["x"] = "source"
+    rejected = compile_project(project, operations=operations)
+    assert {p.path.split("layers.first.", 1)[1] for p in rejected.diagnostics if "layers.first." in p.path} == {
+        "group.0", "select.source", "encode.x", "encode.color.field",
+    }
 
 
 def test_figure_binding_fails_closed():

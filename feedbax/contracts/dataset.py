@@ -43,6 +43,7 @@ def _valid_name(value: str) -> str:
 type Name = Annotated[StrictStr, AfterValidator(_valid_name)]
 type DimensionSize = Annotated[int, Field(ge=0, strict=True)]
 type FieldDType = Literal["bool", "int", "float", "complex", "text"]
+type StackCoordinateKind = Literal["member", "axis", "axis_value", "step_identity"]
 
 
 class TrialFigureTime(StrictModel):
@@ -67,6 +68,8 @@ class FieldDescriptor(StrictModel):
     space: SignalSpace | None = Field(default=None, exclude_if=lambda value: value is None)
     trial_time: TrialFigureTime | None = None
     inline_values: tuple[JsonValue, ...] | None = None
+    stack_kind: StackCoordinateKind | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The role of a coordinate on a planned stack port."""
 
     @field_validator("inline_values", mode="before")
     @classmethod

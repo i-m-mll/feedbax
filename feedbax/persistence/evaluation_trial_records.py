@@ -88,7 +88,7 @@ def trial_dataset_fields(
 
     def add_xy():
         if "xy" not in coords:
-            coords["xy"] = Variable(np.asarray(["x", "y"]), XY.dims)
+            coords["xy"] = Variable(np.asarray(XY.inline_values), XY.dims)
 
     def put(path, value, axes, *, point=False):
         array = np.asarray(value)

@@ -210,7 +210,7 @@ def test_select_keeps_the_fields_a_figure_reads_from_a_stack(registry):
         "data": ["traces"],
         "layout": {"target": {"row": 1, "col": 1}},
         "layers": {"trace": {
-            "role": "traces", "panel": "target", "mark": "line", "group": ["source", "trial"],
+            "role": "traces", "panel": "target", "mark": "line", "group": ["member", "trial"],
             "select": {"checkpoint": {"index": 0}, "condition": {"index": 0}},
             "encode": {
                 "x": "transition_end",

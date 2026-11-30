@@ -45,6 +45,7 @@ from feedbax.contracts.studio_analyze import (
     StudioAnalyzeWire,
     StudioFigureColorScaleValues,
     StudioFigureLayerValues,
+    StudioFigurePanelValues,
     SourceVerdict,
 )
 from feedbax.contracts.studio_place import path_parts
@@ -56,6 +57,7 @@ from feedbax.plot.templates import FigureTemplateRegistry
 from feedbax.project_members import figure_role_names, generated_name
 from feedbax.web.services.analyze_choices import setting_choices
 from feedbax.web.services.authored_scope import preview_plan
+from feedbax.web.services.figure_choices import authoring_dataset_port, figure_bindings, figure_port
 from feedbax.web.services.project_folder import ProjectFolderInvalid
 from feedbax.web.services.project_plan import ProjectPlanRead, ProjectPlanService
 from feedbax.studio.selection import StoredEdit
@@ -151,17 +153,28 @@ def _figure_layer_values(figure: StoredFigureDocument) -> dict[str, StudioFigure
     return values
 
 
+def _figure_authoring_values(figure: StoredFigureDocument) -> StudioAnalyzeFigureValues:
+    scales = {}
+    counts = {"ordinal": 0, "continuous": 0}
+    for key, scale in figure.color_scales.items():
+        counts[scale.kind] += 1
+        name = (scale.title or "").strip() or f"{scale.kind.capitalize()} {counts[scale.kind]}"
+        scales[key] = StudioFigureColorScaleValues(name=name, legend=scale.legend, palette=scale.palette)
+    return StudioAnalyzeFigureValues(
+        layers=_figure_layer_values(figure),
+        color_scales=scales,
+        panels={
+            key: StudioFigurePanelValues(name=(panel.title or "").strip() or f"Row {panel.row}, column {panel.col}")
+            for key, panel in figure.layout.items()
+        },
+    )
+
+
 def _figure_values(analysis: AnalysisDocument | None) -> dict[str, StudioAnalyzeFigureValues]:
     if analysis is None:
         return {}
     return {
-        key: StudioAnalyzeFigureValues(
-            layers=_figure_layer_values(figure),
-            color_scales={
-                name: StudioFigureColorScaleValues(legend=scale.legend, palette=scale.palette)
-                for name, scale in figure.color_scales.items()
-            },
-        )
+        key: _figure_authoring_values(figure)
         for key, view in analysis.views.items()
         if isinstance(view, FigureElement) and isinstance(figure := view.figure, StoredFigureDocument)
     }
@@ -691,9 +704,8 @@ def analyze_authoring(
                 row = candidate if isinstance(candidate, PlannedAnalyzeRun) else None
         analysis = _catalog_analysis(project, saved_document)
         sources = _sources(analysis, registry, states, row, templates) if analysis is not None else {}
-        figure_roles = {
-            name: figure_role_names(figure.data) for name, figure in _resolved_figures(analysis, row, templates).items()
-        } | {
+        figures = _resolved_figures(analysis, row, templates) if analysis is not None else {}
+        figure_roles = {name: figure_role_names(figure.data) for name, figure in figures.items()} | {
             name: figure_role_names(view.inputs) for name, view in analysis.views.items() if isinstance(view, TableElement)
         } if analysis is not None else {}
         problems.extend(
@@ -711,21 +723,45 @@ def analyze_authoring(
     planned_states = row.dataset_inputs.get("states") if row is not None and states_available else None
     member = planned_states.coordinates.get(MEMBER) if planned_states is not None else None
     stack = planned_states if member is not None and member.dims else None
+    states = authoring_dataset_port(port) if (port := states or stack) is not None else None
+    figure_inputs = {
+        name: figure_port(authoring_dataset_port(port))
+        for name, port in row.dataset_inputs.items()
+    } if row is not None else {}
+    binding_status = {}
+    if analysis is not None and row is not None:
+        for name, figure in figures.items():
+            schemas = {}
+            for role, source in analysis.views[name].inputs.items():
+                port = (
+                    row.dataset_inputs.get(source.input) if isinstance(source, StepInput)
+                    else row.dataset_outputs.get(source.element, {}).get(source.product)
+                )
+                if port is not None:
+                    schemas[role] = port
+            binding_status[name] = figure_bindings(figure, schemas)
+    outputs = {
+        name: {role: authoring_dataset_port(port) for role, port in ports.items()}
+        for name, ports in row.dataset_outputs.items()
+    } if row is not None else {}
     return StudioAnalyzeAuthoring(
         revision=snapshot.revision,
         document=saved_document,
         operations=definitions,
-        states=states or stack,
+        states=states,
         operation_outputs={
             name: {role: DatasetOutputPort.model_validate(port, from_attributes=True) for role, port in ports.items()}
-            for name, ports in row.dataset_outputs.items()
-        } if row is not None else {},
+            for name, ports in outputs.items()
+        },
         sources=sources,
         choices=choices,
         figure=StoredFigureDocument.from_lowered(VelocitySummary(VelocitySummarySettings())),
         figure_values=_figure_values(analysis),
         table_values=_table_values(analysis, row),
         figure_roles=figure_roles,
+        figure_inputs=figure_inputs,
+        figure_outputs={name: {role: figure_port(port) for role, port in ports.items()} for name, ports in outputs.items()},
+        figure_bindings=binding_status,
         input_names=_input_names(project, key.step, analysis, registry),
         created_layer=created_layer if stored.files or stored.created else None,
         changed=changed_from_base(project, saved_document),

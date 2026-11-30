@@ -57,7 +57,9 @@ def reader_fields(
                 if isinstance(encoding, (str, VariableBinding)):
                     yield from _encoding_fields(f"{path}.encode.{channel}", encoding)
             yield from ((f"{path}.select.{name}", name) for name in layer.select)
-            yield from ((f"{path}.group", name) for name in layer.group if name != MEMBER)
+            yield from (
+                (f"{path}.group.{index}", name) for index, name in enumerate(layer.group) if name != MEMBER
+            )
     elif reader.dataset == role:
         yield from ((f"select.{name}", name) for name in reader.select)
         for index, column in enumerate(reader.columns):
@@ -70,11 +72,11 @@ class OmittedDatasetField(ValueError):
         self.path = path
 
 
-def check_omitted_fields(
+def omitted_field_errors(
     reader: DatasetReader, role: str, dimensions: Collection[str],
     omitted: Mapping[str, OmittedField], keys: Sequence[str], names: DatasetInputNames,
-) -> None:
-    """Explain an omission only on a reader of that field."""
+) -> Iterator[OmittedDatasetField]:
+    """Explain each omission only on a reader of that field."""
     for path, field in reader_fields(reader, role, dimensions):
         if (absence := omitted.get(field)) is None:
             continue
@@ -93,4 +95,4 @@ def check_omitted_fields(
         if len(absence.groups) > 1:
             different = " and ".join(group(indices) for indices in absence.groups)
             details.append(f"{label} differs between {different}.")
-        raise OmittedDatasetField(path, " ".join(details))
+        yield OmittedDatasetField(path, " ".join(details))
