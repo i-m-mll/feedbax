@@ -695,7 +695,7 @@
     "addEntry": "Adds an entry to the empty Set.",
     "split": "Separates the selection: a cell back to its first epoch, or operations and figures onto a new card.",
     "merge": "Joins the selected cards or cells into one.",
-    "saveSet": "Saves these runs' changes as a Set that other steps can use.",
+    "saveSet": "Saves the changes of the copies under this label as a Set that other steps can use.",
     "inlineSet": "Copies the Set's entries into the step, which then no longer follows the Set.",
     "combination": "How the sets of values combine: every pairing, or matched by position.",
     "report": "A step that lays out text, figures and tables from Analyze steps as one page.",
