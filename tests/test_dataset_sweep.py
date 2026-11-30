@@ -1,15 +1,27 @@
 """Verify dataset naming and laziness on authored sweep members."""
 
+from hashlib import sha256
+import json
+
 import numpy as np
 import pytest
 
-from feedbax.contracts.dataset import FieldDescriptor
+from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, FieldDescriptor
 from feedbax.contracts.dataset_readers import DatasetInputNames, omitted_field_errors
+from feedbax.contracts.effective_success import Product
 from feedbax.contracts.member_stack import COMPARED_MEMBERS, PRESENTATION_MEMBERS, MemberFields, shared_member_fields
 from feedbax.contracts.project_sweep import Sweep, SweepCoordinate, SweepInputMember, expand_sweep
+from feedbax.contracts.request_identity import encode_request
+from feedbax.contracts.request_refs import InputMember, ProductRef
+from feedbax.contracts.request_specs import AnalysisRequestSpec, RenderRequestSpec
 from feedbax.contracts.table_document import TableDocument
 from feedbax.dataset import Dataset, Variable
 from feedbax.dataset_sweep import stack_dataset_members
+from feedbax.host.light_jobs import LightDelivery
+from feedbax.host.light_worker import main
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.dataset import publish_dataset
+from feedbax.persistence.effective_success import SuccessView, store_request
 
 
 def _bound_members():
@@ -236,3 +248,42 @@ def test_same_condition_models_stack_on_labels_and_share_equal_coordinates():
     assert single.data("model").item() == "fast"
     with pytest.raises(ValueError, match="collide.*condition"):
         stack_dataset_members([(SweepInputMember("one", {"condition": SweepCoordinate("x")}), inputs[0][1])])
+
+
+def test_worker_names_a_field_omitted_because_its_size_differs(tmp_path, monkeypatch):
+    """Plan may not know a size, so only the worker can tell a reader which rows differ."""
+    store = ImmutableArtifactBlobProvider(tmp_path / "store")
+    members, origins = [], {}
+    for key, size in (("short", 2), ("long", 3)):
+        saved = publish_dataset(store, Dataset.from_arrays(
+            {"response": Variable(np.zeros(size), ("sample",))}, schema_id="fixture.response.v1",
+        ))
+        producer = store_request(store, encode_request(AnalysisRequestSpec(analysis_type=f"fixture.{key}"), {}))
+        published = SuccessView(store).publish(producer, attempt=f"source-{key}", products={"data": (Product(
+            name="data", content=saved.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE}),
+            descriptor={"descriptor_sha256": saved.descriptor_sha256},
+        ),)})
+        origins[producer.id] = published.ref.model_dump(mode="json")
+        members.append(InputMember(key=key, reference=ProductRef(request_id=producer.id, role="data")))
+    table = TableDocument.model_validate({"dataset": "data", "rows": ["member"], "columns": [{"value": "response"}]})
+    delivery = LightDelivery(
+        project_id="fixture", manifest_root=store.root,
+        request=store_request(store, encode_request(RenderRequestSpec(document=table), {"data": tuple(members)})),
+        input_names={"data": DatasetInputNames(
+            members={"short": "Short test row", "long": "Long test row"}, fields={"response": "Test response"},
+        )},
+    )
+    payload, bindings, log = (tmp_path / name for name in ("delivery.json", "bindings.json", "events.jsonl"))
+    payload.write_text(delivery.model_dump_json())
+    bindings.write_text(json.dumps({"bindings": [], "origins": origins}))
+    log.touch()
+    for name, value in {
+        "JOB_ID": "test-attempt", "EVENT_LOG": str(log), "INPUT": str(payload), "COMPLETION_BINDINGS": str(bindings),
+        "COMPLETION_BINDINGS_SHA256": sha256(bindings.read_bytes()).hexdigest(),
+    }.items():
+        monkeypatch.setenv(f"FEEDBAX_HOST_{name}", value)
+
+    assert main([]) == 1
+    error = json.loads(log.read_text())["data"]["error"]
+    assert error["code"] == "omitted_dataset_field"
+    assert all(label in error["message"] for label in ("Test response", "Short test row", "Long test row"))
