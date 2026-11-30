@@ -2547,7 +2547,7 @@ class Store:
             {"evidence": qualification.evidence} if qualification is not None else {}
         )
 
-    def _resolve_best_completion(self, job: sqlite3.Row, rule: BestRank, candidates: dict) -> None:
+    def _resolve_best_completion(self, job: sqlite3.Row, manifest_root: Path, rule: BestRank, candidates: dict) -> None:
         roots = {
             row["request"]: row["parent"] for row in self.db.execute(
                 """SELECT e.parent, parent.request FROM edges e JOIN jobs parent ON parent.id=e.parent
@@ -2574,9 +2574,8 @@ class Store:
         if pending:
             return
         try:
-            root = Path(job["launch"]["payload"]["manifest_root"])
             scored = {
-                request: completion_score(root, binding["completion"], rule.metric)
+                request: completion_score(manifest_root, binding["completion"], rule.metric)
                 for request, binding in completed.items()
             }
         except (BestMetricUnavailable, CompletionFileError) as error:
@@ -2660,7 +2659,9 @@ class Store:
                 checkpoint = (launch["payload"].get("canonical_request") or {}).get("checkpoint")
                 if isinstance(checkpoint, dict) and checkpoint.get("kind") == "best_rank":
                     if job["id"] not in best_processed:
-                        self._resolve_best_completion(job, BestRank.model_validate(checkpoint), candidates)
+                        self._resolve_best_completion(
+                            job, Path(launch["payload"]["manifest_root"]), BestRank.model_validate(checkpoint), candidates,
+                        )
                         best_processed.add(job["id"])
                     continue
                 try:
