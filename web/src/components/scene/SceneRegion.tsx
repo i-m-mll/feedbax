@@ -599,7 +599,7 @@ export function SceneDrawer({ sections, scene, selected, onSelect, checkpoints, 
     void marking?.mark(variable, marker).then((reason) => { if (reason) setRefusal({ key: element.key, reason }); });
   }), [scene, marking, refusal]);
   return (
-    <Drawer>
+    <Drawer sections={sections}>
       {checkpoints && (
         <DrawerSection sections={sections} id="scene.checkpoint" name={studioName('checkpoint')} bodyClassName="grid gap-1 p-1">
           <FieldRow label={studioName('checkpoint')} labelId={checkpointLabel}>

@@ -1,15 +1,17 @@
 import { useLayoutEffect, useMemo, useRef, type Dispatch, type ReactNode, type RefObject, type SetStateAction } from 'react';
-import { Section, SectionStack, type SectionProps } from '@/components/ui/Section';
+import { Section, SectionStack, type SectionProps, type SectionShares } from '@/components/ui/Section';
 import type { FieldKind } from '@/generated/studioContracts';
 import {
-  sectionOpen, withSectionOpen, type ProjectWindowSection, type ProjectWindowState,
+  sectionOpen, withSectionOpen, withSectionShares, type ProjectWindowSection, type ProjectWindowState,
 } from './projectWindowState';
 import { commandsRun } from './heldGestures';
 
-/** Which of a window's drawer sections are open, kept in the window's state. */
+/** Which of a window's drawer sections are open, and the shares of their drawers' heights they keep, in the window's state. */
 export interface DrawerSections {
   isOpen(section: ProjectWindowSection, initially?: boolean): boolean;
   setOpen(section: ProjectWindowSection, open: boolean): void;
+  shares: SectionShares;
+  changeShares(change: Readonly<Record<string, number | undefined>>): void;
 }
 
 export function useDrawerSections(
@@ -18,12 +20,14 @@ export function useDrawerSections(
   return useMemo(() => ({
     isOpen: (section, initially) => sectionOpen(state, section, initially),
     setOpen: (section, open) => setState((current) => withSectionOpen(current, section, open)),
+    shares: state.sectionShares ?? {},
+    changeShares: (change) => setState((current) => withSectionShares(current, change)),
   }), [state, setState]);
 }
 
 /** A drawer's body: a stack of sections that share its height. */
-export function Drawer({ children }: { children: ReactNode }) {
-  return <SectionStack>{children}</SectionStack>;
+export function Drawer({ sections, children }: { sections: DrawerSections; children: ReactNode }) {
+  return <SectionStack shares={sections.shares} onSharesChange={sections.changeShares}>{children}</SectionStack>;
 }
 
 export interface DrawerSectionProps extends Omit<SectionProps, 'open' | 'defaultOpen' | 'onOpenChange'> {
@@ -36,7 +40,7 @@ export interface DrawerSectionProps extends Omit<SectionProps, 'open' | 'default
 }
 
 export function DrawerSection({ sections, id, initially = true, forceOpen, ...props }: DrawerSectionProps) {
-  return <Section {...props} open={forceOpen || sections.isOpen(id, initially)}
+  return <Section {...props} shareId={id} open={forceOpen || sections.isOpen(id, initially)}
     onOpenChange={(open) => sections.setOpen(id, open)} />;
 }
 

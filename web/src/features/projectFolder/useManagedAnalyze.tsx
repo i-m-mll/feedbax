@@ -636,7 +636,7 @@ export function useManagedAnalyze({
       {studioAccessibleName('add', shownItem.name)}
     </Button>}
   </Inspector>;
-  const drawer = <Drawer>
+  const drawer = <Drawer sections={sections}>
     <LibraryList sections={sections} section="analysis.library" name={studioName('library')} searchName="searchLibrary"
       state={catalogState} items={library} selected={shownItem?.id} carried={canEdit ? operationCarry : undefined}
       onInspect={(id) => setInspected({ scope, id })}
