@@ -6,7 +6,7 @@ from feedbax.contracts.operation import DatasetPort
 from feedbax.contracts.project import BasedDocument, Step
 from feedbax.planner.project_plan import ElementChange, ElementKey, PlannedAnalyzeRun, RunKey, compile_project, diff_analyze_elements
 from feedbax.contracts.studio_analyze import StudioAnalyzeEdit, StudioAnalyzeRemove, StudioAnalyzeReset
-from feedbax.web.services.analyze_authoring import analyze_edit
+from feedbax.web.services.analyze_authoring import OfferedDataset, analyze_edit
 from feedbax.web.services.trial_scope import changed_from_base, preview_stored
 from tests.test_project_analyze_plan import _operations
 from tests.test_project_report_plan import _report_project
@@ -34,7 +34,7 @@ def _compile(project, operations):
 
 def _states(operations):
     port = operations.resolve("feedbax.aligned_velocity").value.definition.inputs["states"]
-    return DatasetPort(schema_ids=(port.schema_ids[0],))
+    return OfferedDataset(DatasetPort(schema_ids=(port.schema_ids[0],)), operation_output=False)
 
 
 def _analyze(plan, key) -> PlannedAnalyzeRun:

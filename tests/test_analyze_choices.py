@@ -104,12 +104,12 @@ def test_saved_states_add_what_plan_does_not_declare_without_renaming_what_it_do
         evaluations={binding.producer: SimpleNamespace(result=result) for binding in row.inputs["states"]},
     )
 
-    offered = _states_port(service, view, row, key, True)
+    offered = _states_port(service, view, row, key, True).port
     assert offered.variables == planned.variables | {"extra": extra}
     assert offered.coordinates["condition"].inline_values == ("saved",)
     assert offered.coordinates["extra_coordinate"] == extra
 
-    unplanned = _states_port(service, view, replace(row, dataset_inputs={}), key, True)
+    unplanned = _states_port(service, view, replace(row, dataset_inputs={}), key, True).port
     assert (unplanned.variables, unplanned.coordinates) == (descriptor.variables, descriptor.coords)
 
 
