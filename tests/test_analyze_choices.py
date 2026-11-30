@@ -29,7 +29,7 @@ def _choices(raw):
     plan = compile_project(Project.model_validate(raw), operations=operations)
     row = plan.row(RunKey("default", "analyze", "default"))
     definitions = {definition.key: definition for definition in operations.definitions()}
-    return setting_choices(AnalysisDocument.model_validate(analysis), definitions, row, plan.row, [])
+    return setting_choices(AnalysisDocument.model_validate(analysis), definitions, row, [])
 
 
 def _named(setting):

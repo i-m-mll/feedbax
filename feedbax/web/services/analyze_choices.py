@@ -1,8 +1,8 @@
 """The choices an Analyze operation's settings offer, from the element's planned input ports."""
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 
-from feedbax.contracts.analysis_document import AnalysisDocument, DatasetSource, StepInput
+from feedbax.contracts.analysis_document import AnalysisDocument, StepInput
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.operation import (
@@ -13,31 +13,18 @@ from feedbax.contracts.studio_analyze import (
     StudioChoice, StudioCoordinateChoice, StudioListedValues, StudioNameChoices, StudioRunValues, StudioSettingChoices,
     StudioValueChoices,
 )
-from feedbax.contracts.studio_figure import FigureTaskNames
 from feedbax.contracts.studio_place import task_start
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.planner.figure_names import shared_task_names, source_task_names
-from feedbax.planner.project_plan import PlannedAnalyzeRun, PlannedRow, RunKey
+from feedbax.planner.project_plan import PlannedAnalyzeRun
 
-
-type ValueNames = Mapping[str, Mapping[str, str]]
 
 
 def setting_choices(
     analysis: AnalysisDocument, definitions: Mapping[str, OperationDefinition], row: PlannedAnalyzeRun,
-    plan_row: Callable[[RunKey], PlannedRow | None], models: list[ModelDocument],
+    models: list[ModelDocument],
 ) -> dict[str, dict[str, StudioSettingChoices]]:
     """Each operation element's choices for the settings its dataset inputs declare, read from the port its input
     is bound to; a setting whose input is unbound or unplanned has none."""
-    names = source_task_names(plan_row)
-
-    def source_names(source: DatasetSource) -> FigureTaskNames:
-        if isinstance(source, StepInput):
-            return shared_task_names(
-                names(binding.element or binding.producer) for binding in row.inputs.get(source.input, ())
-            )
-        return shared_task_names(names(element.key) for element in row.requests(source.element))
-
     result: dict[str, dict[str, StudioSettingChoices]] = {}
     for name, operation in analysis.operations.items():
         definition = definitions.get(operation.operation)
@@ -54,14 +41,14 @@ def setting_choices(
             )
             if port is None:
                 continue
-            choices.update(_port_choices(expected, port, source_names(source).coordinates, models))
+            choices.update(_port_choices(expected, port, models))
         if choices:
             result[name] = choices
     return result
 
 
 def _port_choices(
-    expected: DatasetInputPort, port: DatasetPort, values: ValueNames, models: list[ModelDocument],
+    expected: DatasetInputPort, port: DatasetPort, models: list[ModelDocument],
 ) -> dict[str, StudioSettingChoices]:
     choices: dict[str, StudioSettingChoices] = {}
     for setting, required in expected.for_dimensions(port.dimensions).selected_variables.items():
@@ -72,11 +59,11 @@ def _port_choices(
     if isinstance(expected.takes, WholeDimensions):
         choices[expected.takes.parameter] = StudioNameChoices(kind="dimensions", choices=_dimensions(port))
     for setting, selector in expected.selectors.items():
-        choices[setting] = _selector_choices(selector, port, values)
+        choices[setting] = _selector_choices(selector, port)
     return choices
 
 
-def _selector_choices(selector: DatasetSelector, port: DatasetPort, values: ValueNames) -> StudioSettingChoices:
+def _selector_choices(selector: DatasetSelector, port: DatasetPort) -> StudioSettingChoices:
     match selector:
         case "dimension" | "dimensions":
             return StudioNameChoices(kind=selector, choices=_dimensions(port))
@@ -86,7 +73,7 @@ def _selector_choices(selector: DatasetSelector, port: DatasetPort, values: Valu
             ])
         case "coordinate_value":
             return StudioValueChoices(kind="coordinate_value", coordinates=[
-                StudioCoordinateChoice(value=name, label=field.label, values=_values(field, values.get(name, {})))
+                StudioCoordinateChoice(value=name, label=field.label, values=_values(field, port.value_labels.get(name, {})))
                 for name, field in port.coordinates.items() if field.label
             ])
 
@@ -126,16 +113,16 @@ def _values(field: FieldDescriptor, names: Mapping[str, str]) -> StudioListedVal
 
 
 def _named_values(field: FieldDescriptor, names: Mapping[str, str]) -> Iterable[StudioChoice]:
-    """Each distinct value under its name from the Task's names, or a number as written with its units. A text
-    value the Task does not name is an id, and is not offered."""
+    """Each distinct value under its planned member label, or a number as written with its units. A text value
+    with no label is an id, and is not offered."""
     unit = field.units if field.units and field.units != "1" else None
     seen: set[str] = set()
     for value in field.inline_values or ():
-        text = value if isinstance(value, str) else canonical_json_v2_bytes(value).decode()
-        if text in seen:
+        if (key := str(value)) in seen:
             continue
-        seen.add(text)
-        if (label := names.get(text)) is not None:
+        seen.add(key)
+        if (label := names.get(key)) is not None:
             yield StudioChoice(value=value, label=label)
         elif not isinstance(value, str):
+            text = canonical_json_v2_bytes(value).decode()
             yield StudioChoice(value=value, label=" ".join(part for part in (text, unit) if part))
