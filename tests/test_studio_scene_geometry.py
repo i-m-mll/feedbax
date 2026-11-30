@@ -108,8 +108,10 @@ def test_scene_batches_native_poses_at_one_revision(project, monkeypatch):
         ]
 
     malformed = request | {"draw": request["draw"] | {"poses": [{configuration: [0.1]}]}}
-    refused = client.post(_SCENE, json=malformed)
-    assert refused.status_code == 422 and "3 finite joint coordinates" in refused.json()["detail"]
+    rejected_geometry = _read(client, malformed)["drawn"]
+    assert rejected_geometry["frames"][0]["geometry"] == {}
+    cause = rejected_geometry["elements"][0]["diagnostic"]["cause"]
+    assert cause["kind"] == "message" and "3 finite joint coordinates" in cause["message"]
 
     _edit(client, "chain", "forearm", ["length"], 0.37)
     _edit(client, "chain", "cross_chain", ["path_points", 1, "offset"], [0.05, -0.07])
@@ -127,9 +129,12 @@ def test_scene_batches_native_poses_at_one_revision(project, monkeypatch):
 def test_scene_reports_missing_frames(project):
     _, client = project
     _edit(client, "chain", "cross_chain", ["path_points", 1, "frame"], "missing.distal")
-    invalid = client.post(_SCENE, json=_source(client, "chain"))
-    assert invalid.status_code == 422
-    assert "missing.distal" in invalid.json()["detail"]
+    invalid = _read(client, _source(client, "chain"))["drawn"]
+    assert invalid["kind"] == "rest" and invalid["frame"]["geometry"] == {}
+    (mechanism,) = invalid["elements"]
+    cause = mechanism["diagnostic"]["cause"]
+    assert mechanism["diagnostic"]["kind"] == "geometry_cannot_be_built"
+    assert cause == {"kind": "model_problem", "address": {"composites": ["mechanics"], "element": {"kind": "graph"}}}
 
 
 def test_project_geometry_matches_the_recorded_arm_tip_and_poses_every_mechanism(tmp_path):

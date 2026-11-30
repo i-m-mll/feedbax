@@ -233,9 +233,20 @@ def test_unrun_trial_scene_uses_the_rollout_reset_for_every_mechanism(tmp_path):
 
         for request in ({"kind": "rest"}, pick):
             assert client.post(route, json=source | {"draw": request | {"pose": {}}}).status_code == 422
+        element, *_ = reply["drawn"]["elements"]
+        for kind in ("rest", "planned"):
+            for invalid in (
+                reply["drawn"] | {"kind": kind, "initial": reply["drawn"]["frame"]},
+                {"kind": kind, "elements": [element], "frame": {"geometry": {}}},
+                {"kind": kind, "elements": [element | {
+                    "diagnostic": {"kind": "state_not_retained", "message": "Plant vector was not retained."},
+                }], "frame": {"geometry": {}}},
+            ):
+                with pytest.raises(ValidationError):
+                    StudioSceneGeometryResponse.model_validate(reply | {"drawn": invalid})
         for invalid in (
-            reply["drawn"] | {"initial": reply["drawn"]["frame"]},
-            reply["drawn"] | {"elements": [reply["drawn"]["elements"][0] | {"diagnostic": {}}]},
+            {"kind": "recorded", "elements": [element], "frames": [{"geometry": {}}]},
+            {"kind": "recorded", "elements": [], "frames": [reply["drawn"]["frame"]]},
         ):
             with pytest.raises(ValidationError):
                 StudioSceneGeometryResponse.model_validate(reply | {"drawn": invalid})
