@@ -69,6 +69,45 @@ test('a page loaded without the service shows its regions loading and the reason
   await expect(footer.getByRole('alert')).toHaveCount(0);
 });
 
+// Catches a window that says the service is unreachable while it is still replaying its event history.
+// A busy Service answers the history and opens the event stream late; both are held here.
+sharedTest('a window replaying its event history shows no unreachable alert', { tag: '@round' }, async ({ page, studio, request }) => {
+  const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'), studio.origin);
+  const project = snapshot.project_id;
+  const admission = await request.post(studio.origin + projectPath + '/train-runs', { data: {
+    token: 'replayed-history', revision: snapshot.revision,
+    run_keys: [{ variant: 'default', step: 'train', row: 'default' }],
+  } });
+  expect(admission.status(), await admission.text()).toBe(202);
+  await expect.poll(async () => {
+    const response = await request.get(studio.origin + '/api/jobs', { params: { project } });
+    return (await response.json() as StudioJobSnapshot).jobs.map((job) => job.status);
+  }, { timeout: jobTimeout }).toEqual(['succeeded']);
+
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  const held = ['/api/events/history', '/api/events'].map((path) => new Promise<void>((resolve) => {
+    void page.route((url) => url.pathname === path, async (route) => {
+      resolve();
+      await released;
+      await route.continue();
+    });
+  }));
+  await page.clock.install();
+  await page.goto(studio.origin + '/?project=' + project);
+  await page.clock.resume();
+  await Promise.all(held);
+  await page.clock.runFor(10_000);
+  const footer = page.locator('[data-studio-focus-region="bottom"]');
+  await expect(page.locator('[data-studio-focus-region="map"]')).toBeVisible();
+  await expect(footer.getByRole('alert')).toHaveCount(0);
+
+  release();
+  await expect(mapStep(page, 'train')).toBeVisible();
+  await page.clock.runFor(10_000);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
 // Catches a test whose page carries the machine's live Mandible toolbar, or a test build stamped for a walkthrough.
 sharedTest('a test server serves its pages without the notes toolbar or source stamps', async ({ page, studio, request }) => {
   expect(await (await request.get(studio.origin + '/')).text()).not.toContain('/embed/notes.js');
