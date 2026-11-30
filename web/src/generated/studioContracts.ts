@@ -11164,19 +11164,17 @@ export const SceneRestSchema: z.ZodType<SceneRest> = z.lazy(() =>
     .strict()
     .superRefine((value, ctx) => {
       if ((() => {
-      const addressKey = (address: ModelAddress) => JSON.stringify(
-        { ...address, composites: address.composites ?? [] },
-        (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
-          ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item,
-      );
-      const keys = new Set(value.elements.map(({ address }) => addressKey(address)));
-      if (keys.size !== value.elements.length) return true;
-      const drawn = new Set(value.elements.flatMap(({ address, diagnostic }) => diagnostic ? [] : [addressKey(address)]));
-      const frames = 'frames' in value ? value.frames : [value.frame];
-      return frames.some(({ geometry }) => Object.keys(geometry).length !== drawn.size ||
-        Object.keys(geometry).some((key) => !drawn.has(key))) ||
-        ('initial' in value && value.initial != null && Object.keys(value.initial.geometry).some((key) => !drawn.has(key)));
-    })()) {
+          const addressKey = (address: ModelAddress) => JSON.stringify(
+            { ...address, composites: address.composites ?? [] },
+            (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
+              ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item,
+          );
+          const keys = new Set(value.elements.map(({ address }) => addressKey(address)));
+          if (keys.size !== value.elements.length) return true;
+          const drawn = new Set(value.elements.flatMap(({ address, diagnostic }) => diagnostic ? [] : [addressKey(address)]));
+          return [value.frame].some(({ geometry }) => Object.keys(geometry).length !== drawn.size ||
+            Object.keys(geometry).some((key) => !drawn.has(key)));
+        })()) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           message: "Every Scene element needs its geometry or one diagnostic.",
@@ -11195,19 +11193,17 @@ export const ScenePlannedSchema: z.ZodType<ScenePlanned> = z.lazy(() =>
     .strict()
     .superRefine((value, ctx) => {
       if ((() => {
-      const addressKey = (address: ModelAddress) => JSON.stringify(
-        { ...address, composites: address.composites ?? [] },
-        (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
-          ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item,
-      );
-      const keys = new Set(value.elements.map(({ address }) => addressKey(address)));
-      if (keys.size !== value.elements.length) return true;
-      const drawn = new Set(value.elements.flatMap(({ address, diagnostic }) => diagnostic ? [] : [addressKey(address)]));
-      const frames = 'frames' in value ? value.frames : [value.frame];
-      return frames.some(({ geometry }) => Object.keys(geometry).length !== drawn.size ||
-        Object.keys(geometry).some((key) => !drawn.has(key))) ||
-        ('initial' in value && value.initial != null && Object.keys(value.initial.geometry).some((key) => !drawn.has(key)));
-    })()) {
+          const addressKey = (address: ModelAddress) => JSON.stringify(
+            { ...address, composites: address.composites ?? [] },
+            (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
+              ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item,
+          );
+          const keys = new Set(value.elements.map(({ address }) => addressKey(address)));
+          if (keys.size !== value.elements.length) return true;
+          const drawn = new Set(value.elements.flatMap(({ address, diagnostic }) => diagnostic ? [] : [addressKey(address)]));
+          return [value.frame].some(({ geometry }) => Object.keys(geometry).length !== drawn.size ||
+            Object.keys(geometry).some((key) => !drawn.has(key)));
+        })()) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           message: "Every Scene element needs its geometry or one diagnostic.",
@@ -11227,19 +11223,17 @@ export const SceneRecordedSchema: z.ZodType<SceneRecorded> = z.lazy(() =>
     .strict()
     .superRefine((value, ctx) => {
       if ((() => {
-      const addressKey = (address: ModelAddress) => JSON.stringify(
-        { ...address, composites: address.composites ?? [] },
-        (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
-          ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item,
-      );
-      const keys = new Set(value.elements.map(({ address }) => addressKey(address)));
-      if (keys.size !== value.elements.length) return true;
-      const drawn = new Set(value.elements.flatMap(({ address, diagnostic }) => diagnostic ? [] : [addressKey(address)]));
-      const frames = 'frames' in value ? value.frames : [value.frame];
-      return frames.some(({ geometry }) => Object.keys(geometry).length !== drawn.size ||
-        Object.keys(geometry).some((key) => !drawn.has(key))) ||
-        ('initial' in value && value.initial != null && Object.keys(value.initial.geometry).some((key) => !drawn.has(key)));
-    })()) {
+          const addressKey = (address: ModelAddress) => JSON.stringify(
+            { ...address, composites: address.composites ?? [] },
+            (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
+              ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item,
+          );
+          const keys = new Set(value.elements.map(({ address }) => addressKey(address)));
+          if (keys.size !== value.elements.length) return true;
+          const drawn = new Set(value.elements.flatMap(({ address, diagnostic }) => diagnostic ? [] : [addressKey(address)]));
+          return value.frames.some(({ geometry }) => Object.keys(geometry).length !== drawn.size ||
+            Object.keys(geometry).some((key) => !drawn.has(key))) || (value.initial != null && Object.keys(value.initial.geometry).some((key) => !drawn.has(key)));
+        })()) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           message: "Every Scene element needs its geometry or one diagnostic.",
