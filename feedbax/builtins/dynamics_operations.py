@@ -14,6 +14,7 @@ from feedbax.analysis.operations import DatasetOutput, operation
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort, JaxOperation, ModelPort, TaskPort, carried_coordinates
+from feedbax.contracts.retained_state import STATE_FIELD, state_component_indices, state_field_descriptor
 from feedbax.contracts.rollout import RAW_STATES_SCHEMA
 from feedbax.contracts.rollout_dataset import rollout_coordinates
 from feedbax.dataset import Dataset, Variable
@@ -21,7 +22,7 @@ from feedbax.execution.trial_resolution import PreparedTrialExecution
 from feedbax.pca import PCACentering, PCANormalization, fit_pca_samples
 from feedbax.linear import equilibrium_samples
 from feedbax.runtime.graph import Graph
-from feedbax.runtime.raw_state import flatten_step_state, state_component_labels
+from feedbax.runtime.raw_state import flatten_step_state, step_state_components
 
 
 _CPU = JaxOperation(backend="cpu", floating_point_bits=32)
@@ -46,19 +47,18 @@ _PCA = DatasetPort(
 )
 FIXED_POINTS = DatasetPort(
     schema_ids=("feedbax.analysis.fixed_points.v1",),
-    optional_dimensions=("replicate",),
     variables={
-        "fixed_points": FieldDescriptor(dims=("condition", "candidate", "state_component"), label="Fixed points"),
+        "fixed_points": FieldDescriptor(dims=("condition", "candidate", "state_component"), label="Candidate state"),
         "residual": FieldDescriptor(dims=("condition", "candidate"), label="Mean-square step residual"),
         "finite": FieldDescriptor(dims=("condition", "candidate"), label="Finite"),
         "accepted": FieldDescriptor(dims=("condition", "candidate"), label="Accepted"),
         "accepted_count": FieldDescriptor(dims=("condition",), units="1", label="Accepted count"),
     },
     coordinates={
-        "replicate": FieldDescriptor(dims=("replicate",), label="Replicate"),
         "condition": FieldDescriptor(dims=("condition",), label="Condition"),
         "candidate": FieldDescriptor(dims=("candidate",), label="Candidate"),
-        "state_component": FieldDescriptor(dims=("state_component",), label="State component"),
+        "state_component": FieldDescriptor(dims=("state_component",), label="Component"),
+        STATE_FIELD: state_field_descriptor("state_component"),
     },
 )
 
@@ -124,10 +124,13 @@ class FixedPointParameters(StrictModel):
 
 @operation(settings=FixedPointParameters, label="Fixed points", numerical=JaxOperation(backend="cpu", floating_point_bits=64))
 def fixed_points(
-    model: Annotated[Graph, ModelPort(label="Model")],
+    model: Annotated[Graph, ModelPort(label="Model", selectors={"held_states": "model_states"})],
     task: Annotated[SampledTask[PreparedTrialExecution], TaskPort(label="Task", seed_parameter="seed")],
     params: FixedPointParameters,
-) -> Annotated[Dataset, DatasetOutput("roots", FIXED_POINTS, label="Fixed points", carries="task", member_dimension="condition")]:
+) -> Annotated[Dataset, DatasetOutput(
+    "roots", FIXED_POINTS, label="Fixed points", carries="task",
+    member_dimension="condition", model_state_dimension="state_component",
+)]:
     """Find equilibria of the Model's Step state with Task inputs and randomness held at one transition."""
     prepared = task.prepared
     assert prepared.executable.graph is model
@@ -137,13 +140,11 @@ def fixed_points(
     candidates = jnp.stack([capture(sample.state, sample.carry) for sample in samples])
     if not candidates.shape[-1]:
         raise ValueError("Fixed points require a nonempty floating-point Model Step state.")
-    held_states = set(params.held_states)
-    if unknown := held_states - {part.key for part in layout}:
-        raise ValueError(f"Unknown held Model states: {', '.join(sorted(unknown))}.")
-    free = [index for part in layout if part.key not in held_states for index in range(part.start, part.stop)]
+    components = step_state_components(layout)
+    free = state_component_indices(components, params.held_states, excluding=True)
     if not free:
         raise ValueError("At least one Model state must be free.")
-    free_coordinates = jnp.asarray(free) if held_states else None
+    free_coordinates = jnp.asarray(free) if params.held_states else None
     finder = FixedPointFinder(fp_adam_optimizer(), enable_log=False)
     fits = []
     for sample in samples:
@@ -172,8 +173,13 @@ def fixed_points(
     return Dataset.from_arrays(
         {name: Variable.from_field(arrays[name], out, out.dims) for name, out in FIXED_POINTS.variables.items()},
         coords={
-            "candidate": Variable(np.arange(len(samples)), ("candidate",)),
-            "state_component": Variable(np.asarray(state_component_labels(layout)), ("state_component",)),
+            "candidate": Variable.from_field(np.arange(len(samples)), FIXED_POINTS.coordinates["candidate"], ("candidate",)),
+            "state_component": Variable.from_field(
+                np.arange(len(components)), FIXED_POINTS.coordinates["state_component"], ("state_component",),
+            ),
+            STATE_FIELD: Variable.from_field(
+                np.asarray(components, dtype=str), FIXED_POINTS.coordinates[STATE_FIELD], ("state_component",),
+            ),
         },
         attrs={"transition": params.transition, "state_kind": "model_and_delay"},
         schema_id=FIXED_POINTS.schema_ids[0],

@@ -12,9 +12,10 @@ from pydantic import BaseModel
 from feedbax.analysis.operation_inputs import selected_variable_failures
 from feedbax.contracts.base import ValidationFailure
 from feedbax.contracts.operation import (
-    DatasetInputPort, DatasetOutputPort, DatasetPort, JaxOperation, ModelPort, ObjectiveWhen, OperationDefinition,
+    CoordinateValues, DatasetInputPort, DatasetOutputPort, DatasetPort, JaxOperation, ModelPort, ObjectiveWhen, OperationDefinition,
     OperationInputPort, TaskPort, WholeDimensions,
 )
+from feedbax.contracts.retained_state import STATE_FIELD
 from feedbax.dataset import Dataset
 from feedbax.contracts.task_document import TaskDocument
 from feedbax.plugins.declarations import (
@@ -42,6 +43,7 @@ class DatasetOutput:
     carries: str | None = None
     """The input role whose surviving coordinates and labelled entries this output carries."""
     member_dimension: str | None = None
+    model_state_dimension: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -206,6 +208,11 @@ class OperationRegistry:
                     raise TypeError(f"dataset selectors are missing from params: {sorted(missing)}")
                 if isinstance(port.takes, WholeDimensions) and port.takes.parameter not in model.model_fields:
                     raise TypeError(f"dimensions parameter {port.takes.parameter!r} is missing from params")
+                for selector in port.selectors.values():
+                    if isinstance(selector, CoordinateValues) and selector.coordinate not in port.coordinates:
+                        raise TypeError(f"coordinate selector names undeclared coordinate {selector.coordinate!r}")
+            if isinstance(port, ModelPort) and (missing := port.selectors.keys() - model.model_fields.keys()):
+                raise TypeError(f"Model selectors are missing from params: {sorted(missing)}")
             if isinstance(port, TaskPort) and (port.seed_parameter is not None or port.seed_input is not None):
                 if prepared_task is None or prepared_task[0] != name:
                     raise TypeError("a sampling seed requires a sampled Task input")
@@ -230,6 +237,12 @@ class OperationRegistry:
                 raise TypeError("a carried dataset already has its dimensions")
         elif output.member_dimension is not None:
             raise TypeError("a member dimension requires a carried Task")
+        if output.model_state_dimension is not None:
+            coordinate = output.port.coordinates.get(STATE_FIELD)
+            if coordinate is None or coordinate.dims != (output.model_state_dimension,):
+                raise TypeError("a model state coordinate must index the declared output dimension")
+            if prepared_task is None or not any(isinstance(port, ModelPort) for port in inputs.values()):
+                raise TypeError("a Model state coordinate requires a Model and a sampled Task")
         schema = settings_schema(model)
         definition = OperationDefinition(
             key=key,
@@ -245,6 +258,7 @@ class OperationRegistry:
             outputs={output.name: DatasetOutputPort(
                 **output.port.model_dump(include=set(DatasetPort.model_fields)),
                 label=output.label, carries=output.carries, member_dimension=output.member_dimension,
+                model_state_dimension=output.model_state_dimension,
             )},
             numerical=declaration.numerical,
         )

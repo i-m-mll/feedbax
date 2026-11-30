@@ -46,7 +46,7 @@ from feedbax.contracts.model_document import (
     PhysicalInterior, ProbeAttachment, SignalInput, SignalType,
 )
 from feedbax.contracts.project import json_pointer_parts
-from feedbax.contracts.retained_state import RetainedStateField
+from feedbax.contracts.retained_state import RetainedStateField, RetainedStateLayout
 from feedbax.contracts.task_document import TaskDocument
 from feedbax.contracts.time_units import TimeValue, length_steps, time_in_seconds
 from feedbax.mechanics.mechanics import Mechanics
@@ -1021,7 +1021,11 @@ class ResolvedModelInterface:
     plugins: tuple[str, ...]
     reset: ModelResetPlan = ModelResetPlan()
     signals: ModelSignalTable = field(default_factory=ModelSignalTable)
-    retained_state_fields: tuple[RetainedStateField, ...] = ()
+    retained_state: RetainedStateLayout = RetainedStateLayout()
+
+    @property
+    def retained_state_fields(self) -> tuple[RetainedStateField, ...]:
+        return self.retained_state.fields
 
     @property
     def readable_leaves(self) -> tuple[ResolvedSignalLeaf, ...]:
