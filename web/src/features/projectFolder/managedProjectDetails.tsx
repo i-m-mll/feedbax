@@ -24,7 +24,7 @@ import {
 import { modelDocumentId, ownDefinition } from './authoredEdits';
 import { placeMember, type Reveal } from './projectWindowProblems';
 import type { ProjectEditController } from './projectEditController';
-import { useStoredModelView } from './model/ModelView';
+import { useStoredModelView, type ModelReadOnly } from './model/ModelView';
 import type { DrawerSections } from '@/features/projectWindow/DrawerForms';
 import type { ConfirmRunRemoval } from './runRemoval';
 import type { AskStore } from './storeChoice';
@@ -62,6 +62,12 @@ interface DetailInputs {
   readonly editor: ProjectEditController;
   readonly stepId: string | null;
   readonly selection: PipelineSelection | null;
+  /** Whether the selection holds the step whole, which its structure edits need. */
+  readonly wholeStep: boolean;
+  /** Selects step `id`, where a refused edit can be made. */
+  readonly selectStep: (id: string) => void;
+  /** Puts every step taken out of document scope `key` back into it. */
+  readonly restoreScope: (key: string) => void;
   readonly variantId: string | null;
   readonly focus: RunAddress | null;
   readonly activeView?: string;
@@ -341,15 +347,24 @@ export function useManagedProjectDetails(input: DetailInputs): Record<DetailName
   const storedId = stored?.id;
   const reveal = input.problemReveal;
   const revealedMember = placeMember(reveal?.place);
-  const canEdit = selection?.kind === 'steps' && selection.stepIds.length === 1 && selection.stepIds[0] === stepId && !outside;
+  const canEdit = input.wholeStep && !outside;
   const graphScope = input.documentScopes.graph;
   /** Whether the Model's topology commands apply; a gesture made while the workspace is unsettled waits for it. */
   const topologyApplies = !!saved.presentation && !outside && (input.valueEditing ||
     canEdit && producesModel(input.step?.kind) &&
     !!graphScope && !graphScope.localVariant && graphScope.lit.size === graphScope.users.size);
   const editors = stored ? input.planSteps.filter((item) => producesModel(item.kind) && modelDocumentId(item.documentIds) === stored.id) : [];
+  const editedIn = editors.find((item) => item.id === stepId) ?? editors[0];
+  const settled = !!saved.presentation && !outside;
+  const left = canEdit && graphScope && !graphScope.localVariant
+    ? input.planSteps.filter(({ id }) => graphScope.users.has(id) && !graphScope.lit.has(id)) : [];
+  const readOnly: ModelReadOnly | undefined = editedIn?.id !== stepId
+    ? { kind: 'editedIn', step: editedIn && { label: editedIn.label, select: () => input.selectStep(editedIn.id) } }
+    : topologyApplies || !settled ? undefined
+      : left.length && graphScope ? { kind: 'leavesOut', left: left.map(({ label }) => label), restore: () => input.restoreScope(graphScope.key) }
+        : { kind: 'editedIn', step: { label: editedIn.label, select: () => input.selectStep(editedIn.id) } };
   const storedView = useStoredModelView({
-    readOnly: editors.some((item) => item.id === stepId) ? undefined : { editedIn: editors[0]?.label },
+    readOnly,
     model: activeView === 'model' ? stored : undefined, editor, saved, elements: input.elements,
     active: activeView === 'model',
     selectedSweepValues: input.selectedSweepValues,

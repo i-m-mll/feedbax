@@ -12,7 +12,7 @@ from pydantic import Field, TypeAdapter, ValidationError, model_validator
 
 from feedbax.checkpoint_coordinates import finite_coordinates
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.base import ParentRef, Provenance, StrictModel
+from feedbax.contracts.base import ParentRef, Provenance, StrictModel, validation_failures
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE as STATES_MEDIA_TYPE, REPLICATE_DIM, DatasetProductRef
 from feedbax.contracts.effective_success import TerminalTrainSubject
 from feedbax.contracts.jobs import (
@@ -187,9 +187,9 @@ def decode_rollout_request(
     try:
         params = RolloutParameters.model_validate(spec.params)
     except ValidationError as error:
-        first = error.errors()[0]
-        path = pointer(("params", *map(str, first["loc"])))
-        raise CannotRun(path, first["msg"]) from error
+        failure = validation_failures(error, "params")[0]
+        path = pointer(tuple(map(str, failure.loc)))
+        raise CannotRun(path, failure.message) from error
     if params.best_variant_tasks and (
         not isinstance(subject, BestRank)
         or params.best_variant_tasks.keys() - {candidate.key for candidate in subject.candidates}

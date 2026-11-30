@@ -19,6 +19,7 @@ import numpy as np
 from pydantic import JsonValue
 from pydantic_core import to_json
 
+from feedbax.contracts.base import diagnostic_detail
 from feedbax.analysis.report_document import PLOTLY_SCRIPT_NAME, REPORT_HTML_NAME, report_content_security_policy
 from feedbax.execution.trial_resolution import evaluation_conditions
 from feedbax.contracts._request_codec import same_typed_value
@@ -925,7 +926,7 @@ def _receipt_elements(view: ProjectPlanRead, receipt: Success) -> Iterator[Plann
 
 
 def _saved_figure_names(view: ProjectPlanRead, receipt: Success) -> dict[str, FigureTaskNames]:
-    return figure_task_names(view.settled.plan, _receipt_elements(view, receipt))
+    return figure_task_names(view.settled.plan.row, _receipt_elements(view, receipt))
 
 
 def _source_trial_names(plan: ProjectPlan, key: RunKey | ElementKey | None) -> dict[str, tuple[str, ...]]:
@@ -1052,7 +1053,10 @@ class ProjectPlanService:
                 raise ValueError("Expected a saved figure request.")
             from feedbax.plot.figure_labels import project_figure_task_labels
 
-            labelled = project_figure_task_labels(store.get_object(content), request.spec.document, _saved_figure_names(view, receipt))
+            names = _saved_figure_names(view, receipt)
+            labelled = project_figure_task_labels(
+                store.get_object(content), request.spec.document, {role: source.axes for role, source in names.items()},
+            )
             return SavedLightProduct(labelled, "application/json")
         except (OSError, TypeError, ValueError, KeyError) as error:
             raise JobConflict("The saved product could not be authenticated.") from error
@@ -1108,7 +1112,7 @@ class ProjectPlanService:
         except CannotRun as error:
             raise ProjectFolderInvalid(str(error)) from error
         except (OSError, TypeError, ValueError, KeyError) as error:
-            raise JobConflict(f"The saved figure could not be drawn on this clock. {error}") from error
+            raise JobConflict(f"The saved figure could not be drawn on this clock. {diagnostic_detail(error)}") from error
 
     def check_run_rule(self, project_id: str, body: StudioRunRuleRequest) -> StudioRunRuleCheck:
         """What ``body.rule`` chooses among the producer's planned rows, as the plan would choose them."""
@@ -1459,7 +1463,7 @@ def read_settled_project_plan(
                 if check_metric(binding.producer, reference.request_id, reference.conditions) is False:
                     decisions[key] = JobStatus.NOT_CHOSEN, METRIC_CONDITION_FALSE
             except (OSError, ValueError, KeyError) as error:
-                decisions[key] = JobStatus.CANNOT_RUN, str(error)
+                decisions[key] = JobStatus.CANNOT_RUN, diagnostic_detail(error)
         for key in history.keys() & decisions.keys():
             status, reason = decisions[key]
             history[key] = replace(history[key], status=status, reason=reason)
@@ -1890,7 +1894,7 @@ def _history_rows(settled: SettledProjectPlan, jobs: PlanJobAttempts) -> Mapping
         if plan["requests"] != {key: row["request_id"] for key, row in rows.items()}:
             raise ValueError("Authored Train Plan request map differs from its ref")
     except (KeyError, OSError, TypeError, ValueError) as error:
-        raise ProjectFolderInvalid(f"Saved Train Plan history is unavailable: {error}") from error
+        raise ProjectFolderInvalid(f"Saved Train Plan history is unavailable: {diagnostic_detail(error)}") from error
     return rows
 
 
