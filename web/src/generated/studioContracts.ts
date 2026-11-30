@@ -3098,6 +3098,11 @@ export type CooccurringSetTrials = {
   "weights"?: Record<string, SetEntryParts>;
 };
 
+export type CoordinateValues = {
+  "kind"?: "coordinate_value";
+  "coordinate": string;
+};
+
 export type CreateNamedDocument = {
   "kind": "document";
   "id": string;
@@ -3138,7 +3143,7 @@ export type DatasetInputPort = {
   "kind"?: "dataset";
   "takes"?: Takes;
   "replicates"?: "map" | "all";
-  "selectors"?: Record<string, "dimension" | "dimensions" | "coordinates" | "coordinate_value">;
+  "selectors"?: Record<string, DatasetSelector>;
 };
 
 export type DatasetOutputPort = {
@@ -3152,6 +3157,7 @@ export type DatasetOutputPort = {
   "label": string;
   "carries"?: string | null;
   "member_dimension"?: string | null;
+  "model_state_dimension"?: string | null;
 };
 
 export type DatasetPort = {
@@ -3163,6 +3169,8 @@ export type DatasetPort = {
   "optional_dimensions"?: Array<string>;
   "singleton_dimensions"?: Array<string>;
 };
+
+export type DatasetSelector = "dimension" | "dimensions" | "coordinates" | "coordinate_value" | CoordinateValues;
 
 export type DetachMember = {
   "kind": "detach";
@@ -3646,6 +3654,7 @@ export type ModelOrigin = InitialModelOrigin | LoadedModelOrigin | TrainedModelO
 export type ModelPort = {
   "label": string;
   "kind"?: "model";
+  "selectors"?: Record<string, "model_states" | "model_signals">;
 };
 
 export type ModelProductKey = {
@@ -12083,6 +12092,13 @@ export const CooccurringSetTrialsSchema: z.ZodType<CooccurringSetTrials> = z.laz
   }).strict()
 ) as unknown as z.ZodType<CooccurringSetTrials>;
 
+export const CoordinateValuesSchema: z.ZodType<CoordinateValues> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("coordinate_value").optional(),
+    "coordinate": z.string().min(1),
+  }).strict()
+) as unknown as z.ZodType<CoordinateValues>;
+
 export const CreateNamedDocumentSchema: z.ZodType<CreateNamedDocument> = z.lazy(() =>
   z.object({
     "kind": z.literal("document"),
@@ -12132,7 +12148,7 @@ export const DatasetInputPortSchema: z.ZodType<DatasetInputPort> = z.lazy(() =>
     "kind": z.literal("dataset").optional(),
     "takes": TakesSchema.optional(),
     "replicates": z.union([z.literal("map"), z.literal("all")]).optional(),
-    "selectors": z.record(z.string(), z.union([z.literal("dimension"), z.literal("dimensions"), z.literal("coordinates"), z.literal("coordinate_value")])).optional(),
+    "selectors": z.record(z.string(), DatasetSelectorSchema).optional(),
   }).strict()
 ) as unknown as z.ZodType<DatasetInputPort>;
 
@@ -12148,6 +12164,7 @@ export const DatasetOutputPortSchema: z.ZodType<DatasetOutputPort> = z.lazy(() =
     "label": z.string().regex(new RegExp("\\S")),
     "carries": z.union([z.string(), z.null()]).optional(),
     "member_dimension": z.union([z.string(), z.null()]).optional(),
+    "model_state_dimension": z.union([z.string(), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<DatasetOutputPort>;
 
@@ -12162,6 +12179,10 @@ export const DatasetPortSchema: z.ZodType<DatasetPort> = z.lazy(() =>
     "singleton_dimensions": z.array(z.string()).optional(),
   }).strict()
 ) as unknown as z.ZodType<DatasetPort>;
+
+export const DatasetSelectorSchema: z.ZodType<DatasetSelector> = z.lazy(() =>
+  z.union([z.union([z.literal("dimension"), z.literal("dimensions"), z.literal("coordinates"), z.literal("coordinate_value")]), CoordinateValuesSchema])
+) as unknown as z.ZodType<DatasetSelector>;
 
 export const DetachMemberSchema: z.ZodType<DetachMember> = z.lazy(() =>
   z.object({
@@ -12824,6 +12845,7 @@ export const ModelPortSchema: z.ZodType<ModelPort> = z.lazy(() =>
   z.object({
     "label": z.string().regex(new RegExp("\\S")),
     "kind": z.literal("model").optional(),
+    "selectors": z.record(z.string(), z.union([z.literal("model_states"), z.literal("model_signals")])).optional(),
   }).strict()
 ) as unknown as z.ZodType<ModelPort>;
 

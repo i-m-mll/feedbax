@@ -112,13 +112,23 @@ type Takes = Literal["all", "one"] | WholeDimensions
 one element of."""
 
 
+class CoordinateValues(StrictModel):
+    """A setting selects values of one declared dataset coordinate."""
+
+    kind: Literal["coordinate_value"] = "coordinate_value"
+    coordinate: str = Field(min_length=1)
+
+
+type DatasetSelector = Literal["dimension", "dimensions", "coordinates", "coordinate_value"] | CoordinateValues
+
+
 class DatasetInputPort(DatasetPort):
     schema_ids: Annotated[tuple[str, ...], Field(min_length=1)] | Literal["any"]
     label: str = Field(pattern=r"\S")
     kind: Literal["dataset"] = "dataset"
     takes: Takes = "all"
     replicates: Literal["map", "all"] = Field(default="map", exclude_if=lambda value: value == "map")
-    selectors: dict[str, Literal["dimension", "dimensions", "coordinates", "coordinate_value"]] = Field(
+    selectors: dict[str, DatasetSelector] = Field(
         default_factory=dict, exclude_if=lambda value: not value,
     )
     """Settings that select dimensions, coordinates or a coordinate member of this port."""
@@ -134,11 +144,14 @@ class DatasetOutputPort(DatasetPort):
     """The input role whose surviving coordinates and labelled entries this output carries."""
     member_dimension: str | None = Field(default=None, exclude_if=lambda value: value is None)
     """The output dimension that indexes a carried Task's trials."""
+    model_state_dimension: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The output dimension partitioned by the bound Model's independent state fields."""
 
 
 class ModelPort(StrictModel):
     label: str = Field(pattern=r"\S")
     kind: Literal["model"] = "model"
+    selectors: dict[str, Literal["model_states", "model_signals"]] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
 
 class ObjectiveWhen(StrictModel):
