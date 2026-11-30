@@ -63,8 +63,8 @@ class StudioSceneModelSource(StrictModel):
 
 
 class StudioSceneGeometryRequest(StudioSceneModelSource):
-    poses: Annotated[list[dict[str, JsonValue]], Field(min_length=1)]
-    """State values by Model address for each frame. An empty map requests the rest pose.
+    poses: Annotated[list[dict[str, JsonValue]], Field(min_length=1)] | None = None
+    """Recorded state values by Model address for each frame. Omit poses to request the rest pose.
 
     A native planar pose uses its mechanism's `skeleton/qpos` state in compiled joint order.
     """

@@ -40,6 +40,7 @@ from feedbax.contracts.model_document import GraphInterior, ModelDocument, Signa
 from feedbax.contracts.model_occurrence import graph_leaf_specs
 from feedbax.contracts.model_values import component_model_facts
 from feedbax.contracts.project import json_pointer_parts
+from feedbax.contracts.rollout_dataset import RolloutModelOutput
 from feedbax.contracts.task_document import PythonTaskSelection
 from feedbax.contracts.trial_bindings import TrainingInputDriver, selected_signal_id
 from feedbax.contracts.expression_registry import FunctionRegistry
@@ -70,6 +71,7 @@ class PreparedTrialExecution:
     resolution: GraphResolution
     signal_scope: ModelMeasureScope
     retained_state: RetainedStateLayout
+    rollout_outputs: tuple[RolloutModelOutput, ...]
 
 
 @dataclass(frozen=True)
@@ -81,6 +83,7 @@ class ResolvedTrialExecution:
     task_source: TaskDocument | PythonTaskSelection
     signal_scope: ModelMeasureScope
     retained_state: RetainedStateLayout
+    rollout_outputs: tuple[RolloutModelOutput, ...]
     model: ModelDocument
 
     @property
@@ -101,7 +104,7 @@ class ResolvedTrialExecution:
             return _graph_problems(error, self.model)
         return PreparedTrialExecution(
             executable, self.execution, self.objective, self.lowered, self.task_source, self.graph,
-            self.signal_scope, self.retained_state,
+            self.signal_scope, self.retained_state, self.rollout_outputs,
         )
 
 
@@ -568,6 +571,7 @@ def resolve_trial_execution(
         observations: dict[str, GraphTraceRequest] = {}
         origins: list[tuple[str, str]] = []
         if objective is not None:
+            projected = {output.address for output in interface.rollout_outputs if output.projected}
             scorer = compile_trial_objective(
                 objective, signal_scope, compiled_task, functions, use=objective_use, nominal=nominal,
             )
@@ -577,10 +581,14 @@ def resolve_trial_execution(
                 leaf = signal_scope.leaves.get(operand.id)
                 if leaf is None:
                     continue
-                origin = (leaf.origin or leaf.address).to_text()
+                if operand.id in projected:
+                    origin = operand.id
+                    request = GraphTraceRequest("graph_output", origin, port=leaf.name, leaf=leaf.path)
+                else:
+                    origin = (leaf.origin or leaf.address).to_text()
+                    request = _signal_trace(leaf, origin, pairing.lowered.graph, components)
                 origins.append((operand.id, origin))
-                if origin not in observations:
-                    observations[origin] = _signal_trace(leaf, origin, pairing.lowered.graph, components)
+                observations.setdefault(origin, request)
         graph = resolve_graph(
             GraphDocument(graph=pairing.lowered.graph), components, pairing.prototypes,
         )
@@ -604,6 +612,7 @@ def resolve_trial_execution(
         pairing.task_source,
         signal_scope,
         interface.retained_state,
+        interface.rollout_outputs,
         model,
     )
 

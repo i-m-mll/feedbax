@@ -211,6 +211,8 @@ class ModelResetPlan:
                     raise ModelResetError(address, reason)
         state = graph.state_consistency_update(state)
         outputs = graph.initial_outputs(graph.state_view(state))
+        if graph.state_output_projection is not None:
+            outputs.update(graph.state_output_projection.read(graph, state, key))
         seed_inputs = inputs(outputs) if callable(inputs) else inputs
         carry = graph.initial_cycle_port_values(
             state, inputs=seed_inputs, key=reset_key(key), input_series=input_series, reset_values=reset_values,
