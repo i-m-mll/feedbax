@@ -1,7 +1,7 @@
 import { holdsMissing, joinText, plainText, referentName, Shown, type ShownText } from '@/components/ui/ShownText';
 import { useQueries, useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { MarkerType, type OnConnectStart } from '@xyflow/react';
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { useStore } from 'zustand';
 import { componentsQuery } from '@/api/components';
 import {
@@ -515,7 +515,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   const shownChain = model ? baseChain(saved.project.documents, model.id) : [];
   const changedFrom: ChangeSource | undefined = evaluate ? { kind: 'evaluate', name: labelOf(saved.project.steps, evaluate.run.step) }
     : shownChain[1] === undefined ? undefined : { kind: 'base', name: labelOf(saved.project.documents, shownChain[1]) };
-  const projectedLists = fieldBodies.map((fieldBody, index) => (fieldsData?.[index]?.fields ?? []).map((field) => {
+  const projectedEntries = fieldBodies.map((fieldBody, index) => (fieldsData?.[index]?.fields ?? []).map((field) => {
     const evaluateSource = attachments.data?.field_sources?.[addressKey(field.address)] ??
       attachments.data?.field_sources?.[addressKey(fieldBody.owner)] ?? attachments.data?.source ?? undefined;
     const model = fromFieldView(field, fieldsData![index]!, {
@@ -533,8 +533,16 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
       multipleRows: !evaluate && (fieldRows?.length ?? 0) > 1,
       selectedMembers: field.sweep ? selectedSweepValues?.get(field.sweep.id) : undefined,
     });
-    return { ...model, id: fieldName(field.address), reason: field.problems?.[0]?.reason, span: field.problems?.[0]?.span ?? undefined };
+    return {
+      owner: addressKey(at(field.address, field.address.element.kind === 'field' ? field.address.element.parent : field.address.element)),
+      field: { ...model, id: fieldName(field.address), reason: field.problems?.[0]?.reason, span: field.problems?.[0]?.span ?? undefined },
+    };
   }));
+  /** The fields a selected owner projects for itself; a composite's Inspector also lists those of its exposed members. */
+  const projectedLists = projectedEntries.map((entries, index) => entries
+    .filter(({ owner }) => owner === addressKey(fieldBodies[index]!.owner)).map(({ field }) => field));
+  const memberFields = (member: ModelAddress) => fieldBodies.length === 1
+    ? projectedEntries[0]!.filter(({ owner }) => owner === addressKey(member)).map(({ field }) => field) : [];
   const projectedFields = sharedFields(projectedLists);
   const fieldScope = JSON.stringify([saved.project_id, model?.id, fieldRows, fieldOwners.map(addressKey)]);
   const ownNames = projectedLists.map((list) => new Set(list.map(({ id }) => id.split('.').at(-1)!)));
@@ -1600,11 +1608,36 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     const attached = ports.flatMap(({ port: candidate, address: owner }) =>
       (effective.get(addressKey(owner)) ?? []).map((entry) => ({ owner, item: entry, port: candidate.name })));
     const add = addRow(ports.map(({ port: candidate, address: owner }) => ({ label: candidate.name, commands: attachmentCommands(owner) })));
+    const parent = address.composites.length && owner && 'label' in owner ? owner : undefined;
+    const exposure = parent && rawField({
+      id: 'exposed', label: studioFormat('showOn', { name: parent.label }), type: { kind: 'boolean' }, value: item.exposed ?? false,
+      change: editTopology && !evaluate ? async (value) => (await attempt(studioFormat('showOn', { name: parent.label }), {
+        op: 'set_field', address: fieldAddress(address, 'exposed'), value: value === true,
+      }, false))?.reason : undefined,
+    });
     return <Inspector name={item.label} type={shownType(item.label, typeOf(item))}
       attachments={(attached.length || add) && <>{attachmentRows(attached)}{add}</>}>
       {fieldRegion}
       {fields(componentFields(item, definitionOf(item), rawChange(address), projectedNames))}
+      {exposure && rows(addressKey(address), [exposure])}
+      {item.kind === 'composite' && memberSections(address, item)}
     </Inspector>;
+  }
+
+  /** The parameters of the members `composite` exposes, under each member's label, at the members' own addresses. */
+  function memberSections(address: ModelAddress, composite: Extract<Component, { kind: 'composite' }>): ReactNode {
+    const inside = [...address.composites, address.element.kind === 'component' ? address.element.id : ''];
+    return Object.entries(composite.interior.components ?? {}).filter(([, member]) => member.exposed).map(([id, member]) => {
+      const memberAddress = at(currentGraph(inside), { kind: 'component', id });
+      const projected = memberFields(memberAddress);
+      const names = new Set(projected.map((field) => field.id.split('.').at(-1)!));
+      const heading = `${fieldScope}-member-${addressKey(memberAddress)}`;
+      return <section key={id} aria-labelledby={heading} data-member={id} className="grid gap-1 border-t border-shell-divider pt-1">
+        <span id={heading} className="text-xs text-shell-muted">{member.label}</span>
+        {rows(addressKey(memberAddress), [...projected, ...componentFields(member, definitionOf(member), rawChange(memberAddress), names)])}
+        {member.kind === 'composite' && memberSections(memberAddress, member)}
+      </section>;
+    });
   }
 
   function attachmentInspector(address: ModelAddress, item: Attachment) {

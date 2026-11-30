@@ -230,6 +230,13 @@ def _fields(
                 Site(expected=ValueType(base=ValueBase.INTEGER), finest=Level.RUN, structural=True),
                 "substeps" in component.model_fields_set, substeps,
             ))
+        inside = (*owner.composites, owner.element.id)
+        for key, member in component.interior.components.items():
+            if member.exposed:
+                yield from _fields(
+                    model, ModelAddress(composites=inside, element=ComponentElement(kind="component", id=key)),
+                    components, names,
+                )
         return
     if not isinstance(component, LeafComponent) or not (definition := components.get(component.type)):
         return

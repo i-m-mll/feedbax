@@ -983,3 +983,42 @@ def test_exposing_a_member_stores_one_key_and_leaves_with_its_composite(tmp_path
         assert ungrouped["status"] == "applied", ungrouped
         components = ungrouped["snapshot"]["project"]["documents"]["base"]["payload"]["interior"]["components"]
         assert {key: "exposed" in item for key, item in components.items()} == {"gain": False, "root": False}
+
+
+def test_a_composite_shows_and_edits_the_parameters_its_members_expose(tmp_path):
+    def gain(label, **more):
+        return {"kind": "leaf", "label": label, "type": "feedbax.Gain", "fields": {"gain": 2}, **more}
+
+    inner = {"kind": "composite", "label": "Inner", "exposed": True, "ports": {},
+             "interior": {"components": {"deep": gain("Deep", exposed=True), "hidden": gain("Hidden")}}}
+    payload = {"step_seconds": "0.01 s", "ports": {}, "interior": {"components": {"outer": {
+        "kind": "composite", "label": "Outer", "ports": {},
+        "interior": {"components": {"shown": gain("Shown", exposed=True), "inner": inner, "quiet": gain("Quiet")}},
+    }}}}
+    project = Project(documents={"model": RootDocument(label="Model", schema=STORED_MODEL_DOCUMENT_SCHEMA_ID, payload=payload)})
+    for name, data in dump_text_project(project, ProjectConfiguration(project="project", store="store")).items():
+        path = tmp_path / "project" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    url = "/api/projects/project"
+    with TestClient(create_app(projects_dir=tmp_path)) as client:
+        snapshot = client.get(url).json()
+        body = {"revision": snapshot["revision"], "document": "model", "owner": _address((), "component", id="outer")}
+        response = client.post(url + "/model/fields", json=body)
+        assert response.status_code == 200, response.text
+        fields = {
+            (*field["address"]["composites"], field["address"]["element"]["parent"]["id"]): field
+            for field in response.json()["fields"]
+        }
+        assert set(fields) == {("outer", "shown"), ("outer", "inner", "deep")}
+        edit = {"address": fields["outer", "inner", "deep"]["address"], "edit": {"kind": "text", "text": "3"}}
+        prepared = client.post(url + "/model/fields", json=body | edit).json()
+        applied = client.post(url + "/model/edit", json={
+            "revision": snapshot["revision"], "presentation_revision": snapshot["presentation_revision"],
+            "document": "model", "command": prepared["command"],
+        })
+        assert applied.status_code == 200, applied.text
+        stored = applied.json()["result"]["snapshot"]["project"]["documents"]["model"]["payload"]
+        outer = stored["interior"]["components"]["outer"]["interior"]["components"]
+        assert outer["inner"]["interior"]["components"]["deep"]["fields"]["gain"] == 3
+        assert outer["shown"]["fields"]["gain"] == 2
