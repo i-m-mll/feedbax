@@ -1,5 +1,6 @@
 """Condition metadata from an authored cohort stays usable by Analyze."""
 
+import re
 from typing import Annotated
 
 import jax
@@ -18,11 +19,13 @@ from feedbax.contracts.figure_document import FigureBindingError, StoredFigureDo
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort, JaxOperation, ModelPort, TaskPort
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputMember
+from feedbax.contracts.receipt_validity import CheckConditions, ValidityCheckDelivery
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
 from feedbax.dataset import Dataset, Variable
 from feedbax.dataset_sweep import stack_dataset_members
 from feedbax.execution.trial_execution import TrialExecution
 from feedbax.host.light_jobs import dataset_member
+from feedbax.host.check_worker import _check_light
 from feedbax.host.operation_runtime import run_operation
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset
@@ -103,6 +106,18 @@ def _project():
     return raw
 
 
+def _with_report(raw):
+    raw["documents"]["trials-report"] = {
+        "label": "Trials report", "schema": "feedbax.report_document.v1",
+        "payload": {"title": "Trials", "blocks": [{"figure": "peaks"}]},
+    }
+    raw["steps"]["report"] = {
+        "kind": "report", "label": "Report", "base": {"document": "trials-report"},
+        "inputs": {"peaks": {"step": "analyze", "element": "speeds", "product": "figure"}},
+    }
+    return raw
+
+
 def test_analyze_can_plan_a_figure_grouped_by_an_authored_trial_variable():
     """A figure can bind the authored variables even when it reads an operation's product."""
     plan = compile_project(Project.model_validate(_project()), operations=_operations())
@@ -128,17 +143,20 @@ def test_saved_trial_coordinates_feed_analyze_and_use_current_authored_group_nam
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    raw = _project()
+    raw = _with_report(_project())
     folders = ProjectFolderService(tmp_path, operations=_operations())
     path = "/api/projects/trials"
     evaluate = RunKey("default", "rollout", "default")
     analyze = RunKey("default", "analyze", "default")
-    addresses = [{"variant": key.variant, "step": key.step, "row": key.row} for key in (evaluate, analyze)]
+    report = RunKey("default", "report", "default")
+    addresses = {key.step: {"variant": key.variant, "step": key.step, "row": key.row}
+                 for key in (evaluate, analyze, report)}
     _save_project(folders, "trials", Project.model_validate(raw))
     before = folders.read_plan("trials", revision=None)
     source = before.plan.row(evaluate).request_id
     speed = before.plan.elements[ElementKey(analyze, "speed")].request_id
     figure = before.plan.elements[ElementKey(analyze, "speeds")].request_id
+    original_report = before.plan.row(report).request_id
 
     def expect(response, status=200):
         assert response.status_code == status, response.text
@@ -146,18 +164,22 @@ def test_saved_trial_coordinates_feed_analyze_and_use_current_authored_group_nam
 
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         revision = expect(client.get(path))["revision"]
-        submission = expect(client.post(f"{path}/train-runs", json={
-            "revision": revision, "token": token("trial-coordinate-figure"), "run_keys": addresses,
-        }), 202)
-        jobs = {}
-        for item in submission["items"]:
-            def finished():
-                job = job_row(host, item["job_id"])
-                return job if job is not None and job["outcome"] is not None else None
+        def submit(revision, name, steps):
+            submission = expect(client.post(f"{path}/train-runs", json={
+                "revision": revision, "token": token(name), "run_keys": [addresses[step] for step in steps],
+            }), 202)
+            jobs = {}
+            for item in submission["items"]:
+                def finished():
+                    job = job_row(host, item["job_id"])
+                    return job if job is not None and job["outcome"] is not None else None
 
-            job = wait_until(finished)
-            assert job["state"] == "succeeded", job["outcome"]
-            jobs[job["request"]] = job["id"]
+                job = wait_until(finished)
+                assert job["state"] == "succeeded", job["outcome"]
+                jobs[job["request"]] = job["id"]
+            return jobs
+
+        jobs = submit(revision, "trial-coordinate-figure", ("rollout", "analyze", "report"))
 
         store = ImmutableArtifactBlobProvider(tmp_path / "trials" / "results")
         expected = {
@@ -180,9 +202,11 @@ def test_saved_trial_coordinates_feed_analyze_and_use_current_authored_group_nam
                     assert clock.values["bearing"] == replay.variables["bearing"] == -1
                     assert clock.values["load"] == replay.variables["load"] == "shift"
 
+        def window(revision):
+            return expect(client.get(f"{path}/train-runs", params={"revision": revision, "window_map": True}))["window_map"]
+
         def traces(revision):
-            window = expect(client.get(f"{path}/train-runs", params={"revision": revision, "window_map": True}))
-            element, = [item for item in window["window_map"]["analysis_elements"] if item["name"] == "speeds"]
+            element, = [item for item in window(revision)["analysis_elements"] if item["name"] == "speeds"]
             request, = element["requests"]
             assert request["request_id"] == figure
             assert request["result"]["job_id"] == jobs[figure]
@@ -191,9 +215,14 @@ def test_saved_trial_coordinates_feed_analyze_and_use_current_authored_group_nam
         assert {trace["meta"]["group"][BEARING]: trace["name"] for trace in traces(revision)} == {
             -1: "Leftward", 1: "Rightward",
         }
+        raw["documents"]["loads"]["payload"]["entries"]["shift"]["label"] = "Raised"
+        _save_project(folders, "trials", Project.model_validate(raw))
+        unused = folders.read_plan("trials", revision=None)
+        assert unused.plan.requests[original_report] == before.plan.requests[original_report]
+        assert unused.plan.row(report).request_id == original_report
+
         task = raw["documents"]["simple-reaches-task"]["payload"]
         task["validation_trials"]["reach"]["over"]["side"]["left"]["label"] = "Port"
-        raw["documents"]["loads"]["payload"]["entries"]["shift"]["label"] = "Raised"
         _save_project(folders, "trials", Project.model_validate(raw))
         after = folders.read_plan("trials", revision=None)
         assert after.plan.requests[source] == before.plan.requests[source]
@@ -201,6 +230,27 @@ def test_saved_trial_coordinates_feed_analyze_and_use_current_authored_group_nam
         assert {trace["meta"]["group"][BEARING]: trace["name"] for trace in traces(after.revision)} == {
             -1: "Port", 1: "Rightward",
         }
+        report_row, = [row for row in window(after.revision)["rows"] if row["key"]["step"] == "report"]
+        assert report_row["status"] == "stale"
+        assert report_row["light"]["changed"]["place"] == {"part": "input", "role": "peaks"}
+        regenerated = submit(after.revision, "rename-trial-coordinate-report", ("report",))
+        report_row, = [row for row in window(after.revision)["rows"] if row["key"]["step"] == "report"]
+        report_url = report_row["light"]["result"]["products"]["report"]
+        html = client.get(report_url)
+        assert html.is_success
+        asset = re.search(r"figures/[0-9a-f]{64}\.json", html.text).group()
+        exported = expect(client.get(f"{report_url.removesuffix('report.html')}{asset}"))
+        assert {trace["name"] for trace in exported["data"]} == {"Port", "Rightward"}
+
+        current_request = after.plan.row(report).request_id
+        published = SuccessView(store).read_attempt(regenerated[current_request])
+        monkeypatch.setenv("FEEDBAX_HOST_JOB_ID", "trial-coordinate-report-quick-replay")
+        checked = _check_light(ValidityCheckDelivery(
+            project_root=tmp_path / "trials", store_root=store.root,
+            request_id=current_request, receipt=published.ref,
+            checks=("environment",), conditions=CheckConditions(code=(), environment=()),
+        ))
+        assert checked.environment.outcome == "equal", checked
 
 
 def _runtime_bindings(plan, run, store):

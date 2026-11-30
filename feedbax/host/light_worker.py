@@ -189,7 +189,7 @@ def render_saved_figure(
         )
         document = figure.to_json()
         assert document is not None
-        return project_figure_task_labels(document.encode(), spec.document, task_names)
+        return project_figure_task_labels(document.encode(), spec.document, task_names, base_names=spec.names)
 
 
 def _retain_staged_object(
@@ -245,7 +245,6 @@ def _compute(
     attempt: str,
     role: str,
     operation: ResolvedDeclaration[RegisteredOperation] | None,
-    report_figure_names: Mapping[str, Mapping[str, FigureTaskNames]] = MappingProxyType({}),
 ) -> Product:
     spec = request.spec
     if operation is not None:
@@ -289,7 +288,7 @@ def _compute(
             _retain_staged_object(store, content, attempt)
         return Product(name=role, content=content)
     if isinstance(spec, ReportRequestSpec):
-        documents, members = report_artifacts(store, spec, bindings, report_figure_names)
+        documents, members = report_artifacts(store, spec, bindings)
         with store._exclusive_lock():
             members.update({path: store.store_object(raw) for path, raw in documents.items()})
             tree, _ = store.publish_rooted_tree(
@@ -310,14 +309,12 @@ def check_light_environment(
     bindings: Bindings,
     products: Products,
     attempt: str,
-    *,
-    report_figure_names: Mapping[str, Mapping[str, FigureTaskNames]] = MappingProxyType({}),
 ) -> bool:
     """Replay the ordinary operation without publishing a successful receipt."""
     from feedbax.validity.light_products import light_product_matches
 
     role, operation = validate_light_request(request, registry=operation_application())
-    candidate = _compute_products(store, request, bindings, attempt, role, operation, report_figure_names)
+    candidate = _compute_products(store, request, bindings, attempt, role, operation)
     try:
         return candidate.keys() == products.keys() and all(
             len(products[name]) == 1 and light_product_matches(store, products[name][0], items[0])
@@ -330,10 +327,9 @@ def check_light_environment(
 def _compute_products(
     store: ImmutableArtifactBlobProvider, request: DecodedRequest, bindings: Bindings,
     attempt: str, role: str, operation: LightDeclaration | None,
-    report_figure_names: Mapping[str, Mapping[str, FigureTaskNames]] = MappingProxyType({}),
 ) -> Products:
     if not isinstance(spec := request.spec, SynthesisRequestSpec):
-        return {role: (_compute(store, request, bindings, attempt, role, operation, report_figure_names),)}
+        return {role: (_compute(store, request, bindings, attempt, role, operation),)}
 
     from feedbax.host.synthesis import synthesize_model
 
@@ -383,7 +379,7 @@ def main(_argv: list[str]) -> int:
     with bind_managed_inputs(
         view, delivery.request, origins=exact.origins, checkpoint_bindings=exact.bindings, project=delivery.project_id,
     ) as (_, bindings, _):
-        products = _compute_products(store, request, bindings, attempt, role, operation, delivery.report_figure_names)
+        products = _compute_products(store, request, bindings, attempt, role, operation)
     result = {"outcome": "succeeded", "products": {
         name: [product.model_dump(mode="json") for product in items] for name, items in products.items()
     }}

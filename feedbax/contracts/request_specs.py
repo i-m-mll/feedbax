@@ -11,6 +11,7 @@ from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.report_document import ReportDocument
 from feedbax.contracts.request_refs import Name
 from feedbax.contracts.request_identity_guard import IdentityUntaggedFamily
+from feedbax.contracts.studio_figure import FigureNames
 from feedbax.contracts.table_document import TableDocument
 from feedbax.contracts.training import TrialDocuments as TrialDocuments
 from feedbax.plugins.declarations import validate_declaration_key
@@ -123,5 +124,10 @@ class RenderRequestSpec(RequestSpec):
     """The printed name of each value ID of the step-valued labels the figure splits or selects by."""
 
 
+type ReportFigureNames = dict[Name, dict[Name, FigureNames]]
+
+
 class ReportRequestSpec(RequestSpec):
     document: ReportDocument
+    figure_names: ReportFigureNames = Field(default_factory=dict, exclude_if=lambda names: not names)
+    """Printed axis and coordinate names by Report figure role and Figure data role."""
