@@ -8,7 +8,7 @@ import { authorEvaluateConditions } from './fixtures/authorEvaluateConditions';
 import { drawnStepLabel, enter, mapStep, runName, shownRunLabel, runProjectFixture, mapCard } from './fixtures/canonicalTrain';
 import { authorAndRecoverTrain } from './fixtures/firstTrainLifecycle';
 import { authorWalkthroughSweep, selectModelComponent, verifyWalkthroughSuccessors, verifyWalkthroughVariant } from './fixtures/managedLightWalkthrough';
-import { activate, chooseOption, chooseStepKind, createdFiles, number, openView, palette, tabTo, typeValue } from './fixtures/studioKeyboard';
+import { activate, chooseOption, chooseStepKind, createdFiles, number, openView, palette, submitOption, tabTo, typeValue } from './fixtures/studioKeyboard';
 
 import { applyTo, pick, popupListbox } from './fixtures/controls';
 import { mappedStep, payloadOf, storedStep, storedSweep, submittedFor, trainField } from './fixtures/stored';
@@ -230,7 +230,8 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
   await edit(() => chooseOption(page, roleField('Dataset'), 'Aligned velocity · Aligned velocity'));
   // The settings name the bound dataset's variables and dimensions by their labels.
   await edit(() => chooseOption(page, roleField('Variable'), 'Parallel velocity'));
-  await edit(() => chooseOption(page, roleField('Add Over'), 'Trial'));
+  await edit(() => submitOption(page, roleField('Add Over'), 'Trial'));
+  await expect(inspector.getByRole('group', { name: 'Over', exact: true }).getByRole('listitem')).toHaveText(['1Trial']);
   await edit(() => number(page, boundsScale, '1.5'));
   await edit(() => number(page, inspector.getByRole('textbox', { name: 'Ddof', exact: true }), '0'));
 
