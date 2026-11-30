@@ -55,6 +55,11 @@ def sample_evaluation_trials(
     return trials, keys
 
 
+def trial_model_key(trial_key: jax.Array) -> jax.Array:
+    """Derive the key for a trial's Model execution."""
+    return derive_key(trial_key, "trial-model")
+
+
 _DTYPES = {ValueBase.BOOLEAN: bool, ValueBase.INTEGER: int, ValueBase.REAL: float}
 
 
@@ -197,7 +202,7 @@ class TrialExecution:
         capture_state: Callable | None = None,
         input_overrides: Mapping[str, jax.Array] | None = None,
     ) -> tuple[Mapping[str, jax.Array], Mapping[str, jax.Array] | None, Trial]:
-        keys = map_trial_samples(lambda key: derive_key(key, "trial-model"), trial_keys, trial_keys)
+        keys = map_trial_samples(trial_model_key, trial_keys, trial_keys)
 
         def rollout(item):
             trial, key, overrides = item

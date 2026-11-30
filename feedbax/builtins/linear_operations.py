@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from functools import partial
 from typing import Annotated
 
 import jax
@@ -12,23 +14,25 @@ from pydantic import Field
 from feedbax.analysis.eig import eig
 from feedbax.analysis.induced_gain import stationary_gain, trajectory_gain
 from feedbax.analysis.linear_dataset import (
-    INPUT, LINEARIZATION, LINEARIZATION_AXES, ROOT_LINEARIZATION, STEP, TRAJECTORY_LINEARIZATION,
+    INPUT, LINEARIZATION, LINEARIZATION_AXES, ROOT_LINEARIZATION, STEP, TRAJECTORY_AXES, TRAJECTORY_LINEARIZATION,
     equilibrium_linearization_dataset, trajectory_linearization_dataset,
 )
 from feedbax.analysis.operation_inputs import SampledTask, verify_dataset
 from feedbax.analysis.operations import DatasetOutput, operation
 from feedbax.builtins.dynamics_operations import FIXED_POINTS
+from feedbax.compiler.model_signals import ResolvedSignalLeaf
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.dataset import FieldDescriptor
+from feedbax.contracts.expression_values import ValueBase
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.operation import CoordinateValues, DatasetInputPort, DatasetPort, JaxOperation, ModelPort, ObjectiveWhen, TaskPort
 from feedbax.contracts.retained_state import STATE_FIELD, state_component_indices
 from feedbax.dataset import Dataset, Variable
+from feedbax.execution.trial_execution import trial_model_key
 from feedbax.execution.trial_resolution import PreparedTrialExecution
 from feedbax.linear import (
-    LinearOutput, equilibrium_samples, linearize_equilibria, linearize_trajectories,
+    Linearization, LinearNoise, LinearOutput, equilibrium_samples, linearize_equilibria, linearize_trajectories,
 )
-from feedbax.runtime._graph_key_schedule import derive_key
 from feedbax.runtime.graph import Graph
 from feedbax.tasks.document import PendingTrial
 
@@ -68,6 +72,11 @@ _GAIN = DatasetPort(
     },
     coordinates={"step": STEP, "input": INPUT},
 )
+_TRIAL_GAIN = _GAIN.for_dimensions(TRAJECTORY_AXES).model_copy(update={"optional_dimensions": ()})
+_TRAJECTORY_TASK = TaskPort(
+    label="Task", objective=ObjectiveWhen(parameter="outputs", value="objective"), seed_parameter="seed",
+)
+_TRAJECTORY_MODEL = ModelPort(label="Model", selectors={"hold": "model_signals"})
 _PEAK = DatasetPort(
     schema_ids=("feedbax.analysis.peak_gain.v1",),
     optional_dimensions=_BATCH_AXES,
@@ -91,8 +100,21 @@ class _SignalParameters(StrictModel):
     openings: tuple[ModelAddress, ...] = Field(default=(), description="Model wires whose driving value is set to zero.")
 
 
-class LinearizeParameters(_SignalParameters):
+class _TrialLinearizationParameters(_SignalParameters):
     outputs: tuple[LinearOutput, ...] = Field(min_length=1, description="Model signals or the Objective to observe.")
+    noise: LinearNoise = Field(
+        default="off", exclude_if=lambda value: value == "off", description="Whether to realise the Model's trial noise.",
+    )
+    hold: tuple[ModelAddress, ...] = Field(
+        default=(), exclude_if=lambda value: not value, description="Model signals held at their realised value in the derivative.",
+    )
+    seed: int = Field(
+        default=0, exclude_if=lambda value: value == 0, strict=True, ge=0, lt=2**32,
+        description="Seed for the Task and Model trials.",
+    )
+
+
+class LinearizeParameters(_TrialLinearizationParameters):
     about: int | None = Field(default=None, strict=True, ge=0, description="Zero-based step to freeze. Omit for the entire trajectory.")
 
 
@@ -109,41 +131,50 @@ class InducedGainParameters(StrictModel):
     max_iterations: int = Field(default=10_000, strict=True, ge=1)
 
 
+class TrialGainParameters(_TrialLinearizationParameters, InducedGainParameters):
+    pass
+
+
 class PeakGainParameters(StrictModel):
     tolerance: float = Field(default=1e-8, strict=True, gt=0., lt=1., description="Relative width of the gain bracket.")
     max_iterations: int = Field(default=100, strict=True, ge=1)
 
 
-@operation(settings=LinearizeParameters, label="Linearize", numerical=_CPU)
+def _trial_linearizations(
+    task: SampledTask[PreparedTrialExecution], params: _TrialLinearizationParameters, *, about: int | None = None,
+) -> Iterator[Linearization]:
+    if isinstance(task.trials, PendingTrial):
+        raise ValueError("Linearization needs materialized, model-independent Task members.")
+    trials = (jax.tree.map(lambda value: value[index], task.trials) for index in range(len(task.ids)))
+    return map(_require_linearization, linearize_trajectories(
+        task.prepared, trials, map(trial_model_key, task.keys),
+        inputs=params.inputs, outputs=params.outputs, openings=params.openings, about=about,
+        noise=params.noise, hold=params.hold,
+    ))
+
+
+def _require_linearization(result):
+    if isinstance(result, tuple):
+        raise ValueError(result[0].reason)
+    return result
+
+
+def _holdable_signal(leaf: ResolvedSignalLeaf) -> bool:
+    return (kind := leaf.type) is not None and kind.base == ValueBase.REAL
+
+
+@operation(settings=LinearizeParameters, label="Linearize", numerical=_CPU, signal_predicates={"hold": _holdable_signal})
 def linearize(
-    model: Annotated[Graph, ModelPort(label="Model")],
-    task: Annotated[
-        SampledTask[PreparedTrialExecution],
-        TaskPort(label="Task", objective=ObjectiveWhen(parameter="outputs", value="objective")),
-    ],
+    model: Annotated[Graph, _TRAJECTORY_MODEL],
+    task: Annotated[SampledTask[PreparedTrialExecution], _TRAJECTORY_TASK],
     params: LinearizeParameters,
 ) -> Annotated[Dataset, DatasetOutput(
     "linearisation", TRAJECTORY_LINEARIZATION, label="Linearization", carries="task",
     member_dimension="member", model_state_dimension="state",
 )]:
     """Linearize the Model along each Task member. The Objective output measures its quadratic loss change."""
-    prepared = task.prepared
-    assert prepared.executable.graph is model
-    if isinstance(task.trials, PendingTrial):
-        raise ValueError("Linearization needs materialized, model-independent Task members.")
-    trials = tuple(jax.tree.map(lambda value: value[index], task.trials) for index in range(len(task.ids)))
-    keys = (
-        tuple(derive_key(key, "trial-model") for key in task.keys)
-        if prepared.execution.task.condition_ids else (jax.random.key(0),)
-    )
-    rows = []
-    for result in linearize_trajectories(
-        prepared, trials, keys, inputs=params.inputs, outputs=params.outputs, openings=params.openings, about=params.about,
-    ):
-        if isinstance(result, tuple):
-            raise ValueError(result[0].reason)
-        rows.append(result)
-    return trajectory_linearization_dataset(rows)
+    assert task.prepared.executable.graph is model
+    return trajectory_linearization_dataset(tuple(_trial_linearizations(task, params, about=params.about)))
 
 
 @operation(settings=LinearizeFixedPointsParameters, label="Linearize at fixed points", numerical=_CPU)
@@ -169,8 +200,7 @@ def linearize_fixed_points(
     return equilibrium_linearization_dataset(result)
 
 
-def _product(port: DatasetPort, source: Dataset, values, *, new_coordinates=None) -> Dataset:
-    port = port.for_dimensions(source.descriptor.dimensions)
+def _product(port: DatasetPort, values, *, new_coordinates=None) -> Dataset:
     return Dataset.from_arrays(
         {name: Variable.from_field(np.asarray(values[name]), field, field.dims) for name, field in port.variables.items()},
         coords={
@@ -202,7 +232,7 @@ def spectrum(
     magnitude = np.abs(eigenvalues)
     order = np.argsort(-magnitude, axis=-1, stable=True)
     eigenvalues = np.take_along_axis(eigenvalues, order, axis=-1)
-    return _product(_SPECTRUM, linearisation, {
+    return _product(_SPECTRUM.for_dimensions(linearisation.descriptor.dimensions), {
         "eigenvalue_real": np.where(finite[..., None], eigenvalues.real, np.nan),
         "eigenvalue_imag": np.where(finite[..., None], eigenvalues.imag, np.nan),
         "spectral_radius": np.where(finite, magnitude.max(axis=-1), np.nan),
@@ -236,6 +266,21 @@ def _stack_gain(shape, records):
     }
 
 
+def _induced_record(matrices, params: InducedGainParameters, *, has_steps: bool = True):
+    if all(np.isfinite(matrix).all() for matrix in matrices):
+        gain = trajectory_gain(*matrices, rtol=params.tolerance, max_iterations=params.max_iterations)
+        gamma, input_, iterations, residual = gain.gamma, gain.worst_input, gain.iterations, gain.residual
+    else:
+        gamma, input_, iterations, residual = np.nan, np.full(matrices[1].shape[::2], np.nan), 0, np.nan
+    return {
+        "gamma": gamma,
+        "worst_input": input_ if has_steps else input_[0],
+        "iterations": iterations,
+        "residual": residual,
+        "converged": residual <= params.tolerance,
+    }
+
+
 @operation(settings=InducedGainParameters, label="Induced gain", numerical=_CPU)
 def induced_gain(
     linearisation: Annotated[Dataset, _LINEARIZATION_INPUT], params: InducedGainParameters,
@@ -243,21 +288,33 @@ def induced_gain(
     """Find the input that maximizes output energy over the selected trial steps from zero initial state."""
     shape, rows = _gain_rows(linearisation)
     has_steps = "step" in linearisation.descriptor.dimensions
-    records = []
-    for matrices in rows:
-        if all(np.isfinite(matrix).all() for matrix in matrices):
-            gain = trajectory_gain(*matrices, rtol=params.tolerance, max_iterations=params.max_iterations)
-            gamma, input_, iterations, residual = gain.gamma, gain.worst_input, gain.iterations, gain.residual
-        else:
-            gamma, input_, iterations, residual = np.nan, np.full(matrices[1].shape[::2], np.nan), 0, np.nan
-        records.append({
-            "gamma": gamma,
-            "worst_input": input_ if has_steps else input_[0],
-            "iterations": iterations,
-            "residual": residual,
-            "converged": residual <= params.tolerance,
-        })
-    return _product(_GAIN, linearisation, _stack_gain(shape, records))
+    records = [_induced_record(matrices, params, has_steps=has_steps) for matrices in rows]
+    return _product(_GAIN.for_dimensions(linearisation.descriptor.dimensions), _stack_gain(shape, records))
+
+
+def _trial_gain_record(result: Linearization, params: InducedGainParameters):
+    return _induced_record(result.trajectory_matrices(), params)
+
+
+@operation(
+    settings=TrialGainParameters, label="Induced gain of trials", numerical=_CPU,
+    signal_predicates={"hold": _holdable_signal},
+)
+def trial_gain(
+    model: Annotated[Graph, _TRAJECTORY_MODEL],
+    task: Annotated[SampledTask[PreparedTrialExecution], _TRAJECTORY_TASK],
+    params: TrialGainParameters,
+) -> Annotated[Dataset, DatasetOutput("gain", _TRIAL_GAIN, label="Induced gain", carries="task", member_dimension="member")]:
+    """Find the induced gain on each Task member, without retaining its matrices."""
+    assert task.prepared.executable.graph is model
+    linearizations = _trial_linearizations(task, params)
+    first = next(linearizations)
+    coordinates = {"step": np.asarray(first.steps), "input": np.asarray(first.input_coordinates, dtype=str)}
+    record = partial(_trial_gain_record, params=params)
+    records = [record(first)]
+    del first
+    records.extend(map(record, linearizations))
+    return _product(_TRIAL_GAIN, _stack_gain((len(task.ids),), records), new_coordinates=coordinates)
 
 
 @operation(settings=PeakGainParameters, label="Peak gain", numerical=_CPU)
@@ -289,4 +346,7 @@ def peak_gain(
             "spectral_radius": gain.spectral_radius,
             "iterations": gain.iterations,
         })
-    return _product(_PEAK, linearisation, _stack_gain(shape, records), new_coordinates={"part": np.asarray(("real", "imaginary"))})
+    return _product(
+        _PEAK.for_dimensions(linearisation.descriptor.dimensions), _stack_gain(shape, records),
+        new_coordinates={"part": np.asarray(("real", "imaginary"))},
+    )
