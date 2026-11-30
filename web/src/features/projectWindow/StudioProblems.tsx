@@ -51,28 +51,38 @@ export interface ProblemEntry {
   readonly runs: number;
 }
 
-/** The project's own Problem for a package it cannot use, which every run needing that package points at. */
-function packageProblem(problem: StudioProjectWindowMapProblem): StudioProjectWindowMapProblem {
-  return { ...problem, code: 'package_unavailable', path: '', variant: null, step: null, row: null, place: null };
-}
-
 /**
  * The entries of the Problems list. A problem repeated across a step's rows is one entry; a run waiting on another
- * step's run is not listed, its own row and step mark saying so; an unavailable package is one entry for the project.
+ * step's run is not listed, its own row and step mark saying so; an unavailable package is one entry for the project,
+ * the package's own Problem, which says why.
  */
 export function problemEntries(problems: readonly StudioProjectWindowMapProblem[]): ProblemEntry[] {
-  const entries = new Map<string, { problem: StudioProjectWindowMapProblem; rows: Set<string | null> }>();
+  const entries = new Map<string, { problem?: StudioProjectWindowMapProblem; rows: Set<string | null> }>();
   for (const problem of problems) {
     if (problem.code === 'blocked_input') continue;
     const packaged = problem.package != null;
     const key = JSON.stringify(packaged ? [problem.package]
       : [problem.step, problem.variant, problem.place, problem.path, problem.detail]);
-    const entry = entries.get(key) ?? { problem: packaged ? packageProblem(problem) : problem, rows: new Set() };
+    const entry = entries.get(key) ?? { rows: new Set() };
+    if (!packaged || problem.code === 'package_unavailable') entry.problem = problem;
     if (!packaged) entry.rows.add(problem.row);
     else if (problem.row !== null) entry.rows.add(JSON.stringify([problem.variant, problem.step, problem.row]));
     entries.set(key, entry);
   }
-  return [...entries.values()].map(({ problem, rows }) => ({ problem, runs: rows.size }));
+  return [...entries.values()].map(({ problem, rows }) => {
+    if (!problem) throw new Error('A run needs a package the plan reports no Problem for');
+    return { problem, runs: rows.size };
+  });
+}
+
+/** The problems `included` picks out, with the Problem of each unavailable package one of them needs. */
+export function scopedProblems(
+  problems: readonly StudioProjectWindowMapProblem[], included: (problem: StudioProjectWindowMapProblem) => boolean,
+) {
+  const picked = problems.filter(included);
+  const packages = new Set(picked.flatMap(({ package: name }) => name != null ? [name] : []));
+  return [...picked, ...problems.filter((problem) =>
+    problem.code === 'package_unavailable' && packages.has(problem.package!) && !picked.includes(problem))];
 }
 
 export function StudioProblems({ command, count, open, opener, onOpen, onClose, children }: {

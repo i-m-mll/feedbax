@@ -105,7 +105,8 @@ type Props = {
   askStore: AskStore;
   evaluate?: Omit<EvaluateModelRequest, 'revision'>;
   problem?: { address: ModelAddress; reason: string };
-  problems?: readonly { address: ModelAddress; reason: string }[];
+  /** The plan's Problems in the Model; one that needs an unavailable package names it, and stands for the member. */
+  problems?: readonly { address: ModelAddress; reason: string; package?: string }[];
   projectionRun?: StudioSavedTrainKey;
   /** Writes a term on the port at `address` into the Objective of `projectionRun`'s step; answers with a refusal. */
   relate?: (address: ModelAddress) => Promise<string | undefined>;
@@ -539,7 +540,9 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   const ownNames = projectedLists.map((list) => new Set(list.map(({ id }) => id.split('.').at(-1)!)));
   const projectedNames = new Set([...ownNames[0] ?? []].filter((name) => ownNames.every((names) => names.has(name))));
   /** The project's Problems in the shown Model, the graph's own among them: the list Problems shows. */
-  const modelProblems = [...new Map([...problems ?? [], ...projection.data?.problems ?? []]
+  const packaged = (problems ?? []).filter((item) => item.package != null);
+  const graphProblems = (projection.data?.problems ?? []).filter((item) => !packaged.some(({ address }) => holds(address, item.address)));
+  const modelProblems = [...new Map([...problems ?? [], ...graphProblems]
     .map((item) => [JSON.stringify([addressKey(item.address), item.reason]), item] as const)).values()];
   const addressedProblems = new Map<string, string>();
   for (const item of issue?.address ? [...modelProblems, { address: issue.address, reason: issue.reason }] : modelProblems) {
@@ -1851,7 +1854,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
           }} />
       </div>}
     </div> : null,
-    drawer: model && <Drawer>
+    drawer: model && <Drawer sections={sections}>
       {editTopology && <LibraryList sections={sections} section="model.library" name={studioName('library')} searchName="searchLibrary"
         state={studioReadState('library', registryQuery.data, registryQuery.error, () => { void registryQuery.refetch(); })}
         items={libraryItems} selected={libraryItem?.id} carried={componentCarry}

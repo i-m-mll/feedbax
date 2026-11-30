@@ -612,14 +612,18 @@ class SavedPlanMemo(ProjectPlanMemo):
 
 
 def package_problems(plan: ProjectPlan, packages: PackageAvailability, folder: Path) -> ProjectPlan:
-    """Report each unavailable package once, as a project Problem that the rows needing it point at."""
+    """Report each unavailable package once, as a project Problem that the rows needing it point at.
+
+    A row that needs the package carries no detail of its own: why the package is unavailable is said once, on the
+    project's Problem.
+    """
     reasons: dict[str, str] = {}
     diagnostics = []
     for diagnostic in plan.diagnostics:
         package = declaration_package(diagnostic.missing_key) if diagnostic.missing_key is not None else None
         if package is not None and (reason := packages.unavailable(package, folder)) is not None:
             reasons[package] = reason
-            diagnostic = replace(diagnostic, code=ResolutionCode.MISSING_PACKAGE, detail=reason, package=package)
+            diagnostic = replace(diagnostic, code=ResolutionCode.MISSING_PACKAGE, detail="", package=package)
         diagnostics.append(diagnostic)
     if not reasons:
         return plan

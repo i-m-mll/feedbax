@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { useId, type ReactNode } from 'react';
 import { catalogEntries, useAuthoringCatalog } from '@/api/studioAuthoring';
 import { studioName } from '@/components/activity/studioVocabulary';
 import { CatalogPicker } from '@/components/ui/CatalogPicker';
@@ -35,9 +35,11 @@ export function withMethodLabels(plan: PlanView, project: Project, catalog: Stud
  * The Method of a Synthesize step, chosen among the registered synthesis methods, and the chosen method's settings
  * from its schema. Choosing another method clears the settings, which belong to the method.
  */
-export function SynthesisForm({ step, refusal, onEdit }: {
+export function SynthesisForm({ step, refusal, mark, onEdit }: {
   step: Step;
   refusal?: string;
+  /** The Method's mark when it fails only for want of its package. */
+  mark?: ReactNode;
   /** Saves one change to the step under `name`; absent when the step cannot be edited here. */
   onEdit?: (name: string, patches: ProjectValueEdit[]) => void;
 }) {
@@ -59,7 +61,7 @@ export function SynthesisForm({ step, refusal, onEdit }: {
   return <section aria-label={studioName('definition')} className="grid gap-1">
     <FieldRow label={studioName('method')} labelId={labelId} below={refusal && <p role="alert">{refusal}</p>}>
       <CatalogPicker aria-labelledby={labelId} className="w-full" entries={methods} value={payload.method}
-        disabled={!onEdit}
+        disabled={!onEdit} trailing={mark}
         onChoose={(key) => {
           if (key === payload.method) return;
           onEdit?.(studioName('method'), [

@@ -160,12 +160,6 @@ export function TrialTaskGrid({ view, commit, runs, selected, select }: {
     select={(selection) => select(selectionKey(selection))} edits={gridEdits(shown.task, commit)} />;
 }
 
-/** Whether the window's selection of a task element names an epoch, an End, a repeat, a signal or a cell. */
-export const inGrid = (selected: string | undefined) => {
-  const kind = selectionOf(selected)?.kind;
-  return kind === 'epoch' || kind === 'end' || kind === 'repeat' || kind === 'signal' || kind === 'cell';
-};
-
 /** The Inspector of what is selected in the grid: an epoch with its End, or a signal with its absent value and cell. */
 export function TrialGridInspector({ view, commit, runs, selected, shown: drawn }: {
   view: TrialView; commit?: Commit; runs?: TrialRuns; selected: string; shown?: TrialShown;

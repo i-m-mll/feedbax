@@ -113,7 +113,7 @@ test('wiring a task signal keeps the Inputs order', async ({ page, request }) =>
   const { snapshot, projectPath } = await seedManagedProject(request, await modelPortTypesUnwiredInputs());
   const model = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: 'Model', exact: true });
   const inputs = model.locator('[data-id="@inputs"]');
-  const names = () => inputs.locator('.studio-model-port > span:first-of-type').allTextContents();
+  const names = () => inputs.locator('.studio-model-port [data-port-name]').allTextContents();
 
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();

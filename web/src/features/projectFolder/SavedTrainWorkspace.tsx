@@ -30,21 +30,23 @@ import { X } from 'lucide-react';
 import { Button, IconButton } from '@/components/ui/Button';
 import { editedElement, useChoiceMenu } from '@/components/ui/ChoiceMenu';
 import { Dialog } from '@/components/ui/Dialog';
+import { PackageProblem } from '@/components/ui/FieldProblem';
 import { Select } from '@/components/ui/Select';
 import { TextField } from '@/components/ui/TextField';
 import { humanizeLabel } from '@/components/values/humanizeLabel';
 import type { PipelineCardPresentation } from '@/components/pipeline/pipelineMapLayout';
 import { type PlanRunView, type PlanStepView, type PlanView } from '@/features/pipeline/planView';
+import { FieldRow } from '@/components/ui/FieldRow';
 import { labelOf, nameIn, shownDocuments, variantNames, type ShownDocuments, type VariantNames } from './memberLabels';
 import { Shown, type TextPart } from '@/components/ui/ShownText';
 import {
-  emptyPipelineSelection, selectRun, selectStep, selectSweepValue, selectedRuns, type PipelineSelection, type PipelineSelectionState,
+  emptyPipelineSelection, selectRun, selectStep, selectSweepValue, selectedRuns, type MapWire, type PipelineSelection, type PipelineSelectionState,
 } from '@/features/pipeline/selection';
 import { ProjectWindow, type SlotPinning } from '@/features/projectWindow/ProjectWindow';
 import { ProjectSettingRows } from '@/features/projectWindow/StudioSettings';
 import { useHeldGestures } from '@/features/projectWindow/heldGestures';
 import { StatusMark } from '@/components/ui/StatusMark';
-import { ProblemRow, StudioProblems, problemEntries, type ProblemEntry } from '@/features/projectWindow/StudioProblems';
+import { ProblemRow, StudioProblems, problemEntries, scopedProblems, type ProblemEntry } from '@/features/projectWindow/StudioProblems';
 import { holds } from './model/modelGraph';
 import { bindStudioCommand, commandAttributes, jobAllowsCommand, type StudioCommand } from '@/features/projectWindow/studioCommands';
 import {
@@ -93,7 +95,7 @@ import { settledWindowSelection, useProjectWindowSelection } from './projectWind
 import { planWithRefusal, problemKey, type GestureFailures, type Refusal } from './refusals';
 import { SubjectTask, TrialsEditor, type StepField } from './StudioEvaluateAuthoring';
 import { SelectionRule } from './SelectionRule';
-import { authoredSubset, bindingEdit, connection, exceptionRuleProblem, selectionProblems, stepSelections, subjectAxisEdits, withSubsetTerms } from './selectionEdits';
+import { authoredSubset, bindingEdit, connection, disconnection, exceptionRuleProblem, selectionProblems, stepSelections, subjectAxisEdits, withSubsetTerms } from './selectionEdits';
 import { InputEditor, type InputGesture } from './InputEditor';
 import { SynthesisForm, withMethodLabels } from './SynthesisForm';
 import { documentChoice } from './referenceChoices';
@@ -109,11 +111,10 @@ import {
   jsonPointerPath, prefetchStepForm, StudioStepField, StudioTrainAuthoringForm, SweepFieldItems, useTrainClassFields, useTrainFieldLabels,
 } from './StudioTrainAuthoringForm';
 import {
-  TrialSweepItems, TrialObjectiveInspector, measureAnchor, TrialObjectiveTable, type TrialRuns, TrialTaskForm, TrialTaskInspector, TrialTaskOutline, prefetchTrialAuthoring, useTrialAuthoring,
+  TrialSweepItems, TrialObjectiveInspector, measureAnchor, TrialObjectiveTable, type TrialRuns, TrialTaskForm, TrialTaskOutline, prefetchTrialAuthoring, useTrialAuthoring,
   type TrialChangeScope,
 } from './StudioTrialAuthoring';
-import { inGrid, TrialGridInspector } from './task/trialGrid';
-import { selectedVariable, TrialTaskDocument, TrialVariableInspector, unfedTasks } from './task/trialTask';
+import { TrialTaskDocument, trialTaskInspector, unfedTasks } from './task/trialTask';
 import { documentFamily, fittedModel, useProjectDocuments, type DocumentRole } from './useProjectDocuments';
 import { LoadedModelFacts } from './LoadedModelFacts';
 import { useManagedAnalyze } from './useManagedAnalyze';
@@ -173,7 +174,8 @@ function exceptionPatchTexts(
 
 type WindowPanel = { kind: 'activity' } | {
   kind: 'problems';
-  scope: { step: string; variant: string | null; element?: ModelAddress } | null;
+  /** The step, the Model member of a step, or the unavailable package whose Problems the panel lists; null for all. */
+  scope: { step: string; variant: string | null; element?: ModelAddress } | { package: string } | null;
   opener: HTMLElement | null;
 };
 export interface ProjectWindowCommandScope {
@@ -432,7 +434,9 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     setWindowState((current) => current.focus?.stepId === focusStep && current.focus?.runId === focusRun ? current
       : { ...current, focus: focusStep === undefined || focusRun === undefined ? undefined : { stepId: focusStep, runId: focusRun } });
   }, [focusStep, focusRun, selection.edited, setWindowState]);
-  const singleStep = state.selection?.kind === 'steps' && state.selection.stepIds.length === 1 && state.selection.stepIds[0] === step?.id;
+  /** The step is selected whole: alone, or as the reader of a selected wire, whose editors write its definition. */
+  const singleStep = state.selection?.kind === 'steps' && state.selection.stepIds.length === 1 && state.selection.stepIds[0] === step?.id
+    || !state.selection && !!step && state.wire?.reader === step.id;
   const wholeStep = singleStep && primaryVariant;
   /** The selected values as an edit names them; the runs an optional axis keeps are named by row. */
   const valueTerms = state.selection?.kind === 'values' && !state.selection.terms.some(({ valueIds }) => valueIds.includes(unvalued))
@@ -442,6 +446,21 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     state.selection?.kind === 'values' && state.selection.stepId === step?.id
     ? { axis: valueTerms[0].sweepId, value: valueTerms[0].valueIds[0] } : undefined;
   const canAuthorSweep = (id: string) => primaryVariant && ownDefinition(saved.project, id, true) !== null;
+  /** Why unavailable package `name` cannot be used, which its own Problem says. */
+  function packageReason(name: string) {
+    const problem = shown?.window_map?.problems.find((item) => item.code === 'package_unavailable' && item.package === name);
+    if (!problem) throw new Error(`The plan names no Problem for package ${name}`);
+    return problem.detail;
+  }
+  /** The plan's Problems on a step's Method and training fields, each with the anchor of the field it names. */
+  const stepFieldProblems = (stepId: string) => (shown?.window_map?.problems ?? []).flatMap((problem) => {
+    const target = problem.step === stepId && (problem.variant === null || problem.variant === variant) &&
+      (problem.place?.part === 'method' || problem.place?.part === 'training') ? placeField(problem.place)?.target : undefined;
+    return target ? [{ target, problem }] : [];
+  });
+  /** The mark of a field that needs unavailable package `name`, which reveals the package's own Problem. */
+  const packageMark = (name: string) => <PackageProblem reason={packageReason(name)}
+    onReveal={(opener) => setPanel({ kind: 'problems', scope: { package: name }, opener })} />;
   const authored = step && saved.project.steps?.[step.id];
   const subjectCheckpoint = authored?.kind === 'evaluate' ? exactCheckpoint(authored) : undefined;
   const authoring = step && (primaryVariant && ownDefinition(saved.project, step.id, true) !== null ||
@@ -453,11 +472,10 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     onChooseSweepValue: (sweepId: string, valueId: string, extend: boolean) => {
       selection.select(selectSweepValue(latestState.current, step.id, sweepId, valueId, extend));
     },
-    reasons: new Map((shown?.window_map?.problems ?? []).flatMap((problem) => {
-      const target = problem.step === step.id && (problem.variant === null || problem.variant === variant) &&
-        (problem.place?.part === 'method' || problem.place?.part === 'training') ? placeField(problem.place)?.target : undefined;
-      return target ? [[target, problem.detail] as const] : [];
-    }).reverse()),
+    reasons: new Map(stepFieldProblems(step.id).flatMap(({ target, problem }) => problem.package == null
+      ? [[target, problem.detail] as const] : []).reverse()),
+    marks: new Map(stepFieldProblems(step.id).flatMap(({ target, problem }) => problem.package != null
+      ? [[target, packageMark(problem.package)] as const] : [])),
   } : null;
   const trainLabels = useTrainFieldLabels(editor, step?.kind === 'train' ? step.id : undefined);
   const trainingDocument = step?.kind === 'train' ? trainingDocumentId(step.documentIds) : undefined;
@@ -744,7 +762,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const modelProblems = shown?.window_map?.problems.filter((problem) => placeMember(problem.place) &&
     (problem.step === step?.id || step?.kind === 'evaluate' && placeMember(problem.place)?.document === modelSource) &&
     (problem.variant === null || problem.variant === variant) &&
-    (!problem.row || !namedRun || problem.step !== step?.id || problem.row === namedRun.row));
+    (!problem.row || !namedRun || problem.step !== step?.id || problem.row === namedRun.row))
+    .map((problem) => problem.package != null ? { ...problem, detail: packageReason(problem.package) } : problem);
   const axis = trialSelection && valueTerms?.length === 1 ? valueTerms[0] : undefined;
   const trialScope = trialSelection && (state.selection?.kind === 'steps'
     ? singleStep ? (primaryVariant ? { kind: 'step' } as const : { kind: 'variant', variant: namedRun.variant } as const) : undefined
@@ -851,6 +870,10 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     variantId: variant, evaluation: selectedEvaluation, sceneTrial: trialClock.scene, checkpoints: evaluationReplay.checkpoints,
     namedRun, documentScopes, planCurrent: plans.current, elements, trial: trial.view, valueEditing: !!selectedValue, evaluateScope: evaluateScope || undefined, stored, modelProblems, selectedSweepValues, confirmRunRemoval: runRemoval.confirm, askStore,
     drawerSections,
+    sceneAxes: {
+      shown: windowState.sceneAxes !== false,
+      show: (shown: boolean) => setWindowState(({ sceneAxes: _shown, ...current }) => shown ? current : { ...current, sceneAxes: false }),
+    },
     openModelProblems: (element: ModelAddress, opener: HTMLElement) => {
       const owner = modelProblems?.find((problem) => {
         const member = placeMember(problem.place);
@@ -1053,10 +1076,11 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const problems = shown?.window_map?.problems ?? [];
   const problemSteps = new Set(problems.flatMap((problem) =>
     problem.step && (problem.variant === null || problem.variant === variant) ? [problem.step] : []));
-  const shownProblems = problemScope ? problems.filter((problem) =>
-    problem.step === problemScope.step &&
-    (problem.variant === null || problem.variant === problemScope.variant) &&
-    (!problemScope.element || holdsMember(problemScope.element, problem))) : problems;
+  const shownProblems = problemScope ? scopedProblems(problems, 'package' in problemScope
+    ? (problem) => problem.package === problemScope.package
+    : (problem) => problem.step === problemScope.step &&
+      (problem.variant === null || problem.variant === problemScope.variant) &&
+      (!problemScope.element || holdsMember(problemScope.element, problem))) : problems;
   const problemCount = problemEntries(problems).length;
   function openProjectProblems(opener: HTMLElement | null = null) {
     setPanel({ kind: 'problems', scope: null, opener });
@@ -1325,7 +1349,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const startCheckpoints = startSelections && selectionCheckpoints(startSelections);
   /** An input's drafts belong to the runs they were made on, so its editor is remade for another selection. */
   const inputEditorKey = JSON.stringify([variant, selection.pipeline]);
-  const inputEditor = step && (trainStart && startRole ? <InputEditor key={inputEditorKey} label={studioName('start')} role={startRole}
+  /** The step's Start or Subject input, or, with `only`, that one selection of it alone. */
+  const inputEditorOf = (only?: number) => step && (trainStart && startRole ? <InputEditor key={inputEditorKey} label={studioName('start')} role={startRole} only={only}
     binding={authored?.inputs?.checkpoint} self={step.id} steps={plan.steps} project={saved.project} documents={namedDocuments} picking={elements}
     absent={documentChoice(namedDocuments, 'model', trainStart)} refusal={refusedAt('input')}
     onReveal={(source) => selection.select(selectStep(state, source))}
@@ -1340,7 +1365,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       onSave: (rule) => onCurrentPlan('startTrain')({ ...startSelections[0], checkpoint: storedCheckpointRule(rule) }, 'checkpoint'),
     }}
     onChange={applies ? onCurrentPlan('changeTrainStart') : undefined} />
-    : evaluateInputs && subjectRole ? <InputEditor key={inputEditorKey} label={studioName('subject')} role={subjectRole}
+    : evaluateInputs && subjectRole ? <InputEditor key={inputEditorKey} label={studioName('subject')} role={subjectRole} only={only}
       binding={evaluateInputs.inputs?.subject} self={step.id} steps={plan.steps} project={saved.project} documents={namedDocuments} picking={elements}
       refusal={refusedAt('input')} onReveal={(source) => selection.select(selectStep(state, source))}
       selection={(index, reference) => {
@@ -1373,6 +1398,18 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       }}
       onChange={applies && wholeStep ? onCurrentPlan('changeEvaluateSubject') : undefined} />
       : undefined);
+  const inputEditor = inputEditorOf();
+  /** A selected wire's Inspector: the wire, and what it stores, drawn by the reader's editor for that one selection. */
+  function wireInspector({ source, inputId }: MapWire) {
+    const input = step?.inputs.find(({ id }) => id === inputId);
+    const [role, position] = inputId?.split('.') ?? [];
+    const edits = role !== undefined && (trainStart ? role === 'checkpoint' : evaluateInputs ? role === 'subject' : false);
+    return step && <section aria-label={studioName('wire')} className="grid min-w-0 content-start gap-3 text-sm">
+      <h3 className="min-w-0 break-words font-semibold">{wireLabel({ source, reader: step.id, inputId })}</h3>
+      {edits ? inputEditorOf(position === undefined ? 0 : Number(position))
+        : input && <FieldRow label={input.label}>{inputDetail(input)}</FieldRow>}
+    </section>;
+  }
   const evaluatedSubject = evaluateInputs && evaluateSubject(evaluateInputs);
   const subjectDocuments = evaluatedSubject?.kind === 'document' ? evaluatedSubject : undefined;
   const objectiveRole = stepInputs?.evaluate?.objective;
@@ -1854,6 +1891,25 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       await editor.flush();
     }, refuseStep(target));
   }
+  const wireLabel = ({ source, reader }: MapWire) => studioFormat('wire', { source: stepLabel(source), reader: stepLabel(reader) });
+  /** Removing a wire takes the source's selection out of the reader's input; a wire no input stores cannot be removed. */
+  function disconnectSteps(wire: MapWire) {
+    const removal = wire.inputId !== null && disconnection(saved.project.steps, wire.source, wire.reader, wire.inputId);
+    if (!removal || !applies) return;
+    const files = [{ address: { kind: 'step' as const, id: wire.reader }, patches: removal.edits }];
+    void perform(async (current) => {
+      if (!await runRemoval.confirm(filesRemoval(current.project_id, current.revision, files, editor.signal))) return;
+      editor.editFiles(studioAccessibleName('remove', wireLabel(wire)), files, {
+        reviewedRevision: current.revision, dependencies: removal.reads.map((id) => ({ kind: 'step' as const, id })),
+      });
+      await editor.flush();
+      selection.select(selectStep(latestState.current, wire.reader));
+    }, refuseStep(wire.reader));
+  }
+  const wireCommands = (wire: MapWire) => [bindStudioCommand('modelRemove', () => disconnectSteps(wire), {
+    name: 'remove', subject: wireLabel(wire), instance: JSON.stringify(wire), enabled: applies,
+    reason: wire.inputId === null ? studioReason('unselectedWire', stepLabel(wire.reader)) : undefined,
+  })];
   // Once the saved revision holds the new step, the step is drawn from its document instead of the placeholder.
   const placeholder = adding?.revision === saved.revision ? adding : undefined;
   const mapPlan = useMemo(() => placeholder ? { ...shownPlan, steps: [...shownPlan.steps, {
@@ -1865,11 +1921,15 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       accepts: (source: string, target: string) => !!connection(saved.project.steps, source, target),
       connect: connectSteps,
     } : undefined,
+    wireMenu: wireCommands,
     plan: mapPlan, state, problemSteps, rename: renameStep, onEnterStep: enterStep, stepMenu: stepCommands,
     onSelectionChange: (value: PipelineSelectionState) => {
       setResultAttempt(undefined);
       setProblemReveal(undefined);
       selection.select(value);
+      if (value.wire && windowState.mode !== 'map') {
+        setWindowState((current) => showProjectWindowView({ ...current, inspectorOpen: true }, 'runs', focusSlot));
+      }
     },
     onProblems: (step: string, opener: HTMLButtonElement) => setPanel({ kind: 'problems', scope: { step, variant }, opener }),
     newStepCommand, newSweepCommand, onChooseStep: chooseMapStep, runMenu, axisMenu,
@@ -1942,6 +2002,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     ...(focusedDetail?.commands ?? []),
     // After the focused view's commands, so its own F2 (a Model component's rename) comes first.
     ...(step ? stepCommands(step) : []),
+    ...(state.wire ? wireCommands(state.wire) : []),
     step && selectedRuns(step, state.selection).length > 0 && sets.duplicateRun(step),
     ...analyze.commands,
     ...report.commands,
@@ -2136,7 +2197,6 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
               const selected = term ? undefined : named(document)?.id;
               const picker = pickDocument('task', value.task_document ?? undefined, documentScopes.task);
               const unfed = unfedTasks(value);
-              const variable = selectedVariable(selected);
               const entries = { of: sets.entryTask, selected: step && sets.selectedEntry(step) };
               return {
                 padded: true,
@@ -2152,10 +2212,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                   </FocusedFields>
                   : <TrialTaskForm view={value} commit={commit} />),
                 drawer: <TrialTaskOutline sections={drawerSections} view={value} selected={selected} select={choose(document)} />,
-                inspector: termInspector || (variable ? <TrialVariableInspector view={value} commit={commit} runs={runs} entries={entries} id={variable.id} />
-                  : selected && 'variables' in value.task && inGrid(selected)
-                    ? <TrialGridInspector view={value} commit={commit} runs={runs} selected={selected} shown={trialClock.trial} />
-                    : selected && <TrialTaskInspector view={value} commit={commit} selected={selected} shown={trialClock.trial} />),
+                inspector: termInspector
+                  || trialTaskInspector({ view: value, commit, runs, entries, selected, shown: trialClock.trial }),
               };
             }
             const picker = train ? undefined : pickDocument('objective', value.objective_document ?? undefined, documentScopes.objective);
@@ -2248,7 +2306,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                   onChange: (value) => setMachines((current) => ({ ...current, [step.id]: value })) })}
                 pivotCommand={pivot} pivotActive={pivotActive} sending={runSending}
                 combination={sets.combination(step.id)} />,
-              inspector: <StudioStepInspector plan={plan} step={step} state={state} onReveal={revealRunMention} stepMenu={stepCommands}
+              inspector: state.wire ? wireInspector(state.wire) : <StudioStepInspector plan={plan} step={step} state={state} onReveal={revealRunMention} stepMenu={stepCommands}
                 onChooseStep={(stepId) => selection.select(selectStep(state, stepId))}
                 revealed={fieldReveal?.view === 'runs'
                   ? { name: fieldReveal.name, place: fieldReveal.place, detail: fieldReveal.reason, problem: fieldReveal.problem } : undefined}
@@ -2261,6 +2319,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                     onFocused={() => setFieldFocus(undefined)}>
                     {authored?.kind === 'train' && ownFields}
                     {authored?.kind === 'synthesize' && <SynthesisForm key={step.id} step={authored} refusal={refusedAt('method')}
+                      mark={stepFieldProblems(step.id).flatMap(({ target, problem }) =>
+                        target === '/method' && problem.package != null ? [packageMark(problem.package)] : [])[0]}
                       onEdit={applies && wholeStep ? onCurrentPlan('editSynthesis') : undefined} />}
                     {inputEditor}
                     {subjectDocuments && <SubjectTask task={subjectDocuments.task} project={saved.project} documents={namedDocuments}

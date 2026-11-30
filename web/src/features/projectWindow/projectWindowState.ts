@@ -41,6 +41,8 @@ export interface ProjectWindowState {
   secondaryWidth: number;
   modelPaths?: Partial<Record<ProjectWindowSlot, { document: string; path: string[] }>>;
   sections?: Partial<Record<ProjectWindowSection, boolean>>;
+  /** The share of its drawer's height each section keeps once a boundary in that drawer has been dragged. */
+  sectionShares?: Partial<Record<ProjectWindowSection, number>>;
   /** The pinned slots of a split. */
   pins?: Partial<Record<ProjectWindowSlot, SlotPin>>;
   /** The selected step, which the window opens on when no run is in focus. */
@@ -49,6 +51,8 @@ export interface ProjectWindowState {
   focus?: RunAddress;
   /** The clock's picked trial, the seed and count it samples with, and whether its shelf is open. */
   clock?: TrialClock;
+  /** Present when the Scene's axes are hidden; they are drawn by default. */
+  sceneAxes?: false;
 }
 
 /** A drawer section, named by its view. */
@@ -56,6 +60,18 @@ export type ProjectWindowSection = `${ProjectWindowView}.${string}`;
 
 export function sectionOpen(state: ProjectWindowState, section: ProjectWindowSection, initially = true) {
   return state.sections?.[section] ?? initially;
+}
+
+/** `state` keeping the given shares, and forgetting those given as `undefined`. */
+export function withSectionShares(
+  state: ProjectWindowState, change: Readonly<Partial<Record<ProjectWindowSection, number | undefined>>>,
+): ProjectWindowState {
+  const sectionShares = { ...state.sectionShares };
+  for (const [section, share] of Object.entries(change) as [ProjectWindowSection, number | undefined][]) {
+    if (share === undefined) delete sectionShares[section];
+    else sectionShares[section] = share;
+  }
+  return { ...state, sectionShares };
 }
 
 export function withSectionOpen(state: ProjectWindowState, section: ProjectWindowSection, open: boolean): ProjectWindowState {
@@ -150,6 +166,10 @@ function windowArrangement(value: unknown): ProjectWindowState {
   for (const [key, open] of Object.entries(prefs.sections ?? {})) {
     if (typeof open === 'boolean' && isView(key.split('.')[0])) sections[key as ProjectWindowSection] = open;
   }
+  const sectionShares: NonNullable<ProjectWindowState['sectionShares']> = {};
+  for (const [key, share] of Object.entries(prefs.sectionShares ?? {})) {
+    if (typeof share === 'number' && share > 0 && share <= 1 && isView(key.split('.')[0])) sectionShares[key as ProjectWindowSection] = share;
+  }
   const pins: NonNullable<ProjectWindowState['pins']> = {};
   for (const slot of secondaryView ? ['primary', 'secondary'] as const : []) {
     const pin = prefs.pins?.[slot];
@@ -175,10 +195,12 @@ function windowArrangement(value: unknown): ProjectWindowState {
     secondaryWidth: preferredSize('secondaryWidth'),
     modelPaths,
     sections,
+    ...(Object.keys(sectionShares).length && { sectionShares }),
     pins,
     ...(typeof prefs.stepId === 'string' && { stepId: prefs.stepId }),
     ...(focus && { focus }),
     ...(clock && { clock }),
+    ...(prefs.sceneAxes === false && { sceneAxes: false }),
   };
 }
 

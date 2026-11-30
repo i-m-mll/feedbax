@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { newestRead } from '@/api/queryClient';
 import { isRefusal } from '@/api/request';
@@ -57,6 +57,8 @@ interface Props {
   readonly omitted?: readonly string[];
   /** The reasons of the plan's Problems placed on the step's fields, by the anchor of the field each names. */
   readonly reasons?: ReadonlyMap<string, string>;
+  /** The marks of the fields that fail only for want of a package, by the anchor of each field. */
+  readonly marks?: ReadonlyMap<string, ReactNode>;
 }
 
 const settingsPrefix = '/settings';
@@ -442,8 +444,8 @@ export function StudioTrainAuthoringForm(props: Props) {
         {methodField && <div data-field={methodField.id} className="contents"><FieldRow label={methodField.label} labelId={methodLabel}
           below={(methodReason ?? props.reasons?.get('/method')) && <p role="alert">{methodReason ?? props.reasons?.get('/method')}</p>}>
           <CatalogPicker aria-labelledby={methodLabel} aria-describedby={methodChange ? methodChangeId : undefined} className="w-full" entries={methods}
-            trailing={methodChange && <FieldChange change={methodChange} id={methodChangeId}
-              onReset={() => { void methodChange!.reset!().then((refusal) => setMethodReason(reasonOf(refusal))); }} />}
+            trailing={<>{props.marks?.get('/method')}{methodChange && <FieldChange change={methodChange} id={methodChangeId}
+              onReset={() => { void methodChange!.reset!().then((refusal) => setMethodReason(reasonOf(refusal))); }} />}</>}
             value={typeof methodField.value === 'string' && !isMixed('/method') ? methodField.value : null}
             placeholder={isMixed('/method') ? studioName('mixed') : undefined}
             disabled={!editable || !methodField.control}

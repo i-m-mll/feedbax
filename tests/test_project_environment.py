@@ -38,6 +38,9 @@ def test_a_package_the_project_cannot_load_is_one_problem_and_its_runs_cannot_ru
     unavailable = [problem for problem in problems if problem["code"] == "package_unavailable"]
     assert [problem["package"] for problem in unavailable] == ["environment_fixture"]
     assert unavailable[0]["step"] is None
+    assert {problem["detail"] for problem in problems if problem["code"] == "missing_package"} == {""}, (
+        "a run needing the package repeats why it is unavailable"
+    )
     assert {problem["step"] for problem in problems if problem["code"] == "missing_package"} == {"analysis-0", "analysis-1"}
     assert {problem["step"] for problem in problems if problem.get("package") is None} == {"analysis-2"}, (
         "a misspelled key of a loaded package stays a Problem of its own step"
@@ -69,7 +72,11 @@ def test_an_authored_model_with_a_component_it_cannot_load_is_the_same_one_probl
     assert [(problem["code"], problem["package"]) for problem in problems if problem["step"] is None] == [
         ("package_unavailable", "environment_fixture"),
     ]
-    assert {problem["code"] for problem in problems if problem["step"] == "rollout"} == {"missing_package"}
+    (component,) = [problem for problem in problems if problem["step"] == "rollout"]
+    assert component["code"] == "missing_package"
+    assert component["place"]["member"]["element"] == {"kind": "component", "id": "readout"}, (
+        "the Problem is not on the component its Model view marks"
+    )
     assert {row["status"] for row in plan["window_map"]["rows"]} == {"cannot_run"}
 
 
@@ -83,7 +90,9 @@ def test_a_project_without_an_environment_is_told_so(host, tmp_path, monkeypatch
     )) as client:
         problems = _window_map(client, ProjectFolderLocation.selected(folder).project_id)["window_map"]["problems"]
     (unavailable,) = [problem for problem in problems if problem["code"] == "package_unavailable"]
-    assert "pyproject.toml" in unavailable["detail"] and str(folder) in unavailable["detail"]
+    assert folder.name in unavailable["detail"] and str(folder.parent) not in unavailable["detail"], (
+        "the project is named by its folder, not by a path"
+    )
     assert not (tmp_path / "projects").exists(), "opening a folder in place copies nothing under the projects root"
 
 

@@ -104,7 +104,7 @@ function unresolvedChoice(spelling: string): ReferenceChoice {
  * Checkpoint. Add makes an empty row, and nothing is written until its step is chosen.
  */
 export function InputEditor({ label, role, binding, self, steps, project, documents, outputs = [], absent, picking, refusal, selection,
-  checkpoint, onReveal, onChange }: {
+  checkpoint, only, onReveal, onChange }: {
   label: string;
   role: InputRole;
   binding: InputBinding | null | undefined;
@@ -122,6 +122,8 @@ export function InputEditor({ label, role, binding, self, steps, project, docume
   refusal?: string;
   selection?: (index: number, reference: StepReference) => SelectionParts;
   checkpoint?: CheckpointControl;
+  /** Draw selection `only` alone, as what a wire stores: its Checkpoint and Runs, with no picker. */
+  only?: number;
   /** Selects a step a blocked selection links to. */
   onReveal?: (step: string) => void;
   onChange?: (gesture: InputGesture) => void;
@@ -214,6 +216,17 @@ export function InputEditor({ label, role, binding, self, steps, project, docume
   /** A refusal with no picker to land on: the input's own, at its label's end. */
   const unplaced = !rows.length && !adding && refusal !== undefined;
   const removable = (count: number) => onChange && (role.gathers ? count > 1 : !role.required && !absent);
+  if (only !== undefined) {
+    const rule = rules.find(({ selections: covered }) => covered.includes(only));
+    const blockedBy = parts[only]?.problems?.blockedBy;
+    return <div data-field="input" className="contents"><FieldRow label={label} labelId={labelId}>
+      <div className="grid min-w-0 gap-1">
+        {blockedBy?.length ? <BlockedMark blockedBy={blockedBy} steps={steps} onReveal={onReveal} /> : null}
+        {rule && checkpointEditor(rule)}
+        {parts[only]?.runs}
+      </div>
+    </FieldRow></div>;
+  }
   return <div data-field="input" className="contents"><FieldRow label={label} labelId={labelId}
     actions={(unplaced || addable) && <>
       {unplaced && <FieldProblem reason={refusal} id={`${labelId}-problem`} />}

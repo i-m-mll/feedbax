@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { SubsetTermsSchema, type Step } from '@/generated/studioContracts';
-import { changedSelections, connection, withSubsetTerms } from './selectionEdits';
+import { changedSelections, connection, disconnection, withSubsetTerms } from './selectionEdits';
 
 const train: Step = { kind: 'train', base: { inline: {} } } as unknown as Step;
 const evaluate = (subject: unknown): Step => ({ kind: 'evaluate', base: { inline: {} }, inputs: { subject } }) as unknown as Step;
@@ -52,4 +52,20 @@ it('omits an unconstrained selection and rejects explicitly empty clauses', () =
   expect(SubsetTermsSchema.safeParse({}).success).toBe(true);
   expect(SubsetTermsSchema.safeParse({ clauses: [] }).success).toBe(false);
   expect(SubsetTermsSchema.safeParse({ clauses: [{}] }).success).toBe(false);
+});
+
+it('removes the wire of the one selection it draws, unbinding an input it was the only selection of', () => {
+  const steps = {
+    a: train, b: train,
+    both: evaluate([{ step: 'a', checkpoint: 'last' }, { step: 'b', checkpoint: { at: 3 } }]),
+    one: evaluate({ step: 'a', checkpoint: 'last' }),
+  };
+  expect(disconnection(steps, 'b', 'both', 'subject.1')?.edits).toEqual([
+    { op: 'replace', path: '/inputs/subject', value: { step: 'a', checkpoint: 'last' } },
+  ]);
+  expect(disconnection(steps, 'a', 'both', 'subject.0')?.edits).toEqual([
+    { op: 'replace', path: '/inputs/subject', value: { step: 'b', checkpoint: { at: 3 } } },
+  ]);
+  expect(disconnection(steps, 'a', 'one', 'subject')?.edits).toEqual([{ op: 'remove', path: '/inputs/subject' }]);
+  expect(disconnection(steps, 'a', 'both', 'subject.1')).toBeUndefined();
 });

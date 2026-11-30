@@ -12,7 +12,8 @@ const primaryModel = (page: Page) => page.locator('[data-slot="primary"]').getBy
 
 // Catches a wire or port listed among the components (or a composite's interior split out of its row), a delay's start
 // value drawn as a second wire while nothing selects it, across its stub when selected, or as a line beside the wire that
-// already runs from it (or with neither stub nor line), and port types drawn on every port with no way to show them.
+// already runs from it (or with neither stub nor line), port types drawn on every port with no way to show them, and a
+// hover-only item that sits between a port's symbol and its title or shifts the row when it appears.
 test('the Outline groups the root graph, a start value is a stub until selected, and types show on hover or by Types', async ({ page, request }) => {
   const { snapshot } = await seedManagedProject(request, await modelViewDelayStart());
   const model = primaryModel(page);
@@ -51,8 +52,14 @@ test('the Outline groups the root graph, a start value is a stub until selected,
   const other = model.locator('[data-id="@inputs"] .studio-model-port').first();
   await expect(port.locator('.studio-model-port-type')).toHaveText(/\S/);
   expect(await opacity(port.locator('.studio-model-port-type'))).toBe(0);
+  const boxes = () => Promise.all(['.react-flow__handle', '[data-port-name]', '.studio-model-port-type']
+    .map((selector) => port.locator(selector).boundingBox().then((box) => box!)));
+  const [handle, name, type] = await boxes();
+  const outward = (box: { x: number }) => Math.abs(box.x - handle.x);
+  expect(outward(type)).toBeGreaterThan(outward(name));
   await port.hover();
   await expect.poll(() => opacity(port.locator('.studio-model-port-type'))).toBe(1);
+  expect((await boxes())[1]).toEqual(name);
   expect(await opacity(other.locator('.studio-model-port-type'))).toBe(0);
   const types = model.getByRole('button', { name: 'Types', exact: true });
   await types.click();

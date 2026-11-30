@@ -408,6 +408,14 @@ def observe_history(home: Path, project: str, revision: str):
     return output
 
 
+def package_method_files():
+    """The ordinary Train, its method from a package the project's environment does not hold."""
+    files = ordinary_files("2")
+    (step,) = [file for file in files if file["kind"] == "step"]
+    step["step"]["base"]["inline"]["method"] = "absent_package.method"
+    return files
+
+
 def run_saved_cli(home: str, folder_name: str, label: str) -> None:
     paths = AppPaths.resolve(instance_root=Path(home))
     paths.configure_studio(desktop=False)
@@ -420,6 +428,7 @@ ACTIONS = {
     "ordinary-files": FileSeed(ordinary_files, cases=(("2",), ("2", "0.001", "0.01"))),
     "delayed-reaches-files": FileSeed(lambda: ordinary_files("2", scenario="delayed-reaches")),
     "hold-campaign-files": FileSeed(hold_campaign_files),
+    "package-method-files": FileSeed(package_method_files),
     "hold-campaign-archive": NonSeed(hold_campaign_archive, "returns a model archive to Load, not authored content"),
     "loaded-check-files": FileSeed(lambda: [loaded_check_file()]),
     "mass-range-files": FileSeed(mass_range_files, cases=(("1.000123456789", "2.000987654321", "3"),)),

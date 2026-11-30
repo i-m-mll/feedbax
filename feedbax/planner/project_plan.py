@@ -1875,8 +1875,8 @@ def _synthesis_request(
     )
 
 
-def _unregistered_component(payload: Payload, components: ComponentRegistry) -> tuple[str, str] | None:
-    """The dotted payload path and type of the first leaf component of the row's Model that no package registers."""
+def _unregistered_component(payload: Payload, components: ComponentRegistry) -> _Unregistered | None:
+    """The first leaf component of the row's Model that no package registers."""
     slot = trial_model_path(payload)
     model = payload.get(slot[0])
     if len(slot) == 2:
@@ -1884,12 +1884,19 @@ def _unregistered_component(payload: Payload, components: ComponentRegistry) -> 
     return _unregistered_leaf(model, slot, components)
 
 
-def _unregistered_leaf(
-    model: object, slot: tuple[str, ...], components: ComponentRegistry,
-) -> tuple[str, str] | None:
-    """The dotted path, under ``slot``, and type of the first leaf component of ``model`` that no package registers."""
+@dataclass(frozen=True)
+class _Unregistered:
+    """A leaf component no package registers: its dotted payload path, its member of the Model, and its type."""
 
-    def walk(owner: object, at: tuple[str, ...]) -> tuple[str, str] | None:
+    path: str
+    address: ModelAddress
+    type_key: str
+
+
+def _unregistered_leaf(model: object, slot: tuple[str, ...], components: ComponentRegistry) -> _Unregistered | None:
+    """The first leaf component of ``model``, at ``slot`` of the payload, that no package registers."""
+
+    def walk(owner: object, at: tuple[str, ...]) -> _Unregistered | None:
         interior = owner.get("interior") if isinstance(owner, dict) else None
         members = interior.get("components") if isinstance(interior, dict) else None
         for name, component in (members.items() if isinstance(members, dict) else ()):
@@ -1898,7 +1905,7 @@ def _unregistered_leaf(
                 continue
             if component.get("kind") == "leaf":
                 if isinstance(type_key := component.get("type"), str) and components.get(type_key) is None:
-                    return ".".join(here), type_key
+                    return _Unregistered(".".join(here), ModelAddress.at_stored_path(here[len(slot):]), type_key)
             elif (found := walk(component, here)) is not None:
                 return found
         return None
@@ -1930,12 +1937,12 @@ def _encode_row(
     if components is not None and kind in ("train", "synthesize") and (
         unregistered := _unregistered_component(payload, components)
     ) is not None:
-        path, type_key = unregistered
-        place = f"payload.{path}"
+        place = f"payload.{unregistered.path}"
         document, document_path = _payload_document(place, document_ids, document_pointers)
         return _LoweredRow(None, (ProjectDiagnostic(
-            ResolutionCode.INVALID_PAYLOAD, place, missing_declaration("component", type_key), key.step,
-            row=key.row, variant=key.variant, document=document, document_path=document_path, missing_key=type_key,
+            ResolutionCode.INVALID_PAYLOAD, place, missing_declaration("component", unregistered.type_key), key.step,
+            row=key.row, variant=key.variant, document=document, document_path=document_path,
+            model_address=unregistered.address, missing_key=unregistered.type_key,
         ),), lowering_stamp)
     checkpoint_problem = None
     metric_names = frozenset()
@@ -3880,12 +3887,11 @@ class _Compiler:
             else:
                 assert isinstance(subject_ref, InitialModelReference)
                 if (unregistered := _unregistered_leaf(subject_document.payload, ("inputs", "subject"), components)):
-                    place, type_key = unregistered
-                    document, document_path = _payload_document(place, document_ids, {})
+                    document, document_path = _payload_document(unregistered.path, document_ids, {})
                     return _LoweredRow(None, (ProjectDiagnostic(
-                        ResolutionCode.INVALID_PAYLOAD, place, missing_declaration("component", type_key), key.step,
-                        row=key.row, variant=key.variant, document=document, document_path=document_path,
-                        missing_key=type_key,
+                        ResolutionCode.INVALID_PAYLOAD, unregistered.path, missing_declaration("component", unregistered.type_key),
+                        key.step, row=key.row, variant=key.variant, document=document, document_path=document_path,
+                        model_address=unregistered.address, missing_key=unregistered.type_key,
                     ),)), {}
                 source = self.initial_model_source(subject_ref, subject_document, differences)
                 model = source.document

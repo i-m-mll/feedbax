@@ -123,7 +123,7 @@ test('renaming a Task signal updates its readers and keeps the Train request', {
 
   await page.getByRole('tab', { name: 'Model', exact: true }).click();
   const inputs = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: 'Model', exact: true })
-    .locator('[data-id="@inputs"] .studio-model-port > span:first-of-type');
+    .locator('[data-id="@inputs"] .studio-model-port [data-port-name]');
   await expect(inputs.filter({ hasText: /^aim$/ })).toHaveCount(1);
   await expect(inputs.filter({ hasText: /^target_pos$/ })).toHaveCount(0);
   expect(await requestId()).toBe(before);

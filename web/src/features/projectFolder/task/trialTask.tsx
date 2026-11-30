@@ -11,16 +11,22 @@ import { authoredPointer } from '../authoredEdits';
 import { freshKey, hasMember } from '../memberKeys';
 import { addressKey } from '../model/modelGraph';
 import {
-  changedAt, initializesAnchor, startAnchor, trialField, variableAnchor, type Commit, type TrialRuns, type TrialView,
+  changedAt, initializesAnchor, startAnchor, trialField, TrialTaskInspector, variableAnchor, type Commit, type OutlineSelection,
+  type TrialRuns, type TrialView,
 } from '../StudioTrialAuthoring';
 import { taskVariableName } from './setEntries';
 import { VariableInspector } from './TaskInspector';
-import { TrialTaskGrid } from './trialGrid';
+import { TrialGridInspector, TrialTaskGrid } from './trialGrid';
+import type { TrialShown } from './trialSample';
 import { TaskVariables, type VariableEdits } from './TaskVariables';
 import { TaskDocumentBody } from './TaskView';
 import type { StudioCommand } from '@/features/projectWindow/studioCommands';
 import type { StudioSetEntryParts, WeightPart } from '@/generated/studioContracts';
-import type { EntryTask, ModelStart, SetEntryWeight, TaskSelection, TaskSetVariable, TaskVariable, UnstartedValue, VariableInitializes } from './taskModel';
+import type { ReactNode } from 'react';
+import {
+  selectionOf, type EntryTask, type ModelStart, type SetEntryWeight, type TaskSelection, type TaskSetVariable, type TaskVariable,
+  type UnstartedValue, type VariableInitializes,
+} from './taskModel';
 
 const sameType = (a: ValueType, b: ValueType) => studioValueType(a) === studioValueType(b);
 
@@ -254,13 +260,40 @@ function setVariables(view: TrialView, setName: (set: string) => string, weigh?:
   });
 }
 
-/** The selected variable, from the window's selection of a task element (`variable:<id>`). */
-export const selectedVariable = (selected: string | undefined): TaskSelection | undefined =>
-  selected?.startsWith('variable:') ? { kind: 'variable', id: selected.slice('variable:'.length) } : undefined;
-
 /** The selected row of Variables: a variable, or a Set entry (`entry:<key>`). */
-const selectedRow = (selected: string | undefined): TaskSelection | undefined =>
-  selected?.startsWith('entry:') ? { kind: 'entry', id: selected.slice('entry:'.length) } : selectedVariable(selected);
+const selectedRow = (selected: string | undefined): TaskSelection | undefined => {
+  const selection = selectionOf(selected);
+  return selection?.kind === 'variable' || selection?.kind === 'entry' ? selection : undefined;
+};
+
+/** What the window selects in a trial step's Task view: an element of its document, or what its drawer's outline lists. */
+function trialTaskSelection(selected: string | undefined): TaskSelection | OutlineSelection | undefined {
+  const at = selected?.indexOf(':') ?? -1;
+  if (!selected || at < 0) return undefined;
+  const kind = selected.slice(0, at);
+  return kind === 'trial' || kind === 'input' ? { kind, id: selected.slice(at + 1) } : selectionOf(selected);
+}
+
+/**
+ * The Inspector of what is selected in a trial step's Task view. A selection without an Inspector of its own, a Set
+ * entry, has none, as with nothing selected.
+ */
+export function trialTaskInspector({ view, commit, runs, entries, selected, shown }: {
+  view: TrialView; commit?: Commit; runs?: TrialRuns; entries?: TaskEntries; selected: string | undefined; shown?: TrialShown;
+}): ReactNode {
+  const selection = trialTaskSelection(selected);
+  if (!selection) return undefined;
+  switch (selection.kind) {
+    case 'variable': return <TrialVariableInspector view={view} commit={commit} runs={runs} entries={entries} id={selection.id} />;
+    case 'entry': return undefined;
+    case 'epoch': case 'end': case 'signal': case 'repeat': case 'cell':
+      if ('variables' in view.task) return <TrialGridInspector view={view} commit={commit} runs={runs} selected={selected!} shown={shown} />;
+      return selection.kind === 'epoch' || selection.kind === 'signal'
+        ? <TrialTaskInspector view={view} commit={commit} selected={{ kind: selection.kind, id: selection.id }} shown={shown} /> : undefined;
+    case 'trial': case 'input': return <TrialTaskInspector view={view} commit={commit} selected={selection} shown={shown} />;
+    default: return selection satisfies never;
+  }
+}
 
 /** The Task view of a task document: Variables, and the grid of epochs and signals. */
 export function TrialTaskDocument({ view, commit, runs, entries, selected, select, drawn, setName, toSweep, weigh }: {

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { PlanView } from '@/features/pipeline/planView';
 import { renamedSavedRunId } from './projectWindowPlan';
 import {
-  emptyPipelineSelection, selectStep, selectSweepGroup, type PipelineSelectionState,
+  emptyPipelineSelection, selectStep, selectSweepGroup, type MapWire, type PipelineSelectionState,
 } from '@/features/pipeline/selection';
 
 interface SelectionEntry {
@@ -13,12 +13,12 @@ interface SelectionEntry {
 
 function subject(pipeline: PipelineSelectionState, current: string | null) {
   const selection = pipeline.selection;
-  if (!selection) return null;
+  if (!selection) return pipeline.wire?.reader ?? null;
   if (selection.kind !== 'steps') return selection.stepId;
   return current && selection.stepIds.includes(current) ? current : selection.stepIds.at(-1) ?? null;
 }
 
-function renamedSelection({ selection, focus }: PipelineSelectionState, from: string, to: string): PipelineSelectionState {
+function renamedSelection({ selection, focus, wire }: PipelineSelectionState, from: string, to: string): PipelineSelectionState {
   const step = (id: string) => id === from ? to : id;
   const run = (stepId: string, id: string) => stepId === from ? renamedSavedRunId(id, to) : id;
   return {
@@ -28,12 +28,20 @@ function renamedSelection({ selection, focus }: PipelineSelectionState, from: st
           ? { ...selection, stepId: step(selection.stepId), runIds: selection.runIds.map((id) => run(selection.stepId, id)) }
           : { ...selection, stepId: step(selection.stepId) },
     focus: focus && { stepId: step(focus.stepId), runId: run(focus.stepId, focus.runId) },
+    ...wire && { wire: { ...wire, source: step(wire.source), reader: step(wire.reader) } },
   };
+}
+
+/** Whether the plan still has `wire`: the reader's input selects the source, or, for no input, the plan draws it. */
+function drawsWire(plan: PlanView, { source, reader, inputId }: MapWire) {
+  if (inputId === null) return plan.edges.some(({ from, to }) => from.stepId === source && to.stepId === reader);
+  return !!plan.steps.find(({ id }) => id === reader)?.inputs.some(({ id, sourceStepId }) => id === inputId && sourceStepId === source);
 }
 
 export function settledWindowSelection(plan: PlanView, state: PipelineSelectionState): PipelineSelectionState {
   const selection = state.selection;
-  if (!selection) return state;
+  if (!selection) return !state.wire || drawsWire(plan, state.wire) ? state
+    : plan.steps.some(({ id }) => id === state.wire!.reader) ? selectStep(state, state.wire.reader) : emptyPipelineSelection;
   if (selection.kind === 'steps') {
     const stepIds = selection.stepIds.filter((id) => plan.steps.some((step) => step.id === id));
     if (stepIds.length === selection.stepIds.length) return state;

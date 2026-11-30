@@ -1,7 +1,7 @@
 import type { StudioRegionIssue } from '@/components/activity/StudioRegion';
 import type { ElementAddress } from '@/features/projectWindow/elementSelection';
 import type { Marker, TrialAnchorPlace, TrialSignalPlace, TrialVariablePlace } from '@/generated/studioContracts';
-import type { ScenePoint } from './planarProjection';
+import type { SceneBounds, ScenePoint } from './planarProjection';
 
 /** A class of element the Scene draws, in Layers' order; Layers shows or hides each. */
 export const sceneLayers = ['bodies', 'joints', 'muscles', 'variables', 'signals'] as const;
@@ -146,9 +146,24 @@ export function sceneElements(scene: Scene) {
 /** What a press on the Scene does: select an element, or relate places into an Objective term. */
 export type SceneTool = 'select' | 'relate';
 
+/**
+ * How the Scene is drawn in its slot. Its fit draws the world point `at` at the slot point `to`, measured from the
+ * slot's top-left, at `scale` pixels per meter; `zoom` scales about `at` and `pan` moves from there. A camera without
+ * a fit is fitted to the Scene and its slot when next drawn, and keeps that fit when the slot changes size; one not
+ * zoomed or panned is fitted again when the extent of what it draws changes.
+ */
 export interface SceneCamera {
   zoom: number;
   pan: { x: number; y: number };
+  fit?: SceneFit;
+}
+
+export interface SceneFit {
+  scale: number;
+  at: ScenePoint;
+  to: ScenePoint;
+  /** The extent fitted. */
+  bounds: SceneBounds;
 }
 
 export const fittedCamera: SceneCamera = { zoom: 1, pan: { x: 0, y: 0 } };

@@ -322,6 +322,9 @@ function outlineReasons(view: StudioTrialAuthoring) {
 
 const outlineKinds = { variables: 'variable', epochs: 'epoch', signals: 'signal', validationTrials: 'trial', modelInputs: 'input' } as const;
 
+/** A signal, an epoch, a validation trial or a Model input the drawer's outline selects. */
+export type OutlineSelection = { readonly kind: Exclude<(typeof outlineKinds)[OutlineGroup], 'variable'>; readonly id: string };
+
 /**
  * The drawer's Outline of the Task: a task document's variables, epochs and signals, or a Python task's signals, and
  * the Model's inputs, each with its status mark. Selecting one selects it (`<kind>:<id>`).
@@ -361,12 +364,9 @@ export function TrialTaskOutline({ sections, view, selected, select }: {
  * The Inspector of a signal, an epoch or a Model input the drawer or the shelf selects; a signal, with a trial or a
  * batch drawn, shows its plot over that trial or its median and percentile bands over the batch.
  */
-export function TrialTaskInspector({ view, commit, selected, shown }: {
-  view: TrialView; commit?: Commit; selected?: string; shown?: TrialShown;
+export function TrialTaskInspector({ view, commit, selected: { kind, id: key }, shown }: {
+  view: TrialView; commit?: Commit; selected: OutlineSelection; shown?: TrialShown;
 }) {
-  if (!selected) return null;
-  const [kind, ...rest] = selected.split(':');
-  const key = rest.join(':');
   if (kind === 'signal') {
     const value = view.signals.find(({ id }) => id === key);
     const record = shown?.kind === 'one' ? shown.record : undefined;
@@ -385,7 +385,6 @@ export function TrialTaskInspector({ view, commit, selected, shown }: {
     return epoch ? <Inspector name={epoch.name} type={studioName('epochs')} /> : null;
   }
   if (kind === 'trial') return <ValidationTrialInspector view={view} commit={commit} id={key} />;
-  if (kind !== 'input') return null;
   const input = view.inputs.find(({ id }) => id === key);
   if (!input) return null;
   return <Inspector name={input.name} type={studioName('modelInputs')}>

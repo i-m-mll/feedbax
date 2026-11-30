@@ -2,6 +2,7 @@ import { useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, t
 import { AudioWaveform, Boxes, Circle, Layers, MousePointer2, RectangleHorizontal, Spline, Variable, Waypoints } from 'lucide-react';
 import { commandAttributes, type StudioCommand } from '@/features/projectWindow/studioCommands';
 import { IconButton } from '@/components/ui/Button';
+import { Checkbox } from '@/components/ui/Checkbox';
 import { FieldRow } from '@/components/ui/FieldRow';
 import { Inspector } from '@/components/ui/Inspector';
 import { StatusMark } from '@/components/ui/StatusMark';
@@ -16,10 +17,10 @@ import { Select } from '@/components/ui/Select';
 import { StudioRegion, StudioRegionBoundary } from '@/components/activity/StudioRegion';
 import { studioAccessibleName, studioName, studioUnit } from '@/components/activity/studioVocabulary';
 import { useElementSize } from '@/hooks/useElementSize';
-import { WORKSPACE_SVG_HEIGHT, WORKSPACE_SVG_WIDTH, fitScale, niceScaleLength, sceneBounds, shapePoints, type ScenePoint } from './planarProjection';
+import { WORKSPACE_SVG_HEIGHT, WORKSPACE_SVG_WIDTH, fitScale, niceScaleLength, sceneBounds, shapePoints, type SceneBounds, type ScenePoint } from './planarProjection';
 import {
   fittedCamera, markMarkers, sceneElements, sceneLayers, zoomScene,
-  type Scene, type SceneCamera, type SceneElement, type SceneEnd, type SceneEndPlace, type SceneLayer, type SceneMark, type SceneShape,
+  type Scene, type SceneCamera, type SceneElement, type SceneFit, type SceneEnd, type SceneEndPlace, type SceneLayer, type SceneMark, type SceneShape,
   type SceneTool, type SceneView,
 } from './sceneView';
 
@@ -142,6 +143,8 @@ type SceneDrawingProps = SceneSelection & {
   onRelate?: SceneRelate;
   /** The term whose relations are drawn heavier. */
   selectedTerm?: string;
+  /** Whether the lines x = 0 and y = 0 are drawn. */
+  axes: boolean;
 };
 
 /** A Relate drag: the end it started at, where the pointer is, and the end it is over. */
@@ -155,10 +158,12 @@ interface RelateDrag {
 /** How near, in canvas units, the pointer must be to a place for a drag to end at it. */
 const endReach = 12;
 
+const sameBounds = (left: SceneBounds, right: SceneBounds) =>
+  [...left.min, ...left.max].every((value, index) => value === [...right.min, ...right.max][index]);
+
 function SceneDrawingCanvas({
-  scene, camera, onCameraChange, hiddenLayers, selected, onSelect, fitToSlot = false, tool = 'select', onRelate, selectedTerm,
+  scene, camera, onCameraChange, hiddenLayers, selected, onSelect, fitToSlot = false, tool = 'select', onRelate, selectedTerm, axes,
 }: SceneDrawingProps & { scene: Scene }) {
-  const gridId = useId();
   const { ref: canvas, width, height } = useElementSize<SVGSVGElement>(fitToSlot);
   const viewportWidth = fitToSlot && width > 0 ? width : WORKSPACE_SVG_WIDTH;
   const viewportHeight = fitToSlot && height > 0 ? height : WORKSPACE_SVG_HEIGHT;
@@ -169,22 +174,26 @@ function SceneDrawingCanvas({
     ...scene.tracks.flatMap((track) => track.points),
     ...scene.means.flatMap((path) => [...path.lower, ...path.upper]),
   ]), [scene]);
-  const fit = fitScale(bounds, viewportWidth, viewportHeight);
-  const autoFit = !fitToSlot || camera === fittedCamera;
-  const navigatedFit = useRef<number>(undefined);
+  const measured = !fitToSlot || (width > 0 && height > 0);
+  const unmoved = camera.zoom === fittedCamera.zoom && camera.pan.x === 0 && camera.pan.y === 0;
+  const refit = !camera.fit || unmoved && !sameBounds(camera.fit.bounds, bounds);
+  const fit: SceneFit = !refit && camera.fit ? camera.fit : {
+    scale: fitScale(bounds, viewportWidth, viewportHeight),
+    at: [(bounds.min[0] + bounds.max[0]) / 2, (bounds.min[1] + bounds.max[1]) / 2],
+    to: [viewportWidth / 2, viewportHeight / 2],
+    bounds,
+  };
   useLayoutEffect(() => {
-    if (autoFit) navigatedFit.current = undefined;
-    else navigatedFit.current ??= fit;
-  }, [autoFit, fit]);
-  const scale = (autoFit ? fit : navigatedFit.current ?? fit) * camera.zoom;
-  const center: ScenePoint = [(bounds.min[0] + bounds.max[0]) / 2, (bounds.min[1] + bounds.max[1]) / 2];
+    if (refit && measured) onCameraChange({ ...camera, fit });
+  });
+  const scale = fit.scale * camera.zoom;
   const project = ([x, y]: ScenePoint): ScenePoint => [
-    viewportWidth / 2 + (x - center[0]) * scale + camera.pan.x,
-    viewportHeight / 2 - (y - center[1]) * scale + camera.pan.y,
+    fit.to[0] + (x - fit.at[0]) * scale + camera.pan.x,
+    fit.to[1] - (y - fit.at[1]) * scale + camera.pan.y,
   ];
   const unproject = ([x, y]: ScenePoint): ScenePoint => [
-    center[0] + (x - viewportWidth / 2 - camera.pan.x) / scale,
-    center[1] - (y - viewportHeight / 2 - camera.pan.y) / scale,
+    fit.at[0] + (x - fit.to[0] - camera.pan.x) / scale,
+    fit.at[1] - (y - fit.to[1] - camera.pan.y) / scale,
   ];
   const relating = tool === 'relate' && onRelate !== undefined;
   const [drag, setDrag] = useState<RelateDrag>();
@@ -193,10 +202,7 @@ function SceneDrawingCanvas({
   const canvasPoint = (event: PointerEvent<Element>, svg: SVGSVGElement): ScenePoint => {
     const rect = svg.getBoundingClientRect();
     const ratio = Math.min(rect.width / viewportWidth, rect.height / viewportHeight);
-    return [
-      (event.clientX - rect.left - (rect.width - viewportWidth * ratio) / 2) / ratio,
-      (event.clientY - rect.top - (rect.height - viewportHeight * ratio) / 2) / ratio,
-    ];
+    return [(event.clientX - rect.left) / ratio, (event.clientY - rect.top) / ratio];
   };
   const endAt = (pointer: ScenePoint) => scene.ends.find((end) => {
     const [x, y] = project(end.point);
@@ -250,6 +256,7 @@ function SceneDrawingCanvas({
     <svg
       ref={canvas}
       viewBox={`0 0 ${viewportWidth} ${viewportHeight}`}
+      preserveAspectRatio="xMinYMin meet"
       className="h-full min-h-0 w-full touch-none bg-shell-surface"
       role="group"
       aria-label={studioName('scene')}
@@ -272,12 +279,7 @@ function SceneDrawingCanvas({
       onPointerCancel={() => { pan.current = null; setDrag(undefined); }}
       onWheel={(event) => onCameraChange(zoomScene(camera, event.deltaY > 0 ? 0.9 : 1.1))}
     >
-      <defs>
-        <pattern id={gridId} width="32" height="32" patternUnits="userSpaceOnUse">
-          <path d="M 32 0 L 0 0 0 32" fill="none" stroke="var(--studio-scene-grid)" strokeWidth="1" />
-        </pattern>
-      </defs>
-      <rect width={viewportWidth} height={viewportHeight} fill={`url(#${gridId})`} />
+      <SceneGrid project={project} unproject={unproject} width={viewportWidth} height={viewportHeight} unit={meters} axes={axes} />
       <g pointerEvents="none" aria-hidden="true" data-scene-rest>
         {scene.rest.map((shape, index) => <RestDrawing key={index} shape={shape} project={project} />)}
       </g>
@@ -351,6 +353,36 @@ function SceneDrawingCanvas({
       </g>
     </svg>
   );
+}
+
+/** Integers from `first` to `last`. */
+const steps = (first: number, last: number) => Array.from({ length: Math.max(0, last - first + 1) }, (_, at) => first + at);
+
+/**
+ * The grid in world coordinates, a line every `unit` meters across the visible part of the world, and over it the lines
+ * x = 0 and y = 0 when `axes`.
+ */
+function SceneGrid({ project, unproject, width, height, unit, axes }: {
+  project: (point: ScenePoint) => ScenePoint;
+  unproject: (point: ScenePoint) => ScenePoint;
+  width: number;
+  height: number;
+  unit: number;
+  axes: boolean;
+}) {
+  const [left, top] = unproject([0, 0]);
+  const [right, bottom] = unproject([width, height]);
+  const [x0, y0] = project([0, 0]);
+  const columns = steps(Math.ceil(left / unit), Math.floor(right / unit)).map((at) => project([at * unit, 0])[0]);
+  const rows = steps(Math.ceil(bottom / unit), Math.floor(top / unit)).map((at) => project([0, at * unit])[1]);
+  return <g pointerEvents="none" aria-hidden="true">
+    <path data-scene-grid d={[...columns.map((x) => `M${x},0V${height}`), ...rows.map((y) => `M0,${y}H${width}`)].join('')}
+      fill="none" stroke="var(--studio-scene-grid)" strokeWidth={1} />
+    {axes && <>
+      <line data-scene-axis="y" x1={x0} y1={0} x2={x0} y2={height} stroke="var(--studio-scene-faint)" strokeWidth={1.5} />
+      <line data-scene-axis="x" x1={0} y1={y0} x2={width} y2={y0} stroke="var(--studio-scene-faint)" strokeWidth={1.5} />
+    </>}
+  </g>;
 }
 
 /**
@@ -543,9 +575,16 @@ function sceneOutline(scene: Scene, marking: SceneMarking | undefined, refusal: 
   return { nodes, addresses };
 }
 
-export function SceneDrawer({ sections, scene, selected, onSelect, checkpoints, marking }: SceneSelection & {
+/** Whether the Scene draws its axes, and a choice of it. */
+export interface SceneAxes {
+  shown: boolean;
+  show(shown: boolean): void;
+}
+
+export function SceneDrawer({ sections, scene, selected, onSelect, checkpoints, marking, axes }: SceneSelection & {
   sections: DrawerSections;
   scene: Scene;
+  axes: SceneAxes;
   checkpoints?: {
     choices: readonly number[];
     selected: number;
@@ -560,7 +599,7 @@ export function SceneDrawer({ sections, scene, selected, onSelect, checkpoints, 
     void marking?.mark(variable, marker).then((reason) => { if (reason) setRefusal({ key: element.key, reason }); });
   }), [scene, marking, refusal]);
   return (
-    <Drawer>
+    <Drawer sections={sections}>
       {checkpoints && (
         <DrawerSection sections={sections} id="scene.checkpoint" name={studioName('checkpoint')} bodyClassName="grid gap-1 p-1">
           <FieldRow label={studioName('checkpoint')} labelId={checkpointLabel}>
@@ -570,6 +609,9 @@ export function SceneDrawer({ sections, scene, selected, onSelect, checkpoints, 
           </FieldRow>
         </DrawerSection>
       )}
+      <DrawerSection sections={sections} id="scene.display" name={studioName('display')} bodyClassName="grid gap-1 p-1">
+        <Checkbox label={studioName('axes')} checked={axes.shown} onCheckedChange={axes.show} />
+      </DrawerSection>
       {outline.nodes.length > 0 && (
         <DrawerSection sections={sections} id="scene.outline" name={studioName('outline')}>
           <Tree key={outline.nodes.map(({ id }) => id).join(' ')} aria-label={studioName('outline')} nodes={outline.nodes}
