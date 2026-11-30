@@ -24,7 +24,9 @@ from feedbax.contracts.analysis_document import AnalysisInputs, AnalyzeDatasetIn
 from feedbax.contracts.base import diagnostic_detail, sha256_bytes, validation_failures
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import replica_coordinate
-from feedbax.contracts.expression_values import Level, Problem, ProblemCode, ScopedValue, TextSpan, UnresolvedValue, ValueBase
+from feedbax.contracts.expression_values import (
+    Level, NameValue, Problem, ProblemCode, ScopedValue, TextSpan, UnresolvedValue, ValueBase,
+)
 from feedbax.contracts.figure_document import PLOTLY_FIGURE_ROLE, FigureDocument, PlotlyFigurePort
 from feedbax.contracts.intent_diff import first_request_change
 from feedbax.contracts.graph import GraphSpec
@@ -109,7 +111,8 @@ from feedbax.contracts.rollout import (
     authored_rollout_settings, authored_variation, resolve_trial_ids,
 )
 from feedbax.contracts.retained_state import RetainedStateField
-from feedbax.contracts.rollout_dataset import common_rollout_port, rollout_dataset_port, rollout_update_axis
+from feedbax.contracts.member_stack import shared_dataset_port
+from feedbax.contracts.rollout_dataset import rollout_dataset_port, rollout_update_axis
 from feedbax.contracts.project_sweep import (
     CHECKPOINT_RULE_TARGET,
     CheckpointRuleAxis,
@@ -185,6 +188,7 @@ from feedbax.contracts.train_settings import normalize_train_method, setting_fie
 from feedbax.planner.trial_names import TrialNameParts, numbered_trial_parts, trial_name_parts
 
 if TYPE_CHECKING:
+    from feedbax.contracts.dataset_readers import DatasetInputNames
     from feedbax.execution.trial_resolution import TrialPair
     from feedbax.compiler.model_attachment import LoweredEvaluateAttachments
     from feedbax.compiler.set_fields import SetFieldProblem
@@ -559,6 +563,8 @@ class PlannedElement:
     """The labelled entries its dataset outputs carry from the stacked inputs it takes whole."""
     label: str | None = None
     """The operation's or figure's display label, which ``element`` prints for an output another card lists."""
+    input_names: Mapping[str, DatasetInputNames] = field(default_factory=dict, kw_only=True)
+    """Current labels by role, available to the worker outside the request's identity."""
 
     @property
     def stack_key(self) -> str:
@@ -1603,6 +1609,22 @@ def _task_variable_labels(
 ) -> dict[str, str]:
     stored = authored.variables if authored is not None else {}
     return {var.id: stored[var.id].label if var.id in stored else var.name for var in variables}
+
+
+def _task_signal_labels(
+    task: TaskDocument | PythonTaskSelection, authored: StoredTaskDocument | None,
+) -> dict[str, str | None]:
+    labels: dict[str, str | None] = (
+        {key: signal.label for key, signal in authored.signals.items()} if authored is not None else {}
+    )
+    if isinstance(task, TaskDocument):
+        variables = _task_variable_labels(task.variables, authored)
+        for signal in task.signals:
+            if signal.id in labels or signal.name != signal.id:
+                continue
+            value = signal.cells[0].value if len(signal.cells) == 1 else None
+            labels[signal.id] = variables.get(value.reference) if isinstance(value, NameValue) else None
+    return labels
 
 
 def _map_problem[T](
@@ -4042,8 +4064,7 @@ class _Compiler:
                         paired.task.interface.signals, settings.states_schema, None,
                         model_states=paired.model.retained_state_fields,
                         replicate=replica_coordinate(replica_ids) if len(replica_ids) > 1 else None,
-                        signal_labels={key: signal.label for key, signal in authored_task.signals.items()}
-                        if authored_task is not None else None,
+                        signal_labels=_task_signal_labels(effective_task, authored_task),
                     ) if not isinstance(paired, tuple) and not paired.problems else None
                 ),
                 task_variable_labels=_task_variable_labels(
@@ -4169,7 +4190,7 @@ class _Compiler:
                 params["best_variant_tasks"] = candidate_tasks
         return _EvaluatePayload(
             common, unpaired.problems if unpaired is not None else (),
-            common_rollout_port(ports) if len(ports) == len(subject.candidates) else None,
+            shared_dataset_port(ports)[0] if len(ports) == len(subject.candidates) else None,
             trial_names,
             dict(variable_labels or ()),
             evaluation_trials or (),
@@ -4295,8 +4316,7 @@ class _Compiler:
                 rollout_dataset_port(
                     signals, settings.states_schema, rollout_update_axis(reference),
                     model_states=state_fields, replicate=replicate,
-                    signal_labels={key: signal.label for key, signal in authored_task.signals.items()}
-                    if authored_task is not None else None,
+                    signal_labels=_task_signal_labels(variant.task, authored_task),
                 ) if not refusals else None,
                 trial_name_parts(authored_task, variant.task, read)
                 if isinstance(variant.task, TaskDocument) else numbered_trial_parts(conditions),
@@ -5145,6 +5165,7 @@ class _Compiler:
                 datasets[source.producer] = DatasetStepSource(
                     spec, LabelName(row.key.row, row.label, kind="row"), ports,
                     member_name(self.variants[row.key.variant].steps, row.key.step),
+                    {pointer(("v1", "task", "variable", key)): label for key, label in row.task_variable_labels.items()},
                 )
         elements, encoded, problems, figures, dataset_inputs, dataset_outputs, objective_required = lower_analyze(
             key,

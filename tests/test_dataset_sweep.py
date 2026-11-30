@@ -100,6 +100,24 @@ def test_sparse_members_preserve_authored_order_and_structured_coordinate_values
     assert data.data("condition.value").tolist() == [{"mass": 2}, {"mass": 1}, None]
 
 
+def test_stack_reads_shared_values_and_drops_missing_and_differently_shaped_fields():
+    first = Dataset.from_arrays({
+        "shared": Variable(np.array([2, 1]), ("trial",)),
+        "only-first": Variable(np.array([1, 2, 3]), ("private",)),
+        "different-width": Variable(np.array([3, 4]), ("component",)),
+    })
+    second = Dataset.from_arrays({
+        "shared": Variable(np.array([8, 5]), ("trial",)),
+        "different-width": Variable(np.array([4, 5, 6]), ("component",)),
+    })
+
+    stacked = stack_dataset_members([(SweepInputMember("first"), first), (SweepInputMember("second"), second)])
+
+    assert stacked.descriptor.variables.keys() == {"shared"}
+    assert stacked.descriptor.dimensions == {"member": 2, "trial": 2}
+    np.testing.assert_array_equal(stacked.data("shared"), [[2, 1], [8, 5]])
+
+
 def test_sweep_name_collision_and_conflicting_id_are_refused():
     inputs, _ = _bound_members()
     source = inputs[0][1]

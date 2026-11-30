@@ -1040,6 +1040,7 @@ class JobService(PlanJobReader):
             data["label"] = f"{data['label']} · {node.label or node.key.name}"
         store_document_inputs(store, decoded.inputs, plan.documents.__getitem__)
         payload = LightDelivery(
+            input_names=dict(node.input_names) if isinstance(node, PlannedElement) else {},
             project_id=project, manifest_root=Path(store.root), request=store_request(store, encoded), excluded=excluded,
             retained=retained,
             declaration=AdmittedDeclaration.of(operation) if operation is not None else None,
