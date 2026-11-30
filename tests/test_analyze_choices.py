@@ -1,6 +1,9 @@
 """The settings of an Analyze operation offer the bound dataset's fields and values by their authored names."""
 
+from contextlib import nullcontext
 from copy import deepcopy
+from dataclasses import replace
+from types import SimpleNamespace
 from typing import Annotated
 
 import pytest
@@ -17,6 +20,7 @@ from feedbax.dataset import Dataset
 from feedbax.planner.project_plan import RunKey, compile_project
 from feedbax.plugins.declarations import DistributionSource
 from feedbax.web.app import create_app
+from feedbax.web.services.analyze_authoring import _states_port
 from feedbax.web.services.analyze_choices import setting_choices
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.test_canonical_evaluate_admission import _save_project
@@ -75,6 +79,38 @@ def test_a_drawn_coordinate_offers_its_values_only_at_run():
     task["variables"]["draw"] = {"label": "Draw", "type": {"base": "real"}, "value": "U(1, 10)"}
     values = _values(_choices(raw)["change"]["baseline"], DRAW)
     assert (values.kind, values.dtype) == ("at_run", "real")
+
+
+def test_saved_states_add_what_plan_does_not_declare_without_renaming_what_it_does():
+    key = RunKey("default", "analyze", "default")
+    row = compile_project(Project.model_validate(_project()), operations=_operations()).row(key)
+    planned = row.dataset_inputs["states"]
+    position = next(iter(planned.variables))
+    extra = FieldDescriptor(dims=("trial",), label="Saved only")
+    descriptor = SimpleNamespace(
+        schema_id=planned.schema_ids[0],
+        variables={position: planned.variables[position].model_copy(update={"label": "Saved name"}), "extra": extra},
+        coords={
+            "condition": planned.coordinates["condition"].model_copy(update={"inline_values": ("saved",)}),
+            "extra_coordinate": extra,
+        },
+    )
+    result = SimpleNamespace(
+        job_id="saved", receipt="receipt", open_states=lambda: nullcontext(SimpleNamespace(descriptor=descriptor)),
+    )
+    service = SimpleNamespace(jobs=SimpleNamespace(read_evaluation_result=lambda **_: result))
+    view = SimpleNamespace(
+        settled=SimpleNamespace(store_path=None),
+        evaluations={binding.producer: SimpleNamespace(result=result) for binding in row.inputs["states"]},
+    )
+
+    offered = _states_port(service, view, row, key, True)
+    assert offered.variables == planned.variables | {"extra": extra}
+    assert offered.coordinates["condition"].inline_values == ("saved",)
+    assert offered.coordinates["extra_coordinate"] == extra
+
+    unplanned = _states_port(service, view, replace(row, dataset_inputs={}), key, True)
+    assert (unplanned.variables, unplanned.coordinates) == (descriptor.variables, descriptor.coords)
 
 
 def test_select_offers_distinct_coordinate_choices_for_each_arm_and_dimension(tmp_path):

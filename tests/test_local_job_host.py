@@ -677,6 +677,7 @@ def test_real_studio_worker_resume_binds_completion_after_daemon_restart(
     from feedbax.persistence.evidence import read_execution_evidence, read_result_evidence, release_checkpoint_evidence, stage_checkpoint_evidence
     from feedbax.web.api import jobs, projects
     from feedbax.web.services.project_folder import ProjectFolderService
+    from feedbax.web.services.project_plan import ProjectPlanService
     from feedbax.web.services.job_activity import JobActivity
     from feedbax.contracts.project import Project
     from tests.test_canonical_evaluate_admission import _save_project
@@ -730,6 +731,7 @@ TrainingLoop.run_block = pause_first_update
     request.addfinalizer(close_studio)
     app.state.remote_runs = None
     app.state.project_folders = ProjectFolderService(tmp_path / "projects")
+    app.state.project_plan = ProjectPlanService(app.state.project_folders, service)
     client = TestClient(app)
     raw = document_project(authored_documents())
     raw["steps"]["train"]["base"]["inline"]["training_config"]["snapshot_interval"] = 1
@@ -759,7 +761,15 @@ MetricDelta.write = add_metric
     submitted = client.post(run_path, json=submission)
     assert submitted.status_code == 202, submitted.text
     producer = submitted.json()["items"][0]["job_id"]
-    consumer = run_job(
+
+    def in_store(job):
+        # Completion edges join jobs of one Store, and a job has a Store when its launch binds a request.
+        return replace(job, launch=replace(job.launch, payload={
+            "project_id": project, "request_id": job.request, "manifest_root": str(opened.store_path),
+            "canonical_request": {"test": "completion probe"},
+        }))
+
+    consumer = in_store(run_job(
         "consumer",
         f"""
 import json
@@ -774,11 +784,11 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
         project=project,
         edges=(Edge(producer, authenticated_completion=True), Edge("gate")),
         slot="light",
-    )
+    ))
     # Give this probe Studio job metadata so its events reach the public
     # projection. The withheld publication keeps it out of worker delivery.
     visible_consumer = replace(
-        run_job(
+        in_store(run_job(
             "visible-consumer",
             "raise AssertionError('Withheld publication must prevent delivery')",
             project=project,
@@ -788,7 +798,7 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
                 Edge("gate", "withheld"),
             ),
             slot="light",
-        ),
+        )),
         data={key: value for key, value in job_row(host, producer)["data"].items() if key != "target"},
     )
     internal = admit(
@@ -959,7 +969,11 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
         if event["job_id"] == continued and event["kind"] == "terminal"
     ]
     assert published["receipt"] == completion["receipt"]
-    assert published["checkpoint"] == completion["checkpoint"]
+    listed = client.get("/api/jobs", params={"project": project})
+    assert listed.status_code == 200, listed.text
+    (shown,) = [job for job in listed.json()["jobs"] if job["job_id"] == continued]
+    assert shown["status"] == "succeeded" and not shown["can_resume"]
+    assert shown["progress"]["completed_updates"] == shown["progress"]["total_updates"] == 2
     assert not any(
         event["kind"] in {"dependency_bound", "dependency_rejected"}
         or {"completion", "completion_error"} & event["data"].keys()
