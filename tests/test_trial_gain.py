@@ -386,7 +386,7 @@ def test_quadratic_kernels_trace_once_and_use_each_trials_draws(monkeypatch):
             "measure": "sqnorm(outputs.response)", "weight": "command", "reduction": "sum",
         }},
     }).lower()
-    watched = {"differentiate", "transition", "coverage", "score", "half_blocks"}
+    watched = {"nominal_trajectories", "trajectory_jacobians", "coverage", "quadratic_probes"}
     traced = Counter()
     jit = jax.jit
 
@@ -400,16 +400,65 @@ def test_quadratic_kernels_trace_once_and_use_each_trials_draws(monkeypatch):
         return jit(function, *args, **kwargs)
 
     with jax.enable_x64(True):
-        pair = _pair(_model(), _task(4), objective=objective)
+        pair = _pair(_model(), _task(5), objective=objective)
         sampled = sample_operation_task(pair, seed=38)
         graph = pair.executable.graph
         retained, _, _ = pair.execution.execute_batch(graph, sampled.trials, sampled.keys)
         response, = retained.values()
         expected = 2 * np.max(np.sqrt(response), axis=(1, 2)) * np.sqrt(sampled.trials.variables["command"])
+        from feedbax import linear
+
         with monkeypatch.context() as patch:
+            patch.setattr(linear, "_MAX_TRAJECTORY_CHUNK", 2)
             patch.setattr(jax, "jit", count_jit)
             product = trial_gain(graph, sampled, TrialGainParameters(inputs=(_DRIVE,), outputs=("objective",), noise="realised"))
 
     assert len(np.unique(expected)) == len(sampled.ids)
     np.testing.assert_allclose(product.data("gamma"), expected, rtol=1e-12, atol=0)
     assert traced == Counter(dict.fromkeys(watched, 1))
+
+
+def test_trajectory_chunks_isolate_an_invalid_member_and_keep_each_valid_gain():
+    from feedbax.analysis.induced_gain import trajectory_gain
+    from feedbax.execution.trial_execution import trial_model_key
+    from feedbax.linear import Linearization, linearize_trajectories
+
+    objective = StoredObjectiveDocument.model_validate({
+        "id": "weighted-output",
+        "terms": {"response": {
+            "measure": "sqnorm(outputs.response)", "weight": "command", "reduction": "sum",
+        }},
+    }).lower()
+
+    with jax.enable_x64(True):
+        pair = _pair(_model(), _task(5), objective=objective)
+        sampled = sample_operation_task(pair, seed=38)
+        weight = sampled.trials.variables["command"].at[2].set(-1)
+        trials = sampled.trials._replace(variables=sampled.trials.variables | {"command": weight})
+
+        gains = []
+        for memory_bound in (1, 96 * 2**20):
+            members = (jax.tree.map(lambda value: value[index], trials) for index in range(len(sampled.ids)))
+            results = tuple(linearize_trajectories(
+                pair, members, map(trial_model_key, sampled.keys), inputs=(_DRIVE,), outputs=("objective",),
+                openings=(), about=None, noise="realised", memory_bound=memory_bound,
+            ))
+            refused = [(name, result) for name, result in zip(sampled.ids, results, strict=True) if isinstance(result, tuple)]
+            (name, (problem,)), = refused
+            assert name == sampled.ids[2]
+            assert problem.path == ("objective",)
+            assert "not positive semidefinite" in problem.reason
+            gains.append([
+                trajectory_gain(*result.trajectory_matrices(), rtol=1e-8, max_iterations=100).gamma
+                for result in results if isinstance(result, Linearization)
+            ])
+
+        with pytest.raises(ValueError, match="not positive semidefinite") as refused:
+            trial_gain(
+                pair.executable.graph, replace(sampled, trials=trials),
+                TrialGainParameters(inputs=(_DRIVE,), outputs=("objective",), noise="realised"),
+            )
+        assert f"Task member {sampled.ids[2]!r}" in str(refused.value)
+
+    assert len(gains[0]) == 4
+    np.testing.assert_allclose(gains[0], gains[1], atol=0, rtol=1e-12)
