@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from dataclasses import replace
 
+from feedbax.contracts.base import diagnostic_detail
 from feedbax.application.stored_regions import compose_document
 from feedbax.compiler.model_attachment import lower_model_difference_values, resolve_effective_model
 from feedbax.compiler.model_document import ModelCompilationProblem
@@ -118,7 +119,7 @@ def read_evaluate_model(
                 )
             except ValueError as error:
                 problems.append(located(ProjectDiagnostic(
-                    ResolutionCode.INVALID_DOCUMENT, EVALUATION_MODEL, str(error), document=read,
+                    ResolutionCode.INVALID_DOCUMENT, EVALUATION_MODEL, diagnostic_detail(error), document=read,
                     model_address=error.address if isinstance(error, ModelCompilationProblem) else None,
                 )))
         editable &= not loaded.model.unresolved and loaded.model.pointer is None and read in snapshot.project.documents

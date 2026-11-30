@@ -14,7 +14,7 @@ from secrets import token_bytes
 from threading import Lock
 from typing import TYPE_CHECKING
 
-from feedbax.contracts.base import StrictModel, sha256_bytes
+from feedbax.contracts.base import StrictModel, diagnostic_detail, sha256_bytes
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.project import Differences, ProjectValueEdit, Sha256, apply_differences, diff
@@ -218,7 +218,7 @@ class ProjectFolderService(ProjectFolder):
                 ),
             )
         except ValueError as error:
-            raise ProjectFolderInvalid(str(error)) from error
+            raise ProjectFolderInvalid(diagnostic_detail(error)) from error
 
     def edit_model(
         self, project_id: str, body: ModelEditRequest, components: ComponentRegistry,

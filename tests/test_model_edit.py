@@ -288,6 +288,18 @@ def test_added_component_takes_the_id_it_is_given_and_refuses_one_in_use():
     assert _bytes(start) == before
 
 
+def test_invalid_model_edit_stays_on_the_edited_field_without_echoing_its_value():
+    address = _address((), "field", parent={"kind": "graph"}, path=["step_seconds"])
+    start = _start()
+    result = _execute(start, "set_field", address=address, value="the submitted value")
+
+    assert isinstance(result, ModelEditProblem)
+    assert result.address == ModelAddress.model_validate(address)
+    assert "step_seconds" in result.detail
+    assert "the submitted value" not in result.detail
+    assert "https://" not in result.detail
+
+
 def test_ungroup_preserves_attachment_order_and_refuses_shared_delay():
     address = _address(("outer",), "component", id="child")
     assert _ungroup_reason(_start(decorated=True), address) is None

@@ -22,7 +22,7 @@ from feedbax.contracts.analysis_document import (
     StepInput,
     TableElement,
 )
-from feedbax.contracts.base import validation_failures
+from feedbax.contracts.base import diagnostic_detail, validation_failures
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.figure_document import (
     STORED_FIGURE_DOCUMENT_SCHEMA_ID,
@@ -152,7 +152,7 @@ def _fields(entries: _Entries, path: str) -> dict[str, FieldDescriptor]:
     try:
         return stack_layout(entries).fields() if entries else {}
     except ValueError as error:
-        raise _ElementIssue(path, str(error)) from error
+        raise _ElementIssue(path, diagnostic_detail(error)) from error
 
 
 def _function_of(label: str, whole: set[str], bindings: tuple[PlannedInput, ...]) -> bool:
@@ -370,7 +370,7 @@ class _Lowerer:
             try:
                 schema = RolloutParameters.model_validate(evaluation.params).states_schema
             except ValidationError as error:
-                raise _ElementIssue(path, f"Invalid saved Evaluate parameters: {error}") from error
+                raise _ElementIssue(path, f"Invalid saved Evaluate parameters: {diagnostic_detail(error)}") from error
             ports.append(producer.ports.get(reference.role) or DatasetPort(schema_ids=(schema,)))
         port = common_rollout_port(ports)
         if len(port.schema_ids) != 1:
@@ -633,9 +633,8 @@ class _Lowerer:
         try:
             params = registered.value.parameter_model.model_validate(element.params)
         except ValidationError as error:
-            for item in error.errors(include_url=False, include_input=False):
-                location = ".".join(map(str, ("params", *item["loc"])))
-                self.problem(f"{path}.{location}", item["msg"], name)
+            for failure in validation_failures(error):
+                self.problem(failure.path(path, "params"), failure.message, name)
             return
         try:
             definition = registered.value.definition
@@ -658,7 +657,7 @@ class _Lowerer:
                         for parameter, requirement in expected.for_dimensions(fitted.dimensions).selected_variables.items():
                             require_dataset_fields(fitted.variables, {getattr(params, parameter): requirement})
                 except ValueError as error:
-                    raise _ElementIssue(wire_path, str(error)) from error
+                    raise _ElementIssue(wire_path, diagnostic_detail(error)) from error
             outputs = self._operation_ports(definition, inputs, schemas)
             ports = {role: port for role, port in definition.inputs.items() if isinstance(port, DatasetInputPort)}
             groups = {
@@ -702,7 +701,7 @@ class _Lowerer:
                 f"{path}.{error.path}" if error.path else path, str(error), name, code=ResolutionCode.BAD_REFERENCE
             )
         except ValueError as error:
-            self.problem(path, str(error), name)
+            self.problem(path, diagnostic_detail(error), name)
 
     def table_view(self, name: str, element: TableElement) -> None:
         path = f"payload.views.{name}"
@@ -759,14 +758,14 @@ class _Lowerer:
             else:
                 figure = StoredFigureDocument.model_validate(element.figure).lower()
         except ValidationError as error:
-            for item in error.errors(include_url=False, include_input=False):
-                location = item["loc"]
+            for failure in validation_failures(error):
+                location = failure.loc
                 if location[:1] == ("layers",) and location[2:3] in {
                     ("line",), ("band",), ("trajectory",), ("points",), ("rule",), ("span",),
                 }:
                     location = (*location[:2], *location[3:])
                 self.problem(
-                    ".".join(map(str, (validation_path, *location))), item["msg"], name,
+                    ".".join(map(str, (validation_path, *location))), failure.message, name,
                     code=ResolutionCode.INVALID_DOCUMENT if document else ResolutionCode.INVALID_PAYLOAD,
                 )
             return
@@ -791,7 +790,7 @@ class _Lowerer:
         except FigureBindingError as error:
             self.problem(f"{figure_path}.{error.path}", str(error), name)
         except ValueError as error:
-            self.problem(figure_path, str(error), name)
+            self.problem(figure_path, diagnostic_detail(error), name)
 
 
 def lower_analyze(

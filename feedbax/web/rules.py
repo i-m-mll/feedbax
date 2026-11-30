@@ -33,6 +33,7 @@ from feedbax.contracts.studio_trials import (
     StudioTrialTaskStructure,
 )
 from feedbax.contracts.task_document import StoredTaskDocument
+from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.task_structure import AddMember, SetSpan
 from feedbax.tasks.structure import restructured_stored, shown_task
 from feedbax.web.origin import StudioOrigin
@@ -55,7 +56,7 @@ async def _structure(request: Request) -> Response:
     try:
         body = StudioTrialStructureRequest.model_validate_json(await request.body())
     except ValidationError as error:
-        return JSONResponse({"detail": str(error)}, status_code=422)
+        return JSONResponse({"detail": diagnostic_detail(error)}, status_code=422)
     return Response(draw_structure(body).model_dump_json(by_alias=True), media_type="application/json")
 
 

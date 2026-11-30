@@ -9,10 +9,11 @@ from functools import cache
 from typing import TYPE_CHECKING, Any, Literal, get_args
 from uuid import uuid4
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import TypeAdapter
 
 from feedbax.contracts import model_edit as edits
 from feedbax.contracts.acausal import EquationsDomain
+from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.expression_values import ValueType
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.model_attachment import AddModelAttachment, ChangeModelAttachment, ModelAttachmentDifference
@@ -1624,5 +1625,5 @@ def apply_model_edit(
         )
     except _Refusal as error:
         return edits.ModelEditProblem(address=error.address, detail=str(error))
-    except (ValidationError, ValueError) as error:
-        return edits.ModelEditProblem(address=primary, detail=str(error))
+    except ValueError as error:
+        return edits.ModelEditProblem(address=primary, detail=diagnostic_detail(error))

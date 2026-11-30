@@ -9,6 +9,7 @@ from typing import Callable
 
 from pydantic import ValidationError
 
+from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.project import Project
 from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.project_io import (
@@ -329,7 +330,7 @@ def plan_init(
         try:
             configuration = ProjectConfiguration(project=project_name, store=DEFAULT_STORE)
         except ValidationError as exc:
-            raise ProjectInitError(str(exc)) from exc
+            raise ProjectInitError(diagnostic_detail(exc)) from exc
         for path, content in dump_text_project(Project(), configuration).items():
             plan.create(path, root_path / path, content)
         store = DEFAULT_STORE

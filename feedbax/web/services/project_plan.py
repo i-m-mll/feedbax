@@ -19,6 +19,7 @@ import numpy as np
 from pydantic import JsonValue
 from pydantic_core import to_json
 
+from feedbax.contracts.base import diagnostic_detail
 from feedbax.analysis.report_document import PLOTLY_SCRIPT_NAME, REPORT_HTML_NAME, report_content_security_policy
 from feedbax.execution.trial_resolution import evaluation_conditions
 from feedbax.contracts._request_codec import same_typed_value
@@ -1061,7 +1062,7 @@ class ProjectPlanService:
         except CannotRun as error:
             raise ProjectFolderInvalid(str(error)) from error
         except (OSError, TypeError, ValueError, KeyError) as error:
-            raise JobConflict(f"The saved figure could not be drawn on this clock. {error}") from error
+            raise JobConflict(f"The saved figure could not be drawn on this clock. {diagnostic_detail(error)}") from error
 
     def check_run_rule(self, project_id: str, body: StudioRunRuleRequest) -> StudioRunRuleCheck:
         """What ``body.rule`` chooses among the producer's planned rows, as the plan would choose them."""
@@ -1412,7 +1413,7 @@ def read_settled_project_plan(
                 if check_metric(binding.producer, reference.request_id, reference.conditions) is False:
                     decisions[key] = JobStatus.NOT_CHOSEN, METRIC_CONDITION_FALSE
             except (OSError, ValueError, KeyError) as error:
-                decisions[key] = JobStatus.CANNOT_RUN, str(error)
+                decisions[key] = JobStatus.CANNOT_RUN, diagnostic_detail(error)
         for key in history.keys() & decisions.keys():
             status, reason = decisions[key]
             history[key] = replace(history[key], status=status, reason=reason)
@@ -1843,7 +1844,7 @@ def _history_rows(settled: SettledProjectPlan, jobs: PlanJobAttempts) -> Mapping
         if plan["requests"] != {key: row["request_id"] for key, row in rows.items()}:
             raise ValueError("Authored Train Plan request map differs from its ref")
     except (KeyError, OSError, TypeError, ValueError) as error:
-        raise ProjectFolderInvalid(f"Saved Train Plan history is unavailable: {error}") from error
+        raise ProjectFolderInvalid(f"Saved Train Plan history is unavailable: {diagnostic_detail(error)}") from error
     return rows
 
 
