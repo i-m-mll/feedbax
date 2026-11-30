@@ -52,7 +52,7 @@ def _register():
     }
 
 
-def _fixture(*, share_goal=True, noise=True, nonlinear=False, varies=None):
+def _fixture(*, share_goal=True, noise=True, nonlinear=False, varies=None, weights=("1", "1")):
     controller = {
         "kind": "composite", "name": "Controller",
         "ports": {"inputs": _ports("measurement", "reference"), "outputs": _ports("command")},
@@ -144,8 +144,8 @@ def _fixture(*, share_goal=True, noise=True, nonlinear=False, varies=None):
         "signals": signals,
     }).lower()
     objective = StoredObjectiveDocument.model_validate({"id": "track", "terms": {
-        "tracking": {"measure": "sqnorm(outputs.next - goal)", "reduction": "sum"},
-        "effort": {"measure": "sqnorm(outputs.command)", "reduction": "sum"},
+        "tracking": {"measure": "sqnorm(outputs.next - goal)", "reduction": "sum", "weight": weights[0]},
+        "effort": {"measure": "sqnorm(outputs.command)", "reduction": "sum", "weight": weights[1]},
     }}).lower()
     bundle = load_application().bundle
     return compile_trial_execution(
@@ -198,6 +198,23 @@ def test_lower_refuses_a_task_objective_centre_missing_from_reference():
     assert problems[0].model_address is not None
     assert problems[0].model_address.to_authored_text() == "controller/inputs.reference"
     assert "goal" in problems[0].reason
+
+
+def test_lower_accepts_a_quadratic_objective_with_widely_separated_weights():
+    with jax.enable_x64(True):
+        model = _fixture(noise=False, weights=("1e6", "1e-6"))
+        assert isinstance(model, PreparedTrialExecution), model
+        problem = lower(model, _CONTROLLER)
+        assert isinstance(problem, LinearProblem), problem
+        np.testing.assert_allclose(problem.X, [[1.0]], rtol=0, atol=1e-12)
+        np.testing.assert_allclose(
+            problem.cost.evaluate(jnp.array([[0.0], [2.0], [0.0], [0.0]]), jnp.zeros((3, 1))),
+            1e6, rtol=1e-12, atol=0,
+        )
+        np.testing.assert_allclose(
+            problem.cost.R[:, 0, 0], np.full(3, 1e6 + 1e-6),
+            rtol=0, atol=1e-10,
+        )
 
 
 def test_lower_names_the_gru_that_makes_the_plant_nonlinear():

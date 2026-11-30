@@ -805,17 +805,26 @@ def _external(model: PreparedTrialExecution, trial: Trial) -> dict:
     return {port: trial.inputs[signal] for port, signal in model.execution.input_bindings}
 
 
-def _agree(actual, expected) -> bool:
+def _magnitude(*values) -> float:
+    return max(float(np.max(np.abs(np.asarray(value)), initial=0)) for value in values)
+
+
+def _agree(actual, expected, *, scale: float | None = None) -> bool:
     actual, expected = np.asarray(actual), np.asarray(expected)
     epsilons = [np.finfo(dtype).eps for dtype in (actual.dtype, expected.dtype) if np.issubdtype(dtype, np.inexact)]
     if not epsilons:
         return np.array_equal(actual, expected)
     tolerance = 256 * max(epsilons)
+    if scale is not None:
+        return np.isfinite(scale) and np.allclose(actual, expected, atol=tolerance * scale, rtol=0)
     return np.allclose(actual, expected, atol=tolerance, rtol=tolerance)
 
 
-def _tree_agree(actual, expected) -> bool:
-    return all(_agree(left, right) for left, right in zip(jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True))
+def _tree_agree(actual, expected, *, scale: float | None = None) -> bool:
+    return all(
+        _agree(left, right, scale=scale)
+        for left, right in zip(jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True)
+    )
 
 
 def _state_holder(model: PreparedTrialExecution, value: BoundStateValue) -> ModelAddress:
@@ -1069,10 +1078,19 @@ def _reference_maps(
     ref, output, rhs = at_trial(origin)
     if not _agree(output, 0):
         raise _Refused("The measurement has an offset outside the reference equilibrium.", cut.reference_address)
+    centre_constraints = _centre_constraints(cost)
+    cost_rows = len(centre_constraints)
+    gradient_scale = _magnitude(cost.Q, cost.Qf, cost.N, cost.R)
     constraints = jnp.concatenate((
-        _centre_constraints(cost),
+        centre_constraints,
         jnp.tile(jnp.eye(A.shape[0], dtype=A.dtype) - A, (len(time), 1)),
     ))
+
+    def agree_constraints(actual, expected, scale):
+        return _agree(actual[:cost_rows], expected[:cost_rows], scale=scale) and _agree(
+            actual[cost_rows:], expected[cost_rows:],
+        )
+
     q, n = ref.shape[-1], A.shape[0]
     X = jnp.zeros((n, q), dtype=A.dtype)
     basis = jnp.zeros((q, 0), dtype=A.dtype)
@@ -1092,11 +1110,11 @@ def _reference_maps(
             new_ref, new_output, new_rhs, _ = pinned(g + delta)
             if not _agree(new_ref, ref + ref_jacobian @ delta) or not _agree(new_output, 0):
                 raise _Refused("The reference is not affine in the Task variables.", cut.reference_address)
-            if not _agree(new_rhs, rhs + mixed @ delta):
+            if not agree_constraints(new_rhs, rhs + mixed @ delta, gradient_scale):
                 raise _Refused("The Objective or equilibrium centre is not affine in the Task variables.", path=("objective",))
         G = np.asarray(ref_jacobian[0])
         C, *_ = np.linalg.lstsq(np.asarray(constraints), np.asarray(mixed), rcond=None)
-        if not _agree(constraints @ C, mixed):
+        if not agree_constraints(constraints @ C, mixed, _magnitude(mixed[:cost_rows])):
             raise _Refused("The Task variables move the Objective centre outside the plant equilibrium.", path=("objective",))
         orthogonal, singular, right = np.linalg.svd(G, full_matrices=False)
         rank = int(np.sum(singular > singular[0] * max(G.shape) * np.finfo(G.dtype).eps))
@@ -1113,7 +1131,7 @@ def _reference_maps(
             raise _Refused(f"The reference does not carry the Objective centre's Task variable {name!r}.", cut.reference_address)
         basis = jnp.asarray(identified, dtype=A.dtype)
     centre = X @ ref[0]
-    if not _agree(constraints @ centre, rhs):
+    if not agree_constraints(constraints @ centre, rhs, gradient_scale):
         raise _Refused("The reference is not an equilibrium the Objective is centred on.", cut.reference_address)
     shifted = replace(
         cost,
@@ -1143,6 +1161,8 @@ def _verify_synthesis_trials(
         return objective.trial_loss(observe(trial, baseline, key, states, commands), trial, key, key)
 
     value_and_gradient = jax.jit(jax.value_and_grad(score, argnums=(3, 4)))
+    gradient_scale = _magnitude(cost.Q, cost.R, cost.N, cost.Qf)
+    value_scale = max(gradient_scale, _magnitude(cost.constant))
     m = us.shape[1]
     px, pu = jax.random.split(jax.random.key(524))
     test_states = jax.random.normal(px, (len(time) + 1, len(x0)), dtype=xs.dtype)
@@ -1172,7 +1192,9 @@ def _verify_synthesis_trials(
         for x, u in ((jnp.zeros_like(test_states), us), (test_states, test_commands)):
             value, gradient = value_and_gradient(trial, baseline, trial_key, x + centre, u)
             expected, prediction = jax.value_and_grad(cost.evaluate, argnums=(0, 1))(x, u)
-            if not _agree(value, expected) or not _tree_agree(gradient, prediction):
+            if not _agree(value, expected, scale=value_scale) or not _tree_agree(
+                gradient, prediction, scale=gradient_scale,
+            ):
                 raise _Refused("The shifted Objective changes between trials or has a linear term.", path=("objective",))
 
 
