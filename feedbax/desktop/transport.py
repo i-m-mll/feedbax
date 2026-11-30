@@ -187,8 +187,10 @@ class DesktopTransport:
         host = connection.headers.get("host")
         origin = connection.headers.get("origin")
         path = scope["path"]
-        is_browser = scope["server"] == ("127.0.0.1", self.endpoint.port)
-        if scope["server"] is None and host == "localhost" and origin is None:
+        server = scope["server"]
+        is_browser = server == ("127.0.0.1", self.endpoint.port)
+        is_private = server is None or server[1] is None
+        if is_private and host == "localhost" and origin is None:
             if scope["type"] == "http" and path.startswith(f"{CONTROL_ROUTE}/"):
                 await self.app(scope, receive, send)
                 return

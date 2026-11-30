@@ -100,7 +100,7 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
     transport.register_ticket_route(lambda: False, backends=supervisor)
 
     async def unix(scope, receive, send):
-        await transport({**scope, "server": None}, receive, send)
+        await transport({**scope, "server": ("/fixture/service.sock", None)}, receive, send)
 
     try:
         with TestClient(unix, base_url="http://localhost") as client:
@@ -137,8 +137,9 @@ def _serve_fixture(root: Path, uv: Path) -> None:
     from feedbax.desktop.control import bind_studio
     from feedbax.web.rules import rules_process
 
+    contents = Path(sys.executable).resolve().parent.parent
     release = SimpleNamespace(
-        contents=root, digest="fixture",
+        contents=contents, digest="fixture",
         resource={
             "uv": uv, "python": Path(sys.executable), "studio": root / "studio", "dependencies": root / "dependencies",
         }.__getitem__,
@@ -148,6 +149,7 @@ def _serve_fixture(root: Path, uv: Path) -> None:
     remote_runs.load_remote_runs = lambda *_: None
     paths = AppPaths.resolve(instance_root=root)
     paths.configure_studio()
+    os.environ["FEEDBAX_DESKTOP_RELEASE_ROOT"] = str(contents)
     os.chdir(paths.workspace)
     with bind_studio(paths) as listener, rules_process({Endpoint(listener.getsockname()[1], "").origin}) as rules:
         asyncio.run(_serve(release, paths, listener, rules))
@@ -161,7 +163,7 @@ def test_desktop_project_backend_runs_its_package_and_keeps_the_open_window_thro
     """Caught: a packaged window uses bundled declarations, or an editable package save disconnects the window."""
     folder = environment_project(tmp_path / "repository")
     paths = AppPaths.resolve(instance_root=studio_root)
-    release = SimpleNamespace(contents=studio_root, digest="fixture")
+    release = SimpleNamespace(contents=Path(sys.executable).resolve().parent.parent, digest="fixture")
     (studio_root / "studio").mkdir()
     (studio_root / "studio/index.html").write_text("<!doctype html>")
     (studio_root / "dependencies").write_text("{}")
