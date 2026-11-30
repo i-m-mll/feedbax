@@ -1,8 +1,8 @@
-import { expect, test } from './fixtures/studio';
+import { expect, jobTimeout, test } from './fixtures/studio';
 import type { Locator, Page } from '@playwright/test';
 import type { StudioProjectDocument } from '../../src/generated/studioContracts';
 import { appendManagedFiles, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
-import { analysisGesturesAnalyze } from './fixtures/seeds/analysisCanvasLayout';
+import { analysisChoicesAnalyze, analysisGesturesAnalyze } from './fixtures/seeds/analysisCanvasLayout';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -73,4 +73,51 @@ test('moves Analysis cards and draws wires by dragging', { tag: '@slow' }, async
 
   analysis = await openAnalysis(page, project, 3);
   expect(await place(card('again'))).toBe(dropped);
+});
+
+// Catches an Analyze step open while the Evaluate it reads finishes that keeps refusing a wire from the Evaluate's input
+// because its runs are not done.
+test('an open Analyze step takes its Evaluate\'s data once it is Done, with no edit or reload', { tag: '@round' }, async ({ page, request, studio }) => {
+  const project: string = JSON.parse(await runProjectFixture(
+    'web.e2e.studio.fixtures.canonical_evaluate', 'seed', studio.home, 'analysis-choices',
+  ));
+  const path = '/api/projects/' + project;
+  const opened = await request.get(path + '/open');
+  expect(opened.ok(), await opened.text()).toBe(true);
+  const { snapshot: initial } = await opened.json() as StudioProjectDocument;
+  const { snapshot } = await appendManagedFiles(request, initial, await analysisChoicesAnalyze());
+
+  const finished = page.getByRole('log', { name: 'Status', exact: true });
+  const run = async (step: string, message: string) => {
+    const submitted = await request.post(path + '/train-runs', { data: {
+      token: `${step}-${project}`, revision: snapshot.revision, run_keys: [{ variant: 'default', step, row: 'default' }],
+    } });
+    expect(submitted.status(), await submitted.text()).toBe(202);
+    await expect(finished.getByText(message, { exact: true })).toBeAttached({ timeout: jobTimeout });
+  };
+  const analysis = await openAnalysis(page, project, 2);
+  await run('train', 'Train · Train: Done');
+
+  const to = analysis.locator('.react-flow__handle.target[data-nodeid="again"][data-handleid="states"]');
+  const row = to.locator('xpath=..');
+  const carry = async () => {
+    const from = await centre(analysis.locator('.react-flow__handle.source[data-nodeid="states"]'));
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(from.x + 30, from.y + 10, { steps: 5 });
+  };
+
+  await carry();
+  await expect(row).toHaveAttribute('data-verdict', 'refused');
+  await page.mouse.up();
+
+  await run('baseline', 'Evaluate · Baseline: Done');
+  await carry();
+  await expect(row).toHaveAttribute('data-verdict', 'allowed');
+  const target = await centre(to);
+  await page.mouse.move(target.x, target.y, { steps: 10 });
+  const wired = page.waitForResponse((response) => response.request().method() === 'PATCH' && new URL(response.url()).pathname === path);
+  await page.mouse.up();
+  expect((await wired).ok()).toBe(true);
+  await expect(analysis.locator('.react-flow__edge')).toHaveCount(3);
 });

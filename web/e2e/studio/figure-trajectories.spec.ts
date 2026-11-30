@@ -52,8 +52,10 @@ test('authors coloured hand paths and 3D hidden-state trajectories in the figure
     await page.getByRole('tabpanel', { name: 'Runs', exact: true }).getByRole('button', { name: 'Run', exact: true }).click();
     const admission = await admitted;
     expect(admission.status()).toBe(202);
-    const submitted = submittedFor((await admission.json() as StudioJobSubmission).items, step);
-    await expect(page.getByRole('table', { name: 'Runs', exact: true }).getByText('Done', { exact: true }).nth(submitted.length - 1))
+    // An Analyze run answers with an item for each of its elements.
+    const runs = new Set(submittedFor((await admission.json() as StudioJobSubmission).items, step)
+      .map(({ run_key }) => run_key.split('/elements/')[0]));
+    await expect(page.getByRole('table', { name: 'Runs', exact: true }).getByText('Done', { exact: true }).nth(runs.size - 1))
       .toBeVisible({ timeout: jobTimeout });
   }
   const row = (name: string) => layers.getByRole('treeitem', { name: new RegExp(`^${name}\\b`) });
