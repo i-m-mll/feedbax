@@ -667,9 +667,10 @@ def render(
                         drawn = _draw(layer, channels, label, color, group=group, dash=dash)
                         if dash_field is not None and layer.style.label is None:
                             category = ordinal_key(dash_samples[index].value)
-                            drawn[0].update(legendgroup=canonical_json_v2_bytes([layer.name, *category]).decode())
-                            if category in seen_dashes:
-                                drawn[0].update(showlegend=False)
+                            drawn[0].update(
+                                legendgroup=canonical_json_v2_bytes([layer.name, *category]).decode(),
+                                showlegend=category not in seen_dashes and layer.style.showlegend is not False,
+                            )
                             seen_dashes.add(category)
                         else:
                             layer_legends.append((label, group.get(MEMBER), drawn))
