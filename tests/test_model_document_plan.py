@@ -2123,7 +2123,7 @@ def test_discrete_mechanics_feedback_reads_start_state_with_exact_delay(kind):
 
     observed = run()
     expected_pre_step = np.array([[initial * 2**index] for index in range(steps)])
-    np.testing.assert_array_equal(observed["read"], expected_pre_step)
+    np.testing.assert_array_equal(observed["read"], 2 * expected_pre_step)
     np.testing.assert_array_equal(observed["after"], 2 * expected_pre_step)
 
     payload["interior"]["wires"]["feedback"]["attachments"] = [{

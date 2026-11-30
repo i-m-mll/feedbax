@@ -26,6 +26,7 @@ from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID, Stor
 from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
 from feedbax.planner.project_plan import RunKey, compile_project
 from feedbax.tasks.document import TaskParameters
+from tests.support.hang import HANG_SECONDS
 from tests.test_linearize import _port
 
 
@@ -257,7 +258,7 @@ def test_trial_gain_keeps_peak_memory_bounded_over_64_noisy_members():
         [sys.executable, "-c",
          "import json; from tests.test_trial_gain import _measure_gain_memory; "
          f"print(json.dumps(_measure_gain_memory({width}, {steps})))"],
-        capture_output=True, text=True, timeout=54,
+        capture_output=True, text=True, timeout=HANG_SECONDS,
     )
     assert completed.returncode == 0, completed.stderr
     resident_growth, finite_gains = json.loads(completed.stdout)
