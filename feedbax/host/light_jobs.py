@@ -30,7 +30,9 @@ from feedbax.contracts.effective_success import (
 )
 from feedbax.contracts.execution_target import AttemptTarget, LOCAL_TARGET
 from feedbax.contracts.figure_document import PLOTLY_FIGURE_ROLE, FigureDocument, PlotlyFigureProduct
-from feedbax.contracts.model_input import INITIAL_MODEL_MEDIA_TYPE, TASK_INPUT_MEDIA_TYPE, DocumentInput
+from feedbax.contracts.model_input import (
+    INITIAL_MODEL_MEDIA_TYPE, OBJECTIVE_INPUT_MEDIA_TYPE, TASK_INPUT_MEDIA_TYPE, DocumentInput,
+)
 from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE, SemanticModelEncoding
 from feedbax.contracts.operation import DatasetPort, ModelPort, OperationDefinition, TaskPort
@@ -176,6 +178,12 @@ def validate_light_request(
                 assert isinstance(reference, ContentRef)
                 installed = registry.python_tasks.resolve(port.task_key) if port.task_key is not None else None
                 require_task_source(role, read_document(reference), installed.key if installed else port.task_key)
+    if isinstance(spec, AnalysisRequestSpec) and operation is not None and "objective" in request.inputs:
+        definition = operation.value.definition
+        if "objective" not in definition.inputs:
+            params = operation.value.parameter_model.model_validate(spec.params)
+            if not definition.requires_objective(params):
+                raise ValueError("This operation does not read an Objective with these settings.")
     return output, operation
 
 
@@ -194,10 +202,16 @@ def validate_light_requirements(request: DecodedRequest, definition: LightDefini
         return "model"
     if isinstance(definition, SynthesisMethodExecution) or definition is not None and not isinstance(spec, AnalysisRequestSpec):
         raise ValueError("Only managed Analyze accepts operation metadata.")
+    objective_input = False
     if isinstance(spec, AnalysisRequestSpec):
         if definition is None or definition.key != spec.analysis_type:
             raise ValueError("Managed Analyze requires metadata for its canonical operation.")
-        roles = definition.inputs.keys()
+        roles = set(definition.inputs)
+        objective_input = (
+            definition.objective_requirement is not None and "objective" in request.inputs and "objective" not in roles
+        )
+        if objective_input:
+            roles.add("objective")
         (output,) = definition.outputs
     elif isinstance(spec, RenderRequestSpec):
         if isinstance(spec.document, TableDocument):
@@ -219,7 +233,12 @@ def validate_light_requirements(request: DecodedRequest, definition: LightDefini
     for role, members in request.inputs.items():
         if not members:
             raise ValueError(f"Managed light input {role!r} requires a member")
-        if definition is not None:
+        if objective_input and role == "objective":
+            if len(members) != 1 or not isinstance(reference := members[0].reference, ContentRef) or (
+                reference.tree or reference.media_type != OBJECTIVE_INPUT_MEDIA_TYPE
+            ):
+                raise ValueError("Objective input requires one immutable Objective document.")
+        elif definition is not None:
             port = definition.inputs[role]
             if not _typed_operation_input(port, members):
                 raise ValueError(f"Operation input {role!r} differs from its declared {port.kind} port")

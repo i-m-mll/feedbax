@@ -2890,10 +2890,12 @@ export type AddSetEntry = {
 };
 
 export type AnalysisDocument = {
-  "inputs"?: Record<string, AnalyzeDatasetInput | AnalyzeModelInput | AnalyzeTaskInput>;
+  "inputs"?: AnalysisInputs;
   "operations"?: Record<string, OperationElement>;
   "views"?: Record<string, FigureElement | TableElement>;
 };
+
+export type AnalysisInputs = Record<string, AnalyzeDatasetInput | AnalyzeModelInput | AnalyzeTaskInput>;
 
 export type AnalyzeDatasetInput = {
   "kind": "dataset";
@@ -3717,6 +3719,11 @@ export type ObjectiveTerm = {
   "enabled"?: boolean;
   "name"?: string | null;
   "family"?: string | null;
+};
+
+export type ObjectiveWhen = {
+  "parameter": string;
+  "value": string | number | boolean;
 };
 
 export type OmittedReference = {
@@ -6208,6 +6215,7 @@ export type TaskPort = {
   "label": string;
   "kind"?: "task";
   "task_key"?: string | null;
+  "objective"?: "always" | ObjectiveWhen | null;
   "seed_parameter"?: string | null;
   "seed_input"?: string | null;
 };
@@ -11777,11 +11785,15 @@ export const AddSetEntrySchema: z.ZodType<AddSetEntry> = z.lazy(() =>
 
 export const AnalysisDocumentSchema: z.ZodType<AnalysisDocument> = z.lazy(() =>
   z.object({
-    "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([AnalyzeDatasetInputSchema, AnalyzeModelInputSchema, AnalyzeTaskInputSchema])).optional(),
+    "inputs": AnalysisInputsSchema.optional(),
     "operations": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), OperationElementSchema).optional(),
     "views": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([FigureElementSchema, TableElementSchema])).optional(),
   }).strict()
 ) as unknown as z.ZodType<AnalysisDocument>;
+
+export const AnalysisInputsSchema: z.ZodType<AnalysisInputs> = z.lazy(() =>
+  z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([AnalyzeDatasetInputSchema, AnalyzeModelInputSchema, AnalyzeTaskInputSchema]))
+) as unknown as z.ZodType<AnalysisInputs>;
 
 export const AnalyzeDatasetInputSchema: z.ZodType<AnalyzeDatasetInput> = z.lazy(() =>
   z.object({
@@ -12912,6 +12924,13 @@ export const ObjectiveTermSchema: z.ZodType<ObjectiveTerm> = z.lazy(() =>
     "family": z.union([z.string(), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<ObjectiveTerm>;
+
+export const ObjectiveWhenSchema: z.ZodType<ObjectiveWhen> = z.lazy(() =>
+  z.object({
+    "parameter": z.string().min(1),
+    "value": z.union([z.string(), z.number().int().safe(), z.number().finite(), z.boolean()]),
+  }).strict()
+) as unknown as z.ZodType<ObjectiveWhen>;
 
 export const OmittedReferenceSchema: z.ZodType<OmittedReference> = z.lazy(() =>
   z.object({
@@ -16201,6 +16220,7 @@ export const TaskPortSchema: z.ZodType<TaskPort> = z.lazy(() =>
     "label": z.string().regex(new RegExp("\\S")),
     "kind": z.literal("task").optional(),
     "task_key": z.union([z.string(), z.null()]).optional(),
+    "objective": z.union([z.literal("always"), ObjectiveWhenSchema, z.null()]).optional(),
     "seed_parameter": z.union([z.string(), z.null()]).optional(),
     "seed_input": z.union([z.string(), z.null()]).optional(),
   }).strict()

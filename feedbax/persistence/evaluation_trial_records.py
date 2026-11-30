@@ -87,7 +87,7 @@ def trial_dataset_fields(
 
     def add_xy():
         if "xy" not in coords:
-            coords["xy"] = Variable.from_field(np.asarray(["x", "y"]), XY, XY.dims)
+            coords["xy"] = Variable(np.asarray(["x", "y"]), XY.dims)
 
     def put(path, value, axes, *, point=False):
         array = np.asarray(value)
@@ -113,7 +113,8 @@ def trial_dataset_fields(
         name, descriptor = rollout_signal_field(key, signal.type, leading)
         array = np.asarray(value)
         fields[name] = Variable.from_field(
-            array.reshape((1,) * len(leading) + array.shape), descriptor, descriptor.dims,
+            array.reshape((1,) * len(leading) + array.shape),
+            descriptor.model_copy(update={"dtype": None}), descriptor.dims,
         )
         if "xy" in descriptor.dims:
             add_xy()

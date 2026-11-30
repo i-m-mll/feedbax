@@ -167,7 +167,7 @@ def resolve_rollout(
 ) -> ResolvedRollout:
     import jax
 
-    from feedbax.objectives.document import ObjectiveUse
+    from feedbax.execution.trial_resolution import resolve_trial_objective
     from feedbax.compiler.model_anchors import anchored_outputs
     from feedbax.execution.trial_places import bind_trial_places
     from feedbax.tasks.document import DocumentTask
@@ -180,7 +180,7 @@ def resolve_rollout(
     score_after_variation = objective_override is not None and (
         source_driver is not None or bool(params.variation) or varied_bindings != input_bindings
     )
-    chosen = objective if objective_override is None else objective_override
+    chosen, objective_use = resolve_trial_objective(objective_override, objective)
     base = prepare_model_task(
         initial, task, objective=None if score_after_variation else chosen, registry=registry, artifacts=model_assets,
         input_bindings=input_bindings, input_driver=source_driver,
@@ -203,7 +203,6 @@ def resolve_rollout(
     paired = source_pair
     if score_after_variation or source_driver is not None or variant.graph != source_graph or variant.task != task \
             or varied_bindings != input_bindings:
-        objective_use = ObjectiveUse.INHERITED if objective_override is None else ObjectiveUse.TRAIN
         varied = prepare_model_task(
             initial, variant.task, objective=chosen, objective_use=objective_use,
             input_bindings=varied_bindings, registry=registry, artifacts=model_assets, graph_override=variant.graph,
@@ -492,7 +491,9 @@ def rollout_dataset(
         assert isinstance(prepared.member, ResolvedRolloutMember)
         coordinate_values[update_axis] = np.asarray([prepared.member.coordinate])
     coordinates = {
-        name: Variable.from_field(coordinate_values[name], descriptor, descriptor.dims)
+        name: Variable.from_field(
+            coordinate_values[name], descriptor.model_copy(update={"dtype": None}), descriptor.dims,
+        )
         for name, descriptor in rollout_coordinates(update_axis).items()
     }
     return Dataset.from_arrays(
