@@ -6,7 +6,7 @@ import { closeStudioMachine } from '@/api/jobs';
 import { statusCounted, uncountedRun } from '@/components/ui/StatusMark';
 import type { StudioActivityJob, StudioRemoteSession } from '@/generated/studioContracts';
 import { StudioJobsProvider, useStudioJobActions, useStudioJobs, useStudioJobsProject, useStudioUnreadableJobs } from '@/hooks/useStudioJobs';
-import { StudioRegion, StudioRegionBoundary, studioRegionIssue, type StudioRegionState } from './StudioRegion';
+import { RegionSkeleton, StudioRegion, StudioRegionBoundary, studioRegionIssue, type StudioRegionState } from './StudioRegion';
 import { StudioRunInspector } from './StudioRunInspector';
 import { StudioCollectionProgress, StudioRunProgress, StudioRunReason, StudioRunStatus } from './StudioRunStatus';
 import {
@@ -322,7 +322,7 @@ function ActivityContent({ projectNames, onOpenRun, onClose, standalone, resultS
   return (
     <StudioRegion
       state={state}
-      skeleton={<div className="h-20 motion-safe:animate-pulse rounded-md bg-shell-divider" />}
+      skeleton={<RegionSkeleton className="h-20" />}
       empty={(
         <>
           {machineField}

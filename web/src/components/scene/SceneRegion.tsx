@@ -13,7 +13,7 @@ import { isModelAddress, type ElementAddress } from '@/features/projectWindow/el
 import type { Marker, StudioRelatePort } from '@/generated/studioContracts';
 import { Menu, MenuCheckboxItem, MenuContent, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger } from '@/components/ui/Menu';
 import { Select } from '@/components/ui/Select';
-import { StudioRegion, StudioRegionBoundary } from '@/components/activity/StudioRegion';
+import { RegionSkeleton, StudioRegion, StudioRegionBoundary } from '@/components/activity/StudioRegion';
 import { studioAccessibleName, studioName, studioUnit } from '@/components/activity/studioVocabulary';
 import { useElementSize } from '@/hooks/useElementSize';
 import { WORKSPACE_SVG_HEIGHT, WORKSPACE_SVG_WIDTH, fitScale, niceScaleLength, sceneBounds, shapePoints, type SceneBounds, type ScenePoint } from './planarProjection';
@@ -442,7 +442,7 @@ export function SceneCanvas({ view, ...drawing }: SceneDrawingProps & { view: Sc
     case 'empty':
     case 'failed':
       return (
-        <StudioRegion state={view} skeleton={<div className="h-full min-h-16 motion-safe:animate-pulse bg-shell-subtle" />}
+        <StudioRegion state={view} skeleton={<RegionSkeleton className="h-full min-h-16" />}
           empty={<div className="h-full min-h-16 bg-shell-subtle" />}>
           {null}
         </StudioRegion>

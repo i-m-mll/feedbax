@@ -1,3 +1,4 @@
+import clsx from 'clsx';
 import { Component, useEffect, useState, type ErrorInfo, type ReactNode } from 'react';
 import { ApiRequestError } from '@/api/request';
 import { isStudioDefect, shownError, shownRenderFailure } from '@/api/shownErrors';
@@ -101,7 +102,12 @@ export function StudioRegion({
   }
 }
 
-const studioRegionSkeleton = <div className="h-20 rounded bg-shell-subtle motion-safe:animate-pulse" />;
+/** The loading look of every region: a block of the region's shape, `className` giving its size. */
+export function RegionSkeleton({ className }: { className?: string }) {
+  return <div className={clsx('rounded bg-shell-divider motion-safe:animate-pulse', className)} />;
+}
+
+const studioRegionSkeleton = <RegionSkeleton className="h-20" />;
 
 function RegionLoading({ children }: { children: ReactNode }) {
   const [showSkeleton, setShowSkeleton] = useState(false);
