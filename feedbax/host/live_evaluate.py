@@ -14,7 +14,7 @@ from feedbax.contracts.objective_document import ObjectiveDocument
 from feedbax.contracts.rollout import RolloutParameters, resolve_trial_ids, rollout_objective_sha256, rollout_semantics
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.canonical_evaluate import _objective_points
-from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
+from feedbax.persistence.canonical_train import ResolvedTrainBinding, train_attempt_path
 
 PLACEMENT_EVENT = "evaluation_placement"
 DELEGATION_EVENT = "evaluation_delegated"
@@ -91,7 +91,7 @@ def authenticate_point(
     point = LiveEvaluationPoint.model_validate(data)
     update = point.checkpoint.completed_updates
     selection = requested_checkpoint_selection(owner["request"], json.loads(owner["launch"]))
-    if selection is None or update not in selection.coordinates or point.checkpoint.pointer.run_id != producer["id"]:
+    if selection is None or update not in selection.coordinates or point.checkpoint.run_id != producer["id"]:
         raise CompletionFileError("Live Evaluate point differs from its assignment.")
     publication = db.execute(
         """SELECT cursor, data FROM events WHERE job=? AND kind='publication'
@@ -104,9 +104,9 @@ def authenticate_point(
     ).fetchone()
     if publication is None or accepted_binding is None:
         raise CompletionFileError("Live Evaluate point has no admitted checkpoint publication.")
-    root = json.loads(owner["launch"])["payload"]["manifest_root"]
+    root = Path(json.loads(owner["launch"])["payload"]["manifest_root"])
     product = verify_selected_publication(
-        json.loads(publication["data"]), attempt=producer["id"], project=owner["project"],
+        json.loads(publication["data"]), attempt=producer["id"],
         request=producer["request"], root=root, binding_sha256=json.loads(accepted_binding["data"])["binding_sha256"],
     )
     if product["checkpoint"] != point.checkpoint.model_dump(mode="json"):
@@ -118,7 +118,7 @@ def authenticate_point(
         from feedbax.persistence.live_evaluate import read_live_evaluation_evidence
 
         try:
-            read_live_evaluation_evidence(ImmutableArtifactBlobProvider(Path(root)), point)
+            read_live_evaluation_evidence(ImmutableArtifactBlobProvider(root), point)
         except (OSError, ValueError) as error:
             raise CompletionFileError(str(error)) from error
     return point, publication["cursor"]
@@ -137,7 +137,7 @@ def selected_points(db: sqlite3.Connection, evaluation: str, members: Sequence[d
 
 
 def live_objective_series(
-    store: ImmutableArtifactBlobProvider, *, project_id: str, job_id: str, request_id: str,
+    store: ImmutableArtifactBlobProvider, *, job_id: str, request_id: str,
     producer_request: str, params: RolloutParameters, requested: list[int],
     objective: ObjectiveDocument, observation: LiveEvaluationObservation,
 ) -> StudioEvaluationObjectiveSeries:
@@ -161,9 +161,8 @@ def live_objective_series(
         update = checkpoint.completed_updates
         if (
             point.evaluation_job_id != job_id or selected.producer_request_id != producer_request
-            or selected.producer_job_id != checkpoint.pointer.run_id
+            or selected.producer_job_id != checkpoint.run_id
             or selected.producer_job_id not in observation.lineage
-            or checkpoint.checkpoint_root != store.root / "checkpoints" / selected.producer_job_id
             or update not in requested or update in seen_updates
         ):
             raise ValueError("Live objective differs from its selected publication.")
@@ -173,15 +172,14 @@ def live_objective_series(
     if seen_updates.intersection(gap.update for gap in observation.gaps):
         raise ValueError("Live objective gaps overlap accepted observations.")
 
-    launches: dict[str, BoundStudioTrainingJobInput] = {}
+    launches: dict[str, ResolvedTrainBinding] = {}
     semantics: dict[bytes, tuple[str, str, tuple[str, ...]]] = {}
     trials = ()
     roots = read_active_roots(store, tuple(selected.point.root_id for selected, _ in scored)) if scored else ()
     for (selected, result), root in zip(scored, roots, strict=True):
         point = selected.point
-        checkpoint = point.checkpoint
-        pointer = checkpoint.pointer
-        update = checkpoint.completed_updates
+        pointer = point.checkpoint
+        update = pointer.completed_updates
         read_live_evaluation_evidence(store, point, active_root=root)
         if selected.binding_sha256 not in launches:
             launches[selected.binding_sha256] = read_training_binding(
@@ -189,8 +187,7 @@ def live_objective_series(
             )
         source = launches[selected.binding_sha256]
         if (
-            source.project_id != project_id or source.request_id != producer_request
-            or source.manifest_root != store.root or source.spec.trial_documents is None
+            source.request_id != producer_request or source.spec.trial_documents is None
             or source.spec.trial_documents.objective != objective
         ):
             raise ValueError("Live objective differs from its bound Train request.")
@@ -205,7 +202,7 @@ def live_objective_series(
         if (
             (member.model, member.task, result.objective) != (model, task, objective_hash)
             or member.model_tree != read_method_checkpoint_manifest(
-                checkpoint.checkpoint_root, pointer,
+                train_attempt_path(store.root, pointer.run_id), pointer,
             ).model.tree.descriptor.sha256
             or member.coordinate != update or member.trials != trials
         ):
@@ -236,7 +233,7 @@ def live_objective_series(
 
 
 def _unchanged_rollout_semantics(
-    source: BoundStudioTrainingJobInput, params: RolloutParameters,
+    source: ResolvedTrainBinding, params: RolloutParameters,
 ) -> tuple[str, str, tuple[str, ...]]:
     from feedbax.compiler.graph import resolve_graph_schedule
     from feedbax.application.composition import load_application

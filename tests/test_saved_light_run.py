@@ -28,7 +28,7 @@ from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.studio_figure import FigureProduct
 from feedbax.jobs import JobService, plan_attempt_key
 from feedbax.examples import load_shipped_projects
-from feedbax.host import AdmissionItem
+from feedbax.host import AdmissionItem, HostError
 from feedbax.host.light_jobs import dataset_member
 from feedbax.host.store import Store
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -330,7 +330,7 @@ def test_run_uses_the_exact_checkpoint_a_stopped_train_holds(host, tmp_path, mon
     ))
     assert evaluated["state"] == "succeeded", evaluated["outcome"]
     (member,) = evaluated["edges"][0]["binding"]["checkpoint_selection"]["members"]
-    assert member["checkpoint"] == stopped["outcome"]["checkpoint"]
+    assert member["checkpoint"] == stopped["outcome"]["checkpoint"]["pointer"]
 
     training["n_batches"] = 7
     redefined = service.read(project, revision=save().revision)
@@ -475,6 +475,15 @@ def test_run_on_a_report_starts_the_confirmed_chain_once(host, private_hosts, tm
         view = SuccessView(ImmutableArtifactBlobProvider(moved))
         (bound,) = view.read_attempt(evaluated["id"]).receipt.inputs["subject"]
         assert bound.evaluation_subject.terminal_receipt == view.authored_ref(request_ids[0])
+
+    original_train = next(job for job in host.jobs(project=project_a) if job["request"] == request_ids[0])
+    assert ImmutableArtifactBlobProvider(shared).store_id.encode() != store_id
+    with pytest.raises(HostError) as error:
+        host.checkpoint_for_export(
+            job_id=original_train["id"], project=project_a, manifest_root=str(shared),
+            update=original_train["progress"]["completed_updates"],
+        )
+    assert error.value.code == "checkpoint_unavailable"
 
 
 
