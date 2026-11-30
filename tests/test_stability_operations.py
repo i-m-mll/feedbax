@@ -176,3 +176,141 @@ def test_linearization_and_induced_gain_keep_each_validation_member():
     np.testing.assert_allclose(transitions.data("nominal_output")[:, 0, 0], [2.1, 2.5, 3.1], atol=1e-9, rtol=0)
     np.testing.assert_allclose(transitions.data("D"), np.ones((3, 1, 1, 1)), atol=1e-9, rtol=0)
     np.testing.assert_allclose(gains.data("gamma"), [1, 1, 1], atol=1e-9, rtol=0)
+
+
+def test_loaded_replicas_keep_finite_candidates_with_different_acceptance(host, tmp_path, monkeypatch):
+    import equinox as eqx
+    import jax.numpy as jnp
+    from fastapi.testclient import TestClient
+
+    from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
+    from feedbax.contracts.project import Project
+    from feedbax.contracts.rollout_dataset import trial_variable_key
+    from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
+    from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID
+    from feedbax.web.app import create_app
+    from feedbax.web.services.project_folder import ProjectFolderService
+    from tests.support.host import job_row, token, wait_until
+    from tests.support.native_model_archive import publish_model_archive
+    from tests.test_canonical_evaluate_admission import _save_project
+
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    host.policy(compute=1, light=1)
+
+    model, task = _model(), _task()
+    model["interior"]["components"]["drive"] = {
+        "kind": "leaf", "label": "Drive", "type": "feedbax.Linear",
+        "fields": {"output_size": 1, "use_bias": False, "initialization": "zeros"},
+    }
+    for plant in ("leader", "follower"):
+        model["interior"]["components"][plant]["fields"]["initial_state"] = [0]
+    wires = model["interior"]["wires"]
+    wires["force"]["target"] = {"owner": "component", "component": "drive", "port": "input"}
+    wires["drive-force"] = {
+        "source": {"owner": "component", "component": "drive", "port": "output"},
+        "target": {"owner": "component", "component": "leader", "port": "force"},
+    }
+    task["variables"] = {"bias": {"label": "Drive magnitude", "type": {"base": "real"}, "value": "U(0.5, 1.5)"}}
+    task["signals"]["force"]["cells"]["drive"]["value"] = "vector(bias)"
+
+    def driven(graph):
+        weight = graph.nodes["drive"].layer.weight
+        return eqx.tree_at(lambda model: model.nodes["drive"].layer.weight, graph, jnp.full_like(weight, 2.0))
+
+    registry = load_application().bundle
+    _, _, archive, _ = publish_model_archive(
+        StoredModelDocument.model_validate(model).lower(registry.components),
+        StoredTaskDocument.model_validate(task).lower(),
+        registry, tmp_path / "checkpoints",
+        input_bindings={"force": "force"}, second_replica=driven, replica_ids=("zero", "driven"),
+    )
+
+    step_inputs = {"model": {"input": "model"}, "task": {"input": "task"}}
+    documents = {
+        "pair": {"label": "Coupled states", "schema": STORED_MODEL_DOCUMENT_SCHEMA_ID, "payload": model},
+        "drive": {"label": "Drive task", "schema": STORED_TASK_DOCUMENT_SCHEMA_ID, "payload": task},
+        "stability": {"label": "Stability", "schema": ANALYSIS_SCHEMA, "payload": {
+            "inputs": {"model": {"kind": "model"}, "task": {"kind": "task"}},
+            "operations": {
+                "roots": {
+                    "label": "Roots", "operation": "feedbax.fixed_points",
+                    "inputs": step_inputs, "params": {"max_updates": 1, "loss_tolerance": 1e-12},
+                },
+                "jacobians": {
+                    "label": "Jacobians", "operation": "feedbax.linearize_fixed_points",
+                    "inputs": step_inputs | {"roots": {"element": "roots", "product": "roots"}},
+                    "params": {
+                        "inputs": [_port("inputs", "force", "input").model_dump(mode="json")],
+                        "outputs": [_port("outputs", "leader-state", "output").model_dump(mode="json")],
+                    },
+                },
+                "spectrum": {
+                    "label": "Modes", "operation": "feedbax.spectrum",
+                    "inputs": {"linearisation": {"element": "jacobians", "product": "linearisation"}},
+                },
+            },
+        }},
+    }
+    operations = documents["stability"]["payload"]["operations"]
+    operations["roots-other"] = operations["roots"] | {
+        "label": "Other roots", "params": operations["roots"]["params"] | {"seed": 13},
+    }
+    operations["jacobians-other"] = operations["jacobians"] | {
+        "label": "Other Jacobians",
+        "inputs": step_inputs | {"roots": {"element": "roots-other", "product": "roots"}},
+    }
+    project = Project.model_validate({"documents": documents, "steps": {"analyze": {
+        "label": "Analyze", "kind": "analyze", "base": {"document": "stability"},
+        "inputs": {
+            "model": {"kind": "loaded_model", "source": {"document": "ensemble"}},
+            "task": {"kind": "task", "source": {"document": "drive"}},
+        },
+    }}})
+    _save_project(ProjectFolderService(tmp_path / "projects"), "stability", project)
+    url = "/api/projects/stability"
+
+    def expect(response, status=200):
+        assert response.status_code == status, response.text
+        return response.json()
+
+    with TestClient(create_app(projects_dir=tmp_path / "projects", automatic_run="off")) as client:
+        revision = expect(client.get(url))["revision"]
+        imported = expect(client.post(f"{url}/loaded-models/import", params={
+            "revision": revision, "name": "ensemble", "model": "pair",
+        }, content=archive, headers={"Content-Type": "application/octet-stream"}), 201)
+        revision = imported["snapshot"]["revision"]
+        submission = expect(client.post(f"{url}/train-runs", json={
+            "revision": revision, "token": token("stability-replicates"),
+            "run_keys": [{"variant": "default", "step": "analyze", "row": "default"}],
+        }), 202)
+        assert len(submission["items"]) == 5
+        for item in submission["items"]:
+            result = wait_until(lambda: (
+                row if (row := job_row(host, item["job_id"])) and row["outcome"] is not None else None
+            ))
+            assert result["state"] == "succeeded", result["outcome"]
+        window = expect(client.get(f"{url}/train-runs", params={"revision": revision, "window_map": True}))["window_map"]
+        assert not window["problems"], window["problems"]
+        products = {
+            element["name"]: element["requests"][0]["result"]["products"]
+            for element in window["analysis_elements"]
+        }
+
+        def values(element, product, field):
+            return expect(client.get(f"{products[element][product]}/values", params={"field": field}))["values"]
+
+        draws = []
+        for roots_name, jacobians_name in (("roots", "jacobians"), ("roots-other", "jacobians-other")):
+            assert values(roots_name, "roots", "accepted_count") == [1, 0]
+            (drive,) = values(roots_name, "roots", trial_variable_key("bias"))
+            draws.append(drive)
+            leader = values(roots_name, "roots", "state_component").index(_LEADER)
+            states = np.asarray(values(roots_name, "roots", "fixed_points")).reshape(2, 2)
+            expected = 1.2 * states[:, leader] + [0, 2 * drive]
+            np.testing.assert_allclose(values(jacobians_name, "linearisation", "nominal_output"), expected, atol=1e-9, rtol=0)
+        assert draws[0] != draws[1]
+        assert values("spectrum", "spectrum", "replicate") == ["zero", "driven"]
+        assert values("spectrum", "spectrum", "condition") == ["0"]
+        assert values("spectrum", "spectrum", "candidate") == [0]
+        np.testing.assert_allclose(values("spectrum", "spectrum", "eigenvalue_real"), [1.2, .5, 1.2, .5], atol=1e-6)
