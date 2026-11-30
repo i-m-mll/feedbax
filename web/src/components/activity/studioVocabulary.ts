@@ -354,7 +354,7 @@ export function studioProblemReason(problem: StudioProjectWindowMapProblem) {
 
 /** What a definition change says: the values it changed, or the field it changed when it carries none. */
 export function studioChangeDetail(change: StudioDefinitionChange | StudioSavedTrainChange) {
-  return 'before' in change ? studioChange(change.before, change.after) : `${change.path} ${studioValidity('changed')}`;
+  return 'before' in change ? studioChange(change.before, change.after) : studioValidity('changed');
 }
 
 /** A run's reason as one line of text, for its status tooltip. */

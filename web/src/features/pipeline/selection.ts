@@ -107,6 +107,12 @@ export function selectedRuns(step: PlanStepView, selection: PipelineSelection | 
   return step.runs.filter((run) => values.every(({ sweepId, allowed }) => allowed.has(run.values[sweepId])));
 }
 
+/** Whether `selection` holds `step` whole: the step alone, or every one of its runs, so that an edit of the step reaches only what is selected. */
+export function coversStep(step: PlanStepView, selection: PipelineSelection | null): boolean {
+  if (selection?.kind === "steps") return selection.stepIds.length === 1 && selection.stepIds[0] === step.id;
+  return selection?.kind === "rows" && step.runs.length > 0 && selectedRuns(step, selection).length === step.runs.length;
+}
+
 export function selectionTerms(step: PlanStepView, selection: PipelineSelection | null): readonly string[] {
   if (!selection || selection.kind === "steps" || selection.stepId !== step.id) return [];
   if (selection.kind === "rows") return selectedRuns(step, selection).map((run) => run.label);

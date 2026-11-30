@@ -66,7 +66,7 @@ from feedbax.persistence.canonical_evaluate import (
 )
 from feedbax.persistence.model_input import read_synthesized_model
 from feedbax.contracts.rollout import CannotRun
-from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput, train_input_driver
+from feedbax.persistence.canonical_train import ResolvedTrainBinding, train_input_driver
 from feedbax.host.training_worker import _Events, _Result, _error
 from feedbax.host.job_completion import read_host_completion_binding
 from feedbax.host.evaluate_computation import EvaluationComputation, RolloutExecutables, drive_replicas
@@ -115,37 +115,35 @@ class PreparedRollout:
 
 def _bound_native_subject(
     request: BoundEvaluationJobInput, binding: dict, params: RolloutParameters,
-) -> tuple[tuple[tuple[PublishedTrainingCheckpoint, BoundStudioTrainingJobInput], ...], RolloutParameters]:
+) -> tuple[tuple[tuple[PublishedTrainingCheckpoint, ResolvedTrainBinding], ...], RolloutParameters]:
     from feedbax.host.job_completion import (
         load_bound_checkpoint_selection,
         verify_bound_training_completion,
     )
 
+    from feedbax.persistence.completion import completion_checkpoint
+
     requested = request.canonical_request.checkpoint
     assert requested is not None
     if isinstance(requested, BestRank):
-        winner = requested.candidates[best_bound_rank(requested, binding, verify_metrics=True)]
+        winner = requested.candidates[best_bound_rank(requested, binding, root=request.manifest_root)]
         subject, params = winner.reference, params.for_best_candidate(winner.key)
     else:
-        subject = exact_evaluation_subject(requested, binding, verify_metrics=True)
+        subject = exact_evaluation_subject(requested, binding, root=request.manifest_root)
     if (coordinates := evaluation_checkpoint_coordinates(subject)) is not None:
         points = load_bound_checkpoint_selection(
             binding, root=request.manifest_root, producer_request=subject.request_id,
-            coordinates=coordinates, project=request.project_id,
+            coordinates=coordinates,
             allow_gaps=isinstance(subject.select, UpdateSeriesMember),
         )
         return points, params
     completion = binding["completion"]
-    if (
-        completion["project_id"] != request.project_id
-        or completion["request_id"] != subject.request_id
-        or completion["manifest_root"] != str(request.manifest_root)
-    ):
+    if completion["request_id"] != subject.request_id:
         raise CompletionFileError("Pinned completion differs from the authored Train subject.")
-    source = verify_bound_training_completion(completion)
+    source = verify_bound_training_completion(request.manifest_root, completion)
     if source.canonical_request is None:
         raise CompletionFileError("Pinned subject is missing its canonical Train request.")
-    checkpoint = PublishedTrainingCheckpoint.model_validate(completion["checkpoint"])
+    checkpoint = completion_checkpoint(request.manifest_root, completion["checkpoint"])
     return ((checkpoint, source),), params
 
 
@@ -167,7 +165,7 @@ def resolve_rollout(
 ) -> ResolvedRollout:
     import jax
 
-    from feedbax.objectives.document import ObjectiveUse
+    from feedbax.execution.trial_resolution import resolve_trial_objective
     from feedbax.compiler.model_anchors import anchored_outputs
     from feedbax.execution.trial_places import bind_trial_places
     from feedbax.tasks.document import DocumentTask
@@ -180,7 +178,7 @@ def resolve_rollout(
     score_after_variation = objective_override is not None and (
         source_driver is not None or bool(params.variation) or varied_bindings != input_bindings
     )
-    chosen = objective if objective_override is None else objective_override
+    chosen, objective_use = resolve_trial_objective(objective_override, objective)
     base = prepare_model_task(
         initial, task, objective=None if score_after_variation else chosen, registry=registry, artifacts=model_assets,
         input_bindings=input_bindings, input_driver=source_driver,
@@ -203,7 +201,6 @@ def resolve_rollout(
     paired = source_pair
     if score_after_variation or source_driver is not None or variant.graph != source_graph or variant.task != task \
             or varied_bindings != input_bindings:
-        objective_use = ObjectiveUse.INHERITED if objective_override is None else ObjectiveUse.TRAIN
         varied = prepare_model_task(
             initial, variant.task, objective=chosen, objective_use=objective_use,
             input_bindings=varied_bindings, registry=registry, artifacts=model_assets, graph_override=variant.graph,
@@ -227,7 +224,7 @@ def resolve_rollout(
 
 
 def prepare_rollout(
-    source: BoundStudioTrainingJobInput, checkpoint: PublishedTrainingCheckpoint, params: RolloutParameters,
+    source: ResolvedTrainBinding, checkpoint: PublishedTrainingCheckpoint, params: RolloutParameters,
     *, objective_override: ObjectiveDocument | None = None,
 ) -> PreparedRollout:
     from feedbax.host.method_checkpoint import read_method_checkpoint
@@ -746,6 +743,7 @@ def check_evaluate(delivery: ValidityCheckDelivery) -> ValidityCheckEvidence:
     from feedbax.contracts.computation_validity import ComputationDifferent, ComputationUnconfirmable
     from feedbax.contracts.receipt_validity import CheckOutcome, ValidityCheckEvidence
     from feedbax.persistence.effective_success import SuccessView
+    from feedbax.persistence.evidence import read_result_evidence
     from feedbax.validity.computation import UnrecordableArguments, compare_computation
 
     code = None
@@ -754,8 +752,9 @@ def check_evaluate(delivery: ValidityCheckDelivery) -> ValidityCheckEvidence:
         receipt = SuccessView(store).read_owned_success(delivery.receipt).receipt
         if receipt.request.id != delivery.request_id or not delivery.request_id.startswith("evaluate:"):
             raise ValueError("Validity check names a different Evaluate receipt")
-        former = receipt.trace.computation if receipt.trace is not None else None
-        present = EvaluationComputation(store)
+        evidence = read_result_evidence(store, receipt)
+        former = evidence.trace.computation if evidence is not None else None
+        present = EvaluationComputation()
         try:
             for prepared in _replay_preparations(receipt, store):
                 _lower_rollouts(prepared, lambda: False, consume=lambda _, call: present.observe(call))
@@ -797,7 +796,7 @@ def main(argv: Sequence[str]) -> int:
             Path(os.environ["FEEDBAX_HOST_INPUT"]).read_bytes()
         )
         store = ImmutableArtifactBlobProvider(request.manifest_root)
-        computation = EvaluationComputation(store)
+        computation = EvaluationComputation()
         record_computation(computation.snapshot)
         raw_request = store.get_object(request.canonical_request.request)
         _, params, subject = decode_rollout_request(request.request_id, raw_request)

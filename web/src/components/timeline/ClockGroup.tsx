@@ -1,11 +1,11 @@
 import { PanelBottomOpen, Pause, Play, Repeat, RotateCcw, StepBack, StepForward, type LucideIcon } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useRef, useState, type CSSProperties } from 'react';
 import { studioFormat, studioName, type StudioNameId } from '@/components/activity/studioVocabulary';
 import { SPEED_OPTIONS, usePlaybackTransport } from '@/components/viewer/usePlaybackTransport';
 import { IconButton } from '@/components/ui/Button';
 import { Select } from '@/components/ui/Select';
 import { Slider } from '@/components/ui/Slider';
-import { usePublishedAxis, type TimeAxisStore } from './timeAxis';
+import { useNamesEndWithin, usePublishedAxis, type TimeAxisStore } from './timeAxis';
 import { timeText, useTimeUnit } from './timeText';
 import { TrialPicker, type TrialPickerProps } from './TrialPicker';
 
@@ -70,9 +70,12 @@ export function ClockGroup({ timeline, time, onTimeChange, axis, shelfOpen, onSh
   });
   const track = useRef<HTMLDivElement>(null);
   usePublishedAxis(axis, track);
+  const line = useRef<HTMLDivElement>(null);
+  const namesEnd = useNamesEndWithin(axis, line);
   const still = !transport.hasTimeline;
   return <div role="group" aria-label={studioName('clock')} className="studio-clock">
-    <div className="studio-clock__line">
+    <div ref={line} className="studio-clock__line"
+      style={namesEnd === undefined ? undefined : { '--studio-clock-names': `${namesEnd}px` } as CSSProperties}>
       <div ref={track} className="relative min-w-0" data-clock-track="">
         {duration > 0 && bands.map((band, index) => <span key={`${band.start}:${band.end}`} aria-hidden="true"
           className={`pointer-events-none absolute inset-y-0.5 rounded-sm bg-shell-foreground ${index % 2 ? 'opacity-[0.04]' : 'opacity-[0.09]'}`}

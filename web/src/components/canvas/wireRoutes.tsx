@@ -67,7 +67,7 @@ class Routes {
     this.cards = cards;
     this.wires = wires;
     this.routed = routed;
-    const shown = spread(routed, this.gap, this.wiring.clearance * 0.8);
+    const shown = spread(routed, placed, this.gap);
     const changed = [...this.shown.keys()].filter((id) => !shown.has(id));
     for (const [id, points] of shown) {
       const before = this.shown.get(id);

@@ -36,7 +36,7 @@ from feedbax.persistence.store_sync import sync_store
 from feedbax.persistence.train_metrics import manifest_metric_history, metric_segments, read_final_train_metrics, read_metric_prefix, train_metrics_ref
 from feedbax.application.composition import load_application
 from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput, StoredTrainBinding, verify_training_request_binding
-from feedbax.persistence.evidence import evidence_objects
+from feedbax.persistence.evidence import receipt_evidence_objects
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.managed_train_fixture import managed_stored_train_payload
@@ -84,7 +84,7 @@ def test_completed_short_train_metrics_plot_exact_updates(host, tmp_path, monkey
         ))
         assert row["state"] == "succeeded", row["outcome"]
         store = ImmutableArtifactBlobProvider(Path(row["data"]["manifest_root"]))
-        checkpoint = PublishedTrainingCheckpoint.model_validate(row["outcome"]["checkpoint"])
+        checkpoint = PublishedTrainingCheckpoint.model_validate(row["checkpoint"])
         transaction = read_method_checkpoint_manifest(checkpoint.checkpoint_root, checkpoint.pointer)
         success = SuccessView(store).read_attempt(job_id)
         head = train_metrics_ref(success.receipt)
@@ -342,7 +342,7 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
     completion = finished["outcome"]["completion"]
     assert completion["request_id"] == request_id and completion["producer_job_id"] == attempt
     assert completion["checkpoint"]["completed_updates"] == 2
-    verify_bound_training_completion(completion)
+    verify_bound_training_completion(reviewed.store_path, completion)
     receipt = completion["receipt"]
     path = canonical_manifest_path(
         "TrainingRunManifest", receipt["manifest_id"], root=reviewed.store_path
@@ -355,7 +355,7 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
     binding = reviewed.store_path / "checkpoints" / attempt / "binding.json"
     saved = binding.read_bytes()
     assert b'"spec"' not in saved and str(reviewed.store_path).encode() not in saved
-    assert StoredTrainBinding.model_validate_json(saved).launch(store) == launch
+    assert StoredTrainBinding.model_validate_json(saved).launch(store).model_dump() == launch.model_dump(exclude={"project_id"})
     assert sha256(binding.read_bytes()).hexdigest() == completion["binding_sha256"]
 
     (extra,) = [
@@ -367,9 +367,9 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
             temporary = source.with_suffix(".held")
             source.rename(temporary)
             held.callback(temporary.rename, source)
-        product, model = verify_training_model_product(completion)
+        product, model = verify_training_model_product(reviewed.store_path, completion)
         with pytest.raises(CompletionFileError):
-            verify_bound_training_completion(completion)
+            verify_bound_training_completion(reviewed.store_path, completion)
 
     assert product.name == "model" and product.content.tree
     assert (product.content.sha256, product.content.size) == (
@@ -400,7 +400,7 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
     assert packet_ref is not None
     packet = read_store_closure_ref(packet_ref)
     expected = (
-        success.ref, request.object, *request.documents, *evidence_objects(store, success.receipt.trace),
+        success.ref, request.object, *request.documents, *receipt_evidence_objects(store, success.receipt),
         model.tree.descriptor, *(member.object for member in tree.files),
     )
     transferred = ReceiptClosure(destination).walk(packet)
@@ -420,7 +420,7 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
     object_path.rename(moved_object)
     try:
         with pytest.raises(CompletionFileError, match="Cannot authenticate canonical Train object"):
-            verify_bound_training_completion(completion)
+            verify_bound_training_completion(reviewed.store_path, completion)
     finally:
         moved_object.rename(object_path)
 
@@ -454,8 +454,8 @@ def _saved_step(folders, snapshot, name, step):
     ).snapshot
 
 
-def _checkpoint(outcome):
-    checkpoint = PublishedTrainingCheckpoint.model_validate(outcome["checkpoint"])
+def _checkpoint(job):
+    checkpoint = PublishedTrainingCheckpoint.model_validate(job["checkpoint"])
     return read_method_checkpoint_manifest(checkpoint.checkpoint_root, checkpoint.pointer)
 
 
@@ -553,7 +553,7 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(host, tmp_p
     assert attempts[prefix_id].actor == actor
     succeeded = wait_until(lambda: job_row(host, prefix_resume.job_id, "succeeded"))
     producer = succeeded["outcome"]["completion"]
-    verify_bound_training_completion(producer)
+    verify_bound_training_completion(reviewed.store_path, producer)
     assert producer["checkpoint"]["completed_updates"] == _CHAIN_UPDATES
     child_running = wait_until(lambda: job_row(host, child_id, "running"))
     assert child_running["request"] == plan_rows[child].request_id
@@ -565,21 +565,21 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(host, tmp_p
     jobs.stop([child_id], "checkpoint")
     stopped_child = wait_until(lambda: job_row(host, child_id, "stopped"))
     child_outcome = stopped_child["outcome"]
-    child_checkpoint = _checkpoint(child_outcome)
+    child_checkpoint = _checkpoint(stopped_child)
     assert 0 < child_checkpoint.clock.completed_updates < _CHAIN_UPDATES
     assert child_checkpoint.clock.seed == 7 and child_checkpoint.clock.segment_start == 0
     manifest = load_manifest(canonical_manifest_path(
         "TrainingRunManifest", child_outcome["receipt"]["manifest_id"], root=reviewed.store_path,
     ))
     initialization = manifest.provenance.metadata["checkpoint_initialization"]
-    assert initialization["id"] == producer["checkpoint"]["pointer"]["transaction_id"]
-    assert initialization["metadata"]["manifest_sha256"] == producer["checkpoint"]["pointer"]["manifest_sha256"]
+    assert initialization["id"] == producer["checkpoint"]["transaction_id"]
+    assert initialization["metadata"]["manifest_sha256"] == producer["checkpoint"]["manifest_sha256"]
 
     restart(host)
     resumed = jobs.resume(child_id, token=token("resume-child"))
     assert jobs.resume(child_id, token=token("resume-child")).job_id == resumed.job_id
     child_done = wait_until(lambda: job_row(host, resumed.job_id, "succeeded"))
-    verify_bound_training_completion(child_done["outcome"]["completion"])
+    verify_bound_training_completion(reviewed.store_path, child_done["outcome"]["completion"])
     store = SuccessView(ImmutableArtifactBlobProvider(reviewed.store_path))
     parent_success = store.read_attempt(prefix_resume.job_id)
     child_success = store.read_attempt(resumed.job_id)
@@ -595,12 +595,12 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(host, tmp_p
         if event["job_id"] == child_id and event["kind"] == "dependency_bound"
     ]
     assert bound["data"] == child_done["edges"][0]["binding"]
-    resumed_checkpoint = _checkpoint(child_done["outcome"])
+    resumed_checkpoint = _checkpoint(child_done)
     assert child_success.receipt.recovery.transaction_id == child_checkpoint.transaction_id
     uninterrupted = jobs.admit_plan(folders, reviewed, run_keys=(child,), token=token("control"))
     (control_item,) = uninterrupted.items
     control = wait_until(lambda: job_row(host, control_item.job_id, "succeeded"))
-    assert _checkpoint(control["outcome"]).state_sha256 == resumed_checkpoint.state_sha256
+    assert _checkpoint(control).state_sha256 == resumed_checkpoint.state_sha256
 
 
 @pytest.mark.parametrize("state_policy", ["preserve", "reset"])
@@ -660,7 +660,7 @@ def test_saved_stateful_train_fork(host, tmp_path, monkeypatch, state_policy):
 
     finished = settled(child_attempt)
     assert finished["state"] == "succeeded", finished["outcome"]
-    checkpoint = _checkpoint(finished["outcome"])
+    checkpoint = _checkpoint(finished)
     assert checkpoint.clock.segment_start == 4
     assert checkpoint.clock.completed_updates == 7
     assert checkpoint.clock.schedule_origin == (4 if preserve else 0)

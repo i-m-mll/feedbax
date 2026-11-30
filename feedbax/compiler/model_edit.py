@@ -9,10 +9,11 @@ from functools import cache
 from typing import TYPE_CHECKING, Any, Literal, get_args
 from uuid import uuid4
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import TypeAdapter
 
 from feedbax.contracts import model_edit as edits
 from feedbax.contracts.acausal import EquationsDomain
+from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.expression_values import ValueType
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.model_attachment import AddModelAttachment, ChangeModelAttachment, ModelAttachmentDifference
@@ -734,6 +735,8 @@ class ModelEditDraft:
         if parent.kind == "component":
             item = graph["components"].get(parent.id)
             allowed = {"fields"} if item and item["kind"] == "leaf" else {"substeps"}
+            if address.composites:
+                allowed.add("exposed")
         elif parent.kind == "attachment":
             if attachment is None:
                 chain = self.attachment_chain(address, parent.parent.model_dump(mode="json"))
@@ -1616,6 +1619,9 @@ def apply_model_edit(
                 edit.reset_difference(primary, restored)
         if not isinstance(operation, (edits.ConnectSignal, edits.ConnectTaskSignal)):
             edit.prune_layout()
+        # A member ungrouped or pasted into the root leaves the composite it was exposed on.
+        for component in edit.document["interior"]["components"].values():
+            component.pop("exposed", None)
         result = ModelDocument.model_validate(edit.document)
         return edits.ModelEditResult(
             state=edits.ModelEditState(document=result, **edit.layout()),
@@ -1624,5 +1630,5 @@ def apply_model_edit(
         )
     except _Refusal as error:
         return edits.ModelEditProblem(address=error.address, detail=str(error))
-    except (ValidationError, ValueError) as error:
-        return edits.ModelEditProblem(address=primary, detail=str(error))
+    except ValueError as error:
+        return edits.ModelEditProblem(address=primary, detail=diagnostic_detail(error))

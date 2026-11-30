@@ -10,8 +10,8 @@ from typing import TYPE_CHECKING, Annotated, Literal, get_args, get_origin, get_
 from pydantic import BaseModel
 
 from feedbax.contracts.operation import (
-    DatasetInputPort, DatasetOutputPort, DatasetPort, JaxOperation, ModelPort, OperationDefinition, OperationInputPort, TaskPort,
-    WholeDimensions,
+    DatasetInputPort, DatasetOutputPort, DatasetPort, JaxOperation, ModelPort, ObjectiveWhen, OperationDefinition,
+    OperationInputPort, TaskPort, WholeDimensions,
 )
 from feedbax.dataset import Dataset
 from feedbax.contracts.task_document import TaskDocument
@@ -134,15 +134,22 @@ class OperationRegistry:
                 if isinstance(port, TaskPort):
                     from feedbax.execution.trial_execution import TrialExecution
                     from feedbax.execution.trial_resolution import PreparedTrialExecution
-
                     if value_type is TrialExecution or value_type is PreparedTrialExecution:
                         prepared_task = name, value_type
+                    if port.objective is not None and value_type is not PreparedTrialExecution:
+                        raise TypeError("an Objective requires a prepared Task")
+                    if isinstance(port.objective, ObjectiveWhen) and port.objective.parameter not in model.model_fields:
+                        raise TypeError(f"Objective requirement names unknown parameter {port.objective.parameter!r}")
         if not inputs:
             raise TypeError("operation requires a named input")
         if sum(isinstance(port, ModelPort) for port in inputs.values()) > 1:
             raise TypeError("operation accepts at most one model input")
         if sum(isinstance(port, TaskPort) for port in inputs.values()) > 1:
             raise TypeError("operation accepts at most one task input")
+        if "objective" in inputs and any(
+            isinstance(port, TaskPort) and port.objective is not None for port in inputs.values()
+        ):
+            raise TypeError("the Objective reaches an operation through its prepared Task")
         if prepared_task is not None and not any(isinstance(port, ModelPort) for port in inputs.values()):
             raise TypeError("a prepared Task input requires a model input")
         if declaration.numerical is None and any(isinstance(port, ModelPort) for port in inputs.values()):

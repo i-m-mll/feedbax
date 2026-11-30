@@ -22,8 +22,7 @@ from feedbax.contracts.analysis_document import (
     StepInput,
     TableElement,
 )
-from feedbax.contracts.base import validation_failures
-from feedbax.contracts.canonical_json import canonical_json_v2_bytes
+from feedbax.contracts.base import diagnostic_detail, validation_failures
 from feedbax.contracts.dataset_readers import (
     DatasetInputNames, DatasetReader, OmittedDatasetField, OperationReads, check_omitted_fields, reader_fields,
 )
@@ -67,7 +66,7 @@ from feedbax.contracts.request_specs import (
     RequestSpec,
     SynthesisRequestSpec,
 )
-from feedbax.contracts.rollout import ROLLOUT_TYPE, RolloutParameters, authored_variation
+from feedbax.contracts.rollout import ROLLOUT_TYPE, RolloutParameters
 from feedbax.contracts.table_document import TABLE_ROLE, TableBindingError, TableDocument, TablePort, validate_table_bindings
 from feedbax.plugins.declarations import UnknownDeclaration, missing_declaration
 
@@ -93,31 +92,6 @@ def _merged(*tables: LabelNames) -> dict[str, dict[str, LabelName]]:
         for label, names in table.items():
             merged.setdefault(label, {}).update(names)
     return merged
-
-
-def _condition_label(params: RolloutParameters) -> str | None:
-    """Display authored variation values for a rollout whose row has no label."""
-    values = {}
-    for _, edit in authored_variation(params.variation):
-        value = edit.value
-        if edit.path == "task" and isinstance(value, dict):
-            for key in tuple(values):
-                if key.startswith("task."):
-                    del values[key]
-            values["task"] = value.get("id") or value.get("type")
-            values.update((f"task.{key}", item) for key, item in value.get("params", {}).items())
-            for variable in value.get("variables", ()):
-                if isinstance(expression := variable["value"], dict) and expression.get("kind") == "literal":
-                    values[f"task.{variable['name']}"] = expression["value"]
-        else:
-            name = edit.path.removeprefix("graph.nodes.").replace(".params.", ".")
-            if isinstance(value, dict) and value.get("kind") == "literal":
-                value = value["value"]
-            values[name] = "removed" if edit.op == "remove" else value
-    return ", ".join(
-        f"{name}={value if isinstance(value, str) else canonical_json_v2_bytes(value).decode()}"
-        for name, value in values.items()
-    ) or None
 
 
 def _printed_labels(document: FigureDocument | TableDocument) -> set[str]:
@@ -163,7 +137,7 @@ def _fields(entries: _Entries, path: str) -> dict[str, FieldDescriptor]:
     try:
         return stack_layout(entries).fields() if entries else {}
     except ValueError as error:
-        raise _ElementIssue(path, str(error)) from error
+        raise _ElementIssue(path, diagnostic_detail(error)) from error
 
 
 def _function_of(label: str, whole: set[str], bindings: tuple[PlannedInput, ...]) -> bool:
@@ -244,6 +218,7 @@ class _Lowerer:
         upstream: Mapping[ElementKey, PlannedElement],
         operations: OperationRegistry,
         figure_templates: FigureTemplateRegistry | None,
+        objective_bound: bool,
     ):
         self.key = key
         self.document_ids = document_ids
@@ -256,6 +231,8 @@ class _Lowerer:
         self.declarations: Mapping[str, AnalyzeInput] = {}
         self.element_names: dict[str, str] = {}
         self.figure_templates = figure_templates
+        self.objective_bound = objective_bound
+        self.objective_required = False
         self.elements: dict[str, list[PlannedElement]] = {}
         self.figures: dict[str, FigureDocument] = {}
         self.encoded: list[EncodedRequest] = []
@@ -382,7 +359,7 @@ class _Lowerer:
             try:
                 schema = RolloutParameters.model_validate(evaluation.params).states_schema
             except ValidationError as error:
-                raise _ElementIssue(path, f"Invalid saved Evaluate parameters: {error}") from error
+                raise _ElementIssue(path, f"Invalid saved Evaluate parameters: {diagnostic_detail(error)}") from error
             ports.append(producer.ports.get(reference.role) or DatasetPort(schema_ids=(schema,)))
         return self._stacked_input(inputs, ports, path)
 
@@ -493,7 +470,7 @@ class _Lowerer:
                 if isinstance(spec, EvaluationRequestSpec) and spec.evaluation_type == ROLLOUT_TYPE:
                     params = RolloutParameters.model_validate(spec.params)
                     if name.label is None:
-                        name = replace(name, label=_condition_label(params) or evaluation.step_label)
+                        name = replace(name, label=evaluation.step_label)
                     names.setdefault("condition", {}).setdefault(params.condition_id(), name)
                 names.setdefault(MEMBER, {}).setdefault(binding.member.key, name)
         return names
@@ -715,7 +692,7 @@ class _Lowerer:
                     for parameter, requirement in expected.for_dimensions(fitted.dimensions).selected_variables.items():
                         require_dataset_fields(fitted.variables, {getattr(params, parameter): requirement})
             except ValueError as error:
-                raise _ElementIssue(path, str(error)) from error
+                raise _ElementIssue(path, diagnostic_detail(error)) from error
         outputs = self._operation_ports(definition, inputs, schemas)
         return outputs, _carried(entries, outputs)
 
@@ -729,12 +706,13 @@ class _Lowerer:
         try:
             params = registered.value.parameter_model.model_validate(element.params)
         except ValidationError as error:
-            for item in error.errors(include_url=False, include_input=False):
-                location = ".".join(map(str, ("params", *item["loc"])))
-                self.problem(f"{path}.{location}", item["msg"], name)
+            for failure in validation_failures(error):
+                self.problem(failure.path(path, "params"), failure.message, name)
             return
         try:
             definition = registered.value.definition
+            requires_objective = definition.requires_objective(params)
+            self.objective_required |= requires_objective
             self._check_roles(element.inputs, set(definition.inputs))
             inputs = {}
             datasets = {}
@@ -746,6 +724,18 @@ class _Lowerer:
                     continue
                 datasets[role] = self._input(source, wire_path)
                 inputs[role] = datasets[role].bindings
+            if requires_objective:
+                if objective := self.step_inputs.get("objective"):
+                    inputs["objective"] = objective
+                elif self.objective_bound:
+                    return
+                elif not any(
+                    isinstance(inputs[role][0].member.reference, ProductRef)
+                    for role, port in definition.inputs.items() if isinstance(port, ModelPort)
+                ):
+                    if not any(problem.path == "inputs.objective" for problem in self.problems):
+                        self.problem("inputs.objective", "Choose an Objective document.", code=ResolutionCode.BAD_REFERENCE)
+                    return
             ports = {role: port for role, port in definition.inputs.items() if isinstance(port, DatasetInputPort)}
             groups = {
                 role: grouped for role, port in ports.items()
@@ -786,7 +776,7 @@ class _Lowerer:
         except OmittedDatasetField as error:
             self.problem(f"{path}.{error.path}", str(error), name)
         except ValueError as error:
-            self.problem(path, str(error), name)
+            self.problem(path, diagnostic_detail(error), name)
 
     def table_view(self, name: str, element: TableElement) -> None:
         path = f"payload.views.{name}"
@@ -845,14 +835,14 @@ class _Lowerer:
             else:
                 figure = StoredFigureDocument.model_validate(element.figure).lower()
         except ValidationError as error:
-            for item in error.errors(include_url=False, include_input=False):
-                location = item["loc"]
+            for failure in validation_failures(error):
+                location = failure.loc
                 if location[:1] == ("layers",) and location[2:3] in {
                     ("line",), ("band",), ("trajectory",), ("points",), ("rule",), ("span",),
                 }:
                     location = (*location[:2], *location[3:])
                 self.problem(
-                    ".".join(map(str, (validation_path, *location))), item["msg"], name,
+                    ".".join(map(str, (validation_path, *location))), failure.message, name,
                     code=ResolutionCode.INVALID_DOCUMENT if document else ResolutionCode.INVALID_PAYLOAD,
                 )
             return
@@ -881,7 +871,7 @@ class _Lowerer:
         except (FigureBindingError, OmittedDatasetField) as error:
             self.problem(f"{figure_path}.{error.path}", str(error), name)
         except ValueError as error:
-            self.problem(figure_path, str(error), name)
+            self.problem(figure_path, diagnostic_detail(error), name)
 
 
 def lower_analyze(
@@ -897,13 +887,14 @@ def lower_analyze(
     operations: OperationRegistry,
     *,
     figure_templates: FigureTemplateRegistry | None = None,
+    objective_bound: bool = False,
 ) -> tuple[
     dict[ElementKey, PlannedElement], list[EncodedRequest], list[ProjectDiagnostic], dict[str, FigureDocument],
-    dict[str, DatasetPort], dict[str, dict[str, DatasetPort]],
+    dict[str, DatasetPort], dict[str, dict[str, DatasetPort]], bool,
 ]:
     lower = _Lowerer(
         key, document_ids, document_pointers, documents, step_inputs, datasets, upstream, operations,
-        figure_templates,
+        figure_templates, objective_bound,
     )
     lower.problems.extend(document_problems)
     try:
@@ -918,7 +909,7 @@ def lower_analyze(
                 else None
             )
             lower.problem(failure.path("payload"), failure.message, element)
-        return lower.planned, lower.encoded, lower.problems, lower.figures, {}, {}
+        return lower.planned, lower.encoded, lower.problems, lower.figures, {}, {}, False
 
     lower.declarations = document.inputs
     lower.element_names = {
@@ -971,4 +962,4 @@ def lower_analyze(
         else:
             lower.figure_view(name, element)
     inputs, outputs = lower.dataset_ports()
-    return lower.planned, lower.encoded, lower.problems, lower.figures, inputs, outputs
+    return lower.planned, lower.encoded, lower.problems, lower.figures, inputs, outputs, lower.objective_required

@@ -81,7 +81,7 @@ def live_evaluation_callback(
                 point = evaluate_point(checkpoint, models)
         except Exception as error:
             point = LiveEvaluationPoint(
-                evaluation_job_id=evaluation_job_id, checkpoint=checkpoint,
+                evaluation_job_id=evaluation_job_id, checkpoint=checkpoint.pointer,
                 result=FailedEvaluationPoint(error=_error(error, "live_evaluate")),
             )
         if point is not None:
@@ -127,7 +127,7 @@ def live_evaluation_callback(
         bound = replace(
             initial, graph=models[0], slot=slot, member=member, replicas=replicas if len(replicas) > 1 else (),
         )
-        computation = EvaluationComputation(store)
+        computation = EvaluationComputation()
         record_computation(computation.snapshot)
         result = _rollouts(
             bound, params, stopped, update_axis="update", computation=computation, executables=executables,
@@ -146,7 +146,7 @@ def live_evaluation_callback(
             scope = live_point_root_id(evaluation_job_id, checkpoint.pointer.transaction_id)
             evidence_ref = stage_evidence(store, evidence, scope=scope)
             point = LiveEvaluationPoint(
-                evaluation_job_id=evaluation_job_id, checkpoint=checkpoint,
+                evaluation_job_id=evaluation_job_id, checkpoint=checkpoint.pointer,
                 result=ScoredEvaluationPoint(
                     states=states, member=member, objective=objective, total=total, evidence=evidence_ref,
                 ),

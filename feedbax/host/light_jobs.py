@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
-from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from pydantic import Field, TypeAdapter, field_validator
@@ -32,7 +31,9 @@ from feedbax.contracts.effective_success import (
 )
 from feedbax.contracts.execution_target import AttemptTarget, LOCAL_TARGET
 from feedbax.contracts.figure_document import PLOTLY_FIGURE_ROLE, FigureDocument, PlotlyFigureProduct
-from feedbax.contracts.model_input import INITIAL_MODEL_MEDIA_TYPE, TASK_INPUT_MEDIA_TYPE, DocumentInput
+from feedbax.contracts.model_input import (
+    INITIAL_MODEL_MEDIA_TYPE, OBJECTIVE_INPUT_MEDIA_TYPE, TASK_INPUT_MEDIA_TYPE, DocumentInput,
+)
 from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE, SemanticModelEncoding
 from feedbax.contracts.operation import DatasetPort, ModelPort, OperationDefinition, TaskPort
@@ -46,7 +47,6 @@ from feedbax.contracts.request_specs import (
     SynthesisRequestSpec,
 )
 from feedbax.contracts.strict_json import strict_json_loads
-from feedbax.contracts.studio_figure import FigureTaskNames
 from feedbax.contracts.synthesis import SynthesisMethodExecution
 from feedbax.contracts.table_document import TABLE_ROLE, TableContent, TableDocument, TableProduct
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -87,11 +87,10 @@ class LightDelivery(StrictModel):
     project_id: str
     manifest_root: Path
     request: RequestObject
+    retained: dict[RequestId, ContentObjectRef] = Field(default_factory=dict, exclude_if=lambda value: not value)
     excluded: dict[RequestId, ExcludedProduct] = Field(default_factory=dict, exclude_if=lambda value: not value)
     declaration: AdmittedDeclaration | None = Field(default=None, exclude_if=lambda value: value is None)
     """The admitted operation or synthesis method; a Figure or Report delivery has none."""
-    report_figure_names: dict[str, dict[str, FigureTaskNames]] = Field(default_factory=dict, exclude_if=lambda value: not value)
-    """Current Task display names by Report figure role and Figure data role."""
     input_names: dict[str, DatasetInputNames] = Field(default_factory=dict, exclude_if=lambda value: not value)
     """Current printed names by dataset role, for reader diagnostics."""
 
@@ -183,6 +182,12 @@ def validate_light_request(
                 assert isinstance(reference, ContentRef)
                 installed = registry.python_tasks.resolve(port.task_key) if port.task_key is not None else None
                 require_task_source(role, read_document(reference), installed.key if installed else port.task_key)
+    if isinstance(spec, AnalysisRequestSpec) and operation is not None and "objective" in request.inputs:
+        definition = operation.value.definition
+        if "objective" not in definition.inputs:
+            params = operation.value.parameter_model.model_validate(spec.params)
+            if not definition.requires_objective(params):
+                raise ValueError("This operation does not read an Objective with these settings.")
     return output, operation
 
 
@@ -201,10 +206,16 @@ def validate_light_requirements(request: DecodedRequest, definition: LightDefini
         return "model"
     if isinstance(definition, SynthesisMethodExecution) or definition is not None and not isinstance(spec, AnalysisRequestSpec):
         raise ValueError("Only managed Analyze accepts operation metadata.")
+    objective_input = False
     if isinstance(spec, AnalysisRequestSpec):
         if definition is None or definition.key != spec.analysis_type:
             raise ValueError("Managed Analyze requires metadata for its canonical operation.")
-        roles = definition.inputs.keys()
+        roles = set(definition.inputs)
+        objective_input = (
+            definition.objective_requirement is not None and "objective" in request.inputs and "objective" not in roles
+        )
+        if objective_input:
+            roles.add("objective")
         (output,) = definition.outputs
     elif isinstance(spec, RenderRequestSpec):
         if isinstance(spec.document, TableDocument):
@@ -226,7 +237,12 @@ def validate_light_requirements(request: DecodedRequest, definition: LightDefini
     for role, members in request.inputs.items():
         if not members:
             raise ValueError(f"Managed light input {role!r} requires a member")
-        if definition is not None:
+        if objective_input and role == "objective":
+            if len(members) != 1 or not isinstance(reference := members[0].reference, ContentRef) or (
+                reference.tree or reference.media_type != OBJECTIVE_INPUT_MEDIA_TYPE
+            ):
+                raise ValueError("Objective input requires one immutable Objective document.")
+        elif definition is not None:
             port = definition.inputs[role]
             if not _typed_operation_input(port, members):
                 raise ValueError(f"Operation input {role!r} differs from its declared {port.kind} port")
@@ -277,7 +293,6 @@ def report_artifacts(
     store: ImmutableArtifactBlobProvider,
     spec: ReportRequestSpec,
     bindings: Bindings,
-    figure_names: Mapping[str, Mapping[str, FigureTaskNames]],
 ) -> tuple[dict[str, bytes], dict[str, ContentObjectRef]]:
     from feedbax.plot.figure_labels import project_figure_task_labels
 
@@ -296,8 +311,9 @@ def report_artifacts(
             tables[role] = TableContent.model_validate(strict_json_loads(store.get_object(reference)))
             continue
         content = member.content
-        names = figure_names.get(role)
-        if names and any(source.axes for source in names.values()) and member.selection is not None:
+        if (names := spec.figure_axis_names.get(role)) is not None:
+            if member.selection is None:
+                raise ValueError("Report figure names require an exact producer receipt.")
             receipt = view.read_receipt(member.selection.receipt)
             figure = read_effective_request(receipt, store.get_object).spec
             if not isinstance(figure, RenderRequestSpec) or not isinstance(figure.document, FigureDocument):
@@ -360,8 +376,6 @@ def _verify_staged_product(
     bindings: Bindings,
     product: Product,
     definition: LightDefinition | None,
-    *,
-    report_figure_names: Mapping[str, Mapping[str, FigureTaskNames]] = MappingProxyType({}),
 ) -> None:
     spec = request.spec
     ref = success_content_ref(product.content)
@@ -396,7 +410,7 @@ def _verify_staged_product(
         and isinstance(ref, ContentTreeRef)
         and product.content.media_type is None
     ):
-        documents, figures = report_artifacts(store, spec, bindings, report_figure_names)
+        documents, figures = report_artifacts(store, spec, bindings)
         tree = store.get_tree(ref)
         expected = {path: (sha256(raw).hexdigest(), len(raw)) for path, raw in documents.items()}
         expected.update({path: (ref.sha256, ref.size_bytes) for path, ref in figures.items()})
@@ -451,7 +465,7 @@ def publish_light_success(
         order = (role, *sorted(expected - {role}))
         ordered = tuple(result[name][0] for name in order)
         with bind_managed_inputs(
-            view, delivery.request, origins=exact_origins, checkpoint_bindings=checkpoint_bindings, project=delivery.project_id,
+            view, delivery.request, origins=exact_origins, checkpoint_bindings=checkpoint_bindings,
         ) as (_, bindings, excluded):
             if view.attempt_ref(job_id) is None:
                 (root,) = read_active_roots(store, (root_id,))
@@ -459,7 +473,7 @@ def publish_light_success(
                     raise ValueError("Managed product differs from the exact staged attempt output")
                 for product in ordered:
                     _verify_staged_product(
-                        store, request, bindings, product, definition, report_figure_names=delivery.report_figure_names,
+                        store, request, bindings, product, definition,
                     )
             success = view.publish_bound(
                 delivery.request, attempt=job_id, products=result, bindings=bindings,

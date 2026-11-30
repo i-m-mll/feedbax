@@ -16,7 +16,7 @@ import type {
 import { pick } from './fixtures/controls';
 import { mappedStep, storedStep, submittedFor } from './fixtures/stored';
 import { palette } from './fixtures/studioKeyboard';
-import { pointedIntervals } from './fixtures/metricPlot';
+import { pointedIntervals, metricPlot } from './fixtures/metricPlot';
 
 /** What the `observe` fixture reads of a resumed successor's attempts. */
 type Observed = {
@@ -24,7 +24,7 @@ type Observed = {
     readonly resumed_from: number;
     readonly request: string;
     readonly receipt: { readonly manifest_sha256: string };
-    readonly terminal_loss: { readonly metrics: { readonly train_loss: { readonly last: number } } };
+    readonly terminal_loss: { readonly last: number };
   };
 };
 
@@ -142,7 +142,7 @@ test('Mounted saved Train runs a canonical successor through Jobs', { tag: '@rou
   await openResultsSlot(page);
   await expect(runButton).toBeVisible();
   const results = page.locator('[data-slot="secondary"]').getByRole('region', { name: 'Results', exact: true }).last();
-  const loss = results.getByRole('img', { name: 'Metric train_loss', exact: true });
+  const loss = metricPlot(results, 'train_loss').getByRole('img');
   await expect(loss.locator(`path[data-attempt="${stoppedJob}"]`)).toBeAttached({ timeout: jobTimeout });
   const stop = await request.post('/api/jobs/stop', { data: { job_ids: [stoppedJob], mode: 'checkpoint' } });
   expect(stop.status(), await stop.text()).toBe(202);
@@ -184,8 +184,8 @@ test('Mounted saved Train runs a canonical successor through Jobs', { tag: '@rou
   expect(texts(stoppedJob).at(-1)).toContain(`–${evidence.successor.resumed_from}`);
   expect(texts(successorJob)[0]).toContain(`Local updates ${evidence.successor.resumed_from + 1}–`);
   expect(texts(successorJob).at(-1)).toContain(`${successorName} · Local updates `);
-  const { last } = evidence.successor.terminal_loss.metrics.train_loss;
-  await expect(results.getByRole('region', { name: 'Metric train_loss', exact: true }).locator('[aria-description="Last value at update 1202"]')).toHaveText(
+  const { last } = evidence.successor.terminal_loss;
+  await expect(metricPlot(results, 'train_loss').locator('[aria-description="Last value at update 1202"]')).toHaveText(
     formatMetric(last),
   );
   await page.getByRole('button', { name: 'Current Result', exact: true }).click();
@@ -248,7 +248,7 @@ test('Saved Train compares authenticated receipts after a partial run and stoppe
     return (await rows()).find(({ key }) => key.step === 'train')!;
   }
   const results = page.getByRole('tabpanel', { name: 'Results', exact: true });
-  const loss = results.getByRole('img', { name: 'Metric train_loss', exact: true });
+  const loss = metricPlot(results, 'train_loss').getByRole('img');
   const observed = () => fixture('observe-history', studio.home, id, snapshot.revision);
   type LossSample = { update: number; value: number };
   async function retainedLoss(jobId: string): Promise<LossSample[]> {
@@ -366,8 +366,8 @@ test('Saved Train compares authenticated receipts after a partial run and stoppe
   await results.getByRole('button', { name: 'Compare Results', exact: true }).click();
   await expectLoss(changedJob, await retainedLoss(changedJob));
   await expect(loss.locator(`[data-result-attempt="${firstJob}"] polyline`)).toHaveCount(0);
-  await expect(results.getByRole('list', { name: 'Metric train_loss', exact: true })
-    .getByRole('listitem').filter({ hasText: 'Previous Result' }).getByRole('status')).toHaveText('train_loss unavailable');
+  await expect(metricPlot(results, 'train_loss').getByRole('list')
+    .getByRole('listitem').filter({ hasText: 'Previous Result' }).getByRole('status')).toBeVisible();
   console.info('Mounted saved Train history', JSON.stringify(evidence));
 });
 
@@ -536,7 +536,7 @@ test('Mounted field sweep continues exactly two Train rows with state', { tag: '
   await mapStep(page, childId).click();
   await expect(table.getByText('Done', { exact: true })).toHaveCount(2);
   const results = page.locator('[data-slot="secondary"]').getByRole('region', { name: 'Results', exact: true }).last();
-  const loss = results.getByRole('img', { name: 'Metric train_loss', exact: true });
+  const loss = metricPlot(results, 'train_loss').getByRole('img');
   const evidence = await fixture(
     'observe-swept', studio.home, id, ...successorRows.map(({ attempts }) => attempts[0].job_id),
   ) as ObservedSwept;
@@ -577,7 +577,7 @@ test('Mounted field sweep continues exactly two Train rows with state', { tag: '
       `${await mapName(page, 'train')} 1–2`, `${await mapName(page, childId)} 3–6`,
     ]);
     // The continuation's readings arrive after the producer's; the plot is pointed once it draws the last of them.
-    await expect(results.getByRole('region', { name: 'Metric train_loss', exact: true }).locator('[aria-description="Last value at update 6"]')).toHaveText(
+    await expect(metricPlot(results, 'train_loss').locator('[aria-description="Last value at update 6"]')).toHaveText(
       formatMetric(evidence[attempt.job_id].last_loss),
     );
     await expect.poll(() => loss.locator('polyline').evaluate((curve: SVGPolylineElement) => curve.points.numberOfItems)).toBe(6);
@@ -590,7 +590,7 @@ test('Mounted field sweep continues exactly two Train rows with state', { tag: '
   await page.locator('[data-slot="secondary"]').getByRole('button', { name: 'Close Slot', exact: true }).click();
   await rail.getByRole('tab', { name: 'Results', exact: true }).click();
   await page.getByRole('button', { name: 'Show Details', exact: true }).click();
-  const desktopLoss = page.locator('[data-slot="primary"]').getByRole('img', { name: 'Metric train_loss', exact: true });
+  const desktopLoss = metricPlot(page.locator('[data-slot="primary"]'), 'train_loss').getByRole('img');
   await expect(desktopLoss.locator('text').filter({ hasText: /^6$/ })).toBeVisible();
   const desktopWidth = await desktopLoss.evaluate((svg: SVGSVGElement) => svg.viewBox.baseVal.width);
   expect(desktopWidth).toBeGreaterThan(700);

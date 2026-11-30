@@ -2,7 +2,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { LoaderCircle } from "lucide-react";
 import { appTip } from "@window-shell/browser/tooltip";
 import type { RuleChoice } from "@/features/projectWindow/elementSelection";
-import { StudioRegion, StudioRegionBoundary, useRegionPending, type StudioRegionState } from "@/components/activity/StudioRegion";
+import { RegionSkeleton, StudioRegion, StudioRegionBoundary, useRegionPending, type StudioRegionState } from "@/components/activity/StudioRegion";
 import { StudioRunStatus } from "@/components/activity/StudioRunStatus";
 import {
   studioAccessibleName, studioChangeDetail, studioCountOf, studioEnvironmentNotice, studioMentionReason, studioName, studioPlaceName, studioProblemName,
@@ -367,7 +367,7 @@ export function StudioRuns(props: StudioRunsProps) {
       <StudioRegionBoundary name="runs">
         <StudioRegion
           state={props.region}
-          skeleton={<div className="h-28 motion-safe:animate-pulse rounded-surface bg-shell-divider" />}
+          skeleton={<RegionSkeleton className="h-28" />}
           empty={<div className="h-12 rounded-surface border border-dashed border-shell-divider" />}
         >
           <RunsContent key={props.step.id} {...props} />

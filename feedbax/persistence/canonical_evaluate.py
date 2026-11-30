@@ -8,11 +8,11 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from pydantic import Field, ValidationError, model_validator
+from pydantic import Field, TypeAdapter, ValidationError, model_validator
 
 from feedbax.checkpoint_coordinates import finite_coordinates
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.base import ParentRef, Provenance, StrictModel
+from feedbax.contracts.base import ParentRef, Provenance, StrictModel, validation_failures
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE as STATES_MEDIA_TYPE, REPLICATE_DIM, DatasetProductRef
 from feedbax.contracts.effective_success import TerminalTrainSubject
 from feedbax.contracts.jobs import (
@@ -20,6 +20,7 @@ from feedbax.contracts.jobs import (
     StudioEvaluationCheckpoint, StudioEvaluationCheckpointGap,
     StudioEvaluationObjectivePoint, StudioEvaluationObjectiveSeries, StudioEvaluationObjectiveTerm,
 )
+from feedbax.contracts.live_evaluate import BoundLiveEvaluationPoint
 from feedbax.contracts.loaded_model import (
     IMPORTED_MODEL_MEDIA_TYPE, ImportedModelProvenance, ImportedModelSource, decode_imported_model_document,
 )
@@ -32,7 +33,7 @@ from feedbax.contracts.model_input import (
     document_input_object, read_document_input,
 )
 from feedbax.contracts.model_origin import ModelProductKey, SynthesizedModelOrigin
-from feedbax.contracts.objective_document import ObjectiveDocument
+from feedbax.contracts.objective_document import ObjectiveDocument, objective_term_labels
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_identity import DecodedRequest, decode_request
 from feedbax.contracts.request_refs import (
@@ -73,6 +74,7 @@ if TYPE_CHECKING:
 
 
 ROLLOUT_JAX_BACKEND = "cpu"
+_LIVE_POINTS = TypeAdapter(tuple[BoundLiveEvaluationPoint, ...])
 ROLLOUT_JAX_ENABLE_X64 = False
 type EvaluationSubject = ProductRef | BestRank | ContentRef
 
@@ -185,9 +187,9 @@ def decode_rollout_request(
     try:
         params = RolloutParameters.model_validate(spec.params)
     except ValidationError as error:
-        first = error.errors()[0]
-        path = pointer(("params", *map(str, first["loc"])))
-        raise CannotRun(path, first["msg"]) from error
+        failure = validation_failures(error, "params")[0]
+        path = pointer(tuple(map(str, failure.loc)))
+        raise CannotRun(path, failure.message) from error
     if params.best_variant_tasks and (
         not isinstance(subject, BestRank)
         or params.best_variant_tasks.keys() - {candidate.key for candidate in subject.candidates}
@@ -351,7 +353,7 @@ def verify_synthesized_rollout(
     verify_rollout_trial_axis(store, manifest, effective)
 
 
-def best_bound_rank(subject: BestRank, binding: dict, *, verify_metrics: bool = False) -> int:
+def best_bound_rank(subject: BestRank, binding: dict, *, root: Path | None = None) -> int:
     evidence = binding["best_rank"]
     if (evidence["key"], evidence["rank"]) != (subject.key, subject.rank):
         raise ValueError("Best binding differs from the requested rank.")
@@ -363,7 +365,7 @@ def best_bound_rank(subject: BestRank, binding: dict, *, verify_metrics: bool = 
         if (
             completion["request_id"] != candidate.reference.request_id
             or type(score) not in (int, float)
-            or (verify_metrics and completion_score(completion, subject.metric) != score)
+            or (root is not None and completion_score(root, completion, subject.metric) != score)
         ):
             raise ValueError("Best binding differs from its authenticated candidate result.")
         scores.append(score)
@@ -374,13 +376,13 @@ def best_bound_rank(subject: BestRank, binding: dict, *, verify_metrics: bool = 
 
 
 def exact_evaluation_subject(
-    subject: ProductRef | BestRank, binding: dict, *, verify_metrics: bool = False,
+    subject: ProductRef | BestRank, binding: dict, *, root: Path | None = None,
 ) -> ProductRef:
     if isinstance(subject, ProductRef):
         if "best_rank" in binding:
             raise ValueError("Fixed Evaluate subject received Best evidence.")
         return subject
-    return subject.candidates[best_bound_rank(subject, binding, verify_metrics=verify_metrics)].reference
+    return subject.candidates[best_bound_rank(subject, binding, root=root)].reference
 
 
 def state_key(owner: str, symbol: str) -> str:
@@ -403,6 +405,7 @@ def evaluation_subject_provenance(binding: dict) -> tuple[list[ParentRef], Prove
             },
         }
         if "live_evaluation_points" in binding:
+            _LIVE_POINTS.validate_python(binding["live_evaluation_points"])
             metadata["live_evaluation_points"] = binding["live_evaluation_points"]
         train = []
         if "gaps" in selection:
@@ -412,7 +415,7 @@ def evaluation_subject_provenance(binding: dict) -> tuple[list[ParentRef], Prove
             metadata["checkpoint_selection"]["closure"] = {
                 "kind": closure["kind"],
                 "attempt": product["producer_job_id"],
-                "checkpoint": product["checkpoint"]["pointer"]["transaction_root_sha256"],
+                "checkpoint": product["checkpoint"]["transaction_root_sha256"],
             }
             if closure["kind"] == "completion":
                 receipt = JobReceipt.model_validate(product["receipt"])
@@ -445,11 +448,10 @@ def evaluation_subject_provenance(binding: dict) -> tuple[list[ParentRef], Prove
             }
     parents = []
     for member in members:
-        checkpoint = member["checkpoint"]
-        point = checkpoint["pointer"]
+        point = member["checkpoint"]
         attributes = {
             "manifest_sha256": point["manifest_sha256"],
-            "completed_updates": checkpoint["completed_updates"],
+            "completed_updates": point["completed_updates"],
             "producer_job_id": point["run_id"],
         }
         if selection:
@@ -481,6 +483,8 @@ def decode_evaluation_manifest(
         or manifest.status != "completed"
     ):
         raise ValueError("Evaluation manifest does not certify this completed request attempt.")
+    if "live_evaluation_points" in manifest.provenance.metadata:
+        _LIVE_POINTS.validate_python(manifest.provenance.metadata["live_evaluation_points"])
     raw_request = store.get_object(manifest.request)
     _, params, subject = decode_rollout_request(request_id, raw_request)
     if (manifest.loaded_model is not None) != (
@@ -507,7 +511,7 @@ def read_resolved_evaluation(
 
 
 def verify_evaluation_receipt(
-    root: Path, *, attempt: str, request_id: str, project: str, receipt: JobReceipt, binding: dict,
+    root: Path, *, attempt: str, request_id: str, receipt: JobReceipt, binding: dict,
     manifest_object: ContentObjectRef,
 ) -> tuple[EvaluationRunManifest, RolloutParameters, EvaluationSubject]:
     """Authenticate the worker receipt against the exact Host dependency."""
@@ -556,8 +560,6 @@ def verify_evaluation_receipt(
         members = [binding["completion"]]
     if any(
         member["request_id"] != selected_subject.request_id
-        or member["project_id"] != project
-        or member["manifest_root"] != str(root)
         for member in members
     ):
         raise ValueError("Evaluate checkpoint evidence differs from its admitted Train subject.")
@@ -829,7 +831,7 @@ def _objective_points(
     coverage_paths = {
         key.removeprefix(coverage_prefix) for key in dataset.descriptor.variables if key.startswith(coverage_prefix + "/")
     }
-    labels = {pointer((term.report_key,)): term.name or term.report_key for term in objective.terms if term.enabled}
+    labels = {pointer((key,)): label for key, label in objective_term_labels(objective).items()}
     if paths != coverage_paths or paths != labels.keys():
         raise ValueError("Evaluate objective terms and coverage differ from the authored Objective.")
     terms: list[list[StudioEvaluationObjectiveTerm]] = [[] for _ in checkpoints]

@@ -2,49 +2,15 @@ import { useState } from 'react';
 import { useStore } from 'zustand';
 import { createStore } from 'zustand/vanilla';
 import { studioFormat } from '@/components/activity/studioVocabulary';
-import type { TrialMeanSelection } from '@/generated/studioContracts';
+import type { TrialClock, TrialMeanSelection, TrialPick, TrialShowing } from '@/generated/studioContracts';
+
+export type { TrialClock, TrialPick, TrialShowing };
 
 /**
  * Which trials the clock shows: the task at its nominal values, the samples drawn from the task with the clock's seed
  * and count, or the trials the selected run recorded.
  */
-export type TrialSet = 'nominal' | 'samples' | 'recorded';
-
-/**
- * How the clock shows its trials: one of them, all of them at once, or each condition's mean over them. `index`, from
- * 0, is the trial picked: the one shown, or the one drawn heavier among all.
- */
-export interface TrialShowing {
-  readonly kind: 'one' | 'all' | 'mean';
-  readonly index: number;
-}
-
-/** What the clock shows: which trials, and how. Every view that shows a trial draws this and keeps no pick of its own. */
-export interface TrialPick {
-  readonly trials: TrialSet;
-  readonly showing: TrialShowing;
-}
-
-/** Under Mean, which discrete task variables make a condition (null: all of them) and the epoch whose start is zero (null: the trial's). */
-export interface MeanChoice {
-  readonly by: readonly string[] | null;
-  readonly align: string | null;
-}
-
-/**
- * The clock's window state: what was picked, the replicate picked by its position from 0, the seed and count samples
- * are drawn with, by view whether the shelf is open there, whether drawn paths end at the playhead, and Mean's By and
- * Align.
- */
-export interface TrialClock {
-  readonly picked?: TrialPick;
-  readonly replicate?: number;
-  readonly seed: number;
-  readonly count: number;
-  readonly shelf: Readonly<Record<string, boolean>>;
-  readonly trails: boolean;
-  readonly mean: MeanChoice;
-}
+export type TrialSet = TrialPick['trials'];
 
 export const defaultTrialClock: TrialClock = { seed: 0, count: 8, shelf: {}, trails: false, mean: { by: null, align: null } };
 
@@ -78,50 +44,12 @@ export const aggregates = (trials: TrialSet) => trials !== 'nominal';
 /** Whether `trials` has a Mean: only recorded trials carry the epoch records and conditions it is taken over. */
 export const averages = (trials: TrialSet) => trials === 'recorded';
 
-const whole = (value: unknown, least: number) => typeof value === 'number' && Number.isInteger(value) && value >= least;
-
-function pickOf(value: unknown): TrialPick | undefined {
-  if (!value || typeof value !== 'object') return undefined;
-  const { trials, showing } = value as { trials?: unknown; showing?: { kind?: unknown; index?: unknown } };
-  if (trials !== 'nominal' && trials !== 'samples' && trials !== 'recorded') return undefined;
-  const kind = showing?.kind;
-  if ((kind !== 'one' && kind !== 'all' && kind !== 'mean') || !whole(showing?.index, 0)) return undefined;
-  return { trials, showing: { kind, index: showing!.index as number } };
-}
-
-function meanOf(value: unknown): MeanChoice {
-  const { by, align } = (value && typeof value === 'object' ? value : {}) as { by?: unknown; align?: unknown };
-  return {
-    by: Array.isArray(by) && by.every((id) => typeof id === 'string') ? by : null,
-    align: typeof align === 'string' ? align : null,
-  };
-}
-
-/** The clock's state as stored with the window's arrangement, or nothing when the stored value is not one. */
-export function trialClockOf(value: unknown): TrialClock | undefined {
-  if (!value || typeof value !== 'object') return undefined;
-  const stored = value as Partial<Record<keyof TrialClock, unknown>>;
-  const picked = pickOf(stored.picked);
-  const shelf = stored.shelf && typeof stored.shelf === 'object'
-    ? Object.fromEntries(Object.entries(stored.shelf).filter((entry): entry is [string, boolean] => typeof entry[1] === 'boolean'))
-    : {};
-  return {
-    ...picked && { picked },
-    ...whole(stored.replicate, 0) && { replicate: stored.replicate as number },
-    seed: whole(stored.seed, Number.MIN_SAFE_INTEGER) ? stored.seed as number : defaultTrialClock.seed,
-    count: whole(stored.count, 1) ? stored.count as number : defaultTrialClock.count,
-    shelf,
-    trails: stored.trails === true,
-    mean: meanOf(stored.mean),
-  };
-}
-
 /**
  * The replicate a result that holds `replicates` of them is read at: the picked one while the result has it, else the
  * first; none for a result without a replicate dimension.
  */
-export const shownReplicate = (picked: number | undefined, replicates: number | null | undefined) =>
-  replicates == null ? undefined : picked !== undefined && picked < replicates ? picked : 0;
+export const shownReplicate = (picked: TrialClock['replicate'], replicates: number | null | undefined) =>
+  replicates == null ? undefined : picked != null && picked < replicates ? picked : 0;
 
 /** The single trials the picker lists for `offer`, in order. */
 export function offeredPicks(offer: TrialOffer, count: number): TrialPick[] {

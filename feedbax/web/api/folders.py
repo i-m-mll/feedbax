@@ -33,9 +33,12 @@ async def open_folder(request: Request, response: Response):
     if chosen.folder is None:
         return Response(status_code=204, headers=_NO_STORE)
     folders = request.app.state.project_folders
-    _, location = await run_in_threadpool(
-        _project_response, response, lambda: folders.open_native_folder(chosen.folder),
-    )
+    def select() -> ProjectFolderLocation:
+        location = folders.select_native_folder(chosen.folder)
+        location.verify_declaration()
+        return location
+
+    location = await run_in_threadpool(_project_response, response, select)
     added = await run_in_threadpool(
         partial(launcher.add, location.path, listed=location.path.parent != folders.root),
     )

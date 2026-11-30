@@ -5,7 +5,7 @@ import { drawnRunLabel, mapStep, runName, runProjectFixture } from './canonicalT
 import { authorFirstTrain } from './firstTrainAuthoring';
 import { activate, palette, post, tabTo } from './studioKeyboard';
 import { storedMembers } from './stored';
-import { pointedIntervals } from './metricPlot';
+import { pointedIntervals, metricPlot } from './metricPlot';
 import { hostPid, processExists } from './studioRecovery';
 import type { Studio } from './studio';
 
@@ -37,7 +37,7 @@ export async function authorAndRecoverTrain(page: Page, request: APIRequestConte
   const job = async (id: string) => (await jobs()).find(({ job_id }) => job_id === id);
   const runs = page.getByRole('tabpanel', { name: 'Runs', exact: true });
   const results = page.getByRole('tabpanel', { name: 'Results', exact: true });
-  const loss = results.getByRole('img', { name: 'Metric train_loss', exact: true });
+  const loss = metricPlot(results, 'train_loss').getByRole('img');
   const marks = (id: string) => loss.locator(`path[data-attempt="${id}"]`);
   const intervalCount = async (id: string) => (await pointedIntervals(loss)).filter(({ attempt }) => attempt === id).length;
   const selectRun = async () => {

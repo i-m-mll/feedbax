@@ -19,7 +19,7 @@ from feedbax.contracts.request_specs import SynthesisRequestSpec
 from feedbax.contracts.rollout import RolloutParameters
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID, SetDocument
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
-from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
+from feedbax.persistence.completion import completion_checkpoint
 from feedbax.contracts.training import TrialDocuments, UnplacedTrialDocuments
 from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
 from feedbax.host.evaluate_worker import _prepare_model_rollout
@@ -227,7 +227,7 @@ def test_saved_evaluates_use_their_own_trials_and_the_placing_trains_weights(hos
 
     (train,) = admit("train")
     evaluations = admit("baseline", "own-force")
-    published = PublishedTrainingCheckpoint.model_validate(finished(train)["completion"]["checkpoint"])
+    published = completion_checkpoint(snapshot.store_path, finished(train)["completion"]["checkpoint"])
     slot = read_method_checkpoint(
         published.checkpoint_root, published.pointer, components=registry.components,
         model_store=ImmutableArtifactBlobProvider(snapshot.store_path),
@@ -259,7 +259,7 @@ def test_saved_evaluates_use_their_own_trials_and_the_placing_trains_weights(hos
             capture_state=lambda state, _: {"velocity": state.get(plant_index).effector.vel},
         )
         assert direct.objective is not None and direct.history is not None
-        result = jobs.read_evaluation_result(project=snapshot.project_id, store=snapshot.store_path, job_id=job.job_id)
+        result = jobs.read_evaluation_result(store=snapshot.store_path, job_id=job.job_id)
         with result.open_states() as states:
             assert tuple(states.data("trial")) == trial_ids
             velocity = states.data("/v1/model/state/plant/effector~1velocity")[0, 0]

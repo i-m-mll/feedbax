@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 
+from feedbax.contracts.base import diagnostic_detail
 from feedbax.application.stored_regions import compose_document
 from feedbax.analysis.operations import OperationRegistry
 from feedbax.builtins.figure_templates import VelocitySummary, VelocitySummarySettings
@@ -578,9 +579,7 @@ def _states_port(
         evaluation = view.evaluations.get(member)
         if evaluation is None or evaluation.result is None:
             return None
-        result = service.jobs.read_evaluation_result(
-            project=view.settled.project_id, store=view.settled.store_path, job_id=evaluation.result.job_id,
-        )
+        result = service.jobs.read_evaluation_result(store=view.settled.store_path, job_id=evaluation.result.job_id)
         if result.receipt != evaluation.result.receipt:
             raise ValueError("A selected Evaluate receipt changed.")
         with result.open_states() as dataset:
@@ -752,7 +751,7 @@ def analyze_authoring(
         models = _state_models(project, plan, row, service.folders.components) if row is not None and states is not None else []
         task_names = _task_names(plan, row) if row is not None and states is not None else {}
     except (JobConflict, JobNotFound, KeyError, ValueError) as error:
-        raise ProjectFolderInvalid(str(error)) from error
+        raise ProjectFolderInvalid(diagnostic_detail(error)) from error
     return StudioAnalyzeAuthoring(
         revision=snapshot.revision,
         document=saved_document,

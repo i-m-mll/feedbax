@@ -13,6 +13,7 @@ from dataclasses import replace
 from typing import get_args, get_origin
 
 import pytest
+from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, ValidationError, model_validator
@@ -32,6 +33,7 @@ from feedbax.contracts.studio_api import (
 from feedbax.contracts.migrations import UnsupportedSpecVersion, default_spec_registry
 from feedbax.contracts.representation import REPRESENTATION_SCHEMA_VERSION
 from feedbax.web.app import create_app
+from feedbax.desktop.preferences import register_preferences
 from feedbax.application.bundle import BootstrapState
 from scripts.generate_studio_contracts import (
     AUTHORED_CONTRACT_MODELS,
@@ -164,6 +166,23 @@ def test_generated_studio_contracts_cover_route_response_models() -> None:
                 missing.append(f"{route.path} contractSchemas missing {model_name}")
 
     assert missing == []
+
+
+def test_desktop_window_preferences_read_and_write_a_generated_contract(tmp_path) -> None:
+    """A window state the Interface writes is the one the desktop endpoint validates, so its saves are not refused."""
+    app = FastAPI()
+    register_preferences(app, tmp_path / "studio.json")
+    models = {
+        model.__name__
+        for route in app.routes
+        if isinstance(route, APIRoute) and route.path.startswith("/api/desktop/preferences/windows/")
+        for annotation in (route.response_model, *(param.field_info.annotation for param in route.dependant.body_params))
+        for member in (get_args(annotation) or (annotation,))
+        if isinstance(member, type) and issubclass(member, BaseModel)
+        for model in [member]
+    }
+
+    assert models and models <= set(CONTRACT_MODEL_NAMES)
 
 
 def test_generated_studio_contracts_include_nested_model_dependencies() -> None:
