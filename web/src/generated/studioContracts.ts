@@ -5439,6 +5439,7 @@ export type StudioProjectListEntry = {
   "modified": string;
   "step_count": number;
   "place": "home" | "opened";
+  "location"?: string | null;
 };
 
 export type StudioProjectMemberNames = {
@@ -15351,6 +15352,7 @@ export const StudioProjectListEntrySchema: z.ZodType<StudioProjectListEntry> = z
     "modified": z.string().datetime({ offset: true }),
     "step_count": z.number().int().safe().min(0),
     "place": z.union([z.literal("home"), z.literal("opened")]),
+    "location": z.union([z.string(), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectListEntry>;
 

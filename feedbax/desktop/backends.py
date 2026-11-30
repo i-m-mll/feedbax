@@ -10,11 +10,11 @@ from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
-from threading import Lock, Thread
+from threading import Lock
 
 from fastapi import HTTPException
 
-from feedbax.backends import BackendProcess
+from feedbax.backends import BackendProcess, BackendSupervisor
 from feedbax.contracts.base import StrictModel
 from feedbax.desktop.control import (
     Endpoint, _ControlRefused, _read_private_json, bind_studio, call_control, write_private_json,
@@ -107,17 +107,10 @@ class Backends:
         self._frontend = release.resource("studio")
         self._host = HostClient(paths.host, interpreter=release.resource("python"))
         self._source = host_source()
-        self._on_exit = on_exit
-        self._lock = Lock()
-        self._environments: dict[Path, Lock] = {}
-        self._running: dict[Path, _Backend] = {}
-        self._generations: dict[str, _Backend] = {}
-        self._closed = False
+        self._supervisor = BackendSupervisor[_Backend](on_exit)
 
     def location(self, project: str) -> ProjectFolderLocation | None:
-        with self._lock:
-            running = tuple(self._running.values())
-        for backend in running:
+        for backend in self._supervisor.active():
             with backend.lock:
                 for folder in backend.record.folders:
                     location = ProjectFolderLocation(folder.path, folder.identity)
@@ -130,9 +123,7 @@ class Backends:
         if root is None:
             return None
         location.verify_declaration(expected=declaration)
-        with self._lock:
-            gate = self._environments.setdefault(root, Lock())
-        with gate:
+        with self._supervisor.gate(root):
             environment = project_environment(location.path, uv=self._uv, feedbax=self._source)
             if isinstance(environment, EnvironmentFailure):
                 raise HTTPException(422, str(environment))
@@ -142,14 +133,9 @@ class Backends:
                 require_matching_host(self._host)
             except HostError as error:
                 raise HTTPException(422, str(error)) from error
-            with self._lock:
-                if self._closed:
-                    raise HTTPException(503, "Studio service is stopping")
-                backend = self._running.get(root)
-                if backend is None:
-                    backend = self._start(environment)
-                    self._running[root] = backend
-                    self._generations[backend.record.generation] = backend
+            backend = self._supervisor.serve(root, lambda: self._start(environment))
+            if backend is None:
+                raise HTTPException(503, "Studio service is stopping")
             return backend.ticket(location, declaration)
 
     def _start(self, environment: UvProject) -> _Backend:
@@ -189,30 +175,14 @@ class Backends:
 
             process = BackendProcess(spawn, str(environment.root))
             scope.callback(process.close)
-            Thread(target=self._watch, args=(process,), name=f"studio-backend-{endpoint.port}", daemon=True).start()
+            self._supervisor.watch(process, f"studio-backend-{endpoint.port}")
             return _Backend(scope.pop_all(), record_path, control, record)
 
-    def _watch(self, process: BackendProcess) -> None:
-        try:
-            code = process.wait()
-        except Exception as error:
-            self._on_exit(error)
-        else:
-            if code is not None:
-                self._on_exit(code)
-
     def represented(self, generation: str, body: dict) -> dict:
-        with self._lock:
-            backend = self._generations.get(generation)
-        if backend is None:
-            raise HTTPException(409, "The project window needs to reconnect.")
-        return _call(backend.control, "represented-project", body, timeout=0.5)
+        for backend in self._supervisor.active():
+            if backend.record.generation == generation:
+                return _call(backend.control, "represented-project", body, timeout=0.5)
+        raise HTTPException(409, "The project window needs to reconnect.")
 
     def close(self) -> None:
-        with self._lock:
-            self._closed = True
-            backends = tuple(self._running.values())
-            self._running.clear()
-            self._generations.clear()
-        for backend in backends:
-            backend.close()
+        self._supervisor.close()
