@@ -345,7 +345,7 @@ def test_saved_exact_stopped_checkpoint_is_distinct_from_last(host, tmp_path, mo
     selection = binding["checkpoint_selection"]
     (member,) = selection["members"]
     assert selection["requested"] == [3] and selection["lineage"] == [producer.job_id]
-    assert member["checkpoint"] == checkpoint
+    assert member["checkpoint"] == checkpoint["pointer"]
     assert member["producer_job_id"] == producer.job_id
     assert evaluated["delivery"] == 1
     restart(host)
