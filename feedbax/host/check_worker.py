@@ -67,7 +67,6 @@ def _check(delivery: ValidityCheckDelivery) -> ValidityCheckEvidence:
 
 
 def _check_light(delivery: ValidityCheckDelivery) -> ValidityCheckEvidence:
-    from feedbax.host.light_jobs import LightDelivery
     from feedbax.host.light_worker import check_light_environment
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.persistence.effective_success import SuccessView
@@ -78,11 +77,9 @@ def _check_light(delivery: ValidityCheckDelivery) -> ValidityCheckEvidence:
     if previous.request.id != delivery.request_id or delivery.checks != ("environment",):
         raise ValueError("Quick replay needs the exact successful request and environment check")
     view.verify_bindings(previous.request, previous.inputs, excluded=previous.excluded)
-    launch = delivery.producer_launch
-    report_figure_names = LightDelivery.model_validate(launch["payload"]).report_figure_names if launch else {}
     matches = check_light_environment(
         store, view.read_request(previous.request), previous.inputs, previous.products,
-        os.environ["FEEDBAX_HOST_JOB_ID"], report_figure_names=report_figure_names,
+        os.environ["FEEDBAX_HOST_JOB_ID"],
     )
     return ValidityCheckEvidence(environment=CheckOutcome(
         outcome="equal" if matches else "different",

@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
-from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from pydantic import Field, TypeAdapter, field_validator
@@ -45,7 +44,6 @@ from feedbax.contracts.request_specs import (
     SynthesisRequestSpec,
 )
 from feedbax.contracts.strict_json import strict_json_loads
-from feedbax.contracts.studio_figure import FigureTaskNames
 from feedbax.contracts.synthesis import SynthesisMethodExecution
 from feedbax.contracts.table_document import TABLE_ROLE, TableContent, TableDocument, TableProduct
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -89,8 +87,6 @@ class LightDelivery(StrictModel):
     excluded: dict[RequestId, ExcludedProduct] = Field(default_factory=dict, exclude_if=lambda value: not value)
     declaration: AdmittedDeclaration | None = Field(default=None, exclude_if=lambda value: value is None)
     """The admitted operation or synthesis method; a Figure or Report delivery has none."""
-    report_figure_names: dict[str, dict[str, FigureTaskNames]] = Field(default_factory=dict, exclude_if=lambda value: not value)
-    """Current Task display names by Report figure role and Figure data role."""
 
     @field_validator("manifest_root")
     @classmethod
@@ -274,7 +270,6 @@ def report_artifacts(
     store: ImmutableArtifactBlobProvider,
     spec: ReportRequestSpec,
     bindings: Bindings,
-    figure_names: Mapping[str, Mapping[str, FigureTaskNames]],
 ) -> tuple[dict[str, bytes], dict[str, ContentObjectRef]]:
     from feedbax.plot.figure_labels import project_figure_task_labels
 
@@ -293,8 +288,9 @@ def report_artifacts(
             tables[role] = TableContent.model_validate(strict_json_loads(store.get_object(reference)))
             continue
         content = member.content
-        names = figure_names.get(role)
-        if names and any(source.axes for source in names.values()) and member.selection is not None:
+        if (names := spec.figure_axis_names.get(role)) is not None:
+            if member.selection is None:
+                raise ValueError("Report figure names require an exact producer receipt.")
             receipt = view.read_receipt(member.selection.receipt)
             figure = read_effective_request(receipt, store.get_object).spec
             if not isinstance(figure, RenderRequestSpec) or not isinstance(figure.document, FigureDocument):
@@ -357,8 +353,6 @@ def _verify_staged_product(
     bindings: Bindings,
     product: Product,
     definition: LightDefinition | None,
-    *,
-    report_figure_names: Mapping[str, Mapping[str, FigureTaskNames]] = MappingProxyType({}),
 ) -> None:
     spec = request.spec
     ref = success_content_ref(product.content)
@@ -393,7 +387,7 @@ def _verify_staged_product(
         and isinstance(ref, ContentTreeRef)
         and product.content.media_type is None
     ):
-        documents, figures = report_artifacts(store, spec, bindings, report_figure_names)
+        documents, figures = report_artifacts(store, spec, bindings)
         tree = store.get_tree(ref)
         expected = {path: (sha256(raw).hexdigest(), len(raw)) for path, raw in documents.items()}
         expected.update({path: (ref.sha256, ref.size_bytes) for path, ref in figures.items()})
@@ -456,7 +450,7 @@ def publish_light_success(
                     raise ValueError("Managed product differs from the exact staged attempt output")
                 for product in ordered:
                     _verify_staged_product(
-                        store, request, bindings, product, definition, report_figure_names=delivery.report_figure_names,
+                        store, request, bindings, product, definition,
                     )
             success = view.publish_bound(
                 delivery.request, attempt=job_id, products=result, bindings=bindings,

@@ -1,12 +1,17 @@
 """Current Task names for the dataset sources of a planned figure."""
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Mapping
 from functools import cache
 
+from feedbax.contracts.figure_document import RuleLayer, SpanLayer
 from feedbax.contracts.operation import DatasetPort
 from feedbax.contracts.request_refs import ProductRef
+from feedbax.contracts.request_specs import ReportFigureAxisNames
 from feedbax.contracts.studio_figure import FigureTaskNames
-from feedbax.planner.project_plan import ElementKey, PlannedElement, PlannedRun, ProjectPlan, RunKey
+from feedbax.planner.project_plan import (
+    ElementKey, PlannedAnalyzeRun, PlannedElement, PlannedInput, PlannedRow, PlannedRun, RunKey,
+)
+from feedbax.plot.figure_labels import inferred_figure_axes
 
 
 def _shared(groups: Iterable[dict[str, str]]) -> dict[str, str]:
@@ -18,22 +23,25 @@ def _shared(groups: Iterable[dict[str, str]]) -> dict[str, str]:
 
 
 def figure_task_names(
-    plan: ProjectPlan, figures: Iterable[PlannedElement],
+    row: Callable[[RunKey], PlannedRow | None], figures: Iterable[PlannedElement],
 ) -> dict[str, FigureTaskNames]:
     """Resolve current names by data role, following Analyze elements to their Evaluate rows."""
-    elements = plan.elements
+    def element(key: ElementKey) -> PlannedElement:
+        run = row(key.run)
+        assert isinstance(run, PlannedAnalyzeRun)
+        return run.elements[key]
 
     @cache
     def source_names(key: RunKey | ElementKey | None) -> tuple[dict[str, str], dict[str, str]]:
         if isinstance(key, ElementKey):
-            element = elements[key]
+            source = element(key)
             sources = [
                 source_names(binding.element or binding.producer)
-                for bindings in element.inputs.values() for binding in bindings
+                for bindings in source.inputs.values() for binding in bindings
                 if isinstance(binding.member.reference, ProductRef)
             ]
             return _shared(signals for signals, _ in sources), _shared(variables for _, variables in sources)
-        if key is not None and isinstance(run := plan.row(key), PlannedRun) and run.dataset_port is not None:
+        if key is not None and isinstance(run := row(key), PlannedRun) and run.dataset_port is not None:
             return {
                 name: field.label for name, field in run.dataset_port.variables.items()
                 if name.startswith("/v1/task/output/") and field.label is not None
@@ -50,8 +58,8 @@ def figure_task_names(
                 ref = binding.member.reference
                 port = None
                 if isinstance(key, ElementKey) and isinstance(ref, ProductRef):
-                    port = elements[key].outputs.get(ref.role)
-                elif isinstance(key, RunKey) and isinstance(run := plan.row(key), PlannedRun):
+                    port = element(key).outputs.get(ref.role)
+                elif isinstance(key, RunKey) and isinstance(run := row(key), PlannedRun):
                     port = run.dataset_port
                 axes = {}
                 if isinstance(port, DatasetPort):
@@ -67,3 +75,30 @@ def figure_task_names(
         )
         for role, sources in roles.items()
     }
+
+
+def report_figure_axis_names(
+    row: Callable[[RunKey], PlannedRow | None], inputs: Mapping[str, PlannedInput],
+) -> ReportFigureAxisNames:
+    """Select Task names the bound figures use as inferred axis titles."""
+    result: ReportFigureAxisNames = {}
+    for role, binding in inputs.items():
+        if (key := binding.element) is None or not isinstance(producer := row(key.run), PlannedAnalyzeRun):
+            continue
+        if (figure := producer.figures.get(key.name)) is None:
+            continue
+        first_layers = {}
+        for layer in figure.layers:
+            if not isinstance(layer, RuleLayer | SpanLayer):
+                first_layers.setdefault(layer.panel, layer)
+        names = figure_task_names(row, (producer.elements[key],))
+        axes: dict[str, dict[str, str]] = {}
+        for panel in figure.layout:
+            if (layer := first_layers.get(panel.name)) is None or (source := names.get(layer.role)) is None:
+                continue
+            for name in inferred_figure_axes(panel, layer).values():
+                if name in source.axes:
+                    axes.setdefault(layer.role, {})[name] = source.axes[name]
+        if axes:
+            result[role] = axes
+    return result
