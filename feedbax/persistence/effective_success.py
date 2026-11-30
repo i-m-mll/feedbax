@@ -165,17 +165,17 @@ class SuccessView:
 
         try:
             receipt = self.read_receipt(ref)
-            bindings = set()
+            bindings = []
             for members in receipt.inputs.values():
                 for member in members:
                     if source := member.checkpoint_model:
-                        bindings.add(source.publication.train_binding)
+                        bindings.append(source.publication.train_binding)
                     if subject := member.evaluation_subject:
-                        bindings.update(item.train_binding for item in subject.checkpoints)
-                        bindings.update(item.checkpoint.train_binding for item in subject.ranked_candidates)
+                        bindings.extend(item.train_binding for item in subject.checkpoints)
+                        bindings.extend(item.checkpoint.train_binding for item in subject.ranked_candidates)
                         if subject.closure is not None:
-                            bindings.add(subject.closure.checkpoint.train_binding)
-            for binding in bindings:
+                            bindings.append(subject.closure.checkpoint.train_binding)
+            for binding in {ref.root: ref for ref in bindings}.values():
                 StoredTrainBinding.model_validate_json(self.store.get_object(binding))
             if receipt.trace is not None:
                 tuple(evidence_objects(self.store, receipt.trace))
