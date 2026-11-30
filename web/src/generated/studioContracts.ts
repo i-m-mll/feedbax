@@ -3090,7 +3090,7 @@ export type BandLayer = {
 export type BandStyle = {
   "label"?: string | null;
   "color"?: string | null;
-  "line_dash"?: "solid" | "dot" | "dash" | "longdash" | "dashdot" | "longdashdot" | null;
+  "line_dash"?: "solid" | "dash" | "dot" | "dashdot" | "longdash" | "longdashdot" | null;
   "line_width"?: number | null;
   "showlegend"?: boolean | null;
   "band_alpha"?: number;
@@ -3627,6 +3627,7 @@ export type LineEncodings = {
   "x": Name | VariableBinding;
   "y": Name | VariableBinding;
   "color"?: ColorEncoding | null;
+  "line_dash"?: Name | VariableBinding | null;
 };
 
 export type LineLayer = {
@@ -3643,7 +3644,7 @@ export type LineLayer = {
 export type LineStyle = {
   "label"?: string | null;
   "color"?: string | null;
-  "line_dash"?: "solid" | "dot" | "dash" | "longdash" | "dashdot" | "longdashdot" | null;
+  "line_dash"?: "solid" | "dash" | "dot" | "dashdot" | "longdash" | "longdashdot" | null;
   "line_width"?: number | null;
   "showlegend"?: boolean | null;
 };
@@ -3944,7 +3945,7 @@ export type PointsLayer = {
 export type PointsStyle = {
   "label"?: string | null;
   "color"?: string | null;
-  "line_dash"?: "solid" | "dot" | "dash" | "longdash" | "dashdot" | "longdashdot" | null;
+  "line_dash"?: "solid" | "dash" | "dot" | "dashdot" | "longdash" | "longdashdot" | null;
   "line_width"?: number | null;
   "showlegend"?: boolean | null;
   "marker_size"?: number | null;
@@ -4444,7 +4445,7 @@ export type SpanLayer = {
 export type SpanStyle = {
   "label"?: string | null;
   "color"?: string | null;
-  "line_dash"?: "solid" | "dot" | "dash" | "longdash" | "dashdot" | "longdashdot" | null;
+  "line_dash"?: "solid" | "dash" | "dot" | "dashdot" | "longdash" | "longdashdot" | null;
   "line_width"?: number | null;
   "showlegend"?: boolean | null;
   "fill_alpha"?: number;
@@ -6380,6 +6381,7 @@ export type TaskDocument = {
   "fixed_steps"?: number | null;
   "validation_trials"?: Array<ValidationTrialV2>;
   "validation_set_axes"?: Array<string>;
+  "validation_trial_keys"?: ValidationTrialKeys | null;
 };
 
 export type TaskDocumentReference_DocumentReference_ = {
@@ -6421,6 +6423,7 @@ export type TrajectoryEncodings = {
   "x": Name | VariableBinding;
   "y": Name | VariableBinding;
   "color"?: ColorEncoding | null;
+  "line_dash"?: Name | VariableBinding | null;
   "z"?: Name | VariableBinding | null;
 };
 
@@ -6486,6 +6489,11 @@ export type ValidationPlacement = {
   "location": "live" | "ordinary";
   "reason": "within_budget" | "late" | "unqualified" | "unmeasured" | "over_budget" | "driver_occupied";
   "predicted_update_fraction"?: number | null;
+};
+
+export type ValidationTrialKeys = {
+  "identity": "base_id";
+  "entry_variables"?: Array<string>;
 };
 
 export type ValidationTrialV2 = {
@@ -12259,7 +12267,7 @@ export const BandStyleSchema: z.ZodType<BandStyle> = z.lazy(() =>
   z.object({
     "label": z.union([z.string(), z.null()]).optional(),
     "color": z.union([z.string(), z.null()]).optional(),
-    "line_dash": z.union([z.union([z.literal("solid"), z.literal("dot"), z.literal("dash"), z.literal("longdash"), z.literal("dashdot"), z.literal("longdashdot")]), z.null()]).optional(),
+    "line_dash": z.union([z.union([z.literal("solid"), z.literal("dash"), z.literal("dot"), z.literal("dashdot"), z.literal("longdash"), z.literal("longdashdot")]), z.null()]).optional(),
     "line_width": z.union([z.number().finite().gt(0), z.null()]).optional(),
     "showlegend": z.union([z.boolean(), z.null()]).optional(),
     "band_alpha": z.number().finite().min(0).max(1).optional(),
@@ -12990,6 +12998,7 @@ export const LineEncodingsSchema: z.ZodType<LineEncodings> = z.lazy(() =>
     "x": z.union([NameSchema, VariableBindingSchema]),
     "y": z.union([NameSchema, VariableBindingSchema]),
     "color": z.union([ColorEncodingSchema, z.null()]).optional(),
+    "line_dash": z.union([NameSchema, VariableBindingSchema, z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<LineEncodings>;
 
@@ -13010,7 +13019,7 @@ export const LineStyleSchema: z.ZodType<LineStyle> = z.lazy(() =>
   z.object({
     "label": z.union([z.string(), z.null()]).optional(),
     "color": z.union([z.string(), z.null()]).optional(),
-    "line_dash": z.union([z.union([z.literal("solid"), z.literal("dot"), z.literal("dash"), z.literal("longdash"), z.literal("dashdot"), z.literal("longdashdot")]), z.null()]).optional(),
+    "line_dash": z.union([z.union([z.literal("solid"), z.literal("dash"), z.literal("dot"), z.literal("dashdot"), z.literal("longdash"), z.literal("longdashdot")]), z.null()]).optional(),
     "line_width": z.union([z.number().finite().gt(0), z.null()]).optional(),
     "showlegend": z.union([z.boolean(), z.null()]).optional(),
   }).strict()
@@ -13425,7 +13434,7 @@ export const PointsStyleSchema: z.ZodType<PointsStyle> = z.lazy(() =>
   z.object({
     "label": z.union([z.string(), z.null()]).optional(),
     "color": z.union([z.string(), z.null()]).optional(),
-    "line_dash": z.union([z.union([z.literal("solid"), z.literal("dot"), z.literal("dash"), z.literal("longdash"), z.literal("dashdot"), z.literal("longdashdot")]), z.null()]).optional(),
+    "line_dash": z.union([z.union([z.literal("solid"), z.literal("dash"), z.literal("dot"), z.literal("dashdot"), z.literal("longdash"), z.literal("longdashdot")]), z.null()]).optional(),
     "line_width": z.union([z.number().finite().gt(0), z.null()]).optional(),
     "showlegend": z.union([z.boolean(), z.null()]).optional(),
     "marker_size": z.union([z.number().finite().gt(0), z.null()]).optional(),
@@ -14095,7 +14104,7 @@ export const SpanStyleSchema: z.ZodType<SpanStyle> = z.lazy(() =>
   z.object({
     "label": z.union([z.string(), z.null()]).optional(),
     "color": z.union([z.string(), z.null()]).optional(),
-    "line_dash": z.union([z.union([z.literal("solid"), z.literal("dot"), z.literal("dash"), z.literal("longdash"), z.literal("dashdot"), z.literal("longdashdot")]), z.null()]).optional(),
+    "line_dash": z.union([z.union([z.literal("solid"), z.literal("dash"), z.literal("dot"), z.literal("dashdot"), z.literal("longdash"), z.literal("longdashdot")]), z.null()]).optional(),
     "line_width": z.union([z.number().finite().gt(0), z.null()]).optional(),
     "showlegend": z.union([z.boolean(), z.null()]).optional(),
     "fill_alpha": z.number().finite().min(0).max(1).optional(),
@@ -16645,6 +16654,7 @@ export const TaskDocumentSchema: z.ZodType<TaskDocument> = z.lazy(() =>
     "fixed_steps": z.union([z.number().int().safe().min(0), z.null()]).optional(),
     "validation_trials": z.array(ValidationTrialV2Schema).min(1).optional(),
     "validation_set_axes": z.array(z.string()).optional(),
+    "validation_trial_keys": z.union([ValidationTrialKeysSchema, z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<TaskDocument>;
 
@@ -16700,6 +16710,7 @@ export const TrajectoryEncodingsSchema: z.ZodType<TrajectoryEncodings> = z.lazy(
     "x": z.union([NameSchema, VariableBindingSchema]),
     "y": z.union([NameSchema, VariableBindingSchema]),
     "color": z.union([ColorEncodingSchema, z.null()]).optional(),
+    "line_dash": z.union([NameSchema, VariableBindingSchema, z.null()]).optional(),
     "z": z.union([NameSchema, VariableBindingSchema, z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<TrajectoryEncodings>;
@@ -16791,6 +16802,13 @@ export const ValidationPlacementSchema: z.ZodType<ValidationPlacement> = z.lazy(
     "predicted_update_fraction": z.union([z.number().finite(), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<ValidationPlacement>;
+
+export const ValidationTrialKeysSchema: z.ZodType<ValidationTrialKeys> = z.lazy(() =>
+  z.object({
+    "identity": z.literal("base_id"),
+    "entry_variables": z.array(z.string()).optional(),
+  }).strict()
+) as unknown as z.ZodType<ValidationTrialKeys>;
 
 export const ValidationTrialV2Schema: z.ZodType<ValidationTrialV2> = z.lazy(() =>
   z.object({
