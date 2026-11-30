@@ -136,20 +136,21 @@ def test_studio_opened_on_a_uv_project_runs_its_package(tmp_path):
 
         source = repository / PACKAGE_SOURCE / "__init__.py"
         original = source.read_text()
-        source.write_text(original + "\n\n" + original[original.index("@operation"):original.index("class Readout")]
-                          .replace("def speed(", "def speed_again("))
+        # No result entered this new module, so Train stays current.
+        (source.parent / "again.py").write_text(
+            original[:original.index("class Readout")].replace("def speed(", "def speed_again("),
+        )
         (folder / "steps" / "again.json").write_text(json.dumps(analysis_step(f"{OPERATION}_again", "evaluate")))
         wait_until(lambda: studio.plans("again"))
         assert studio.run("again") == {"again": {"succeeded"}}
         assert host.ping()["pid"] == host_pid
 
-        edited = source.read_text()
-        source.write_text(edited + "\ndef broken(:\n")
+        source.write_text(original + "\ndef broken(:\n")
         problems = wait_until(lambda: studio.window()[1]["problems"])
         packaged = {problem.get("package") for problem in problems if problem["code"] != "blocked_input"}
         assert packaged == {"environment_fixture"}, problems
         assert len({(problem["code"], problem["detail"]) for problem in problems if problem["step"] is None}) == 1
-        source.write_text(edited)
+        source.write_text(original)
         wait_until(lambda: studio.answering() and not studio.window()[1]["problems"])
     finally:
         launcher.send_signal(signal.SIGTERM)
