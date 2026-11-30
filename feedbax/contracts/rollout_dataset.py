@@ -17,7 +17,8 @@ from feedbax.contracts.task_document import Signal, TaskDocument
 
 
 type UpdateAxis = Literal["checkpoint", "update"]
-XY = FieldDescriptor(dims=("xy",), dtype="text")
+XY_NAMES = {"x": "X", "y": "Y"}
+XY = FieldDescriptor(dims=("xy",), dtype="text", label="Cartesian component", inline_values=tuple(XY_NAMES))
 _SIGNAL_DTYPES: dict[ValueBase, FieldDType] = {
     ValueBase.REAL: "float", ValueBase.INTEGER: "int", ValueBase.BOOLEAN: "bool",
 }
@@ -164,6 +165,7 @@ def rollout_dataset_port(
     }
     if any("xy" in field.dims for field in fields.values()):
         coordinates["xy"] = XY
+        value_labels = (value_labels or {}) | {"xy": XY_NAMES}
     if trial_ids is not None:
         coordinates["trial"] = coordinates["trial"].model_copy(update={"inline_values": trial_ids})
     if trial_variables:

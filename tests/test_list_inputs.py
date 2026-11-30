@@ -52,8 +52,8 @@ def _two_model_definition(masses=None):
         values[new] = value
     steps["analyze"]["inputs"]["states"] = [{"step": "conditions"}, {"step": "conditions_b"}]
     bounds = definition["documents"]["velocity-figure"]["payload"]["layers"]["bounds"]
-    bounds["group"] = ["source", "model", "mass"]
-    bounds["style"] = {"label": "{source} {model} {mass}"}
+    bounds["group"] = ["member"]
+    bounds["style"] = {"label": "{member}"}
     return definition
 
 
@@ -149,10 +149,10 @@ def _request_ids(definition):
 
 
 def _figures_by(definition):
-    """Three figures of the summary, splitting by source and model, by model, and by neither."""
+    """Three figures of the summary, split by member, rate and mass, or mass."""
     documents = definition["documents"]
     views = documents["velocity-analysis"]["payload"]["views"]
-    for name, group in (("models", ["model", "mass"]), ("masses", ["mass"])):
+    for name, group in (("rates", ["rate", "mass"]), ("masses", ["mass"])):
         figure = deepcopy(documents["velocity-figure"])
         figure["payload"]["layers"]["bounds"] |= {"group": group, "style": {"label": " ".join(f"{{{g}}}" for g in group)}}
         documents[f"{name}-figure"] = figure
@@ -165,17 +165,13 @@ def test_a_rename_recomputes_no_operation_and_redraws_the_figures_that_print_the
     plan, before = _request_ids(base)
     operations = {name for name, request in before.items() if request.startswith("analyze:")}
     assert operations == {"align", "summarize"}
-    for step, coordinate, printing in (
-        ("train", "model", {"profile", "models"}),
-        ("conditions", "source", {"profile"}),
-    ):
-        renamed = deepcopy(base)
-        renamed["steps"][step]["label"] = "Renamed"
-        plan, after_rename = _request_ids(renamed)
-        assert {name for name in before if before[name] != after_rename[name]} == printing
-        (profile,) = (element for element in plan.elements.values() if element.key.name == "profile")
-        spec = decode_request(plan.requests[profile.request_id], plan.documents.__getitem__).spec
-        assert "Renamed" in spec.names[coordinate].values()
+    renamed = deepcopy(base)
+    renamed["steps"]["conditions"]["sweep"]["axes"]["mass"]["values"]["nominal"]["label"] = "Nominal test load"
+    plan, after_rename = _request_ids(renamed)
+    assert {name for name in before if before[name] != after_rename[name]} == {"profile", "rates", "masses"}
+    (profile,) = (element for element in plan.elements.values() if element.key.name == "profile")
+    spec = decode_request(plan.requests[profile.request_id], plan.documents.__getitem__).spec
+    assert any("Nominal test load" in label for label in spec.names["member"].values())
 
 
 def test_a_key_two_selections_share_is_qualified_by_its_step_and_kept_across_their_edits():

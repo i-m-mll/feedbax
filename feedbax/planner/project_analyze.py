@@ -28,14 +28,13 @@ from feedbax.contracts.base import diagnostic_detail, validation_failures
 from feedbax.contracts.figure_document import (
     STORED_FIGURE_DOCUMENT_SCHEMA_ID,
     PLOTLY_FIGURE_ROLE,
-    FigureBindingError,
     StoredFigureDocument,
     FigureDocument,
     FigureTemplateRef,
     PlotlyFigurePort,
     is_figure_document_pin,
     layer_encodings,
-    validate_figure_bindings,
+    figure_binding_errors,
     VariableBinding,
 )
 from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, replica_coordinate
@@ -57,6 +56,7 @@ from feedbax.planner.project_plan import (
     RunKey,
 )
 from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCode
+from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_identity import EncodedRequest, encode_request
 from feedbax.contracts.project_sweep import SweepInputMember, sweep_value_name
 from feedbax.contracts.request_refs import InputMember, MemberLabel, ProductRef
@@ -289,6 +289,7 @@ class _Lowerer:
         code: ResolutionCode = ResolutionCode.INVALID_PAYLOAD,
         document_path: str | None = None,
         missing_key: str | None = None,
+        binding_parts: tuple[str, ...] | None = None,
     ) -> None:
         doc_path = max(
             (base for base in self.document_ids if path == base or path.startswith(base + ".")),
@@ -306,7 +307,7 @@ class _Lowerer:
         self.problems.append(
             ProjectDiagnostic(
                 code,
-                path,
+                pointer(binding_parts) if binding_parts is not None and any("." in part for part in binding_parts) else path,
                 detail,
                 self.key.step,
                 document=name,
@@ -387,12 +388,16 @@ class _Lowerer:
     def _stack_port(
         self, port: DatasetPort, inputs: tuple[PlannedInput, ...], entries: _Entries, path: str,
     ) -> DatasetPort:
-        port = _with_stack(port, _fields(entries, path))
-        current = self._names({"input": inputs}).get(MEMBER, {})
-        if current:
-            labels = {**port.value_labels.get(MEMBER, {}), **{key: name.printed for key, name in current.items()}}
-            port = with_coordinate_value_labels(port, {MEMBER: labels})
-        return port
+        fields = _fields(entries, path)
+        port = _with_stack(port, fields)
+        names = self._names({"input": inputs})
+        labels = {
+            coordinate: {**port.value_labels.get(coordinate, {}), **{
+                key: name.printed for key, name in names.get(coordinate, {}).items()
+            }}
+            for coordinate, field in fields.items() if field.stack_kind in ("member", "axis")
+        }
+        return with_coordinate_value_labels(port, labels)
 
     def _entries(self, inputs: tuple[PlannedInput, ...], path: str) -> _Entries:
         """The labelled entries of a stack of bindings, as ``stack_dataset_members`` lays them out at run time.
@@ -406,6 +411,11 @@ class _Lowerer:
             return producer.entries if producer is not None else ()
         entries = []
         for binding, outer in zip(inputs, labelled_members(tuple(binding.request_member for binding in inputs)), strict=True):
+            outer = replace(outer, coordinates={
+                name: authored if (authored := binding.coordinates.get(name)) is not None
+                    and authored.value_id == coordinate.value_id else coordinate
+                for name, coordinate in outer.coordinates.items()
+            })
             producer = self._producer(binding)
             if producer is None or not producer.entries:
                 entries.append(outer)
@@ -945,7 +955,11 @@ class _Lowerer:
             )
             return
         try:
-            validate_figure_bindings(figure, schemas)
+            if errors := figure_binding_errors(figure, schemas):
+                for error in errors:
+                    parts = (*figure_path.split("."), *error.parts) if error.parts is not None else None
+                    self.problem(f"{figure_path}.{error.path}", str(error), name, binding_parts=parts)
+                return
             self._record(
                 name,
                 RenderRequestSpec(document=figure),
@@ -954,8 +968,6 @@ class _Lowerer:
                 element.label,
                 self._names(inputs),
             )
-        except FigureBindingError as error:
-            self.problem(f"{figure_path}.{error.path}", str(error), name)
         except ValueError as error:
             self.problem(figure_path, diagnostic_detail(error), name)
 

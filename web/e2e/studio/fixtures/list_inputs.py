@@ -30,8 +30,8 @@ def seed(home: str, project_id: str):
         masses[new] = value
     steps["analyze"]["inputs"]["states"] = {"step": "conditions"}
     layer = raw["documents"]["velocity-figure"]["payload"]["layers"]["bounds"]
-    layer["group"] = ["source", "model", "rate", "mass"]
-    layer["style"] = {"label": "{source} {model} {rate} {mass}"}
+    layer["group"] = ["member"]
+    layer["style"] = {"label": "{member}"}
     return _seed(home, project_id, raw)
 
 
