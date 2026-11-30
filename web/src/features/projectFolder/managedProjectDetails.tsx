@@ -31,7 +31,7 @@ import type { AskStore } from './storeChoice';
 import { modelDocumentSchemaId } from '@/generated/studioContracts';
 import { elementKey, isModelAddress, selectedElement, type ElementAddress, type ElementSelectionStore } from '@/features/projectWindow/elementSelection';
 import { useStore } from 'zustand';
-import { shownReplicate, usePlayhead, type PlayheadStore, type TrialShowing } from '@/components/timeline/trialClock';
+import { shownReplicate, usePlayhead, type PlayheadStore, type TrialClock, type TrialShowing } from '@/components/timeline/trialClock';
 
 type DetailName = 'model' | 'scene';
 /** A step kind whose product is a model it determines from its authored Model. */
@@ -151,7 +151,7 @@ function recordsShown(showing: TrialShowing, trials: readonly StudioTrialName[])
  * Mean.
  */
 export function useSavedEvaluationScene(projectId: string, revision: string, evaluation: StudioSavedEvaluationRow | undefined,
-  showing: TrialShowing | undefined, mean: TrialMeanSelection, playhead: PlayheadStore, pickedReplicate: number | undefined) {
+  showing: TrialShowing | undefined, mean: TrialMeanSelection, playhead: PlayheadStore, pickedReplicate: TrialClock['replicate']) {
   const drawn = drawnEvaluation(evaluation);
   const result = drawn?.result;
   const jobId = result?.job_id;
@@ -225,7 +225,7 @@ function replayReader(projectId: string, revision: string, evaluation: StudioSav
  * trials it covers and the share it covers, when `enabled` and the evaluation has a result.
  */
 export function useRecordedTerms(projectId: string, revision: string, evaluation: StudioSavedEvaluationRow | undefined,
-  checkpoint: number | undefined, pickedReplicate: number | undefined, enabled: boolean) {
+  checkpoint: number | undefined, pickedReplicate: TrialClock['replicate'], enabled: boolean) {
   const result = drawnEvaluation(evaluation)?.result;
   const jobId = result?.job_id;
   const replicate = shownReplicate(pickedReplicate, result?.replicates);

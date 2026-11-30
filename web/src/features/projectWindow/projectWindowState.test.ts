@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ContractViolation } from '@/generated/studioContracts';
 import { fitProjectWindow } from './projectWindowLayout';
 import {
   defaultProjectWindowState, projectWindowSlotView, sectionOpen, showProjectWindowView, useProjectWindowState,
@@ -10,6 +11,7 @@ import {
 afterEach(() => {
   localStorage.clear();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   delete document.documentElement.dataset.shellHost;
 });
 
@@ -33,7 +35,7 @@ describe('Studio window arrangement', () => {
     expect(projectWindowSlotView(state, 'secondary', ['runs', 'scene'])).toBe('scene');
   });
 
-  it('restores independent native preferences without persisting focus or authored fields', async () => {
+  it('restores independent native preferences without persisting focus', async () => {
     const preferences = new Map<string, unknown>();
     document.documentElement.dataset.shellHost = 'native';
     const fetch = vi.fn(async (path: string, init?: RequestInit) => {
@@ -51,7 +53,6 @@ describe('Studio window arrangement', () => {
       mapHeight: 305,
       mapDrawerOpen: false,
       detailsDrawerWidth: 193,
-      extraProjectData: 'outside the arrangement',
     })));
     await waitFor(() => expect(preferences.size).toBe(1));
     first.unmount();
@@ -68,9 +69,18 @@ describe('Studio window arrangement', () => {
     expect(sectionOpen(reopened.result.current[0], 'model.library')).toBe(false);
     expect(sectionOpen(reopened.result.current[0], 'model.outline')).toBe(true);
     expect(preferences.values().next().value).not.toHaveProperty('focusedSlot');
-    expect(preferences.values().next().value).not.toHaveProperty('extraProjectData');
     await act(async () => reopened.rerender({ id: 'two' }));
     expect(reopened.result.current[0]).toEqual(defaultProjectWindowState);
+  });
+
+  it('refuses to save a field outside the arrangement, which the desktop endpoint would refuse', () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const window = renderHook(() => useProjectWindowState('one'));
+    expect(() => act(() => window.result.current[1]((state) => ({ ...state, extraProjectData: 'outside' }))))
+      .toThrow(ContractViolation);
+    expect(localStorage.length).toBe(0);
   });
 
   it('restores a browser arrangement per project from local storage', async () => {
