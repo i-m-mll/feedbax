@@ -5247,6 +5247,11 @@ export type StudioLoadedModelUnreadableArchive = {
   "detail": string;
 };
 
+export type StudioMemberChoices = {
+  "kind": "coordinate_values";
+  "values": StudioListedValues | StudioRunValues;
+};
+
 export type StudioMemberCommand = {
   "revision": Sha256;
   "presentation_revision": Sha256;
@@ -5282,7 +5287,7 @@ export type StudioModelPlace = {
 };
 
 export type StudioNameChoices = {
-  "kind": "variable" | "dimension" | "dimensions" | "coordinates";
+  "kind": "variable" | "dimension" | "dimensions" | "coordinates" | "model_states";
   "choices": Array<StudioChoice>;
 };
 
@@ -5780,7 +5785,7 @@ export type StudioSetsOfferedRequest = {
   "step": string;
 };
 
-export type StudioSettingChoices = StudioNameChoices | StudioValueChoices;
+export type StudioSettingChoices = StudioNameChoices | StudioValueChoices | StudioMemberChoices;
 
 export type StudioStepNameReference = {
   "kind": "step";
@@ -15031,6 +15036,13 @@ export const StudioLoadedModelUnreadableArchiveSchema: z.ZodType<StudioLoadedMod
   }).strict()
 ) as unknown as z.ZodType<StudioLoadedModelUnreadableArchive>;
 
+export const StudioMemberChoicesSchema: z.ZodType<StudioMemberChoices> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("coordinate_values"),
+    "values": z.union([StudioListedValuesSchema, StudioRunValuesSchema]),
+  }).strict()
+) as unknown as z.ZodType<StudioMemberChoices>;
+
 export const StudioMemberCommandSchema: z.ZodType<StudioMemberCommand> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
@@ -15079,7 +15091,7 @@ export const StudioModelPlaceSchema: z.ZodType<StudioModelPlace> = z.lazy(() =>
 
 export const StudioNameChoicesSchema: z.ZodType<StudioNameChoices> = z.lazy(() =>
   z.object({
-    "kind": z.union([z.literal("variable"), z.literal("dimension"), z.literal("dimensions"), z.literal("coordinates")]),
+    "kind": z.union([z.literal("variable"), z.literal("dimension"), z.literal("dimensions"), z.literal("coordinates"), z.literal("model_states")]),
     "choices": z.array(StudioChoiceSchema),
   }).strict()
 ) as unknown as z.ZodType<StudioNameChoices>;
@@ -15715,7 +15727,7 @@ export const StudioSetsOfferedRequestSchema: z.ZodType<StudioSetsOfferedRequest>
 ) as unknown as z.ZodType<StudioSetsOfferedRequest>;
 
 export const StudioSettingChoicesSchema: z.ZodType<StudioSettingChoices> = z.lazy(() =>
-  z.union([StudioNameChoicesSchema, StudioValueChoicesSchema])
+  z.union([StudioNameChoicesSchema, StudioValueChoicesSchema, StudioMemberChoicesSchema])
 ) as unknown as z.ZodType<StudioSettingChoices>;
 
 export const StudioStepNameReferenceSchema: z.ZodType<StudioStepNameReference> = z.lazy(() =>

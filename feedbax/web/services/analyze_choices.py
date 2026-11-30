@@ -6,12 +6,13 @@ from feedbax.contracts.analysis_document import AnalysisDocument, StepInput
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.operation import (
-    DatasetInputPort, DatasetPort, DatasetSelector, OperationDefinition, WholeDimensions, require_dataset_fields,
+    CoordinateValues, DatasetInputPort, DatasetPort, DatasetSelector, ModelPort, OperationDefinition, WholeDimensions,
+    require_dataset_fields,
 )
 from feedbax.contracts.semantic_values import model_state_address
 from feedbax.contracts.studio_analyze import (
-    StudioChoice, StudioCoordinateChoice, StudioListedValues, StudioNameChoices, StudioRunValues, StudioSettingChoices,
-    StudioValueChoices,
+    StudioChoice, StudioCoordinateChoice, StudioListedValues, StudioMemberChoices, StudioNameChoices, StudioRunValues,
+    StudioSettingChoices, StudioValueChoices,
 )
 from feedbax.contracts.studio_place import task_start
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
@@ -23,8 +24,9 @@ def setting_choices(
     analysis: AnalysisDocument, definitions: Mapping[str, OperationDefinition], row: PlannedAnalyzeRun,
     models: list[ModelDocument],
 ) -> dict[str, dict[str, StudioSettingChoices]]:
-    """Each operation element's choices for the settings its dataset inputs declare, read from the port its input
-    is bound to; a setting whose input is unbound or unplanned has none."""
+    """Each operation element's choices for the settings its inputs declare: a dataset selector's from the port its
+    input is bound to, a Model selector's from the members Plan lists for the element. A setting whose input is
+    unbound or unplanned has none."""
     result: dict[str, dict[str, StudioSettingChoices]] = {}
     for name, operation in analysis.operations.items():
         definition = definitions.get(operation.operation)
@@ -32,6 +34,11 @@ def setting_choices(
             continue
         choices: dict[str, StudioSettingChoices] = {}
         for role, expected in definition.inputs.items():
+            if isinstance(expected, ModelPort):
+                planned = row.model_selector_choices.get(name, {})
+                choices.update({setting: StudioNameChoices(kind=kind, choices=[
+                    StudioChoice(value=value, label=label) for value, label in planned.get(setting, ())
+                ]) for setting, kind in expected.selectors.items() if kind == "model_states"})
             source = operation.inputs.get(role)
             if not isinstance(expected, DatasetInputPort) or source is None:
                 continue
@@ -64,6 +71,12 @@ def _port_choices(
 
 
 def _selector_choices(selector: DatasetSelector, port: DatasetPort) -> StudioSettingChoices:
+    if isinstance(selector, CoordinateValues):
+        field = port.coordinates.get(selector.coordinate)
+        return StudioMemberChoices(kind="coordinate_values", values=(
+            _values(field, port.value_labels.get(selector.coordinate, {})) if field is not None
+            else StudioListedValues(kind="listed", values=[])
+        ))
     match selector:
         case "dimension" | "dimensions":
             return StudioNameChoices(kind=selector, choices=_dimensions(port))

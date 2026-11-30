@@ -110,9 +110,10 @@ class StudioChoice(StrictModel):
 
 
 class StudioNameChoices(StrictModel):
-    """The variables, dimensions or coordinates of the bound dataset a setting may name."""
+    """The variables, dimensions or coordinates of the bound dataset, or the states of the bound Model, a setting may
+    name."""
 
-    kind: Literal["variable", "dimension", "dimensions", "coordinates"]
+    kind: Literal["variable", "dimension", "dimensions", "coordinates", "model_states"]
     choices: list[StudioChoice]
 
 
@@ -141,7 +142,16 @@ class StudioValueChoices(StrictModel):
     coordinates: list[StudioCoordinateChoice]
 
 
-type StudioSettingChoices = Annotated[StudioNameChoices | StudioValueChoices, Field(discriminator="kind")]
+class StudioMemberChoices(StrictModel):
+    """The values of the one coordinate a setting takes several of."""
+
+    kind: Literal["coordinate_values"]
+    values: Annotated[StudioListedValues | StudioRunValues, Field(discriminator="kind")]
+
+
+type StudioSettingChoices = Annotated[
+    StudioNameChoices | StudioValueChoices | StudioMemberChoices, Field(discriminator="kind"),
+]
 
 
 class StudioAnalyzeAuthoring(StrictModel):
