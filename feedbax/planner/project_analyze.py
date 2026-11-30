@@ -244,6 +244,7 @@ class _Lowerer:
         operations: OperationRegistry,
         figure_templates: FigureTemplateRegistry | None,
         task_trial_fields: _TaskTrialFields,
+        objective_bound: bool,
     ):
         self.key = key
         self.document_ids = document_ids
@@ -256,6 +257,8 @@ class _Lowerer:
         self.declarations: Mapping[str, AnalyzeInput] = {}
         self.element_names: dict[str, str] = {}
         self.figure_templates = figure_templates
+        self.objective_bound = objective_bound
+        self.objective_required = False
         self.task_trial_fields = task_trial_fields
         self.elements: dict[str, list[PlannedElement]] = {}
         self.figures: dict[str, FigureDocument] = {}
@@ -675,6 +678,8 @@ class _Lowerer:
             return
         try:
             definition = registered.value.definition
+            requires_objective = definition.requires_objective(params)
+            self.objective_required |= requires_objective
             self._check_roles(element.inputs, set(definition.inputs))
             inputs = {}
             entries: dict[str, _Entries] = {}
@@ -695,6 +700,18 @@ class _Lowerer:
                             require_dataset_fields(fitted.variables, {getattr(params, parameter): requirement})
                 except ValueError as error:
                     raise _ElementIssue(wire_path, str(error)) from error
+            if requires_objective:
+                if objective := self.step_inputs.get("objective"):
+                    inputs["objective"] = objective
+                elif self.objective_bound:
+                    return
+                elif not any(
+                    isinstance(inputs[role][0].member.reference, ProductRef)
+                    for role, port in definition.inputs.items() if isinstance(port, ModelPort)
+                ):
+                    if not any(problem.path == "inputs.objective" for problem in self.problems):
+                        self.problem("inputs.objective", "Choose an Objective document.", code=ResolutionCode.BAD_REFERENCE)
+                    return
             outputs = self._operation_ports(definition, inputs, schemas, element.inputs)
             ports = {role: port for role, port in definition.inputs.items() if isinstance(port, DatasetInputPort)}
             groups = {
@@ -843,14 +860,15 @@ def lower_analyze(
     operations: OperationRegistry,
     *,
     figure_templates: FigureTemplateRegistry | None = None,
+    objective_bound: bool = False,
     task_trial_fields: _TaskTrialFields,
 ) -> tuple[
     dict[ElementKey, PlannedElement], list[EncodedRequest], list[ProjectDiagnostic], dict[str, FigureDocument],
-    dict[str, DatasetPort], dict[str, dict[str, DatasetPort]],
+    dict[str, DatasetPort], dict[str, dict[str, DatasetPort]], bool,
 ]:
     lower = _Lowerer(
         key, document_ids, document_pointers, documents, step_inputs, datasets, upstream, operations,
-        figure_templates, task_trial_fields,
+        figure_templates, task_trial_fields, objective_bound,
     )
     lower.problems.extend(document_problems)
     try:
@@ -865,7 +883,7 @@ def lower_analyze(
                 else None
             )
             lower.problem(failure.path("payload"), failure.message, element)
-        return lower.planned, lower.encoded, lower.problems, lower.figures, {}, {}
+        return lower.planned, lower.encoded, lower.problems, lower.figures, {}, {}, False
 
     lower.declarations = document.inputs
     lower.element_names = {
@@ -918,4 +936,4 @@ def lower_analyze(
         else:
             lower.figure_view(name, element)
     inputs, outputs = lower.dataset_ports()
-    return lower.planned, lower.encoded, lower.problems, lower.figures, inputs, outputs
+    return lower.planned, lower.encoded, lower.problems, lower.figures, inputs, outputs, lower.objective_required

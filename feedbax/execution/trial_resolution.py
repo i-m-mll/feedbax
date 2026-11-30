@@ -52,6 +52,12 @@ from feedbax.tasks.registry import (
 )
 
 
+def resolve_trial_objective(
+    bound: ObjectiveDocument | None, producer: ObjectiveDocument | None,
+) -> tuple[ObjectiveDocument | None, ObjectiveUse]:
+    return (producer, ObjectiveUse.INHERITED) if bound is None else (bound, ObjectiveUse.TRAIN)
+
+
 @dataclass(frozen=True)
 class PreparedTrialExecution:
     executable: ExecutableGraph
