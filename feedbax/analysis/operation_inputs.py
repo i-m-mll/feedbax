@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -89,21 +89,26 @@ def dataset_port(dataset: Dataset, *, selected: Iterable[str] = ()) -> DatasetPo
     )
 
 
+type VariableRefusal = Callable[[str, FieldDescriptor | None], str | None]
+
+
 def selected_variable_failures(
-    port: DatasetInputPort, actual: DatasetPort, parameters: BaseModel,
+    port: DatasetInputPort, actual: DatasetPort, parameters: BaseModel, refusals: Mapping[str, VariableRefusal] | None = None,
 ) -> tuple[ValidationFailure, ...]:
     failures = []
     for parameter, required in port.selected_variables.items():
         name = getattr(parameters, parameter)
         field = actual.variables.get(name)
-        if field is None or (
+        if port.schema_ids == "any" and (field is None or (
             field.dtype is not None and required.dtype is not None and field.dtype != required.dtype
         ) or any(
             getattr(required, attr) is not None and getattr(field, attr) != getattr(required, attr)
             for attr in ("units", "frame")
-        ):
+        )):
             kind = f"{required.dtype} " if required.dtype else ""
-            failures.append(ValidationFailure((parameter,), f"Choose a {kind}variable of the input dataset."))
+            failures.append(ValidationFailure((parameter,), f"Choose a {kind}variable of the input dataset.", "value_error"))
+        elif refusals is not None and (refuse := refusals.get(parameter)) is not None and (message := refuse(name, field)) is not None:
+            failures.append(ValidationFailure((parameter,), message, "value_error"))
     return tuple(failures)
 
 

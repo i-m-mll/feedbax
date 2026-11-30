@@ -35,8 +35,7 @@ def _choices(raw):
     operations = _operations()
     plan = compile_project(Project.model_validate(raw), operations=operations)
     row = plan.row(RunKey("default", "analyze", "default"))
-    definitions = {definition.key: definition for definition in operations.definitions()}
-    return setting_choices(AnalysisDocument.model_validate(analysis), definitions, row, [])
+    return setting_choices(AnalysisDocument.model_validate(analysis), operations, row, [])
 
 
 def _named(setting):
@@ -106,8 +105,7 @@ def test_stacked_operation_outputs_offer_trials_in_cohort_order():
     plan = compile_project(Project.model_validate(raw), operations=operations)
     assert not plan.diagnostics, plan.diagnostics
     row = plan.row(RunKey("default", "comparison", "default"))
-    definitions = {definition.key: definition for definition in operations.definitions()}
-    baseline = setting_choices(AnalysisDocument.model_validate(analysis), definitions, row, [])["change"]["baseline"]
+    baseline = setting_choices(AnalysisDocument.model_validate(analysis), operations, row, [])["change"]["baseline"]
     assert [choice.value for choice in _values(baseline, "trial").values] == [
         f"reach-{member}-{bearing}--load={load}"
         for member in range(12) for bearing in ("left", "right") for load in ("quiet", "shift")

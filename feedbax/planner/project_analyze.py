@@ -781,7 +781,8 @@ class _Lowerer:
                     fitted = require_dataset_port(actual, expected, fields=operation_output)
                     if operation_output and expected.schema_ids != "any":
                         for parameter, requirement in expected.for_dimensions(fitted.dimensions).selected_variables.items():
-                            require_dataset_fields(fitted.variables, {getattr(params, parameter): requirement})
+                            if parameter not in registered.value.variable_refusals:
+                                require_dataset_fields(fitted.variables, {getattr(params, parameter): requirement})
                 except ValueError as error:
                     raise _ElementIssue(wire_path, diagnostic_detail(error)) from error
                 for setting, selector in expected.selectors.items():
