@@ -200,6 +200,7 @@ class _Union:
         self.components = dict(model.interior.components)
         self.wires = dict(model.interior.wires)
         self.port_attachments = model.interior.attachments
+        self.children: dict[str, _Union] = {}
         self.alternatives: dict[str, list[_Alternative]] = defaultdict(list)
         self.conditions: dict[str, tuple[str, ...]] = {}
         self.condition_origins: dict[str, str] = {}
@@ -251,18 +252,18 @@ class _Union:
             operands[key] = DelayInitialWire(kind="wire", source=InputBoundaryEnd(owner="inputs", port=id))
         return attachment.model_copy(update={"operands": operands}) if operands != attachment.operands else attachment
 
-    def added_components(self, alt: _Alternative, model: ModelDocument, added_wires: set[str]):
+    def added_components(self, alt: _Alternative, variant: GraphInterior, added_wires: set[str]):
         nominal = self.model.interior
-        added_nodes = model.interior.components.keys() - nominal.components.keys()
+        added_nodes = variant.components.keys() - nominal.components.keys()
         for node in added_nodes:
-            component = model.interior.components[node]
+            component = variant.components[node]
             if not isinstance(component, LeafComponent) or component.type != "feedbax.CurlField":
                 raise alt.problem(f"Added component {node!r} has no qualified trial switch.")
             if node in self.components and self.components[node] != component:
                 raise alt.problem(f"Added component {node!r} conflicts with another entry.")
             self.components[node] = component
         for id in added_wires:
-            wire = model.interior.wires[id]
+            wire = variant.wires[id]
             if not isinstance(wire.target, ComponentPortEnd) or wire.target.component not in added_nodes:
                 raise alt.problem(f"Added wire {id!r} does not feed a switchable added component.")
             if id in self.wires and self.wires[id] != wire:
@@ -293,25 +294,50 @@ class _Union:
                 self.task.model_copy(update={"variables": tuple(self.variables), "links": tuple(self.links)}),
                 (additions.model_copy(update={"task_links": links}),),
             )
-            self.variables = list(task.variables)
-            self.links = list(task.links)
+            self.variables[:] = task.variables
+            self.links[:] = task.links
         except ValueError as error:
             raise SetFieldProblem(axis, set_name, entry, str(error)) from error
-        before, after = self.model.interior, variant.interior
+        if variant.model_copy(update={"interior": self.model.interior}) != self.model:
+            raise SetFieldProblem(axis, set_name, entry, "The entry has no qualified trial switch for its Model changes.")
+        self.switch_interior(variant.interior, axis, set_name, entry, predicate, cooccurring, source)
+
+    def child_union(self, name: str, child: CompositeComponent) -> _Union:
+        """Share the Task signals and links each graph contributes with the root."""
+        if name not in self.children:
+            model = self.model.model_copy(update={"interior": child.interior, "ports": child.ports})
+            union = _Union(model, self.task, self.registry, scope=(*self.scope, name))
+            union.variables, union.signals, union.links = self.variables, self.signals, self.links
+            self.children[name] = union
+        return self.children[name]
+
+    def switch_interior(
+        self, after: GraphInterior, axis: str, set_name: str, entry: str, predicate: Expression,
+        cooccurring: bool, source: str,
+    ) -> None:
+        before = self.model.interior
         changes = {id: wire for id, wire in after.wires.items() if id in before.wires and before.wires[id] != wire}
         added = after.wires.keys() - before.wires.keys()
         stable = after.model_copy(update={"wires": before.wires, "components": before.components})
-        if variant.model_copy(update={"interior": stable}) != self.model or not before.wires.keys() <= after.wires.keys():
+        if stable != before or not before.wires.keys() <= after.wires.keys():
             raise SetFieldProblem(axis, set_name, entry, "The entry has no qualified trial switch for its Model changes.")
         for id, node in before.components.items():
             other = after.components.get(id)
-            if other != node and not self.switch_curl(id, node, other, predicate):
+            if other == node:
+                continue
+            if (
+                isinstance(node, CompositeComponent) and isinstance(node.interior, GraphInterior)
+                and isinstance(other, CompositeComponent) and isinstance(other.interior, GraphInterior)
+                and other.model_copy(update={"interior": node.interior}) == node
+            ):
+                self.child_union(id, node).switch_interior(other.interior, axis, set_name, entry, predicate, cooccurring, source)
+            elif not self.switch_curl(id, node, other, predicate):
                 raise SetFieldProblem(axis, set_name, entry, f"Component {id!r} has no qualified trial switch for the change.")
         if after.components.keys() != before.components.keys() or added:
             if not changes:
                 raise SetFieldProblem(axis, set_name, entry, "The added branch has no existing wire it can switch.")
             exemplar = _Alternative(axis, set_name, entry, predicate, cooccurring, next(iter(changes.values())), source)
-            self.added_components(exemplar, variant, added)
+            self.added_components(exemplar, after, added)
         for id, wire in changes.items():
             alt = _Alternative(axis, set_name, entry, predicate, cooccurring, wire, source)
             if before.wires[id].target != wire.target:
@@ -333,7 +359,7 @@ class _Union:
         if base == active:
             return True
         param = _component_port(id, "params_override")
-        address = _curl_address(id)
+        address = _curl_address(self.scope, id)
         if any(link.model_field == address for link in self.task.links) or any(
             wire.target == param for wire in self.model.interior.wires.values()
         ):
@@ -514,12 +540,9 @@ class _Union:
         for name, child in tuple(self.components.items()):
             if not isinstance(child, CompositeComponent) or not isinstance(child.interior, GraphInterior):
                 continue
-            if not _has_interventions(child):
+            if name not in self.children and not _has_interventions(child):
                 continue
-            branch = self.model.model_copy(update={"interior": child.interior, "ports": child.ports})
-            task = self.task.model_copy(update={"variables": tuple(self.variables), "signals": tuple(self.signals)})
-            model, task = _Union(branch, task, self.registry, scope=(*self.scope, name)).finish()
-            self.signals = list(task.signals)
+            model = self.child_union(name, child).finish_model()
             self.components[name] = child.model_copy(update={"interior": model.interior, "ports": model.ports})
             for port in model.ports.inputs[len(child.ports.inputs):]:
                 self.inputs.append(port)
@@ -527,7 +550,7 @@ class _Union:
                     source=InputBoundaryEnd(owner="inputs", port=port.id), target=_component_port(name, port.id),
                 )
 
-    def finish(self) -> tuple[ModelDocument, TaskDocument]:
+    def finish_model(self) -> ModelDocument:
         for id in sorted(self.alternatives.keys() | {
             id for id, wire in self.model.interior.wires.items() if _needs_task(wire.attachments)
         }):
@@ -563,7 +586,8 @@ class _Union:
                 for alt in alternatives:
                     if _has_window(base) or _has_window(alt.wire):
                         raise alt.problem("A windowed attachment must be inserted without rewiring its wire.")
-                    source = self.route(id, source, chain, alt.wire.source, alt.wire.attachments, alt)
+                    context = scoped_set_member_id(*self.scope, id) if self.scope else id
+                    source = self.route(context, source, chain, alt.wire.source, alt.wire.attachments, alt)
                     chain = ()
             self.wires[id] = base.model_copy(update={"source": source, "attachments": chain})
         self.source_ports()
@@ -574,23 +598,26 @@ class _Union:
                 "components": self.components, "wires": self.wires, "attachments": self.port_attachments,
             }),
         })
-        links = self.links
         for node, (base, selectors) in self.curl_activation.items():
             enabled = selectors[0]
             for selector in selectors[1:]:
                 enabled = _call("or", enabled, selector)
             active = _call("not", enabled) if base else enabled
-            variable = self.variable(scoped_set_member_id(node, "active"), _BOOL, active)
-            links.append(Link(model_field=_curl_address(node), variable=variable.reference))
+            variable = self.variable(scoped_set_member_id(*self.scope, node, "active"), _BOOL, active)
+            self.links.append(Link(model_field=_curl_address(self.scope, node), variable=variable.reference))
+        return model
+
+    def finish(self) -> tuple[ModelDocument, TaskDocument]:
+        model = self.finish_model()
         task = self.task.model_copy(update={
             "variables": tuple(self.variables), "signals": tuple(self.signals),
-            "links": tuple(links),
+            "links": tuple(self.links),
         })
         return model, cross_set_validation_trials(task, self.conditions)
 
 
-def _curl_address(component: str) -> str:
-    return ModelAddress(composites=(), element=FieldElement(
+def _curl_address(scope: tuple[str, ...], component: str) -> str:
+    return ModelAddress(composites=scope, element=FieldElement(
         kind="field", parent=ComponentElement(kind="component", id=component), path=("fields", "active"),
     )).to_text()
 
