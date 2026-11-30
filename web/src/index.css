@@ -329,6 +329,14 @@
 .react-flow__node.studio-carried, .react-flow__node.studio-carried * { pointer-events: none !important; }
 .react-flow__node.studio-carried { opacity: .7; }
 
+/* An Analysis card's rows: the roles it reads take wires on the left, the products it gives send them on the right. */
+.studio-analysis-port { position: relative; display: flex; align-items: center; padding-inline: 10px; font-size: 12px; }
+.studio-analysis-port[data-direction="output"] { justify-content: flex-end; }
+.studio-analysis-handle.react-flow__handle { width: 9px; height: 9px; border: 1px solid var(--text-muted); border-radius: 1px; background: var(--surface-header); }
+.studio-analysis-port[data-verdict="allowed"] .react-flow__handle { width: 13px; height: 13px; border-width: 2px; }
+.studio-analysis-port[data-verdict="refused"] .react-flow__handle { opacity: .35; }
+.studio-analysis-port-reason { position: absolute; z-index: 2; right: calc(100% + 7px); width: max-content; max-width: 12rem; background: var(--surface-header); }
+
 /* A dragged row or column is drawn over the others, opaque in its fill. */
 .studio-table tr[data-dragging] {
   position: relative;

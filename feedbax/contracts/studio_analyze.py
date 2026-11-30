@@ -104,6 +104,13 @@ class StudioAnalyzeTableValues(StrictModel):
     columns: list[StudioAnalyzeTableColumnValues]
 
 
+class SourceVerdict(StrictModel):
+    """An input or output a role could read, and why it does not fit when it does not."""
+
+    source: DatasetSource
+    refused: NonemptyText | None = Field(default=None, exclude_if=lambda reason: reason is None)
+
+
 class StudioAnalyzeAuthoring(StrictModel):
     revision: Sha256
     document: ProjectName
@@ -112,8 +119,9 @@ class StudioAnalyzeAuthoring(StrictModel):
     """The port of the step's ``states`` input, including the coordinates of its member stack."""
     operation_outputs: dict[ProjectName, dict[ProjectName, DatasetOutputPort]] = Field(default_factory=dict)
     """The ports of the run's operation outputs, by element and product, including carried or mapped stack coordinates."""
-    sources: dict[ProjectName, dict[ProjectName, list[DatasetSource]]]
-    """Compatible inputs and outputs of plannable operations, by receiving element and role."""
+    sources: dict[ProjectName, dict[ProjectName, list[SourceVerdict]]]
+    """Every input and output each role of a plannable element could read, with the reason for each that does not fit,
+    by receiving element and role."""
     input_names: dict[ProjectName, NonemptyText] = Field(default_factory=dict)
     """Each declared input's name: what the step binds it to, or its kind while it is unbound."""
     variables: dict[str, dict[str, list[str]]]

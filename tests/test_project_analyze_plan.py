@@ -283,6 +283,10 @@ def test_snapshot_names_follow_authored_edits_and_variant_overrides(tmp_path):
     assert after.variant_names["compare"].documents["velocity-analysis"] == "Comparison analysis"
 
 
+def fitting(catalog: dict, element: str, role: str) -> list:
+    return [verdict["source"] for verdict in catalog["sources"][element][role] if "refused" not in verdict]
+
+
 def test_analyze_authoring_returns_the_sources_and_changes_of_a_narrowed_edit(host, tmp_path, monkeypatch):
     project = _project()
     analysis = project.documents["velocity-analysis"].payload
@@ -315,9 +319,15 @@ def test_analyze_authoring_returns_the_sources_and_changes_of_a_narrowed_edit(ho
         assert {role: port["label"] for role, port in roots["inputs"].items()} == {"model": "Model", "task": "Task"}
         assert before["operation_outputs"]["align"]["velocity"]["label"] == "Aligned velocity"
         assert before["states"] is None
-        assert before["sources"]["profile"]["speed"] == []
-        assert before["sources"]["summarize"]["velocity"] == [{"element": "align", "product": "velocity"}]
-        assert before["sources"]["summary"]["summary"] == []
+        assert fitting(before, "profile", "speed") == []
+        assert fitting(before, "summarize", "velocity") == [{"element": "align", "product": "velocity"}]
+        assert fitting(before, "summary", "summary") == []
+        assert [
+            (verdict["source"], verdict["refused"]) for verdict in before["sources"]["profile"]["speed"] if verdict.get("refused")
+        ] == [
+            ({"element": "align", "product": "velocity"}, "Not the data this input reads"),
+            ({"input": "states"}, "Its runs are not done"),
+        ]
         assert {problem["path"]: problem["place"]["field"] for problem in before["problems"]} == {
             "payload.operations.summarize.params.ddof": "/params/ddof",
             "payload.views.profile.inputs.speed": "/inputs/speed",
@@ -338,8 +348,8 @@ def test_analyze_authoring_returns_the_sources_and_changes_of_a_narrowed_edit(ho
         assert after["document"] == after["created"][0]["id"] != before["document"]
         assert "/operations/trial_speed" in after["changed"]
         assert after["created"][0]["document"]["differences"]["/operations/summarize/params"] == {"value": {"ddof": 0}}
-        assert after["sources"]["profile"]["speed"] == [{"element": "trial_speed", "product": "speed"}]
-        assert after["sources"]["summary"]["summary"] == [{"element": "summarize", "product": "summary"}]
+        assert fitting(after, "profile", "speed") == [{"element": "trial_speed", "product": "speed"}]
+        assert fitting(after, "summary", "summary") == [{"element": "summarize", "product": "summary"}]
         assert {problem["place"]["field"] for problem in after["problems"]} == {"/inputs/speed", "/inputs/summary"}
         assert client.get(url).json()["revision"] == revision
 
