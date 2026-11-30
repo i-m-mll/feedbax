@@ -91,31 +91,35 @@ def _scene_geometry_coverage(value: Any) -> bool:
     )
 
 
-_SCENE_GEOMETRY = CrossFieldRefinement(
-    "scene-geometry.element-coverage",
-    "Every Scene element needs its geometry or one diagnostic.",
-    _scene_geometry_coverage,
-    """(() => {
-      const addressKey = (address: ModelAddress) => JSON.stringify(
-        { ...address, composites: address.composites ?? [] },
-        (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
-          ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item,
-      );
-      const keys = new Set(value.elements.map(({ address }) => addressKey(address)));
-      if (keys.size !== value.elements.length) return true;
-      const drawn = new Set(value.elements.flatMap(({ address, diagnostic }) => diagnostic ? [] : [addressKey(address)]));
-      const frames = 'frames' in value ? value.frames : [value.frame];
-      return frames.some(({ geometry }) => Object.keys(geometry).length !== drawn.size ||
-        Object.keys(geometry).some((key) => !drawn.has(key))) ||
-        ('initial' in value && value.initial != null && Object.keys(value.initial.geometry).some((key) => !drawn.has(key)));
-    })()""",
-)
+def _scene_geometry_rule(*, recorded: bool = False) -> CrossFieldRefinement:
+    frames = "value.frames" if recorded else "[value.frame]"
+    initial = (
+        " || (value.initial != null && Object.keys(value.initial.geometry).some((key) => !drawn.has(key)))"
+        if recorded else ""
+    )
+    return CrossFieldRefinement(
+        "scene-geometry.element-coverage",
+        "Every Scene element needs its geometry or one diagnostic.",
+        _scene_geometry_coverage,
+        """(() => {
+          const addressKey = (address: ModelAddress) => JSON.stringify(
+            { ...address, composites: address.composites ?? [] },
+            (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
+              ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item,
+          );
+          const keys = new Set(value.elements.map(({ address }) => addressKey(address)));
+          if (keys.size !== value.elements.length) return true;
+          const drawn = new Set(value.elements.flatMap(({ address, diagnostic }) => diagnostic ? [] : [addressKey(address)]));
+          return SCENE_FRAMES.some(({ geometry }) => Object.keys(geometry).length !== drawn.size ||
+            Object.keys(geometry).some((key) => !drawn.has(key)))SCENE_INITIAL;
+        })()""".replace("SCENE_FRAMES", frames).replace("SCENE_INITIAL", initial),
+    )
 
 
 CROSS_FIELD_REFINEMENTS: dict[str, tuple[CrossFieldRefinement, ...]] = {
-    "SceneRest": (_SCENE_GEOMETRY,),
-    "ScenePlanned": (_SCENE_GEOMETRY,),
-    "SceneRecorded": (_SCENE_GEOMETRY,),
+    "SceneRest": (_scene_geometry_rule(),),
+    "ScenePlanned": (_scene_geometry_rule(),),
+    "SceneRecorded": (_scene_geometry_rule(recorded=True),),
     "StudioTrainMetricHistory": (
         CrossFieldRefinement(
             "train-metric-history.ordered-ends",
