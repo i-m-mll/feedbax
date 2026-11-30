@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from feedbax.application.project_writer import dump_text_project
+from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.desktop.release import AppPaths
@@ -54,6 +55,11 @@ def report_task_names_project() -> Project:
             "inputs": {"states": {"step": "rollout"}},
         },
     }
+    plot = raw["steps"]["plot"]
+    raw["documents"]["targets-analysis"] = {
+        "label": "Targets Analysis", "schema": ANALYSIS_SCHEMA, "payload": plot["base"]["inline"],
+    }
+    plot["base"] = {"document": "targets-analysis"}
     raw["documents"]["targets-report"] = {
         "label": "Targets", "schema": "feedbax.report_document.v1",
         "payload": {"title": "Targets", "blocks": [{"figure": "target"}]},
