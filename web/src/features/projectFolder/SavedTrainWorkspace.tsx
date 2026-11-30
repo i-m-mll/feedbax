@@ -83,7 +83,7 @@ import { createSynthesize, createTrain } from './createModelStep';
 import { runBlockReason, runExpansion, runReadiness } from './runReadiness';
 import { trainingDocumentId } from './trainingDocument';
 import {
-  authoredTrialDomain, checkpointLabel, createEvaluation, editableCheckpointRule, storedCheckpointRule, evaluateObjectiveEdits, evaluateSubject, statedObjective, evaluateSubjectEdits, exactCheckpoint,
+  authoredTrialDomain, checkpointLabel, createEvaluation, editableCheckpointRule, storedCheckpointRule, objectiveEdits, evaluateSubject, statedObjective, evaluateSubjectEdits, exactCheckpoint,
   managedTrialDomain, evaluationSubjects, authoredTrialSet, selectionCheckpoints, type CheckpointRange, type EditableCheckpointRule, type EvaluateSubject,
   type SelectionCheckpoint, type StoppedEvaluationSubject,
 } from './evaluateAuthoring';
@@ -1300,7 +1300,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const subjectSelection = (id: string) => !!evaluateInputs && (id === 'subject' || id.startsWith('subject.'));
   /** The steps this step reads, each a link, and the inputs no field of the step draws. */
   const listedInputs = step?.inputs.filter(({ id, sourceStepId }) => !subjectSelection(id) &&
-    (sourceStepId || !evaluateInputs || !['task', 'objective'].includes(id))) ?? [];
+    (sourceStepId || !(evaluateInputs ? ['task', 'objective'] : authored?.kind === 'analyze' ? ['objective'] : []).includes(id))) ?? [];
   /** An input's checkpoint and selection; where a rule field draws the selection, only the ranks it has bound. */
   function inputDetail({ id, subset }: PlanStepView['inputs'][number], ruled = false) {
     return <>
@@ -1412,17 +1412,19 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   }
   const evaluatedSubject = evaluateInputs && evaluateSubject(evaluateInputs);
   const subjectDocuments = evaluatedSubject?.kind === 'document' ? evaluatedSubject : undefined;
-  const objectiveRole = stepInputs?.evaluate?.objective;
-  const producedObjective = evaluatedSubject?.kind === 'steps'
+  /** The Evaluate or Analyze whose Objective the step states, or else reads from the producer of its Model. */
+  const objectiveReader = authored?.kind === 'evaluate' || authored?.kind === 'analyze' ? authored : undefined;
+  const objectiveRole = objectiveReader && stepInputs?.[objectiveReader.kind]?.objective;
+  const producedObjective = !evaluateInputs ? analyzedObjective() : evaluatedSubject?.kind === 'steps'
     ? trainDocuments(evaluatedSubject.selections[0]?.step).objective : undefined;
-  const objectiveEditor = step && evaluateInputs && objectiveRole && editors.includes('objective') && <InputEditor key={`${inputEditorKey}:objective`} label={studioName('objective')}
-    role={objectiveRole} binding={evaluateInputs.inputs?.objective} self={step.id} steps={plan.steps} project={saved.project}
+  const objectiveEditor = step && objectiveReader && objectiveRole && editors.includes('objective') && <InputEditor key={`${inputEditorKey}:objective`} label={studioName('objective')}
+    role={objectiveRole} binding={objectiveReader.inputs?.objective} self={step.id} steps={plan.steps} project={saved.project}
     documents={namedDocuments} picking={elements} refusal={refusedAt('objective') ?? inputProblems('objective', 0)?.picker}
     absent={producedObjective === undefined ? undefined : documentChoice(namedDocuments, 'objective', producedObjective)}
     onChange={applies && wholeStep ? (gesture) => onCurrentPlan('chooseObjective')(
       gesture.kind === 'document' ? gesture.document : undefined) : undefined} />;
 
-  function editEvaluateSubject(name: string, patches: ProjectValueEdit[], reads: readonly string[], field: StepField = 'input') {
+  function editStepInputs(name: string, patches: ProjectValueEdit[], reads: readonly string[], field: StepField = 'input') {
     if (!step || !applies) return;
     const files = [{ address: { kind: 'step' as const, id: step.id }, patches }];
     const dependencies = reads.map((id) => ({ kind: saved.project.steps?.[id] ? 'step' as const : 'document' as const, id }));
@@ -1443,18 +1445,18 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       const produced = trainDocuments(current?.kind === 'steps' ? current.selections[0]?.step : undefined);
       const next: EvaluateSubject = current?.kind === 'document' ? { ...current, reads, document: gesture.document }
         : { kind: 'document', reads, document: gesture.document, ...produced, objective: statedObjective(evaluateInputs) ?? produced.objective };
-      return editEvaluateSubject(name, evaluateSubjectEdits(evaluateInputs, next),
+      return editStepInputs(name, evaluateSubjectEdits(evaluateInputs, next),
         [next.document, next.task, next.objective].filter((id): id is string => id !== undefined));
     }
     if (gesture.kind !== 'select') return;
     const selections = stepSelections(gesture.binding) ?? [];
     if (current?.kind === 'document') {
       const [first] = selections;
-      return first && editEvaluateSubject(name, evaluateSubjectEdits(evaluateInputs, {
+      return first && editStepInputs(name, evaluateSubjectEdits(evaluateInputs, {
         kind: 'step', step: first.step, reads: first.checkpoint == null ? 'model' : 'checkpoint',
       }), [first.step]);
     }
-    editEvaluateSubject(name, [
+    editStepInputs(name, [
       bindingEdit(evaluateInputs.inputs, 'subject', gesture.binding), ...selections.length > 1 ? subjectAxisEdits(evaluateInputs) : [],
     ], [...new Set(selections.map(({ step }) => step))]);
   }
@@ -1472,14 +1474,22 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     const current = evaluateInputs && evaluateSubject(evaluateInputs);
     if (current?.kind !== 'document') return;
     const next = { ...current, task: document };
-    editEvaluateSubject(studioName('task'), evaluateSubjectEdits(evaluateInputs!, next),
+    editStepInputs(studioName('task'), evaluateSubjectEdits(evaluateInputs!, next),
       [next.document, next.task, next.objective].filter((id): id is string => id !== undefined));
   }
 
-  /** States Objective `document` on the Evaluate, or none, so that it scores with its subject's producer's. */
+  /** The one Objective the Models an Analyze reads were trained with, which its operations read when it states none. */
+  function analyzedObjective() {
+    if (authored?.kind !== 'analyze') return undefined;
+    const producers = new Set(step?.inputs.flatMap(({ sourceStepId }) =>
+      plan.steps.find(({ id }) => id === sourceStepId)?.kind === 'train' ? [trainDocuments(sourceStepId).objective] : []));
+    return producers.size === 1 ? [...producers][0] : undefined;
+  }
+
+  /** States Objective `document` on the Evaluate or Analyze, or none, so that it reads its Model's producer's. */
   function chooseObjective(document: string | undefined) {
-    if (!evaluateInputs) return;
-    editEvaluateSubject(studioName('objective'), evaluateObjectiveEdits(evaluateInputs, document),
+    if (!objectiveReader) return;
+    editStepInputs(studioName('objective'), objectiveEdits(objectiveReader, document),
       document === undefined ? [] : [document], 'objective');
   }
 
@@ -2314,7 +2324,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                 detail={selectedEvaluation?.checkpoint_series
                   ? <StudioEvaluationAttemptDetails evaluation={selectedEvaluation} stepName={stepLabel}
                     onShowStep={(stepId) => selection.select(selectStep(state, stepId))} /> : undefined}
-                fields={(authoring || inputEditor || trialsEditor || authored?.kind === 'synthesize') &&
+                fields={(authoring || inputEditor || trialsEditor || objectiveEditor || authored?.kind === 'synthesize') &&
                   <FocusedFields request={slot === focusSlot && fieldFocus?.step === step.id ? fieldFocus : undefined}
                     onFocused={() => setFieldFocus(undefined)}>
                     {authored?.kind === 'train' && ownFields}
