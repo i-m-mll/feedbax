@@ -454,8 +454,8 @@ def _saved_step(folders, snapshot, name, step):
     ).snapshot
 
 
-def _checkpoint(outcome):
-    checkpoint = PublishedTrainingCheckpoint.model_validate(outcome["checkpoint"])
+def _checkpoint(job):
+    checkpoint = PublishedTrainingCheckpoint.model_validate(job["checkpoint"])
     return read_method_checkpoint_manifest(checkpoint.checkpoint_root, checkpoint.pointer)
 
 
@@ -565,7 +565,7 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(host, tmp_p
     jobs.stop([child_id], "checkpoint")
     stopped_child = wait_until(lambda: job_row(host, child_id, "stopped"))
     child_outcome = stopped_child["outcome"]
-    child_checkpoint = _checkpoint(child_outcome)
+    child_checkpoint = _checkpoint(stopped_child)
     assert 0 < child_checkpoint.clock.completed_updates < _CHAIN_UPDATES
     assert child_checkpoint.clock.seed == 7 and child_checkpoint.clock.segment_start == 0
     manifest = load_manifest(canonical_manifest_path(
@@ -595,12 +595,12 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(host, tmp_p
         if event["job_id"] == child_id and event["kind"] == "dependency_bound"
     ]
     assert bound["data"] == child_done["edges"][0]["binding"]
-    resumed_checkpoint = _checkpoint(child_done["outcome"])
+    resumed_checkpoint = _checkpoint(child_done)
     assert child_success.receipt.recovery.transaction_id == child_checkpoint.transaction_id
     uninterrupted = jobs.admit_plan(folders, reviewed, run_keys=(child,), token=token("control"))
     (control_item,) = uninterrupted.items
     control = wait_until(lambda: job_row(host, control_item.job_id, "succeeded"))
-    assert _checkpoint(control["outcome"]).state_sha256 == resumed_checkpoint.state_sha256
+    assert _checkpoint(control).state_sha256 == resumed_checkpoint.state_sha256
 
 
 @pytest.mark.parametrize("state_policy", ["preserve", "reset"])
@@ -660,7 +660,7 @@ def test_saved_stateful_train_fork(host, tmp_path, monkeypatch, state_policy):
 
     finished = settled(child_attempt)
     assert finished["state"] == "succeeded", finished["outcome"]
-    checkpoint = _checkpoint(finished["outcome"])
+    checkpoint = _checkpoint(finished)
     assert checkpoint.clock.segment_start == 4
     assert checkpoint.clock.completed_updates == 7
     assert checkpoint.clock.schedule_origin == (4 if preserve else 0)
