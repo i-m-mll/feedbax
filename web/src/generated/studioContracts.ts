@@ -571,6 +571,68 @@ export interface StudioSubmissionItem {
   reason?: string | null;
 }
 
+export interface ProjectWindowModelPath {
+  document: string;
+  path: string[];
+}
+
+export interface SlotPin {
+  stepId: string;
+  runId?: string | null;
+}
+
+export interface ProjectWindowRun {
+  stepId: string;
+  runId: string;
+}
+
+export interface TrialShowing {
+  kind: "one" | "all" | "mean";
+  index: number;
+}
+
+export interface TrialPick {
+  trials: "nominal" | "samples" | "recorded";
+  showing: TrialShowing;
+}
+
+export interface TrialClockMean {
+  by: string[] | null;
+  align: string | null;
+}
+
+export interface TrialClock {
+  picked?: TrialPick | null;
+  replicate?: number | null;
+  seed: number;
+  count: number;
+  shelf: Record<string, boolean>;
+  trails: boolean;
+  mean: TrialClockMean;
+}
+
+export interface WindowArrangement {
+  mode: "map" | "both" | "details";
+  primaryView: "runs" | "model" | "task" | "objective" | "training" | "scene" | "results" | "analysis" | "figures" | "document";
+  secondaryView: "runs" | "model" | "task" | "objective" | "training" | "scene" | "results" | "analysis" | "figures" | "document" | null;
+  mapDrawerOpen: boolean;
+  detailsDrawerOpen: boolean;
+  inspectorOpen: boolean;
+  mapHeight: number;
+  mapDrawerWidth: number;
+  detailsDrawerWidth: number;
+  inspectorWidth: number;
+  secondaryWidth: number;
+  modelPaths?: Record<string, ProjectWindowModelPath>;
+  sections?: Record<string, boolean>;
+  sectionShares?: Record<string, number>;
+  pins?: Record<string, SlotPin>;
+  stepId?: string | null;
+  focus?: ProjectWindowRun | null;
+  clock?: TrialClock | null;
+  sceneAxes?: false | null;
+}
+
 export interface ComponentPortEnd {
   owner: "component";
   component: string;
@@ -6540,6 +6602,8 @@ export const analysisDocumentSchemaId = "feedbax.analysis_document.v2";
 export const figureDocumentSchemaId = "feedbax.figure_document.v2";
 export const loadedModelDocumentSchemaId = "feedbax.spec.loaded_model.v2";
 
+export const projectWindowViews = ["runs", "model", "task", "objective", "training", "scene", "results", "analysis", "figures", "document"] as const;
+
 export const firstTrainTask: Document = {
   "schema": "feedbax.spec.task_document.v2",
   "label": "Simple reaches",
@@ -7767,6 +7831,100 @@ export const StudioSubmissionItemSchema: z.ZodType<StudioSubmissionItem> = z.laz
     })
     .strict()
 ) as unknown as z.ZodType<StudioSubmissionItem>;
+
+export const ProjectWindowModelPathSchema: z.ZodType<ProjectWindowModelPath> = z.lazy(() =>
+  z
+    .object({
+      "document": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+      "path": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_-]+$"))),
+    })
+    .strict()
+) as unknown as z.ZodType<ProjectWindowModelPath>;
+
+export const SlotPinSchema: z.ZodType<SlotPin> = z.lazy(() =>
+  z
+    .object({
+      "stepId": z.string(),
+      "runId": z.string().nullable().optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<SlotPin>;
+
+export const ProjectWindowRunSchema: z.ZodType<ProjectWindowRun> = z.lazy(() =>
+  z
+    .object({
+      "stepId": z.string(),
+      "runId": z.string(),
+    })
+    .strict()
+) as unknown as z.ZodType<ProjectWindowRun>;
+
+export const TrialShowingSchema: z.ZodType<TrialShowing> = z.lazy(() =>
+  z
+    .object({
+      "kind": z.union([z.literal("one"), z.literal("all"), z.literal("mean")]),
+      "index": z.number().int().safe().gte(0),
+    })
+    .strict()
+) as unknown as z.ZodType<TrialShowing>;
+
+export const TrialPickSchema: z.ZodType<TrialPick> = z.lazy(() =>
+  z
+    .object({
+      "trials": z.union([z.literal("nominal"), z.literal("samples"), z.literal("recorded")]),
+      "showing": TrialShowingSchema,
+    })
+    .strict()
+) as unknown as z.ZodType<TrialPick>;
+
+export const TrialClockMeanSchema: z.ZodType<TrialClockMean> = z.lazy(() =>
+  z
+    .object({
+      "by": z.array(z.string()).nullable(),
+      "align": z.string().nullable(),
+    })
+    .strict()
+) as unknown as z.ZodType<TrialClockMean>;
+
+export const TrialClockSchema: z.ZodType<TrialClock> = z.lazy(() =>
+  z
+    .object({
+      "picked": TrialPickSchema.nullable().optional(),
+      "replicate": z.number().int().safe().gte(0).nullable().optional(),
+      "seed": z.number().int().safe(),
+      "count": z.number().int().safe().gte(1),
+      "shelf": z.record(z.string(), z.boolean()),
+      "trails": z.boolean(),
+      "mean": TrialClockMeanSchema,
+    })
+    .strict()
+) as unknown as z.ZodType<TrialClock>;
+
+export const WindowArrangementSchema: z.ZodType<WindowArrangement> = z.lazy(() =>
+  z
+    .object({
+      "mode": z.union([z.literal("map"), z.literal("both"), z.literal("details")]),
+      "primaryView": z.union([z.literal("runs"), z.literal("model"), z.literal("task"), z.literal("objective"), z.literal("training"), z.literal("scene"), z.literal("results"), z.literal("analysis"), z.literal("figures"), z.literal("document")]),
+      "secondaryView": z.union([z.literal("runs"), z.literal("model"), z.literal("task"), z.literal("objective"), z.literal("training"), z.literal("scene"), z.literal("results"), z.literal("analysis"), z.literal("figures"), z.literal("document")]).nullable(),
+      "mapDrawerOpen": z.boolean(),
+      "detailsDrawerOpen": z.boolean(),
+      "inspectorOpen": z.boolean(),
+      "mapHeight": z.number().finite().gt(0),
+      "mapDrawerWidth": z.number().finite().gt(0),
+      "detailsDrawerWidth": z.number().finite().gt(0),
+      "inspectorWidth": z.number().finite().gt(0),
+      "secondaryWidth": z.number().finite().gt(0),
+      "modelPaths": z.record(z.union([z.literal("primary"), z.literal("secondary")]), ProjectWindowModelPathSchema).optional(),
+      "sections": z.record(z.string().regex(new RegExp("^(runs|model|task|objective|training|scene|results|analysis|figures|document)\\..+$")), z.boolean()).optional(),
+      "sectionShares": z.record(z.string().regex(new RegExp("^(runs|model|task|objective|training|scene|results|analysis|figures|document)\\..+$")), z.number().finite().gt(0).lte(1)).optional(),
+      "pins": z.record(z.union([z.literal("primary"), z.literal("secondary")]), SlotPinSchema).optional(),
+      "stepId": z.string().nullable().optional(),
+      "focus": ProjectWindowRunSchema.nullable().optional(),
+      "clock": TrialClockSchema.nullable().optional(),
+      "sceneAxes": z.literal(false).nullable().optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<WindowArrangement>;
 
 export const ComponentPortEndSchema: z.ZodType<ComponentPortEnd> = z.lazy(() =>
   z
@@ -16552,6 +16710,7 @@ export const contractSchemas = {
   StudioVenueStream: StudioVenueStreamSchema,
   StoreTransferProgress: StoreTransferProgressSchema,
   StudioSubmissionItem: StudioSubmissionItemSchema,
+  WindowArrangement: WindowArrangementSchema,
   ModelAddress: ModelAddressSchema,
   ModelDocument: ModelDocumentSchema,
   ModelEditRequest: ModelEditRequestSchema,
@@ -16772,6 +16931,7 @@ export interface ContractTypeMap {
   StudioVenueStream: StudioVenueStream;
   StoreTransferProgress: StoreTransferProgress;
   StudioSubmissionItem: StudioSubmissionItem;
+  WindowArrangement: WindowArrangement;
   ModelAddress: ModelAddress;
   ModelDocument: ModelDocument;
   ModelEditRequest: ModelEditRequest;
