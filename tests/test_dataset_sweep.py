@@ -4,8 +4,10 @@ import numpy as np
 import pytest
 
 from feedbax.contracts.dataset import FieldDescriptor
-from feedbax.contracts.member_stack import MemberFields, shared_member_fields
+from feedbax.contracts.dataset_readers import DatasetInputNames, omitted_field_errors
+from feedbax.contracts.member_stack import COMPARED_MEMBERS, PRESENTATION_MEMBERS, MemberFields, shared_member_fields
 from feedbax.contracts.project_sweep import Sweep, SweepCoordinate, SweepInputMember, expand_sweep
+from feedbax.contracts.table_document import TableDocument
 from feedbax.dataset import Dataset, Variable
 from feedbax.dataset_sweep import stack_dataset_members
 
@@ -125,6 +127,8 @@ def test_stack_reads_shared_values_and_drops_missing_and_differently_shaped_fiel
     ("inline_values", ((1.0, 2.0), (3.0, 4.0)), True),
     ("stack_kind", ("axis", None), True),
     ("units", ("N", "kN"), False),
+    ("quantity", ("force", "load"), False),
+    ("space", ("point", "free"), False),
     ("frame", ("world", "joint"), False),
     ("dtype", ("int", "float"), False),
 ])
@@ -136,7 +140,21 @@ def test_stack_compares_only_the_scientific_description(attribute, values, kept)
         shared = shared_member_fields([MemberFields({}, {"load": field}) for field in ordered])
         assert ("load" in shared.coordinates, "load" in shared.omitted) == (kept, not kept)
         if kept:
-            assert getattr(shared.coordinates["load"], attribute) is None
+            expected = " / ".join(field.label for field in ordered) if attribute == "label" else None
+            assert getattr(shared.coordinates["load"], attribute) == expected
+            continue
+        reader = TableDocument(dataset="states", rows=["trial"], columns=[{"value": "load"}])
+        names = DatasetInputNames(members={"a": "First run", "b": "Second run"}, fields={"load": "Load"})
+        (problem,) = omitted_field_errors(reader, "states", {"trial"}, shared.omitted, ["a", "b"], names)
+        assert problem.path == "columns.0.value"
+        assert all(name in str(problem) for name in ("Load", "First run", "Second run"))
+
+
+def test_every_descriptor_member_is_compared_or_presentation():
+    """An unclassified member would be taken from the first row without comparing the others."""
+    classified = (*COMPARED_MEMBERS, *PRESENTATION_MEMBERS)
+    assert len(classified) == len(set(classified))
+    assert FieldDescriptor.model_fields.keys() == set(classified)
 
 
 def test_sweep_name_collision_and_conflicting_id_are_refused():
@@ -197,12 +215,12 @@ def test_same_condition_models_stack_on_labels_and_share_equal_coordinates():
     data = stack_dataset_members(inputs)
     assert reads == []
     assert data.descriptor.variables["v"].dims == ("model", "mass", "checkpoint", "condition", "trial", "state_time")
-    assert data.descriptor.variables["v"].label is None
+    assert data.descriptor.variables["v"].label == "fast velocity / slow velocity"
     assert data.data("model").tolist() == ["fast", "slow"]
     assert data.data("mass.value").tolist() == [2.0, 1.0]
     assert data.data("source").item() == "conditions"
     assert data.descriptor.coords["trial"].dims == ("trial",)
-    assert data.descriptor.coords["trial"].label is None
+    assert data.descriptor.coords["trial"].label == "fast trial / slow trial"
     assert data.descriptor.coords["condition"].dims == ("mass", "condition")
     assert data.data("condition").tolist() == [["heavy"], ["nominal"]]
     assert data.descriptor.attrs == {"state_lifetime": "trial"}

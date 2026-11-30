@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import product
 from math import prod
@@ -15,8 +15,10 @@ from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputMember, s
 from feedbax.contracts.request_refs import InputMember
 
 MEMBER = "member"
-_COMPARED = ("dims", "dtype", "units", "frame", "trial_time")
-"""The scientific description that, with a field's name and shape, makes members' fields alike."""
+COMPARED_MEMBERS = ("dims", "dtype", "units", "quantity", "space", "frame", "trial_time")
+"""The descriptor members that, with a field's name, kind and shape, make members' fields alike."""
+PRESENTATION_MEMBERS = ("label", "inline_values", "stack_kind")
+"""The descriptor members a stack does not compare."""
 STEP_IDENTITY_COORDINATES = frozenset(("source", "model"))
 
 
@@ -50,6 +52,11 @@ class SharedFields:
     omitted: dict[str, OmittedField]
 
 
+def joined_label(labels: Iterable[str | None]) -> str | None:
+    """The one label of a field its members may label differently, in member order."""
+    return " / ".join(dict.fromkeys(label for label in labels if label)) or None
+
+
 def shared_member_fields(members: Sequence[MemberFields]) -> SharedFields:
     """Match fields on scientific metadata and dimensions whose sizes are available."""
     variables: dict[str, FieldDescriptor] = {}
@@ -59,7 +66,6 @@ def shared_member_fields(members: Sequence[MemberFields]) -> SharedFields:
     for name in names:
         groups: dict[tuple[object, ...], list[int]] = {}
         held = []
-        label = None
         missing = []
         for index, member in enumerate(members):
             is_coordinate = name in member.coordinates
@@ -68,18 +74,18 @@ def shared_member_fields(members: Sequence[MemberFields]) -> SharedFields:
                 missing.append(index)
                 continue
             held.append(descriptor)
-            label = label or descriptor.label
-            description = tuple(getattr(descriptor, attribute) for attribute in _COMPARED)
+            description = tuple(getattr(descriptor, attribute) for attribute in COMPARED_MEMBERS)
             shape = tuple(member.sizes.get(dim) for dim in descriptor.dims)
             groups.setdefault((is_coordinate, description, shape), []).append(index)
+        label = joined_label(descriptor.label for descriptor in held)
         if missing or len(groups) != 1:
             omitted[name] = OmittedField(label, tuple(missing), tuple(tuple(group) for group in groups.values()))
             continue
         destination = coordinates if name in members[0].coordinates else variables
         destination[name] = held[0].model_copy(update={
-            attribute: None for attribute in FieldDescriptor.model_fields.keys() - set(_COMPARED)
+            attribute: None for attribute in PRESENTATION_MEMBERS
             if any(getattr(field, attribute) != getattr(held[0], attribute) for field in held[1:])
-        })
+        } | {"label": label})
     return SharedFields(variables, coordinates, omitted)
 
 

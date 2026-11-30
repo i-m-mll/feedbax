@@ -42,7 +42,7 @@ from feedbax.contracts.figure_document import (
     VariableBinding,
 )
 from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, replica_coordinate
-from feedbax.contracts.member_stack import MEMBER, OmittedField, labelled_members, shared_dataset_port, stack_layout
+from feedbax.contracts.member_stack import MEMBER, OmittedField, joined_label, labelled_members, shared_dataset_port, stack_layout
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.operation import (
     CoordinateValues, DatasetInputPort, DatasetOutputPort, DatasetPort, ModelPort, ModelSelector, WholeDimensions, carried_coordinates,
@@ -141,6 +141,8 @@ class _DatasetInput:
     port: DatasetPort
     entries: _Entries
     omitted: Mapping[str, OmittedField]
+    labels: Mapping[str, str]
+    """Each field's one label, for Plan's Problems and the run's."""
 
 
 def _fields(entries: _Entries, path: str) -> dict[str, FieldDescriptor]:
@@ -400,7 +402,25 @@ class _Lowerer:
         if len(port.schema_ids) != 1:
             raise _ElementIssue(path, "Selected datasets must use the same dataset schema.")
         entries = self._entries(inputs, path)
-        return _DatasetInput(inputs, self._stack_port(port, inputs, entries, path), entries, omitted)
+        port = self._stack_port(port, inputs, entries, path)
+        undeclared = [labels for binding in inputs for labels in self._undeclared_labels(binding)]
+        labels = {
+            name: joined_label(source.get(name) for source in undeclared)
+            for name in dict.fromkeys(name for source in undeclared for name in source)
+        } | {
+            name: field.label
+            for name, field in (*omitted.items(), *port.variables.items(), *port.coordinates.items()) if field.label
+        }
+        return _DatasetInput(
+            inputs, port, entries, omitted, {name: label for name, label in labels.items() if label},
+        )
+
+    def _undeclared_labels(self, binding: PlannedInput) -> Iterable[Mapping[str, str]]:
+        """The labels a member's source gives fields that its port may not declare."""
+        if (element := self._producer(binding)) is not None:
+            return [names.fields for names in element.input_names.values()]
+        source = self.datasets.get(binding.producer) if binding.producer is not None else None
+        return [source.field_labels] if source is not None else []
 
     def _stack_port(
         self, port: DatasetPort, inputs: tuple[PlannedInput, ...], entries: _Entries, path: str,
@@ -537,7 +557,7 @@ class _Lowerer:
         return tuple(omitted_field_errors(
             reader, role, source.port.dimensions, source.omitted,
             [binding.member.key for binding in source.bindings],
-            self._dataset_input_names(role, source.bindings),
+            self._dataset_input_names(role, source.bindings, source.labels),
         ))
 
     def _has_unpublished_reads(
@@ -554,35 +574,16 @@ class _Lowerer:
         return any(name not in fields for _, name in reader_fields(reader, role, source.port.dimensions))
 
     def _dataset_input_names(
-        self, role: str, bindings: tuple[PlannedInput, ...], names: LabelNames | None = None,
+        self, role: str, bindings: tuple[PlannedInput, ...], fields: Mapping[str, str],
+        names: LabelNames | None = None,
     ) -> DatasetInputNames:
         """Use the names already projected by Plan when a stack needs to identify members."""
         names = self._names({role: bindings}) if names is None else names
         members = names.get(MEMBER, {})
         shown = {}
-        fields = {}
         for binding in bindings:
             key = binding.member.key
             element = self._producer(binding)
-            port = None
-            reference = binding.member.reference
-            if element is not None:
-                port = element.datasets.get(reference.role) if isinstance(reference, ProductRef) else None
-            elif binding.producer is not None and (source := self.datasets.get(binding.producer)) is not None:
-                for field, label in source.field_labels.items():
-                    fields.setdefault(field, label)
-                port = source.ports.get(reference.role) if isinstance(reference, ProductRef) else None
-            if port is not None:
-                for name, descriptor in (*port.variables.items(), *port.coordinates.items()):
-                    if descriptor.label is not None:
-                        fields.setdefault(name, descriptor.label)
-            for name, coordinate in binding.coordinates.items():
-                if coordinate.axis_label is not None:
-                    fields.setdefault(name, coordinate.axis_label)
-            if element is not None:
-                for upstream in element.input_names.values():
-                    for field, label in upstream.fields.items():
-                        fields.setdefault(field, label)
             if key in members:
                 shown[key] = members[key].printed
             elif element is not None:
@@ -593,7 +594,7 @@ class _Lowerer:
                 shown[key] = " · ".join(mapped) or LabelName(key, element.label, kind="element").printed
             else:
                 shown[key] = binding.named.get("source", LabelName(key, kind="row")).printed
-        return DatasetInputNames(members=shown, fields=fields)
+        return DatasetInputNames(members=shown, fields=dict(fields))
 
     def _record(
         self,
@@ -603,6 +604,7 @@ class _Lowerer:
         outputs: Mapping[str, DatasetPort | PlotlyFigurePort | TablePort],
         label: str | None,
         names: Mapping[str, Mapping[str, LabelName]],
+        datasets: Mapping[str, _DatasetInput],
         *,
         member: str | None = None,
         mapped: Mapping[str, MemberLabel] = MappingProxyType({}),
@@ -630,7 +632,10 @@ class _Lowerer:
             entries,
             label,
             input_names=MappingProxyType({
-                role: self._dataset_input_names(role, bindings, names if len(inputs) == 1 else None)
+                role: self._dataset_input_names(
+                    role, bindings, datasets[role].labels if role in datasets else {},
+                    names if len(inputs) == 1 else None,
+                )
                 for role, bindings in inputs.items()
             }),
             view_document=spec.document if isinstance(spec, RenderRequestSpec) else None,
@@ -948,7 +953,7 @@ class _Lowerer:
                 if omits([datasets]):
                     return
                 outputs, entries = self._operation_shape(registered.value, params, inputs, datasets, element.inputs)
-                self._record(name, spec, inputs, outputs, element.label, names, entries=entries)
+                self._record(name, spec, inputs, outputs, element.label, names, datasets, entries=entries)
                 return
             invocations = []
             for combination in self._paired(groups, "inputs"):
@@ -966,15 +971,15 @@ class _Lowerer:
             if omits(read for _, _, read in invocations):
                 return
             requests = [
-                (mapped, request, *self._operation_shape(registered.value, params, request, read, element.inputs))
+                (mapped, request, read, *self._operation_shape(registered.value, params, request, read, element.inputs))
                 for mapped, request, read in invocations
             ]
             members = _member_ids([mapped for mapped, *_ in requests], names)
             if len(set(members)) != len(requests):
                 raise _ElementIssue("inputs", "Mapped requests repeat one combination of labels.")
-            for member, (mapped, request, outputs, inner) in zip(members, requests, strict=True):
+            for member, (mapped, request, read, outputs, inner) in zip(members, requests, strict=True):
                 self._record(
-                    name, spec, request, outputs, element.label, names,
+                    name, spec, request, outputs, element.label, names, read,
                     member=member, mapped=mapped, entries=inner,
                 )
         except ValidationError as error:
@@ -1011,7 +1016,7 @@ class _Lowerer:
             return
         self._record(
             name, RenderRequestSpec(document=table), inputs, {TABLE_ROLE: TablePort()}, element.label,
-            self._names(inputs), table_dataset=dataset.port,
+            self._names(inputs), {role: dataset}, table_dataset=dataset.port,
         )
 
     def figure_view(self, name: str, element: FigureElement[JsonValue]) -> None:
@@ -1090,6 +1095,7 @@ class _Lowerer:
                 {PLOTLY_FIGURE_ROLE: PlotlyFigurePort()},
                 element.label,
                 self._names(inputs),
+                datasets,
             )
         except ValueError as error:
             self.problem(figure_path, diagnostic_detail(error), name)
