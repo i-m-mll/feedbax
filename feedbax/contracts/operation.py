@@ -1,6 +1,6 @@
 """Portable discovery of operations and their typed ports."""
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, JsonValue
@@ -98,6 +98,20 @@ def with_coordinate_value_labels[P: DatasetPort](
             if selected := {key: label for key, label in names.items() if key in members}:
                 labels[name] = selected
     return port.model_copy(update={"value_labels": labels})
+
+
+def common_coordinate_value_labels(
+    candidates: Iterable[Mapping[str, Mapping[str, str]]],
+) -> dict[str, dict[str, str]]:
+    """Keep the member names that all sources agree on."""
+    common = None
+    for fields in candidates:
+        names = {(field, key, label) for field, members in fields.items() for key, label in members.items()}
+        common = names if common is None else common & names
+    result: dict[str, dict[str, str]] = {}
+    for field, key, label in sorted(common or ()):
+        result.setdefault(field, {})[key] = label
+    return result
 
 
 class WholeDimensions(StrictModel):

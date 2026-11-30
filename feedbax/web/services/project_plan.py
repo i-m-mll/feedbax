@@ -100,7 +100,7 @@ from feedbax.planner.project_plan import (
 )
 from feedbax.planner.figure_names import figure_task_names
 from feedbax.planner.project_plan_io import run_key
-from feedbax.planner.trial_names import TrialNameParts, numbered_trial_parts
+from feedbax.planner.trial_names import TrialNameParts, numbered_trial_parts, trial_labels
 from feedbax.contracts.project_resolution import ProjectDiagnostic
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.result_address import parse_labels
@@ -1611,18 +1611,8 @@ def _evaluation_params(settled: SettledProjectPlan, run: PlannedRun) -> Mapping[
 
 
 def _named_trials(ids: Sequence[str], names: TrialNameParts) -> list[StudioTrialName]:
-    known = [names[id] for id in ids if id in names]
-    varying = {
-        index for index, parts in enumerate(zip(*known)) if len(set(parts)) > 1
-    }
-    result = []
-    for id in ids:
-        parts = names.get(id)
-        label = None
-        if parts is not None:
-            label = " · ".join(part for index, part in enumerate(parts) if index in varying) or parts[0]
-        result.append(StudioTrialName(id=id, name=label))
-    return result
+    labels = trial_labels(ids, names)
+    return [StudioTrialName(id=id, name=labels.get(id)) for id in ids]
 
 
 def _evaluation_row(

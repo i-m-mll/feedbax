@@ -6,7 +6,7 @@ from typing import Literal
 from feedbax.contracts.dataset import FieldDType, FieldDescriptor, TrialFigureTime
 from feedbax.contracts.expression_units import canonical_unit
 from feedbax.contracts.expression_values import LENGTH, Level, ScopedValue, ValueBase, ValueType
-from feedbax.contracts.operation import DatasetPort
+from feedbax.contracts.operation import DatasetPort, common_coordinate_value_labels, with_coordinate_value_labels
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_refs import BestRank, ContentRef, ProductRef, UpdateSeriesMember, is_synthesized_model_product
 from feedbax.contracts.retained_state import RetainedStateField
@@ -85,6 +85,7 @@ def rollout_dataset_port(
     signal_labels: Mapping[str, str] | None = None,
     trial_variables: Mapping[str, FieldDescriptor] | None = None,
     trial_ids: tuple[str, ...] | None = None,
+    value_labels: Mapping[str, Mapping[str, str]] | None = None,
 ) -> DatasetPort:
     leading = rollout_leading(update_axis)
     fields = {}
@@ -105,6 +106,8 @@ def rollout_dataset_port(
     port = DatasetPort(
         schema_ids=(schema,), variables=fields, coordinates=coordinates, singleton_dimensions=("condition",),
     )
+    if value_labels:
+        port = with_coordinate_value_labels(port, value_labels)
     return port.with_replicate_axis(replicate, after=update_axis) if replicate is not None else port
 
 
@@ -132,7 +135,7 @@ def common_rollout_port(ports: Sequence[DatasetPort]) -> DatasetPort:
                 shared[key] = descriptor.model_copy(update={"label": label, "inline_values": values})
         return shared
 
-    return DatasetPort(
+    port = DatasetPort(
         schema_ids=tuple(dict.fromkeys(schema for port in ports for schema in port.schema_ids)),
         variables=common([port.variables for port in ports]),
         coordinates=common([port.coordinates for port in ports]),
@@ -140,3 +143,4 @@ def common_rollout_port(ports: Sequence[DatasetPort]) -> DatasetPort:
             dim for dim in first.singleton_dimensions if all(dim in port.singleton_dimensions for port in ports[1:])
         ),
     )
+    return with_coordinate_value_labels(port, common_coordinate_value_labels(port.value_labels for port in ports))

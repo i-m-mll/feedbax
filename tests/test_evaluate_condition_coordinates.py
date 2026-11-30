@@ -145,6 +145,10 @@ def test_analyze_can_plan_a_figure_grouped_by_an_authored_trial_variable():
         assert port.coordinates[DISTANCE].label == "Reach distance"
         assert port.coordinates[LOAD].label == "Load bank"
         assert {name: port.coordinates[name].inline_values for name in _COHORT_VALUES} == _COHORT_VALUES
+        assert port.value_labels[BEARING] == {"-1": "Leftward", "1": "Rightward"}
+        assert port.value_labels[LOAD] == {"quiet": "Quiet", "shift": "Shifted"}
+        assert port.value_labels.keys() == {BEARING, LOAD, "trial"}
+        assert port.value_labels["trial"]["reach-0-left--load=quiet"] == "Reach 0.25 m Leftward · Quiet"
     element = plan.elements[ElementKey(analysis.key, "speeds")]
     assert figure_binding_labels(plan.row, element)["speed"][BEARING] == "Bearing"
 
@@ -196,6 +200,7 @@ def test_saved_trial_coordinates_feed_analyze_and_use_current_authored_group_nam
         for request, role in ((source, "states"), (speed, "speed")):
             product, = SuccessView(store).read_attempt(jobs[request]).receipt.products[role]
             with open_stored_dataset(store, dataset_member(product)) as data:
+                assert "value_labels" not in data.descriptor.json_value()
                 assert _COHORT_VALUES.keys() <= data.descriptor.coords.keys()
                 assert not _COHORT_VALUES.keys() & data.descriptor.variables.keys()
                 assert {name: tuple(data.data(name, (0,)).tolist()) for name in _COHORT_VALUES} == _COHORT_VALUES
@@ -232,6 +237,9 @@ def test_saved_trial_coordinates_feed_analyze_and_use_current_authored_group_nam
         after = folders.read_plan("trials", revision=None)
         assert after.plan.requests[source] == before.plan.requests[source]
         assert after.plan.row(evaluate).request_id == source
+        speed_port = after.plan.row(analyze).dataset_outputs["speed"]["speed"]
+        assert speed_port.value_labels[BEARING]["-1"] == "Port"
+        assert speed_port.value_labels[LOAD]["shift"] == "Raised"
         assert {trace["meta"]["group"][BEARING]: trace["name"] for trace in traces(after.revision)} == {
             -1: "Port", 1: "Rightward",
         }
@@ -297,6 +305,8 @@ def test_fixed_points_coordinate_port_matches_the_task_members_in_the_result(tmp
         assert port.coordinates[name].dims == dataset.descriptor.coords[name].dims == ("condition",)
         assert port.coordinates[name].inline_values == tuple(expected[name])
         assert dataset.data(name).tolist() == expected[name]
+    assert port.value_labels[BEARING] == {"-1": "Leftward", "1": "Rightward"}
+    assert port.value_labels["condition"].keys() == set(dataset.data("condition").tolist())
 
 
 def test_task_port_conditions_and_seed_come_from_the_members_an_operation_receives(tmp_path):

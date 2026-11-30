@@ -1,6 +1,6 @@
 """Authored label parts for the validation trials of a planned row."""
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 
 from feedbax.contracts.expression_sequence import structural_integer
 from feedbax.contracts.expression_storage import lower_expression
@@ -71,6 +71,25 @@ def trial_name_parts(
 def numbered_trial_parts(ids: Iterable[str]) -> TrialNameParts:
     """Python Tasks declare trial IDs and order, without a separate label rule."""
     return {id: (f"Trial {number}",) for number, id in enumerate(ids, 1)}
+
+
+def trial_labels(ids: Sequence[str], names: TrialNameParts) -> dict[str, str]:
+    """Render the parts that distinguish these members of the cohort."""
+    known = [names[id] for id in ids if id in names]
+    varying = {index for index, parts in enumerate(zip(*known)) if len(set(parts)) > 1}
+    return {
+        id: " · ".join(part for index, part in enumerate(parts) if index in varying) or parts[0]
+        for id in ids if (parts := names.get(id)) is not None
+    }
+
+
+def trial_coordinate_value_names(
+    authored: StoredTaskDocument | None, task: TaskDocument | None, read: Callable[[str], Document | None],
+    *, dimension: str, ids: tuple[str, ...], parts: TrialNameParts,
+) -> TrialValueNames:
+    members = trial_labels(ids, parts or numbered_trial_parts(ids))
+    names = trial_value_names(authored, task, read) if task is not None else {}
+    return {dimension: members, **names}
 
 
 def trial_value_names(
