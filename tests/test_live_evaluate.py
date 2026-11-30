@@ -10,6 +10,7 @@ import signal
 import pytest
 
 from feedbax.host.protocol import TRAINING_ENTRYPOINT
+from feedbax.contracts.computation_validity import EvaluatePrefix
 from feedbax.contracts.jobs import StudioSavedEvaluationRead
 from feedbax.contracts.live_evaluate import LiveEvaluationObservation, ScoredEvaluationPoint
 from feedbax.contracts.project import Project
@@ -256,6 +257,10 @@ _Events.append = append
     first_evidence = read_result_evidence(store, first.receipt)
     second_evidence = read_result_evidence(store, second.receipt)
     assert first_evidence is not None and second_evidence is not None
+    prefix = first_evidence.trace.computation.prefix
+    assert isinstance(prefix, EvaluatePrefix)
+    assert [output.slot for output in prefix.outputs] == ["/2/0", "/4/0", "/6/0", "/8/0"]
+    assert second_evidence.trace.computation.prefix == prefix
     accepted_points = points(evaluation)
     assert [ref.model_dump(mode="json") for ref in first_evidence.trace.prefixes] == [
         point["result"]["evidence"] for point in accepted_points

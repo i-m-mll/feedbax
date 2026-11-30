@@ -543,6 +543,8 @@ class SuccessView:
                     raise ValueError("Published attempt has different request, bindings, or products")
                 verify_execution_replay(published.receipt, execution_evidence)
                 self.ensure_published_run_ref(existing, published.receipt)
+                if execution_evidence is not None:
+                    release_staged_evidence(self.store, attempt)
                 return published
             if execution_evidence is not None:
                 read_staged_evidence(self.store, attempt, execution_evidence)
