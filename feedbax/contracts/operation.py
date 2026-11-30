@@ -103,15 +103,20 @@ def with_coordinate_value_labels[P: DatasetPort](
 def common_coordinate_value_labels(
     candidates: Iterable[Mapping[str, Mapping[str, str]]],
 ) -> dict[str, dict[str, str]]:
-    """Keep the member names that all sources agree on."""
-    common = None
-    for fields in candidates:
-        names = {(field, key, label) for field, members in fields.items() for key, label in members.items()}
-        common = names if common is None else common & names
-    result: dict[str, dict[str, str]] = {}
-    for field, key, label in sorted(common or ()):
-        result.setdefault(field, {})[key] = label
-    return result
+    """Keep agreed member names in the first source's member order."""
+    sources = iter(candidates)
+    first = next(sources, {})
+    others = tuple(sources)
+    common = {}
+    for field, members in first.items():
+        other_members = [source.get(field, {}) for source in others]
+        agreed = {
+            key: label for key, label in members.items()
+            if all(names.get(key) == label for names in other_members)
+        }
+        if agreed:
+            common[field] = agreed
+    return common
 
 
 class WholeDimensions(StrictModel):

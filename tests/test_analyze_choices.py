@@ -72,6 +72,42 @@ def test_a_drawn_coordinate_offers_its_values_only_at_run():
     assert (values.kind, values.numeric) == ("at_run", True)
 
 
+def test_stacked_operation_outputs_offer_trials_in_cohort_order():
+    raw = _project()
+    documents, steps = raw["documents"], raw["steps"]
+    reach = documents["simple-reaches-task"]["payload"]["validation_trials"]["reach"]
+    reach["over"]["length"] = "linspace(0.25 m, 0.75 m, 12)"
+    steps["rollout-copy"] = steps["rollout"] | {"label": "Second rollout"}
+    steps["analyze-copy"] = steps["analyze"] | {
+        "label": "Second analysis", "inputs": {"states": {"step": "rollout-copy"}},
+    }
+    analysis = {
+        "inputs": {"speeds": {"kind": "dataset"}},
+        "operations": {"change": {
+            "label": "Change", "operation": "feedbax.difference",
+            "params": {"variable": "speed", "baseline": {"coordinate": "trial", "value": "reach-0-left--load=quiet"}},
+            "inputs": {"dataset": {"input": "speeds"}},
+        }},
+    }
+    steps["comparison"] = {
+        "label": "Comparison", "kind": "analyze", "base": {"inline": analysis},
+        "inputs": {"speeds": [
+            {"step": source, "element": "speed", "product": "speed"}
+            for source in ("analyze", "analyze-copy")
+        ]},
+    }
+    operations = _operations()
+    plan = compile_project(Project.model_validate(raw), operations=operations)
+    assert not plan.diagnostics, plan.diagnostics
+    row = plan.row(RunKey("default", "comparison", "default"))
+    definitions = {definition.key: definition for definition in operations.definitions()}
+    baseline = setting_choices(AnalysisDocument.model_validate(analysis), definitions, row, [])["change"]["baseline"]
+    assert [choice.value for choice in _values(baseline, "trial").values] == [
+        f"reach-{member}-{bearing}--load={load}"
+        for member in range(12) for bearing in ("left", "right") for load in ("quiet", "shift")
+    ]
+
+
 class _Settings(StrictModel):
     pass
 
