@@ -16,11 +16,14 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 REQUEST = "train:" + "a" * 64
 
 
-def train(attempt: str, project: str, folder: Path, store: ImmutableArtifactBlobProvider) -> Job:
+def train(
+    attempt: str, project: str, folder: Path, store: ImmutableArtifactBlobProvider,
+    *, entrypoint: str | None = TRAINING_ENTRYPOINT,
+) -> Job:
     return Job(
         id=attempt, project=project, request=REQUEST,
         launch=Launch(
-            (sys.executable,), project_root=str(folder), warm_entrypoint=TRAINING_ENTRYPOINT,
+            (sys.executable,), project_root=str(folder), warm_entrypoint=entrypoint,
             payload={
                 "manifest_root": str(store.root), "project_id": project, "request_id": REQUEST,
                 "canonical_request": {"request": "fixed-request"},
@@ -36,7 +39,8 @@ def admit(host: Store, job: Job) -> dict:
     return item
 
 
-def test_same_store_attaches_across_folders_and_another_store_admits(tmp_path):
+@pytest.mark.parametrize("entrypoint", [TRAINING_ENTRYPOINT, None], ids=["warm", "cold"])
+def test_same_store_attaches_across_folders_and_another_store_admits(tmp_path, entrypoint):
     store = ImmutableArtifactBlobProvider(tmp_path / "shared")
     independent = ImmutableArtifactBlobProvider(tmp_path / "independent")
     store.store_object(b"Unpublished canonical inputs")
@@ -44,9 +48,9 @@ def test_same_store_attaches_across_folders_and_another_store_admits(tmp_path):
     independent_id = independent.store_id
     host = Store(tmp_path / "host.sqlite3")
     with closing(host.db):
-        first = train("first", "folder-a", tmp_path / "a", store)
-        second = train("second", "folder-b", tmp_path / "b", store)
-        other_store = train("other-store", "folder-a", tmp_path / "a", independent)
+        first = train("first", "folder-a", tmp_path / "a", store, entrypoint=entrypoint)
+        second = train("second", "folder-b", tmp_path / "b", store, entrypoint=entrypoint)
+        other_store = train("other-store", "folder-a", tmp_path / "a", independent, entrypoint=entrypoint)
 
         assert admit(host, first)["disposition"] == "admitted"
         store_id = store.read_store_id()
