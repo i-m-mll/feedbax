@@ -230,7 +230,7 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_p
 
 
 def test_relabelling_one_member_renames_its_stacked_field_without_changing_results(host, tmp_path, monkeypatch):
-    """A joined label in a request or a product would put results out of date, or change them, on a relabel."""
+    """A relabel must not make results out of date, and saving a result must not change the names in the pickers."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
@@ -239,6 +239,10 @@ def test_relabelling_one_member_renames_its_stacked_field_without_changing_resul
     hold = definition["documents"]["hold-task"] = deepcopy(reach)
     reach_signal, hold_signal = (task["payload"]["signals"]["target_pos"] for task in (reach, hold))
     reach_signal["label"], hold_signal["label"] = "Reach target", "Hold target"
+    reach_variables, hold_variables = (task["payload"]["variables"] for task in (reach, hold))
+    for variables, size in ((reach_variables, "Reach size"), (hold_variables, "Hold size")):
+        variables["size"] = {"label": size, "type": {"base": "real"}, "value": "U(0.1, 0.5)"}
+        variables["shared"] = {"label": "Shared pace", "type": {"base": "real"}, "value": "1 + time / (1 s)"}
     steps = definition["steps"]
     del steps["report"], definition["documents"]["targets-report"]
     steps["hold"] = deepcopy(steps["rollout"]) | {"label": "Hold"}
@@ -251,6 +255,10 @@ def test_relabelling_one_member_renames_its_stacked_field_without_changing_resul
     }}
     analysis["views"]["target"]["figure"]["layers"]["target-x"]["group"] = ["member", "trial"]
     field = "/v1/task/output/target_pos"
+    analysis["operations"]["summary"] = {
+        "operation": "feedbax.summarize", "label": "Summary", "inputs": {"dataset": {"input": "states"}},
+        "params": {"variable": field, "over": ["trial"], "ddof": 0},
+    }
     analysis["views"]["table"] = {
         "label": "Target values", "inputs": {"states": {"input": "states"}},
         "table": {"rows": ["source", "condition", "trial", "transition", "xy"], "columns": [{"value": field}]},
@@ -285,15 +293,38 @@ def test_relabelling_one_member_renames_its_stacked_field_without_changing_resul
             window = response.json()["window_map"]
             assert not window["problems"], window["problems"]
             elements = {element["name"]: element["requests"][0] for element in window["analysis_elements"]}
-            assert elements.keys() == {"selected", "target", "table"}
+            assert elements.keys() == {"selected", "summary", "target", "table"}
             return revision, window, elements
 
         def heading(elements):
             response = client.get(elements["table"]["result"]["products"]["table"])
             assert response.status_code == 200, response.text
+            assert "/v1/" not in response.text
             (column,) = response.json()["columns"]
             return column["header"]
 
+        def catalog_names():
+            revision = client.get(path).json()["revision"]
+            response = client.post(f"{path}/authoring/analyze", json={"revision": revision, "key": plot})
+            assert response.status_code == 200, response.text
+            catalog = response.json()
+            states = catalog["states"]["variables"] | catalog["states"]["coordinates"]
+            offered = catalog["figure_inputs"]["states"]["fields"]
+            selected = catalog["operation_outputs"]["selected"]["dataset"]
+            products = selected["variables"] | selected["coordinates"]
+            size = "/v1/task/variable/size"
+            expected = {
+                field: f"{reach_signal['label']} / {hold_signal['label']}",
+                size: f"{reach_variables['size']['label']} / {hold_variables['size']['label']}",
+                "/v1/task/variable/shared": "Shared pace",
+            }
+            for fields in (states, offered, products):
+                assert {name: fields[name]["label"] for name in expected} == expected
+            for setting, name in (("variable", field), ("by", size)):
+                choices = catalog["choices"]["summary"][setting]["choices"]
+                assert {"value": name, "label": expected[name]} in choices
+
+        catalog_names()
         revision, _, _ = current()
         submitted = client.post(f"{path}/train-runs", json={
             "revision": revision, "token": token("stack"),
@@ -301,12 +332,15 @@ def test_relabelling_one_member_renames_its_stacked_field_without_changing_resul
         })
         assert submitted.status_code == 202, submitted.text
         succeeded(item["job_id"] for item in submitted.json()["items"])
+        catalog_names()
         _, _, before = current()
         assert heading(before).startswith(f"{reach_signal['label']} / {hold_signal['label']}")
         stored = products(before)
 
         hold_signal["label"] = "Held position"
+        hold_variables["size"]["label"] = "Held size"
         _save_project(folders, "stack", Project.model_validate(definition))
+        catalog_names()
         _, window, relabelled = current()
         assert heading(relabelled).startswith(f"{reach_signal['label']} / {hold_signal['label']}")
         assert {row["status"] for row in (*window["evaluations"], *relabelled.values())} == {"succeeded"}
