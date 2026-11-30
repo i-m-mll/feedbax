@@ -166,6 +166,7 @@ class AxisValue(PatchSet, StoredTaskAdditions):
     label: str | None = None
     value: JsonValue = None
     _set_source_key: str | None = PrivateAttr(default=None)
+    _set_source_label: str | None = PrivateAttr(default=None)
 
 
 class Row(AxisValue):
@@ -584,6 +585,7 @@ class ExpandedRow:
     """Optional sweep axes that kept this run without selecting an authored value."""
     set_entries: Mapping[str, str] = field(default_factory=dict)
     """The authored Set entry on each selected axis, including generated family members."""
+    set_variable_labels: Mapping[str, str] = field(default_factory=dict)
 
     def inherited_id(self, axes: tuple[str, ...]) -> str | None:
         """Project generated choices onto the inherited axes, or keep an authored row ID.
@@ -610,6 +612,7 @@ class _AxisChoice:
     patch_authors: Mapping[str, str] = field(default_factory=dict)
     origin: PatchOrigin | None = None
     task_additions: TaskAdditions | None = None
+    entry_label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1020,7 +1023,7 @@ def _choices(
                         ),
                         _patches(value),
                         patch_authors=value._patch_authors,
-                        task_additions=_task_additions(value),
+                        task_additions=_task_additions(value), entry_label=value._set_source_label,
                     )
                     for number, (key, value) in enumerate(
                         ((key, value) for key, value in values.items() if value is not None), 1
@@ -1214,6 +1217,9 @@ def _expanded(
         kept_axes,
         {name: choice.origin[2] for name, choice in selection.items()
          if choice.origin is not None and choice.origin[0] == "set_entry"},
+        {variable.id: f"{choice.entry_label} · {variable.name}"
+         for choice in selection.values() if choice.entry_label is not None and choice.task_additions is not None
+         for variable in choice.task_additions.task_variables},
     )
 
 
