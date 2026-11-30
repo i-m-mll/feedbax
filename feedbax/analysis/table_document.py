@@ -103,10 +103,10 @@ def project_table(stored: StoredTableContent, table: TableDocument, names: Figur
     for row in stored.rows:
         cells = []
         for value, column, specifier, member_names in zip(row, stored.columns, formats, labels, strict=True):
+            if column.dtype == "float" and value is not None:
+                value = float(value)
             if value is not None and str(value) in member_names:
                 value = member_names[str(value)]
-            elif column.dtype == "float" and value in ("inf", "-inf"):
-                value = float(value)
             cells.append(_format_cell(value, specifier))
         rows.append(tuple(cells))
     return TableContent(columns=tuple(columns), rows=tuple(rows))

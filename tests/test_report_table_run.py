@@ -23,7 +23,7 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.host import job_row, token, wait_until
 from tests.test_builtin_operations import _PARAMETERS, _states
 from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_evaluate_condition_coordinates import _project as listed_set_project
+from tests.test_evaluate_condition_coordinates import DISTANCE, _project as listed_set_project
 from tests.test_project_report_plan import _compile, _operations, _report_project
 from tests.test_saved_light_run import _saved_light_definition
 
@@ -202,21 +202,24 @@ def test_table_and_report_use_current_set_names_without_rerunning_table(host, tm
 
     entry = listed_set_entry_key("load")
     definition = listed_set_project()
+    reach = definition["documents"]["simple-reaches-task"]["payload"]["validation_trials"]["reach"]
+    reach["over"]["length"] = "linspace(0.25 m, 1 m, 2)"
     analysis = definition["documents"]["speed-analysis"]["payload"]
     analysis["operations"]["load-summary"] = {
         "label": "Speed by load", "operation": "feedbax.summarize",
         "inputs": {"dataset": {"element": "speed", "product": "speed"}},
-        "params": {"variable": "speed", "over": ["trial"], "by": [entry], "ddof": 0},
+        "params": {"variable": "speed", "over": ["trial"], "by": [entry, DISTANCE], "ddof": 0},
     }
     analysis["views"] = {
         "values": {
             "label": "By load",
             "inputs": {"summary": {"element": "load-summary", "product": "summary"}},
             "table": {
-                "rows": [entry], "select": {"condition": {"index": 0}},
+                "rows": [entry], "select": {"condition": {"index": 0}, DISTANCE: {"index": 1}},
                 "columns": [
                     {"value": entry},
                     {"value": {"variable": "mean", "select": {"state_time": {"index": 1}}}, "format": ".2f"},
+                    {"value": DISTANCE, "format": ".2f"},
                 ],
             },
         },
@@ -274,6 +277,7 @@ def test_table_and_report_use_current_set_names_without_rerunning_table(host, tm
             assert tuple(row[0] for row in content.rows) == labels
             assert content.columns[1].header == "Mean (m/s)"
             assert all(re.fullmatch(r"-?\d+\.\d{2}", row[1]) for row in content.rows)
+            assert tuple(row[2] for row in content.rows) == ("1.00", "1.00")
             return content
 
         def read(table, report, labels):
