@@ -71,6 +71,7 @@
     "seed": 0,
     "max_updates": 1000,
     "loss_tolerance": 1e-06,
+    "held_states": [],
     "merge_tolerance": 0.025
   },
   "feedbax.builtins.dynamics_operations.HiddenStatePCAParameters": {
@@ -82,6 +83,9 @@
     "tolerance": 1e-08,
     "max_iterations": 10000
   },
+  "feedbax.builtins.linear_operations.LinearizeFixedPointsParameters": {
+    "openings": []
+  },
   "feedbax.builtins.linear_operations.LinearizeParameters": {
     "openings": [],
     "about": null
@@ -89,6 +93,9 @@
   "feedbax.builtins.linear_operations.PeakGainParameters": {
     "tolerance": 1e-08,
     "max_iterations": 100
+  },
+  "feedbax.builtins.linear_operations.SpectrumParameters": {
+    "states": []
   },
   "feedbax.builtins.linear_synthesis.LqgSettings": {},
   "feedbax.builtins.mechanics.force_fields.CurlFieldConfig": {

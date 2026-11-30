@@ -4,9 +4,6 @@ from __future__ import annotations
 
 from typing import Annotated
 
-import jax
-from jax.flatten_util import ravel_pytree
-from jax.tree_util import keystr
 import jax.numpy as jnp
 import numpy as np
 from pydantic import Field
@@ -20,10 +17,11 @@ from feedbax.contracts.operation import DatasetInputPort, DatasetPort, JaxOperat
 from feedbax.contracts.rollout import RAW_STATES_SCHEMA
 from feedbax.contracts.rollout_dataset import rollout_coordinates
 from feedbax.dataset import Dataset, Variable
-from feedbax.execution.trial_execution import TrialExecution
+from feedbax.execution.trial_resolution import PreparedTrialExecution
 from feedbax.pca import PCACentering, PCANormalization, fit_pca_samples
-from feedbax.runtime._graph_key_schedule import derive_key
+from feedbax.linear import equilibrium_samples
 from feedbax.runtime.graph import Graph
+from feedbax.runtime.raw_state import flatten_step_state, state_component_labels
 
 
 _CPU = JaxOperation(backend="cpu", floating_point_bits=32)
@@ -46,7 +44,7 @@ _PCA = DatasetPort(
         "state_time": rollout_coordinates(None)["state_time"],
     },
 )
-_FIXED_POINTS = DatasetPort(
+FIXED_POINTS = DatasetPort(
     schema_ids=("feedbax.analysis.fixed_points.v1",),
     optional_dimensions=("replicate",),
     variables={
@@ -120,56 +118,44 @@ class FixedPointParameters(StrictModel):
     seed: int = Field(default=0, ge=0, lt=2**32, description="Random seed for the Task conditions.")
     max_updates: int = Field(default=1000, ge=1, le=10_000, description="Maximum optimizer updates per condition.")
     loss_tolerance: float = Field(default=1e-6, gt=0, allow_inf_nan=False, description="Maximum mean-square step residual.")
+    held_states: tuple[str, ...] = Field(default=(), description="Model state fields held at their candidate values.")
     merge_tolerance: float = Field(default=0.025, ge=0, allow_inf_nan=False, description="Distance for merging duplicate roots.")
 
 
-@operation(settings=FixedPointParameters, label="Fixed points", numerical=_CPU)
+@operation(settings=FixedPointParameters, label="Fixed points", numerical=JaxOperation(backend="cpu", floating_point_bits=64))
 def fixed_points(
     model: Annotated[Graph, ModelPort(label="Model")],
-    task: Annotated[SampledTask[TrialExecution], TaskPort(label="Task", seed_parameter="seed")],
+    task: Annotated[SampledTask[PreparedTrialExecution], TaskPort(label="Task", seed_parameter="seed")],
     params: FixedPointParameters,
-) -> Annotated[Dataset, DatasetOutput(
-    "roots", _FIXED_POINTS, label="Fixed points", carries="task", member_dimension="condition",
-)]:
+) -> Annotated[Dataset, DatasetOutput("roots", FIXED_POINTS, label="Fixed points", carries="task", member_dimension="condition")]:
     """Find equilibria of the Model's Step state with Task inputs and randomness held at one transition."""
-    execution = task.prepared
-    if params.transition >= execution.task.n_steps:
-        raise ValueError("The fixed-point transition is outside the Task.")
-    trial_ids, keys = task.ids, task.keys
-    _, history, evaluated = execution.execute_batch(
-        model, task.trials, keys, capture_state=lambda state, carry: (state, carry or {}),
-    )
-    assert history is not None
-    # State sample k is the state immediately before transition k.
-    states = [jax.tree.map(lambda value: value[index, params.transition], history) for index in range(len(trial_ids))]
-    leaves = jax.tree.leaves_with_path(states[0])
-    if not leaves or any(not jnp.issubdtype(value.dtype, jnp.floating) for _, value in leaves):
-        raise ValueError("Fixed points require a Model with a nonempty floating-point Step state.")
-    labels = np.asarray([f"{keystr(path)}[{index}]" for path, leaf in leaves for index in range(leaf.size)])
-    candidates = jnp.stack([ravel_pytree(state)[0] for state in states])
+    prepared = task.prepared
+    assert prepared.executable.graph is model
+    samples = equilibrium_samples(prepared, params.transition, task.ids, task.trials, task.keys)
+    authored = prepared.executable.resolved.graph
+    layout, capture, restore, _ = flatten_step_state(model, authored, samples[0].state, samples[0].carry)
+    candidates = jnp.stack([capture(sample.state, sample.carry) for sample in samples])
     if not candidates.shape[-1]:
-        raise ValueError("Fixed points require a nonempty Model Step state.")
+        raise ValueError("Fixed points require a nonempty floating-point Model Step state.")
+    held_states = set(params.held_states)
+    if unknown := held_states - {part.key for part in layout}:
+        raise ValueError(f"Unknown held Model states: {', '.join(sorted(unknown))}.")
+    free = [index for part in layout if part.key not in held_states for index in range(part.start, part.stop)]
+    if not free:
+        raise ValueError("At least one Model state must be free.")
+    free_coordinates = jnp.asarray(free) if held_states else None
     finder = FixedPointFinder(fp_adam_optimizer(), enable_log=False)
     fits = []
-    for index, state in enumerate(states):
-        if any(not bool(evaluated.present[signal][index, params.transition]) for _, signal in execution.input_bindings):
-            raise ValueError(f"Task condition {trial_ids[index]!r} has no input at transition {params.transition}.")
-        held = {
-            port: evaluated.inputs[signal][index, params.transition]
-            for port, signal in execution.input_bindings
-        }
-        _, unravel = ravel_pytree(state)
-        step_key = derive_key(keys[index], "trial-model")
-
+    for sample in samples:
         def advance(vector):
-            current, carry = unravel(vector)
-            _, after, carry = model.step(held, current, carry, key=step_key, t=params.transition)
-            return ravel_pytree((after, carry))[0]
+            current, recurrent = restore(sample.state, sample.carry, vector)
+            _, after, recurrent = model.step(sample.inputs, current, recurrent, key=sample.key, t=params.transition)
+            return capture(after, recurrent)
 
         fits.append(finder.find_and_filter(
             advance, candidates, n_batches=params.max_updates,
             loss_tol=jnp.asarray(params.loss_tolerance, dtype=candidates.dtype),
-            unique_tol=params.merge_tolerance, key=step_key,
+            unique_tol=params.merge_tolerance, key=sample.key, free_coordinates=free_coordinates,
         ))
 
     points = jnp.stack([fit.fps for fit in fits])
@@ -184,12 +170,11 @@ def fixed_points(
         "accepted_count": jnp.sum(accepted, axis=-1),
     }
     return Dataset.from_arrays(
-        {name: Variable.from_field(arrays[name], out, out.dims) for name, out in _FIXED_POINTS.variables.items()},
+        {name: Variable.from_field(arrays[name], out, out.dims) for name, out in FIXED_POINTS.variables.items()},
         coords={
-            "condition": Variable(np.asarray(trial_ids), ("condition",)),
-            "candidate": Variable(np.arange(len(states)), ("candidate",)),
-            "state_component": Variable(labels, ("state_component",)),
+            "candidate": Variable(np.arange(len(samples)), ("candidate",)),
+            "state_component": Variable(np.asarray(state_component_labels(layout)), ("state_component",)),
         },
         attrs={"transition": params.transition, "state_kind": "model_and_delay"},
-        schema_id=_FIXED_POINTS.schema_ids[0],
+        schema_id=FIXED_POINTS.schema_ids[0],
     )

@@ -1,0 +1,178 @@
+"""Equilibria and stability of an authored linear transition."""
+
+import jax
+import numpy as np
+
+from feedbax.analysis.linear_dataset import linearization_dataset
+from feedbax.analysis.operation_inputs import sample_operation_task
+from feedbax.application.composition import load_application
+from feedbax.builtins.dynamics_operations import FixedPointParameters, fixed_points
+from feedbax.builtins.linear_operations import (
+    InducedGainParameters, LinearizeFixedPointsParameters, LinearizeParameters, SpectrumParameters,
+    induced_gain, linearize, linearize_fixed_points, spectrum,
+)
+from feedbax.contracts.semantic_values import semantic_key
+from feedbax.contracts.stored_model import StoredModelDocument
+from feedbax.contracts.task_document import StoredTaskDocument
+from feedbax.dataset import Dataset, Variable
+from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
+from feedbax.linear import Linearization
+from tests.test_linearize import _port
+
+
+def _model():
+    def plant(label, a, b, x):
+        return {
+            "kind": "leaf", "label": label, "type": "feedbax.LinearStateSpace", "revision": 3,
+            "fields": {
+                "A": [[a]], "B": [[b]], "initial_state": [x],
+                "pos_slice": [0, 1], "vel_slice": [1, 1], "discretization": "euler",
+            },
+        }
+
+    def component(name, port):
+        return {"owner": "component", "component": name, "port": port}
+
+    return {
+        "step_seconds": "100 ms",
+        "ports": {
+            "inputs": {"force": {"label": "force", "type": {"shape": [1]}}},
+            "outputs": {
+                "position": {"label": "Position", "type": {"shape": [1]}},
+                "leader-state": {"label": "Leader position", "type": {"shape": [1]}},
+            },
+        },
+        "interior": {
+            "components": {
+                "follower": plant("Follower", -5, 10, 1),
+                "leader": plant("Leader", 2, 10, 2),
+            },
+            "wires": {
+                "force": {"source": {"owner": "inputs", "port": "force"}, "target": component("leader", "force")},
+                "coupling": {"source": component("leader", "state"), "target": component("follower", "force")},
+                "read-leader": {
+                    "source": component("leader", "state"), "target": {"owner": "outputs", "port": "leader-state"},
+                },
+                "read": {"source": component("follower", "state"), "target": {"owner": "outputs", "port": "position"}},
+            },
+        },
+    }
+
+
+def _task():
+    return {
+        "id": "drive",
+        "variables": {},
+        "fixed_steps": 2,
+        "epochs": {"drive": {"label": "Drive", "end": {"kind": "rest"}}},
+        "signals": {"force": {
+            "label": "force", "type": {"base": "real", "shape": [1]},
+            "cells": {"drive": {"first_epoch": "drive", "last_epoch": "drive", "value": "vector(0)"}},
+        }},
+    }
+
+
+def _pair(*, model=None, task=None):
+    bundle = load_application().bundle
+    pair = compile_trial_execution(
+        StoredModelDocument.model_validate(model or _model()).lower(), StoredTaskDocument.model_validate(task or _task()).lower(),
+        bundle.components, bundle.expression_functions, python_tasks=bundle.python_tasks,
+    )
+    assert isinstance(pair, PreparedTrialExecution), pair
+    return pair
+
+
+_FOLLOWER = semantic_key("model", "state", ("follower",), "vector")
+_LEADER = semantic_key("model", "state", ("leader",), "vector")
+
+
+def test_holding_a_state_solves_only_the_remaining_residual():
+    with jax.enable_x64(True):
+        pair = _pair()
+        roots = fixed_points(pair.executable.graph, sample_operation_task(pair, seed=0), FixedPointParameters(
+            held_states=(_LEADER,), max_updates=1200, loss_tolerance=1e-12,
+        ))
+    assert roots.data("accepted").item()
+    row = dict(zip(roots.data("state_component"), roots.data("fixed_points")[0, 0], strict=True))
+    assert row[_LEADER] == 2
+    np.testing.assert_allclose(row[_FOLLOWER], 4, atol=2e-6, rtol=0)
+
+
+def test_spectrum_linearizes_each_finite_root_and_selects_the_principal_block():
+    with jax.enable_x64(True):
+        pair = _pair(task=_validation_task())
+        sampled = sample_operation_task(pair, seed=0)
+        roots = fixed_points(pair.executable.graph, sampled, FixedPointParameters(max_updates=1800))
+        settings = LinearizeFixedPointsParameters(
+            inputs=(_port("inputs", "force", "input"),),
+            outputs=(_port("outputs", "leader-state", "output"),),
+        )
+        all_finite = linearize_fixed_points(pair.executable.graph, sampled, roots, settings)
+        unmasked = spectrum(all_finite, SpectrumParameters())
+        restricted = spectrum(all_finite, SpectrumParameters(states=(_FOLLOWER,)))
+
+        fields = roots.descriptor
+        finite = np.array(roots.data("finite"), copy=True)
+        assert finite.all()
+        finite[0, 0] = False
+        masked_roots = Dataset.from_arrays(
+            {name: Variable.from_field(finite if name == "finite" else roots.data(name), field, field.dims)
+             for name, field in fields.variables.items()},
+            coords={name: Variable.from_field(roots.data(name), field, field.dims) for name, field in fields.coords.items()},
+            attrs=fields.attrs, schema_id=fields.schema_id,
+        )
+        transition = linearize_fixed_points(pair.executable.graph, sampled, masked_roots, settings)
+        masked = spectrum(transition, SpectrumParameters())
+
+    assert unmasked.descriptor.variables["eigenvalue_real"].dims == ("condition", "candidate", "eigenvalue")
+    expected = np.broadcast_to([1.2, .5], (3, 3, 2))
+    np.testing.assert_allclose(unmasked.data("eigenvalue_real"), expected, atol=1e-6)
+    np.testing.assert_allclose(unmasked.data("eigenvalue_imag"), 0, atol=1e-6)
+    np.testing.assert_allclose(unmasked.data("spectral_radius"), 1.2, atol=1e-6)
+    np.testing.assert_array_equal(unmasked.data("outside_count"), np.ones((3, 3)))
+    np.testing.assert_allclose(restricted.data("eigenvalue_real"), np.full((3, 3, 1), .5), atol=1e-6)
+    for name in ("A", "B", "C", "D"):
+        assert np.isnan(transition.data(name)[0, 0]).all()
+        np.testing.assert_array_equal(transition.data(name)[finite], all_finite.data(name)[finite])
+    assert np.isnan(masked.data("eigenvalue_real")[0, 0]).all()
+    assert np.isnan(masked.data("spectral_radius")[0, 0])
+    assert masked.data("outside_count")[0, 0] == 0
+
+
+def test_spectrum_reports_real_and_imaginary_components_of_rotating_modes():
+    with jax.enable_x64(True):
+        transition = linearization_dataset(Linearization(
+            A=np.array([[0, -1.1, 0], [1.1, 0, 0], [0, 0, .75]]),
+            B=np.zeros((3, 1)), C=np.zeros((1, 3)), D=np.zeros((1, 1)),
+            layout=(), states=np.zeros((1, 3)), outputs=np.zeros((1, 1)), steps=(0,), dt=.1,
+            input_coordinates=("Drive",), output_coordinates=("Response",),
+        ))
+        modes = spectrum(transition, SpectrumParameters())
+    np.testing.assert_allclose(modes.data("eigenvalue_real"), [[0, 0, .75]], atol=1e-12)
+    np.testing.assert_allclose(np.sort(modes.data("eigenvalue_imag")[0, :2]), [-1.1, 1.1], atol=1e-12)
+    np.testing.assert_array_equal(modes.data("outside_count"), [2])
+
+
+def _validation_task():
+    task = _task()
+    task["variables"] = {"bias": {"label": "Force bias", "type": {"base": "real"}, "value": 0}}
+    task["signals"]["force"]["cells"]["drive"]["value"] = "vector(bias)"
+    task["validation_trials"] = {
+        name: {"label": name, "variables": {"bias": bias}}
+        for name, bias in (("lowest", -.3), ("middle", .1), ("highest", .7))
+    }
+    return task
+
+
+def test_linearization_and_induced_gain_keep_each_validation_member():
+    with jax.enable_x64(True):
+        pair = _pair(task=_validation_task())
+        transitions = linearize(pair.executable.graph, sample_operation_task(pair), LinearizeParameters(
+            inputs=(_port("inputs", "force", "input"),),
+            outputs=(_port("outputs", "leader-state", "output"),),
+            about=0,
+        ))
+        gains = induced_gain(transitions, InducedGainParameters())
+    np.testing.assert_allclose(transitions.data("nominal_output")[:, 0, 0], [2.1, 2.5, 3.1], atol=1e-9, rtol=0)
+    np.testing.assert_allclose(transitions.data("D"), np.ones((3, 1, 1, 1)), atol=1e-9, rtol=0)
+    np.testing.assert_allclose(gains.data("gamma"), [1, 1, 1], atol=1e-9, rtol=0)
