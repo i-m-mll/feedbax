@@ -114,7 +114,7 @@ def _printed_labels(document: FigureDocument | TableDocument) -> set[str]:
     for layer in document.layers:
         used.update(layer.group)
         for channel, encoding in layer_encodings(layer):
-            if channel in {"color", "line_dash"}:
+            if channel in {"x", "y", "z", "color.field", "line_dash"} and not isinstance(encoding, float):
                 used.add(encoding if isinstance(encoding, str) else encoding.variable)
     return used
 

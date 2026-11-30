@@ -222,6 +222,8 @@ def _color_groups(
             entries = [
                 (group, _channel_sample(source, color.field, group, title, "color")) for group in _layer_groups(source, layer)
             ]
+        except FigureBindingError:
+            raise
         except (KeyError, ValueError) as error:
             raise ValueError(f"Layer {layer.name!r} color field: {error}") from error
         grouped[layer.name] = entries
@@ -362,6 +364,31 @@ def _draw(
     )
     lower.update(fill="tonexty", fillcolor=color_add_alpha(color, layer.style.band_alpha))
     return center, upper, lower
+
+
+def _label_positions(
+    source: DatasetViewSource, channels: Mapping[str, _Samples], trace: FigureTrace,
+    ticks: dict[str, dict[str, str]],
+) -> None:
+    """Set the shown text while preserving distinct stored values as distinct positions."""
+    hover = []
+    columns = []
+    for dimension in ("x", "y", "z"):
+        if (sample := channels.get(dimension)) is None:
+            continue
+        if sample.values.dtype.kind in "UO":
+            raw = sample.values.tolist()
+            labels = [source.printed(sample.name, value) for value in raw]
+            text = [str(label) if label is not None else "" for label in labels]
+            shown = ticks.setdefault(dimension, {})
+            shown.update({value: label for value, label in zip(raw, text, strict=True) if isinstance(value, str)})
+            if raw != labels:
+                hover.append(f"%{{customdata[{len(columns)}]}}")
+                columns.append(text)
+                continue
+        hover.append(f"%{{{dimension}}}")
+    if columns:
+        trace.update(customdata=list(zip(*columns, strict=True)), hovertemplate="<br>".join(hover))
 
 
 def _position(
@@ -613,6 +640,7 @@ def render(
     traces: dict[str, list[FigureTrace]] = {panel.name: [] for panel in figure.layout}
     references: dict[str, list[AxisReference]] = {panel.name: [] for panel in figure.layout}
     inferred_labels: dict[str, dict[str, AxisTitle]] = {}
+    ticks: dict[str, dict[str, dict[str, str]]] = defaultdict(dict)
     panel_times: dict[str, TrialFigureTime | None] = {}
     mean_panel_times: dict[str, TrialFigureTime] = {}
     mean_legends: list[_MeanLegend] = []
@@ -692,6 +720,7 @@ def render(
                     else:
                         label = layer_group_label(layer, printed, dash_label=dash_label)
                         drawn = _draw(layer, channels, label, color, group=group, dash=dash)
+                        _label_positions(source, channels, drawn[0], ticks[layer.panel])
                         if dash_field is not None and layer.style.label is None:
                             category = ordinal_key(dash_samples[index].value)
                             drawn[0].update(
@@ -734,5 +763,11 @@ def render(
         canvas, figure.layout, figure.view, traces, inferred_labels,
         references=references, panel_times=panel_times | mean_panel_times, runs=runs,
     )
+    for panel in figure.layout:
+        subplot = canvas.get_subplot(panel.row, panel.col)
+        for dimension, labels in ticks.get(panel.name, {}).items():
+            if any(value != label for value, label in labels.items()):
+                axis = getattr(subplot, f"{dimension}axis")
+                axis.update(tickmode="array", tickvals=list(labels), ticktext=list(labels.values()))
     _color_guides(canvas, figure, scales, guide_layers)
     return canvas
