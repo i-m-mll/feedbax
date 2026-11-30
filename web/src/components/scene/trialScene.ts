@@ -73,12 +73,12 @@ function meanValue(values: readonly JsonValue[]): JsonValue | undefined {
 }
 
 /**
- * The mean of the initial poses recorded by the trials of the conditions `mean` shows, by state address. A state no
- * such trial recorded is not in it.
+ * The mean of the reset samples the trials of the conditions `mean` shows retained, by state address. A state no such
+ * trial retained is not in it; the Task's inits never are.
  */
 export function meanInitialPose(mean: TrialMean, records: readonly TrialRecord[]): StateValues {
   const shown = new Set(mean.conditions.flatMap((condition) => Object.keys(condition.trials)));
-  const inits = records.filter((record) => shown.has(record.id)).map((record) => record.inits);
+  const inits = records.filter((record) => shown.has(record.id)).map((record) => recordedStates(record)?.[0] ?? {});
   const addresses = new Set(inits.flatMap((init) => Object.keys(init)));
   return Object.fromEntries([...addresses].flatMap((address) => {
     const value = meanValue(inits.flatMap((init) => init[address] === undefined ? [] : [init[address]]));

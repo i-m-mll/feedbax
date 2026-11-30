@@ -27,20 +27,21 @@ describe('recordedTracks', () => {
 });
 
 describe('meanInitialPose', () => {
-  const trial = (id: string, qpos: number[]): TrialRecord => ({
-    id, inits: { 'arm/skeleton/qpos': qpos }, inputs: {}, present: {}, variables: {}, variable_defined: {}, timeline: [],
+  const trial = (id: string, qpos: number[] | undefined): TrialRecord => ({
+    id, inits: { 'arm/skeleton/qpos': [7, 7] }, inputs: {}, present: {}, variables: {}, variable_defined: {}, timeline: [],
+    ...qpos && { configurations: { 'arm/skeleton/qpos': [qpos, [99, 99]] } },
   });
   const mean = (trials: string[]) => ({
     selection: {}, shelf: { times: [], epochs: [], signals: {}, terms: {} },
     conditions: [{ values: {}, span: null, time: [], states: {}, epochs: [],
       trials: Object.fromEntries(trials.map((id) => [id, { origin: 0 }])) }],
   }) as unknown as TrialMean;
-  // Catches a Mean under-layer drawn from one trial's start, from trials outside the conditions shown, or at rest
-  // when nothing was recorded.
-  it('averages the initial poses of the trials shown, and holds nothing when none was recorded', () => {
+  // Catches a Mean under-layer drawn from one trial's start, from a later frame, from trials outside the conditions
+  // shown, or from the Task's inits for a state no trial retained.
+  it('averages the reset samples the shown trials retained, and holds nothing for a state none retained', () => {
     const records = [trial('a', [0, 1]), trial('b', [1, 3]), trial('hidden', [9, 9])];
     expect(meanInitialPose(mean(['a', 'b']), records)).toEqual({ 'arm/skeleton/qpos': [0.5, 2] });
-    expect(meanInitialPose(mean(['a', 'b']), records.map((record) => ({ ...record, inits: {} })))).toEqual({});
+    expect(meanInitialPose(mean(['a', 'b']), [trial('a', undefined), trial('b', undefined)])).toEqual({});
   });
 });
 
