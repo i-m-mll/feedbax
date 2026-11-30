@@ -39,7 +39,9 @@ const textual = new Set(['text', 'search', 'number', 'url', 'email', 'tel', ''])
 /**
  * Sets each column of `table` as wide as its widest content plus the cell's padding, between its bounds, and returns
  * the widths. The table is laid out once at its content's width, with each text input as wide as its text, and read;
- * `probe` resolves the bounds' lengths. A cell of a column held at its greatest width is marked `data-overflow`.
+ * `probe` resolves the bounds' lengths. A cell of a column held at its greatest width is marked `data-overflow`. The
+ * room left in the box past the table is `--row-run-on`, and a row whose cells end before the last column's (the
+ * add column's, say) has the columns it leaves as `--row-short`: the body rows' fills and lines cross both.
  */
 export function fitColumns(table: HTMLTableElement, bounds: readonly ColumnBounds[], probe: HTMLElement) {
   const box = table.parentElement;
@@ -65,9 +67,18 @@ export function fitColumns(table: HTMLTableElement, bounds: readonly ColumnBound
   });
   const cols = table.querySelectorAll(':scope > colgroup > col');
   widths.forEach((width, index) => { (cols[index] as HTMLElement | undefined)?.style.setProperty('width', `${width}px`); });
-  table.style.width = `${widths.reduce((sum, width) => sum + width, 0)}px`;
-  for (const { cell, first, last } of cellsOf(table)) {
+  const width = widths.reduce((sum, width) => sum + width, 0);
+  table.style.width = `${width}px`;
+  if (box) table.style.setProperty('--row-run-on', `${Math.max(0, Math.floor(box.clientWidth - table.offsetLeft - width))}px`);
+  const ends = new Map<HTMLTableRowElement, number>();
+  for (const { row, cell, first, last } of cellsOf(table)) {
     cell.toggleAttribute('data-overflow', first === last && natural[first] > widths[first] + 0.5);
+    ends.set(row, last + 1);
+  }
+  for (const [row, end] of ends) {
+    const short = widths.slice(end).reduce((sum, width) => sum + width, 0);
+    if (short) row.style.setProperty('--row-short', `${short}px`);
+    else row.style.removeProperty('--row-short');
   }
   if (box && scroll) {
     box.scrollLeft = scroll.left;

@@ -193,6 +193,21 @@
   --table-surface: var(--surface-main);
 }
 
+/*
+ * A body row runs on past the table to its box's trailing edge, as the header band does: its fill, and the line under
+ * its cells when they draw one, cross the room the box has left (`--row-run-on`) and any columns the row has no cells in (`--row-short`).
+ */
+.studio-table tbody tr { position: relative; }
+.studio-table tbody tr::after {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  left: calc(100% - var(--row-short, 0px));
+  width: calc(var(--row-short, 0px) + var(--row-run-on, 0px));
+  background: var(--row-fill, transparent);
+}
+.studio-table tbody tr:has(> .studio-table-cell)::after { border-bottom: 1px solid var(--border-muted); }
+
 .studio-table[data-held] tr > :nth-child(1) { left: var(--held-left-1); }
 .studio-table[data-held] tr > :nth-child(2) { left: var(--held-left-2); }
 .studio-table[data-held] tr > :nth-child(3) { left: var(--held-left-3); }
