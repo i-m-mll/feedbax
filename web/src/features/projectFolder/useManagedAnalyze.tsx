@@ -515,8 +515,11 @@ export function useManagedAnalyze({
       : element === selected ? fieldProblem(authoredPointer(['inputs', role])) : undefined;
   const selectedCommands = selected && (operation || figure || table) ? elementCommands(selected)
     : chosenElements.length ? [splitCommand(chosenElements)] : [];
+  /** A field the inspector draws, or a part of a parameter, which the parameter's field draws on that part. */
+  const drawn = (field: string) => drawnFields.has(field) ||
+    (definition?.param_schema ?? []).some(({ name }) => field.startsWith(authoredPointer(['params', name]) + '/'));
   /** The selected element's Problems that are not drawn on one of its fields. */
-  const selectedProblems = elementProblems.filter((item) => !drawnFields.has(placedField(item) ?? ''));
+  const selectedProblems = elementProblems.filter((item) => !drawn(placedField(item) ?? ''));
   const selectedElement = selected ? planned.get(selected) : undefined;
   const mapped = selectedElement && selectedElement.requests.length > 1;
   const chosenMember = chosenRequest?.scope === scope && chosenRequest.element === selected ? chosenRequest.member : undefined;
@@ -626,6 +629,7 @@ export function useManagedAnalyze({
           return kind ? settingChoiceField({
             id: schema.name, label: humanizeLabel(schema.name), kind, several: schema.type === 'array', value, change,
             choices: catalog?.choices?.[selected]?.[schema.name], schema: { property: declared, root },
+            reason: (part) => fieldProblem(authoredPointer(['params', schema.name, ...part])),
           }) : fromParamSchema(schema, value, change);
         }}
         changed={(path) => changedAt(['operations', selected, 'params', ...path])}

@@ -1,5 +1,5 @@
 import type { JsonValue, OperationDefinition, StudioSettingChoices } from '@/generated/studioContracts';
-import { studioName } from '@/components/activity/studioVocabulary';
+import { studioName, studioReason } from '@/components/activity/studioVocabulary';
 import type { FieldModel, FieldOption } from '../fieldModel';
 import { setPartDraft, type PartDraft } from '../partDrafts';
 import { constOf, fromJsonSchema, resolve, unionOf, type Schema } from './jsonSchema';
@@ -22,12 +22,14 @@ export interface SettingSchema {
  * states or signals of its Model, offered only the Service's choices under their labels; `several` when the setting
  * holds a list of them. A setting whose input is not bound or planned offers none.
  */
-export function settingChoiceField({ id, label, kind, several, choices, schema, value, change }: {
+export function settingChoiceField({ id, label, kind, several, choices, schema, value, change, reason }: {
   id: string; label: string; kind: SettingChoiceKind; several: boolean; choices: StudioSettingChoices | undefined;
   schema: SettingSchema; value: JsonValue | undefined; change?: RawChange;
+  /** The Problem of a part of the setting's value, at its path within the value. */
+  reason?: (part: readonly string[]) => string | undefined;
 }): FieldModel {
   if (kind === 'coordinate_value') {
-    return coordinateValueField(id, label, choices?.kind === 'coordinate_value' ? choices : undefined, schema, value, change);
+    return coordinateValueField(id, label, choices?.kind === 'coordinate_value' ? choices : undefined, schema, value, change, reason);
   }
   if (kind === 'coordinate_values') {
     const values = choices?.kind === 'coordinate_values' && choices.values.kind === 'listed' ? choices.values.values : [];
@@ -35,6 +37,13 @@ export function settingChoiceField({ id, label, kind, several, choices, schema, 
   }
   const offered = choices && 'choices' in choices ? options(choices.choices) : [];
   return rawField({ id, label, value, change, type: { kind: several ? 'choices' : 'choice', options: offered } });
+}
+
+/** Numbers typed as a list, separated by commas or spaces; none when any is not a number or none is typed. */
+function typedNumbers(text: string): number[] | undefined {
+  const parts = text.split(/[\s,]+/).filter(Boolean);
+  const numbers = parts.map(Number);
+  return parts.length && numbers.every(Number.isFinite) ? numbers : undefined;
 }
 
 type ValueChoices = Extract<StudioSettingChoices, { kind: 'coordinate_value' }>;
@@ -49,7 +58,8 @@ const propertiesOf = (schema: Schema) => isRecord(schema.properties) ? schema.pr
  * A newly chosen class starts from the held coordinate and values where it has them, else from the first offered.
  */
 function coordinateValueField(id: string, label: string, choices: ValueChoices | undefined, schema: SettingSchema,
-  value: JsonValue | undefined, change: RawChange | undefined): FieldModel {
+  value: JsonValue | undefined, change: RawChange | undefined,
+  reason?: (part: readonly string[]) => string | undefined): FieldModel {
   const declared = resolve(schema.property, schema.root);
   const union = unionOf(declared, schema.root);
   const current: Held = isRecord(value) ? value : {};
@@ -62,7 +72,9 @@ function coordinateValueField(id: string, label: string, choices: ValueChoices |
     const values = valuesOf(shown);
     const paired = Object.keys(propertiesOf(member)).some((key) => key === 'value' || key === 'values');
     const write = (next: Held) => { setPartDraft(id, undefined); return change!({ ...current, ...next }); };
-    return Object.entries(propertiesOf(member)).flatMap(([key, nested]): FieldModel[] => {
+    return Object.entries(propertiesOf(member)).flatMap(([key, nested]): FieldModel[] =>
+      partFor(key, nested).map((field) => ({ ...field, reason: reason?.([key]) ?? field.reason })));
+    function partFor(key: string, nested: JsonValue): FieldModel[] {
       if (union?.name === key) return [];
       if (key === 'coordinate') {
         return [rawField({
@@ -75,9 +87,21 @@ function coordinateValueField(id: string, label: string, choices: ValueChoices |
       }
       if (key === 'value' || key === 'values') {
         const several = key === 'values';
+        const held = drafted ? undefined : current[key];
+        const label = studioName(several ? 'values' : 'value');
+        const put = (next: JsonValue) => write({ coordinate: shown ?? null, [key]: next });
+        if (several && values?.kind === 'at_run' && values.numeric) {
+          const field = rawField({
+            id: `${id}.${key}`, label, value: held, type: { kind: 'string' },
+            change: change && ((text) => {
+              const numbers = typedNumbers(String(text));
+              return numbers ? put(numbers) : studioReason('takesNumber', label);
+            }),
+          });
+          return [{ ...field, text: Array.isArray(held) ? held.join(', ') : '' }];
+        }
         return [rawField({
-          id: `${id}.${key}`, label: studioName(several ? 'values' : 'value'), value: drafted ? undefined : current[key],
-          change: values && change && ((next) => write({ coordinate: shown ?? null, [key]: next })),
+          id: `${id}.${key}`, label, value: held, change: values && change && put,
           type: values?.kind === 'listed' ? { kind: several ? 'choices' : 'choice', options: options(values.values) }
             : values?.numeric && !several ? { kind: 'number' } : { kind: 'choice', options: [] },
         })];
@@ -86,7 +110,7 @@ function coordinateValueField(id: string, label: string, choices: ValueChoices |
         root: schema.root, write: change && ((_, next) => write({ [key]: next })),
       });
       return [{ ...field, id: `${id}.${key}` }];
-    });
+    }
   };
 
   if (!union?.name) {

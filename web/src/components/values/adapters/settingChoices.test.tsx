@@ -45,10 +45,10 @@ const selection = {
   } },
 };
 
-function selectionField(value: JsonValue) {
+function selectionField(value: JsonValue, reason?: (part: readonly string[]) => string | undefined) {
   const written: JsonValue[] = [];
   const model = settingChoiceField({ id: 'selection', label: 'Selection', kind: 'coordinate_value', several: false, choices: baseline,
-    value, schema: selection, change: (next) => { written.push(next); } });
+    value, schema: selection, reason, change: (next) => { written.push(next); } });
   return { model, written, part: (id: string) => model.parts!.find((part) => part.id === `selection.${id}`)! };
 }
 
@@ -109,4 +109,21 @@ test('a selection switched to another class is complete, and a range bound keeps
   await range.part('minimum').commit!({ kind: 'text', text: '0.5' });
   await range.model.commit!({ kind: 'set', value: 'position' });
   expect(range.written).toEqual([{ kind: 'range', coordinate: 'draw', minimum: 0.5 }, { kind: 'position' }]);
+});
+
+// Catches run-time coordinate values that cannot be typed when numeric, that write text or a refused entry, or that
+// invite a typed id when the coordinate is not numeric.
+test('values of a coordinate known only at run are typed as numbers when numeric and offered nothing otherwise', async () => {
+  const typed = selectionField({ kind: 'values', coordinate: 'draw', values: [1] });
+  expect(await typed.part('values').commit!({ kind: 'text', text: '0.5, x' })).toBeTruthy();
+  await typed.part('values').commit!({ kind: 'text', text: '0.5, 2' });
+  expect(typed.written).toEqual([{ kind: 'values', coordinate: 'draw', values: [0.5, 2] }]);
+  expect(selectionField({ kind: 'values', coordinate: 'entry', values: ['a'] }).part('values').type).toEqual({ kind: 'choice', options: [] });
+});
+
+// Catches a Problem about one part of a selection that is drawn on another part, or on none.
+test('a Problem about a part of a selection is drawn on that part', () => {
+  const { part } = selectionField({ kind: 'range', coordinate: 'load' },
+    (path) => path.join('/') === 'coordinate' ? 'Not numeric' : undefined);
+  expect([part('coordinate').reason, part('minimum').reason]).toEqual(['Not numeric', undefined]);
 });
