@@ -234,7 +234,7 @@ def test_live_evaluate_fresh_points_and_paired_driver_windows(
             assert len(set(hashes)) == 36
             times = events(host, plan.project_id, producer, "qualification_point_window")
             assert [point["update"] for point in times] == list(range(1, 37))
-            output = jobs.read_evaluation_result(project=plan.project_id, store=plan.store_path, job_id=evaluation)
+            output = jobs.read_evaluation_result(store=plan.store_path, job_id=evaluation)
             with output.open_states() as dataset:
                 assert dataset.data("update").tolist() == list(range(1, 37))
             result |= {

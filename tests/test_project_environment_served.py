@@ -20,6 +20,7 @@ from feedbax.host import HostClient
 from feedbax.host.io import OWNER_ENV
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.evidence import read_result_provenance
 from feedbax.project_folder import ProjectFolderLocation
 from tests.support.environment_project import (
     COMPONENT, OPERATION, PACKAGE_SOURCE, analysis_step, environment_project, trained_project,
@@ -128,7 +129,8 @@ def test_studio_opened_on_a_uv_project_runs_its_package(tmp_path):
         view = SuccessView(store)
         receipts = [view.read_attempt(job["id"]).receipt for job in jobs if job["state"] == "succeeded"]
         assert "environment-fixture" in {receipt.provider.distribution for receipt in receipts if receipt.provider}
-        locks = {receipt.provenance.lock_sha256 for receipt in receipts if receipt.provenance}
+        locks = {provenance.lock_sha256 for receipt in receipts
+                 if (provenance := read_result_provenance(view.store, receipt)) is not None}
         assert locks == {lock}, "results were recorded against another environment's lock"
         assert not list(home.rglob("*.feedbax")), "opening the project copied it under the home"
 

@@ -94,8 +94,7 @@ class CheckpointEvidenceRoot(ReferenceValue):
 type ExecutionEvidenceRef = ContentObjectRef | CheckpointEvidenceRoot
 
 
-class CodeTrace(ReferenceValue):
-    sources: tuple[SourceSnapshot, ...]
+class CodeObservation(ReferenceValue):
     registry: tuple[RegistryBinding, ...]
     files: tuple[FileSnapshot, ...]
     environment: dict[Name, Name]
@@ -106,10 +105,18 @@ class CodeTrace(ReferenceValue):
     computation_unavailable: ComputationUnavailable | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
-    def _computation_proof_shape(self) -> CodeTrace:
+    def _computation_proof_shape(self) -> CodeObservation:
         if self.computation is not None and self.computation_unavailable is not None:
             raise ValueError("A computation has either a captured proof or a reason it is unavailable")
         return self
+
+
+class CodeTrace(CodeObservation):
+    sources: tuple[SourceSnapshot, ...]
+
+
+class StoredCodeTrace(CodeObservation):
+    sources: ContentObjectRef | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class AttemptProvenance(ReferenceValue):
@@ -127,17 +134,24 @@ class AttemptProvenance(ReferenceValue):
         return self
 
 
-class ReceiptEvidence(ReferenceValue):
+class AttemptEvidence(ReferenceValue):
     attempt: Name
-    trace: CodeTrace
     provenance: AttemptProvenance
+
+
+class ReceiptEvidence(AttemptEvidence):
+    trace: CodeTrace
+
+
+class StoredReceiptEvidence(AttemptEvidence):
+    trace: StoredCodeTrace
 
 
 class ObservationGeneration(ReferenceValue):
     attempt: Name
     index: NonNegativeInt
     previous: ContentObjectRef | None = Field(default=None, exclude_if=lambda value: value is None)
-    sources: tuple[SourceSnapshot, ...] = Field(default=(), exclude_if=lambda value: not value)
+    sources: ContentObjectRef | None = Field(default=None, exclude_if=lambda value: value is None)
     registry: tuple[RegistryBinding, ...] | None = Field(default=None, exclude_if=lambda value: value is None)
     files: tuple[FileSnapshot, ...] | None = Field(default=None, exclude_if=lambda value: value is None)
     environment: dict[Name, Name] | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -151,8 +165,6 @@ class ObservationGeneration(ReferenceValue):
             raise ValueError("An initial observation generation requires complete evidence")
         if self.previous is not None and (self.index == 0 or not self.sources and all(value is None for value in fields)):
             raise ValueError("A successor observation generation requires actual changes")
-        if len({item.path for item in self.sources}) != len(self.sources):
-            raise ValueError("An observation generation names a source more than once")
         return self
 
 

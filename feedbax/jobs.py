@@ -91,6 +91,7 @@ from feedbax.host.records import DeferredReuse, JobsSnapshot, TerminalReuse
 from feedbax.orchestration.session import SessionError
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.evidence import read_result_provenance
 from feedbax.persistence.store_damage import inspect_without_recording
 from feedbax.application.bundle import ApplicationRegistryBundle
 from feedbax.validity.admission import QUICK_RECEIPT_DURATION, validity_reason
@@ -448,7 +449,7 @@ class PlanJobReader:
                 if ref is not None:
                     try:
                         published = PublishedSuccess(ref, store_success or success_view.read_receipt(ref))
-                        provenance = published.receipt.provenance
+                        provenance = read_result_provenance(success_view.store, published.receipt)
                         validity = observer.inspect(
                             success_view, published, checkpoint_differences=_checkpoint_differences(snapshot, job["id"]),
                         ).decision
@@ -2610,7 +2611,7 @@ def _retained_plan_attempt(
             light_success=success if _is_light_request(request) else None,
             train_request=success.request if clock is not None else None,
             collected_evaluate=evaluation is not None,
-            validity=validity, provenance=success.provenance, request_id=request,
+            validity=validity, provenance=read_result_provenance(view.store, success), request_id=request,
             trials=evaluation.trials if evaluation is not None else (),
             loaded_model=evaluation.loaded_model if evaluation is not None else None,
             model_origin=evaluation.model_origin if evaluation is not None else None,

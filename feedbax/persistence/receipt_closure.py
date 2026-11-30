@@ -22,7 +22,7 @@ from feedbax.persistence.checkpoint_publication import checkpoint_model_objects
 from feedbax.persistence.metric_exclusion import exclusion_objects
 from feedbax.persistence.receipt_content import ClosureVisitors, continuation_objects, success_content_objects, tree_objects
 from feedbax.contracts.code_validity import CheckpointEvidenceRoot
-from feedbax.persistence.evidence import checkpoint_evidence_objects, evidence_objects
+from feedbax.persistence.evidence import execution_evidence_objects, receipt_evidence_objects
 
 
 @dataclass(frozen=True)
@@ -74,8 +74,7 @@ class ReceiptClosure:
         """Resolve evidence owned by the result, independent of previously read inputs."""
         receipt = self.receipt_at(ref)
         objects = [ref, receipt.request.object, *receipt.request.documents]
-        if receipt.trace is not None:
-            objects.extend(evidence_objects(self.store, receipt.trace))
+        objects.extend(receipt_evidence_objects(self.store, receipt))
         if receipt.evaluation_manifest is not None:
             objects.append(receipt.evaluation_manifest)
         for group in receipt.products.values():
@@ -116,7 +115,7 @@ class ReceiptClosure:
             if isinstance(root, ReceiptRoot):
                 pending.append((root, None))
             elif isinstance(root, CheckpointEvidenceRoot):
-                for ref in checkpoint_evidence_objects(self.store, root):
+                for ref in execution_evidence_objects(self.store, root):
                     add(ref)
             elif isinstance(root, ContentObjectRef):
                 add(root)
@@ -176,9 +175,8 @@ class ReceiptClosure:
             visited.add(key)
             for ref in (receipt.request.object, *receipt.request.documents):
                 add(ref)
-            if receipt.trace is not None:
-                for ref in evidence_objects(self.store, receipt.trace):
-                    add(ref)
+            for ref in receipt_evidence_objects(self.store, receipt):
+                add(ref)
             decoded = self._request_at(root.receipt, receipt)
             if receipt.evaluation_manifest is not None:
                 add(receipt.evaluation_manifest)

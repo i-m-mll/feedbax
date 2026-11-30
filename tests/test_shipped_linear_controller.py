@@ -152,7 +152,7 @@ def test_shipped_synthesize_then_evaluate_attains_the_riccati_cost(host, tmp_pat
 
     synthesis, = _run(folders, jobs, host, plan, _SYNTHESIS)
     evaluate, = _run(folders, jobs, host, plan, _EVALUATE)
-    result = jobs.read_evaluation_result(project=plan.project_id, store=plan.store_path, job_id=evaluate)
+    result = jobs.read_evaluation_result(store=plan.store_path, job_id=evaluate)
     origin = result._manifest().model_origin
     assert isinstance(origin, SynthesizedModelOrigin) and origin.job_id == synthesis
     assert origin.key.step == _SYNTHESIS.step
@@ -277,7 +277,7 @@ def test_trained_matrix_gains_publish_checkpoints_and_replay_exact_best(host, tm
     assert receipts[0].receipt.request == receipts[-1].receipt.request
     attempts = _run(folders, jobs, host, plan, *evaluate_keys)
     for key, evaluate in zip(evaluate_keys, attempts, strict=True):
-        result = jobs.read_evaluation_result(project=plan.project_id, store=plan.store_path, job_id=evaluate)
+        result = jobs.read_evaluation_result(store=plan.store_path, job_id=evaluate)
         with result.open_states() as data:
             expected = np.asarray(data.data("/v1/model/state/plant/vector", (0, 0)))[..., 1:3]
         bound = result._subject_input
