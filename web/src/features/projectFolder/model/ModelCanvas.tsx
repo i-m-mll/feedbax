@@ -232,17 +232,21 @@ const Card = memo(function Card({ id, data }: NodeProps<ModelCard>) {
             else if (!data.canPick && port.direction === 'output') data.keyboardConnect(port);
             else if (!data.canPick) data.onPort(port);
           }} data-physical={physical} />
-        {!data.collapsed && <span data-port-name>{port.name}</span>}
-        {!data.collapsed && typeName && <span className="studio-model-port-type">{typeName}</span>}
-        {addTerm && <Button variant="bare" size="mark" className="studio-model-port-term nodrag nopan"
-          aria-label={studioAccessibleName('addTerm', port.name)} {...appTip(studioName('addTerm'))}
-          onClick={(event) => { event.stopPropagation(); addTerm(event.currentTarget.getBoundingClientRect()); }}>+</Button>}
-        {!data.collapsed && (port.mark || added) && <span role="img" aria-label={studioName(port.mark ?? 'objective')}
-          className="studio-model-port-mark" data-added={added || undefined}
-          onAnimationEnd={added ? data.endTermAdded : undefined}
-          {...appTip(studioName(port.mark ?? 'objective'))}>{portMarks[port.mark ?? 'objective']}</span>}
-        {!data.collapsed && problem && <FieldProblem reason={problem} />}
-        {!data.collapsed && change && <ChangeMark className="nodrag nopan" {...change} />}
+        {!data.collapsed && <span className="studio-model-port-line">
+          <span data-port-name>{port.name}</span>
+          {(port.mark || added) && <span role="img" aria-label={studioName(port.mark ?? 'objective')}
+            className="studio-model-port-mark" data-added={added || undefined}
+            onAnimationEnd={added ? data.endTermAdded : undefined}
+            {...appTip(studioName(port.mark ?? 'objective'))}>{portMarks[port.mark ?? 'objective']}</span>}
+          {problem && <FieldProblem reason={problem} />}
+          {change && <ChangeMark className="nodrag nopan" {...change} />}
+          {(typeName || addTerm) && <span className="studio-model-port-hover">
+            {typeName && <span className="studio-model-port-type">{typeName}</span>}
+            {addTerm && <Button variant="bare" size="mark" className="studio-model-port-term nodrag nopan"
+              aria-label={studioAccessibleName('addTerm', port.name)} {...appTip(studioName('addTerm'))}
+              onClick={(event) => { event.stopPropagation(); addTerm(event.currentTarget.getBoundingClientRect()); }}>+</Button>}
+          </span>}
+        </span>}
         {!data.collapsed && reason && verdict === 'refused' && <span className="studio-model-port-reason" role="status">{reason}</span>}
       </div>;
     })}
