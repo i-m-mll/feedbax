@@ -169,12 +169,7 @@ class BrowserBackends:
         records = map(launcher.BrowserBackendRecord.read, sorted(self.records.glob("*.json")))
         self.saved = {record.root: record for record in records}
 
-    def restore(self, selected: Path | None, port: int, backend_port: int) -> str:
-        if selected is not None:
-            ProjectFolderLocation.selected(selected).verify_declaration()
-        runtime = backend_runtime(selected)
-        if isinstance(runtime, str):
-            raise SystemExit(runtime)
+    def restore(self, selected: Path | None, runtime: Runtime, port: int, backend_port: int) -> str:
         primary = self.start(runtime, (port, backend_port))
         address = (
             self.open(selected, listed=True, running=primary) if selected is not None else f"http://{HOST}:{primary.record.port}/"
@@ -406,6 +401,14 @@ def claim_test_home(home: Path, paths: AppPaths, args: argparse.Namespace, scope
 
 
 def serve(home: Path, args: argparse.Namespace, scope: ExitStack, backend_app: str) -> int:
+    if args.project is not None:
+        try:
+            ProjectFolderLocation.selected(args.project).verify_declaration()
+        except (OSError, ValueError) as error:
+            raise SystemExit(str(error)) from error
+    runtime = backend_runtime(args.project)
+    if isinstance(runtime, str):
+        raise SystemExit(runtime)
     paths = AppPaths.resolve(instance_root=home)
     port = args.port or (3009 if args.preview or args.preview_from else 3008)
     backend_port = args.backend_port or (0 if args.preview or args.preview_from else port + 5000)
@@ -445,7 +448,7 @@ def serve(home: Path, args: argparse.Namespace, scope: ExitStack, backend_app: s
     backends = BrowserBackends(paths, frontend, backend_app, channel)
     folders.backends = backends
     scope.callback(backends.supervisor.close)
-    location = backends.restore(args.project, port, backend_port)
+    location = backends.restore(args.project, runtime, port, backend_port)
     print(f"Studio: {location}", flush=True)
     return backends.wait()
 
