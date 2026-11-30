@@ -4,8 +4,10 @@ import json
 import resource
 import subprocess
 import sys
+from collections import Counter
 from copy import deepcopy
 from dataclasses import replace
+from functools import wraps
 
 import jax
 import numpy as np
@@ -17,6 +19,7 @@ from feedbax.builtins.linear_operations import (
     InducedGainParameters, LinearizeParameters, TrialGainParameters, induced_gain, linearize, trial_gain,
 )
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
+from feedbax.contracts.objective_document import StoredObjectiveDocument
 from feedbax.contracts.project import Project
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
 from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID, StoredTaskDocument
@@ -97,11 +100,11 @@ def _task(members, *, steps=3):
     return StoredTaskDocument.model_validate(document)
 
 
-def _pair(model, task):
+def _pair(model, task, *, objective=None):
     bundle = load_application().bundle
     paired = compile_trial_execution(
         model.lower(bundle.components).with_keyed_root_ports(), task.lower(),
-        bundle.components, bundle.expression_functions, python_tasks=bundle.python_tasks,
+        bundle.components, bundle.expression_functions, python_tasks=bundle.python_tasks, objective=objective,
     )
     assert isinstance(paired, PreparedTrialExecution), paired
     return paired
@@ -374,3 +377,39 @@ def test_saved_trial_gain_returns_one_gain_per_task_member_in_studio(host, tmp_p
         gains = client.get(f"{product}/values", params={"field": "gamma"}).json()["values"]
         assert members == ["repeat-0", "repeat-1", "repeat-2"]
         assert len(set(gains)) == 3 and min(gains) > 0
+
+
+def test_quadratic_kernels_trace_once_and_use_each_trials_draws(monkeypatch):
+    objective = StoredObjectiveDocument.model_validate({
+        "id": "weighted-output",
+        "terms": {"response": {
+            "measure": "sqnorm(outputs.response)", "weight": "command", "reduction": "sum",
+        }},
+    }).lower()
+    watched = {"differentiate", "transition", "coverage", "score", "half_blocks"}
+    traced = Counter()
+    jit = jax.jit
+
+    def count_jit(function, *args, **kwargs):
+        if function.__module__ == "feedbax.linear" and function.__name__ in watched:
+            @wraps(function)
+            def trace(*values, **names):
+                traced[function.__name__] += 1
+                return function(*values, **names)
+            return jit(trace, *args, **kwargs)
+        return jit(function, *args, **kwargs)
+
+    with jax.enable_x64(True):
+        pair = _pair(_model(), _task(4), objective=objective)
+        sampled = sample_operation_task(pair, seed=38)
+        graph = pair.executable.graph
+        retained, _, _ = pair.execution.execute_batch(graph, sampled.trials, sampled.keys)
+        response, = retained.values()
+        expected = 2 * np.max(np.sqrt(response), axis=(1, 2)) * np.sqrt(sampled.trials.variables["command"])
+        with monkeypatch.context() as patch:
+            patch.setattr(jax, "jit", count_jit)
+            product = trial_gain(graph, sampled, TrialGainParameters(inputs=(_DRIVE,), outputs=("objective",), noise="realised"))
+
+    assert len(np.unique(expected)) == len(sampled.ids)
+    np.testing.assert_allclose(product.data("gamma"), expected, rtol=1e-12, atol=0)
+    assert traced == Counter(dict.fromkeys(watched, 1))

@@ -198,12 +198,14 @@ class ObjectiveExecutor(eqx.Module):
         values = self._member_values(retained, trial, run_key, trial_key)
         return sum((_contribution(term) for term in values.values()), jnp.asarray(0.0))
 
+    def trial_term_coverage(self, retained, trial: Trial, run_key, trial_key) -> tuple[jax.Array, ...]:
+        """Return coverage of the authored Objective members in evaluation order."""
+        return tuple(value.covered for value in self._member_values(retained, trial, run_key, trial_key).values())
+
     def uncovered_terms(self, retained, trial: Trial, run_key, trial_key) -> tuple[str, ...]:
         """Name each authored member absent from the loss for one materialized trial."""
-        return tuple(
-            term for term, value in self._member_values(retained, trial, run_key, trial_key).items()
-            if not bool(value.covered)
-        )
+        coverage = self.trial_term_coverage(retained, trial, run_key, trial_key)
+        return tuple(term for term, covered in zip(self.report_keys, coverage, strict=True) if not bool(covered))
 
     def _member_values(self, retained, trial, run_key, trial_key, *, parameters=None) -> dict[str, TermValue]:
         return {
