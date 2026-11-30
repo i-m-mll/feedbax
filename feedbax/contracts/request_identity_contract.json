@@ -1542,6 +1542,9 @@
     },
     "feedbax.contracts.request_specs.ReportRequestSpec": {
       "document": {},
+      "figure_axis_names": {
+        "absent": {}
+      },
       "numerical_settings": {
         "absent": {}
       }

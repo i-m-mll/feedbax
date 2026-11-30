@@ -62,7 +62,7 @@ from feedbax.contracts.artifact_custody import (
     ContentTreeRef,
     ImmutableArtifactBlobProviderSpec,
 )
-from feedbax.contracts.base import ArtifactRef, default_manifest_root
+from feedbax.contracts.base import ArtifactRef, default_manifest_root, diagnostic_detail
 from feedbax.contracts.canonical_json import canonical_json_v1_bytes, canonical_json_v2_bytes
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.persistence._store_metadata import sync_directory, write_store_metadata
@@ -1899,7 +1899,7 @@ def open_immutable_artifact_blob_provider(
                 "current_version="
                 f"{IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_VERSION!r}, "
                 f"kind={IMMUTABLE_ARTIFACT_BLOB_PROVIDER_KIND!r}, "
-                f"storage_backend={IMMUTABLE_ARTIFACT_BLOB_STORAGE_BACKEND!r}: {exc}"
+                f"storage_backend={IMMUTABLE_ARTIFACT_BLOB_STORAGE_BACKEND!r}: {diagnostic_detail(exc)}"
             ) from exc
     else:
         raise ArtifactBlobReferenceError(

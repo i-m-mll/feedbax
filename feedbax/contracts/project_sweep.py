@@ -12,7 +12,7 @@ from typing import Annotated, Literal, TypeVar
 
 from pydantic import AfterValidator, Field, JsonValue, PrivateAttr, model_validator
 
-from feedbax.contracts.base import StrictModel, sha256_bytes
+from feedbax.contracts.base import StrictModel, diagnostic_detail, sha256_bytes
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.combinations import (
     DEFAULT_COMBINATION_LIMIT, Dimension, cross_dimension, select_combinations, zip_dimension,
@@ -1067,7 +1067,7 @@ def _choices(
         raise
     except (ValueError, OverflowError, TypeError) as error:
         raise SweepExpansionError(
-            SweepExpansionCode.INVALID_GENERATION, path, str(error), target=target,
+            SweepExpansionCode.INVALID_GENERATION, path, diagnostic_detail(error), target=target,
         ) from error
     if len({choice.key for choice in choices}) != len(choices):
         raise SweepExpansionError(

@@ -11,39 +11,54 @@ import { tabTo } from './fixtures/studioKeyboard';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
-test('opens a readable project beside a malformed project folder', async ({ page, request, studio }, info) => {
-  const { snapshot, configuration } = await seedManagedProject(request, []);
-  const projectId = snapshot.project_id;
-  const projects = join(studio.home, 'state', 'web', 'projects');
-  const brokenFolder = await mkdtemp(join(projects, 'malformed-project-'));
-  const brokenId = basename(brokenFolder);
-  const declaration = brokenId + '.feedbax';
-  await writeFile(join(brokenFolder, declaration), '{', { flag: 'wx' });
+const rejectedDeclarations = [
+  { name: 'invalid JSON', content: '{', field: 'Expecting property name enclosed in double quotes' },
+  {
+    name: 'invalid Store field',
+    content: JSON.stringify({ schema_version: 'feedbax.project.v1', store: ['an invalid Store value'] }),
+    field: 'store:',
+    hidden: 'an invalid Store value',
+  },
+];
+for (const malformed of rejectedDeclarations) {
+  test(`opens a readable project beside a malformed project folder (${malformed.name})`, async ({ page, request, studio }) => {
+    const { snapshot, configuration } = await seedManagedProject(request, []);
+    const projectId = snapshot.project_id;
+    const projects = join(studio.home, 'state', 'web', 'projects');
+    const brokenFolder = await mkdtemp(join(projects, 'malformed-project-'));
+    const brokenId = basename(brokenFolder);
+    const declaration = brokenId + '.feedbax';
+    await writeFile(join(brokenFolder, declaration), malformed.content, { flag: 'wx' });
 
-  async function open(id: string) {
-    const opened = page.waitForResponse((response) => response.request().method() === 'GET'
-      && new URL(response.url()).pathname === `/api/projects/${encodeURIComponent(id)}/open`);
-    await page.goto(`/?project=${encodeURIComponent(id)}`);
-    return opened;
-  }
+    async function open(id: string) {
+      const opened = page.waitForResponse((response) => response.request().method() === 'GET'
+        && new URL(response.url()).pathname === `/api/projects/${encodeURIComponent(id)}/open`);
+      await page.goto(`/?project=${encodeURIComponent(id)}`);
+      return opened;
+    }
 
-  const heading = page.getByRole('heading', { name: configuration.project, exact: true, level: 1 });
-  expect((await open(projectId)).status()).toBe(200);
-  await expect(heading).toBeVisible();
+    const heading = page.getByRole('heading', { name: configuration.project, exact: true, level: 1 });
+    expect((await open(projectId)).status()).toBe(200);
+    await expect(heading).toBeVisible();
 
-  const refused = await open(brokenId);
-  expect(refused.status()).toBe(422);
-  const { detail } = await refused.json() as { detail: string };
-  expect(detail).toContain(declaration);
-  expect(detail).toContain('Expecting property name enclosed in double quotes');
-  const alert = page.getByRole('alert');
-  await expect(alert).toBeVisible();
-  await expect(alert).toHaveText(detail);
+    const refused = await open(brokenId);
+    expect(refused.status()).toBe(422);
+    const { detail } = await refused.json() as { detail: string };
+    expect(detail).toContain(declaration);
+    expect(detail).toContain(malformed.field);
+    if (malformed.hidden) {
+      expect(detail).not.toContain(malformed.hidden);
+      expect(detail).not.toContain('https://');
+    }
+    const alert = page.getByRole('alert');
+    await expect(alert).toBeVisible();
+    await expect(alert).toHaveText(detail);
 
-  expect((await open(projectId)).status()).toBe(200);
-  await expect(heading).toBeVisible();
-  await expect(alert.filter({ hasText: detail })).toHaveCount(0);
-});
+    expect((await open(projectId)).status()).toBe(200);
+    await expect(heading).toBeVisible();
+    await expect(alert.filter({ hasText: detail })).toHaveCount(0);
+  });
+}
 
 test('a failed Task read retries in its slot without disturbing Runs', async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));

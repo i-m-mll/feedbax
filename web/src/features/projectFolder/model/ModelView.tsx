@@ -1,7 +1,7 @@
 import { holdsMissing, joinText, plainText, referentName, Shown, type ShownText } from '@/components/ui/ShownText';
 import { useQueries, useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { MarkerType, type OnConnectStart } from '@xyflow/react';
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { useStore } from 'zustand';
 import { componentsQuery } from '@/api/components';
 import {
@@ -10,7 +10,7 @@ import {
 import { ApiRequestError, isRefusal } from '@/api/request';
 import { shownError } from '@/api/shownErrors';
 import { StudioRegion, studioReadState } from '@/components/activity/StudioRegion';
-import { evaluateOrigin, studioAccessibleName, studioFormat, studioName, studioReason } from '@/components/activity/studioVocabulary';
+import { evaluateOrigin, studioAccessibleName, studioFormat, studioFormatParts, studioName, studioReason } from '@/components/activity/studioVocabulary';
 import { HelpText } from '@/help/HelpText';
 import { declarationHelpId } from '@/help/studioHelp';
 import { baseChain, baseOf, documentPayload } from '../documentPayload';
@@ -87,10 +87,9 @@ type Props = {
   /** Whether the Model's topology can be edited; an edit made while the workspace saves or loads runs when it settles. */
   topologyApplies: boolean;
   /**
-   * Set when the Model is not the shown step's to edit, which the view's header then says of what it cannot edit:
-   * `editedIn` names the step whose Model it is, when one is.
+   * Set when the Model's structure cannot be edited from the selection, with why, which the view's header says.
    */
-  readOnly?: { editedIn?: string };
+  readOnly?: ModelReadOnly;
   /** Whether the Model's fields can be edited; an edit made while the workspace saves runs when it settles. */
   fieldEditable: boolean;
   fieldChosenSteps?: ReadonlySet<string>;
@@ -241,6 +240,14 @@ function LeafChoices({ entries, query, choose, disabled }: {
       onClick={() => choose(entry)}>{entry.name}</Button>)}
   </section>)}</>;
 }
+
+/**
+ * Why the Model's structure cannot be edited: it is the Model of `step`, which selects it (no step when none edits it);
+ * or an edit would leave out `left`, steps that use the Model but are taken out of the edit, which `restore` puts back.
+ */
+export type ModelReadOnly =
+  | { readonly kind: 'editedIn'; readonly step?: { readonly label: string; select(): void } }
+  | { readonly kind: 'leavesOut'; readonly left: readonly string[]; restore(): void };
 
 export function useStoredModelView({ model, saved, editor, elements: state, active, readOnly, topologyApplies, fieldEditable, fieldChosenSteps, planCurrent, fieldRows, fieldAxes, selectedSweepValues, confirmRunRemoval, askStore, evaluate, problem, problems, projectionRun, relate, path, setPath, sections, openProblems, sourceNaming, trial }: Props) {
   const selected = useModelSelection(state, model?.id);
@@ -1815,9 +1822,18 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
           onClick={() => go(currentPath.slice(0, index + 1))}>› {name}</Button>)}
       </nav>}
       {readOnly && !editTopology && <span className="min-w-0 truncate text-sm text-shell-muted" data-model-read-only>
-        {readOnly.editedIn
-          ? studioFormat(canEditField ? 'structureReadOnlyIn' : 'readOnlyIn', { step: readOnly.editedIn })
-          : studioFormat(canEditField ? 'structureReadOnly' : 'readOnly')}
+        {readOnly.kind === 'leavesOut'
+          ? studioFormatParts('structureReadOnlyLeavesOut', {
+            step: <Button variant="bare" size="content" className="hover:underline" onClick={readOnly.restore}>
+              {readOnly.left.length === 1 ? readOnly.left[0] : studioFormat('stepCount', { count: readOnly.left.length })}
+            </Button>,
+          }).map((part, index) => <Fragment key={index}>{part}</Fragment>)
+          : readOnly.step
+            ? studioFormatParts(canEditField ? 'structureReadOnlyIn' : 'readOnlyIn', {
+              step: <Button variant="bare" size="content" className="hover:underline"
+                onClick={readOnly.step.select}>{readOnly.step.label}</Button>,
+            }).map((part, index) => <Fragment key={index}>{part}</Fragment>)
+            : studioFormat(canEditField ? 'structureReadOnly' : 'readOnly')}
       </span>}
     </>,
     body: model ? <div className="flex h-full min-h-0 flex-col" onKeyDown={(event) => {
