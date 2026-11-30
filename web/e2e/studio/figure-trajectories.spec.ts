@@ -196,7 +196,7 @@ test('authors coloured hand paths and 3D hidden-state trajectories in the figure
   await page.keyboard.press('Escape');
   await expect(inspector).not.toContainText('/v1/');
   await openFigure('hands', 'Cues');
-  await expect(inspector.getByRole('tree', { name: 'Columns', exact: true }).getByRole('treeitem')).toHaveText('Cue place');
+  await expect(inspector.getByRole('tree', { name: 'Columns', exact: true }).getByRole('treeitem')).toHaveText('Cue place (m)');
   await expect(choice('Value')).toHaveText('Cue place');
   await expect(inspector).not.toContainText('/v1/');
 });

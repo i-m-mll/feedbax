@@ -8,6 +8,7 @@ import { appendManagedFiles, enter, mapStep, runProjectFixture, mapCard } from '
 import { pick, popupListbox } from './fixtures/controls';
 import { chooseStepKind, tabTo } from './fixtures/studioKeyboard';
 import { managedAnalyzeSpeedLibrary } from './fixtures/seeds/managedAnalyze';
+import { analyzeCatalog, choiceLabel } from './fixtures/serviceViews';
 import { payloadOf } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
@@ -272,16 +273,21 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@rou
   await edit(() => pick(role('Data 2'), 'Peak · Peak'));
   await addMark('Points');
   await edit(() => pick(inspector.getByRole('region', { name: 'Data field', exact: true }).getByRole('combobox'), 'Data 2'));
-  await edit(() => pick(role('X'), 'peak_at'));
-  await edit(() => pick(role('Y'), 'peak'));
+  const { position } = (await analyzeCatalog(request, path, 'analyze')).figure_outputs!.peak.peak;
+  await edit(() => pick(role('X'), choiceLabel(position, 'peak_at')));
+  const bounded = await edit(() => pick(role('Y'), choiceLabel(position, 'peak')));
   // A new points layer takes the band's bounds, which a peak has none of.
-  await expect(role('Lower')).toHaveText('lower');
+  expect(Object.values(summary(bounded).layers)[1]).toMatchObject({
+    mark: 'points', encode: { error_y: { lower: 'lower', upper: 'upper' } },
+  });
+  await expect(role('Lower')).toHaveText('Absent');
   await edit(() => pick(role('Lower'), 'None'));
   await addMark('Rule');
-  await edit(() => enter(inspector.getByRole('textbox', { name: 'At', exact: true }), '0.05'));
+  const number = (name: string) => inspector.getByRole('textbox', { name: new RegExp(`^${name}\\b.*\\bValue$`) });
+  await edit(() => enter(number('At'), '0.05'));
   await addMark('Span');
-  await edit(() => enter(inspector.getByRole('textbox', { name: 'Start', exact: true }), '0.1'));
-  const marked = await edit(() => enter(inspector.getByRole('textbox', { name: 'End', exact: true }), '0.3'));
+  await edit(() => enter(number('Start'), '0.1'));
+  const marked = await edit(() => enter(number('End'), '0.3'));
   expect(Object.values(summary(marked).layers)).toMatchObject([
     { mark: 'band' },
     { mark: 'points', encode: { x: 'peak_at', y: 'peak' } },
