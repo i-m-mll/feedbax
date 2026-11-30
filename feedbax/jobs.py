@@ -2228,6 +2228,8 @@ class JobService(PlanJobReader):
             retained = view.read_current_format(ref)
             if retained.request.id != candidate.request or view.owned_damage(retained.attempt, ref) is not None:
                 return None
+            if (evaluation := _stored_evaluation(view, retained)) is not None:
+                _evaluation_replicates(view.store, evaluation.states)
         except (OSError, KeyError, ValueError):
             return None
         job = attempts.get(retained.attempt)
@@ -2590,6 +2592,15 @@ def _retained_plan_attempt(
         if (damage := view.owned_damage(attempt, ref)) is not None:
             return PlanJobAttempt(attempt, JobStatus.CORRUPT, None, None, damage, None, request_id=request)
         evaluation = _stored_evaluation(view, success)
+        replicates = None
+        if evaluation is not None:
+            try:
+                replicates = _evaluation_replicates(view.store, evaluation.states)
+            except (OSError, ValueError) as error:
+                return PlanJobAttempt(
+                    attempt, JobStatus.CORRUPT, None, None, f"Cannot read the retained Evaluate state descriptor: {error}",
+                    None, request_id=request,
+                )
         clock = success.continuation.clock if success.continuation is not None else None
         progress = JobProgress(
             completed_updates=clock.completed_updates, total_updates=clock.completed_updates,
@@ -2615,7 +2626,7 @@ def _retained_plan_attempt(
             trials=evaluation.trials if evaluation is not None else (),
             loaded_model=evaluation.loaded_model if evaluation is not None else None,
             model_origin=evaluation.model_origin if evaluation is not None else None,
-            replicates=_evaluation_replicates(view.store, evaluation.states) if evaluation is not None else None,
+            replicates=replicates,
             target=success.target,
         )
     except KnownDamage as error:
