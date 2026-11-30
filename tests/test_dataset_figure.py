@@ -352,7 +352,7 @@ def test_figure_catalog_names_stored_bindings_for_every_mark():
     figure = FigureDocument.model_validate({
         "data": ["states"],
         "layout": [{"name": "plot", "row": 1, "col": 1}, {"name": "space", "row": 1, "col": 2}],
-        "color_scales": {"scale": {"kind": "continuous"}},
+        "color_scales": {"scale": {"kind": "continuous"}, "category": {"kind": "ordinal"}},
         "layers": [
             {"name": "curve", "mark": "line", "role": "states", "panel": "plot", "group": ["trial"],
              "encode": {"x": chosen, "y": chosen, "color": {"field": chosen, "scale": "scale"},
@@ -362,12 +362,14 @@ def test_figure_catalog_names_stored_bindings_for_every_mark():
             {"name": "band", "mark": "band", "role": "states", "panel": "plot",
              "encode": {"x": chosen, "y": chosen, "lower": chosen, "upper": chosen}},
             {"name": "points", "mark": "points", "role": "states", "panel": "plot",
-             "encode": {"x": chosen, "y": chosen, "error_y": {"lower": chosen, "upper": chosen}}},
+             "encode": {"x": chosen, "y": chosen, "color": {"field": chosen, "scale": "category"},
+                        "error_y": {"lower": chosen, "upper": chosen}}},
             {"name": "rule", "mark": "rule", "role": "states", "panel": "plot", "group": ["trial"],
              "select": {"checkpoint": {"index": 0}}, "encode": {"axis": "x", "at": chosen}},
             {"name": "span", "mark": "span", "role": "states", "panel": "plot", "group": ["trial"],
              "select": {"checkpoint": {"index": 1}}, "encode": {"axis": "x", "start": chosen, "end": chosen}},
-            {"name": "constant", "mark": "rule", "role": "states", "panel": "plot", "encode": {"axis": "x", "at": 2}},
+            {"name": "constant", "mark": "rule", "role": "states", "panel": "plot",
+             "select": {"condition": "future-condition"}, "encode": {"axis": "x", "at": 2}},
         ],
     })
     port = DatasetPort(
@@ -377,6 +379,7 @@ def test_figure_catalog_names_stored_bindings_for_every_mark():
             "trial": FieldDescriptor(dims=("trial",), dtype="int", label="Trial"),
             "xy": FieldDescriptor(dims=("xy",), dtype="text", label="Cartesian component", inline_values=("x", "y")),
             "checkpoint": FieldDescriptor(dims=("checkpoint",), dtype="int", label="Checkpoint", inline_values=(1, 2)),
+            "condition": FieldDescriptor(dims=("condition",), dtype="text", label="Condition"),
         },
         value_labels={"xy": {"x": "X", "y": "Y"}},
     )
@@ -385,7 +388,7 @@ def test_figure_catalog_names_stored_bindings_for_every_mark():
         "curve": ("x", "y", "color/field", "line_dash"),
         "trajectory": ("x", "y", "z"),
         "band": ("x", "y", "lower", "upper"),
-        "points": ("x", "y", "error_y/lower", "error_y/upper"),
+        "points": ("x", "y", "color/field", "error_y/lower", "error_y/upper"),
         "rule": ("at",),
         "span": ("start", "end"),
     }
@@ -409,6 +412,10 @@ def test_figure_catalog_names_stored_bindings_for_every_mark():
     constant = "/layers/constant/encode/at"
     paths.add(constant)
     assert status[constant].kind == "named" and status[constant].label == "2"
+    at_run = "/layers/constant/select/condition"
+    paths.add(at_run)
+    assert status[at_run].kind == "at_run"
+    assert status[at_run].coordinate is not None and status[at_run].coordinate.label == "Condition"
     assert set(status) == paths
 
 
