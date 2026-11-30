@@ -608,7 +608,8 @@
   },
   "feedbax.contracts.figure_document.IndexSelection": {},
   "feedbax.contracts.figure_document.LineEncodings": {
-    "color": null
+    "color": null,
+    "line_dash": null
   },
   "feedbax.contracts.figure_document.LineStyle": {
     "label": null,
@@ -745,6 +746,7 @@
   },
   "feedbax.contracts.figure_document.TrajectoryEncodings": {
     "color": null,
+    "line_dash": null,
     "z": null
   },
   "feedbax.contracts.figure_document.VariableBinding": {
