@@ -17,7 +17,7 @@ from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE
 from feedbax.contracts.request_refs import ContentRef, ProductRef, is_synthesized_model_product
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
 from feedbax.contracts.strict_json import strict_model_validate_json
-from feedbax.persistence.completion import completion_file
+from feedbax.persistence.completion import completion_checkpoint, completion_file
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.receipt_content import success_content_objects
@@ -36,14 +36,14 @@ def publish_train_success(
     """Use only the accepted completion and the producer pinned at Host delivery."""
     completion = outcome["completion"]
     checkpoint = completion["checkpoint"]
-    pointer = checkpoint["pointer"]
+    decoded = completion_checkpoint(store_root, checkpoint)
+    pointer = checkpoint
     owner = pointer["run_id"]
     relative = PurePosixPath(CheckpointLatestPointer.model_validate(pointer).manifest_relative_path)
-    checkpoint_root = store_root / "checkpoints" / owner
+    checkpoint_root = decoded.checkpoint_root
     if (
         not re.fullmatch(r"[A-Za-z0-9_-]+", owner)
-        or (owner != attempt and checkpoint != launch.get("resume"))
-        or checkpoint["checkpoint_root"] != str(checkpoint_root)
+        or (owner != attempt and decoded.model_dump(mode="json") != launch.get("resume"))
         or relative.is_absolute() or ".." in relative.parts or len(relative.parts) < 2
     ):
         raise ValueError("Model product completion differs from the accepted Train attempt")
@@ -92,7 +92,7 @@ def publish_train_success(
                     bound.selection is None
                     or bound.selection.receipt.model_dump(mode="json") != prior.get("store_success")
                     or (bound.selection.occurrence is not None
-                        and bound.selection.occurrence != _occurrence(completion["checkpoint"]["pointer"]))
+                        and bound.selection.occurrence != _occurrence(completion["checkpoint"]))
                 ):
                     raise ValueError("Published Train inputs differ from the delivered checkpoint")
             elif (binding.get("imported_model") is not None or synthesized is not None) and committed.inputs != bind_train_inputs(
@@ -198,6 +198,6 @@ def bind_train_inputs(
     if isinstance(decoded.spec, DocumentTrainingRequestSpec) and decoded.spec.continuation is not None:
         if parent.continuation is None:
             raise ValueError("Pinned predecessor has no typed continuation evidence")
-        if parent.continuation.provenance != _occurrence(completion["checkpoint"]["pointer"]):
+        if parent.continuation.provenance != _occurrence(completion["checkpoint"]):
             raise ValueError("Pinned predecessor receipt names a different checkpoint occurrence")
     return {"checkpoint": (view.resolve(decoded, member, ref),)}

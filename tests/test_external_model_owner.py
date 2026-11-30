@@ -95,7 +95,7 @@ def test_external_owner_trains_checkpoints_and_records_an_evaluate_difference(ho
         return row
 
     trained = run_to_success(train.key)
-    published = PublishedTrainingCheckpoint.model_validate(trained["outcome"]["completion"]["checkpoint"])
+    published = PublishedTrainingCheckpoint.model_validate(trained["checkpoint"])
     assert published.completed_updates == request.target_total
     slot = read_method_checkpoint(
         published.checkpoint_root, published.pointer, components=registry.components,

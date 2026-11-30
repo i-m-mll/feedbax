@@ -16,7 +16,6 @@ import sys
 from threading import local
 from time import time_ns
 from types import ModuleType
-from uuid import UUID
 
 from packaging.utils import canonicalize_name
 
@@ -58,7 +57,6 @@ class _Attempt:
     indeterminate_files: set[SourcePath] = field(default_factory=set)
     prefixes: list[ExecutionEvidenceRef] = field(default_factory=list)
     computation: ComputationSnapshot | None = None
-    store_id: UUID | None = None
     generation: ContentObjectRef | None = None
     generation_index: int = -1
     previous_sources: dict[SourcePath, SourceSnapshot] = field(default_factory=dict)
@@ -360,8 +358,6 @@ class WorkerRecorder:
     def checkpoint(self, store: ImmutableArtifactBlobProvider, completed_updates: int) -> CheckpointEvidenceRoot:
         with self._capture(store) as attempt:
             sources, observations, computation, provenance = self._observe(attempt, store)
-            if attempt.store_id is None:
-                attempt.store_id = UUID(store.store_id)
             changes = tuple(
                 source for path, source in sources.items() if attempt.previous_sources.get(path) is not source
             )
@@ -373,7 +369,7 @@ class WorkerRecorder:
             if generation is None or changes or changed_observations:
                 next_index += 1
                 record = ObservationGeneration(
-                    store_id=attempt.store_id, attempt=attempt.id, index=next_index,
+                    attempt=attempt.id, index=next_index,
                     previous=generation, sources=changes, **changed_observations,
                 )
                 generation = store.store_object(canonical_json_v2_bytes(record.model_dump(mode="json")))
@@ -392,14 +388,14 @@ class WorkerRecorder:
             else:
                 proof = computation
             endpoint = CheckpointEvidence(
-                store_id=attempt.store_id, attempt=attempt.id, completed_updates=completed_updates,
+                attempt=attempt.id, completed_updates=completed_updates,
                 generation=generation, provenance=provenance, prefixes=tuple(attempt.prefixes), computation=proof,
             )
             ref = store.store_object(canonical_json_v2_bytes(endpoint.model_dump(mode="json")))
             attempt.generation, attempt.generation_index = generation, next_index
             attempt.previous_sources, attempt.previous_observations = sources, observations
             return CheckpointEvidenceRoot(
-                evidence=ref, store_id=attempt.store_id, attempt=attempt.id, completed_updates=completed_updates,
+                evidence=ref, attempt=attempt.id, completed_updates=completed_updates,
             )
 
     def _observe(self, attempt: _Attempt, store: ImmutableArtifactBlobProvider):

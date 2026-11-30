@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cached_property
 import json
+from pathlib import Path
 from sqlite3 import Row
 from typing import TYPE_CHECKING
 
@@ -13,10 +15,10 @@ from feedbax.contracts.manifest import training_run_manifest_id
 from feedbax.contracts.receipt_validity import InputDifference
 from feedbax.contracts.request_refs import BestRank, ContentRef, RequestId
 from feedbax.contracts.rollout import ResolvedRolloutMember
-from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.persistence.best_selection import completion_score, rank_train_metric, ranked_requests
 from feedbax.persistence.checkpoint_selection import CheckpointSelection, is_checkpoint_producer, requested_checkpoint_selection
 from feedbax.persistence.checkpoint_publication import model_product, read_retained_checkpoint
+from feedbax.persistence.completion import completion_checkpoint
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifest, verify_method_checkpoint_content
 from feedbax.persistence.receipt_content import verify_success_content
@@ -47,10 +49,15 @@ class CurrentCheckpoints:
         self.producers: dict[RequestId, _Producer | None] = {}
         self.native: dict[tuple[str, str | None, CheckpointSelection | None], dict | None] = {}
 
+    @cached_property
+    def store_id(self) -> str | None:
+        return self.view.store.read_store_id()
+
     def _belongs(self, row: Row, request: RequestId) -> bool:
         return (
-            (row["project"], row["request"]) == (self.project, request)
-            and json.loads(row["data"]).get("manifest_root") == self.root
+            row["request"] == request
+            and self.host._shares_scope(row, self.project, self.store_id)
+            and (self.store_id is not None or json.loads(row["data"]).get("manifest_root") == self.root)
         )
 
     def _native_anchor(self, row: Row | None, request: RequestId) -> tuple[str | None, tuple[str, ...]]:
@@ -59,7 +66,7 @@ class CurrentCheckpoints:
             path.append(row["id"])
             if row["continues"] is None:
                 launch, data = json.loads(row["launch"]), json.loads(row["data"])
-                if is_checkpoint_producer(launch, continues=None, manifest_root=self.root,
+                if is_checkpoint_producer(launch, continues=None, manifest_root=launch["payload"].get("manifest_root"),
                                           collected=data.get("collected_train", False)):
                     return row["id"], tuple(path)
                 break
@@ -79,6 +86,11 @@ class CurrentCheckpoints:
             row = self.host.get(success.attempt)
             anchor, path = self._native_anchor(row, request) if row is not None else (None, ())
             return _Producer(success.attempt, anchor, success.attempt, success, path or (success.attempt,))
+
+        if (live := self.host._live_job(self.project, request, self.store_id)) is not None:
+            anchor, path = self._native_anchor(live, request)
+            if anchor is not None:
+                return _Producer(live["id"], anchor, None, None, path)
 
         native, collected = [], []
         for row in self.host.db.execute(
@@ -180,7 +192,7 @@ class CurrentCheckpoints:
         if producer is None:
             raise _SelectionUnavailable("there is no single current Train producer")
         if (binding := self._selection(producer, selection)) is not None:
-            return tuple(_native_model(member) for member in binding["checkpoint_selection"]["members"])
+            return tuple(_native_model(self.view.store.root, member) for member in binding["checkpoint_selection"]["members"])
         if producer.anchor is not None:
             raise _SelectionUnavailable("the current Train lineage has not authenticated the requested checkpoints")
 
@@ -247,8 +259,8 @@ class CurrentCheckpoints:
                 raise _SelectionUnavailable(f"{request} has no single current Train producer")
             if (binding := self._selection(producer, None)) is not None:
                 completion = binding["completion"]
-                scores[request] = completion_score(completion, rule.metric)
-                models[request] = _native_model(completion)
+                scores[request] = completion_score(self.view.store.root, completion, rule.metric)
+                models[request] = _native_model(self.view.store.root, completion)
                 continue
             claim = retained.get(producer.attempt)
             if claim is None or claim.producer.id != request:
@@ -271,7 +283,7 @@ class _SelectionUnavailable(ValueError):
     pass
 
 
-def compare_pinned_checkpoint(receipt: Success, binding: dict) -> InputDifference | None:
+def compare_pinned_checkpoint(root: Path, receipt: Success, binding: dict) -> InputDifference | None:
     """Compare scientific values from an already authenticated Host selection."""
     if "terminal" in binding:
         return None  # Ordinary product comparison uses the pinned terminal receipt.
@@ -281,18 +293,18 @@ def compare_pinned_checkpoint(receipt: Success, binding: dict) -> InputDifferenc
                 continue
             if "best_rank" in binding:
                 completion = binding["completion"]
-                selected = completion["request_id"], (_native_model(completion),)
+                selected = completion["request_id"], (_native_model(root, completion),)
             else:
                 selection = binding["checkpoint_selection"]
                 publications = selection["members"]
                 source = publications[0] if publications else selection["closure"]["product"]
-                selected = source["request_id"], tuple(_native_model(member) for member in publications)
+                selected = source["request_id"], tuple(_native_model(root, member) for member in publications)
             return CurrentCheckpoints._compare_member(role, bound, selected)
     raise ValueError("The retained result does not name an authenticated checkpoint input.")
 
 
-def _native_model(publication: dict) -> tuple[int, Product]:
-    checkpoint = PublishedTrainingCheckpoint.model_validate(publication["checkpoint"])
+def _native_model(root: Path, publication: dict) -> tuple[int, Product]:
+    checkpoint = completion_checkpoint(root, publication["checkpoint"])
     manifest = read_method_checkpoint_manifest(checkpoint.checkpoint_root, checkpoint.pointer)
     return checkpoint.completed_updates, model_product(manifest)
 

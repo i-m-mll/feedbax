@@ -1247,7 +1247,7 @@ class ProjectPlanService:
             else:
                 series = live_objective_series(
                     store,
-                    project_id=settled.project_id, job_id=body.job_id, request_id=run.request_id,
+                    job_id=body.job_id, request_id=run.request_id,
                     producer_request=subject.request_id, params=params, requested=requested,
                     objective=objective, observation=result,
                 )
@@ -1650,7 +1650,11 @@ def _evaluation_row(
         _, subject = reader.evaluation_parameters(settled.plan, run)
         match subject:
             case ProductRef(request_id=request) if planned is None or planned.terminal is None:
-                producers = (request,)
+                has_terminal = isinstance(subject.select, LastMember) and (
+                    planned is not None and (train := history.get(planned.producer)) is not None
+                    and train.result is not None
+                )
+                producers = () if has_terminal else (request,)
             case BestRank(candidates=candidates):
                 producers = tuple(candidate.reference.request_id for candidate in candidates)
             case _:

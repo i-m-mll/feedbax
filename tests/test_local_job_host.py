@@ -360,9 +360,9 @@ def main(args):
         checkpoint_file = member("checkpoint", checkpoint)
         receipt = {"manifest_id": job_id, "manifest_sha256": receipt_file["sha256"]}
         completion = {
-            "producer_job_id": job_id, "project_id": payload["project_id"],
+            "producer_job_id": job_id,
             "request_id": payload["request_id"] if mode != "wrong_request" else "different",
-            "manifest_root": str(root), "binding_sha256": digest,
+            "binding_sha256": digest,
             "receipt": receipt, "checkpoint": checkpoint,
             "files": [input_member, receipt_file, checkpoint_file],
         }
@@ -768,7 +768,7 @@ from {read_completion_bindings.__module__} import {read_completion_bindings.__na
 from {verify_bound_training_completion.__module__} import {verify_bound_training_completion.__name__}
 bindings = read_completion_bindings()["bindings"]
 assert len(bindings) == 1
-verify_bound_training_completion(bindings[0]["completion"])
+verify_bound_training_completion(Path({str(opened.store_path)!r}), bindings[0]["completion"])
 Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
 """,
         project=project,
@@ -915,11 +915,11 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
     assert pinned["dependency_job_id"] == producer
     assert completion["producer_job_id"] == continued
     assert completion["receipt"] == finished["outcome"]["receipt"]
-    assert completion["checkpoint"] == finished["outcome"]["checkpoint"]
+    assert completion["checkpoint"] == finished["checkpoint"]["pointer"]
     assert completion["checkpoint"]["completed_updates"] == 2
     restart(host)
     assert _bound_edge(host) == pinned
-    latest = Path(completion["checkpoint"]["checkpoint_root"]) / LATEST_NAME
+    latest = Path(finished["checkpoint"]["checkpoint_root"]) / LATEST_NAME
     latest.write_text("This mutable pointer is outside the pinned completion closure.")
     (tmp_path / "open-gate").touch()
     terminal = wait_until(lambda: job_row(host, consumer.id)["outcome"])
