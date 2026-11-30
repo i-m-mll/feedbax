@@ -121,8 +121,8 @@ export interface FieldModel {
   readonly parameter?: string;
   /** The value's parts: a vector's components side by side; otherwise indented rows under the field (a group's members, a rule's first, last and count). */
   readonly parts?: readonly FieldModel[];
-  /** The parts while the field holds a part draft, for a field whose parts follow its draft. */
-  readonly draftParts?: (draft: PartDraft) => readonly FieldModel[];
+  /** The field while it holds a part draft, for a field whose value or parts follow its draft. */
+  readonly asDrafted?: (draft: PartDraft) => FieldModel;
   /** The sweep may be turned into its listed values. */
   readonly canList?: boolean;
   /** The value in the other time unit under the Model's Step, as `30 st` beside `0.3 s`. */

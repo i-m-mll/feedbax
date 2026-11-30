@@ -16,6 +16,7 @@ import { humanizeLabel } from '@/components/values/humanizeLabel';
 import { SettingsForm } from '@/components/values/SettingsForm';
 import { setIn } from '@/components/values/adapters/jsonSchema';
 import { fromParamSchema } from '@/components/values/adapters/paramSchema';
+import { isRecord } from '@/components/values/adapters/raw';
 import { declaredSettingKinds, settingChoiceField } from '@/components/values/adapters/settingChoices';
 import { Drawer, DrawerSection, type DrawerSections } from '@/features/projectWindow/DrawerForms';
 import { LibraryList, type LibraryItem } from '@/features/projectWindow/LibraryList';
@@ -23,7 +24,7 @@ import { bindStudioCommand } from '@/features/projectWindow/studioCommands';
 import {
   AnalysisDocumentSchema, type AnalysisDocument, type InputBinding, type JsonPrimitive, type JsonValue, type OperationElement,
   type ParamSchema, type PresentationPosition, type StudioAnalyzeAuthoring, type StudioAnalyzeChange, type StudioAnalyzeDeclare, type StudioProjectSnapshot,
-  type StudioSavedTrainKey, type StudioSavedTrainRuns, type SubsetTerms, type TrialMeanSelection,
+  type StudioDirectSettingChoices, type StudioSavedTrainKey, type StudioSavedTrainRuns, type SubsetTerms, type TrialMeanSelection,
 } from '@/generated/studioContracts';
 import { authoredPointer } from './authoredEdits';
 import { ManagedDocumentCanvas, type CanvasNode, type PortEnd, type Verdict } from './ManagedDocumentCanvas';
@@ -518,8 +519,11 @@ export function useManagedAnalyze({
       : element === selected ? fieldProblem(authoredPointer(['inputs', role])) : undefined;
   const selectedCommands = selected && (operation || figure || table) ? elementCommands(selected)
     : chosenElements.length ? [splitCommand(chosenElements)] : [];
+  /** A field the inspector draws, or a part of a parameter, which the parameter's field draws on that part. */
+  const drawn = (field: string) => drawnFields.has(field) ||
+    (definition?.param_schema ?? []).some(({ name }) => field.startsWith(authoredPointer(['params', name]) + '/'));
   /** The selected element's Problems that are not drawn on one of its fields. */
-  const selectedProblems = elementProblems.filter((item) => !drawnFields.has(placedField(item) ?? ''));
+  const selectedProblems = elementProblems.filter((item) => !drawn(placedField(item) ?? ''));
   const selectedElement = selected ? planned.get(selected) : undefined;
   const mapped = selectedElement && selectedElement.requests.length > 1;
   const chosenMember = chosenRequest?.scope === scope && chosenRequest.element === selected ? chosenRequest.member : undefined;
@@ -541,6 +545,16 @@ export function useManagedAnalyze({
     const history = planOf(name, name === selected ? chosenMember : undefined) ?? planned.get(name)?.requests.find(holdsProducts);
     return history && holdsProducts(history) ? [{ name, label: shown(name), history }] : [];
   });
+  /**
+   * The choices the Service offers the selected operation's setting: those under the value of the setting they depend
+   * on, and none while it is unset.
+   */
+  function settingChoices(setting: string): StudioDirectSettingChoices | undefined {
+    const choices = selected ? catalog?.choices?.[selected]?.[setting] : undefined;
+    if (choices?.kind !== 'by_setting') return choices;
+    const chosen = operation?.params?.[choices.setting];
+    return typeof chosen === 'string' ? choices.by_value[chosen] : undefined;
+  }
   function writeParameter(path: readonly string[], value: JsonValue) {
     if (!operation || !selected) return;
     const [name, ...rest] = path;
@@ -624,10 +638,17 @@ export function useManagedAnalyze({
           if (!schema) return undefined;
           const value = operation.params?.[schema.name];
           const change = canEdit ? (next: JsonValue) => writeParameter(path, next) : undefined;
-          const kind = declaredSettingKinds(definition.inputs)[schema.name];
-          return kind ? settingChoiceField({
-            id: schema.name, label: humanizeLabel(schema.name), kind, several: schema.type === 'array', value, change,
-            choices: catalog?.choices?.[selected]?.[schema.name],
+          const kinds = declaredSettingKinds(definition.inputs);
+          const kind = kinds[schema.name];
+          const within = Object.keys(kinds).some((setting) => setting.startsWith(schema.name + '.'));
+          const root = definition.parameter_json_schema;
+          const declared = isRecord(root.properties) ? root.properties[schema.name] ?? null : null;
+          return kind || within ? settingChoiceField({
+            // A draft is held by field id, so it stays with this element.
+            id: JSON.stringify([scope, selected, schema.name]), label: humanizeLabel(schema.name), kind, several: schema.type === 'array', value, change,
+            choices: settingChoices(schema.name), nested: (part) => settingChoices([schema.name, ...part].join('.')),
+            schema: { property: declared, root },
+            reason: (part) => fieldProblem(authoredPointer(['params', schema.name, ...part])),
           }) : fromParamSchema(schema, value, change);
         }}
         changed={(path) => changedAt(['operations', selected, 'params', ...path])}

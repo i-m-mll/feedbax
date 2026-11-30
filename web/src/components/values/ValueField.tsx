@@ -158,7 +158,9 @@ export function ValueField({ model, form = 'row' }: { model: FieldModel; form?: 
   return model.anchor ? <div data-field={model.anchor} className="contents">{field}</div> : field;
 }
 
-function Field({ model, form }: { model: FieldModel; form: ValueFieldForm }) {
+function Field({ model: stored, form }: { model: FieldModel; form: ValueFieldForm }) {
+  const drafted = usePartDraft(stored.id);
+  const model = drafted && stored.asDrafted ? stored.asDrafted(drafted) : stored;
   const { label, type } = model;
   const id = useId();
   const labelId = useId();
@@ -245,7 +247,6 @@ function Field({ model, form }: { model: FieldModel; form: ValueFieldForm }) {
   })();
 
   const textual = textualKind(type.kind);
-  const drafted = usePartDraft(model.id);
   const valueParts = textual && model.kind !== 'sweep' ? partsOf(model, drafted) : undefined;
   if (form === 'cell') {
     return <div className="value-field value-field-cell grid min-w-0 gap-0.5 tabular-nums" role="group"
@@ -258,7 +259,7 @@ function Field({ model, form }: { model: FieldModel; form: ValueFieldForm }) {
   const parts = (indented: boolean) => (indented || model.members || model.canList || valueParts) && <div className="value-field-parts grid gap-1">
     {valueParts}
     {model.members && <Members model={model} />}
-    {indented && (drafted && model.draftParts ? model.draftParts(drafted) : model.parts!).map((part) => <ValueField key={part.id} model={part} />)}
+    {indented && model.parts!.map((part) => <ValueField key={part.id} model={part} />)}
     {model.canList && <Button variant="ghost" className="justify-self-start" disabled={readOnly}
       onClick={() => void submit({ kind: 'to_list' })}>{studioName('toList')}</Button>}
   </div>;
