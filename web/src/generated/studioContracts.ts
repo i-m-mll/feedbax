@@ -754,6 +754,7 @@ export interface LeafComponent {
   fields?: Record<string, JsonValue>;
   port_counts?: Record<string, number>;
   attachments?: ModelPortAttachments;
+  exposed?: boolean;
 }
 
 export interface CompositeComponent {
@@ -763,6 +764,7 @@ export interface CompositeComponent {
   interior: GraphInterior | PhysicalInterior;
   substeps?: number | UnresolvedValue;
   attachments?: ModelPortAttachments;
+  exposed?: boolean;
 }
 
 export interface GraphInterior {
@@ -3610,6 +3612,8 @@ export type MatrixCompositionDelta = {
 
 export type Member = "variable" | "epoch" | "signal";
 
+export type MemberExposed = boolean;
+
 export type MemberFamily = "documents" | "steps";
 
 export type MergeCards = {
@@ -4403,6 +4407,7 @@ export type StoredCompositeComponent = {
   "interior": StoredGraphInterior | StoredPhysicalInterior;
   "substeps"?: StoredExpression;
   "attachments"?: StoredModelPortAttachments;
+  "exposed"?: MemberExposed;
 };
 
 export type StoredDelayAttachment = {
@@ -4473,6 +4478,7 @@ export type StoredLeafComponent = {
   "fields"?: Record<string, JsonValue>;
   "port_counts"?: Record<string, number>;
   "attachments"?: StoredModelPortAttachments;
+  "exposed"?: MemberExposed;
 };
 
 export type StoredLength = {
@@ -8094,6 +8100,7 @@ export const LeafComponentSchema: z.ZodType<LeafComponent> = z.lazy(() =>
       "fields": z.record(z.string(), jsonValueSchema).optional(),
       "port_counts": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")), z.number().int().safe().gte(0)).optional(),
       "attachments": ModelPortAttachmentsSchema.optional(),
+      "exposed": z.boolean().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<LeafComponent>;
@@ -8107,10 +8114,11 @@ export const CompositeComponentSchema: z.ZodType<CompositeComponent> = z.lazy(()
       "interior": z.union([GraphInteriorSchema, PhysicalInteriorSchema]),
       "substeps": z.union([z.number().int().safe().gte(1), UnresolvedValueSchema]).optional(),
       "attachments": ModelPortAttachmentsSchema.optional(),
+      "exposed": z.boolean().optional(),
     })
     .strict()
     .superRefine((input, ctx) => {
-      const value = { ...{"substeps": 1, "attachments": {"sources": {}, "sinks": {}}}, ...input };
+      const value = { ...{"substeps": 1, "attachments": {"sources": {}, "sinks": {}}, "exposed": false}, ...input };
       if (value.interior.physical_domain == null && Object.keys(value.ports.physical ?? {}).length > 0) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
@@ -8193,6 +8201,12 @@ export const ModelDocumentSchema: z.ZodType<ModelDocument> = z.lazy(() =>
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           message: "the model root has signal ports only",
+        });
+      }
+      if (Object.values(value.interior.components ?? {}).some((component) => component.exposed === true)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "a component at the model root is in no composite to show its parameters",
         });
       }
     })
@@ -12754,6 +12768,10 @@ export const MemberSchema: z.ZodType<Member> = z.lazy(() =>
   z.union([z.literal("variable"), z.literal("epoch"), z.literal("signal")])
 ) as unknown as z.ZodType<Member>;
 
+export const MemberExposedSchema: z.ZodType<MemberExposed> = z.lazy(() =>
+  z.boolean()
+) as unknown as z.ZodType<MemberExposed>;
+
 export const MemberFamilySchema: z.ZodType<MemberFamily> = z.lazy(() =>
   z.union([z.literal("documents"), z.literal("steps")])
 ) as unknown as z.ZodType<MemberFamily>;
@@ -13824,6 +13842,7 @@ export const StoredCompositeComponentSchema: z.ZodType<StoredCompositeComponent>
     "interior": z.union([StoredGraphInteriorSchema, StoredPhysicalInteriorSchema]),
     "substeps": StoredExpressionSchema.optional(),
     "attachments": StoredModelPortAttachmentsSchema.optional(),
+    "exposed": MemberExposedSchema.optional(),
   }).strict().superRefine((value, ctx) => { if (value.interior.physical_domain == null && Object.keys(value.ports.physical ?? {}).length > 0) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "physical ports require an Equations or Mechanics interior" }); })
 ) as unknown as z.ZodType<StoredCompositeComponent>;
 
@@ -13922,6 +13941,7 @@ export const StoredLeafComponentSchema: z.ZodType<StoredLeafComponent> = z.lazy(
     "fields": z.record(z.string(), jsonValueSchema).optional(),
     "port_counts": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")), z.number().int().safe().min(0)).optional(),
     "attachments": StoredModelPortAttachmentsSchema.optional(),
+    "exposed": MemberExposedSchema.optional(),
   }).strict()
 ) as unknown as z.ZodType<StoredLeafComponent>;
 
@@ -14035,7 +14055,7 @@ export const StoredModelDocumentSchema: z.ZodType<StoredModelDocument> = z.lazy(
     "ports": StoredModelPortsSchema,
     "interior": StoredGraphInteriorSchema,
     "world": z.union([ModelWorldSchema, z.null()]).optional(),
-  }).strict().superRefine((value, ctx) => { if (Object.keys(value.ports.physical ?? {}).length > 0) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "the model root has signal ports only" }); })
+  }).strict().superRefine((value, ctx) => { if (Object.keys(value.ports.physical ?? {}).length > 0) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "the model root has signal ports only" }); }).superRefine((value, ctx) => { if (Object.values(value.interior.components ?? {}).some((component) => component.exposed === true)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "a component at the model root is in no composite to show its parameters" }); })
 ) as unknown as z.ZodType<StoredModelDocument>;
 
 export const StoredModelPortAttachmentsSchema: z.ZodType<StoredModelPortAttachments> = z.lazy(() =>

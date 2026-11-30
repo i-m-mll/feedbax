@@ -14,7 +14,7 @@ from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.model_document import ModelComponent, ModelDocument, SignalType
 from feedbax.contracts.model_edit import ModelEditCommand, ModelEditProblem, ModelEditState
-from feedbax.contracts.project import RootDocument, Project
+from feedbax.contracts.project import BasedDocument, RootDocument, Project
 from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.contracts.stored_model import (
@@ -936,3 +936,50 @@ class ModelEdits(RuleBasedStateMachine):
 
 TestModelEdits = ModelEdits.TestCase
 TestModelEdits.settings = settings(max_examples=30, stateful_step_count=22, deadline=None)
+
+
+def test_exposing_a_member_stores_one_key_and_leaves_with_its_composite(tmp_path):
+    member = {"kind": "leaf", "label": "Gain", "type": "feedbax.Gain", "fields": {"gain": 1}}
+    payload = {"step_seconds": "0.01 s", "ports": {}, "interior": {"components": {
+        "outer": {"kind": "composite", "label": "Outer", "ports": {}, "interior": {"components": {"gain": member}}},
+        "root": {**member, "label": "Root"},
+    }}}
+    project = Project(documents={
+        "base": RootDocument(label="Base", schema=STORED_MODEL_DOCUMENT_SCHEMA_ID, payload=payload),
+        "derived": BasedDocument(label="Derived", schema=STORED_MODEL_DOCUMENT_SCHEMA_ID, base={"document": "base"}),
+    })
+    for name, data in dump_text_project(project, ProjectConfiguration(project="project", store="store")).items():
+        path = tmp_path / "project" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    exposed = _address(("outer",), "field", parent={"kind": "component", "id": "gain"}, path=["exposed"])
+    url = "/api/projects/project"
+    with TestClient(create_app(projects_dir=tmp_path)) as client:
+        def edit(snapshot, document, operation):
+            response = client.post(url + "/model/edit", json={
+                "revision": snapshot["revision"], "presentation_revision": snapshot["presentation_revision"],
+                "document": document, "command": {"operation": operation},
+            })
+            assert response.status_code == 200, response.text
+            return response.json()["result"]
+
+        snapshot = client.get(url).json()
+        shown = edit(snapshot, "derived", {"op": "set_field", "address": exposed, "value": True})
+        assert shown["status"] == "applied", shown
+        differences = shown["snapshot"]["project"]["documents"]["derived"]["differences"]
+        assert differences == {"/interior/components/outer/interior/components/gain/exposed": {"value": True}}
+        hidden = edit(shown["snapshot"], "derived", {"op": "set_field", "address": exposed, "value": False})
+        assert hidden["status"] == "applied", hidden
+        assert not hidden["snapshot"]["project"]["documents"]["derived"].get("differences")
+
+        root = _address((), "field", parent={"kind": "component", "id": "root"}, path=["exposed"])
+        assert edit(snapshot, "base", {"op": "set_field", "address": root, "value": True})["status"] == "refused"
+        shown = edit(snapshot, "base", {"op": "set_field", "address": exposed, "value": True})
+        hidden = edit(shown["snapshot"], "base", {"op": "set_field", "address": exposed, "value": False})
+        stored = hidden["snapshot"]["project"]["documents"]["base"]["payload"]["interior"]["components"]
+        assert "exposed" not in stored["outer"]["interior"]["components"]["gain"]
+        shown = edit(hidden["snapshot"], "base", {"op": "set_field", "address": exposed, "value": True})
+        ungrouped = edit(shown["snapshot"], "base", {"op": "ungroup", "address": _address((), "component", id="outer")})
+        assert ungrouped["status"] == "applied", ungrouped
+        components = ungrouped["snapshot"]["project"]["documents"]["base"]["payload"]["interior"]["components"]
+        assert {key: "exposed" in item for key, item in components.items()} == {"gain": False, "root": False}

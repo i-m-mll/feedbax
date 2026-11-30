@@ -734,6 +734,8 @@ class ModelEditDraft:
         if parent.kind == "component":
             item = graph["components"].get(parent.id)
             allowed = {"fields"} if item and item["kind"] == "leaf" else {"substeps"}
+            if address.composites:
+                allowed.add("exposed")
         elif parent.kind == "attachment":
             if attachment is None:
                 chain = self.attachment_chain(address, parent.parent.model_dump(mode="json"))
@@ -1616,6 +1618,9 @@ def apply_model_edit(
                 edit.reset_difference(primary, restored)
         if not isinstance(operation, (edits.ConnectSignal, edits.ConnectTaskSignal)):
             edit.prune_layout()
+        # A member ungrouped or pasted into the root leaves the composite it was exposed on.
+        for component in edit.document["interior"]["components"].values():
+            component.pop("exposed", None)
         result = ModelDocument.model_validate(edit.document)
         return edits.ModelEditResult(
             state=edits.ModelEditState(document=result, **edit.layout()),
