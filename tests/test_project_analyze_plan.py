@@ -322,8 +322,11 @@ def test_analyze_authoring_returns_the_sources_and_changes_of_a_narrowed_edit(ho
         assert fitting(before, "profile", "speed") == []
         assert fitting(before, "summarize", "velocity") == [{"element": "align", "product": "velocity"}]
         assert fitting(before, "summary", "summary") == []
-        assert [verdict["source"] for verdict in before["sources"]["profile"]["speed"] if verdict.get("refused")] == [
-            {"element": "align", "product": "velocity"},
+        assert [
+            (verdict["source"], verdict["refused"]) for verdict in before["sources"]["profile"]["speed"] if verdict.get("refused")
+        ] == [
+            ({"element": "align", "product": "velocity"}, "Not the data this input reads"),
+            ({"input": "states"}, "Its runs are not done"),
         ]
         assert {problem["path"]: problem["place"]["field"] for problem in before["problems"]} == {
             "payload.operations.summarize.params.ddof": "/params/ddof",
