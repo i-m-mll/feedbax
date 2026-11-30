@@ -312,3 +312,31 @@ def test_objective_conditions_on_an_unperturbed_passthrough_target():
     (problem,) = refused
     assert problem.path == ("objective", "terms", "error")
     assert "Objective term 'error'" in problem.reason and "couples steps" in problem.reason
+
+
+def test_objective_checks_temporal_coupling_across_different_weight_scales():
+    terms = {
+        "plant": {"measure": "sqnorm(outputs.position)", "weight": 1e12, "reduction": "sum"},
+        "target": {"measure": "sqnorm(outputs.aim)", "weight": 1, "reduction": "sum"},
+    }
+    coupled = terms | {
+        "cross-step": {"measure": "sqnorm(lag(outputs.position, 1) - outputs.aim)", "weight": 1e3, "reduction": "sum"},
+    }
+    inputs = (_port("inputs", "command", "input"), _port("inputs", "target", "input"))
+
+    def response(terms):
+        objective = StoredObjectiveDocument.model_validate({"id": "weighted", "terms": terms}).lower()
+        pairing = _pair(False, objective=objective, passthrough=True)
+        assert isinstance(pairing, PreparedTrialExecution), pairing
+        return linearize(pairing, _trial(pairing), inputs=inputs, outputs=("objective",))
+
+    with jax.enable_x64(True):
+        accepted = response(terms)
+        refused = response(coupled)
+    assert isinstance(accepted, Linearization), accepted
+    _, _, c, d = accepted.trajectory_matrices()
+    np.testing.assert_allclose(c[0].T @ c[0], 1e12 * (A.T @ A), rtol=1e-13)
+    np.testing.assert_allclose(d[0, :, -4:].T @ d[0, :, -4:], np.eye(4), rtol=1e-13)
+    (problem,) = refused
+    assert problem.path == ("objective", "terms", "cross-step")
+    assert "couples steps" in problem.reason

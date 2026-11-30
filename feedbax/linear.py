@@ -203,8 +203,12 @@ def _step_quadratic(score: Callable[..., jax.Array]):
 
         def fits(probe, value, slope, change):
             predicted = constant + jnp.vdot(gradient + change, probe)
-            return np.allclose(value, predicted, rtol=tolerance, atol=tolerance) and np.allclose(
-                slope, gradient + 2 * change, rtol=tolerance, atol=tolerance,
+            # Each entry may cancel independently. A large unrelated
+            # derivative must not hide an error in a small one.
+            value_scale = jnp.abs(constant) + jnp.sum(jnp.abs(probe) * (jnp.abs(gradient) + jnp.abs(change)))
+            slope_scale = jnp.abs(gradient) + 2 * jnp.abs(change)
+            return _agree(value, predicted, scale=value_scale, eps_multiplier=128) and _agree(
+                slope, gradient + 2 * change, scale=slope_scale, eps_multiplier=128,
             )
 
         for probe in probes:
@@ -985,14 +989,17 @@ def _magnitude(*values) -> float:
     return max(float(np.max(np.abs(np.asarray(value)), initial=0)) for value in values)
 
 
-def _agree(actual, expected, *, scale: float | None = None) -> bool:
+def _agree(
+    actual, expected, *, scale: float | np.ndarray | jax.Array | None = None, eps_multiplier: int = 256,
+) -> bool:
     actual, expected = np.asarray(actual), np.asarray(expected)
     epsilons = [np.finfo(dtype).eps for dtype in (actual.dtype, expected.dtype) if np.issubdtype(dtype, np.inexact)]
     if not epsilons:
         return np.array_equal(actual, expected)
-    tolerance = 256 * max(epsilons)
+    tolerance = eps_multiplier * max(epsilons)
     if scale is not None:
-        return np.isfinite(scale) and np.allclose(actual, expected, atol=tolerance * scale, rtol=0)
+        scale = np.asarray(scale)
+        return np.isfinite(scale).all() and np.allclose(actual, expected, atol=tolerance * scale, rtol=0)
     return np.allclose(actual, expected, atol=tolerance, rtol=tolerance)
 
 
