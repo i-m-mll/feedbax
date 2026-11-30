@@ -128,7 +128,10 @@ def authored_variation(edits: VariationEdits) -> Iterator[tuple[str, OverridePat
 class RolloutSettings(StrictModel):
     seed: int = Field(strict=True, ge=0, lt=2**32)
     trial_policy: Literal["paired"] = "paired"
-    retention: Literal["raw_states", "observations"] = "raw_states"
+    retention: Literal["raw_states", "observations"] = Field(
+        default="raw_states", title="Retain",
+        json_schema_extra={"x-feedbax-choices": {"raw_states": "States", "observations": "Outputs"}},
+    )
     variation: VariationEdits = ()
     input_bindings: dict[str, str | None] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
