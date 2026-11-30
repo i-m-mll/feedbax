@@ -195,3 +195,13 @@ class TrainingTrajectoryPayload(StudioApiModel):
     effector: Optional[list[Any]] = None
     target: Optional[Any] = None
     t: Optional[list[Any]] = None
+
+
+class StudioHelp(StrictModel):
+    """The help of every loaded package, by help id; the Interface adds its own names' help."""
+
+    catalogue: dict[str, str]
+    pending: dict[str, str | None] = {}
+    """Edits saved in edit mode and not yet applied to a catalogue; ``None`` removes an id's help."""
+    editable: bool = False
+    """The Service was started for editing help."""

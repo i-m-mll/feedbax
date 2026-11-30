@@ -2227,6 +2227,12 @@ export interface StudioErrorReport {
   component_stack?: string;
 }
 
+export interface StudioHelp {
+  catalogue: Record<string, string>;
+  pending?: Record<string, string | null>;
+  editable?: boolean;
+}
+
 export interface DomainCompileReport {
   schema_id?: "feedbax.spec.domain_compile_report";
   schema_version?: "feedbax.spec.domain_compile_report.v1";
@@ -10706,6 +10712,16 @@ export const StudioErrorReportSchema: z.ZodType<StudioErrorReport> = z.lazy(() =
     .strict()
 ) as unknown as z.ZodType<StudioErrorReport>;
 
+export const StudioHelpSchema: z.ZodType<StudioHelp> = z.lazy(() =>
+  z
+    .object({
+      "catalogue": z.record(z.string(), z.string()),
+      "pending": z.record(z.string(), z.string().nullable()).optional(),
+      "editable": z.boolean().optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioHelp>;
+
 export const DomainCompileReportSchema: z.ZodType<DomainCompileReport> = z.lazy(() =>
   z
     .object({
@@ -16674,6 +16690,7 @@ export const contractSchemas = {
   StudioSceneGeometryRequest: StudioSceneGeometryRequestSchema,
   StudioSceneGeometryResponse: StudioSceneGeometryResponseSchema,
   StudioErrorReport: StudioErrorReportSchema,
+  StudioHelp: StudioHelpSchema,
   StudioTrialReplayResponse: StudioTrialReplayResponseSchema,
   StudioSavedFigureMeanRequest: StudioSavedFigureMeanRequestSchema,
   FigureProduct: FigureProductSchema,
@@ -16894,6 +16911,7 @@ export interface ContractTypeMap {
   StudioSceneGeometryRequest: StudioSceneGeometryRequest;
   StudioSceneGeometryResponse: StudioSceneGeometryResponse;
   StudioErrorReport: StudioErrorReport;
+  StudioHelp: StudioHelp;
   StudioTrialReplayResponse: StudioTrialReplayResponse;
   StudioSavedFigureMeanRequest: StudioSavedFigureMeanRequest;
   FigureProduct: FigureProduct;
