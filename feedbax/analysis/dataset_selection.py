@@ -2,11 +2,12 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+import re
 
 import numpy as np
 
 from feedbax.contracts.dataset import REPLICATE_DIM, DatasetDescriptor
-from feedbax.contracts.figure_document import IndexSelection, Selection, coordinate_dimension
+from feedbax.contracts.figure_document import IndexSelection, Selection, coordinate_dimension, matches_coordinate_value
 from feedbax.contracts.member_stack import MEMBER
 from feedbax.dataset import Dataset
 from feedbax.dataset_replicates import replicate_ids
@@ -44,8 +45,12 @@ class DatasetViewSource:
         return dimension, labels
 
     def printed(self, name: str, value: Label) -> Label:
-        names = self.names.get(name)
-        return names.get(value, value) if names is not None and isinstance(value, str) else value
+        if isinstance(value, str):
+            if (label := self.names.get(name, {}).get(value)) is not None:
+                return label
+            if re.fullmatch(r"members-[0-9a-f]{64}(?:-\d+)?", value):
+                return None
+        return value
 
     def group_names(self, group: Mapping[str, Label]) -> dict[str, Label]:
         labels = {name: self.printed(name, value) for name, value in group.items()}
@@ -73,8 +78,7 @@ def select_positions(
             matched = tuple(
                 index
                 for index in candidates
-                if source.printed(name, labels[index]) == selection
-                and isinstance(labels[index], bool) == isinstance(selection, bool)
+                if matches_coordinate_value(labels[index], selection)
             )
         if not matched:
             raise ValueError(f"Selection {name!r}={selection!r} matches no coordinate values.")

@@ -116,6 +116,21 @@ def trial_variable_key(variable_id: str) -> str:
     return pointer(("v1", "task", "variable", variable_id))
 
 
+def listed_set_entry_key(axis: str) -> str:
+    return pointer(("v1", "task", "variable", axis, "entry"))
+
+
+def listed_set_family_key(axis: str, variable: str) -> str:
+    return pointer(("v1", "task", "variable", axis, "family", variable))
+
+
+def is_listed_set_family_key(key: str) -> bool:
+    from feedbax.contracts.studio_place import path_parts
+
+    parts = path_parts(key)
+    return len(parts) == 6 and parts[:3] == ("v1", "task", "variable") and parts[4] == "family"
+
+
 def rollout_dataset_port(
     signals: Iterable[ScopedValue | Signal], schema: str, update_axis: UpdateAxis | None,
     *, model_states: Sequence[RetainedStateField] = (), replicate: FieldDescriptor | None = None,
@@ -132,7 +147,10 @@ def rollout_dataset_port(
         key, descriptor = rollout_signal_field(signal.id, signal.type, leading)
         label = signal_labels.get(signal.id, signal.name) if signal_labels is not None else signal.name
         fields[key] = descriptor.model_copy(update={"label": label})
-    fields.update({state.key: state.descriptor((*leading, "trial")) for state in model_states})
+    fields.update({
+        state.key: state.descriptor((*leading, "trial")).model_copy(update={"dtype": state.dtype})
+        for state in model_states
+    })
     if model_outputs:
         assert output_labels is not None
         fields.update({
@@ -142,14 +160,14 @@ def rollout_dataset_port(
             for output in model_outputs
         })
     coordinates = rollout_coordinates(update_axis) | {
-        axis: FieldDescriptor(dims=(axis,)) for state in model_states for axis in state.axes
+        axis: FieldDescriptor(dims=(axis,), dtype="int") for state in model_states for axis in state.axes if axis != "xy"
     }
     if any("xy" in field.dims for field in fields.values()):
         coordinates["xy"] = XY
     if trial_ids is not None:
         coordinates["trial"] = coordinates["trial"].model_copy(update={"inline_values": trial_ids})
     if trial_variables:
-        coordinates.update({trial_variable_key(name): field for name, field in trial_variables.items()})
+        coordinates.update(trial_variables)
     port = DatasetPort(
         schema_ids=(schema,), variables=fields, coordinates=coordinates, singleton_dimensions=("condition",),
     )

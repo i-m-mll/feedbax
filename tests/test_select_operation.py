@@ -11,6 +11,8 @@ from feedbax.analysis.operations import DatasetOutput, OperationDeclaration, Ope
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.builtins.dynamics_operations import HiddenStatePCAParameters, hidden_state_pca
 from feedbax.builtins.select_operation import SelectParameters
+from feedbax.contracts.base import StrictModel
+from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort
 from feedbax.contracts.project import Project
 from feedbax.contracts.rollout import RAW_STATES_SCHEMA, STATES_SCHEMA
@@ -68,6 +70,7 @@ def test_select_keeps_aligned_fields_in_input_order(registry, tmp_path, selectio
         np.testing.assert_array_equal(result.data(name), expected_data)
     assert result.descriptor.schema_id == states.descriptor.schema_id
     assert result.descriptor.attrs == states.descriptor.attrs
+    assert result.descriptor.coords["distance"] == states.descriptor.coords["distance"]
 
 
 def test_pca_of_the_selection_excludes_the_reset_sample(registry, tmp_path):
@@ -99,6 +102,59 @@ def test_unknown_numeric_coordinate_reports_an_empty_selection_at_runtime(regist
             "kind": "range", "coordinate": "time", "maximum": 1,
         })
     assert [failure.loc for failure in error.value.failures] == [("selection",)]
+
+
+def test_a_values_selection_refuses_a_missing_member_even_when_others_match(registry, tmp_path):
+    source = Dataset.from_arrays({"signal": Variable(np.arange(2), ("time",))}, coords={
+        "time": Variable(np.asarray([2.0, 3.0]), ("time",), label="Time"),
+    }, schema_id="test.runtime.v1")
+    with pytest.raises(OperationParametersInvalid) as error:
+        _execute(registry, tmp_path, source, dimension="time", selection={
+            "kind": "values", "coordinate": "time", "values": [3.0, 9.0],
+        })
+    assert [failure.loc for failure in error.value.failures] == [("selection", "values", "values")]
+
+
+def test_a_range_refuses_text_even_when_the_saved_field_does_not_declare_a_dtype(registry, tmp_path):
+    source = Dataset.from_arrays({"signal": Variable(np.arange(2), ("trial",))}, coords={
+        "trial": Variable(np.asarray(["first", "second"]), ("trial",), label="Trial"),
+    }, schema_id="test.runtime.v1")
+    with pytest.raises(OperationParametersInvalid) as error:
+        _execute(registry, tmp_path, source, dimension="trial", selection={
+            "kind": "range", "coordinate": "trial", "maximum": 1,
+        })
+    assert [failure.loc for failure in error.value.failures] == [("selection", "range", "coordinate")]
+
+
+class _NoSettings(StrictModel):
+    pass
+
+
+def _wrong_coordinate(
+    dataset: Annotated[Dataset, DatasetInputPort(label="Input", schema_ids=("test.runtime.v1",))],
+    params: _NoSettings,
+) -> Annotated[Dataset, DatasetOutput("dataset", DatasetPort(
+    schema_ids=("test.runtime.v1",),
+    variables={"signal": FieldDescriptor(dims=("trial",), dtype="int", label="Signal")},
+    coordinates={"trial": FieldDescriptor(dims=("trial",), dtype="int", label="Trial")},
+), label="Output")]:
+    return dataset
+
+
+def test_the_worker_rejects_a_real_array_in_an_output_declared_integer(registry, tmp_path):
+    source = Dataset.from_arrays({"signal": Variable(np.arange(2), ("trial",))}, coords={
+        "trial": Variable(np.asarray([1.5, 2.5]), ("trial",), label="Trial"),
+    }, schema_id="test.runtime.v1")
+    operations = OperationRegistry()
+    operations.register_declaration(
+        _wrong_coordinate, OperationDeclaration(settings_model=_NoSettings, label="Wrong coordinate"),
+        key="test.wrong", source=DistributionSource("test", "test", "1"),
+    )
+    with pytest.raises(ValueError, match="Dataset field 'trial' requires dtype 'int', got 'float'"):
+        run_operation(
+            operations.resolve("test.wrong"), _NoSettings(), {}, {"dataset": source},
+            registry=registry, artifacts=ImmutableArtifactBlobProvider(tmp_path),
+        )
 
 
 def _operation(selection, operation="feedbax.select"):

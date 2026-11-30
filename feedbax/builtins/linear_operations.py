@@ -52,25 +52,25 @@ _SPECTRUM = DatasetPort(
     schema_ids=("feedbax.analysis.spectrum.v1",),
     optional_dimensions=LINEARIZATION_AXES,
     variables={
-        "eigenvalue_real": FieldDescriptor(dims=(*LINEARIZATION_AXES, "eigenvalue"), units="1", label="Eigenvalue real part"),
-        "eigenvalue_imag": FieldDescriptor(dims=(*LINEARIZATION_AXES, "eigenvalue"), units="1", label="Eigenvalue imaginary part"),
-        "spectral_radius": FieldDescriptor(dims=LINEARIZATION_AXES, units="1", label="Spectral radius"),
-        "outside_count": FieldDescriptor(dims=LINEARIZATION_AXES, units="1", label="Eigenvalues outside the unit circle"),
+        "eigenvalue_real": FieldDescriptor(dims=(*LINEARIZATION_AXES, "eigenvalue"), units="1", dtype="float", label="Eigenvalue real part"),
+        "eigenvalue_imag": FieldDescriptor(dims=(*LINEARIZATION_AXES, "eigenvalue"), units="1", dtype="float", label="Eigenvalue imaginary part"),
+        "spectral_radius": FieldDescriptor(dims=LINEARIZATION_AXES, units="1", dtype="float", label="Spectral radius"),
+        "outside_count": FieldDescriptor(dims=LINEARIZATION_AXES, units="1", dtype="int", label="Eigenvalues outside the unit circle"),
     },
     coordinates={
         "step": STEP,
-        "eigenvalue": FieldDescriptor(dims=("eigenvalue",), label="Eigenvalue"),
+        "eigenvalue": FieldDescriptor(dims=("eigenvalue",), dtype="int", label="Eigenvalue"),
     },
 )
 _GAIN = DatasetPort(
     schema_ids=("feedbax.analysis.induced_gain.v1",),
     optional_dimensions=LINEARIZATION_AXES,
     variables={
-        "gamma": FieldDescriptor(dims=_BATCH_AXES, label="Gain"),
-        "worst_input": FieldDescriptor(dims=(*LINEARIZATION_AXES, "input"), label="Worst-case input"),
-        "iterations": FieldDescriptor(dims=_BATCH_AXES, label="Iterations"),
-        "residual": FieldDescriptor(dims=_BATCH_AXES, label="Relative residual"),
-        "converged": FieldDescriptor(dims=_BATCH_AXES, label="Converged"),
+        "gamma": FieldDescriptor(dims=_BATCH_AXES, dtype="float", label="Gain"),
+        "worst_input": FieldDescriptor(dims=(*LINEARIZATION_AXES, "input"), dtype="float", label="Worst-case input"),
+        "iterations": FieldDescriptor(dims=_BATCH_AXES, dtype="int", label="Iterations"),
+        "residual": FieldDescriptor(dims=_BATCH_AXES, dtype="float", label="Relative residual"),
+        "converged": FieldDescriptor(dims=_BATCH_AXES, dtype="bool", label="Converged"),
     },
     coordinates={"step": STEP, "input": INPUT},
 )
@@ -89,16 +89,16 @@ _PEAK = DatasetPort(
     schema_ids=("feedbax.analysis.peak_gain.v1",),
     optional_dimensions=_BATCH_AXES,
     variables={
-        "gamma": FieldDescriptor(dims=_BATCH_AXES, label="Gain"),
-        "upper": FieldDescriptor(dims=_BATCH_AXES, label="Upper bound"),
-        "frequency": FieldDescriptor(dims=_BATCH_AXES, units="rad/step", label="Peak frequency"),
-        "worst_input": FieldDescriptor(dims=(*_BATCH_AXES, "input", "part"), label="Worst-case input phasor"),
-        "spectral_radius": FieldDescriptor(dims=_BATCH_AXES, label="Spectral radius"),
-        "iterations": FieldDescriptor(dims=_BATCH_AXES, label="Iterations"),
+        "gamma": FieldDescriptor(dims=_BATCH_AXES, dtype="float", label="Gain"),
+        "upper": FieldDescriptor(dims=_BATCH_AXES, dtype="float", label="Upper bound"),
+        "frequency": FieldDescriptor(dims=_BATCH_AXES, units="rad/step", dtype="float", label="Peak frequency"),
+        "worst_input": FieldDescriptor(dims=(*_BATCH_AXES, "input", "part"), dtype="float", label="Worst-case input phasor"),
+        "spectral_radius": FieldDescriptor(dims=_BATCH_AXES, dtype="float", label="Spectral radius"),
+        "iterations": FieldDescriptor(dims=_BATCH_AXES, dtype="int", label="Iterations"),
     },
     coordinates={
         "input": INPUT,
-        "part": FieldDescriptor(dims=("part",), label="Complex part"),
+        "part": FieldDescriptor(dims=("part",), dtype="text", label="Complex part"),
     },
 )
 
@@ -154,17 +154,15 @@ def _trial_linearizations(
     if isinstance(task.trials, PendingTrial):
         raise ValueError("Linearization needs materialized, model-independent Task members.")
     trials = (jax.tree.map(lambda value: value[index], task.trials) for index in range(len(task.ids)))
-    return map(_require_linearization, linearize_trajectories(
+    results = linearize_trajectories(
         task.prepared, trials, map(trial_model_key, task.keys),
         inputs=params.inputs, outputs=params.outputs, openings=params.openings, about=about,
         noise=params.noise, hold=params.hold,
-    ))
-
-
-def _require_linearization(result):
-    if isinstance(result, tuple):
-        raise ValueError(result[0].reason)
-    return result
+    )
+    for member, result in zip(task.ids, results, strict=True):
+        if isinstance(result, tuple):
+            raise ValueError(f"Task member {member!r} was refused. {result[0].reason}")
+        yield result
 
 
 def _real_signal(leaf: ResolvedSignalLeaf) -> bool:

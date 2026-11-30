@@ -37,7 +37,7 @@ from feedbax.contracts.project_sweep import (
 from feedbax.contracts.set_document import SetEntry, read_set
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument, authored_model_payload
 from feedbax.contracts.task_document import (
-    Cell, Link, SetEntryRef, SetVariableChoices, Signal, TaskAdditions, TaskDocument, ValidationTrialKeys,
+    Cell, Link, SetEntryRef, SetMemberCoordinates, SetVariableChoices, Signal, TaskAdditions, TaskDocument, ValidationTrialKeys,
     Variable, add_to_task,
 )
 from feedbax.contracts.window import Window
@@ -398,7 +398,7 @@ class _Union:
 
     def placement(
         self, axis: str, placement: TrialSetField, entries: Mapping[str, SetEntry],
-        sources: Mapping[str, str], functions: FunctionRegistry,
+        sources: Mapping[str, str], functions: FunctionRegistry, members: dict[str, SetMemberCoordinates],
     ):
         eligible = self.eligibility(axis, placement, functions)
 
@@ -409,7 +409,9 @@ class _Union:
             if eligible is not None:
                 value = _call("where", eligible, draw, LiteralValue(value=none))
                 self.condition_origins[id] = axis
-            return self.variable(id, kind, value, choices=SetVariableChoices(set=placement.axis.set, entries=entries))
+            return self.variable(id, kind, value, choices=SetVariableChoices(
+                set=placement.axis.set, entries=entries, members=members,
+            ))
 
         try:
             sample = placement.sampling
@@ -720,13 +722,28 @@ def lower_trial_sets(
             raise SetFieldProblem(axis, placement.axis.set, None, str(error)) from error
         entries = {item.key: item.value for item in expanded}
         sources = {item.key: item.source_key for item in expanded}
-        placements.append((axis, placement, entries, sources))
+        members = {}
+        if isinstance(placement.sampling, ListedSetTrials):
+            for item in expanded:
+                if not item.coordinates:
+                    continue
+                rules = authored[item.source_key].over or {}
+                family = {}
+                for name, key in item.coordinates.items():
+                    if isinstance(rules[name], dict):
+                        family[name] = key
+                    else:
+                        index = item.indices[name]
+                        assert isinstance(index, LiteralValue)
+                        family[name] = index
+                members[item.key] = SetMemberCoordinates(entry=item.source_key, family=family)
+        placements.append((axis, placement, entries, sources, members))
         names.update(_entry_label(entry, variable.label) for entry, source in entries.items()
                      for variable in source.task_variables.values())
 
     union = _Union(model, task, components, shared_entry_labels=frozenset(name for name, count in names.items() if count > 1))
-    for axis, placement, entries, sources in placements:
-        union.placement(axis, placement, entries, sources, functions)
+    for axis, placement, entries, sources, members in placements:
+        union.placement(axis, placement, entries, sources, functions, members)
     compiled_model, compiled_task = union.finish()
     if pair_listed_trials and union.conditions:
         keys = ValidationTrialKeys(identity="base_id", entry_variables=tuple(union.listed_entry_variables))

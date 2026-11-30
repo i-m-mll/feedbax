@@ -123,6 +123,7 @@ def test_observations_capture_only_declared_outputs_at_their_sample_times(tmp_pa
     velocity = [[-4, 2], [-4, 2], [-6, -2], [-8, -6]]
     np.testing.assert_array_equal(observed.data(_output("state"))[0, 0], state)
     np.testing.assert_array_equal(observed.data(_output("state")), raw.data(_STATE))
+    assert raw.descriptor.variables[_STATE].dtype is None
     np.testing.assert_array_equal(observed.data(_output("velocity"))[0, 0], velocity)
     np.testing.assert_array_equal(
         observed.data(_output("velocity"))[0, :, 1:], next(iter(raw_evaluation.retained.values())),
@@ -185,6 +186,13 @@ def test_planned_observations_refuse_a_figure_bound_to_hidden_state():
     assert current.request_id == rollout.request_id
     assert renamed.requests[current.request_id] == plan.requests[rollout.request_id]
     assert current.dataset_port.variables[_output("velocity")].label == "Hand velocity"
+
+    del raw["steps"]["rollout"]["base"]["inline"]["params"]["retention"]
+    with_state = compile_project(Project.model_validate(raw), operations=registry.operations, memo=memo)
+    raw_port = next(run.dataset_port for run in with_state.runs if run.kind == "evaluate")
+    field = raw_port.variables[_STATE]
+    assert field.dtype == "float"
+    assert raw_port.coordinates[field.dims[-1]].dtype == "int"
 
 
 def test_unrun_trial_scene_uses_the_rollout_reset_for_every_mechanism(tmp_path, host, monkeypatch):

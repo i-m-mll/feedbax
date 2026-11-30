@@ -101,22 +101,20 @@ def _merged(*tables: LabelNames) -> dict[str, dict[str, LabelName]]:
 
 
 def _printed_labels(document: FigureDocument | TableDocument) -> set[str]:
-    """The coordinates the rendered view prints or matches by their display names."""
+    """The coordinates the rendered view prints by their display names."""
     if isinstance(document, TableDocument):
-        labels = set(document.select)
+        labels = set()
         for column in document.columns:
             if isinstance(value := column.value, VariableBinding):
-                labels.update(value.select)
                 labels.add(value.variable)
             else:
                 labels.add(value)
         return labels
     used = set()
     for layer in document.layers:
-        used.update(layer.group, layer.select)
+        used.update(layer.group)
         for channel, encoding in layer_encodings(layer):
-            used.update(getattr(encoding, "select", {}))
-            if channel == "color":
+            if channel in {"x", "y", "z", "color.field", "line_dash"} and not isinstance(encoding, float):
                 used.add(encoding if isinstance(encoding, str) else encoding.variable)
     return used
 
@@ -384,7 +382,17 @@ class _Lowerer:
         if len(port.schema_ids) != 1:
             raise _ElementIssue(path, "Selected datasets must use the same dataset schema.")
         entries = self._entries(inputs, path)
-        return inputs, _with_stack(port, _fields(entries, path)), entries
+        return inputs, self._stack_port(port, inputs, entries, path), entries
+
+    def _stack_port(
+        self, port: DatasetPort, inputs: tuple[PlannedInput, ...], entries: _Entries, path: str,
+    ) -> DatasetPort:
+        port = _with_stack(port, _fields(entries, path))
+        current = self._names({"input": inputs}).get(MEMBER, {})
+        if current:
+            labels = {**port.value_labels.get(MEMBER, {}), **{key: name.printed for key, name in current.items()}}
+            port = with_coordinate_value_labels(port, {MEMBER: labels})
+        return port
 
     def _entries(self, inputs: tuple[PlannedInput, ...], path: str) -> _Entries:
         """The labelled entries of a stack of bindings, as ``stack_dataset_members`` lays them out at run time.
@@ -456,9 +464,9 @@ class _Lowerer:
                 for attribute in ("label", "inline_values")
             })
         entries = self._entries(inputs, path)
-        labels = _fields(entries, path)
-        port = _with_stack(prototype.model_copy(update={"coordinates": coordinates, "value_labels": {}}), labels)
+        port = prototype.model_copy(update={"coordinates": coordinates, "value_labels": {}})
         port = with_coordinate_value_labels(port, common_coordinate_value_labels(p.value_labels for p in ports))
+        port = self._stack_port(port, inputs, entries, path)
         return inputs, port, entries
 
     def _step_input(
@@ -529,6 +537,7 @@ class _Lowerer:
         member: str | None = None,
         mapped: Mapping[str, MemberLabel] = MappingProxyType({}),
         entries: _Entries = (),
+        table_dataset: DatasetPort | None = None,
     ) -> None:
         if isinstance(spec, RenderRequestSpec):
             printed = _printed_labels(spec.document)
@@ -550,6 +559,8 @@ class _Lowerer:
             MappingProxyType(dict(mapped)),
             entries,
             label,
+            view_document=spec.document if isinstance(spec, RenderRequestSpec) else None,
+            table_dataset=table_dataset,
         ))
         self.encoded.append(encoded)
 
@@ -877,7 +888,7 @@ class _Lowerer:
             return
         self._record(
             name, RenderRequestSpec(document=table), inputs, {TABLE_ROLE: TablePort()}, element.label,
-            self._names(inputs),
+            self._names(inputs), table_dataset=schema,
         )
 
     def figure_view(self, name: str, element: FigureElement[JsonValue]) -> None:

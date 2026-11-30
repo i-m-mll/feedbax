@@ -3341,7 +3341,7 @@ export type DatasetSelector = DirectDatasetSelector | CoordinateValues | Depende
 
 export type DependentDatasetSelector = {
   "kind"?: "by_setting";
-  "setting": Name;
+  "setting": SelectorSetting;
   "selector": DirectDatasetSelector;
 };
 
@@ -4305,6 +4305,8 @@ export type SelectedAxisValueProblem = {
   "remaining": Array<SelectedAxisValue>;
 };
 
+export type SelectorSetting = string;
+
 export type SequenceValue = {
   "kind"?: "sequence";
   "rule": "span" | "linspace" | "geomspace";
@@ -4378,6 +4380,11 @@ export type SetLink = {
   "variable": string | null;
 };
 
+export type SetMemberCoordinates = {
+  "entry": string;
+  "family": Record<string, string | LiteralValue>;
+};
+
 export type SetProjectValue = {
   "op": "add" | "replace";
   "path": DifferencePointer;
@@ -4427,6 +4434,7 @@ export type SetValue = {
 export type SetVariableChoices = {
   "set": string;
   "entries": Array<string | null>;
+  "members"?: Record<string, SetMemberCoordinates>;
 };
 
 export type SetVariableCount = {
@@ -5273,7 +5281,7 @@ export type StudioDensity = {
 
 export type StudioDependentChoices = {
   "kind": "by_setting";
-  "setting": Name;
+  "setting": SelectorSetting;
   "by_value": Record<string, StudioDirectSettingChoices>;
 };
 
@@ -12735,7 +12743,7 @@ export const DatasetInputPortSchema: z.ZodType<DatasetInputPort> = z.lazy(() =>
     "kind": z.literal("dataset").optional(),
     "takes": TakesSchema.optional(),
     "replicates": z.union([z.literal("map"), z.literal("all")]).optional(),
-    "selectors": z.record(z.string(), DatasetSelectorSchema).optional(),
+    "selectors": z.record(SelectorSettingSchema, DatasetSelectorSchema).optional(),
   }).strict()
 ) as unknown as z.ZodType<DatasetInputPort>;
 
@@ -12774,7 +12782,7 @@ export const DatasetSelectorSchema: z.ZodType<DatasetSelector> = z.lazy(() =>
 export const DependentDatasetSelectorSchema: z.ZodType<DependentDatasetSelector> = z.lazy(() =>
   z.object({
     "kind": z.literal("by_setting").optional(),
-    "setting": NameSchema,
+    "setting": SelectorSettingSchema,
     "selector": DirectDatasetSelectorSchema,
   }).strict()
 ) as unknown as z.ZodType<DependentDatasetSelector>;
@@ -14093,6 +14101,10 @@ export const SelectedAxisValueProblemSchema: z.ZodType<SelectedAxisValueProblem>
   }).strict()
 ) as unknown as z.ZodType<SelectedAxisValueProblem>;
 
+export const SelectorSettingSchema: z.ZodType<SelectorSetting> = z.lazy(() =>
+  z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*(\\.[A-Za-z0-9_][A-Za-z0-9_-]*)*$"))
+) as unknown as z.ZodType<SelectorSetting>;
+
 export const SequenceValueSchema: z.ZodType<SequenceValue> = z.lazy(() =>
   z.object({
     "kind": z.literal("sequence").optional(),
@@ -14188,6 +14200,13 @@ export const SetLinkSchema: z.ZodType<SetLink> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<SetLink>;
 
+export const SetMemberCoordinatesSchema: z.ZodType<SetMemberCoordinates> = z.lazy(() =>
+  z.object({
+    "entry": z.string(),
+    "family": z.record(z.string(), z.union([z.string(), LiteralValueSchema])),
+  }).strict()
+) as unknown as z.ZodType<SetMemberCoordinates>;
+
 export const SetProjectValueSchema: z.ZodType<SetProjectValue> = z.lazy(() =>
   z.object({
     "op": z.union([z.literal("add"), z.literal("replace")]),
@@ -14254,6 +14273,7 @@ export const SetVariableChoicesSchema: z.ZodType<SetVariableChoices> = z.lazy(()
   z.object({
     "set": z.string(),
     "entries": z.array(z.union([z.string(), z.null()])),
+    "members": z.record(z.string(), SetMemberCoordinatesSchema).optional(),
   }).strict()
 ) as unknown as z.ZodType<SetVariableChoices>;
 
@@ -15020,7 +15040,7 @@ export const StudioAnalyzeAuthoringSchema: z.ZodType<StudioAnalyzeAuthoring> = z
     "operation_outputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), DatasetOutputPortSchema)).optional(),
     "sources": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(SourceVerdictSchema))),
     "input_names": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.string().min(1)).optional(),
-    "choices": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(NameSchema, StudioSettingChoicesSchema)).optional(),
+    "choices": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(SelectorSettingSchema, StudioSettingChoicesSchema)).optional(),
     "figure": StoredFigureDocumentSchema,
     "figure_values": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioAnalyzeFigureValuesSchema),
     "table_values": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioAnalyzeTableValuesSchema),
@@ -15408,7 +15428,7 @@ export const StudioDensitySchema: z.ZodType<StudioDensity> = z.lazy(() =>
 export const StudioDependentChoicesSchema: z.ZodType<StudioDependentChoices> = z.lazy(() =>
   z.object({
     "kind": z.literal("by_setting"),
-    "setting": NameSchema,
+    "setting": SelectorSettingSchema,
     "by_value": z.record(NameSchema, StudioDirectSettingChoicesSchema),
   }).strict()
 ) as unknown as z.ZodType<StudioDependentChoices>;

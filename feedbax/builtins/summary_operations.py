@@ -12,6 +12,7 @@ from feedbax.analysis.operations import DatasetOutput, OutputResolver, operation
 from feedbax.contracts.base import StrictModel, ValidationFailure
 from feedbax.contracts.dataset import CoordinateScalar, FieldDescriptor, Name
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort, carried_coordinates
+from feedbax.contracts.rollout_dataset import is_listed_set_family_key
 from feedbax.dataset import Dataset, Variable
 
 
@@ -116,6 +117,8 @@ def _summary_port(inputs: Mapping[str, DatasetPort], parameters: BaseModel) -> D
             return _problem("by", f"{coordinate.label or name} must have scalar labels.")
         known = coordinate.inline_values
         if known is not None:
+            if is_listed_set_family_key(name) and None in known:
+                return _problem("by", _missing(field=coordinate, name=name))
             values = np.asarray(known, dtype={"float": np.float64, "int": None, "bool": np.bool_}.get(coordinate.dtype, object))
             distinct, _ = _distinct_labels(values)
             known = tuple(distinct.tolist())
@@ -167,8 +170,10 @@ def _difference_port(inputs: Mapping[str, DatasetPort], parameters: BaseModel) -
     })
 
 
-def _resolve(resolve: OutputResolver, dataset: Dataset, parameters: VariableParameters) -> DatasetPort:
-    source = dataset_port(dataset, selected=(parameters.variable,))
+def _resolve(
+    resolve: OutputResolver, dataset: Dataset, parameters: VariableParameters, *, selected_coordinates: tuple[str, ...] = (),
+) -> DatasetPort:
+    source = dataset_port(dataset, selected=(parameters.variable,), selected_coordinates=selected_coordinates)
     if failures := selected_variable_failures(_DATASET, source, parameters):
         raise OperationParametersInvalid(failures)
     output = resolve({"dataset": source}, parameters)
@@ -211,11 +216,17 @@ def _labels(dataset: Dataset, name: str, setting: str) -> np.ndarray:
     raise OperationParametersInvalid(_problem(setting, f"{field.label or name} must have scalar labels."))
 
 
+def _missing(field: FieldDescriptor, name: str) -> str:
+    return f"Some members have no value for {field.label or name}."
+
+
 def _group_labels(
     dataset: Dataset, name: str, over: tuple[str, ...], shape: tuple[int, ...],
 ) -> tuple[np.ndarray, np.ndarray]:
     field = dataset.descriptor.coords[name]
     labels = _labels(dataset, name, "by")
+    if is_listed_set_family_key(name) and any(value is None for value in labels.flat):
+        raise OperationParametersInvalid(_problem("by", _missing(field, name)))
     dims = list(field.dims)
     for axis, dim in reversed(tuple(enumerate(field.dims))):
         if dim not in over:
@@ -298,9 +309,11 @@ def summarize(
 def peak(
     dataset: Annotated[Dataset, _PEAK_INPUT],
     params: PeakParameters,
-) -> Annotated[Dataset, DatasetOutput("peak", _PEAK, label="Peak", carries="dataset", resolve=_peak_port)]:
+) -> Annotated[Dataset, DatasetOutput(
+    "peak", _PEAK, label="Peak", carries="dataset", resolve=_peak_port, resolved_dtypes=frozenset({"peak_at"}),
+)]:
     """Take each maximum and the coordinate of its first occurrence along a dimension."""
-    port = _resolve(_peak_port, dataset, params)
+    port = _resolve(_peak_port, dataset, params, selected_coordinates=(params.over,))
     dims = dataset.descriptor.variables[params.variable].dims
     axis = dims.index(params.over)
     values = np.asarray(dataset.data(params.variable))

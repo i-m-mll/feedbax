@@ -21,16 +21,16 @@ ROOT_AXES = ("condition", "candidate")
 TRAJECTORY_AXES = ("member", "step")
 LINEARIZATION_AXES = ROOT_AXES + TRAJECTORY_AXES
 _MATRICES = {
-    "A": FieldDescriptor(dims=("next_state", "state"), label="State transition"),
-    "B": FieldDescriptor(dims=("next_state", "input"), label="State response to input"),
-    "C": FieldDescriptor(dims=("output", "state"), label="Output response to state"),
-    "D": FieldDescriptor(dims=("output", "input"), label="Direct feedthrough"),
-    "nominal_state": FieldDescriptor(dims=("state",), label="Nominal state"),
-    "nominal_output": FieldDescriptor(dims=("output",), label="Nominal output"),
+    "A": FieldDescriptor(dims=("next_state", "state"), dtype="float", label="State transition"),
+    "B": FieldDescriptor(dims=("next_state", "input"), dtype="float", label="State response to input"),
+    "C": FieldDescriptor(dims=("output", "state"), dtype="float", label="Output response to state"),
+    "D": FieldDescriptor(dims=("output", "input"), dtype="float", label="Direct feedthrough"),
+    "nominal_state": FieldDescriptor(dims=("state",), dtype="float", label="Nominal state"),
+    "nominal_output": FieldDescriptor(dims=("output",), dtype="float", label="Nominal output"),
 }
-STEP = FieldDescriptor(dims=("step",), label="Step")
-INPUT = FieldDescriptor(dims=("input",), label="Input signal")
-_OUTPUT = FieldDescriptor(dims=("output",), label="Output signal")
+STEP = FieldDescriptor(dims=("step",), dtype="int", label="Step")
+INPUT = FieldDescriptor(dims=("input",), dtype="text", label="Input signal")
+_OUTPUT = FieldDescriptor(dims=("output",), dtype="text", label="Output signal")
 
 
 def _port(axes: tuple[str, ...], *, optional: bool = False) -> DatasetPort:

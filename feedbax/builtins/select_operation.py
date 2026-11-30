@@ -68,11 +68,7 @@ def _values_coordinate(dimension: str, field: FieldDescriptor) -> bool:
 
 
 def _range_coordinate(dimension: str, field: FieldDescriptor) -> bool:
-    return _values_coordinate(dimension, field) and (
-        field.dtype in ("int", "float")
-        or field.dtype is None and field.inline_values is not None
-        and all(type(value) in (int, float) for value in field.inline_values)
-    )
+    return _values_coordinate(dimension, field) and field.dtype in ("int", "float")
 
 
 def _positions(
@@ -193,7 +189,10 @@ def select(
         (field := descriptor.coords.get(selection.coordinate)) is not None and field.dims == (dimension,)
     ):
         values = tuple(np.asarray(dataset.data(selection.coordinate)).tolist())
-    positions = _positions(dataset_port(dataset), params, descriptor.dimensions.get(dimension), values)
+    selected = (selection.coordinate,) if isinstance(selection, RangeSelection) else ()
+    positions = _positions(
+        dataset_port(dataset, selected_coordinates=selected), params, descriptor.dimensions.get(dimension), values,
+    )
     assert positions is not None
     first, last = int(positions[0]), int(positions[-1])
     contiguous = last - first + 1 == len(positions)

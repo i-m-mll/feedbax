@@ -34,6 +34,10 @@ class IndexSelection(StrictModel):
 Selection = CoordinateScalar | IndexSelection
 
 
+def matches_coordinate_value(value: JsonValue, choice: CoordinateScalar) -> bool:
+    return value == choice and isinstance(value, bool) == isinstance(choice, bool)
+
+
 class VariableBinding(StrictModel):
     variable: Name
     select: dict[Name, Selection] = Field(default_factory=dict)
@@ -472,7 +476,23 @@ def validate_figure_bindings(
                       for name, field in coords.items()}
         sizes = schema.dimensions if isinstance(schema, DatasetDescriptor) else dict.fromkeys(schema.singleton_dimensions, 1)
         fields = schema.variables | coords
-        if MEMBER in layer.group and (member := coords.get(MEMBER)) is not None:
+        stack, remaining = stack_coordinate_selections(layer.select, coords)
+        if MEMBER in layer.group or stack:
+            member = coords.get(MEMBER)
+        else:
+            member = None
+        if member is not None:
+            for name, choice in stack.items():
+                field = coords[name]
+                selection_path = path + f".select.{name}"
+                if isinstance(choice, IndexSelection):
+                    dimension = _coordinate_axis(name, coords, sizes, (), selection_path)
+                    if dimension in sizes and choice.index >= sizes[dimension]:
+                        raise empty_coordinate_selection(selection_path, name, field)
+                elif field.inline_values is not None and not any(
+                    matches_coordinate_value(value, choice) for value in field.inline_values
+                ):
+                    raise empty_coordinate_selection(selection_path, name, field)
             axes = set(member.dims)
             coords = {
                 name: field.model_copy(update={"dims": kept})
@@ -480,7 +500,7 @@ def validate_figure_bindings(
                 else field
                 for name, field in coords.items()
             }
-        fixed = _validate_coordinates(layer.select, coords, sizes, path + ".select")
+        fixed = _validate_coordinates(remaining, coords, sizes, path + ".select", member.dims if member else ())
         grouped = {
             dimension for _, dimension in figure_group_order(
                 tuple(name for name in layer.group if name != MEMBER), coords, sizes, fixed, path=path + ".group",
@@ -527,6 +547,27 @@ def coordinate_dimension(
     if len(longer) == 1:
         return longer[0]
     return field.dims[-1] if field.dims and not longer else None
+
+
+def stack_coordinate_selections(
+    selections: Mapping[str, Selection], coords: Mapping[str, FieldDescriptor],
+) -> tuple[dict[str, Selection], dict[str, Selection]]:
+    """Separate layer selections that choose members from those that act inside each member."""
+    stack, remaining = {}, {}
+    member = coords.get(MEMBER)
+    dims = set(member.dims) if member is not None else set()
+    for name, choice in selections.items():
+        field = coords.get(name)
+        if member is not None and (name == MEMBER or field is not None and field.dims and dims.issuperset(field.dims)):
+            stack[name] = choice
+        else:
+            remaining[name] = choice
+    return stack, remaining
+
+
+def empty_coordinate_selection(path: str, name: str, field: FieldDescriptor) -> FigureBindingError:
+    label = field.label or ("Member" if name == MEMBER else name)
+    return FigureBindingError(path, f"No values of {label!r} match the selection.")
 
 
 def _validate_coordinates(

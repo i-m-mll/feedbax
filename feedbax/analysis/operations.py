@@ -15,7 +15,7 @@ from feedbax.contracts.base import ValidationFailure
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.operation import (
     CoordinateValues, DatasetInputPort, DatasetOutputPort, DatasetPort, JaxOperation, ModelPort, ObjectiveWhen, OperationDefinition,
-    OperationInputPort, TaskPort, WholeDimensions, require_restricted_output,
+    OperationInputPort, TaskPort, WholeDimensions, require_restricted_output, with_coordinate_value_labels,
 )
 from feedbax.contracts.retained_state import STATE_FIELD
 from feedbax.dataset import Dataset
@@ -47,6 +47,8 @@ class DatasetOutput:
     """None declares a restriction of the entire carried input dataset."""
     label: str = field(kw_only=True)
     resolve: OutputResolver | None = field(default=None, kw_only=True)
+    resolved_dtypes: frozenset[str] = field(default=frozenset(), kw_only=True)
+    """Declared output fields whose dtype the resolver reads from a selected input field."""
     carries: str | None = None
     """The input role whose surviving coordinates and labelled entries this output carries."""
     member_dimension: str | None = None
@@ -138,12 +140,22 @@ class RegisteredOperation:
         if output.schema_ids == "input":
             assert output.carries is not None
             require_restricted_output(inputs[output.carries], resolved)
-        elif resolved.schema_ids != output.schema_ids or resolved.variables.keys() != output.variables.keys():
-            raise TypeError("resolved output must keep the operation's declared schema and variable names")
-        return output.model_copy(update={
+        else:
+            if resolved.schema_ids != output.schema_ids or resolved.variables.keys() != output.variables.keys():
+                raise TypeError("resolved output must keep the operation's declared schema and variable names")
+            fields = resolved.variables | resolved.coordinates
+            for name, declared in (output.variables | output.coordinates).items():
+                present = fields.get(name)
+                if declared.dtype is None and (present is None or present.dtype is None):
+                    raise TypeError(f"resolved output field {name!r} must declare its dtype")
+                if declared.dtype is not None and present is not None and present.dtype != declared.dtype:
+                    raise TypeError(f"resolved output field {name!r} must preserve its declared dtype")
+        fitted = output.model_copy(update={
             "schema_ids": resolved.schema_ids, "variables": resolved.variables, "coordinates": resolved.coordinates,
             "optional_dimensions": resolved.optional_dimensions, "singleton_dimensions": resolved.singleton_dimensions,
         })
+        source = inputs.get(output.carries)
+        return with_coordinate_value_labels(fitted, source.value_labels) if source is not None else fitted
 
 
 def _port_annotation(annotation: object) -> tuple[object, object]:
@@ -257,11 +269,17 @@ class OperationRegistry:
             or output.member_dimension is not None or output.model_state_dimension is not None
         ):
             raise TypeError("a restricted output needs a carried dataset input and a resolver")
-        if output.port is not None and (unlabelled := sorted(
-            name for fields in (output.port.variables, output.port.coordinates)
-            for name, field in fields.items() if not field.label
-        )):
-            raise TypeError(f"output fields need labels: {unlabelled}")
+        if output.resolved_dtypes and (output.port is None or output.resolve is None):
+            raise TypeError("resolved output dtypes need a declared output port and a resolver")
+        if output.port is not None:
+            fields = output.port.variables | output.port.coordinates
+            if unlabelled := sorted(name for name, field in fields.items() if not field.label):
+                raise TypeError(f"output fields need labels: {unlabelled}")
+            untyped = {name for name, field in fields.items() if field.dtype is None}
+            if invalid := sorted(output.resolved_dtypes - untyped):
+                raise TypeError(f"resolved dtypes need untyped declared output fields: {invalid}")
+            if missing := sorted(untyped - output.resolved_dtypes):
+                raise TypeError(f"output fields need dtypes: {missing}")
         for name, port in inputs.items():
             if isinstance(port, DatasetInputPort):
                 if port.schema_ids == "any" and not port.selected_variables and not (

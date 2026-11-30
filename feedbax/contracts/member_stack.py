@@ -45,8 +45,11 @@ class StackLayout:
         return (label,) if self.values else (MEMBER,)
 
     def fields(self) -> dict[str, FieldDescriptor]:
-        """The coordinates the stack adds, by name, without their values."""
-        fields = {MEMBER: FieldDescriptor(dims=self.dims(MEMBER))}
+        """The coordinates the stack adds, including its known ordered member IDs."""
+        fields = {MEMBER: FieldDescriptor(
+            dims=self.dims(MEMBER), dtype="text", label="Member",
+            inline_values=tuple(member.key for member in self.members),
+        )}
         for label in (*self.varying, *self.constant):
             fields[label] = FieldDescriptor(dims=self.dims(label))
             if any(label in member.coordinates and member.coordinates[label].value is not None for member in self.members):

@@ -112,7 +112,7 @@ from feedbax.contracts.rollout import (
 )
 from feedbax.contracts.retained_state import RetainedStateField
 from feedbax.contracts.rollout_dataset import (
-    common_rollout_port, rollout_dataset_port, rollout_leading, rollout_update_axis, trial_variable_key,
+    common_rollout_port, rollout_dataset_port, rollout_leading, rollout_update_axis,
 )
 from feedbax.contracts.project_sweep import (
     CHECKPOINT_RULE_TARGET,
@@ -174,7 +174,7 @@ from feedbax.contracts.request_specs import (
     RenderRequestSpec,
     SynthesisRequestSpec,
     TrainContinuation,
-    ReportFigureNames,
+    ReportPrintedNames,
     ReportRequestSpec,
     TrialDocuments,
 )
@@ -568,6 +568,8 @@ class PlannedElement:
     """The labelled entries its dataset outputs carry from the stacked inputs it takes whole."""
     label: str | None = None
     """The operation's or figure's display label, which ``element`` prints for an output another card lists."""
+    view_document: FigureDocument | TableDocument | None = None
+    table_dataset: DatasetPort | None = None
 
     @property
     def stack_key(self) -> str:
@@ -1947,7 +1949,7 @@ def _encode_row(
     components: ComponentRegistry | None = None,
     synthesis_methods: SynthesisMethodRegistry | None = None,
     placed: tuple[ModelDocument, TaskDocument] | None = None,
-    figure_names: ReportFigureNames | None = None,
+    printed_names: ReportPrintedNames | None = None,
 ) -> _LoweredRow:
     if components is not None and kind in ("train", "synthesize") and (
         unregistered := _unregistered_component(payload, components)
@@ -2052,7 +2054,7 @@ def _encode_row(
                     ) for code, path, detail in invalid),
                     lowering_stamp,
                 )
-            spec = ReportRequestSpec(document=document, figure_names=figure_names or {})
+            spec = ReportRequestSpec(document=document, printed_names=printed_names or {})
         elif kind == "synthesize":
             assert synthesis_methods is not None
             spec = _synthesis_request(
@@ -3318,11 +3320,11 @@ class _Compiler:
         checkpoint = inputs.get("checkpoint") if kind == "train" else None
         trained = self.model_sources.get(checkpoint.producer) if checkpoint is not None and checkpoint.producer else None
         checkpoint_source = trained.trained if trained is not None else None
-        figure_names = None
+        printed_names = None
         if kind == "report":
-            from feedbax.planner.figure_names import report_figure_names
+            from feedbax.planner.figure_names import report_printed_names
 
-            figure_names = report_figure_names(self.rows.get, inputs)
+            printed_names = report_printed_names(self.rows.get, inputs)
 
         def lower(reader=None, previous=None):
             if definition is None:
@@ -3391,7 +3393,7 @@ class _Compiler:
                     payload, tuple(sorted(document_ids.items())), tuple(sorted(document_pointers.items())),
                     source_stamp, model_lineage, tuple(entry.model_dump(mode="json") for entry in row.task_additions),
                     objective.authored.model_dump(mode="json") if objective is not None else None,
-                    figure_names,
+                    printed_names,
                 ))), bound_members)
                 if basis is not None and not fields else None
             )
@@ -3515,7 +3517,7 @@ class _Compiler:
                 prepared_train=prepared_train, remember_train=remember_train,
                 previous=previous,
                 checkpoint_source=checkpoint_source, components=self.components or _builtin_model_registry(),
-                synthesis_methods=self.synthesis_methods, placed=placed, figure_names=figure_names,
+                synthesis_methods=self.synthesis_methods, placed=placed, printed_names=printed_names,
             )
             if kind == "synthesize" and trial_names is None and isinstance(lowered.encoded_spec, SynthesisRequestSpec):
                 task = lowered.encoded_spec.trial_documents.task
@@ -3544,7 +3546,7 @@ class _Compiler:
             self.work.rows,
             key,
             (kind, basis, to_json(tuple(row.patches.items())), tuple(sorted(inputs.items())), source_stamp,
-             figure_names, to_json(dict(sorted(composition.inputs.items()))),
+             printed_names, to_json(dict(sorted(composition.inputs.items()))),
              to_json(tuple(entry.model_dump(mode="json") for entry in row.task_additions)),
              to_json({name: value.model_dump(mode="json") for name, value in fields.items()})),
             self.authored_inputs[key.variant],
@@ -5266,7 +5268,7 @@ class _Compiler:
             )
             return {
                 dimension: FieldDescriptor(dims=(dimension,), dtype="text", inline_values=members),
-                **{trial_variable_key(name): field for name, field in fields.items()},
+                **fields,
             }, names
 
         def display_model(role: str, display: ModelDocument) -> ModelDocument:
@@ -6245,7 +6247,7 @@ def _authored_request_change(
             # Two different names at one index are a change to the collection's order or membership.
             relative = (*relative[:2], names.pop(), *relative[3:]) if len(names) == 1 else relative[:2]
     elif new.kind == "report":
-        if relative[:1] == ("figure_names",):
+        if len(relative) > 1 and relative[0] == "printed_names":
             role = relative[1]
             return f"inputs.{role}", ("inputs", role)
         if relative[:1] == ("document",):

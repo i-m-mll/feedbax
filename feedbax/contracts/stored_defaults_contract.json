@@ -380,6 +380,16 @@
     "unit_spec": null,
     "scale": 1.0
   },
+  "feedbax.builtins.select_operation.PositionSelection": {
+    "from": null,
+    "to": null
+  },
+  "feedbax.builtins.select_operation.RangeSelection": {
+    "minimum": null,
+    "maximum": null
+  },
+  "feedbax.builtins.select_operation.SelectParameters": {},
+  "feedbax.builtins.select_operation.ValueSelection": {},
   "feedbax.builtins.summary_operations.BaselineMember": {},
   "feedbax.builtins.summary_operations.DifferenceParameters": {
     "pair_by": []
@@ -1653,7 +1663,7 @@
       "matmul_precision": null,
       "deterministic": null
     },
-    "figure_names": {}
+    "printed_names": {}
   },
   "feedbax.contracts.request_specs.TrainContinuation": {
     "mode": "continue_from"
@@ -1841,7 +1851,10 @@
   },
   "feedbax.contracts.task_document.Rest": {},
   "feedbax.contracts.task_document.SetEntryRef": {},
-  "feedbax.contracts.task_document.SetVariableChoices": {},
+  "feedbax.contracts.task_document.SetMemberCoordinates": {},
+  "feedbax.contracts.task_document.SetVariableChoices": {
+    "members": {}
+  },
   "feedbax.contracts.task_document.StoredCell": {},
   "feedbax.contracts.task_document.StoredEpoch": {},
   "feedbax.contracts.task_document.StoredLength": {

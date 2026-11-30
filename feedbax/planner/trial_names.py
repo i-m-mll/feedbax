@@ -8,7 +8,7 @@ from feedbax.contracts.expression_values import NameValue, ValueBase
 from feedbax.contracts.member_family import NamedIndexValue, member_selections
 from feedbax.contracts.project import Document
 from feedbax.contracts.project_sweep import DEFAULT_SWEEP_ROW, TrialSetField
-from feedbax.contracts.rollout_dataset import trial_variable_key
+from feedbax.contracts.rollout_dataset import listed_set_entry_key, listed_set_family_key, trial_variable_key
 from feedbax.contracts.set_document import read_set
 from feedbax.contracts.task_document import StoredTaskDocument, TaskDocument
 
@@ -35,19 +35,33 @@ def listed_set_axis_labels(
     return labels
 
 
-def _listed_entry_labels(task: TaskDocument, read: Callable[[str], Document | None]) -> dict[str, dict[str, str]]:
+def _listed_coordinate_labels(task: TaskDocument, read: Callable[[str], Document | None]) -> dict[str, dict[str, str]]:
     selectors = task.validation_set_choices()
     expanded_sets = {}
     labels = {}
     for variable in task.variables:
-        if variable.set_choices is None or variable.id not in selectors:
+        axis = variable.id
+        if variable.set_choices is None or axis not in selectors:
             continue
         document = variable.set_choices.set
         if document not in expanded_sets:
-            expanded_sets[document] = {
-                member.key: member.label for member in member_selections(read_set(read, document).entries)
-            }
-        labels[variable.id] = {entry: expanded_sets[document][entry] for entry in selectors[variable.id]}
+            authored = read_set(read, document).entries
+            expanded_sets[document] = authored, {member.key: member for member in member_selections(authored)}
+        authored, expanded = expanded_sets[document]
+        selected = tuple(expanded[key] for key in selectors[axis])
+        labels[trial_variable_key(axis)] = {member.key: member.label for member in selected}
+        labels[listed_set_entry_key(axis)] = {
+            member.source_key: authored[member.source_key].label for member in selected
+        }
+        names: dict[str, dict[str, set[str]]] = {}
+        for member in selected:
+            rules = authored[member.source_key].over or {}
+            for name, key in member.coordinates.items():
+                if isinstance(rules[name], dict):
+                    coordinate = listed_set_family_key(axis, name)
+                    names.setdefault(coordinate, {}).setdefault(key, set()).add(member.coordinate_names[name])
+        labels.update({coordinate: {key: next(iter(values)) for key, values in members.items() if len(values) == 1}
+                       for coordinate, members in names.items()})
     return labels
 
 
@@ -56,14 +70,14 @@ def trial_name_parts(
 ) -> TrialNameParts:
     """Pair generated ids with their authored labels using the lowered Task's fixed Set choices."""
     base_names = authored.validation_trial_labels() if authored is not None else {}
-    labels = _listed_entry_labels(task, read)
+    labels = _listed_coordinate_labels(task, read)
     names = {}
     for number, member in enumerate(task.validation_members(), 1):
         if member.id is None:
             continue
         base_label = base_names.get(member.base_id, "Trial 1" if member.base_id in (None, DEFAULT_SWEEP_ROW)
                                     else f"Trial {number}")
-        parts = (base_label, *(labels[axis][entry] for axis, entry in sorted(member.set_entries.items())))
+        parts = (base_label, *(labels[trial_variable_key(axis)][entry] for axis, entry in sorted(member.set_entries.items())))
         names[member.id] = parts
     return names
 
@@ -96,7 +110,7 @@ def trial_value_names(
     authored: StoredTaskDocument | None, task: TaskDocument, read: Callable[[str], Document | None],
 ) -> TrialValueNames:
     """Presentation names for stable listed Set entry IDs and directly assigned integer indices."""
-    result = {trial_variable_key(axis): labels for axis, labels in _listed_entry_labels(task, read).items()}
+    result = _listed_coordinate_labels(task, read)
     if authored is None:
         return result
     integers = {variable.id for variable in task.variables if variable.type.base == ValueBase.INTEGER

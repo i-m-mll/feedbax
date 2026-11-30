@@ -47,7 +47,8 @@ from feedbax.contracts.request_specs import (
 )
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.synthesis import SynthesisMethodExecution
-from feedbax.contracts.table_document import TABLE_ROLE, TableContent, TableDocument, TableProduct
+from feedbax.contracts.studio_figure import FigureNames
+from feedbax.contracts.table_document import TABLE_ROLE, StoredTableContent, TableDocument, TableProduct
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.content_retention import read_active_roots
 from feedbax.persistence.effective_success import SuccessView
@@ -267,9 +268,9 @@ def validate_light_requirements(request: DecodedRequest, definition: LightDefini
                 continue
             if isinstance(spec, AnalysisRequestSpec) and isinstance(reference, ContentRef):
                 continue
-            if isinstance(spec, ReportRequestSpec) and isinstance(reference, ContentRef):
-                product_type = TableProduct if spec.document.product_roles[role] == TABLE_ROLE else PlotlyFigureProduct
-                product_type(content=reference)
+            if (isinstance(spec, ReportRequestSpec) and isinstance(reference, ContentRef)
+                    and spec.document.product_roles[role] == PLOTLY_FIGURE_ROLE):
+                PlotlyFigureProduct(content=reference)
                 continue
             raise ValueError(f"Input {member.key!r} requires a typed producer product")
     return output
@@ -294,6 +295,7 @@ def report_artifacts(
     spec: ReportRequestSpec,
     bindings: Bindings,
 ) -> tuple[dict[str, bytes], dict[str, ContentObjectRef]]:
+    from feedbax.analysis.table_document import project_table
     from feedbax.plot.figure_labels import project_figure_task_labels
 
     documents = {}
@@ -304,24 +306,32 @@ def report_artifacts(
     view = SuccessView(store)
     for role, kind in spec.document.product_roles.items():
         (member,) = bindings[role]
+        content = member.content
+        names = spec.printed_names.get(role, {})
+        request = None
+        if kind == TABLE_ROLE or names:
+            if member.selection is None:
+                raise ValueError("Report display names require an exact producer receipt.")
+            receipt = view.read_receipt(member.selection.receipt)
+            request = read_effective_request(receipt, store.get_object).spec
+            if not isinstance(request, RenderRequestSpec):
+                raise ValueError("Reports require a bound view request.")
         if kind == TABLE_ROLE:
-            product = TableProduct(content=member.content)
+            if request is None or not isinstance(request.document, TableDocument):
+                raise ValueError("Expected a bound Table request.")
+            product = TableProduct(content=content)
             reference = success_content_ref(product.content)
             assert isinstance(reference, ContentObjectRef)
-            tables[role] = TableContent.model_validate(strict_json_loads(store.get_object(reference)))
+            stored = StoredTableContent.model_validate(strict_json_loads(store.get_object(reference)))
+            tables[role] = project_table(stored, request.document, names.get(request.document.dataset, FigureNames()))
             continue
-        content = member.content
-        if (names := spec.figure_names.get(role)) is not None:
-            if member.selection is None:
-                raise ValueError("Report figure names require an exact producer receipt.")
-            receipt = view.read_receipt(member.selection.receipt)
-            figure = read_effective_request(receipt, store.get_object).spec
-            if not isinstance(figure, RenderRequestSpec) or not isinstance(figure.document, FigureDocument):
-                raise ValueError("Report figure names require a bound Figure request.")
+        if names:
+            if request is None or not isinstance(request.document, FigureDocument):
+                raise ValueError("Expected a bound Figure request.")
             ref = success_content_ref(content)
             assert isinstance(ref, ContentObjectRef)
             original = store.get_object(ref)
-            labelled = project_figure_task_labels(original, figure.document, names, base_names=figure.names)
+            labelled = project_figure_task_labels(original, request.document, names, base_names=request.names)
             if labelled != original:
                 digest = sha256(labelled).hexdigest()
                 content = content.model_copy(update={"sha256": digest, "size": len(labelled)})
@@ -360,14 +370,17 @@ def _verify_dataset_output(
     store: ImmutableArtifactBlobProvider, product: Product, port: DatasetPort, *, restriction_of: Dataset | None = None,
 ) -> None:
     # Opening a dataset loads JAX; the Host admits light jobs and must not pay for it.
-    from feedbax.analysis.operation_inputs import dataset_port, verify_dataset
+    from feedbax.analysis.operation_inputs import dataset_port, require_dtype, verify_dataset
     from feedbax.contracts.operation import require_restricted_output
     from feedbax.dataset_replicates import replicate_ids, select_replicate
     from feedbax.persistence.dataset import open_stored_dataset
 
     with open_stored_dataset(store, dataset_member(product)) as dataset:
         if restriction_of is not None:
-            require_restricted_output(dataset_port(restriction_of), dataset_port(dataset))
+            source = dataset_port(restriction_of)
+            require_restricted_output(source, dataset_port(dataset))
+            for name in source.variables.keys() | source.coordinates.keys():
+                require_dtype(dataset, name, restriction_of.field_dtype(name))
             before, after = restriction_of.descriptor.dimensions, dataset.descriptor.dimensions
             if before.keys() != after.keys() or any(
                 size > before[dim] or (size == 0 and before[dim] != 0) for dim, size in after.items()
@@ -376,7 +389,7 @@ def _verify_dataset_output(
             return
         if not port.uses_replicate_axis and replicate_ids(dataset) is not None:
             dataset = select_replicate(dataset, 0)
-        verify_dataset(dataset, port)
+        verify_dataset(dataset, port, check_dtypes=True)
 
 
 def _verify_staged_product(
@@ -422,7 +435,7 @@ def _verify_staged_product(
                 raise ValueError("Managed Figure product must contain Plotly data")
         else:
             TableProduct(content=product.content)
-            TableContent.model_validate(strict_json_loads(store.get_object(ref)))
+            StoredTableContent.model_validate(strict_json_loads(store.get_object(ref)))
         return
     if (
         isinstance(spec, ReportRequestSpec)
