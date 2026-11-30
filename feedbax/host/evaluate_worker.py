@@ -753,7 +753,7 @@ def check_evaluate(delivery: ValidityCheckDelivery) -> ValidityCheckEvidence:
         if receipt.request.id != delivery.request_id or not delivery.request_id.startswith("evaluate:"):
             raise ValueError("Validity check names a different Evaluate receipt")
         former = receipt.trace.computation if receipt.trace is not None else None
-        present = EvaluationComputation(store)
+        present = EvaluationComputation()
         try:
             for prepared in _replay_preparations(receipt, store):
                 _lower_rollouts(prepared, lambda: False, consume=lambda _, call: present.observe(call))
@@ -795,7 +795,7 @@ def main(argv: Sequence[str]) -> int:
             Path(os.environ["FEEDBAX_HOST_INPUT"]).read_bytes()
         )
         store = ImmutableArtifactBlobProvider(request.manifest_root)
-        computation = EvaluationComputation(store)
+        computation = EvaluationComputation()
         record_computation(computation.snapshot)
         raw_request = store.get_object(request.canonical_request.request)
         _, params, subject = decode_rollout_request(request.request_id, raw_request)
