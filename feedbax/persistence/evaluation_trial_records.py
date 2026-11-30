@@ -20,7 +20,6 @@ from feedbax.contracts.trial_record import TaskTimelineCue, TrialRecord, TrialSt
 from feedbax.execution.trial_clock import TrialClockRecord
 from feedbax.execution.trial_places import BoundTermPlaces, TrialPlacePlan, finite_points, project_term_places
 from feedbax.execution.trial_record import intervention_windows, trial_weight_values
-from feedbax.trial_dataset_coordinates import trial_variable_coordinates
 
 if TYPE_CHECKING:
     from feedbax.contracts.dataset import DatasetDescriptor
@@ -68,6 +67,7 @@ def trial_dataset_fields(
     import numpy as np
 
     from feedbax.dataset import Variable
+    from feedbax.trial_dataset_coordinates import trial_variable_coordinates
 
     trial = evaluated.trials
     fields: dict[str, Variable] = {}
