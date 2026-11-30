@@ -510,7 +510,7 @@ def figure_binding_refusal(
 ) -> str | None:
     """Which field of a planned dataset a figure binding can name."""
     if name not in fields:
-        return f"Choose a field of this dataset. Unknown field {name!r}."
+        return "Choose a field of this dataset."
     field = fields[name]
     if field.stack_kind == "step_identity":
         return "Choose Member to identify a stacked dataset member."
@@ -551,9 +551,6 @@ def planned_figure_binding(
         return canonical_json_v2_bytes(name).decode(), None
     coords = port.coordinates
     fields = port.variables | coords
-    if name not in fields and binding.path[2] == "encode" and binding.kind not in ("selection", "index_selection"):
-        channel = ".".join(binding.path[3:])
-        return None, f"Layer {binding.path[1]!r} channel {channel!r} names unknown field {name!r}."
     if problem := figure_binding_refusal(binding.kind, name, fields, coords):
         return None, problem
     field = fields[name]

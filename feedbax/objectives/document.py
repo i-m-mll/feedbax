@@ -65,6 +65,13 @@ class TermTrace(NamedTuple):
         return self.reduced.covered
 
 
+@dataclass(frozen=True)
+class RecordedTerm:
+    samples: bool
+    weights: bool
+    points: int
+
+
 class ObjectiveResult(NamedTuple):
     loss: jax.Array
     terms: Mapping[str, TermValue]
@@ -167,6 +174,22 @@ class ObjectiveExecutor(eqx.Module):
 
     def point_operands(self) -> dict[str, TermPoints]:
         return {term.id: measure_points(term.measure.checked) for term in self.terms if isinstance(term, _Term)}
+
+    def recorded_terms(self, places: Mapping[str, tuple[NodePath, ...]]) -> dict[str, RecordedTerm]:
+        """The optional parts of each reported trace, determined before sampling any trials."""
+        members = {term.id: term for term in self.terms}
+        published = {}
+        for key, ids in self._report_groups().items():
+            compiled = [members[id] for id in ids]
+            samples = self.n_steps > 0 and any(
+                isinstance(term, _Term) and term.measure.checked.root.level == Level.STEP for term in compiled
+            )
+            term = compiled[0]
+            weights = ids == [key] and isinstance(term, _Term) and (
+                term.measure.checked.root.level != Level.STEP or self.n_steps > 0
+            )
+            published[key] = RecordedTerm(samples, weights, sum(len(places.get(id, ())) for id in ids))
+        return published
 
     def evaluate_with_traces(self, retained, trials, *, run_key, trial_keys, parameters=None, observed_points=None):
         members = jax.vmap(

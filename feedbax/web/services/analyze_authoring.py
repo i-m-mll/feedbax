@@ -142,10 +142,11 @@ def _input_names(
 
 
 def _figure_layer_values(figure: StoredFigureDocument) -> dict[str, StudioFigureLayerValues]:
-    names = set()
+    authored = {key: label for key, layer in figure.layers.items() if (label := (layer.style.label or "").strip())}
+    names = set(authored.values())
     values = {}
     for key, layer in figure.layers.items():
-        name = generated_name(layer.mark.capitalize(), names.__contains__, separator=" ")
+        name = authored.get(key) or generated_name(layer.mark.capitalize(), names.__contains__, separator=" ")
         names.add(name)
         values[key] = StudioFigureLayerValues(
             name=name, fill_alpha=layer.style.fill_alpha if isinstance(layer, StoredSpanLayer) else None,
@@ -739,7 +740,11 @@ def analyze_authoring(
                 )
                 if port is not None:
                     schemas[role] = port
-            binding_status[name] = figure_bindings(figure, schemas)
+            plan_problems = {
+                pointer(parts[4:]): problem.detail for problem in problems
+                if problem.element == name and (parts := path_parts(problem.path))[3:4] == ("figure",)
+            }
+            binding_status[name] = figure_bindings(figure, schemas, plan_problems=plan_problems)
     outputs = {
         name: {role: authoring_dataset_port(port) for role, port in ports.items()}
         for name, ports in row.dataset_outputs.items()

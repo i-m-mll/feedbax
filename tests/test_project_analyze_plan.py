@@ -854,7 +854,7 @@ def test_figure_binding_fails_closed():
         "profile",
         "payload.views.profile.figure.layers.bounds.encode.upper",
     )
-    assert "upper" in problem.detail and "unknown_upper" in problem.detail
+    assert "unknown_upper" not in problem.detail
     assert len(refused.elements) == 2
 
 def test_analyze_collects_static_rows_in_each_named_variant():
