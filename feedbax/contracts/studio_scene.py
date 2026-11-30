@@ -100,9 +100,12 @@ class SceneGeometryMessage(StrictModel):
     message: str
 
 
+type SceneCause = Annotated[SceneModelProblemCause | SceneGeometryMessage, Field(discriminator="kind")]
+
+
 class SceneGeometryCannotBeBuilt(StrictModel):
     kind: Literal["geometry_cannot_be_built"]
-    cause: Annotated[SceneModelProblemCause | SceneGeometryMessage, Field(discriminator="kind")]
+    cause: SceneCause
 
 
 class SceneStateNotRetained(StrictModel):
@@ -150,6 +153,21 @@ class ScenePlanned(StrictModel):
         return self
 
 
+class SceneUnposed(StrictModel):
+    """The Model at rest, for a planned trial whose reset cannot be built."""
+
+    kind: Literal["unposed"]
+    elements: list[SceneGeometryElement]
+    frame: StudioSceneGeometryFrame
+    cause: SceneCause
+    """Why the reset cannot be built."""
+
+    @model_validator(mode="after")
+    def _validate_element_coverage(self):
+        validate_cross_field_refinements("SceneUnposed", self)
+        return self
+
+
 class SceneRecorded(StrictModel):
     kind: Literal["recorded"]
     elements: list[SceneRecordedElement]
@@ -163,7 +181,7 @@ class SceneRecorded(StrictModel):
         return self
 
 
-type StudioSceneDrawn = Annotated[SceneRest | ScenePlanned | SceneRecorded, Field(discriminator="kind")]
+type StudioSceneDrawn = Annotated[SceneRest | ScenePlanned | SceneUnposed | SceneRecorded, Field(discriminator="kind")]
 
 
 class StudioSceneGeometryResponse(StudioSceneModelSource):

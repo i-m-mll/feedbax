@@ -357,7 +357,7 @@ def read_scene_geometry(
         if snapshot.revision != body.revision:
             raise ProjectRevisionConflict("project", snapshot.revision)
         bundle = request.app.state.bootstrap_state.bundle
-        planned = failure = retained = None
+        planned = retained = None
         try:
             if isinstance(body.draw, SceneRecordedRequest):
                 saved = folders.read_plan(project_id, revision=body.revision)
@@ -371,10 +371,10 @@ def read_scene_geometry(
                 try:
                     planned = planned_scene_pose(documents, graph, body.draw, bundle)
                 except ValueError as error:
-                    failure = diagnostic_detail(error)
+                    planned = diagnostic_detail(error)
             drawn = prepare_scene_geometry(
                 snapshot.project, body.document_id, body.draw, bundle.components,
-                planned=planned, planned_failure=failure, retained=retained,
+                planned=planned, retained=retained,
             )
         except JobNotFound as error:
             raise HTTPException(404, detail="No retained Evaluate result for this Scene.", headers=_NO_STORE) from error

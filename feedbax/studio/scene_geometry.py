@@ -39,7 +39,8 @@ from feedbax.contracts.studio_scene import (
     ScenePointGeometry,
     SceneGeometryCannotBeBuilt, SceneGeometryElement, SceneGeometryMessage, SceneModelProblemCause,
     ScenePose, SceneRecordedElement, SceneStateNotRetained,
-    ScenePlanned, ScenePlannedRequest, SceneRecorded, SceneRecordedRequest, SceneRest, SceneRestRequest,
+    SceneCause, ScenePlanned, ScenePlannedRequest, SceneRecorded, SceneRecordedRequest, SceneRest, SceneRestRequest,
+    SceneUnposed,
     StudioSceneDrawn, StudioSceneGeometryFrame,
 )
 from feedbax.mechanics.authored_model import compile_planar_model
@@ -347,7 +348,7 @@ def planned_scene_pose(documents, graph_override, request: ScenePlannedRequest, 
     else:
         if nominal:
             if request.trial != "nominal":
-                raise ValueError("The nominal trial is named nominal.")
+                raise ValueError(f"Unknown nominal trial {request.trial!r}.")
             index = 0
         else:
             prefix, separator, text = request.trial.partition(":")
@@ -377,10 +378,13 @@ def prepare_scene_geometry(
     document_id: str,
     request: SceneRestRequest | ScenePlannedRequest | SceneRecordedRequest,
     registry: ComponentRegistry,
-    *, planned: ScenePose | None = None, planned_failure: str | None = None,
+    *, planned: ScenePose | str | None = None,
     retained: frozenset[str] | None = None,
 ) -> StudioSceneDrawn:
-    """Project the same addressed elements into every frame of the Scene."""
+    """Project the same addressed elements into every frame of the Scene.
+
+    For a planned request, `planned` is the reset pose or the reason it cannot be built.
+    """
     model = _read_model(project, document_id, registry)
     if isinstance(request, SceneRecordedRequest):
         assert retained is not None
@@ -398,19 +402,20 @@ def prepare_scene_geometry(
     def model_problems():
         return inspect_model_signals(model, registry).problems
 
-    def cannot_build(element: SceneGeometryElement, detail: str) -> SceneGeometryCannotBeBuilt:
-        address = element.address
-        assert isinstance(address.element, ComponentElement)
-        scope = (*address.composites, address.element.id)
+    def cause(detail: str, within: ModelAddress | None = None) -> SceneCause:
+        scope = ()
+        if within is not None:
+            assert isinstance(within.element, ComponentElement)
+            scope = (*within.composites, within.element.id)
         reference = next((
             problem.address for problem in model_problems()
-            if problem.reason == detail and (problem.address == address or problem.address.composites[:len(scope)] == scope)
+            if problem.reason == detail and (problem.address == within or problem.address.composites[:len(scope)] == scope)
         ), None)
-        return SceneGeometryCannotBeBuilt(
-            kind="geometry_cannot_be_built",
-            cause=SceneModelProblemCause(kind="model_problem", address=reference) if reference is not None
-            else SceneGeometryMessage(kind="message", message=detail),
-        )
+        return (SceneModelProblemCause(kind="model_problem", address=reference) if reference is not None
+                else SceneGeometryMessage(kind="message", message=detail))
+
+    def cannot_build(element: SceneGeometryElement, detail: str) -> SceneGeometryCannotBeBuilt:
+        return SceneGeometryCannotBeBuilt(kind="geometry_cannot_be_built", cause=cause(detail, element.address))
 
     def visit(interior: GraphInterior, scope: tuple[str, ...]) -> None:
         for name, component in interior.components.items():
@@ -443,7 +448,7 @@ def prepare_scene_geometry(
         frame.anchors.extend(anchors)
 
     recorded = request if isinstance(request, SceneRecordedRequest) else None
-    values = recorded.poses if recorded is not None else (planned,)
+    values = recorded.poses if recorded is not None else (None if isinstance(planned, str) else planned,)
     frames = [StudioSceneGeometryFrame(geometry={}) for _ in values]
     initial = StudioSceneGeometryFrame(geometry={}) if recorded and recorded.initial_pose is not None else None
     elements: list[SceneGeometryElement] = []
@@ -451,8 +456,6 @@ def prepare_scene_geometry(
         diagnostic = element.diagnostic
         if pose is not None and diagnostic is None:
             try:
-                if isinstance(request, ScenePlannedRequest) and planned is None:
-                    raise ValueError(planned_failure or "The planned trial has no reset pose.")
                 samples = [pose(sample) for sample in values]
             except _MissingState as error:
                 label = task_start(model, error.address).name
@@ -480,5 +483,8 @@ def prepare_scene_geometry(
     if isinstance(request, SceneRecordedRequest):
         return SceneRecorded(kind="recorded", elements=elements, frames=frames, initial=initial)
     if isinstance(request, ScenePlannedRequest):
+        assert planned is not None
+        if isinstance(planned, str):
+            return SceneUnposed(kind="unposed", elements=elements, frame=frames[0], cause=cause(planned))
         return ScenePlanned(kind="planned", elements=elements, frame=frames[0])
     return SceneRest(kind="rest", elements=elements, frame=frames[0])

@@ -2,9 +2,10 @@ import { expect, test, jobTimeout } from './fixtures/studio';
 import { type Locator } from '@playwright/test';
 import { mkdtemp, readFile, rename, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { type StudioJobSubmission, type StudioProjectSnapshot, type StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import { type StudioJobSubmission, type StudioProjectSnapshot, type StudioSavedTrainRuns, type StudioSceneGeometryRequest } from '../../src/generated/studioContracts';
 import {
   captureStudioWindow, chooseSweepValue, enter, fixture, mapStep, seedManagedProject, mapCard } from './fixtures/canonicalTrain';
+import { trialPicker } from './fixtures/controls';
 import { longReplicateNames, planarAndFlat, refusedException, sceneModels } from './fixtures/seeds/projectWindow';
 import { scanStudio } from './fixtures/studioAccessibility';
 import { tabTo } from './fixtures/studioKeyboard';
@@ -518,6 +519,12 @@ test('mounted Scene owns its drawer and inspector and Problems matches the saved
   expect(brokenProblems.length, JSON.stringify(window_map!.steps)).toBeGreaterThan(0);
   expect(window_map!.steps.find(({ step_id }) => step_id === 'broken')?.status_counts).toEqual({ cannot_run: 1 });
   expect(window_map!.rows.filter(({ key }) => key.step === 'rowless')).toHaveLength(0);
+  const answered = (trial: string) => page.waitForResponse((response) => {
+    if (new URL(response.url()).pathname !== `${projectPath}/scene/geometry`) return false;
+    const { draw } = response.request().postDataJSON() as StudioSceneGeometryRequest;
+    return draw.kind === 'planned' && draw.trial === trial;
+  });
+  const nominal = answered('nominal');
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
   await page.getByRole('button', { name: 'Split Details', exact: true }).click();
@@ -578,7 +585,35 @@ test('mounted Scene owns its drawer and inspector and Problems matches the saved
   await expect(primary.getByRole('heading', { name: 'Task', exact: true })).toBeVisible();
   await expect(primary.getByRole('button', { name: /^Task Document / })).toBeVisible();
   await expect(page.getByRole('complementary', { name: 'Inspector' }).getByText('upper.proximal')).toHaveCount(0);
+
+  // Catches a target or its samples drawn over a Model the trial does not pose. The Drawn value shows that the picked
+  // trial is read. Showing a sample reads them all, so back at nominal they could be drawn at once.
+  const drawnTarget = primary.getByRole('table', { name: 'Variables', exact: true })
+    .getByRole('cell', { name: '[0.3, 0.2]', exact: true });
+  const onlyModel = async () => {
+    await expect(drawnTarget).toHaveCount(1);
+    await expect(upper).toBeVisible();
+    await expect(drawing.getByRole('button', { name: 'Select target', exact: true })).toHaveCount(0);
+  };
+  const pickTrial = async (trial: string) => {
+    await trialPicker(page).click();
+    await page.getByRole('radio', { name: trial, exact: true }).click();
+    await expect(trialPicker(page)).toHaveText(trial);
+  };
+  expect((await nominal).ok()).toBe(true);
+  await onlyModel();
+  const sample = answered('trial:0');
+  await pickTrial('sample 1 of 4');
+  expect((await sample).ok()).toBe(true);
+  await onlyModel();
+  await pickTrial('nominal');
+  await onlyModel();
+
+  // Catches a Model drawn at rest for a trial that cannot pose it, with nothing on its row saying why.
+  const mechanics = drawer.getByRole('tree', { name: 'Outline' }).getByRole('treeitem', { name: /^Mechanics/ });
+  const [problem] = problems.filter(({ step }) => step === 'train');
   await scene.focus();
+  await expect(mechanics.getByRole('img', { name: problem.detail, exact: true })).toBeVisible();
   await expect(page.getByRole('complementary', { name: 'Inspector' })).toContainText('upper.proximal');
   await mapStep(page, 'single').click();
   await expect(scene.locator('header')).toContainText('Single');

@@ -12,7 +12,7 @@ export async function fetchProjectSceneGeometry(id: string, source: StudioSceneG
     }
     const { drawn } = result;
     const { draw } = source;
-    if (drawn.kind !== draw.kind) throw new Error('Scene response draws a different kind of pose from the request.');
+    if (drawn.kind !== draw.kind && !(draw.kind === 'planned' && drawn.kind === 'unposed')) throw new Error('Scene response draws a different kind of pose from the request.');
     if (drawn.kind === 'recorded' && draw.kind === 'recorded' &&
       (drawn.frames.length !== draw.poses.length || !drawn.initial !== !draw.initial_pose)) {
       throw new Error('Scene response has different frames from the request.');

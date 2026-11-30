@@ -243,6 +243,12 @@ def test_unrun_trial_scene_uses_the_rollout_reset_for_every_mechanism(tmp_path, 
             "Plant": (11, 13), "Companion": (-5, 7),
         }
 
+        unknown = client.post(route, json=source | {"draw": pick | {"selection": "sampled", "trial": "missing"}})
+        assert unknown.is_success, unknown.text
+        unposed = unknown.json()["drawn"]
+        assert unposed["kind"] == "unposed"
+        assert unposed["cause"]["kind"] == "message" and "missing" in unposed["cause"]["message"]
+
         for request in ({"kind": "rest"}, pick):
             assert client.post(route, json=source | {"draw": request | {"pose": {}}}).status_code == 422
         element, *_ = reply["drawn"]["elements"]
@@ -257,6 +263,7 @@ def test_unrun_trial_scene_uses_the_rollout_reset_for_every_mechanism(tmp_path, 
                 with pytest.raises(ValidationError):
                     StudioSceneGeometryResponse.model_validate(reply | {"drawn": invalid})
         for invalid in (
+            reply["drawn"] | {"cause": unposed["cause"]},
             {"kind": "recorded", "elements": [element], "frames": [{"geometry": {}}]},
             {"kind": "recorded", "elements": [], "frames": [reply["drawn"]["frame"]]},
         ):

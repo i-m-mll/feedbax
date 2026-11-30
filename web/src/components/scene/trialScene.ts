@@ -5,7 +5,7 @@ import { elementKey, isModelAddress, type ElementAddress } from '@/features/proj
 import { frameAt } from '@/components/timeline/trialClock';
 import { endedBy } from '@/features/projectFolder/task/trialSample';
 import type {
-  JsonValue, Marker, ModelAddress, ScenePlanarGeometry, ScenePointGeometry, SceneRecordedElement, StoredTaskDocument, StudioSavedTrainKey, StudioSceneGeometryFrame, TrialMean,
+  JsonValue, Marker, ModelAddress, SceneGeometryCannotBeBuilt, ScenePlanarGeometry, ScenePointGeometry, SceneRecordedElement, StoredTaskDocument, StudioSavedTrainKey, StudioSceneGeometryFrame, TrialMean,
   TrialRecord, TrialRelation, ValueType,
 } from '@/generated/studioContracts';
 import type { ScenePoint } from './planarProjection';
@@ -21,6 +21,8 @@ export interface SceneModelGeometry {
   readonly document_id: string;
   readonly elements: readonly SceneRecordedElement[];
   readonly frame: StudioSceneGeometryFrame;
+  /** Why the planned trial's initial state could not be built, so that the frame is the Model at rest. */
+  readonly cause?: SceneGeometryCannotBeBuilt['cause'];
 }
 
 /** Each element of the Scene the frame poses, with its geometry. */
@@ -168,8 +170,8 @@ export type SceneDiagnostic = NonNullable<SceneRecordedElement['diagnostic']>;
 export type SceneReason = (diagnostic: SceneDiagnostic) => string | undefined;
 
 /**
- * A row for each element of the Scene: one the frame poses with its bodies, joints and muscles; one it does not, with
- * no shape and the diagnostic that says why.
+ * A row for each element of the Scene: one the frame poses with its bodies, joints and muscles, and why the trial does
+ * not pose it when it is at rest for that; one it does not, with no shape and the diagnostic that says why.
  */
 export function mechanismGroups(geometry: SceneModelGeometry, reason: SceneReason): SceneGroup[] {
   const document = geometry.document_id;
@@ -193,12 +195,14 @@ export function mechanismGroups(geometry: SceneModelGeometry, reason: SceneReaso
       ...mechanism.muscles.map((muscle) => element(muscle.address, muscle.name, 'muscles', { kind: 'path', points: muscle.points },
         muscle.points.map((place, index) => ({ label: `${muscle.name} ${index + 1}`, point: place })))),
     ];
+  const unposed: SceneDiagnostic | undefined = geometry.cause && { kind: 'geometry_cannot_be_built', cause: geometry.cause };
   return geometry.elements.map((item): SceneGroup => {
     const address = located(item.address);
     const posed = geometry.frame.geometry[addressKey(item.address)];
+    const diagnostic = posed ? unposed : item.diagnostic;
     return {
       key: elementKey(address), address, name: item.name, elements: posed ? parts(item.name, posed) : [],
-      ...!posed && item.diagnostic ? { problem: reason(item.diagnostic) } : {},
+      ...diagnostic && { problem: reason(diagnostic) },
     };
   });
 }
@@ -347,9 +351,9 @@ export interface SceneTrial {
  * The Scene of what the clock shows: the mechanisms posed by the picked trial, its initial pose beneath, each recorded
  * track (the picked trial's heavier) and the task. Under Mean, the mechanisms in the mean initial pose, drawn faint
  * and listed with its coordinates, each trial's tracks thin, each condition's mean path with its spread, and where the
- * task's places may be.
+ * task's places may be. For a trial whose initial state could not be built, the mechanisms at rest alone.
  */
-export function trialScene({ posed, rest, task, picked, possible, frame, trails, mean, reason }: {
+export function trialScene({ posed, rest, task, picked: shown, possible: others, frame, trails, mean, reason }: {
   posed: SceneModelGeometry;
   reason: SceneReason;
   /** The picked trial's initial pose. */
@@ -362,6 +366,7 @@ export function trialScene({ posed, rest, task, picked, possible, frame, trails,
   trails: boolean;
   mean?: SceneTrial['mean'];
 }): Scene {
+  const [picked, possible] = posed.cause ? [undefined, []] : [shown, others];
   if (mean) {
     const places = task && taskGroup(task, undefined, possible, 0);
     const averaged = mechanismGroups(posed, reason).map((group) => ({

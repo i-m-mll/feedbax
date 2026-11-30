@@ -119,6 +119,7 @@ def _scene_geometry_rule(*, recorded: bool = False) -> CrossFieldRefinement:
 CROSS_FIELD_REFINEMENTS: dict[str, tuple[CrossFieldRefinement, ...]] = {
     "SceneRest": (_scene_geometry_rule(),),
     "ScenePlanned": (_scene_geometry_rule(),),
+    "SceneUnposed": (_scene_geometry_rule(),),
     "SceneRecorded": (_scene_geometry_rule(recorded=True),),
     "StudioTrainMetricHistory": (
         CrossFieldRefinement(
@@ -592,6 +593,7 @@ CROSS_FIELD_REFINEMENTS.update(
 REGISTERED_CONSTRAINT_VALIDATORS: dict[str, frozenset[str]] = {
     "SceneRest": frozenset({"_validate_element_coverage"}),
     "ScenePlanned": frozenset({"_validate_element_coverage"}),
+    "SceneUnposed": frozenset({"_validate_element_coverage"}),
     "SceneRecorded": frozenset({"_validate_element_coverage"}),
     "StudioTrainMetricHistory": frozenset({"_intervals"}),
     "StudioSetFieldEntry": frozenset({"_entry_label"}),

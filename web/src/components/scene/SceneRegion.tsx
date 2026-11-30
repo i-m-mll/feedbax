@@ -663,7 +663,7 @@ export function SceneElementInspector({ scene, selected }: { scene: Scene; selec
       {'values' in element ? element.values.map((value) => <ValueField key={value.label} model={rawField({
         id: `${element.key}/${value.label}`, label: value.label, type: { kind: 'readOnly' }, unit: studioUnit('meter'),
         value: value.point.map((coordinate) => coordinateFormat.format(coordinate)).join(', '),
-      })} />) : !element.elements.length && element.problem && <p className="min-w-0 break-words">{element.problem}</p>}
+      })} />) : element.problem && <p className="min-w-0 break-words">{element.problem}</p>}
     </Inspector>
   );
 }

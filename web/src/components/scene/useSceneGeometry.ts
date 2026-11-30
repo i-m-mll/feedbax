@@ -14,7 +14,7 @@ export type SceneGeometry =
 
 /**
  * What the Scene poses the Model by: nothing, for the Model at rest; a trial not yet run, whose initial state the Service
- * builds; or a result's recorded poses, one per frame, with its recorded initial pose when one was recorded.
+ * builds, or else answers with the Model at rest and why it could not; or a result's recorded poses, one per frame, with its recorded initial pose when one was recorded.
  */
 export type SceneDraw =
   | SceneRestRequest
@@ -63,7 +63,9 @@ export function useSceneGeometry(projectId: string, source: Pick<StudioSceneGeom
     if (each.error) return { kind: 'failed', error: each.error, retry: () => { void each.refetch(); } };
     if (!each.data) return { kind: 'loading' };
     const frame = frameOf(each.data.drawn);
-    return frame ? { kind: 'ready', geometry: { document_id: each.data.document_id, elements: each.data.drawn.elements, frame } } : undefined;
+    if (!frame) return undefined;
+    const { document_id, drawn } = each.data;
+    return { kind: 'ready', geometry: { document_id, elements: drawn.elements, frame, ...drawn.kind === 'unposed' && { cause: drawn.cause } } };
   }, [reads]);
   const at = useCallback((index: number) => read(Math.floor(index / windowSize), (drawn) =>
     drawn.kind === 'recorded' ? drawn.frames[index % windowSize] : drawn.frame), [read]);

@@ -13,12 +13,15 @@ from feedbax.compiler.model_document import lower_planar_scene_interior
 from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.stored_model import StoredModelDocument
+from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import load_text_project
 from feedbax.mechanics.authored_model import compile_planar_model
 from feedbax.runtime.graph import init_state_from_component
 from feedbax.studio import scene_geometry
 from feedbax.web.app import create_app
 from tests.fixtures.scene_geometry import scene_files, seed_scene_project
+from tests.support.environment_project import write_project
+from tests.test_document_train_pair import authored_documents, document_project
 
 
 _PROJECT = "/api/projects/scene"
@@ -143,6 +146,31 @@ def test_scene_reports_missing_frames(project):
     cause = mechanism["diagnostic"]["cause"]
     assert mechanism["diagnostic"]["kind"] == "geometry_cannot_be_built"
     assert cause == {"kind": "model_problem", "address": {"composites": ["mechanics"], "element": {"kind": "graph"}}}
+
+
+def test_a_trial_whose_reset_cannot_be_built_shows_the_model_at_rest_and_why(tmp_path):
+    pytest.importorskip("mujoco")
+    raw = document_project(authored_documents())
+    raw["documents"]["chain"] = next(file["document"] for file in scene_files() if file["id"] == "chain")
+    documents = raw["steps"]["train"]["base"]["inline"]["trial_documents"]
+    documents["model"] = {"document": "chain"}
+    del documents["input_bindings"]
+    raw["documents"]["task"]["payload"]["links"] = {}
+    write_project(tmp_path / "scene", Project.model_validate(raw))
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        rest = _source(client, "chain")
+        planned = rest | {"draw": {
+            "kind": "planned", "run": {"variant": "default", "step": "train", "row": "default"},
+            "trial": "nominal", "selection": "nominal",
+        }}
+        drawn = _read(client, planned)["drawn"]
+        at_rest = _read(client, rest)["drawn"]
+    cause = drawn.pop("cause")
+    assert drawn == at_rest | {"kind": "unposed"}
+    assert drawn["frame"]["geometry"]
+    assert cause == {
+        "kind": "model_problem", "address": {"composites": ["mechanics"], "element": {"kind": "wire", "id": "effector"}},
+    }
 
 
 def test_project_geometry_matches_the_recorded_arm_tip_and_poses_every_mechanism(tmp_path, monkeypatch):
