@@ -152,3 +152,27 @@ test("a selection of some of a step's runs says where its Model's structure is e
   await expect(mark).toHaveCount(0);
   await expect(library).toBeVisible();
 });
+
+// Catches a Model whose structure is refused because a step that uses it is taken out of the edit, with a sign that
+// points at the selected step (which changes nothing) instead of the step left out, or a sign whose control changes
+// the selection rather than putting the step back.
+test("a Model edit that leaves out one of its steps says which, and puts it back", async ({ page, request, studio }) => {
+  const { snapshot } = await openStoredModel(request, studio.home, 'two-trains');
+  const mark = page.locator('[data-slot="primary"] [data-model-read-only]');
+  const library = page.getByRole('complementary', { name: 'Details Drawer', exact: true }).getByRole('textbox', { name: 'Search Library', exact: true });
+  const second = mapStep(page, 'second');
+
+  await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
+  await mapStep(page, 'train').click();
+  await page.getByRole('tab', { name: 'Model', exact: true }).click();
+  await expect(library).toBeVisible();
+  await expect(second).toHaveAttribute('aria-pressed', 'true');
+  await second.click({ modifiers: ['Meta'] });
+  await expect(second).toHaveAttribute('aria-pressed', 'false');
+  await expect(library).toHaveCount(0);
+  await mark.getByRole('button', { name: storedStep(snapshot, 'second')!.label, exact: true }).click();
+  await expect(second).toHaveAttribute('aria-pressed', 'true');
+  await expect(library).toBeVisible();
+  await expect(mark).toHaveCount(0);
+  await expect(mapStep(page, 'train')).toHaveAttribute('aria-current', 'step');
+});

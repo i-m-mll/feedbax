@@ -24,7 +24,7 @@ import {
 import { modelDocumentId, ownDefinition } from './authoredEdits';
 import { placeMember, type Reveal } from './projectWindowProblems';
 import type { ProjectEditController } from './projectEditController';
-import { useStoredModelView } from './model/ModelView';
+import { useStoredModelView, type ModelReadOnly } from './model/ModelView';
 import type { DrawerSections } from '@/features/projectWindow/DrawerForms';
 import type { ConfirmRunRemoval } from './runRemoval';
 import type { AskStore } from './storeChoice';
@@ -66,6 +66,8 @@ interface DetailInputs {
   readonly wholeStep: boolean;
   /** Selects step `id`, where a refused edit can be made. */
   readonly selectStep: (id: string) => void;
+  /** Puts every step taken out of document scope `key` back into it. */
+  readonly restoreScope: (key: string) => void;
   readonly variantId: string | null;
   readonly focus: RunAddress | null;
   readonly activeView?: string;
@@ -351,9 +353,15 @@ export function useManagedProjectDetails(input: DetailInputs): Record<DetailName
   const editors = stored ? input.planSteps.filter((item) => producesModel(item.kind) && modelDocumentId(item.documentIds) === stored.id) : [];
   const editedIn = editors.find((item) => item.id === stepId) ?? editors[0];
   const settled = !!saved.presentation && !outside;
+  const left = canEdit && graphScope && !graphScope.localVariant
+    ? input.planSteps.filter(({ id }) => graphScope.users.has(id) && !graphScope.lit.has(id)) : [];
+  const readOnly: ModelReadOnly | undefined = editedIn?.id !== stepId
+    ? { kind: 'editedIn', step: editedIn && { label: editedIn.label, select: () => input.selectStep(editedIn.id) } }
+    : topologyApplies || !settled ? undefined
+      : left.length && graphScope ? { kind: 'leavesOut', left: left.map(({ label }) => label), restore: () => input.restoreScope(graphScope.key) }
+        : { kind: 'editedIn', step: { label: editedIn.label, select: () => input.selectStep(editedIn.id) } };
   const storedView = useStoredModelView({
-    readOnly: editedIn?.id === stepId && (topologyApplies || !settled) ? undefined
-      : { editedIn: editedIn && { label: editedIn.label, select: () => input.selectStep(editedIn.id) } },
+    readOnly,
     model: activeView === 'model' ? stored : undefined, editor, saved, elements: input.elements,
     active: activeView === 'model',
     selectedSweepValues: input.selectedSweepValues,

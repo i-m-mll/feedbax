@@ -1,5 +1,6 @@
 """Use the canonical nested model and Evaluate fixture in the mounted window."""
 
+import copy
 import json
 from functools import partial
 from pathlib import Path
@@ -75,6 +76,8 @@ def seed(home: str, folder_name: str, scope: str):
             name: {"label": label, "patches": {"settings.optimizer.learning_rate.value": {"value": value}}}
             for name, label, value in (("low", "Low", 0.001), ("high", "High", 0.01))
         }}}}
+    elif scope == "two-trains":
+        raw["steps"]["second"] = {**copy.deepcopy(raw["steps"]["train"]), "label": "Second"}
     project = Project.model_validate(raw)
     paths = AppPaths.resolve(instance_root=Path(home))
     root = paths.web / "projects" / folder_name
@@ -87,7 +90,7 @@ def seed(home: str, folder_name: str, scope: str):
 
 ACTIONS = {
     scope: HomeSeed(partial(seed, scope=scope))
-    for scope in ("plain", "managed-fields", "equations", "mechanics-port", "within-step", "variant", "sweep", "train-sweep")
+    for scope in ("plain", "managed-fields", "equations", "mechanics-port", "within-step", "variant", "sweep", "train-sweep", "two-trains")
 }
 
 
