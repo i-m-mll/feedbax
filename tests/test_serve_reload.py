@@ -40,7 +40,7 @@ def reload(package, monkeypatch):
 
     monkeypatch.setattr(basereload, "get_subprocess", lambda **_: Worker())
     monkeypatch.setattr(basereload, "HANDLED_SIGNALS", ())
-    config = uvicorn.Config("unused:app", reload=True, reload_dirs=[str(package)], reload_delay=0)
+    config = uvicorn.Config("unused:app", reload=True, reload_dirs=[str(package)], reload_delay=0, log_config=None)
     reloader = _Reload(config, target=lambda sockets: None, sockets=[])
     reloader.during_start = during_start
     return reloader
