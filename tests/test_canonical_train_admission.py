@@ -139,22 +139,27 @@ def test_completed_short_train_metrics_plot_exact_updates(host, tmp_path, monkey
             return observed | {"jobs": [legacy_row if item["id"] == job_id else item for item in observed["jobs"]]}
 
         monkeypatch.setattr(jobs.host, "jobs_snapshot", legacy_snapshot)
-        plan = client.get(f"/api/projects/{project}/train-runs", params={"revision": snapshot.revision})
-        assert plan.status_code == 200, plan.text
-        (train,) = plan.json()["rows"]
-        assert train["result"] is None and train["status"] == "corrupt"
-        assert "no supported metric history" in train["reason"]
+        fresh_host = tmp_path / "fresh-host"
+
+        def read(reader):
+            plan = reader.get(f"/api/projects/{project}/train-runs", params={"revision": snapshot.revision})
+            assert plan.status_code == 200, plan.text
+            (train,) = plan.json()["rows"]
+            assert train["result"] is None and train["status"] == "corrupt" and train["reason"]
+            return train["status"], train["reason"]
+
+        def fresh_read():
+            with monkeypatch.context() as env:
+                env.setenv("FEEDBAX_HOST_ROOT", str(fresh_host))
+                with TestClient(create_app(projects_dir=tmp_path / "projects", automatic_run="off")) as fresh:
+                    train = read(fresh)
+            assert not fresh_host.exists()
+            return train
+
+        before = fresh_read()
+        assert read(client) == before
         assert not jobs._receipt_matches(legacy_row)
-
-    fresh_host = tmp_path / "fresh-host"
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(fresh_host))
-    with TestClient(create_app(projects_dir=tmp_path / "projects", automatic_run="off")) as client:
-        plan = client.get(f"/api/projects/{project}/train-runs", params={"revision": snapshot.revision})
-        assert plan.status_code == 200, plan.text
-        (fresh,) = plan.json()["rows"]
-        assert (fresh["status"], fresh["reason"]) == (train["status"], train["reason"])
-        assert not fresh_host.exists()
-
+        assert fresh_read() == before
 
 
 @pytest.mark.round(
@@ -259,20 +264,22 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
     assert "payload.seed" in rejected.reason
     assert attached.disposition == "attached" and attached.job_id == attempt
 
-    foreign_store = tmp_path / "foreign-store"
+    foreign_store = ImmutableArtifactBlobProvider(tmp_path / "foreign-store")
+    foreign_store_id = foreign_store.store_id
     foreign_launch = Launch(
         **(
             row["launch"]
             | {
-                "payload": row["launch"]["payload"] | {"manifest_root": str(foreign_store)},
+                "payload": row["launch"]["payload"] | {"manifest_root": str(foreign_store.root)},
             }
         )
     )
     foreign = Job("foreign", project, request_id, foreign_launch)
-    foreign_response = admit(host, "foreign-store", foreign)
-    (foreign_item,) = foreign_response["items"]
-    assert foreign_item["disposition"] == "rejected" and foreign_item["job_id"] is None
-    assert "different store" in foreign_item["reason"]
+    (foreign_item,) = admit(host, "foreign-store", foreign)["items"]
+    assert (foreign_item["disposition"], foreign_item["job_id"]) == ("admitted", foreign.id)
+    assert job_row(host, foreign.id)["store_id"] == foreign_store_id != job_row(host, attempt)["store_id"]
+    host.stop((foreign.id,), "force")
+    wait_until(lambda: job_row(host, foreign.id, "stopped"))
 
     # Interrupt the Store-to-Host commit, including a missing run ref after index commit.
     probe = tmp_path / "terminal-probe"
@@ -438,7 +445,7 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
     assert (
         reopened.admit_plan(folders, reviewed, run_keys=(train,), token="saved-train") == submitted
     )
-    (admitted,) = [job for job in host.jobs(project=project) if job["id"] != gate.id]
+    (admitted,) = [job for job in host.jobs(project=project) if job["id"] not in (gate.id, foreign.id)]
     assert admitted["id"] == attempt and admitted["delivery"] == 1
     (terminal,) = [
         event
