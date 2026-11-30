@@ -86,6 +86,7 @@ class LightDelivery(StrictModel):
     project_id: str
     manifest_root: Path
     request: RequestObject
+    retained: dict[RequestId, ContentObjectRef] = Field(default_factory=dict, exclude_if=lambda value: not value)
     excluded: dict[RequestId, ExcludedProduct] = Field(default_factory=dict, exclude_if=lambda value: not value)
     declaration: AdmittedDeclaration | None = Field(default=None, exclude_if=lambda value: value is None)
     """The admitted operation or synthesis method; a Figure or Report delivery has none."""

@@ -578,9 +578,7 @@ def _states_port(
         evaluation = view.evaluations.get(member)
         if evaluation is None or evaluation.result is None:
             return None
-        result = service.jobs.read_evaluation_result(
-            project=view.settled.project_id, store=view.settled.store_path, job_id=evaluation.result.job_id,
-        )
+        result = service.jobs.read_evaluation_result(store=view.settled.store_path, job_id=evaluation.result.job_id)
         if result.receipt != evaluation.result.receipt:
             raise ValueError("A selected Evaluate receipt changed.")
         with result.open_states() as dataset:

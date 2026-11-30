@@ -643,9 +643,15 @@ class Store:
         decoded = view.read_request(request)
         if decoded.kind not in ("analyze", "render", "report", "synthesize"):
             raise ValueError("Managed light jobs require an Analyze, Render, Report or Synthesize request.")
+        if (
+            delivery.retained.keys() & delivery.excluded.keys()
+            or not (delivery.retained.keys() | delivery.excluded.keys()) <= Store._light_requests(decoded)
+        ):
+            raise ValueError("Retained and excluded deliveries must name distinct authored light inputs.")
+        for source, ref in delivery.retained.items():
+            if view.read_receipt(ref).request.id != source:
+                raise ValueError("Retained light input differs from its canonical producer.")
         if delivery.excluded:
-            if not delivery.excluded.keys() <= Store._light_requests(decoded):
-                raise ValueError("Excluded deliveries must name authored ordinary light inputs.")
             for source, proof in delivery.excluded.items():
                 exclusion_objects(view.store, proof, source)
         return decoded
@@ -703,13 +709,17 @@ class Store:
         root = payload["manifest_root"]
         try:
             excluded = payload.get("excluded", {})
-            expected = self._light_requests(self._light_request(launch, row["project"], row["request"])) - excluded.keys()
+            retained = payload.get("retained", {})
+            expected = (
+                self._light_requests(self._light_request(launch, row["project"], row["request"]))
+                - excluded.keys() - retained.keys()
+            )
             parents = tuple(edge["parent"] for edge in self.db.execute(
                 "SELECT parent FROM edges WHERE job=? AND NOT authenticated_completion ORDER BY parent", (row["id"],)
             ))
             sources = self._light_parents(row["project"], root, expected, parents)
             view = self._success_view(root)
-            origins = dict(excluded)
+            origins = excluded | retained
             for source in sources:
                 if source["state"] == "not_chosen":
                     origins[source["request"]] = json.loads(source["outcome"])["excluded_product"]
@@ -1158,44 +1168,40 @@ class Store:
             return
         run = record.get("runs", {}).get(item["run_key"], {})
         reused = run.get("reused_job_id")
-        row = self.get(reused) if isinstance(reused, str) else None
-        if row is None:
-            raise HostError("admission_changed", "The reused result is unavailable.")
-        launch = json.loads(row["launch"])
-        root = launch["payload"].get("manifest_root")
-        if (
-            row["state"] != "succeeded" or row["project"] != record.get("project")
-            or row["request"] != run.get("request_id") or root != (record.get("command") or {}).get("store")
-        ):
-            raise HostError("invalid_request", "Reused result differs from its admitted run.")
-        if launch["warm_entrypoint"] == LIGHT_ENTRYPOINT:
-            try:
-                self._light_receipt(self._success_view(root), row)
-            except (ValueError, TypeError, KeyError, OSError) as error:
-                raise HostError("admission_changed", str(error)) from error
+        root = require_text((record.get("command") or {}).get("store"), "store")
+        project = require_text(record.get("project"), "project")
+        request = require_text(run.get("request_id"), "request id")
+        try:
+            ref = ContentObjectRef.model_validate(run["reused_receipt"])
+            view = self._success_view(root)
+            if view.authored_ref(request) != ref:
+                raise ValueError("The current Store receipt changed.")
+            receipt = view.read_receipt(ref)
+            if (receipt.attempt, receipt.request.id) != (reused, request):
+                raise ValueError("The Store receipt differs from its admitted run.")
+            if (damage := view.owned_damage(receipt.attempt, ref)) is not None:
+                raise ValueError(damage)
+        except (OSError, TypeError, ValueError, KeyError) as error:
+            raise HostError("admission_changed", str(error)) from error
         if (terminal := item.get("terminal_reuse")) is not None:
-            self._recheck_terminal_reuse(row, root, terminal)
-        if row["request"].startswith(("analyze:", "evaluate:")):
+            self._recheck_terminal_reuse(receipt, project, root, terminal)
+        row = self.get(receipt.attempt)
+        if row is not None and row["project"] == project and request.startswith(("analyze:", "evaluate:")):
             from feedbax.host.current_checkpoints import CurrentCheckpoints
 
-            view = self._success_view(root)
-            if (ref := view.attempt_ref(row["id"])) is not None:
-                difference = CurrentCheckpoints(self, view, row["project"]).compare(view.read_receipt(ref), launch)
-                if difference is not None:
-                    raise HostError("admission_changed", difference.detail)
-        self._require_admission_current(row, cursor)
+            difference = CurrentCheckpoints(self, view, project).compare(receipt, json.loads(row["launch"]))
+            if difference is not None:
+                raise HostError("admission_changed", difference.detail)
+        self._require_admission_current({"project": project, "request": request}, cursor)
 
-    def _recheck_terminal_reuse(self, row: sqlite3.Row, root: str, value: dict) -> None:
+    def _recheck_terminal_reuse(self, receipt, project: str, root: str, value: dict) -> None:
         from feedbax.contracts.effective_success import EvaluationSubjectValue
         from feedbax.persistence.effective_success import terminal_train_subject
 
         try:
             expected = _TERMINAL_REUSE.validate_python(value)
             view = self._success_view(root)
-            attempt = view.read_attempt(row["id"])
-            if attempt is None:
-                raise ValueError("The reused Evaluate receipt is unavailable.")
-            (bound,) = attempt.receipt.inputs["subject"]
+            (bound,) = receipt.inputs["subject"]
             source = bound.evaluation_subject
             if source is None or source.terminal_receipt is None:
                 raise ValueError("The reused Evaluate does not bind a terminal Train product.")
@@ -1204,7 +1210,7 @@ class Store:
             else:
                 producer = self.get(anchor)
                 if (
-                    producer is None or producer["project"] != row["project"]
+                    producer is None or producer["project"] != project
                     or producer["request"] != source.producer.id
                     or json.loads(producer["data"]).get("manifest_root") != root
                 ):
@@ -1387,7 +1393,7 @@ class Store:
                     raise ValueError("Managed delivery worker does not match the declared numerical requirements")
                 self._light_parents(
                     job["project"], payload["manifest_root"],
-                    self._light_requests(decoded) - payload.get("excluded", {}).keys(),
+                    self._light_requests(decoded) - payload.get("excluded", {}).keys() - payload.get("retained", {}).keys(),
                     tuple(
                         aliases.get(edge["job_id"], edge["job_id"])
                         for edge in job["edges"] if not edge.get("authenticated_completion")

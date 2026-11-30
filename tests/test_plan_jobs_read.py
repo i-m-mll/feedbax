@@ -19,7 +19,6 @@ from feedbax.contracts.project import Project
 from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.planner.project_plan import RunKey
-from feedbax.host import HostError
 from feedbax.host.job_completion import verify_bound_training_completion
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.canonical_train import StoredTrainBinding
@@ -91,9 +90,8 @@ def test_plan_join_does_not_start_an_absent_host(tmp_path, monkeypatch):
     )
     with TestClient(create_app(projects_dir=projects)) as client:
         snapshot = client.get("/api/projects/empty").json()
-        with pytest.raises(HostError) as error:
-            client.app.state.project_plan.read("empty", revision=snapshot["revision"])
-        assert error.value.code == "disconnected"
+        plan = client.app.state.project_plan.read("empty", revision=snapshot["revision"])
+        assert not tuple(plan.status_rows())
     assert not host_root.exists()
     assert not (projects / "empty" / "results").exists()
 
@@ -405,8 +403,8 @@ def test_plan_joins_exact_train_attempts_and_receipts_across_reload(host, tmp_pa
             assert (store / "store.json").is_file() and (store / "refs").is_dir()
 
             path.write_bytes(raw + b"\n")
-            corrupt, = read().attempts_by_run[same]
-            assert corrupt.status is JobStatus.CORRUPT and corrupt.successful_receipt is None
+            retained, = read().attempts_by_run[same]
+            assert retained.status is JobStatus.SUCCEEDED and retained.job_id == attempt_id
             path.write_bytes(raw)
 
             failure = replace(
