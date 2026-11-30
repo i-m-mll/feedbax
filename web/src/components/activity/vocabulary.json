@@ -721,7 +721,7 @@
     "timeSteps": "Shows times as steps of the Model.",
     "stop": "Stops the selected runs, saving a checkpoint first.",
     "sweep": "A field varied over values, one run per value.",
-    "set": "Named lists of changes to a Model. A step sweeps a Set, one run per entry, or gives its entries to trials.",
+    "set": "Named entries, each a list of changes to a Model with any Task variables they read. A step sweeps a Set, one run per entry or per member of a family, or gives its entries to trials.",
     "task": "The trials a Model runs: their epochs, signals and variables.",
     "thisMac": "This computer, where local runs go.",
     "toList": "Replace the rule with the list of values it gives.",
