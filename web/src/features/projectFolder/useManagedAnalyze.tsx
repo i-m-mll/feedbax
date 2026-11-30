@@ -2,7 +2,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { baseChain, baseOf, documentPayload, stepDocument } from './documentPayload';
 import { ChartLine, Database, Sigma, Table2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { StudioRegion, studioRegionIssue, type StudioRegionState } from '@/components/activity/StudioRegion';
+import { StudioRegion, StudioRegionBoundary, studioRegionIssue, type StudioRegionState } from '@/components/activity/StudioRegion';
 import { readStudioAnalyze } from '@/api/studioAnalyze';
 import { studioAccessibleName, studioName, studioRunStatus } from '@/components/activity/studioVocabulary';
 import { CanvasStrip } from '@/components/canvas/CanvasStrip';
@@ -557,16 +557,16 @@ export function useManagedAnalyze({
     void perform((current) => save(current, humanizeLabel(name), set(['operations', selected, 'params', name], next)));
   }
   const authoredFigure = figure && 'data' in figure.figure ? figure.figure : undefined;
-  const figureValues = selected ? catalog?.figure_values[selected] : undefined;
+  const figureValues = (selected ? catalog?.figure_values[selected] : undefined) ?? { layers: {}, color_scales: {}, panels: {} };
   const catalogView = selected && catalogReady && authoring.data?.run === id ? catalogAnalysis?.views?.[selected] : undefined;
   const catalogFigure = catalogView && 'figure' in catalogView && 'data' in catalogView.figure
     ? { figure: catalogView.figure, inputs: catalogView.inputs } : undefined;
-  const layers = selected && authoredFigure && figureValues && <FigureLayers key={JSON.stringify([scope, selected])}
+  const layers = selected && authoredFigure && catalog && <StudioRegionBoundary key={JSON.stringify([scope, selected])} name="layers"><FigureLayers
     figure={authoredFigure} values={figureValues} roles={figureRoles(selected)} port={figurePort}
     bound={figure && catalogFigure
       ? heldBindings(catalog?.figure_bindings?.[selected] ?? {}, catalogFigure, { figure: authoredFigure, inputs: figure.inputs })
       : () => undefined}
-    named={catalogFigure ? heldPartNames(figureValues, catalogFigure.figure, authoredFigure) : { scales: {}, panels: {} }}
+    named={catalogFigure ? heldPartNames(figureValues, catalogFigure.figure, authoredFigure) : { layers: {}, scales: {}, panels: {} }}
     refusal={roleRefusal(selected, layersPlace)}
     reason={(path) => fieldProblem(authoredPointer(['figure', ...path]))}
     edit={canEdit ? (label, edits) => void perform(
@@ -578,7 +578,7 @@ export function useManagedAnalyze({
         created = (await save(current, label, { kind: 'add_figure_layer', view: selected, layer }))?.created_layer ?? undefined;
       }, canEdit, [selected, layersPlace]);
       return created;
-    } : undefined} />;
+    } : undefined} /></StudioRegionBoundary>;
   const tableEditor = selected && table && <TableFields key={JSON.stringify([scope, selected])} table={table.table} fields={tableFields}
     values={catalog?.table_values[selected]}
     refusal={roleRefusal(selected, tablePlace)}

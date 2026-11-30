@@ -28,6 +28,7 @@ function storedAt(layer: unknown, path: readonly string[]): unknown {
 /**
  * The statuses a catalog gives that still hold of `now`, where `then` is the figure the catalog is of. A name holds
  * while its value, its layer's role and that role's data are the same; a Problem, while the figure and its data are.
+ * The catalog has a status of every value its figure stores: one without is the Service's fault, and raises.
  */
 export function heldBindings(
   statuses: Readonly<Record<string, StudioFigureBinding>>, then: BoundFigure, now: BoundFigure,
@@ -41,17 +42,26 @@ export function heldBindings(
     const grouped = same(field, ['group']) ? (before.group ?? []).indexOf(value as string) : undefined;
     if (grouped === undefined ? !same(storedAt(before, field), value) : grouped < 0) return undefined;
     const status = statuses[authoredPointer(grouped === undefined ? path : [...path, String(grouped)])];
+    if (!status && unchanged) throw new Error('The catalog has no status of a stored binding.', { cause: path });
     return status?.kind === 'problem' && !unchanged ? undefined : status;
   };
 }
 
-/** The names of scales and panels a catalog gives that still hold: each kind's, while none of what it is named by differs. */
+/**
+ * The names a catalog gives that still hold: those of scales and of panels, while none of what they are named by
+ * differs, and a layer's, which counts the layers of its mark before it, while those up to it are the same.
+ */
 export function heldPartNames(values: StudioAnalyzeFigureValues, then: StoredFigureDocument, now: StoredFigureDocument) {
   const scales = (figure: StoredFigureDocument) =>
     Object.entries(figure.color_scales ?? {}).map(([key, { kind, title }]) => [key, kind, title]);
   const panels = (figure: StoredFigureDocument) =>
     Object.entries(figure.layout).map(([key, { row, col, title }]) => [key, row, col, title]);
+  const layers = (figure: StoredFigureDocument) => Object.entries(figure.layers).map(([key, { mark }]) => [key, mark]);
+  const [before, after] = [layers(then), layers(now)];
+  const moved = after.findIndex((layer, index) => !same(layer, before[index]));
   return {
+    layers: Object.fromEntries(after.slice(0, moved < 0 ? undefined : moved).flatMap(([key]) =>
+      values.layers[key] ? [[key, values.layers[key]]] : [])) as PartNames,
     scales: same(scales(then), scales(now)) ? values.color_scales as PartNames : {},
     panels: same(panels(then), panels(now)) ? values.panels as PartNames : {},
   };

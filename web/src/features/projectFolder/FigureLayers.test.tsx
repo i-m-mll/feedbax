@@ -59,12 +59,13 @@ const points = { role: 'states', panel: 'main', mark: 'points', encode: { x: 'po
 type Read = Partial<Pick<StoredPointsLayer, 'select' | 'group' | 'encode'>>;
 
 async function chosenLayer(read: Read = {}, reason?: (path: readonly string[]) => string | undefined,
-  scales?: StoredFigureDocument['color_scales'], layer: StoredFigureDocument['layers'][string] = { ...points, ...read }, bound: BindingStatus = () => undefined) {
+  scales?: StoredFigureDocument['color_scales'], layer: StoredFigureDocument['layers'][string] = { ...points, ...read }, bound: BindingStatus = () => undefined,
+  layers: StoredFigureDocument['layers'] = {}) {
   const edits: Parameters<FigureEdit>[1][] = [];
-  const shown = (bound: BindingStatus, stored = layer, refusal?: string) => <FigureLayers figure={{ data: ['states'], layout: { main: { row: 1, col: 1 } }, layers: { points: stored }, ...scales && { color_scales: scales } }}
+  const shown = (bound: BindingStatus, stored = layer, refusal?: string) => <FigureLayers figure={{ data: ['states'], layout: { main: { row: 1, col: 1 } }, layers: { points: stored, ...layers }, ...scales && { color_scales: scales } }}
     values={{ layers: { points: { name: 'Samples' } }, color_scales: {} } as never} roles={{ states: 'States' }}
     port={() => stacked} bound={bound}
-    named={{ scales: { ids: { name: 'Identity' }, amounts: { name: 'Amount' } }, panels: {} }} edit={(_, next) => { edits.push(next); }} reason={reason} refusal={refusal} />;
+    named={{ layers: { points: { name: 'Samples' } }, scales: { ids: { name: 'Identity' }, amounts: { name: 'Amount' } }, panels: {} }} edit={(_, next) => { edits.push(next); }} reason={reason} refusal={refusal} />;
   const { rerender, container } = render(shown(bound));
   await userEvent.click(screen.getByText('Samples'));
   const stored = (value: object) => waitFor(() => expect(edits).toEqual([
@@ -294,5 +295,81 @@ it('the names of scales hold until any scale is added or titled, and those of pa
   const restyled: StoredFigureDocument = { ...figure, color_scales: { b: { kind: 'continuous', palette: 'plasma' } } };
   expect(heldPartNames(values, figure, restyled).scales).toEqual(values.color_scales);
   const added: StoredFigureDocument = { ...figure, color_scales: { a: { kind: 'continuous' }, b: { kind: 'continuous' } } };
-  expect(heldPartNames(values, figure, added)).toEqual({ scales: {}, panels: values.panels });
+  expect(heldPartNames(values, figure, added)).toMatchObject({ scales: {}, panels: values.panels });
+});
+
+// Catches a stored binding the Service gives no status of that loads forever.
+it('a stored binding without a status raises while the figure is the catalog\'s', () => {
+  const x = ['layers', 'line', 'encode', 'x'];
+  expect(() => heldBindings({}, then, then)(x, 'position')).toThrow();
+  expect(heldBindings({}, then, { ...then, inputs: { states: { input: 'other' } } })(x, 'position')).toBeUndefined();
+});
+
+// Catches a layer named by the number of one added, removed or moved before it, or every name lost when one is added last.
+it('a layer keeps its name while the layers up to it are the same', () => {
+  const [a, b, c] = [then.figure.layers.line, then.figure.layers.line, then.figure.layers.line];
+  const values = { layers: { a: { name: 'Points' }, b: { name: 'Points 2' } }, color_scales: {}, panels: {} };
+  const before = { ...then.figure, layers: { a, b } };
+  expect(heldPartNames(values, before, { ...before, layers: { a, b, c } }).layers).toEqual(values.layers);
+  expect(heldPartNames(values, before, { ...before, layers: { a, c, b } }).layers).toEqual({ a: { name: 'Points' } });
+  expect(heldPartNames(values, before, { ...before, layers: { b } }).layers).toEqual({});
+});
+
+// Catches a layer that is not in the tree until the catalog names it, or is shown there by its key.
+it('a layer the catalog does not name yet has a row and its fields', async () => {
+  const { container } = await chosenLayer({}, undefined, undefined, undefined, undefined, { 'hidden-key': rule });
+  const rows = screen.getAllByRole('treeitem');
+  await userEvent.click(rows[1]);
+  expect(screen.getByRole('combobox', { name: 'At' })).toBeTruthy();
+  expect(container.textContent).not.toContain('hidden-key');
+});
+
+// Catches a Problem of an unset field that is not shown on it.
+it('a field with nothing stored shows its Problem', async () => {
+  await chosenLayer({}, (path) => path.join('/') === 'layers/points/encode/x' ? 'X is required' : undefined, undefined,
+    { ...points, encode: { x: '', y: 'load.value' } });
+  const x = screen.getByRole('combobox', { name: 'X' });
+  expect(document.getElementById(x.getAttribute('aria-describedby')!)?.textContent).toBe('X is required');
+});
+
+// Catches a selection of a coordinate the data lacks that is hidden, shown by its key, or cannot be removed.
+it('a channel selection of a coordinate the data lacks is Absent and can be removed', async () => {
+  const { stored, choose, container } = await chosenLayer({}, undefined, undefined,
+    { ...points, encode: { ...points.encode, color: { field: { variable: 'load', select: { 'hidden-key': 'v' } }, scale: 'ids' } } },
+    statuses(status('encode/color/field/select/hidden-key', 'v', { kind: 'problem', detail: 'No such coordinate' })));
+  const row = screen.getByRole('combobox', { name: /Color By.*Absent/ });
+  expect(document.getElementById(row.getAttribute('aria-describedby')!)?.textContent).toBe('No such coordinate');
+  expect(container.textContent).not.toContain('hidden-key');
+  await choose(/Color By.*Absent/, 'None');
+  await stored({ encode: { ...points.encode, color: { field: 'load', scale: 'ids' } } });
+});
+
+// Catches a channel that hides the selection it stores, or stores one under another channel.
+it('a rule\'s At, a line\'s Dash By and a point\'s bounds take selections', async () => {
+  const at = { ...rule, encode: { axis: 'y', at: { variable: 'position', select: { xy: 'x' } } } } as const;
+  const first = await chosenLayer({}, undefined, undefined, at);
+  await first.choose(/At.*Direction/, 'None');
+  await first.stored({ encode: { axis: 'y', at: 'position' } });
+  cleanup();
+  const line = { role: 'states', panel: 'main', mark: 'line', encode: { x: 'step', y: 'load.value', line_dash: 'load' } } as const;
+  const dashed = await chosenLayer({}, undefined, undefined, line);
+  await dashed.choose(/Dash By.*Member/, 'Loud');
+  await dashed.stored({ encode: { ...line.encode, line_dash: { variable: 'load', select: { member: 'a/default' } } } });
+  cleanup();
+  const bounded = { ...points, encode: { ...points.encode, error_y: { lower: 'position', upper: 'position' } } };
+  const bounds = await chosenLayer({}, undefined, undefined, bounded);
+  await bounds.choose(/Upper.*Direction/, 'Across');
+  await bounds.stored({ encode: { ...bounded.encode, error_y: { lower: 'position', upper: { variable: 'position', select: { xy: 'x' } } } } });
+});
+
+// Catches a group that a mark stores and does not show.
+it('a span and a line remove the group they store', async () => {
+  const span = { role: 'states', panel: 'main', mark: 'span', group: ['member'], encode: { axis: 'x', start: 0, end: 1 } } as const;
+  for (const layer of [span, { ...points, mark: 'line', group: ['member'] }] as unknown as StoredFigureDocument['layers'][string][]) {
+    const { stored } = await chosenLayer({}, undefined, undefined, layer,
+      statuses(status('group', 'member', { kind: 'named', label: 'Member' })));
+    await userEvent.click(screen.getByRole('button', { name: 'Remove Member' }));
+    await stored({ group: [] });
+    cleanup();
+  }
 });
