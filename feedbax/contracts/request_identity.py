@@ -26,7 +26,7 @@ from feedbax.contracts.canonical_json import (
     canonical_json_v2_bytes,
     validate_canonical_json_v2,
 )
-from feedbax.contracts.model_document import omit_model_display_names, restore_model_display_names
+from feedbax.contracts.model_document import omit_model_presentation, restore_model_display_names
 from feedbax.contracts.request_refs import (
     ContentRef,
     EffectiveBindingId,
@@ -338,7 +338,7 @@ def encode_request(
     train_task = None
     if isinstance(spec, (DocumentTrainingRequestSpec, SynthesisRequestSpec)) and trial is None:
         for model in _trial_model_projections(projection):
-            omit_model_display_names(model, keyed_root_ports=True)
+            omit_model_presentation(model, keyed_root_ports=True)
     if descriptor is DOCUMENT_TRAIN_REQUEST:
         if capture_train_task:
             train_task = _encoded_train_task(projection) if trial is None else (

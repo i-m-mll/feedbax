@@ -118,7 +118,7 @@ def _terminal(client, job_id, expected):
 
 
 def _checkpoint(row):
-    checkpoint = row["outcome"]["checkpoint"]
+    checkpoint = row["checkpoint"]
     pointer = CheckpointLatestPointer.model_validate(checkpoint["pointer"])
     return read_method_checkpoint_manifest(Path(checkpoint["checkpoint_root"]), pointer)
 

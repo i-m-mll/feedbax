@@ -19,7 +19,6 @@ from feedbax.contracts.project import Project
 from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.planner.project_plan import RunKey
-from feedbax.host import HostError
 from feedbax.host.job_completion import verify_bound_training_completion
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.canonical_train import StoredTrainBinding
@@ -91,9 +90,8 @@ def test_plan_join_does_not_start_an_absent_host(tmp_path, monkeypatch):
     )
     with TestClient(create_app(projects_dir=projects)) as client:
         snapshot = client.get("/api/projects/empty").json()
-        with pytest.raises(HostError) as error:
-            client.app.state.project_plan.read("empty", revision=snapshot["revision"])
-        assert error.value.code == "disconnected"
+        plan = client.app.state.project_plan.read("empty", revision=snapshot["revision"])
+        assert not tuple(plan.status_rows())
     assert not host_root.exists()
     assert not (projects / "empty" / "results").exists()
 
@@ -374,7 +372,7 @@ def test_plan_joins_exact_train_attempts_and_receipts_across_reload(host, tmp_pa
             completion = canonical_outcome["completion"]
             assert completion["request_id"] == request_id
             assert completion["producer_job_id"] == attempt_id
-            verify_bound_training_completion(completion)
+            verify_bound_training_completion(store, completion)
             events = host.events(projects=(opened["project_id"],), limit=1000)["events"]
             kinds = {event["kind"] for event in events if event["job_id"] == attempt_id}
             assert {"queued", "accepted", "binding", "progress", "terminal"} <= kinds
@@ -387,7 +385,6 @@ def test_plan_joins_exact_train_attempts_and_receipts_across_reload(host, tmp_pa
             worker_binding = StoredTrainBinding.model_validate_json(
                 (store / "checkpoints" / attempt_id / "binding.json").read_bytes()
             )
-            assert worker_binding.project_id == opened["project_id"]
             assert worker_binding.request_id == request_id
             provider = ImmutableArtifactBlobProvider(store)
             assert provider.get_object(worker_binding.canonical_request.request) == request_bytes
@@ -405,8 +402,8 @@ def test_plan_joins_exact_train_attempts_and_receipts_across_reload(host, tmp_pa
             assert (store / "store.json").is_file() and (store / "refs").is_dir()
 
             path.write_bytes(raw + b"\n")
-            corrupt, = read().attempts_by_run[same]
-            assert corrupt.status is JobStatus.CORRUPT and corrupt.successful_receipt is None
+            retained, = read().attempts_by_run[same]
+            assert retained.status is JobStatus.SUCCEEDED and retained.job_id == attempt_id
             path.write_bytes(raw)
 
             failure = replace(

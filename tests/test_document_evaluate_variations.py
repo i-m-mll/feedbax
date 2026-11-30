@@ -115,11 +115,10 @@ def test_saved_addressed_condition_restores_document_train_model(host, tmp_path,
         )
         assert terminal["state"] == "succeeded", terminal.get("outcome")
         completions[run] = terminal
-    checkpoint = completions[train]["outcome"]["completion"]
     for run in (baseline, condition):
         (edge,) = completions[run]["edges"]
         assert edge["binding"]["terminal"]["receipt"] == completions[train]["outcome"]["store_success"]
-    published = PublishedTrainingCheckpoint.model_validate(checkpoint["checkpoint"])
+    published = PublishedTrainingCheckpoint.model_validate(completions[train]["checkpoint"])
     slot = read_method_checkpoint(
         published.checkpoint_root, published.pointer, components=registry.components,
         model_store=ImmutableArtifactBlobProvider(plan.store_path),
@@ -278,8 +277,7 @@ def test_saved_source_field_rebuilds_derived_owner(host, tmp_path, authored):  #
         )
         assert done["state"] == "succeeded", done["outcome"]
         completions[step] = done
-    checkpoint = completions["train"]["outcome"]["completion"]
-    published = PublishedTrainingCheckpoint.model_validate(checkpoint["checkpoint"])
+    published = PublishedTrainingCheckpoint.model_validate(completions["train"]["checkpoint"])
     slot = read_method_checkpoint(
         published.checkpoint_root, published.pointer, components=registry.components,
         model_store=ImmutableArtifactBlobProvider(snapshot.store_path),
@@ -499,8 +497,8 @@ def test_saved_curl_addition_binds_resolved_inputs_and_refuses_learned_edit(host
         assert row["state"] == "succeeded", row["outcome"]
         return row
 
-    train_outcome = settled(train.job_id)["outcome"]
-    published = PublishedTrainingCheckpoint.model_validate(train_outcome["completion"]["checkpoint"])
+    trained = settled(train.job_id)
+    published = PublishedTrainingCheckpoint.model_validate(trained["checkpoint"])
     slot = read_method_checkpoint(
         published.checkpoint_root, published.pointer, components=registry.components,
         model_store=ImmutableArtifactBlobProvider(snapshot.store_path),
@@ -517,7 +515,7 @@ def test_saved_curl_addition_binds_resolved_inputs_and_refuses_learned_edit(host
     results = {}
     for step, item in zip(("baseline", "curl"), evaluations, strict=True):
         (edge,) = settled(item.job_id)["edges"]
-        assert edge["binding"]["terminal"]["receipt"] == train_outcome["store_success"]
+        assert edge["binding"]["terminal"]["receipt"] == trained["outcome"]["store_success"]
         result = jobs.read_evaluation_result(project=snapshot.project_id, store=snapshot.store_path, job_id=item.job_id)
         manifest = result._manifest()
         binding = read_resolved_evaluation(ImmutableArtifactBlobProvider(snapshot.store_path), manifest)

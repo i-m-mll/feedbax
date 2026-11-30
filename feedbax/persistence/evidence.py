@@ -29,7 +29,7 @@ _OBSERVED_FIELDS = ("registry", "files", "environment", "indeterminate", "indete
 
 def execution_evidence_identity(ref: ExecutionEvidenceRef) -> tuple:
     if isinstance(ref, CheckpointEvidenceRoot):
-        return ref.evidence.sha256, ref.store_id, ref.attempt, ref.completed_updates
+        return ref.evidence.sha256, ref.attempt, ref.completed_updates
     return (ref.sha256,)
 
 
@@ -37,18 +37,14 @@ def _resolve_checkpoint(
     store: ImmutableArtifactBlobProvider, root: CheckpointEvidenceRoot,
 ) -> tuple[CheckpointEvidence, list[tuple[ContentObjectRef, ObservationGeneration]], ComputationTrace | None]:
     endpoint = CheckpointEvidence.model_validate_json(store.get_object(root.evidence))
-    if (endpoint.store_id, endpoint.attempt, endpoint.completed_updates) != (
-        root.store_id, root.attempt, root.completed_updates,
-    ):
-        raise ValueError("Checkpoint evidence differs from the exact Store, attempt or coordinate")
+    if (endpoint.attempt, endpoint.completed_updates) != (root.attempt, root.completed_updates):
+        raise ValueError("Checkpoint evidence differs from the exact attempt or coordinate")
     generations = []
     index = None
     ref = endpoint.generation
     while ref is not None:
         generation = ObservationGeneration.model_validate_json(store.get_object(ref))
-        if (generation.store_id, generation.attempt) != (root.store_id, root.attempt) or (
-            index is not None and generation.index != index
-        ):
+        if generation.attempt != root.attempt or (index is not None and generation.index != index):
             raise ValueError("Observation generation differs from its checkpoint ancestry")
         generations.append((ref, generation))
         index = generation.index - 1
