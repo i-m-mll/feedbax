@@ -29,6 +29,7 @@ from feedbax.desktop.release import AppPaths
 from feedbax.host import HostClient, HostError, require_matching_host
 from feedbax.host.io import OWNER_ENV
 from feedbax.host.platform import end_with
+from feedbax.help import PENDING_FILE as HELP_PENDING_FILE, PENDING_VARIABLE as HELP_PENDING
 from feedbax.host.source import host_source
 from feedbax.project_environment import ENVIRONMENT_VARIABLE, EnvironmentFailure, StudioRuntime, project_environment
 from feedbax.project_folder import ProjectFolderLocation
@@ -368,6 +369,7 @@ def serve(home: Path, args: argparse.Namespace, scope: ExitStack, backend_app: s
     channel = folders.serve(scope)
     paths.configure_studio(desktop=False)
     os.environ.update(
+        {HELP_PENDING: str(paths.state / HELP_PENDING_FILE)},
         FEEDBAX_REPO_SNAPSHOT_CACHE_DIR=str(paths.cache / "snapshots"),
         VITE_FEEDBAX_API_PORT=str(backend_port),
         FEEDBAX_VITE_CACHE_DIR=str(paths.cache / "vite"),

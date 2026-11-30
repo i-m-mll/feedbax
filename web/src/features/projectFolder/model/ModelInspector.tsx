@@ -35,7 +35,7 @@ export function componentFields(component: Component, definition: ComponentDefin
   return (definition?.param_schema ?? [])
     .filter(({ name }) => !projected?.has(name))
     .map((schema) => fromParamSchema(schema, values[schema.name] as JsonValue | undefined,
-      change && ((value) => change(['fields', schema.name], value))));
+      change && ((value) => change(['fields', schema.name], value)), { declaration: definition?.name }));
 }
 
 /**

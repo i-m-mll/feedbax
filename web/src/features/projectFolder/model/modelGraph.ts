@@ -6,6 +6,7 @@ import type {
 } from '@/generated/studioContracts';
 import { canonicalJsonV2 } from '@/utils/canonicalJsonV2';
 import { studioName } from '@/components/activity/studioVocabulary';
+import { declarationHelpId, type HelpId } from '@/help/studioHelp';
 import { humanizeLabel } from '@/components/values/humanizeLabel';
 
 export type Component = StoredLeafComponent | StoredCompositeComponent;
@@ -28,6 +29,8 @@ export type Port = {
   readonly mark?: 'task' | 'objective' | 'intervention';
   readonly taskSignal?: string;
   readonly growing?: boolean;
+  /** The help its name shows: a registered port's. */
+  readonly help?: HelpId;
 };
 export type Registry = ReadonlyMap<string, ComponentDefinition>;
 
@@ -202,12 +205,15 @@ function leafPorts(id: string, component: StoredLeafComponent, definition: Compo
     }
     const grow = direction === 'input' && policy?.direction === 'input' && policy.auto_resize_minimum != null &&
       policy.generated_name_template ? generated(policy, ports.length - fixed.length) : undefined;
+    const section = `${direction}s` as const;
+    const declared = new Set(definition[direction === 'input' ? 'input_ports' : 'output_ports']);
     return (grow ? [...ports, grow] : ports).map(({ port, type }) => {
       const kind = type.kind === 'conserving' ? 'physical' : direction;
       return {
         end: { owner: 'component', component: id, direction: kind, port },
         direction: kind, name: grow?.port === port ? studioName('addInput') : type.label, growing: grow?.port === port,
         type: kind === 'physical' ? type.physical_domain ?? '' : signalType(type),
+        help: declared.has(port) ? declarationHelpId(definition.name, { section, name: port }) : undefined,
       } satisfies Port;
     });
   }).filter((port, index, all) => port.direction !== 'physical' || all.findIndex((item) =>

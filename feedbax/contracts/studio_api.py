@@ -205,3 +205,10 @@ class StudioHelp(StrictModel):
     """Edits saved in edit mode and not yet applied to a catalogue; ``None`` removes an id's help."""
     editable: bool = False
     """The Service was started for editing help."""
+
+
+class StudioHelpEdit(StrictModel):
+    """A help text saved in edit mode; blank or ``None`` removes the id's help."""
+
+    id: str = Field(min_length=1, max_length=512)
+    text: str | None = Field(default=None, max_length=4096)

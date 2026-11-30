@@ -1,4 +1,6 @@
 import { Search } from 'lucide-react';
+import { HelpText } from '@/help/HelpText';
+import type { HelpId } from '@/help/studioHelp';
 import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { HoverCard, HoverCardTrigger, createHoverCardHandle } from '@/components/ui/HoverCard';
 import { CarryChip, carry, type CarryKind } from '@/components/ui/carry';
@@ -24,7 +26,7 @@ export interface LibraryItem {
 }
 
 export interface LibraryAbout {
-  description: string;
+  help?: HelpId;
   inputs: readonly string[];
   outputs: readonly string[];
   parameters: readonly string[];
@@ -54,7 +56,7 @@ function AboutCard({ item: { name, about, refusal } }: { item: LibraryItem & { a
   return <div className="grid gap-2">
     <div className="font-medium">{name}</div>
     {refusal && <p role="status">{refusal}</p>}
-    {about.description && <p className="text-shell-muted">{about.description}</p>}
+    {about.help && <HelpText id={about.help} />}
     {lists.length > 0 && <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
       {lists.map((list) => <div key={list} className="contents">
         <dt className="text-shell-muted">{studioName(list)}</dt>

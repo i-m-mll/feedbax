@@ -11,6 +11,8 @@ import { ApiRequestError, isRefusal } from '@/api/request';
 import { shownError } from '@/api/shownErrors';
 import { StudioRegion, studioReadState } from '@/components/activity/StudioRegion';
 import { evaluateOrigin, studioAccessibleName, studioFormat, studioName, studioReason } from '@/components/activity/studioVocabulary';
+import { HelpText } from '@/help/HelpText';
+import { declarationHelpId } from '@/help/studioHelp';
 import { baseChain, baseOf, documentPayload } from '../documentPayload';
 import { labelOf } from '../memberLabels';
 import { canonicalJsonV2 } from '@/utils/canonicalJsonV2';
@@ -533,7 +535,11 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
       multipleRows: !evaluate && (fieldRows?.length ?? 0) > 1,
       selectedMembers: field.sweep ? selectedSweepValues?.get(field.sweep.id) : undefined,
     });
-    return { ...model, id: fieldName(field.address), reason: field.problems?.[0]?.reason, span: field.problems?.[0]?.span ?? undefined };
+    const element = fieldBody.owner.element;
+    const owner = element.kind === 'component' ? drawnInterior?.components?.[element.id] : undefined;
+    const help = owner?.kind === 'leaf' && field.address.element.kind === 'field' && field.address.element.path[0] === 'fields'
+      ? declarationHelpId(owner.type, { section: 'params', name: field.address.element.path.slice(1).map(String).join('.') }) : undefined;
+    return { ...model, id: fieldName(field.address), help, reason: field.problems?.[0]?.reason, span: field.problems?.[0]?.span ?? undefined };
   }));
   const projectedFields = sharedFields(projectedLists);
   const fieldScope = JSON.stringify([saved.project_id, model?.id, fieldRows, fieldOwners.map(addressKey)]);
@@ -608,8 +614,8 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   const libraryItems = useMemo(() => entries.map(({ id, name, group, definition, equations }): LibraryItem => ({
     id, name, group, glyph: <Box />,
     refusal: definition.placement_reason ?? undefined,
-    about: equations ? { description: '', inputs: [], outputs: [], parameters: [] } : {
-      description: definition.description,
+    about: equations ? { inputs: [], outputs: [], parameters: [] } : {
+      help: declarationHelpId(definition.name),
       inputs: registeredPorts(definition, 'inputs').map(({ label }) => label),
       outputs: registeredPorts(definition, 'outputs').map(({ label }) => label),
       parameters: (definition.param_schema ?? []).map(({ name }) => name),
@@ -1229,7 +1235,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
       draggable: !ghost && editTopology && !locked && !pick,
       selectable: !!definition && !pick,
       data: {
-        address, name, headline, ports, collapsed: !!definition && collapsed, flipped: unplaced ? arranged?.get(id)?.flipped : awaitingText(address) ? landed.current.get(key)?.flipped : layout.flipped(address),
+        address, name, headline, help: definition?.kind === 'leaf' ? declarationHelpId(definition.type) : undefined, ports, collapsed: !!definition && collapsed, flipped: unplaced ? arranged?.get(id)?.flipped : awaitingText(address) ? landed.current.get(key)?.flipped : layout.flipped(address),
         locked: ghost || locked || !editTopology, physicalConnections: !!physical, stacked: definition?.kind === 'composite',
         ghost, change: definition && changeMark(address), portChanges: portChanges.get(id),
         selected: !!definition && selectedIds.has(key),
@@ -1699,7 +1705,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   }
 
   const inspector = libraryItem ? <Inspector name={libraryItem.name} type={libraryItem.group}>
-    {!libraryItem.equations && libraryItem.definition.description && <p className="text-shell-muted">{libraryItem.definition.description}</p>}
+    {!libraryItem.equations && <HelpText id={declarationHelpId(libraryItem.definition.name)} />}
     {editTopology && <Button className="justify-self-start" onClick={() => add(libraryItem)}>{studioAccessibleName('add', libraryItem.name)}</Button>}
   </Inspector> : !model ? null
     : components.length > 1 ? <Inspector name={studioFormat('elementCount', { count: components.length, name: studioName('components').toLowerCase() })}>

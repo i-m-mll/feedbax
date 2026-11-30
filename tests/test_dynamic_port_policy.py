@@ -167,7 +167,6 @@ def test_component_definition_v2_migrates_to_optional_dynamic_port_policy() -> N
         "schema_version": COMPONENT_DEFINITION_SCHEMA_VERSION_V2,
         "name": "feedbax.Gain",
         "category": "Test",
-        "description": "A v2 definition without a dynamic-port policy.",
     }
 
     result = default_spec_registry.migrate("ComponentDefinition", payload)
@@ -330,7 +329,6 @@ def test_component_definition_rejects_unknown_schema_version() -> None:
                 "schema_version": "feedbax.spec.component_definition.v99",
                 "name": "FutureDefinition",
                 "category": "Test",
-                "description": "Unsupported future schema.",
             }
         )
 
@@ -343,7 +341,6 @@ def test_component_definition_v1_migration_records_all_format_steps() -> None:
             "schema_version": COMPONENT_DEFINITION_SCHEMA_VERSION_V1,
             "name": "feedbax.Gain",
             "category": "Test",
-            "description": "Legacy schema.",
         },
     )
 

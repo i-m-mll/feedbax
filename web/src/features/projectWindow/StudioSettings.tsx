@@ -18,6 +18,7 @@ import { setRemovalThreshold, useRemovalThreshold } from '@/features/projectFold
 import {
   resolveAppearance, setAppearance, subscribeAppearance, type AppearanceChoice, type AppearanceValue,
 } from '@/appearance/appearance';
+import { setHelpShown, useHelpShown } from '@/help/studioHelp';
 import { studioShortcuts } from './studioCommands';
 
 const appearanceRows = {
@@ -110,6 +111,15 @@ function Specimen() {
   );
 }
 
+function HelpRow() {
+  const shown = useHelpShown();
+  return (
+    <SettingRow label={studioName('help')}>
+      <Checkbox aria-label={studioName('help')} checked={shown} onCheckedChange={setHelpShown} />
+    </SettingRow>
+  );
+}
+
 function ThresholdRow() {
   const seconds = useRemovalThreshold();
   const [draft, setDraft] = useState<number | null>();
@@ -147,6 +157,7 @@ export function StudioSettings({ project }: { project?: ReactNode }) {
         <div className="studio-settings-appearance">
           <div className="shell-settings__rows">
             {(Object.keys(appearanceRows) as AppearanceChoice[]).map((choice) => <AppearanceRow key={choice} choice={choice} />)}
+            <HelpRow />
           </div>
           <Specimen />
         </div>

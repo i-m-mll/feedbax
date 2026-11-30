@@ -12,18 +12,25 @@ parameters, ``feedbax.Mechanics/inputs/force``. A nested parameter's path is dot
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Iterator, Mapping
+import os
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from importlib.resources import files
-from typing import Literal
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, RootModel
 
-from feedbax.application.bundle import ApplicationRegistryBundle
-from feedbax.component_registry.declarations import settings_schema
-from feedbax.contracts.graph import ParamSchema
 from feedbax.plugins.declarations import declaration_package
 
+if TYPE_CHECKING:
+    from feedbax.application.bundle import ApplicationRegistryBundle
+    from feedbax.contracts.graph import ParamSchema
+
 CATALOGUE = "help.json"
+VOCABULARY = Path("web/src/components/activity/vocabulary.json")
+PENDING_FILE = "help-pending.json"
+PENDING_VARIABLE = "FEEDBAX_HELP_PENDING"
+"""The pending file of a Service started for editing help, which the development launcher sets."""
 type Section = Literal["inputs", "outputs", "params"]
 SECTIONS: tuple[Section, ...] = ("inputs", "outputs", "params")
 
@@ -51,7 +58,9 @@ class Catalogue(RootModel[dict[str, DeclarationHelp]]):
                     yield f"{key}/{section}/{name}", text
 
     def dumps(self) -> str:
-        return json.dumps(self.model_dump(exclude_defaults=True), indent=2, ensure_ascii=False, sort_keys=True) + "\n"
+        """The catalogue as its file holds it: sorted, with no empty entry."""
+        entries = {key: entry for key, entry in self.model_dump(exclude_defaults=True).items() if entry}
+        return json.dumps(entries, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
 
 
 def package_catalogue(package: str) -> Catalogue:
@@ -82,6 +91,8 @@ def _ids(key: str, *, inputs=(), outputs=(), params: Iterable[ParamSchema] = ())
 
 def declared_ids(bundle: ApplicationRegistryBundle) -> Iterator[str]:
     """The help id of every loaded declaration, port and parameter Studio shows."""
+    from feedbax.component_registry.declarations import settings_schema
+
     for definition in bundle.components.list_all():
         yield from _ids(
             definition.name, inputs=definition.input_ports, outputs=definition.output_ports,
@@ -116,3 +127,82 @@ def catalogue_status(bundle: ApplicationRegistryBundle) -> Mapping[str, tuple[li
         written = dict(package_catalogue(root).entries())
         status[root] = ([id for id in ids if id not in written], sorted(written.keys() - set(ids)))
     return status
+
+
+def _write_json(path: Path, text: str) -> None:
+    staged = path.with_name(f".{path.name}.tmp")
+    staged.write_text(text, "utf-8")
+    os.replace(staged, path)
+
+
+def pending_help(path: Path) -> dict[str, str | None]:
+    """Edits saved in edit mode and not yet applied, by help id; ``None`` removes an id's help."""
+    return json.loads(path.read_text("utf-8")) if path.is_file() else {}
+
+
+def save_pending_help(path: Path, id: str, text: str | None) -> dict[str, str | None]:
+    """Record ``text`` as the help of ``id``; blank text removes it."""
+    if not id or any(character.isspace() for character in id):
+        raise ValueError(f"Not a help id: {id!r}")
+    pending = pending_help(path)
+    pending[id] = " ".join(text.split()) if text and text.strip() else None
+    _write_json(path, json.dumps(pending, indent=2, ensure_ascii=False, sort_keys=True) + "\n")
+    return pending
+
+
+class HelpApplyError(ValueError):
+    """A pending edit names no catalogue in the checkouts given; nothing was written."""
+
+
+def _package_directory(checkouts: Sequence[Path], package: str) -> Path:
+    for checkout in checkouts:
+        for directory in (checkout / package, checkout / "src" / package):
+            if (directory / "__init__.py").is_file():
+                return directory
+    raise HelpApplyError(f"No checkout given holds package {package!r}")
+
+
+def apply_pending_help(path: Path, checkouts: Sequence[Path]) -> list[Path]:
+    """Write the pending edits into the catalogues of ``checkouts`` and empty the pending file; the files written."""
+    catalogues: dict[Path, dict] = {}
+    vocabulary: tuple[Path, dict] | None = None
+    for id, text in pending_help(path).items():
+        if "." not in id:
+            if vocabulary is None:
+                located = next((checkout / VOCABULARY for checkout in checkouts if (checkout / VOCABULARY).is_file()), None)
+                if located is None:
+                    raise HelpApplyError(f"No checkout given holds {VOCABULARY}")
+                vocabulary = located, json.loads(located.read_text("utf-8"))
+            names, group = vocabulary[1]["name"], vocabulary[1]["help"]
+            if id not in names:
+                raise HelpApplyError(f"{id!r} is not an Interface name id")
+            group[id] = text
+            if text is None:
+                del group[id]
+            vocabulary[1]["help"] = {name: group[name] for name in names if name in group}
+            continue
+        key, _, part = id.partition("/")
+        section, _, name = part.partition("/")
+        if part and (section not in SECTIONS or not name):
+            raise HelpApplyError(f"Not a help id: {id!r}")
+        file = _package_directory(checkouts, help_id_package(id)) / CATALOGUE
+        if file not in catalogues:
+            catalogues[file] = json.loads(file.read_text("utf-8")) if file.is_file() else {}
+        entry = catalogues[file].setdefault(key, {})
+        if not part:
+            entry["help"] = text
+        else:
+            entry.setdefault(section, {})[name] = text
+            if text is None:
+                del entry[section][name]
+        if text is None and not part:
+            del entry["help"]
+    written = []
+    for file, catalogue in catalogues.items():
+        _write_json(file, Catalogue.model_validate(catalogue).dumps())
+        written.append(file)
+    if vocabulary is not None:
+        _write_json(vocabulary[0], json.dumps(vocabulary[1], indent=2, ensure_ascii=False) + "\n")
+        written.append(vocabulary[0])
+    path.unlink(missing_ok=True)
+    return written

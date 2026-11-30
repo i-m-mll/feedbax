@@ -1430,7 +1430,6 @@ export interface ParamSchema {
   step?: number | null;
   options?: string[] | null;
   option_descriptions?: Record<string, string> | null;
-  description?: string | null;
   required?: boolean;
   nested_schema?: ParamSchema[] | null;
 }
@@ -2233,6 +2232,11 @@ export interface StudioHelp {
   editable?: boolean;
 }
 
+export interface StudioHelpEdit {
+  id: string;
+  text?: string | null;
+}
+
 export interface DomainCompileReport {
   schema_id?: "feedbax.spec.domain_compile_report";
   schema_version?: "feedbax.spec.domain_compile_report.v1";
@@ -2254,7 +2258,6 @@ export interface ComponentDefinition {
   name: string;
   headline: ComponentHeadline;
   category: string;
-  description: string;
   param_schema?: ParamSchema[];
   input_ports?: string[];
   output_ports?: string[];
@@ -3737,7 +3740,6 @@ export type OperationDefinition = {
   "owner_version": string;
   "renamed_from"?: Array<string>;
   "label": string;
-  "description": string;
   "param_schema": Array<ParamSchema>;
   "parameter_json_schema": Record<string, JsonValue>;
   "static_parameters": Array<string>;
@@ -9247,7 +9249,6 @@ export const ParamSchemaSchema: z.ZodType<ParamSchema> = z.lazy(() =>
       "step": z.number().finite().nullable().optional(),
       "options": z.array(z.string()).nullable().optional(),
       "option_descriptions": z.record(z.string(), z.string()).nullable().optional(),
-      "description": z.string().nullable().optional(),
       "required": z.boolean().optional(),
       "nested_schema": z.array(ParamSchemaSchema).nullable().optional(),
     })
@@ -10722,6 +10723,15 @@ export const StudioHelpSchema: z.ZodType<StudioHelp> = z.lazy(() =>
     .strict()
 ) as unknown as z.ZodType<StudioHelp>;
 
+export const StudioHelpEditSchema: z.ZodType<StudioHelpEdit> = z.lazy(() =>
+  z
+    .object({
+      "id": z.string().min(1).max(512),
+      "text": z.string().max(4096).nullable().optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioHelpEdit>;
+
 export const DomainCompileReportSchema: z.ZodType<DomainCompileReport> = z.lazy(() =>
   z
     .object({
@@ -10762,7 +10772,6 @@ export const ComponentDefinitionSchema: z.ZodType<ComponentDefinition> = z.lazy(
       "name": z.string(),
       "headline": ComponentHeadlineSchema,
       "category": z.string(),
-      "description": z.string(),
       "param_schema": z.array(ParamSchemaSchema).optional(),
       "input_ports": z.array(z.string()).optional(),
       "output_ports": z.array(z.string()).optional(),
@@ -12940,7 +12949,6 @@ export const OperationDefinitionSchema: z.ZodType<OperationDefinition> = z.lazy(
     "owner_version": z.string(),
     "renamed_from": z.array(z.string()).optional(),
     "label": z.string(),
-    "description": z.string(),
     "param_schema": z.array(ParamSchemaSchema),
     "parameter_json_schema": z.record(z.string(), jsonValueSchema),
     "static_parameters": z.array(z.string()),
@@ -16691,6 +16699,7 @@ export const contractSchemas = {
   StudioSceneGeometryResponse: StudioSceneGeometryResponseSchema,
   StudioErrorReport: StudioErrorReportSchema,
   StudioHelp: StudioHelpSchema,
+  StudioHelpEdit: StudioHelpEditSchema,
   StudioTrialReplayResponse: StudioTrialReplayResponseSchema,
   StudioSavedFigureMeanRequest: StudioSavedFigureMeanRequestSchema,
   FigureProduct: FigureProductSchema,
@@ -16912,6 +16921,7 @@ export interface ContractTypeMap {
   StudioSceneGeometryResponse: StudioSceneGeometryResponse;
   StudioErrorReport: StudioErrorReport;
   StudioHelp: StudioHelp;
+  StudioHelpEdit: StudioHelpEdit;
   StudioTrialReplayResponse: StudioTrialReplayResponse;
   StudioSavedFigureMeanRequest: StudioSavedFigureMeanRequest;
   FigureProduct: FigureProduct;

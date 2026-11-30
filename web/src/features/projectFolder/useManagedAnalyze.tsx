@@ -1,4 +1,6 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { HelpText } from '@/help/HelpText';
+import { declarationHelpId } from '@/help/studioHelp';
 import { baseChain, baseOf, documentPayload, stepDocument } from './documentPayload';
 import { ChartLine, Database, Sigma, Table2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -576,14 +578,14 @@ export function useManagedAnalyze({
     {mapped && selected && <ElementRequests requests={selectedElement.requests} selected={chosenMember}
       onSelect={(member) => setChosenRequest(member === undefined ? undefined : { scope, element: selected, member })} />}
     {operation && definition && key && <div className="grid gap-1">
-      <SettingsForm key={selected} schema={definition.parameter_json_schema} value={operation.params ?? {}}
+      <SettingsForm key={selected} schema={definition.parameter_json_schema} value={operation.params ?? {}} declaration={definition.key}
         projected={(path) => {
           // A parameter reads as authored: an unset one is drawn unset, not as its declared default.
           const schema = path.length === 1 && definition.param_schema.find(({ name }) => name === path[0]);
           if (!schema) return undefined;
           const variables = catalog?.variables[definition.key]?.[schema.name];
           return fromParamSchema(schema, operation.params?.[schema.name], canEdit ? (value) => writeParameter(path, value) : undefined,
-            variables ? { options: variables.map((option) => ({ value: option, label: catalog?.variable_names?.[option] ?? option })) } : {});
+            { declaration: definition.key, ...variables && { options: variables.map((option) => ({ value: option, label: catalog?.variable_names?.[option] ?? option })) } });
         }}
         changed={(path) => changedAt(['operations', selected, 'params', ...path])}
         reason={(path) => fieldProblem(authoredPointer(['params', ...path]))}
@@ -606,7 +608,7 @@ export function useManagedAnalyze({
     ...catalog.operations.map((entry) => ({
       id: entry.key, name: entry.label, group: studioName('operations'), glyph: <Sigma />, terms: entry.key,
       about: {
-        description: entry.description, inputs: Object.keys(entry.inputs), outputs: Object.keys(entry.outputs),
+        help: declarationHelpId(entry.key), inputs: Object.keys(entry.inputs), outputs: Object.keys(entry.outputs),
         parameters: entry.param_schema.map(({ name }) => name),
       },
     })),
@@ -614,6 +616,7 @@ export function useManagedAnalyze({
     { id: tableItem, name: studioName('table'), group: studioName('figures'), glyph: <Table2 /> },
     ...figureTemplates.map((entry) => ({
       id: entry.key, name: entry.label, group: studioName('figures'), glyph: <ChartLine />, terms: entry.key,
+      about: { help: declarationHelpId(entry.key), inputs: [], outputs: [], parameters: [] },
     })),
   ] : [], [catalog, figureTemplates]);
   function selectElement(id: string | null, extend = false) {
@@ -631,7 +634,7 @@ export function useManagedAnalyze({
     }
   }
   const libraryInspector = shownItem && <Inspector name={shownItem.name} type={shownItem.group}>
-    {definitions.get(shownItem.id)?.description && <p className="text-shell-muted">{definitions.get(shownItem.id)!.description}</p>}
+    {(definitions.has(shownItem.id) || figureTemplates.some(({ key }) => key === shownItem.id)) && <HelpText id={declarationHelpId(shownItem.id)} />}
     {canEdit && <Button className="justify-self-start" onClick={() => place(shownItem.id)}>
       {studioAccessibleName('add', shownItem.name)}
     </Button>}

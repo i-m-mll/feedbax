@@ -242,7 +242,7 @@ function Field({ model, form }: { model: FieldModel; form: ValueFieldForm }) {
   const headerMarks = (problem || change) && <span className="inline-flex items-center">{problem}{change}</span>;
   if (type.kind === 'class' && !model.parts?.length) {
     return <section className="value-field grid min-w-0 gap-1" aria-label={studioFieldLabel('field', label)}>
-      <FieldRow label={label} labelId={labelId} below={below}>
+      <FieldRow label={label} help={model.help} labelId={labelId} below={below}>
         {widget}
       </FieldRow>
       {parts(false)}
@@ -255,7 +255,7 @@ function Field({ model, form }: { model: FieldModel; form: ValueFieldForm }) {
     </FieldGroup>;
   }
   return <section className="value-field grid min-w-0 tabular-nums" aria-label={studioFieldLabel('field', label)}>
-    <FieldRow label={label} labelId={labelId} htmlFor={textual ? id : undefined}
+    <FieldRow label={label} help={model.help} labelId={labelId} htmlFor={textual ? id : undefined}
       actions={type.kind === 'vector' ? headerMarks : undefined}
       below={below}>
       {widget}
@@ -333,7 +333,7 @@ function UntilParts({ model, text }: { model: FieldModel; text: string }) {
 function FieldGroup({ model, labelId, picker, mark, children }: {
   model: FieldModel; labelId: string; picker: ReactNode; mark?: ReactNode; children: ReactNode;
 }) {
-  return <Section level="field" name={model.label} nameId={labelId} control={picker} actions={mark} bodyClassName="grid gap-1"
+  return <Section level="field" name={model.label} help={model.help} nameId={labelId} control={picker} actions={mark} bodyClassName="grid gap-1"
     className="value-field tabular-nums" {...useFieldGroup(model.id)}>
     {children}
   </Section>;
@@ -367,7 +367,7 @@ function ClassValue({ model, parameter, labelId, picker, pickReason }: {
   }
   return <section className={clsx('value-field value-field-class grid min-w-0 tabular-nums', parameter.members && 'value-field-class-swept')}
     aria-label={studioFieldLabel('field', model.label)}>
-    <FieldRow label={model.label} labelId={labelId}
+    <FieldRow label={model.label} help={model.help} labelId={labelId}
       below={origin && <Origin id={originId} text={origin} reveal={parameter.origin ? parameter.revealOrigin : model.revealOrigin} />}>
       <div data-field={parameter.anchor} className="contents">
         <ValueText model={parameter} id={id} readOnly={readOnly} describedBy={describedBy} invalid={!!shown}

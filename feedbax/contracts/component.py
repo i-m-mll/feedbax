@@ -416,7 +416,6 @@ class ComponentDefinition(BaseModel):
     name: str
     headline: ComponentHeadline
     category: str
-    description: str
     param_schema: List[ParamSchema] = Field(default_factory=list)
     input_ports: List[str] = Field(default_factory=list)
     output_ports: List[str] = Field(default_factory=list)

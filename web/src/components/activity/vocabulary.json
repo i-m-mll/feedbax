@@ -543,7 +543,10 @@
     "check": "Check",
     "mixed": "Mixed",
     "completions": "Completions",
-    "addAttachment": "Add Attachment"
+    "addAttachment": "Add Attachment",
+    "help": "Help",
+    "editHelp": "Edit Help",
+    "save": "Save"
   },
   "help": {},
   "unit": {
