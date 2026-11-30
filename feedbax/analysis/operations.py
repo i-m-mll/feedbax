@@ -9,9 +9,10 @@ from typing import TYPE_CHECKING, Annotated, Literal, get_args, get_origin, get_
 
 from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
 
-from feedbax.analysis.operation_inputs import selected_variable_failures
+from feedbax.analysis.operation_inputs import VariableRefusal, selected_variable_failures
 from feedbax.contracts._request_codec import same_typed_value
 from feedbax.contracts.base import ValidationFailure
+from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.operation import (
     CoordinateValues, DatasetInputPort, DatasetOutputPort, DatasetPort, JaxOperation, ModelPort, ObjectiveWhen, OperationDefinition,
     OperationInputPort, TaskPort, WholeDimensions,
@@ -57,6 +58,7 @@ class OperationDeclaration(CallableDeclaration):
     family: Literal["operations"] = "operations"
     numerical: JaxOperation | None = None
     signal_predicates: Mapping[str, ModelSignalPredicate] = field(default_factory=dict)
+    variable_refusals: Mapping[str, VariableRefusal] = field(default_factory=dict)
 
 
 def _restricted_output(input_port: DatasetPort, output: DatasetPort) -> None:
@@ -91,11 +93,13 @@ def operation(
     renamed_from: tuple[str, ...] = (),
     numerical: JaxOperation | None = None,
     signal_predicates: Mapping[str, ModelSignalPredicate] | None = None,
+    variable_refusals: Mapping[str, VariableRefusal] | None = None,
 ):
     """Declare a dataset-producing function for discovery by the package scanner."""
     declaration = OperationDeclaration(
         key=key, label=label, settings_model=settings,
         renamed_from=renamed_from, numerical=numerical, signal_predicates=dict(signal_predicates or {}),
+        variable_refusals=dict(variable_refusals or {}),
     )
     return lambda function: mark_callable(function, declaration)
 
@@ -108,6 +112,11 @@ class RegisteredOperation:
     prepared_task: tuple[str, type[TrialExecution] | type[PreparedTrialExecution]] | None = None
     output_resolver: OutputResolver | None = None
     signal_predicates: Mapping[str, ModelSignalPredicate] = field(default_factory=dict)
+    variable_refusals: Mapping[str, VariableRefusal] = field(default_factory=dict)
+
+    def variable_problem(self, setting: str, name: str, field: FieldDescriptor | None) -> str | None:
+        predicate = self.variable_refusals.get(setting)
+        return predicate(name, field) if predicate is not None else None
 
     def signal_choices(
         self, setting: str, model: ModelDocument, table: ModelSignalTable, authority: ModelRegistryPorts,
@@ -128,8 +137,8 @@ class RegisteredOperation:
         failures = tuple(
             failure
             for role, actual in inputs.items()
-            if isinstance(port := self.definition.inputs[role], DatasetInputPort) and port.schema_ids == "any"
-            for failure in selected_variable_failures(port, actual, params)
+            if isinstance(port := self.definition.inputs[role], DatasetInputPort)
+            for failure in selected_variable_failures(port, actual, params, self.variable_refusals)
         )
         if failures:
             return failures
@@ -246,6 +255,12 @@ class OperationRegistry:
         }
         if undeclared := declaration.signal_predicates.keys() - signal_settings:
             raise TypeError(f"signal predicates require declared Model-signal selectors: {sorted(undeclared)}")
+        variable_settings = {
+            name for port in inputs.values() if isinstance(port, DatasetInputPort)
+            for name in port.selected_variables
+        }
+        if undeclared := declaration.variable_refusals.keys() - variable_settings:
+            raise TypeError(f"variable predicates require declared variable selectors: {sorted(undeclared)}")
         value_type, output = _port_annotation(annotations.get("return"))
         if value_type is not Dataset or not isinstance(output, DatasetOutput):
             raise TypeError("expected a Dataset return annotation with DatasetOutput metadata")
@@ -339,7 +354,8 @@ class OperationRegistry:
         )
         self._entries.add(
             key, source, function, RegisteredOperation(
-                model, definition, task_parameters, prepared_task, output.resolve, declaration.signal_predicates,
+                model, definition, task_parameters, prepared_task, output.resolve,
+                declaration.signal_predicates, declaration.variable_refusals,
             ),
             renamed_from=declaration.renamed_from,
         )
