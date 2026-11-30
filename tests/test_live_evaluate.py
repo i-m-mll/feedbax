@@ -340,6 +340,7 @@ def test_native_evaluate_refuses_a_completed_train_with_an_old_binding(tmp_path)
     import sys
 
     from feedbax.host.protocol import EVALUATE_ENTRYPOINT, Edge, Job, Launch
+    from feedbax.host.records import AdmissionItem
     from feedbax.host.store import Store, dump
 
     store = Store(tmp_path / "host.sqlite")
@@ -360,10 +361,13 @@ def test_native_evaluate_refuses_a_completed_train_with_an_old_binding(tmp_path)
     manifest_root = str(root)
     train = Job("train", project, train_request, Launch(
         (sys.executable,), warm_entrypoint=TRAINING_ENTRYPOINT,
-        payload={"manifest_root": manifest_root, "canonical_request": old_binding["canonical_request"]},
+        payload={
+            "project_id": project, "request_id": train_request, "manifest_root": manifest_root,
+            "canonical_request": old_binding["canonical_request"],
+        },
     ), data={"label": train_label, "manifest_root": manifest_root})
+    store.admit("admit-train", [AdmissionItem("train", train).to_payload()], {})
     with store.db:
-        store.insert_queued(asdict(train))
         store.db.execute(
             "UPDATE jobs SET state='succeeded', outcome=? WHERE id=?",
             (dump({"completion": {"binding_sha256": sha256(raw).hexdigest()}}), train.id),
