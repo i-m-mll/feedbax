@@ -3246,7 +3246,7 @@ export type DatasetInputPort = {
 };
 
 export type DatasetOutputPort = {
-  "schema_ids": Array<string>;
+  "schema_ids": Array<string> | "input";
   "variables"?: Record<string, FieldDescriptor>;
   "selected_variables"?: Record<string, FieldDescriptor>;
   "coordinates"?: Record<string, FieldDescriptor>;
@@ -6380,6 +6380,7 @@ export type TaskDocument = {
   "fixed_steps"?: number | null;
   "validation_trials"?: Array<ValidationTrialV2>;
   "validation_set_axes"?: Array<string>;
+  "validation_trial_keys"?: ValidationTrialKeys | null;
 };
 
 export type TaskDocumentReference_DocumentReference_ = {
@@ -6486,6 +6487,11 @@ export type ValidationPlacement = {
   "location": "live" | "ordinary";
   "reason": "within_budget" | "late" | "unqualified" | "unmeasured" | "over_budget" | "driver_occupied";
   "predicted_update_fraction"?: number | null;
+};
+
+export type ValidationTrialKeys = {
+  "identity": "base_id";
+  "entry_variables"?: Array<string>;
 };
 
 export type ValidationTrialV2 = {
@@ -12473,7 +12479,7 @@ export const DatasetInputPortSchema: z.ZodType<DatasetInputPort> = z.lazy(() =>
 
 export const DatasetOutputPortSchema: z.ZodType<DatasetOutputPort> = z.lazy(() =>
   z.object({
-    "schema_ids": z.array(z.string()).min(1),
+    "schema_ids": z.union([z.array(z.string()).min(1), z.literal("input")]),
     "variables": z.record(z.string(), FieldDescriptorSchema).optional(),
     "selected_variables": z.record(z.string(), FieldDescriptorSchema).optional(),
     "coordinates": z.record(z.string(), FieldDescriptorSchema).optional(),
@@ -16645,6 +16651,7 @@ export const TaskDocumentSchema: z.ZodType<TaskDocument> = z.lazy(() =>
     "fixed_steps": z.union([z.number().int().safe().min(0), z.null()]).optional(),
     "validation_trials": z.array(ValidationTrialV2Schema).min(1).optional(),
     "validation_set_axes": z.array(z.string()).optional(),
+    "validation_trial_keys": z.union([ValidationTrialKeysSchema, z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<TaskDocument>;
 
@@ -16791,6 +16798,13 @@ export const ValidationPlacementSchema: z.ZodType<ValidationPlacement> = z.lazy(
     "predicted_update_fraction": z.union([z.number().finite(), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<ValidationPlacement>;
+
+export const ValidationTrialKeysSchema: z.ZodType<ValidationTrialKeys> = z.lazy(() =>
+  z.object({
+    "identity": z.literal("base_id"),
+    "entry_variables": z.array(z.string()).optional(),
+  }).strict()
+) as unknown as z.ZodType<ValidationTrialKeys>;
 
 export const ValidationTrialV2Schema: z.ZodType<ValidationTrialV2> = z.lazy(() =>
   z.object({

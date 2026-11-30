@@ -160,6 +160,8 @@ class DatasetInputPort(DatasetPort):
 
 
 class DatasetOutputPort(DatasetPort):
+    schema_ids: Annotated[tuple[str, ...], Field(min_length=1)] | Literal["input"]
+    """An unresolved restriction inherits the concrete schema of its carried dataset."""
     label: str = Field(pattern=r"\S")
     carries: str | None = Field(default=None, exclude_if=lambda value: value is None)
     """The input role whose surviving coordinates and labelled entries this output carries."""
