@@ -230,7 +230,7 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
   await edit(() => chooseOption(page, roleField('Dataset'), 'Aligned velocity · Aligned velocity'));
   // The settings name the bound dataset's variables and dimensions by their labels.
   await edit(() => chooseOption(page, roleField('Variable'), 'Parallel velocity'));
-  await edit(() => activate(page, inspector.getByRole('group', { name: 'Over', exact: true }).getByRole('checkbox', { name: 'Trial', exact: true }), 'Space'));
+  await edit(() => chooseOption(page, roleField('Add Over'), 'Trial'));
   await edit(() => number(page, boundsScale, '1.5'));
   await edit(() => number(page, inspector.getByRole('textbox', { name: 'Ddof', exact: true }), '0'));
 

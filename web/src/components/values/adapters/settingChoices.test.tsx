@@ -44,13 +44,17 @@ test('a coordinate known only at run takes a typed number when numeric and offer
   expect(baselineField({ coordinate: 'entry' }).model.parts![1].type).toEqual({ kind: 'choice', options: [] });
 });
 
-// Catches a several-valued choice that drops the values already held, or writes them out of the offered order.
-test('checking one more of several choices keeps the others in offered order', async () => {
+// Catches a several-valued choice that reorders what is held (the order of inputs and outputs sets the matrix blocks),
+// drops a held choice when another is added, or hides the held order.
+test('a new choice is appended after those held, which are shown in their order', async () => {
   const written: JsonValue[] = [];
   render(<ValueField model={settingChoiceField({
-    id: 'over', label: 'Over', kind: 'dimensions', several: true, value: ['time'], change: (next) => { written.push(next); },
-    choices: { kind: 'dimensions', choices: [{ value: 'trial', label: 'Trial' }, { value: 'time', label: 'Time' }] },
+    id: 'outputs', label: 'Outputs', kind: 'model_signals', several: true, value: ['b', 'a'],
+    change: (next) => { written.push(next); },
+    choices: { kind: 'model_signals', choices: [{ value: 'a', label: 'Alpha' }, { value: 'b', label: 'Beta' }, { value: 'c', label: 'Gamma' }] },
   })} />);
-  await userEvent.click(screen.getByRole('checkbox', { name: 'Trial' }));
-  await waitFor(() => expect(written).toEqual([['trial', 'time']]));
+  expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual(['1Beta', '2Alpha']);
+  await userEvent.click(screen.getByRole('combobox', { name: 'Add Outputs' }));
+  await userEvent.click(await screen.findByRole('option', { name: 'Gamma' }));
+  await waitFor(() => expect(written).toEqual([['b', 'a', 'c']]));
 });
