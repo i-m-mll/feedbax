@@ -1,9 +1,8 @@
 import { expect, test } from './fixtures/studio';
-import {
-  analysisDocumentSchemaId, type StudioAnalyzeAuthoring, type StudioProjectDocument,
-} from '../../src/generated/studioContracts';
+import { analysisDocumentSchemaId, type StudioProjectDocument } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { pick } from './fixtures/controls';
+import { analyzeCatalog } from './fixtures/serviceViews';
 import { payloadOf } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
@@ -31,16 +30,18 @@ test('a figure layer selects a stack member by label and keeps it when the membe
     const view = payloadOf(snapshot, 'analysis', analysisDocumentSchemaId).views!.positions;
     if (!('figure' in view) || !('layers' in view.figure)) throw new Error('Positions has no figure of its own');
     const { line } = view.figure.layers;
-    return { revision: snapshot.revision, select: 'select' in line ? line.select : undefined };
+    return 'select' in line ? line.select : undefined;
   }
   const chosen = { checkpoint: { index: 0 }, member: 'second/default' };
 
   await page.goto('/?project=' + encodeURIComponent(project));
   await openLayer();
+  await inspector.getByRole('button', { name: 'Add Selection', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Member', exact: true }).click();
   const saved = mutation('PATCH', path);
   await pick(member, 'Loud room');
   expect((await saved).ok()).toBe(true);
-  expect((await selection()).select).toEqual(chosen);
+  expect(await selection()).toEqual(chosen);
 
   await mapStep(page, 'second').click();
   await mapStep(page, 'second').press('F2');
@@ -52,10 +53,6 @@ test('a figure layer selects a stack member by label and keeps it when the membe
 
   await openLayer();
   await expect(member).toHaveText('Loud hall');
-  const { revision, select } = await selection();
-  expect(select).toEqual(chosen);
-  const reviewed = await request.post(path + '/authoring/analyze', {
-    data: { revision, key: { variant: 'default', step: 'analyze', row: 'default' } },
-  });
-  expect((await reviewed.json() as StudioAnalyzeAuthoring).problems).toEqual([]);
+  expect(await selection()).toEqual(chosen);
+  expect((await analyzeCatalog(request, path, 'analyze')).problems).toEqual([]);
 });
