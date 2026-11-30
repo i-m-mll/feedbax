@@ -139,7 +139,9 @@ def _composite(
         policy = declaration.dynamic_port_policy if (declaration := registry.get(node.type)) else None
         port_counts = {}
         if policy is not None and policy.auto_resize_minimum is not None and policy.count_param in fields:
-            port_counts[policy.count_param] = fields.pop(policy.count_param)
+            count = fields.pop(policy.count_param)
+            if count != declaration.params.default_params.get(policy.count_param):
+                port_counts[policy.count_param] = count
         components[node_id] = LeafComponent(
             kind="leaf", name=node_id, type=node.type, revision=node.revision, fields=fields, port_counts=port_counts,
         )

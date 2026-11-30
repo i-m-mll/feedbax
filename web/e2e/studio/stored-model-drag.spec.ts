@@ -283,7 +283,7 @@ test('measures drag updates in the mounted Model at 20 and 100 cards', { tag: '@
       await expect(model.locator('.react-flow__node')).toHaveCount(cards + 2);
       await expect(model.locator('.react-flow__edge')).toHaveCount(cards * 3);
       const card = model.locator(selector);
-      const edge = model.locator(`.react-flow__edge[data-id="wire-${middle}-a"] .react-flow__edge-path`);
+      const edge = model.locator(`.react-flow__edge[data-id="wire-${middle}-in_0"] .react-flow__edge-path`);
       const header = card.locator('header');
       const lock = model.getByRole('button', { name: 'Lock', exact: true });
       await expect(lock).toBeEnabled();

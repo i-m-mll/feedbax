@@ -1108,9 +1108,10 @@ class Pulse(_StepSource, Component):
 
 _DRAWS = {function.info.id: function for function in scalar_draws(builtin_functions())}
 DRAW_PARAMETER_DEFAULTS = {"mean": 0.0, "sd": 1.0, "low": 0.0, "high": 1.0, "probability": 0.5}
-_DRAW_PARAMETERS = tuple(dict.fromkeys(
-    parameter.name for function in _DRAWS.values() for parameter in function.info.parameters
-))
+_DRAW_PARAMETER_LABELS = {
+    parameter.name: parameter.label for function in _DRAWS.values() for parameter in function.info.parameters
+}
+_DRAW_PARAMETERS = tuple(_DRAW_PARAMETER_LABELS)
 assert set(_DRAW_PARAMETERS) == set(DRAW_PARAMETER_DEFAULTS), _DRAW_PARAMETERS
 
 
@@ -1135,7 +1136,8 @@ _RandomSampleConfig = create_model(
         }},
     )),
     shape=(Any, ConfigField(default=[1], json_schema_extra={"feedbax": {"type": "array"}})),
-    **{name: (float, ConfigField(default=DRAW_PARAMETER_DEFAULTS[name])) for name in _DRAW_PARAMETERS},
+    **{name: (float, ConfigField(default=DRAW_PARAMETER_DEFAULTS[name], title=_DRAW_PARAMETER_LABELS[name]))
+       for name in _DRAW_PARAMETERS},
 )
 
 

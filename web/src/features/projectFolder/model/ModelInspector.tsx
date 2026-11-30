@@ -31,13 +31,14 @@ export function modelFields(model: StoredModelDocument, change?: FieldChange): F
  * leaf's port count that grows with its wires is not a field, nor is a field that only another option of a choice reads.
  */
 export function componentFields(component: Component, definition: ComponentDefinition | undefined, change?: FieldChange,
-  projected?: ReadonlySet<string>): FieldModel[] {
+  projected?: ReadonlySet<string>, wired?: ReadonlySet<string>): FieldModel[] {
   // A composite's Substeps is the field the Service projects for it.
   if (component.kind === 'composite') return [];
   const values = { ...definition?.default_params, ...component.fields } as Record<string, JsonValue | undefined>;
   const schemas = definition?.param_schema ?? [];
   const policy = definition?.dynamic_port_policy;
   const hidden = new Set(policy?.auto_resize_minimum != null && policy.count_param ? [policy.count_param] : []);
+  for (const [field, port] of Object.entries(definition?.replaced_by_input ?? {})) if (wired?.has(port)) hidden.add(field);
   for (const { name, option_fields: byOption } of schemas) {
     if (!byOption) continue;
     const read = byOption[String(values[name])] ?? [];

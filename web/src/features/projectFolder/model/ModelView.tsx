@@ -123,6 +123,11 @@ type Props = {
 };
 const sourceAttachment = '@source';
 const componentCarry = carryKind<LibraryItem>('component');
+
+/** The input ports of component `id` that a wire among `wires` feeds. */
+function wiredPorts(wires: Record<string, { target: { owner: string; component?: string; port: string } }> | undefined, id: string) {
+  return new Set(Object.values(wires ?? {}).flatMap(({ target }) => target.owner === 'component' && target.component === id ? [target.port] : []));
+}
 /** The id of the card a Library drag draws where it would be placed. */
 const carriedCard = 'carried:library';
 const emptyPath: string[] = [];
@@ -1623,7 +1628,8 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     return <Inspector name={item.label} type={shownType(item.label, typeOf(item))}
       attachments={(attached.length || add) && <>{attachmentRows(attached)}{add}</>}>
       {fieldRegion}
-      {fields(componentFields(item, definitionOf(item), rawChange(address), projectedNames))}
+      {fields(componentFields(item, definitionOf(item), rawChange(address), projectedNames,
+        wiredPorts(interior?.wires, address.element.kind === 'component' ? address.element.id : '')))}
       {density && <DensityStrip density={density} label={item.label} />}
       {exposure && rows(addressKey(address), [exposure])}
       {item.kind === 'composite' && memberSections(address, item)}
@@ -1641,7 +1647,8 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
       const density = densityOf(memberAddress);
       return <section key={id} aria-labelledby={heading} data-member={id} className="grid gap-1 border-t border-shell-divider pt-1">
         <span id={heading} className="text-xs text-shell-muted">{member.label}</span>
-        {rows(addressKey(memberAddress), [...projected, ...componentFields(member, definitionOf(member), rawChange(memberAddress), names)])}
+        {rows(addressKey(memberAddress), [...projected, ...componentFields(member, definitionOf(member), rawChange(memberAddress), names,
+          wiredPorts(composite.interior.wires, id))])}
         {density && <DensityStrip density={density} label={member.label} />}
         {member.kind === 'composite' && memberSections(memberAddress, member)}
       </section>;

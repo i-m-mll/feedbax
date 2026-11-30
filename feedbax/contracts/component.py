@@ -425,6 +425,8 @@ class ComponentDefinition(BaseModel):
     icon: str = "box"
     library: bool = True
     """Whether the Library offers the component to an author."""
+    replaced_by_input: Dict[str, str] = Field(default_factory=dict)
+    """Each field the signal on an input port replaces while that port is wired."""
     default_params: Dict[str, ParamValue] = Field(default_factory=dict)
     port_types: Optional[PortTypeSpec] = None
     dynamic_port_policy: Optional[DynamicPortPolicy] = None

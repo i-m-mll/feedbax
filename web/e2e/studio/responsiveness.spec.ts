@@ -256,7 +256,7 @@ async function measureDrag(page: Page, model: Locator, context: CDPSession, proj
   const lock = model.getByRole('button', { name: 'Lock', exact: true });
   const card = model.locator('.react-flow__node[data-id="sum-5"]');
   const header = card.locator('header');
-  const edge = model.locator('.react-flow__edge[data-id="wire-5-a"] .react-flow__edge-path');
+  const edge = model.locator('.react-flow__edge[data-id="wire-5-in_0"] .react-flow__edge-path');
   await expect(lock).toBeEnabled();
   await model.getByRole('button', { name: 'Fit View', exact: true }).click();
   const observations = [];

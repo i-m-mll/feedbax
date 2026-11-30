@@ -2265,6 +2265,7 @@ export interface ComponentDefinition {
   output_ports?: string[];
   icon?: string;
   library?: boolean;
+  replaced_by_input?: Record<string, string>;
   default_params?: Record<string, number | string | boolean | null | unknown[] | Record<string, unknown>>;
   port_types?: PortTypeSpec | null;
   dynamic_port_policy?: DynamicPortPolicy | null;
@@ -10789,6 +10790,7 @@ export const ComponentDefinitionSchema: z.ZodType<ComponentDefinition> = z.lazy(
       "output_ports": z.array(z.string()).optional(),
       "icon": z.string().optional(),
       "library": z.boolean().optional(),
+      "replaced_by_input": z.record(z.string(), z.string()).optional(),
       "default_params": z.record(z.string(), z.union([z.number().int().safe(), z.number().finite(), z.string(), z.boolean(), z.null(), z.array(z.unknown()), z.record(z.string(), z.unknown())])).optional(),
       "port_types": PortTypeSpecSchema.nullable().optional(),
       "dynamic_port_policy": DynamicPortPolicySchema.nullable().optional(),
