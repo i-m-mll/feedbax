@@ -587,6 +587,7 @@ class StudioProjectWindowMap(StrictModel):
 
 class StudioSavedTrainRuns(StrictModel):
     revision: str
+    host_answered: bool
     rows: list[StudioSavedTrainRow]
     window_map: StudioProjectWindowMap | None = None
     review: list[StudioPlanReviewEntry] | None = None

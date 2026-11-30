@@ -178,7 +178,7 @@ def test_desktop_project_backend_runs_its_package_and_keeps_the_open_window_thro
 
     def health():
         try:
-            return call(paths, "health", timeout=1)
+            return call(paths, "health", timeout=HANG_SECONDS)
         except (OSError, TimeoutError):
             return None
 

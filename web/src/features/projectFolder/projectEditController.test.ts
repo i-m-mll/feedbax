@@ -391,7 +391,7 @@ it('does not widen a selected Train row to an unselected variant', async () => {
     reason: null, result: null, previous: null, change: null,
   }));
   const projection: StudioSavedTrainRuns = {
-    revision: initial.revision,
+    revision: initial.revision, host_answered: true,
     rows,
     window_map: {
       variants: variants.map((id) => ({ id, label: id.toUpperCase() })),

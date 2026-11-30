@@ -8,7 +8,7 @@ it('counts a step\'s chosen runs only, so a step whose chosen runs all succeeded
   });
   const project: Project = { steps: { evaluate: { kind: 'evaluate', label: 'Evaluate', base: { inline: {} } } } };
   const saved: StudioSavedTrainRuns = {
-    revision: '0'.repeat(64), rows: [],
+    revision: '0'.repeat(64), host_answered: true, rows: [],
     window_map: {
       variants: [{ id: 'base', label: 'Base' }],
       steps: [{ variant: 'base', step_id: 'evaluate', label: 'Evaluate', kind: 'evaluate', group: null, document_ids: {}, inputs: [],
@@ -30,7 +30,7 @@ it('records an Evaluate run\'s trials, replicates and attempt times from its res
   const project: Project = { steps: { evaluate: { kind: 'evaluate', label: 'Evaluate', base: { inline: {} } } } };
   const trials = [{ id: 'left', name: 'Left' }, { id: 'right', name: 'Right' }, { id: 'up', name: null }];
   const saved: StudioSavedTrainRuns = {
-    revision: '0'.repeat(64), rows: [],
+    revision: '0'.repeat(64), host_answered: true, rows: [],
     window_map: {
       variants: [{ id: 'base', label: 'Base' }],
       steps: [{ variant: 'base', step_id: 'evaluate', label: 'Evaluate', kind: 'evaluate', group: null, document_ids: {}, inputs: [],

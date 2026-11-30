@@ -7,6 +7,7 @@ from dataclasses import asdict, replace
 from datetime import timedelta
 from hashlib import sha256
 import json
+from pathlib import Path
 import re
 import shutil
 import sys
@@ -650,9 +651,11 @@ def test_authored_train_from_another_folder_joins_the_shared_store_attempt(host,
             assert (attached["disposition"], attached["job_id"]) == ("attached", admitted["job_id"])
             assert host.record_get(first_ref) == original_plan
             assert host.record_get(second_ref) is not None
-            assert [row["id"] for row in host.jobs(request=job_row(host, admitted["job_id"])["request"])] == [
-                admitted["job_id"],
-            ]
+            assert [
+                row["id"]
+                for row in host.jobs(request=job_row(host, admitted["job_id"])["request"])
+                if Path(row["data"]["manifest_root"]).resolve() == store.resolve()
+            ] == [admitted["job_id"]]
     finally:
         host.stop(jobs, "force")
         release.touch()

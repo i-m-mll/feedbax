@@ -120,7 +120,7 @@ def test_edge_additive_channel_adapter_materializes_sum_and_runs() -> None:
     )
     assert materialize_additive_channel_adapters(explicit).input_bindings[
         "perturbation.feedback"
-    ] == ("stable_adapter_id", "b")
+    ] == ("stable_adapter_id", "in_1")
     collision = spec.model_copy(update={"nodes": {**spec.nodes, adapter_id: adapter_node}})
     with pytest.raises(ValueError, match="would reuse node ID"):
         materialize_additive_channel_adapters(collision)
@@ -128,7 +128,7 @@ def test_edge_additive_channel_adapter_materializes_sum_and_runs() -> None:
     assert materialized.additive_channel_adapters == []
     assert materialized.input_bindings["perturbation.feedback"] == (
         adapter_id,
-        "b",
+        "in_1",
     )
     assert adapter_node.type == f"feedbax.{Sum.__name__}"
     assert adapter_node.params["channel_adapter"]["payload_shape"] == [2]
@@ -136,7 +136,7 @@ def test_edge_additive_channel_adapter_materializes_sum_and_runs() -> None:
         (wire.source_node, wire.source_port, wire.target_node, wire.target_port)
         for wire in materialized.wires
     } == {
-        ("source", "output", adapter_id, "a"),
+        ("source", "output", adapter_id, "in_0"),
         (adapter_id, "output", "readout", "input"),
     }
 
@@ -191,8 +191,8 @@ def test_input_additive_channel_adapter_wraps_existing_input_binding() -> None:
     )
 
     adapter_id, port = graph.input_bindings["perturbation.command"]
-    assert port == "b"
-    assert graph.input_bindings["command"] == (adapter_id, "a")
+    assert port == "in_1"
+    assert graph.input_bindings["command"] == (adapter_id, "in_0")
     assert jnp.array_equal(outputs["output"], jnp.asarray([4.0, 7.0]))
 
 

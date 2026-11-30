@@ -114,7 +114,7 @@ def test_accepted_saved_evaluate_recovers_committed_store_attempt(private_host, 
 
         def interrupt(self, row, outcome):
             if row["id"] == {attempt!r} and "store_success" in outcome and not marker.exists():
-                marker.write_text(outcome["store_success"]["sha256"])
+                marker.write_text(outcome["store_success"][0])
                 os._exit(81)
             return finished(self, row, outcome)
 

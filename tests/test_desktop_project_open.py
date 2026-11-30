@@ -196,7 +196,7 @@ def test_external_git_project_opens_saves_and_reopens_in_place(tmp_path, monkeyp
 
     with browser:
         monkeypatch.setattr(
-            app.state.job_service, "read_plan_attempts", lambda **_scope: PlanJobAttempts(0, {}),
+            app.state.job_service, "read_plan_attempts", lambda **_scope: PlanJobAttempts(0, {}, host_answered=False),
         )
         local = app.state.project_folders.new("local").snapshot
         created = control.post(ticket_url, json={"project_id": local.project_id}).json()

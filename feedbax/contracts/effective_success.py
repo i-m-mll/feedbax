@@ -354,6 +354,10 @@ def success_content_ref(content: ContentRef) -> ContentObjectRef | ContentTreeRe
     return object_ref
 
 
+class UncommittedReceipt(ValueError):
+    """The Store's committed index has no attempt for this receipt."""
+
+
 def read_committed_success(
     index: SuccessIndex,
     ref: ContentObjectRef,
@@ -361,7 +365,7 @@ def read_committed_success(
 ) -> Success:
     receipt = read_success_object(ref, read_object)
     if index.attempts.get(receipt.attempt) != ref:
-        raise ValueError("Receipt has no attempt in this committed Store generation")
+        raise UncommittedReceipt("Receipt has no attempt in this committed Store generation")
     return receipt
 
 
