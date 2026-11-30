@@ -178,8 +178,15 @@ def require_text(value, field: str) -> str:
     return value
 
 
+def _uses_managed_store(launch: dict) -> bool:
+    return (
+        launch["warm_entrypoint"] in MANAGED_ENTRYPOINTS
+        or launch["payload"].get("canonical_request") is not None
+    )
+
+
 def _managed_store_id(launch: dict, *, initialize: bool = False) -> str | None:
-    if launch["warm_entrypoint"] not in MANAGED_ENTRYPOINTS:
+    if not _uses_managed_store(launch):
         return None
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 
@@ -299,7 +306,7 @@ class Store:
     def _require_completion_store(self, row: sqlite3.Row, root: str | Path) -> None:
         expected = row["store_id"]
         if expected is None:
-            if json.loads(row["launch"])["warm_entrypoint"] in MANAGED_ENTRYPOINTS:
+            if _uses_managed_store(json.loads(row["launch"])):
                 raise CompletionFileError("The Host job has no authenticated Store identity.")
             return
         try:
@@ -974,7 +981,7 @@ class Store:
                 self._validate_job(job)
                 try:
                     store_id = _managed_store_id(job["launch"], initialize=True)
-                    if store_id is None and job["launch"]["warm_entrypoint"] in MANAGED_ENTRYPOINTS:
+                    if store_id is None and _uses_managed_store(job["launch"]):
                         raise ValueError("The bound Store has no identity.")
                 except (OSError, ValueError) as error:
                     raise HostError("invalid_request", str(error)) from error

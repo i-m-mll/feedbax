@@ -1884,7 +1884,7 @@ def _definition_change(
             if attempt.binding_sha256 is None:
                 raise ValueError("Previous Train lacks a binding digest")
             binding = read_stored_training_binding(root, attempt.job_id, attempt.binding_sha256)
-            if (binding.project_id, binding.request_id) != (settled.project_id, previous.request_id):
+            if binding.request_id != previous.request_id:
                 raise ValueError("Previous Train binding differs from its saved request")
             request = binding.request
         store = ImmutableArtifactBlobProvider(root)
