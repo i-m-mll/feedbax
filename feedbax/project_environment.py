@@ -198,16 +198,10 @@ class PackageAvailability:
         root = environment_root(folder)
         if root is None:
             return (
-                f"Package {package!r} is not available: no pyproject.toml lies at or above {folder}, "
-                "so the project uses Studio's own runtime, which does not include it."
+                f"Package {package!r} is not available: no uv project holds {folder.name}, "
+                "so it uses Studio's own runtime, which does not include it."
             )
         if root != self.environment:
-            running = (
-                f"the environment of {self.environment / 'pyproject.toml'}" if self.environment is not None
-                else "Studio's own runtime"
-            )
-            return (
-                f"Package {package!r} is not available: this Studio runs in {running}, not in the project's "
-                f"environment {root / 'pyproject.toml'}."
-            )
-        return f"Package {package!r} is not installed in the project's environment {root / 'pyproject.toml'}."
+            running = f"the environment of {self.environment.name}" if self.environment is not None else "Studio's own runtime"
+            return f"Package {package!r} is not available: Studio runs in {running}, not in the project's environment {root.name}."
+        return f"Package {package!r} is not installed in the project's environment {root.name}."

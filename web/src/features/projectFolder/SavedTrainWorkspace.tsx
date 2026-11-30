@@ -30,6 +30,7 @@ import { X } from 'lucide-react';
 import { Button, IconButton } from '@/components/ui/Button';
 import { editedElement, useChoiceMenu } from '@/components/ui/ChoiceMenu';
 import { Dialog } from '@/components/ui/Dialog';
+import { PackageProblem } from '@/components/ui/FieldProblem';
 import { Select } from '@/components/ui/Select';
 import { TextField } from '@/components/ui/TextField';
 import { humanizeLabel } from '@/components/values/humanizeLabel';
@@ -44,7 +45,7 @@ import { ProjectWindow, type SlotPinning } from '@/features/projectWindow/Projec
 import { ProjectSettingRows } from '@/features/projectWindow/StudioSettings';
 import { useHeldGestures } from '@/features/projectWindow/heldGestures';
 import { StatusMark } from '@/components/ui/StatusMark';
-import { ProblemRow, StudioProblems, problemEntries, type ProblemEntry } from '@/features/projectWindow/StudioProblems';
+import { ProblemRow, StudioProblems, problemEntries, scopedProblems, type ProblemEntry } from '@/features/projectWindow/StudioProblems';
 import { holds } from './model/modelGraph';
 import { bindStudioCommand, commandAttributes, jobAllowsCommand, type StudioCommand } from '@/features/projectWindow/studioCommands';
 import {
@@ -173,7 +174,8 @@ function exceptionPatchTexts(
 
 type WindowPanel = { kind: 'activity' } | {
   kind: 'problems';
-  scope: { step: string; variant: string | null; element?: ModelAddress } | null;
+  /** The step, the Model member of a step, or the unavailable package whose Problems the panel lists; null for all. */
+  scope: { step: string; variant: string | null; element?: ModelAddress } | { package: string } | null;
   opener: HTMLElement | null;
 };
 export interface ProjectWindowCommandScope {
@@ -442,6 +444,21 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     state.selection?.kind === 'values' && state.selection.stepId === step?.id
     ? { axis: valueTerms[0].sweepId, value: valueTerms[0].valueIds[0] } : undefined;
   const canAuthorSweep = (id: string) => primaryVariant && ownDefinition(saved.project, id, true) !== null;
+  /** Why unavailable package `name` cannot be used, which its own Problem says. */
+  function packageReason(name: string) {
+    const problem = shown?.window_map?.problems.find((item) => item.code === 'package_unavailable' && item.package === name);
+    if (!problem) throw new Error(`The plan names no Problem for package ${name}`);
+    return problem.detail;
+  }
+  /** The plan's Problems on a step's Method and training fields, each with the anchor of the field it names. */
+  const stepFieldProblems = (stepId: string) => (shown?.window_map?.problems ?? []).flatMap((problem) => {
+    const target = problem.step === stepId && (problem.variant === null || problem.variant === variant) &&
+      (problem.place?.part === 'method' || problem.place?.part === 'training') ? placeField(problem.place)?.target : undefined;
+    return target ? [{ target, problem }] : [];
+  });
+  /** The mark of a field that needs unavailable package `name`, which reveals the package's own Problem. */
+  const packageMark = (name: string) => <PackageProblem reason={packageReason(name)}
+    onReveal={(opener) => setPanel({ kind: 'problems', scope: { package: name }, opener })} />;
   const authored = step && saved.project.steps?.[step.id];
   const subjectCheckpoint = authored?.kind === 'evaluate' ? exactCheckpoint(authored) : undefined;
   const authoring = step && (primaryVariant && ownDefinition(saved.project, step.id, true) !== null ||
@@ -453,11 +470,10 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     onChooseSweepValue: (sweepId: string, valueId: string, extend: boolean) => {
       selection.select(selectSweepValue(latestState.current, step.id, sweepId, valueId, extend));
     },
-    reasons: new Map((shown?.window_map?.problems ?? []).flatMap((problem) => {
-      const target = problem.step === step.id && (problem.variant === null || problem.variant === variant) &&
-        (problem.place?.part === 'method' || problem.place?.part === 'training') ? placeField(problem.place)?.target : undefined;
-      return target ? [[target, problem.detail] as const] : [];
-    }).reverse()),
+    reasons: new Map(stepFieldProblems(step.id).flatMap(({ target, problem }) => problem.package == null
+      ? [[target, problem.detail] as const] : []).reverse()),
+    marks: new Map(stepFieldProblems(step.id).flatMap(({ target, problem }) => problem.package != null
+      ? [[target, packageMark(problem.package)] as const] : [])),
   } : null;
   const trainLabels = useTrainFieldLabels(editor, step?.kind === 'train' ? step.id : undefined);
   const trainingDocument = step?.kind === 'train' ? trainingDocumentId(step.documentIds) : undefined;
@@ -744,7 +760,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const modelProblems = shown?.window_map?.problems.filter((problem) => placeMember(problem.place) &&
     (problem.step === step?.id || step?.kind === 'evaluate' && placeMember(problem.place)?.document === modelSource) &&
     (problem.variant === null || problem.variant === variant) &&
-    (!problem.row || !namedRun || problem.step !== step?.id || problem.row === namedRun.row));
+    (!problem.row || !namedRun || problem.step !== step?.id || problem.row === namedRun.row))
+    .map((problem) => problem.package != null ? { ...problem, detail: packageReason(problem.package) } : problem);
   const axis = trialSelection && valueTerms?.length === 1 ? valueTerms[0] : undefined;
   const trialScope = trialSelection && (state.selection?.kind === 'steps'
     ? singleStep ? (primaryVariant ? { kind: 'step' } as const : { kind: 'variant', variant: namedRun.variant } as const) : undefined
@@ -1053,10 +1070,11 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const problems = shown?.window_map?.problems ?? [];
   const problemSteps = new Set(problems.flatMap((problem) =>
     problem.step && (problem.variant === null || problem.variant === variant) ? [problem.step] : []));
-  const shownProblems = problemScope ? problems.filter((problem) =>
-    problem.step === problemScope.step &&
-    (problem.variant === null || problem.variant === problemScope.variant) &&
-    (!problemScope.element || holdsMember(problemScope.element, problem))) : problems;
+  const shownProblems = problemScope ? scopedProblems(problems, 'package' in problemScope
+    ? (problem) => problem.package === problemScope.package
+    : (problem) => problem.step === problemScope.step &&
+      (problem.variant === null || problem.variant === problemScope.variant) &&
+      (!problemScope.element || holdsMember(problemScope.element, problem))) : problems;
   const problemCount = problemEntries(problems).length;
   function openProjectProblems(opener: HTMLElement | null = null) {
     setPanel({ kind: 'problems', scope: null, opener });
@@ -2261,6 +2279,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                     onFocused={() => setFieldFocus(undefined)}>
                     {authored?.kind === 'train' && ownFields}
                     {authored?.kind === 'synthesize' && <SynthesisForm key={step.id} step={authored} refusal={refusedAt('method')}
+                      mark={stepFieldProblems(step.id).flatMap(({ target, problem }) =>
+                        target === '/method' && problem.package != null ? [packageMark(problem.package)] : [])[0]}
                       onEdit={applies && wholeStep ? onCurrentPlan('editSynthesis') : undefined} />}
                     {inputEditor}
                     {subjectDocuments && <SubjectTask task={subjectDocuments.task} project={saved.project} documents={namedDocuments}
