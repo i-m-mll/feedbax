@@ -378,9 +378,20 @@ def prepare_scene_geometry(
     request: SceneRestRequest | ScenePlannedRequest | SceneRecordedRequest,
     registry: ComponentRegistry,
     *, planned: ScenePose | None = None, planned_failure: str | None = None,
+    retained: frozenset[str] | None = None,
 ) -> StudioSceneDrawn:
     """Project the same addressed elements into every frame of the Scene."""
     model = _read_model(project, document_id, registry)
+    if isinstance(request, SceneRecordedRequest):
+        assert retained is not None
+        supplied = {name for pose in request.poses for name in pose} | (request.initial_pose or {}).keys()
+        if unknown := sorted(supplied - retained):
+            name = unknown[0]
+            try:
+                address = ModelAddress.from_text(name)
+            except ValueError:
+                raise ValueError(f"{name!r} is not a recorded Model state address.") from None
+            raise ValueError(f"{task_start(model, address).name} was not retained by this Evaluate.")
     mechanisms: list[tuple[SceneGeometryElement, MechanismPose | None]] = []
 
     @cache
