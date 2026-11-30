@@ -32,7 +32,10 @@ from feedbax.contracts.expression_values import Expression
 from feedbax.contracts.execution_target import LOCAL_TARGET_ID, SessionTarget, TargetId
 from feedbax.contracts.figure_document import PLOTLY_FIGURE_ROLE, FigureDocument, PlotlyFigurePort
 from feedbax.contracts.studio_figure import FigureTaskNames
-from feedbax.contracts.table_document import TABLE_MEDIA_TYPE, TABLE_ROLE, TablePort, TableProduct
+from feedbax.contracts.strict_json import strict_json_loads
+from feedbax.contracts.table_document import (
+    TABLE_MEDIA_TYPE, TABLE_ROLE, StoredTableContent, TableDocument, TablePort, TableProduct,
+)
 from feedbax.contracts.model_address import FieldElement
 from feedbax.contracts.objective_document import ObjectiveDocument
 from feedbax.contracts.operation import DatasetPort
@@ -99,7 +102,7 @@ from feedbax.planner.project_plan import (
     RunProblem,
     authored_request_change, common_train_metrics, planned_input_groups,
 )
-from feedbax.planner.figure_names import figure_task_names
+from feedbax.planner.figure_names import dataset_view_names
 from feedbax.planner.project_plan_io import run_key
 from feedbax.planner.trial_names import TrialNameParts, numbered_trial_parts, trial_labels
 from feedbax.contracts.project_resolution import ProjectDiagnostic
@@ -937,8 +940,8 @@ def _receipt_elements(view: ProjectPlanRead, receipt: Success) -> Iterator[Plann
     )
 
 
-def _saved_figure_names(view: ProjectPlanRead, receipt: Success) -> dict[str, FigureTaskNames]:
-    return figure_task_names(view.settled.plan.row, _receipt_elements(view, receipt))
+def _saved_view_names(view: ProjectPlanRead, receipt: Success) -> dict[str, FigureTaskNames]:
+    return dataset_view_names(view.settled.plan.row, _receipt_elements(view, receipt))
 
 
 def _source_trial_names(plan: ProjectPlan, key: RunKey | ElementKey | None) -> dict[str, tuple[str, ...]]:
@@ -1055,17 +1058,24 @@ class ProjectPlanService:
                         store.verify_object(script)
                     policy = report_content_security_policy(script.sha256 if script is not None else None)
                 return SavedLightProduct(store.get_object(selected), media_type, policy)
-            if (role, member) == (TABLE_ROLE, "table.json"):
-                TableProduct(content=product.content)
-                return SavedLightProduct(store.get_object(content), TABLE_MEDIA_TYPE)
-            if role != PLOTLY_FIGURE_ROLE or member != "figure.json":
+            if (role, member) not in {(TABLE_ROLE, "table.json"), (PLOTLY_FIGURE_ROLE, "figure.json")}:
                 raise JobNotFound(job_id)
             request = read_effective_request(receipt, store.get_object)
-            if not isinstance(request.spec, RenderRequestSpec) or not isinstance(request.spec.document, FigureDocument):
-                raise ValueError("Expected a saved figure request.")
+            if not isinstance(request.spec, RenderRequestSpec):
+                raise ValueError("Expected a saved view request.")
+            document = request.spec.document
+            names = _saved_view_names(view, receipt)
+            if role == TABLE_ROLE and isinstance(document, TableDocument):
+                from feedbax.analysis.table_document import project_table
+
+                TableProduct(content=product.content)
+                stored = StoredTableContent.model_validate(strict_json_loads(store.get_object(content)))
+                table = project_table(stored, document, names[document.dataset])
+                return SavedLightProduct(table.model_dump_json().encode(), TABLE_MEDIA_TYPE)
+            if role != PLOTLY_FIGURE_ROLE or not isinstance(document, FigureDocument):
+                raise ValueError("The saved view request does not match the product.")
             from feedbax.plot.figure_labels import project_figure_task_labels
 
-            names = _saved_figure_names(view, receipt)
             labelled = project_figure_task_labels(
                 store.get_object(content), request.spec.document, names, base_names=request.spec.names,
             )
@@ -1118,7 +1128,7 @@ class ProjectPlanService:
         try:
             request = read_effective_request(receipt, store.get_object)
             content = render_saved_figure(
-                store, request, receipt.inputs, mean=body.mean, task_names=_saved_figure_names(view, receipt),
+                store, request, receipt.inputs, mean=body.mean, task_names=_saved_view_names(view, receipt),
             )
             return SavedLightProduct(content, "application/json")
         except CannotRun as error:

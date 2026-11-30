@@ -568,6 +568,8 @@ class PlannedElement:
     """The labelled entries its dataset outputs carry from the stacked inputs it takes whole."""
     label: str | None = None
     """The operation's or figure's display label, which ``element`` prints for an output another card lists."""
+    view_document: FigureDocument | TableDocument | None = None
+    table_dataset: DatasetPort | None = None
 
     @property
     def stack_key(self) -> str:
@@ -3320,9 +3322,9 @@ class _Compiler:
         checkpoint_source = trained.trained if trained is not None else None
         printed_names = None
         if kind == "report":
-            from feedbax.planner.figure_names import report_figure_names
+            from feedbax.planner.figure_names import report_printed_names
 
-            printed_names = report_figure_names(self.rows.get, inputs)
+            printed_names = report_printed_names(self.rows.get, inputs)
 
         def lower(reader=None, previous=None):
             if definition is None:

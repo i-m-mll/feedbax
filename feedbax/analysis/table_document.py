@@ -1,4 +1,4 @@
-"""Render a dataset table into the formatted text shared by all readers."""
+"""Select table values and project them for Studio and Reports."""
 
 from collections.abc import Mapping
 from itertools import product
@@ -7,9 +7,11 @@ from math import isnan
 import numpy as np
 
 from feedbax.analysis.dataset_selection import DatasetViewSource, replicate_names, select_positions
+from feedbax.contracts.dataset import FieldDescriptor
+from feedbax.contracts.studio_figure import FigureNames
 from feedbax.contracts.figure_document import VariableBinding, coordinate_dimension
 from feedbax.contracts.table_document import (
-    TableBindingError, TableContent, TableContentColumn, TableDocument,
+    StoredTableContent, StoredTableContentColumn, TableBindingError, TableContent, TableContentColumn, TableDocument,
     table_default_format, table_field_dtype, table_header, validate_table_bindings,
 )
 from feedbax.dataset import Dataset
@@ -23,15 +25,15 @@ def _format_cell(value: object, specifier: str | None) -> str:
     return str(value)
 
 
-def render_table(
+def evaluate_table(
     table: TableDocument, dataset: Dataset, *, names: Mapping[str, Mapping[str, str]],
-) -> TableContent:
+) -> StoredTableContent:
     descriptor = dataset.descriptor
     validate_table_bindings(table, descriptor)
     source = DatasetViewSource(dataset, descriptor, replicate_names(dataset) | dict(names))
     common = select_positions(source, table.select, {}, {})
     row_positions = [common.get(dim, range(descriptor.dimensions[dim])) for dim in table.rows]
-    headers = []
+    columns = []
     output = []
     for index, column in enumerate(table.columns):
         encoding = column.value
@@ -56,20 +58,55 @@ def render_table(
             if len(indices) != 1:
                 raise TableBindingError(f"columns.{index}.value", f"Select exactly one value of {dim!r}.")
             fixed[dim] = indices[0]
-        headers.append(TableContentColumn(
-            header=column.header or table_header(name, field), numeric=dtype in ("float", "int"),
-        ))
-        output.append((name, field.dims, array, column.format or default_format, fixed))
+        columns.append(StoredTableContentColumn(field=name, dtype=dtype, units=field.units))
+        output.append((field.dims, array, fixed))
 
     rows = []
     for indices in product(*row_positions):
         positions = dict(zip(table.rows, indices, strict=True))
         cells = []
-        for name, dims, array, specifier, fixed in output:
+        for dims, array, fixed in output:
             location = positions | fixed
             value = array[tuple(location[dim] for dim in dims)]
             if isinstance(value, np.generic):
                 value = value.item()
-            cells.append(_format_cell(source.printed(name, value), specifier))
+            if type(value) is float:
+                if isnan(value):
+                    value = None
+                elif np.isinf(value):
+                    value = str(value)
+            cells.append(value)
         rows.append(tuple(cells))
-    return TableContent(columns=tuple(headers), rows=tuple(rows))
+    return StoredTableContent(columns=tuple(columns), rows=tuple(rows))
+
+
+def project_table(stored: StoredTableContent, table: TableDocument, names: FigureNames) -> TableContent:
+    """Apply the producer's formats and the names supplied by the current reader."""
+    columns = []
+    formats = []
+    labels = []
+    for column, authored in zip(stored.columns, table.columns, strict=True):
+        field = column.field
+        expected = authored.value.variable if isinstance(authored.value, VariableBinding) else authored.value
+        if field != expected:
+            raise ValueError("The stored table columns do not match the Table request.")
+        member_names = names.coordinates.get(field, {})
+        columns.append(TableContentColumn(
+            header=(authored.header or names.axes.get(field)
+                    or table_header(field, FieldDescriptor(dims=(), units=column.units))),
+            numeric=column.dtype in ("float", "int") and not member_names,
+        ))
+        formats.append(authored.format or table_default_format(column.dtype))
+        labels.append(member_names)
+
+    rows = []
+    for row in stored.rows:
+        cells = []
+        for value, column, specifier, member_names in zip(row, stored.columns, formats, labels, strict=True):
+            if value is not None and str(value) in member_names:
+                value = member_names[str(value)]
+            elif column.dtype == "float" and value in ("inf", "-inf"):
+                value = float(value)
+            cells.append(_format_cell(value, specifier))
+        rows.append(tuple(cells))
+    return TableContent(columns=tuple(columns), rows=tuple(rows))

@@ -1554,10 +1554,10 @@
     },
     "feedbax.contracts.request_specs.ReportRequestSpec": {
       "document": {},
-      "figure_names": {
+      "numerical_settings": {
         "absent": {}
       },
-      "numerical_settings": {
+      "printed_names": {
         "absent": {}
       }
     },
@@ -4485,6 +4485,11 @@
         "field": "variables",
         "migration": "p4-keyed-validation-trials",
         "model": "feedbax.contracts.task_document.ValidationTrial"
+      },
+      {
+        "field": "figure_names",
+        "migration": "report-printed-names",
+        "model": "feedbax.contracts.request_specs.ReportRequestSpec"
       }
     ],
     "values": [

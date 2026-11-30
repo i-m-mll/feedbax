@@ -121,7 +121,7 @@ class AnalysisRequestSpec(RequestSpec):
 class RenderRequestSpec(RequestSpec):
     document: Annotated[FigureDocument | TableDocument, IdentityUntaggedFamily(FigureDocument)]
     names: dict[Name, dict[Name, str]] = Field(default_factory=dict)
-    """The printed name of each value ID of the step-valued labels the figure splits or selects by."""
+    """Names of step-valued labels that the view uses during evaluation."""
 
 
 type ReportPrintedNames = dict[Name, dict[Name, FigureNames]]
