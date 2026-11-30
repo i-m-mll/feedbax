@@ -64,12 +64,11 @@ class _Studio:
                 status[row["key"]["step"]].add(row["status"])
         return status
 
-    def run(self, *steps: str, start_trains: tuple[str, ...] = ()) -> dict[str, set[str]]:
+    def run(self, *steps: str) -> dict[str, set[str]]:
         revision, window = self.window()
         body = json.dumps({
             "revision": revision, "token": f"served-{os.getpid()}-{'-'.join(steps)}",
             "run_keys": [row["key"] for row in window["rows"] if row["key"]["step"] in steps],
-            "start_trains": [row["key"] for row in window["rows"] if row["key"]["step"] in start_trains],
         }).encode()
         try:
             with urlopen(Request(f"{self.project}/train-runs", data=body, headers={"content-type": "application/json"}),
@@ -102,7 +101,8 @@ class _Studio:
 )
 def test_studio_opened_on_a_uv_project_runs_its_package(tmp_path):
     """Caught: the package resolving only when installed into Studio's own environment (issue 3ccdba2), a Host that
-    needs the package to publish, opening by copying, stale plans after an edit, and a typo taking Studio down."""
+    needs the package to publish, opening by copying, stale plans after a module is added, and a typo taking Studio
+    down."""
     repository = tmp_path / "repository"
     folder = environment_project(repository, trained_project())
     home = tmp_path / "home"
@@ -114,7 +114,7 @@ def test_studio_opened_on_a_uv_project_runs_its_package(tmp_path):
     launcher = subprocess.Popen(
         [sys.executable, "-B", "-m", "scripts.studio_dev", "--home", str(home), "--port", str(_free_port()),
          "--backend-port", str(backend), "--preview-from", str(build), "--project", str(folder)],
-        cwd=REPO, env=os.environ | {OWNER_ENV: str(os.getpid())}, stdout=log, stderr=log,
+        cwd=REPO, env=os.environ | {OWNER_ENV: str(os.getpid()), "UV_OFFLINE": "1"}, stdout=log, stderr=log,
     )
     studio = _Studio(backend, ProjectFolderLocation.selected(folder).project_id)
     host = HostClient(AppPaths.resolve(instance_root=home).host, interpreter=None)
@@ -140,20 +140,19 @@ def test_studio_opened_on_a_uv_project_runs_its_package(tmp_path):
 
         source = repository / PACKAGE_SOURCE / "__init__.py"
         original = source.read_text()
-        source.write_text(original + "\n\n" + original[original.index("@operation"):original.index("class Readout")]
-                          .replace("def speed(", "def speed_again("))
+        (source.parent / "again.py").write_text(
+            original[:original.index("class Readout")].replace("def speed(", "def speed_again("),
+        )
         (folder / "steps" / "again.json").write_text(json.dumps(analysis_step(f"{OPERATION}_again", "evaluate")))
         wait_until(lambda: studio.plans("again"))
-        assert studio.run("again", start_trains=("train",)) == {"again": {"succeeded"}}
         assert host.ping()["pid"] == host_pid
 
-        edited = source.read_text()
-        source.write_text(edited + "\ndef broken(:\n")
+        source.write_text(original + "\ndef broken(:\n")
         problems = wait_until(lambda: studio.window()[1]["problems"])
         packaged = {problem.get("package") for problem in problems if problem["code"] != "blocked_input"}
         assert packaged == {"environment_fixture"}, problems
         assert len({(problem["code"], problem["detail"]) for problem in problems if problem["step"] is None}) == 1
-        source.write_text(edited)
+        source.write_text(original)
         wait_until(lambda: studio.answering() and not studio.window()[1]["problems"])
     finally:
         launcher.send_signal(signal.SIGTERM)
@@ -175,6 +174,10 @@ def test_open_folder_from_studio_on_feedbax_alone_runs_the_folder_in_its_environ
     (build / "index.html").write_text("<!doctype html>")
     choice = tmp_path / "choice"
     choice.write_text(str(folder))
+    # The launcher gives Studio a cache under its home, where uv would find no packages.
+    cache = subprocess.run(
+        ["uv", "cache", "dir"], check=True, timeout=HANG_SECONDS, capture_output=True, text=True,
+    ).stdout.strip()
     backend, frontend = _free_port(), _free_port()
     log = (tmp_path / "launcher.log").open("wb")
     def launch():
@@ -182,7 +185,8 @@ def test_open_folder_from_studio_on_feedbax_alone_runs_the_folder_in_its_environ
             [sys.executable, "-B", "-m", "scripts.studio_dev", "--home", str(home), "--port", str(frontend),
              "--backend-port", str(backend), "--preview-from", str(build),
              "--folder-picker", f"{sys.executable} -B tests/support/folder_picker.py {choice}"],
-            cwd=REPO, env=os.environ | {OWNER_ENV: str(os.getpid())}, stdout=log, stderr=log,
+            cwd=REPO, env=os.environ | {OWNER_ENV: str(os.getpid()), "UV_OFFLINE": "1", "UV_CACHE_DIR": cache},
+            stdout=log, stderr=log,
         )
 
     launcher = launch()

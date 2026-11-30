@@ -563,8 +563,9 @@ def _common_fields(
 def _states_port(
     service: ProjectPlanService, view: ProjectPlanRead, row: PlannedAnalyzeRun | None, key: RunKey, bound: bool,
 ) -> DatasetPort | None:
-    """The dataset port common to the saved states of every Evaluate run the ``states`` input of ``key`` stacks, or
-    none when the step has no ``states`` input."""
+    """The ``states`` port of ``key`` once every Evaluate run it stacks is saved, or none when the step has no
+    ``states`` input. Plan describes every field it declares. The saved states add the coordinate values Plan does not
+    list, and the fields they share that Plan does not declare."""
     if not bound or row is None:
         return None
     bindings = row.inputs.get("states", ())
@@ -602,16 +603,20 @@ def _states_port(
     assert states is not None
     if planned is None:
         return states
-    coordinates = planned.coordinates | states.coordinates
-    coordinates.update({
-        name: field.model_copy(update={"label": planned.coordinates[name].label})
-        for name, field in states.coordinates.items()
-        if name in planned.coordinates and planned.coordinates[name].label is not None
-    })
-    return states.model_copy(update={
-        "coordinates": coordinates,
-        "singleton_dimensions": planned.singleton_dimensions,
-        "value_labels": planned.value_labels,
+    coordinates = {
+        name: field.model_copy(update={"inline_values": saved.inline_values})
+        if field.inline_values is None and (saved := states.coordinates.get(name)) is not None
+        and saved.dims == field.dims else field
+        for name, field in planned.coordinates.items()
+    }
+    declared = planned.variables.keys() | planned.coordinates.keys()
+    return planned.model_copy(update={
+        "variables": planned.variables | {
+            name: field for name, field in states.variables.items() if name not in declared
+        },
+        "coordinates": coordinates | {
+            name: field for name, field in states.coordinates.items() if name not in declared
+        },
     })
 
 

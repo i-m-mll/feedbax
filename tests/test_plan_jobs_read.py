@@ -185,7 +185,7 @@ def test_saved_train_read_can_include_the_settled_window_map(host, tmp_path, mon
     response = projected.json()
     window = response.pop("window_map")
     assert response == old.json()
-    assert set(response) == {"revision", "rows"}
+    assert set(response) == {"revision", "host_answered", "rows"}
     assert window["variants"] == [{"id": "default", "label": "Default"}]
     trials = data["documents"]["simple-reaches-task"]["payload"]["validation_trials"]
     trial_names = [{"id": id, "name": trial["label"]} for id, trial in trials.items()]

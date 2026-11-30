@@ -9,7 +9,7 @@ import signal
 
 import pytest
 
-from feedbax.host.protocol import TRAINING_ENTRYPOINT
+from feedbax.host.protocol import EVALUATE_ENTRYPOINT, TRAINING_ENTRYPOINT
 from feedbax.contracts.computation_validity import EvaluatePrefix
 from feedbax.contracts.jobs import StudioSavedEvaluationRead
 from feedbax.contracts.live_evaluate import LiveEvaluationObservation, ScoredEvaluationPoint
@@ -302,7 +302,10 @@ def test_lost_pinned_continuation_does_not_wait_for_a_sibling(tmp_path, monkeypa
     parent_launch = {"payload": train, "warm_entrypoint": TRAINING_ENTRYPOINT}
     resume_launch = parent_launch | {"payload": train | {"resume": checkpoint}}
     selector = {"kind": "update_series", "updates": [4]}
-    evaluate_launch = {"payload": {"canonical_request": {"checkpoint": {"select": selector}}}}
+    evaluate_launch = {
+        "payload": {"canonical_request": {"checkpoint": {"select": selector}}},
+        "warm_entrypoint": EVALUATE_ENTRYPOINT,
+    }
     with store.db:
         for job, request, launch, state, parent, pointer in (
             ("parent", "train:request", parent_launch, "interrupted", None, checkpoint),
@@ -347,7 +350,7 @@ def test_native_evaluate_refuses_a_completed_train_with_an_old_binding(tmp_path)
     from hashlib import sha256
     import sys
 
-    from feedbax.host.protocol import EVALUATE_ENTRYPOINT, Edge, Job, Launch
+    from feedbax.host.protocol import Edge, Job, Launch
     from feedbax.host.records import AdmissionItem
     from feedbax.host.store import Store, dump
 

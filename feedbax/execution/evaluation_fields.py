@@ -10,6 +10,7 @@ from feedbax.compiler.model_anchors import anchored_outputs
 from feedbax.contracts.dataset import FieldDType, FieldDescriptor
 from feedbax.contracts.expression_units import canonical_unit
 from feedbax.contracts.expression_values import Level, ValueType
+from feedbax.contracts.model_attachment import is_trial_binding
 from feedbax.contracts.operation import DatasetPort, with_coordinate_value_labels
 from feedbax.contracts.rollout_dataset import (
     XY, XY_NAMES, RolloutModelOutput, UpdateAxis, intervention_key, point_field, rollout_coordinates,
@@ -90,6 +91,7 @@ def declare_evaluation_fields(
     model_states: tuple[RetainedStateField, ...] = (),
     model_outputs: tuple[RolloutModelOutput, ...] = (),
     signal_labels: Mapping[str, str | None] | None = None,
+    intervention_labels: Mapping[str, str] | None = None,
     variable_labels: Mapping[str, str] | None = None,
     objective_labels: Mapping[str, str] | None = None,
     objective_units: Mapping[str, str | None] | None = None,
@@ -101,7 +103,19 @@ def declare_evaluation_fields(
     transition = (*trial, "transition")
     stored = {}
     variables = {}
-    task_names = variable_labels or {}
+    def member_label(name: str, authored: str | None, kind: str, number: int) -> str:
+        label = authored or name
+        return f"{kind} {number}" if is_trial_binding(label) else label
+
+    signal_names = {
+        signal.id: member_label(signal.name, (signal_labels or {}).get(signal.id), "Task signal", number)
+        for number, signal in enumerate(task.interface.signals, 1)
+    }
+    signal_name_set = set(signal_names.values())
+    task_names = {}
+    for number, variable in enumerate(task.interface.variables, 1):
+        label = member_label(variable.name, (variable_labels or {}).get(variable.id), "Task variable", number)
+        task_names[variable.id] = f"{label} · Variable" if label in signal_name_set else label
 
     def add(key: str, field: FieldDescriptor, saved: FieldDescriptor | None = None) -> None:
         variables[key] = field
@@ -120,12 +134,12 @@ def declare_evaluation_fields(
     by_variable = {variable.id: variable for variable in task.interface.variables}
     for address, name in task.interface.links:
         variable = by_variable[name]
-        typed(task_field("initial", address), trial, variable.type, f"{task_names.get(name, variable.name)} · Initial value",
+        typed(task_field("initial", address), trial, variable.type, f"{task_names[name]} · Initial value",
               list_count=variable.list_count)
 
     for signal in task.interface.signals:
         key, saved = rollout_signal_field(signal.id, signal.type, leading)
-        label = (signal_labels or {}).get(signal.id) or signal.name
+        label = signal_names[signal.id]
         add(key, saved.model_copy(update={"label": label, "units": canonical_unit(signal.type.dimensions)}),
             saved.model_copy(update={"dtype": None}))
         simple(task_field("presence", signal.id), transition, "bool", f"{label} · Present")
@@ -135,7 +149,7 @@ def declare_evaluation_fields(
     )
     for variable in task.interface.variables:
         key = trial_variable_key(variable.id)
-        label = task_names.get(variable.id, variable.name)
+        label = task_names[variable.id]
         if key not in trial_coordinates:
             dims = transition if variable.level == Level.STEP else trial
             typed(key, dims, variable.type, label, list_count=variable.list_count)
@@ -146,7 +160,7 @@ def declare_evaluation_fields(
         declared_signals = {signal.id for signal in task.interface.signals}
         for signal in documented_task.signals:
             if signal.id in declared_signals and (address := intervention_key(signal)) is not None:
-                label = (signal_labels or {}).get(signal.id) or signal.name
+                label = (intervention_labels or {}).get(signal.id, signal_names[signal.id])
                 key = task_field("intervention_window", address)
                 simple(key, _axes(key, signal.type.shape, transition), "bool", f"{label} · Intervention window")
 

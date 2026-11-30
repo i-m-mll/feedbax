@@ -37,7 +37,9 @@ def test_same_request_success_keeps_the_preceding_distinct_result():
 
 def test_plan_ref_and_attempt_share_one_admission_commit(tmp_path):
     database = tmp_path / "host.sqlite3"
-    root = str(tmp_path / "results")
+    results = tmp_path / "results"
+    results.mkdir()
+    root = str(results)
     store = Store(database)
     selected = plan_run_key("default", "selected", "default")
     sibling = plan_run_key("default", "sibling", "default")

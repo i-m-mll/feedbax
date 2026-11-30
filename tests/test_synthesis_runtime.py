@@ -380,7 +380,7 @@ def test_analyze_reads_a_declared_synthesis_dataset(tmp_path, monkeypatch):
     source, source_object = request(source_id)
     role, provider = light_jobs.validate_light_request(source, registry=light_worker.operation_application())
     with jax.enable_x64():
-        products = light_worker._compute_products(store, source, {}, "synthesized", role, provider, {})
+        products = light_worker._compute_products(store, source, {}, "synthesized", role, provider)
     published = light_jobs.publish_light_success(
         light_jobs.LightDelivery(
             project_id="test", manifest_root=store.root, request=source_object,

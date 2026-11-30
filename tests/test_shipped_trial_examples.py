@@ -185,7 +185,7 @@ def test_each_reader_of_an_omitted_set_signal_gets_a_problem_at_every_use():
     producer = next(run for run in original.runs if run.key.step == "kick-check" and run.axis_keys["kick"] == "drift")
     (field,) = (
         name for name, descriptor in producer.dataset_port.variables.items()
-        if descriptor.label == "Drift signal test" and name.startswith("/v1/task/output/")
+        if descriptor.label == "Constant drift test · Drift signal test"
     )
     analysis = data["documents"]["kick-analysis"]["payload"]
     analysis["operations"]["drift-only"] = analysis["operations"]["aligned"] | {
@@ -230,7 +230,6 @@ def test_each_reader_of_an_omitted_set_signal_gets_a_problem_at_every_use():
         assert all(label in problem.detail for label in (
             "Command pulse x Minus", "Command pulse x Plus", "Command pulse y Minus", "Command pulse y Plus",
         ))
-        assert "Constant drift test" not in problem.detail
         assert "kick=" not in problem.detail and field.rsplit("/", 1)[-1] not in problem.detail
 
 
@@ -245,7 +244,7 @@ def test_plan_and_the_worker_name_a_differently_labelled_signal_alike():
     pulse["differences"] = {"/interior/wires/drive/attachments/bias-pulse": attachment}
     attachment["value"]["operands"]["value"]["variable"] = "bias"
     pulse["task_variables"] = {"bias": pulse["task_variables"]["kick"] | {"label": "Pulse test signal"}}
-    joined = "Drift test signal / Pulse test signal"
+    joined = "Drift · Drift test signal / Command pulse · Pulse test signal"
     registries = new_application_registry_bundle()
     analysis = RunKey("default", "kick-analysis", "default")
 
@@ -261,7 +260,7 @@ def test_plan_and_the_worker_name_a_differently_labelled_signal_alike():
     variables = plan.row(analysis).dataset_inputs["states"].variables
     (field,) = (
         name for name, descriptor in variables.items()
-        if descriptor.label == joined and name.startswith("/v1/task/output/")
+        if descriptor.label == joined
     )
 
     entries["still"] = {"label": "Still test row"}
