@@ -110,7 +110,7 @@ def test_studio_opened_on_a_uv_project_runs_its_package(tmp_path):
     launcher = subprocess.Popen(
         [sys.executable, "-B", "-m", "scripts.studio_dev", "--home", str(home), "--port", str(_free_port()),
          "--backend-port", str(backend), "--preview-from", str(build), "--project", str(folder)],
-        cwd=REPO, env=os.environ | {OWNER_ENV: str(os.getpid())}, stdout=log, stderr=log,
+        cwd=REPO, env=os.environ | {OWNER_ENV: str(os.getpid()), "UV_OFFLINE": "1"}, stdout=log, stderr=log,
     )
     studio = _Studio(backend, ProjectFolderLocation.selected(folder).project_id)
     host = HostClient(AppPaths.resolve(instance_root=home).host, interpreter=None)
@@ -173,13 +173,18 @@ def test_open_folder_from_studio_on_feedbax_alone_runs_the_folder_in_its_environ
     (build / "index.html").write_text("<!doctype html>")
     choice = tmp_path / "choice"
     choice.write_text(str(folder))
+    # The launcher gives Studio a cache under its home, where uv would find no packages.
+    cache = subprocess.run(
+        ["uv", "cache", "dir"], check=True, timeout=HANG_SECONDS, capture_output=True, text=True,
+    ).stdout.strip()
     backend, frontend = _free_port(), _free_port()
     log = (tmp_path / "launcher.log").open("wb")
     launcher = subprocess.Popen(
         [sys.executable, "-B", "-m", "scripts.studio_dev", "--home", str(home), "--port", str(frontend),
          "--backend-port", str(backend), "--preview-from", str(build),
          "--folder-picker", f"{sys.executable} -B tests/support/folder_picker.py {choice}"],
-        cwd=REPO, env=os.environ | {OWNER_ENV: str(os.getpid())}, stdout=log, stderr=log,
+        cwd=REPO, env=os.environ | {OWNER_ENV: str(os.getpid()), "UV_OFFLINE": "1", "UV_CACHE_DIR": cache},
+        stdout=log, stderr=log,
     )
     project_id = ProjectFolderLocation.selected(folder).project_id
     studio = _Studio(backend, project_id)
