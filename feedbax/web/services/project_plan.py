@@ -918,7 +918,7 @@ def _analysis_status(
 
 def _saved_figure_names(view: ProjectPlanRead, receipt: Success) -> dict[str, FigureTaskNames]:
     plan = view.settled.plan
-    return figure_task_names(plan, (
+    return figure_task_names(plan.row, (
         element for key, element in plan.elements.items()
         if element.request_id == receipt.request.id and (history := view.light.get(key)) is not None
         and any(result is not None and result.job_id == receipt.attempt for result in (history.result, history.previous))
@@ -1007,7 +1007,10 @@ class ProjectPlanService:
                 raise ValueError("Expected a saved figure request.")
             from feedbax.plot.figure_labels import project_figure_task_labels
 
-            labelled = project_figure_task_labels(store.get_object(content), request.spec.document, _saved_figure_names(view, receipt))
+            names = _saved_figure_names(view, receipt)
+            labelled = project_figure_task_labels(
+                store.get_object(content), request.spec.document, {role: source.axes for role, source in names.items()},
+            )
             return SavedLightProduct(labelled, "application/json")
         except (OSError, TypeError, ValueError, KeyError) as error:
             raise JobConflict("The saved product could not be authenticated.") from error
