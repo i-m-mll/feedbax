@@ -59,7 +59,6 @@ def main(instance: str, project: str, alignment: str, figure: str) -> None:
         })
     print(json.dumps({
         "members": members,
-        "producers": [edge["job_id"] for edge in job["edges"]],
         "condition_inputs": conditions,
         "figure_samples": figure_samples(view, figure),
     }, allow_nan=False))
