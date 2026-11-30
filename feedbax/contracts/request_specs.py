@@ -124,10 +124,10 @@ class RenderRequestSpec(RequestSpec):
     """The printed name of each value ID of the step-valued labels the figure splits or selects by."""
 
 
-type ReportFigureNames = dict[Name, dict[Name, FigureNames]]
+type ReportPrintedNames = dict[Name, dict[Name, FigureNames]]
 
 
 class ReportRequestSpec(RequestSpec):
     document: ReportDocument
-    figure_names: ReportFigureNames = Field(default_factory=dict, exclude_if=lambda names: not names)
-    """Printed axis and coordinate names by Report figure role and Figure data role."""
+    printed_names: ReportPrintedNames = Field(default_factory=dict, exclude_if=lambda names: not names)
+    """Printed headings and member names by Report input role and view dataset role."""

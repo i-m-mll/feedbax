@@ -6,7 +6,7 @@ from functools import cache
 from feedbax.contracts.figure_document import RuleLayer, SpanLayer
 from feedbax.contracts.operation import DatasetPort, common_coordinate_value_labels
 from feedbax.contracts.request_refs import ProductRef
-from feedbax.contracts.request_specs import ReportFigureNames
+from feedbax.contracts.request_specs import ReportPrintedNames
 from feedbax.contracts.studio_figure import FigureNames, FigureTaskNames
 from feedbax.planner.project_plan import (
     ElementKey, PlannedAnalyzeRun, PlannedElement, PlannedInput, PlannedRow, PlannedRun, RunKey,
@@ -134,9 +134,9 @@ def figure_binding_labels(
 
 def report_figure_names(
     row: Callable[[RunKey], PlannedRow | None], inputs: Mapping[str, PlannedInput],
-) -> ReportFigureNames:
+) -> ReportPrintedNames:
     """Project only the Task names that a bound figure prints."""
-    result: ReportFigureNames = {}
+    result: ReportPrintedNames = {}
     for role, binding in inputs.items():
         if (key := binding.element) is None or not isinstance(producer := row(key.run), PlannedAnalyzeRun):
             continue

@@ -311,7 +311,7 @@ def report_artifacts(
             tables[role] = TableContent.model_validate(strict_json_loads(store.get_object(reference)))
             continue
         content = member.content
-        if (names := spec.figure_names.get(role)) is not None:
+        if (names := spec.printed_names.get(role)) is not None:
             if member.selection is None:
                 raise ValueError("Report figure names require an exact producer receipt.")
             receipt = view.read_receipt(member.selection.receipt)
