@@ -54,7 +54,7 @@ from feedbax.contracts.rollout import (
     resolve_trial_ids,
     rollout_objective_sha256,
 )
-from feedbax.contracts.semantic_values import model_state_address, semantic_key
+from feedbax.contracts.semantic_values import retained_model_address, semantic_key
 from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.contracts.trial_clock import TrialMeanSelection
 from feedbax.contracts.trial_record import StudioTrialReplayResponse, TrialReplayMean
@@ -716,7 +716,7 @@ class EvaluationResult:
             n_steps = len(state_time) - 1
             selection = (*selected, 0)
             layout = read_trial_layout(descriptor)
-            position = model_state_address(layout.positions[0]).to_text() if layout.positions else None
+            position = retained_model_address(layout.positions[0]).to_text() if layout.positions else None
             points = ()
             if components is not None and any(
                 name.startswith("/v1/model/state/") and name.endswith("/vector") for name in descriptor.variables

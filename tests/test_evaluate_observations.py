@@ -1,0 +1,178 @@
+"""Saved Evaluate samples its declared outputs at the right boundary."""
+
+import numpy as np
+
+from feedbax.application.bundle import new_application_registry_bundle
+from feedbax.builtins.operations import TrialSpeedParameters, trial_speed
+from feedbax.compiler.model_signals import boundary_signal_port
+from feedbax.contracts.model_input import InitialModelSource, encode_document_input
+from feedbax.contracts.objective_document import StoredObjectiveDocument
+from feedbax.contracts.project import Project
+from feedbax.contracts.rollout import RolloutParameters
+from feedbax.contracts.semantic_values import semantic_key
+from feedbax.contracts.stored_model import StoredModelDocument
+from feedbax.contracts.task_document import StoredTaskDocument
+from feedbax.host.evaluate_worker import _prepare_initial_rollout, rollout_dataset
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.evaluation_trial_records import read_trial_layout
+from feedbax.planner.project_plan import compile_project
+from tests.support.environment_project import rollout_project
+from tests.test_model_input_defaults import _wire
+
+
+_STATE = semantic_key("model", "state", ("plant",), "vector")
+
+
+def _model():
+    def port(label, width, **type_):
+        return {"label": label, "type": {"shape": [width], **type_}}
+
+    def card(label, kind, **fields):
+        return {"kind": "leaf", "label": label, "type": f"feedbax.{kind}", "fields": fields}
+
+    return {
+        "step_seconds": "1 s",
+        "ports": {
+            "inputs": {"drive": port("drive", 2, unit="m/s", space="free")},
+            "outputs": {
+                "state": port("State vector", 4, unit="1"),
+                "velocity": port("Observed velocity", 2, unit="m/s", space="free"),
+                "mixed": port("Mixed", 2, unit="m/s", space="free"),
+                "step": port("Drive sample", 2, unit="m/s", space="free"),
+            },
+        },
+        "interior": {
+            "components": {
+                "plant": card(
+                    "Plant", "LinearStateSpace", A=[[0] * 4 for _ in range(4)],
+                    B=[[0, 0], [0, 0], [1, 0], [0, 1]], discretization="euler", initial_state=[3, 4, 2, -1],
+                ) | {"revision": 3},
+                "split": card("Split state", "Split", sizes=[2, 2]),
+                "gain": card("Scale velocity", "Gain", gain=-2),
+                "mix": card("Mix drive", "Sum"),
+            },
+            "wires": {
+                "drive-plant": _wire("inputs.drive", "plant.force") | {
+                    "attachments": {"lag": {
+                        "kind": "delay", "delay": "1 st", "initial_source": {"kind": "value", "value": 0},
+                    }},
+                },
+                "direct": _wire("plant.state", "outputs.state"),
+                "state-split": _wire("plant.state", "split.input"),
+                "split-gain": _wire("split.out_1", "gain.input"),
+                "velocity": _wire("gain.output", "outputs.velocity"),
+                "split-mix": _wire("split.out_1", "mix.in_0"),
+                "drive-mix": _wire("inputs.drive", "mix.in_1"),
+                "mixed": _wire("mix.output", "outputs.mixed"),
+                "step": _wire("inputs.drive", "outputs.step"),
+            },
+        },
+    }
+
+
+def _task():
+    return {
+        "id": "drive",
+        "fixed_steps": 3,
+        "variables": {},
+        "epochs": {"go": {"label": "Go", "end": {"kind": "rest"}}},
+        "signals": {"drive": {
+            "label": "drive", "type": {"base": "real", "shape": [2], "dimensions": {"length": 1, "time": -1}, "space": "free"},
+            "cells": {"drive": {"first_epoch": "go", "last_epoch": "go", "value": "vector(1 m/s, 2 m/s)"}},
+        }},
+    }
+
+
+def _output(name):
+    return semantic_key("model", "output", (), boundary_signal_port((), "outputs", name).to_text())
+
+
+def _evaluate(tmp_path):
+    registry = new_application_registry_bundle()
+    store = ImmutableArtifactBlobProvider(tmp_path)
+    model = StoredModelDocument.model_validate(_model()).lower(registry.components)
+    task = StoredTaskDocument.model_validate(_task()).lower()
+    objective = StoredObjectiveDocument.model_validate({
+        "id": "last-speed",
+        "terms": {
+            "speed": {
+                "measure": "sqnorm(outputs.velocity)",
+                "measure_type": {"base": "real", "dimensions": {"length": 2, "time": -2}},
+                "reduction": "last",
+            },
+        },
+    }).lower()
+    refs = {}
+    for role, value in (("subject", InitialModelSource(document=model)), ("task", task), ("objective", objective)):
+        refs[role], encoded = encode_document_input(value)
+        store.store_object(encoded)
+    for retention in ("raw_states", "observations"):
+        params = RolloutParameters(seed=0, trial_set={"kind": "sample", "count": 1}, retention=retention)
+        prepared = _prepare_initial_rollout(refs, params, registry=registry, store=store)
+        evaluation = prepared.scorer.evaluate(prepared.graph, capture_state=prepared.layout.capture)
+        yield prepared.layout, evaluation, rollout_dataset(prepared, evaluation, params, update_axis=None)
+
+
+def test_observations_capture_only_declared_outputs_at_their_sample_times(tmp_path):
+    (raw_layout, raw_evaluation, raw), (layout, _, observed) = _evaluate(tmp_path)
+    assert not layout.values
+    assert any(field.field.key.startswith("/v1/model/carry/") for field in raw_layout.values)
+    assert not any(key.startswith(("/v1/model/state/", "/v1/model/carry/")) for key in observed.descriptor.variables)
+    state = [[3, 4, 2, -1], [3, 4, 2, -1], [3, 4, 3, 1], [3, 4, 4, 3]]
+    velocity = [[-4, 2], [-4, 2], [-6, -2], [-8, -6]]
+    np.testing.assert_array_equal(observed.data(_output("state"))[0, 0], state)
+    np.testing.assert_array_equal(observed.data(_output("state")), raw.data(_STATE))
+    np.testing.assert_array_equal(observed.data(_output("velocity"))[0, 0], velocity)
+    np.testing.assert_array_equal(
+        observed.data(_output("velocity"))[0, :, 1:], next(iter(raw_evaluation.retained.values())),
+    )
+    np.testing.assert_array_equal(observed.data(_output("mixed"))[0, 0], [[3, 1], [3, 1], [4, 3]])
+    np.testing.assert_array_equal(observed.data(_output("step"))[0, 0], [[1, 2]] * 3)
+    assert observed.data("objective/trial_loss").item() == raw.data("objective/trial_loss").item() == 100
+    assert set(read_trial_layout(observed.descriptor).observations.values()) == {
+        _output(name) for name in ("state", "velocity", "mixed", "step")
+    }
+    speed = trial_speed(observed, TrialSpeedParameters(velocity=_output("velocity")))
+    np.testing.assert_allclose(speed.data("speed")[0, 0], np.sqrt([20, 20, 40, 100]))
+
+
+def test_planned_observations_refuse_a_figure_bound_to_hidden_state():
+    registry = new_application_registry_bundle()
+    registry.seal()
+    raw = rollout_project("feedbax.trial_speed").model_dump(mode="json", by_alias=True, exclude_unset=True)
+    raw["documents"]["point-mass"]["payload"] = _model()
+    raw["documents"]["simple-reaches-task"]["payload"] = _task()
+    raw["steps"]["rollout"]["base"]["inline"]["params"].update(
+        retention="observations", trial_set={"kind": "sample", "count": 1},
+    )
+    analysis = raw["steps"]["analysis-0"]["base"]["inline"]
+    analysis["operations"]["speed"]["params"]["velocity"] = _output("velocity")
+    analysis["views"] = {
+        "hidden": {
+            "label": "Missing state",
+            "inputs": {"states": {"input": "states"}},
+            "figure": {
+                "data": ["states"],
+                "layout": {"pane": {"row": 1, "col": 1}},
+                "layers": {"hidden": {
+                    "role": "states", "panel": "pane", "mark": "line",
+                    "encode": {"x": "state_time", "y": _STATE},
+                }},
+            },
+        },
+    }
+    plan = compile_project(Project.model_validate(raw), operations=registry.operations)
+    rollout = next(run for run in plan.runs if run.kind == "evaluate")
+    variables = rollout.dataset_port.variables
+    assert _STATE not in variables
+    state = variables[_output("state")]
+    assert (state.label, state.units, state.dims[2]) == ("State vector", "1", "state_time")
+    velocity = variables[_output("velocity")]
+    assert (velocity.label, velocity.units, velocity.space, velocity.dims) == (
+        "Observed velocity", "m/s", "free", ("condition", "trial", "state_time", "xy"),
+    )
+    assert all(variables[_output(name)].dims[2] == "transition" for name in ("step", "mixed"))
+    (diagnostic,) = plan.diagnostics
+    assert (diagnostic.element, diagnostic.path) == ("hidden", "payload.views.hidden.figure.layers.hidden.encode.y")
+    assert _STATE in diagnostic.detail
+    assert {key.name for key in plan.elements} == {"speed"}
