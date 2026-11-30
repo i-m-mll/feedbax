@@ -114,16 +114,21 @@ class ProjectFolderService(ProjectFolder):
     def open_native_folder(
         self, folder: Path, expected_identity: tuple[int, int] | None = None,
     ) -> tuple[StudioProjectDocument, ProjectFolderLocation]:
-        return self._open_native_location(folder, expected_identity, declaration=None)
+        location = self.select_native_folder(folder, expected_identity)
+        return self.open_native_selection(location), location
 
     def open_native_document(self, file: Path) -> tuple[StudioProjectDocument, ProjectFolderLocation]:
+        location = self.select_native_document(file)
+        return self.open_native_selection(location, declaration=file.name), location
+
+    def select_native_document(self, file: Path, expected_identity: tuple[int, int] | None = None) -> ProjectFolderLocation:
         if not file.is_absolute() or ".." in file.parts or not file.name.endswith(PROJECT_DECLARATION_SUFFIX):
             raise ProjectFolderInvalid("Choose a .feedbax project declaration.")
-        return self._open_native_location(file.parent, None, declaration=file.name)
+        return self.select_native_folder(file.parent, expected_identity)
 
-    def _open_native_location(
-        self, folder: Path, expected_identity: tuple[int, int] | None, *, declaration: str | None,
-    ) -> tuple[StudioProjectDocument, ProjectFolderLocation]:
+    def select_native_folder(
+        self, folder: Path, expected_identity: tuple[int, int] | None = None,
+    ) -> ProjectFolderLocation:
         if not folder.is_absolute() or ".." in folder.parts:
             raise ProjectFolderInvalid("Choose an absolute Studio project folder.")
         try:
@@ -139,11 +144,19 @@ class ProjectFolderService(ProjectFolder):
             raise ProjectFolderNotFound("The saved project folder was replaced")
         if not os.access(location.path, os.R_OK | os.W_OK | os.X_OK):
             raise ProjectFolderInvalid("The selected project folder must be readable and writable.")
-        return self._open_folder(location, declaration=declaration), location
+        return location
+
+    def select_native_id(self, project_id: str) -> ProjectFolderLocation:
+        return self._folder(project_id)
+
+    def open_native_selection(
+        self, location: ProjectFolderLocation, *, declaration: str | None = None,
+    ) -> StudioProjectDocument:
+        return self._open_folder(location, declaration=declaration)
 
     def open_native_id(self, project_id: str) -> tuple[StudioProjectDocument, ProjectFolderLocation]:
-        location = self._folder(project_id)
-        return self._open_folder(location), location
+        location = self.select_native_id(project_id)
+        return self.open_native_selection(location), location
 
     def _base_readers(self, location: ProjectFolderLocation, text: TextProject) -> BaseReaders:
         if location.path.parent == self.root:

@@ -511,6 +511,7 @@ def package(args: argparse.Namespace) -> None:
         run(
             contents / PYTHON, "-I", "-B", "-m", "feedbax.desktop.venue_release",
             ROOT, resources / "runpod", revision, args.runpod_uv.resolve(strict=True),
+            args.studio_uv.resolve(strict=True),
         )
         _rust_notices(resources)
         launch_agent = _write_background_activity(contents, identifier, version, args.build_number)
@@ -533,6 +534,7 @@ def package(args: argparse.Namespace) -> None:
                 "runpod_environment": "Resources/runpod/environment.json",
                 "runpod_source": "Resources/runpod/source",
                 "runpod_uv": "Resources/runpod/uv",
+                "uv": "Resources/uv",
             },
         } | fixture
         if clean_revision() != revision:
@@ -565,6 +567,7 @@ def main() -> None:
     bundle.add_argument("--fixture-name")
     bundle.add_argument("--numerical-manifest", type=Path, required=True)
     bundle.add_argument("--runpod-uv", type=Path, required=True)
+    bundle.add_argument("--studio-uv", type=Path, required=True)
     args = parser.parse_args()
     if args.action == "icons":
         ensure_icons()
