@@ -15,18 +15,21 @@ import { StudioName } from '@/help/StudioName';
 
 type Fields = Record<string, unknown>;
 
-function themedLayout(layout: Fields | undefined): Fields {
+function themedLayout(layout: FigureProduct['layout']): Fields {
   const style = getComputedStyle(document.documentElement);
   const token = (name: string) => style.getPropertyValue(name).trim();
   const [text, muted, divider, chrome] = [token('--text-primary'), token('--text-muted'), token('--app-divider'), token('--surface-chrome')];
-  const template = (layout?.template ?? {}) as { layout?: Fields };
+  const template = (layout.template ?? {}) as { layout?: Fields };
   const base = template.layout ?? {};
   const axis = (key: string) => ({
     ...(base[key] as Fields | undefined), color: muted, gridcolor: divider, linecolor: divider, zerolinecolor: divider,
   });
-  const { width: _width, height: _height, title: _title, annotations: _annotations, ...sized } = layout ?? {};
+  const { width: _width, height: _height, title: _title, annotations, ...sized } = layout;
+  // The annotations are panel titles; a single panel's repeats the name of the view it is shown in.
+  const titles = Object.keys(layout.meta.panels).length > 1 ? annotations as Fields[] | undefined : undefined;
   return {
     ...sized,
+    annotations: titles?.map((title) => ({ ...title, font: { ...(title.font as Fields | undefined), color: text } })),
     autosize: true,
     legend: { ...(sized.legend as Fields | undefined), orientation: 'h', x: 0, xanchor: 'left', y: -0.2, yanchor: 'top', maxheight: 0.2 },
     template: {
