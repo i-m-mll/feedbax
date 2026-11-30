@@ -113,7 +113,7 @@ from feedbax.contracts.rollout import (
 )
 from feedbax.contracts.retained_state import RetainedStateField
 from feedbax.contracts.rollout_dataset import (
-    common_rollout_port, rollout_dataset_port, rollout_leading, rollout_update_axis, trial_variable_fields,
+    common_rollout_port, rollout_dataset_port, rollout_leading, rollout_update_axis,
 )
 from feedbax.contracts.project_sweep import (
     CHECKPOINT_RULE_TARGET,
@@ -187,12 +187,15 @@ from feedbax.contracts.task_document import (
 )
 from feedbax.contracts.training import TrialSlotsInvalid, UnplacedTrialDocuments, lower_stored_trial_documents
 from feedbax.contracts.train_settings import normalize_train_method, setting_field_title, settings_error_path
-from feedbax.planner.trial_names import TrialNameParts, TrialValueNames, numbered_trial_parts, trial_name_parts, trial_value_names
+from feedbax.planner.trial_names import (
+    TrialNameParts, TrialValueNames, listed_set_axis_labels, numbered_trial_parts, trial_name_parts, trial_value_names,
+)
 
 if TYPE_CHECKING:
     from feedbax.execution.trial_resolution import TrialPair
     from feedbax.compiler.model_attachment import LoweredEvaluateAttachments
     from feedbax.compiler.set_fields import SetFieldProblem
+    from feedbax.tasks.document import TrialSource
     from feedbax.execution.trial_resolution import ResolvedTrialExecution
     from feedbax.analysis.operations import OperationRegistry
     from feedbax.contracts.effective_success import TerminalTrainSubject
@@ -1208,7 +1211,7 @@ class _ModelSource:
     evaluation_problem: ProjectDiagnostic | None = None
     evaluation_graph: GraphSpec | None = None
     evaluation_states: tuple[RetainedStateField, ...] = ()
-    evaluation_variables: tuple[ScopedValue, ...] = ()
+    evaluation_task: TrialSource | None = field(default=None, compare=False, repr=False)
     trained: _TrainedSource | None = None
     unpaired: bool = False
     """The Train's Model, Task and Objective do not pair, so nothing evaluates what it would train."""
@@ -1633,7 +1636,7 @@ class _TrainPreparation:
     graph: GraphSpec
     lowered: LoweredModelDocument
     evaluation_states: tuple[RetainedStateField, ...]
-    evaluation_variables: tuple[ScopedValue, ...]
+    evaluation_task: TrialSource = field(compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -2070,7 +2073,7 @@ def _encode_row(
                 evaluation_problem=evaluation if isinstance(evaluation, ProjectDiagnostic) else None,
                 evaluation_graph=evaluation if isinstance(evaluation, GraphSpec) else None,
                 evaluation_states=prepared.evaluation_states if isinstance(prepared, _TrainPreparation) else (),
-                evaluation_variables=prepared.evaluation_variables if isinstance(prepared, _TrainPreparation) else (),
+                evaluation_task=prepared.evaluation_task if isinstance(prepared, _TrainPreparation) else None,
                 unpaired=isinstance(prepared, tuple),
                 stored_task=(StoredTaskDocument.model_validate(payload["task"]) if documents.task is not None else None),
             )
@@ -2136,7 +2139,7 @@ def _encode_row(
                         model_source,
                         evaluation_graph=evaluation if isinstance(evaluation, GraphSpec) else None,
                         evaluation_states=prepared.evaluation_states,
-                        evaluation_variables=prepared.evaluation_variables,
+                        evaluation_task=prepared.evaluation_task,
                         evaluation_problem=replace(evaluation, document=model_source.document)
                         if isinstance(evaluation, ProjectDiagnostic) else None,
                     )
@@ -3304,7 +3307,7 @@ class _Compiler:
                 None, documents.model, terminal.request_id,
                 evaluation_graph=evaluation if isinstance(evaluation, GraphSpec) else None,
                 evaluation_states=preparation.evaluation_states,
-                evaluation_variables=preparation.evaluation_variables,
+                evaluation_task=preparation.evaluation_task,
                 evaluation_problem=evaluation if isinstance(evaluation, ProjectDiagnostic) else None,
             )
         source_models = (
@@ -3618,7 +3621,7 @@ class _Compiler:
             )
         return _TrainPreparation(
             checkpoint_problem, evaluation, graph, product.lowered, product.retained_state_fields,
-            product.execution.task.interface.variables,
+            product.execution.task,
         )
 
     def lower_producer_model(
@@ -3878,6 +3881,7 @@ class _Compiler:
         from feedbax.contracts.rollout import CannotRun
         from feedbax.tasks.registry import resolve_python_task_instance
         from feedbax.tasks.document import DocumentTask
+        from feedbax.trial_dataset_coordinates import planned_trial_variable_fields
         from feedbax.training.evaluation_variant import resolve_evaluation_variant
 
         resolved = self.resolve_row(template, key, row, documents.get)
@@ -4047,6 +4051,11 @@ class _Compiler:
                 self.prepare_train_trial, document_ids, self.python_tasks, self.training_methods,
             )
             problems = (*refusals, *narrowed.problems) if narrowed.request is not None else narrowed.problems
+            labels = {}
+            if not isinstance(paired, tuple) and not paired.problems:
+                labels = _task_variable_labels(paired.task.interface.variables, authored_task)
+                if isinstance(effective_task, TaskDocument):
+                    labels.update(listed_set_axis_labels(effective_task, documents.get, fields))
             return replace(
                 narrowed, document_ids=document_ids, document_uses=document_uses,
                 problems=self.locate_sweep_run_problems(problems, template, key, row),
@@ -4066,16 +4075,15 @@ class _Compiler:
                         replicate=replica_coordinate(replica_ids) if len(replica_ids) > 1 else None,
                         signal_labels={key: signal.label for key, signal in authored_task.signals.items()}
                         if authored_task is not None else None,
-                        trial_variables=trial_variable_fields(
-                            paired.task.interface.variables, ("condition", "trial"),
+                        trial_variables=planned_trial_variable_fields(
+                            paired.task, ("condition", "trial"),
                             task=effective_task if isinstance(effective_task, TaskDocument) else None,
-                            labels=_task_variable_labels(paired.task.interface.variables, authored_task),
+                            trials=trials, labels=labels,
                         ),
+                        trial_ids=trials,
                     ) if not isinstance(paired, tuple) and not paired.problems else None
                 ),
-                task_variable_labels=_task_variable_labels(
-                    paired.task.interface.variables, authored_task,
-                ) if not isinstance(paired, tuple) and not paired.problems else {},
+                task_variable_labels=labels,
             ), inputs
         except SetFieldProblem as error:
             problem = _evaluate_set_problem(key, error)
@@ -4218,6 +4226,7 @@ class _Compiler:
     ) -> Payload | ProjectDiagnostic | _EvaluatePayload:
         from feedbax.execution.trial_resolution import pair_trial_source, resolve_python_task
         from feedbax.tasks.document import DocumentTask
+        from feedbax.trial_dataset_coordinates import planned_trial_variable_fields
         from feedbax.contracts.rollout import CannotRun
         from feedbax.training.evaluation_variant import resolve_evaluation_task, resolve_evaluation_variant
 
@@ -4284,9 +4293,9 @@ class _Compiler:
                             ResolutionCode.INVALID_PAYLOAD, problem.path, problem.detail, key.step,
                             row=key.row, variant=key.variant, model_address=problem.model_address,
                         ) for problem in objective.problems(documents.model, pairing, functions))
-            variables = model_source.evaluation_variables
+            compiled_task = paired_task if paired_task is not None else model_source.evaluation_task
+            variables = compiled_task.interface.variables if compiled_task is not None else ()
             if paired_task is not None:
-                variables = paired_task.interface.variables
                 conditions, signals = paired_task.condition_ids, paired_task.interface.signals
             elif isinstance(variant.task, TaskDocument):
                 conditions, signals = variant.task.condition_ids, variant.task.signals
@@ -4326,6 +4335,10 @@ class _Compiler:
             )
             update_axis = rollout_update_axis(reference)
             labels = _task_variable_labels(variables, authored_task)
+            if isinstance(variant.task, TaskDocument):
+                labels.update(listed_set_axis_labels(
+                    variant.task, read, self.variants[key.variant].steps[key.step].set_fields,
+                ))
             return _EvaluatePayload(
                 lowered, refusals,
                 rollout_dataset_port(
@@ -4333,10 +4346,12 @@ class _Compiler:
                     model_states=state_fields, replicate=replicate,
                     signal_labels={key: signal.label for key, signal in authored_task.signals.items()}
                     if authored_task is not None else None,
-                    trial_variables=trial_variable_fields(
-                        variables, (*rollout_leading(update_axis), "trial"),
-                        task=variant.task if isinstance(variant.task, TaskDocument) else None, labels=labels,
-                    ),
+                    trial_variables=planned_trial_variable_fields(
+                        compiled_task, (*rollout_leading(update_axis), "trial"),
+                        task=variant.task if isinstance(variant.task, TaskDocument) else None,
+                        trials=trials, labels=labels,
+                    ) if compiled_task is not None else None,
+                    trial_ids=trials,
                 ) if not refusals else None,
                 trial_name_parts(authored_task, variant.task, read)
                 if isinstance(variant.task, TaskDocument) else numbered_trial_parts(conditions),
@@ -5167,6 +5182,7 @@ class _Compiler:
         """Project the scope of the same Model and Task pairing used by a numerical Analyze operation."""
         from feedbax.compiler.model_document import complete_model_fields
         from feedbax.execution.trial_resolution import pair_trial_source
+        from feedbax.trial_dataset_coordinates import planned_trial_variable_fields
 
         reference = source.member.reference
         assert isinstance(reference, ContentRef)
@@ -5199,7 +5215,10 @@ class _Compiler:
             raise ValueError(problems[0].reason)
         assert not isinstance(paired, tuple)
         variables = paired.task.interface.variables
-        return trial_variable_fields(variables, (dimension,), task=task, labels=_task_variable_labels(variables, authored))
+        return planned_trial_variable_fields(
+            paired.task, (dimension,), task=task, trials=paired.task.condition_ids,
+            labels=_task_variable_labels(variables, authored),
+        )
 
     def lower_analyze_row(
         self,

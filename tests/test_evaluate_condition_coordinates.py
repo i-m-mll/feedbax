@@ -48,6 +48,12 @@ BEARING = "/v1/task/variable/bearing"
 HELD_OUT = "/v1/task/variable/held_out"
 LOAD = "/v1/task/variable/load"
 DRAW = "/v1/task/variable/draw"
+_COHORT_VALUES = {
+    DISTANCE: (0.25, 0.25, 0.25, 0.25, 0.75, 0.75, 0.75, 0.75),
+    BEARING: (-1, -1, 1, 1, -1, -1, 1, 1),
+    HELD_OUT: (False, False, True, True, False, False, True, True),
+    LOAD: ("quiet", "shift", "quiet", "shift", "quiet", "shift", "quiet", "shift"),
+}
 
 
 def _project():
@@ -136,6 +142,8 @@ def test_analyze_can_plan_a_figure_grouped_by_an_authored_trial_variable():
         }
         assert port.coordinates[DISTANCE].units == "m"
         assert port.coordinates[DISTANCE].label == "Reach distance"
+        assert port.coordinates[LOAD].label == "Load bank"
+        assert {name: port.coordinates[name].inline_values for name in _COHORT_VALUES} == _COHORT_VALUES
 
 
 def test_saved_trial_coordinates_feed_analyze_and_use_current_authored_group_names(host, tmp_path, monkeypatch):
@@ -182,18 +190,12 @@ def test_saved_trial_coordinates_feed_analyze_and_use_current_authored_group_nam
         jobs = submit(revision, "trial-coordinate-figure", ("rollout", "analyze", "report"))
 
         store = ImmutableArtifactBlobProvider(tmp_path / "trials" / "results")
-        expected = {
-            DISTANCE: [[0.25, 0.25, 0.25, 0.25, 0.75, 0.75, 0.75, 0.75]],
-            BEARING: [[-1, -1, 1, 1, -1, -1, 1, 1]],
-            HELD_OUT: [[False, False, True, True, False, False, True, True]],
-            LOAD: [["quiet", "shift", "quiet", "shift", "quiet", "shift", "quiet", "shift"]],
-        }
         for request, role in ((source, "states"), (speed, "speed")):
             product, = SuccessView(store).read_attempt(jobs[request]).receipt.products[role]
             with open_stored_dataset(store, dataset_member(product)) as data:
-                assert expected.keys() <= data.descriptor.coords.keys()
-                assert not expected.keys() & data.descriptor.variables.keys()
-                assert {name: data.data(name).tolist() for name in expected} == expected
+                assert _COHORT_VALUES.keys() <= data.descriptor.coords.keys()
+                assert not _COHORT_VALUES.keys() & data.descriptor.variables.keys()
+                assert {name: tuple(data.data(name, (0,)).tolist()) for name in _COHORT_VALUES} == _COHORT_VALUES
                 if request == source:
                     layout = read_trial_layout(data.descriptor)
                     trial_id = data.data("trial", (1,)).item()
@@ -290,6 +292,7 @@ def test_fixed_points_coordinate_port_matches_the_task_members_in_the_result(tmp
     expected = {DISTANCE: [0.25, 0.25, 0.75, 0.75], BEARING: [-1, 1, -1, 1], HELD_OUT: [False, True, False, True]}
     for name in expected:
         assert port.coordinates[name].dims == dataset.descriptor.coords[name].dims == ("condition",)
+        assert port.coordinates[name].inline_values == tuple(expected[name])
         assert dataset.data(name).tolist() == expected[name]
 
 
@@ -304,6 +307,7 @@ def test_task_port_conditions_and_seed_come_from_the_members_an_operation_receiv
     task["variables"]["draw"] = {"label": "Draw", "type": {"base": "real"}, "value": "U(1, 10)"}
     plan = compile_project(Project.model_validate(raw))
     run = plan.row(RunKey("default", "rollout", "default"))
+    assert run.dataset_port.coordinates[DRAW].inline_values is None
     store = ImmutableArtifactBlobProvider(tmp_path)
     bindings = _runtime_bindings(plan, run, store)
     registry = new_application_registry_bundle()

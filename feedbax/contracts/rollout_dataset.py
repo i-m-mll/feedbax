@@ -84,6 +84,7 @@ def rollout_dataset_port(
     *, model_states: Sequence[RetainedStateField] = (), replicate: FieldDescriptor | None = None,
     signal_labels: Mapping[str, str] | None = None,
     trial_variables: Mapping[str, FieldDescriptor] | None = None,
+    trial_ids: tuple[str, ...] | None = None,
 ) -> DatasetPort:
     leading = rollout_leading(update_axis)
     fields = {}
@@ -97,6 +98,8 @@ def rollout_dataset_port(
     }
     if any("xy" in field.dims for field in fields.values()):
         coordinates["xy"] = XY
+    if trial_ids is not None:
+        coordinates["trial"] = coordinates["trial"].model_copy(update={"inline_values": trial_ids})
     if trial_variables:
         coordinates.update({trial_variable_key(name): field for name, field in trial_variables.items()})
     port = DatasetPort(
@@ -114,15 +117,19 @@ def common_rollout_port(ports: Sequence[DatasetPort]) -> DatasetPort:
     def common(fields: Sequence[Mapping[str, FieldDescriptor]]) -> dict[str, FieldDescriptor]:
         shared = {}
         for key, descriptor in fields[0].items():
-            label = descriptor.label
+            label, values = descriptor.label, descriptor.inline_values
             for other in fields[1:]:
                 candidate = other.get(key)
-                if candidate is None or candidate.model_copy(update={"label": descriptor.label}) != descriptor:
+                if candidate is None or candidate.model_copy(update={
+                    "label": descriptor.label, "inline_values": descriptor.inline_values,
+                }) != descriptor:
                     break
                 if label != candidate.label:
                     label = None
+                if values != candidate.inline_values:
+                    values = None
             else:
-                shared[key] = descriptor.model_copy(update={"label": label})
+                shared[key] = descriptor.model_copy(update={"label": label, "inline_values": values})
         return shared
 
     return DatasetPort(
