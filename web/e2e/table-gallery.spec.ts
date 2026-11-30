@@ -56,21 +56,33 @@ test('a cell holding a field and a cell holding text centre their content on the
   expect(Math.abs(await centre(row.getByRole('textbox', { name: /Rename/ })) - text)).toBeLessThanOrEqual(1);
 });
 
-/** Catches a column stretched to fill its box instead of fitting its content. */
-test('a table of short names is as wide as its content, its name column narrower than its greatest width', async ({ page }) => {
+/**
+ * Catches a column stretched to fill its box instead of fitting its content, and body rows whose fill and line end
+ * short of the header band that spans the box.
+ */
+test('a table of short names is as wide as its content, its name column narrower than its greatest width, its rows as wide as its box', async ({ page }) => {
   await page.goto('/gallery.html');
   const wide = page.getByRole('table', { name: 'Runs, wide' });
   await wide.scrollIntoViewIfNeeded();
   const measured = await wide.evaluate((element) => {
+    const table = element as HTMLTableElement;
     const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+    const scroller = table.parentElement!;
+    const band = scroller.getBoundingClientRect().left + scroller.clientLeft + scroller.clientWidth;
     return {
-      table: element.getBoundingClientRect().width,
-      box: element.parentElement!.clientWidth,
-      name: element.querySelector('thead th:not(.studio-table-margin)')!.getBoundingClientRect().width / rem,
+      columns: [...table.tHead!.rows[0].cells].reduce((sum, cell) => sum + cell.getBoundingClientRect().width, 0),
+      box: scroller.clientWidth,
+      name: table.querySelector('thead th:not(.studio-table-margin)')!.getBoundingClientRect().width / rem,
+      reached: [...table.tBodies[0].rows].map((row) => {
+        const { top, height } = row.getBoundingClientRect();
+        return document.elementFromPoint(band - 1, top + height / 2) === row;
+      }),
     };
   });
-  expect(measured.table).toBeLessThan(measured.box - 1);
+  expect(measured.columns).toBeLessThan(measured.box - 1);
   expect(measured.name).toBeLessThan(12);
+  expect(measured.reached.length).toBeGreaterThan(0);
+  expect(measured.reached.every(Boolean)).toBe(true);
 });
 
 /** Catches a reorder that is drawn only once the drag is released, and a row that jumps back before the move lands. */

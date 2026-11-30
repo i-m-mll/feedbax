@@ -98,7 +98,8 @@ const addBounds = { least: '0px', greatest: '4rem' };
 
 /**
  * A table whose columns fit their content between their bounds: in a box narrower than their sum it scrolls on its
- * own, inside its box, with its held columns in place. Rows and columns given `sortable` are dragged by handles drawn
+ * own, inside its box, with its held columns in place; in a wider box its body rows' fills and lines run on to the
+ * box's trailing edge, past the columns. Rows and columns given `sortable` are dragged by handles drawn
  * outside their cells; while one is dragged the others are drawn where they will be, and the order is written once,
  * on release. Each row's menu is drawn over the trailing end of its name cell.
  */
@@ -302,7 +303,7 @@ export function TableHeaderRow({ children, ...props }: HTMLAttributes<HTMLTableR
 
 /**
  * The header cell of the potential column the table's `addColumn` declares, last in the header row. Rows below it
- * have no cell there, so the rest of the column draws no lines.
+ * have no cell there; their fills and lines run on across it.
  */
 export function TableAddColumn() {
   const { addColumn } = useContext(Shape);
@@ -411,7 +412,7 @@ export interface TableCellProps extends TdHTMLAttributes<HTMLTableCellElement> {
   selected?: boolean;
 }
 
-const cell = (selected?: boolean) => clsx('h-row truncate border-b border-shell-divider px-row-inline', centred,
+const cell = (selected?: boolean) => clsx('studio-table-cell h-row truncate border-b border-shell-divider px-row-inline', centred,
   selected && 'bg-shell-row-selected [--cell-fill:var(--row-selected-fill)]');
 
 export const TableCell = forwardRef<HTMLTableCellElement, TableCellProps>(function TableCell({ selected, className, ...props }, ref) {
