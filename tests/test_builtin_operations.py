@@ -153,7 +153,7 @@ def test_registered_summary_resolves_each_producers_dimensions_and_units(tmp_pat
         params = SummaryParameters(variable=field, over=(over,), ddof=1)
         planned = operation.value.resolve_output({"dataset": dataset_port(data)}, params)
         assert isinstance(planned, DatasetPort)
-        assert set(planned.variables) == {"mean", "standard_deviation", "standard_error", "lower", "upper", "count"}
+        assert set(planned.variables) == {"mean", "standard_deviation", "standard_error", "lower", "upper", "maximum", "count"}
         output = run_operation(operation, params, {}, {"dataset": data}, registry=application,
                                artifacts=ImmutableArtifactBlobProvider(tmp_path))
         assert (planned.variables["mean"].dims, planned.variables["mean"].units) == (result_dims, units)
@@ -189,10 +189,25 @@ def test_summary_pools_replicates_with_trials_and_preserves_empty_group_cells(tm
     assert "replicate" not in output.descriptor.dimensions
     np.testing.assert_array_equal(output.data("level"), [1, 2])
     np.testing.assert_array_equal(output.data("kind"), [0, 1])
+    maximum = output.descriptor.variables["maximum"]
+    assert maximum == planned.variables["maximum"]
+    assert (maximum.dims, maximum.units, maximum.label) == (("condition", "level", "kind"), "m/s", "Maximum")
+    np.testing.assert_allclose(output.data("maximum"), [[[10., np.nan], [6., 9.]]])
     np.testing.assert_array_equal(output.data("count"), [[[6, 0], [3, 3]]])
     np.testing.assert_allclose(output.data("mean"), [[[5., np.nan], [4., 7.]]])
     np.testing.assert_allclose(output.data("standard_deviation"), [[[np.sqrt(14.), np.nan], [2., 2.]]])
     np.testing.assert_allclose(output.data("standard_error"), [[[np.sqrt(7. / 3), np.nan], [np.sqrt(4. / 3), np.sqrt(4. / 3)]]])
+
+
+def test_summary_maximum_ignores_missing_samples_and_preserves_negative_values():
+    dataset = Dataset.from_arrays(
+        {"signal": Variable(np.array([[-3., np.nan, -2.], [np.nan, np.nan, np.nan]]), ("model", "trial"))},
+        schema_id="tests.missing_samples",
+    )
+    operation = load_application().bundle.operations.resolve("feedbax.summarize")
+    params = SummaryParameters(variable="signal", over=("trial",), ddof=1)
+    result = operation.defining_object(dataset, params)
+    np.testing.assert_allclose(result.data("maximum"), [-2., np.nan])
 
 
 def test_summary_refuses_a_group_coordinate_that_varies_on_a_retained_axis():
