@@ -6,7 +6,8 @@ from dataclasses import dataclass
 from pydantic import BaseModel, Field
 
 from feedbax.contracts.base import StrictModel
-from feedbax.contracts.figure_document import FigureDocument, VariableBinding, layer_encodings
+from feedbax.contracts.dataset_selectors import SettingPath, selector_field_reads
+from feedbax.contracts.figure_document import FigureDocument, VariableBinding, layer_bindings
 from feedbax.contracts.member_stack import MEMBER, OmittedField
 from feedbax.contracts.operation import DatasetInputPort
 from feedbax.contracts.table_document import TableDocument
@@ -16,6 +17,7 @@ from feedbax.contracts.table_document import TableDocument
 class OperationReads:
     port: DatasetInputPort
     parameters: BaseModel
+    setting_paths: Mapping[str, SettingPath]
 
 
 type DatasetReader = OperationReads | FigureDocument | TableDocument
@@ -44,21 +46,18 @@ def reader_fields(
         port = reader.port.for_dimensions(dimensions)
         yield from ((f"inputs.{role}", name) for name in (*port.variables, *port.coordinates))
         yield from (
-            (f"params.{parameter}", name)
-            for parameter in port.selected_variables
-            if isinstance(name := getattr(reader.parameters, parameter), str)
+            (f"params.{setting}", name)
+            for setting, name in selector_field_reads(
+                port, reader.parameters.model_dump(mode="json", by_alias=True), reader.setting_paths,
+            )
         )
     elif isinstance(reader, FigureDocument):
         for layer in reader.layers:
             if layer.role != role:
                 continue
-            path = f"layers.{layer.name}"
-            for channel, encoding in layer_encodings(layer):
-                if isinstance(encoding, (str, VariableBinding)):
-                    yield from _encoding_fields(f"{path}.encode.{channel}", encoding)
-            yield from ((f"{path}.select.{name}", name) for name in layer.select)
             yield from (
-                (f"{path}.group.{index}", name) for index, name in enumerate(layer.group) if name != MEMBER
+                (".".join(binding.path), binding.name) for binding in layer_bindings(reader, layer)
+                if isinstance(binding.name, str) and not (binding.kind == "group" and binding.name == MEMBER)
             )
     elif reader.dataset == role:
         yield from ((f"select.{name}", name) for name in reader.select)

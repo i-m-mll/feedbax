@@ -940,7 +940,7 @@ class _Lowerer:
 
             def omits(invocations: Iterable[Mapping[str, _DatasetInput]]) -> bool:
                 return self._refuse_omitted_reads(name, path, (
-                    (OperationReads(ports[role], params), role, source)
+                    (OperationReads(ports[role], params, registered.value.setting_paths), role, source)
                     for invocation in invocations for role, source in invocation.items()
                 ))
 

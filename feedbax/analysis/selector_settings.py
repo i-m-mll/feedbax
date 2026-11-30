@@ -5,32 +5,13 @@ from typing import Any
 
 from feedbax.contracts.base import ValidationFailure
 from feedbax.contracts.dataset import FieldDescriptor
-from feedbax.contracts.operation import CoordinateValues, DatasetInputPort, DatasetPort, DependentDatasetSelector
+from feedbax.contracts.dataset_selectors import (
+    SettingPath, selector_field_reads, setting_members, setting_path, setting_value,
+)
+from feedbax.contracts.operation import DatasetInputPort, DatasetPort, DependentDatasetSelector
 
 
 type ChoicePredicate = Callable[[str, FieldDescriptor], bool]
-type SettingPath = tuple[str | tuple[str, str], ...]
-
-
-def setting_path(schema: dict[str, Any], name: str) -> SettingPath:
-    """Resolve a published setting name, including case names in a discriminated union."""
-    node = schema
-    definitions = schema.get("$defs", {})
-    path = []
-    for part in name.split("."):
-        if ref := node.get("$ref"):
-            node = definitions[ref.removeprefix("#/$defs/")]
-        if discriminator := node.get("discriminator"):
-            ref = discriminator.get("mapping", {}).get(part)
-            if ref is not None:
-                path.append((discriminator["propertyName"], part))
-                node = definitions[ref.removeprefix("#/$defs/")]
-                continue
-        node = node.get("properties", {}).get(part)
-        if node is None:
-            raise TypeError(f"dataset selector {name!r} is missing from params")
-        path.append(part)
-    return tuple(path)
 
 
 def named_fields(port: DatasetPort, kind: str) -> dict[str, FieldDescriptor]:
@@ -78,36 +59,9 @@ def register_choices(
     return named, paths
 
 
-def _value(data: dict[str, Any], path: SettingPath) -> Any:
-    value = data
-    for part in path:
-        if not isinstance(value, dict):
-            return None
-        if isinstance(part, tuple):
-            discriminator, expected = part
-            if value.get(discriminator) != expected:
-                return None
-        else:
-            value = value.get(part)
-    return value
-
-
-def _members(value: Any) -> tuple[Any, ...]:
-    if isinstance(value, dict):
-        value = value.get("coordinate")
-    return tuple(value) if isinstance(value, (list, tuple)) else (value,)
-
-
 def selected_coordinates(port: DatasetInputPort, data: dict[str, Any], paths: Mapping[str, SettingPath]) -> set[str]:
     """The coordinates a setting reads from the concrete dataset."""
-    selected = set()
-    for name, selector in port.selectors.items():
-        kind = selector.selector if isinstance(selector, DependentDatasetSelector) else selector
-        if isinstance(kind, CoordinateValues):
-            selected.add(kind.coordinate)
-        elif kind in ("dimension", "dimensions", "coordinate", "coordinates", "coordinate_value"):
-            selected.update(value for value in _members(_value(data, paths[name])) if isinstance(value, str))
-    return selected
+    return {field for setting, field in selector_field_reads(port, data, paths) if setting not in port.selected_variables}
 
 
 def dependent_choice_failures(
@@ -122,13 +76,13 @@ def dependent_choice_failures(
         for name, selector in expected.selectors.items():
             if not isinstance(selector, DependentDatasetSelector):
                 continue
-            chosen = _value(data, paths[name])
+            chosen = setting_value(data, paths[name])
             if chosen is None:
                 continue
             dependency_role, dependency_kind = named[selector.setting]
             if dependency_role not in inputs:
                 continue
-            dependency = _value(data, paths[selector.setting])
+            dependency = setting_value(data, paths[selector.setting])
             options = named_fields(inputs[dependency_role], dependency_kind)
             if not isinstance(dependency, str) or dependency not in options:
                 failures[selector.setting] = "Choose a field or dimension of the bound dataset."
@@ -136,7 +90,7 @@ def dependent_choice_failures(
             candidates = named_fields(inputs[role], selector.selector)
             if any(
                 not isinstance(value, str) or value not in candidates or not predicates[name](dependency, candidates[value])
-                for value in _members(chosen)
+                for value in setting_members(chosen)
             ):
                 failures[name] = "Choose from the fields or dimensions available for this setting."
     return tuple(ValidationFailure(tuple(path.split(".")), reason, "value_error") for path, reason in failures.items())

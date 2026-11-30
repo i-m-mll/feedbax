@@ -177,7 +177,7 @@ def test_planned_observations_refuse_a_figure_bound_to_hidden_state():
     assert all(variables[_output(name)].dims[2] == "transition" for name in ("step", "mixed"))
     (diagnostic,) = plan.diagnostics
     assert (diagnostic.element, diagnostic.path) == ("hidden", "payload.views.hidden.figure.layers.hidden.encode.y")
-    assert _STATE in diagnostic.detail
+    assert _STATE not in diagnostic.detail
     assert {key.name for key in plan.elements} == {"speed"}
 
     raw["documents"]["point-mass"]["payload"]["ports"]["outputs"]["velocity"]["label"] = "Hand velocity"

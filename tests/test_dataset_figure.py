@@ -340,8 +340,10 @@ def test_unknown_band_channel_is_refused_against_the_operation_declaration():
     document = VelocitySummary(VelocitySummarySettings()).model_dump(mode="json")
     document["layers"][0]["encode"]["upper"] = "missing_upper"
     port = _velocity_summary_port()
-    with pytest.raises(ValueError, match="trial-summary.*upper.*missing_upper"):
+    with pytest.raises(FigureBindingError) as refusal:
         validate_figure_bindings(FigureDocument.model_validate(document), {"summary": port})
+    assert refusal.value.path == "layers.trial-summary.encode.upper"
+    assert "missing_upper" not in str(refusal.value)
 
 
 def test_figure_catalog_names_stored_bindings_for_every_mark():

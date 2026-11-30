@@ -79,9 +79,12 @@ def figure_port(port: DatasetPort) -> StudioFigurePort:
     )
 
 
-def figure_bindings(figure: FigureDocument, schemas: Mapping[str, DatasetPort]) -> dict[str, StudioFigureBinding]:
+def figure_bindings(
+    figure: FigureDocument, schemas: Mapping[str, DatasetPort], *, plan_problems: Mapping[str, str] | None = None,
+) -> dict[str, StudioFigureBinding]:
     """The same planned binding decisions, under each stored field's authoring pointer."""
     problems = {error.path: str(error) for error in figure_binding_errors(figure, schemas)}
+    plan_problems = plan_problems or {}
     result = {}
     for layer in figure.layers:
         port = schemas.get(layer.role)
@@ -101,14 +104,14 @@ def figure_bindings(figure: FigureDocument, schemas: Mapping[str, DatasetPort]) 
                         kind="named", label=figure_field_label(binding.name, coordinates[binding.name]),
                     )
                 else:
-                    coordinate = StudioFigureCoordinateProblem(kind="problem", detail=refusal)
+                    coordinate = StudioFigureCoordinateProblem(kind="problem", detail=plan_problems.get(address, refusal))
             if port is None:
                 result[address] = StudioFigureBindingProblem(
                     kind="problem", detail="Connect a dataset to this role.", coordinate=coordinate,
                 )
                 continue
             label, refusal = planned_figure_binding(port, binding)
-            if problem := problems.get(".".join(binding.path), refusal):
+            if problem := plan_problems.get(address) or problems.get(".".join(binding.path), refusal):
                 result[address] = StudioFigureBindingProblem(kind="problem", detail=problem, coordinate=coordinate)
             elif label is not None:
                 result[address] = StudioFigureBindingName(kind="named", label=label, coordinate=coordinate)

@@ -36,7 +36,7 @@ from feedbax.contracts.rollout import (
     ResolvedInitialRollout, ResolvedRolloutBinding, ResolvedRolloutMember, ResolvedSynthesizedRollout,
     resolve_trial_ids, rollout_objective_sha256, rollout_semantics,
 )
-from feedbax.contracts.rollout_dataset import UpdateAxis, rollout_coordinates, rollout_leading, rollout_update_axis
+from feedbax.contracts.rollout_dataset import UpdateAxis, rollout_leading, rollout_update_axis
 from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.persistence.completion import CompletionFileError, read_completion_bindings
@@ -166,8 +166,7 @@ def resolve_rollout(
     import jax
 
     from feedbax.execution.trial_resolution import resolve_trial_objective
-    from feedbax.compiler.model_anchors import anchored_outputs
-    from feedbax.execution.trial_places import bind_trial_places
+    from feedbax.execution.evaluation_fields import rollout_places
     from feedbax.tasks.document import DocumentTask
     from feedbax.training.evaluation_variant import resolve_evaluation_variant, validate_evaluation_source
     from feedbax.host.rollout_scoring import RolloutScorer
@@ -209,9 +208,8 @@ def resolve_rollout(
             raise objective_refusal(varied[0]) or variant.task_refusal(varied[0])
         paired = varied.paired
     try:
-        places = bind_trial_places(
-            paired.objective, paired.execution.task,
-            anchored_outputs(initial.document, registry.components, paired.signal_scope.leaves),
+        places = rollout_places(
+            paired.objective, paired.execution.task, initial.document, registry.components, paired.signal_scope,
         )
         task = paired.execution.task
         cohort = task if isinstance(task, DocumentTask) else paired.task_source
@@ -424,7 +422,9 @@ def rollout_dataset(
     import numpy as np
 
     from feedbax.contracts.authored_canonical import canonical_sha256
+    from feedbax.contracts.rollout_dataset import term_field
     from feedbax.dataset import Dataset, Variable
+    from feedbax.execution.evaluation_fields import declare_evaluation_fields
     from feedbax.persistence.evaluation_trial_records import trial_dataset_fields
     from feedbax.contracts.task_document import TaskDocument
 
@@ -433,10 +433,13 @@ def rollout_dataset(
     slot, layout = prepared.slot, prepared.layout
     assert evaluated.history is not None
     leading = rollout_leading(update_axis)
-
-    def expand(value):
-        array = np.asarray(value)
-        return array.reshape((1,) * len(leading) + array.shape)
+    document = variant.task if isinstance(variant.task, TaskDocument) else None
+    declaration = declare_evaluation_fields(
+        paired.execution.task, params.states_schema, update_axis,
+        documented_task=document, trials=prepared.member.trials, objective=paired.objective,
+        places=prepared.scorer.places, scope=paired.signal_scope, raw_states=params.retention == "raw_states",
+        model_states=tuple(value.field for value in layout.values), model_outputs=paired.rollout_outputs,
+    )
 
     variables, state_coordinates = {}, {}
     if layout.values:
@@ -448,14 +451,13 @@ def rollout_dataset(
         for name, term in evaluated.objective.terms.items():
             if not np.isfinite(term.value):
                 raise FloatingPointError(f"Nonfinite objective value at {name}")
-            path = json_pointer((name,))
-            variables["objective/terms" + path] = Variable(expand(term.value), leading)
-            variables["objective/coverage" + path] = Variable(expand(term.covered), leading)
-        variables["objective/total"] = Variable(expand(evaluated.objective.loss), leading)
-        variables["objective/trial_loss"] = Variable(expand(evaluated.objective.trial_losses), (*leading, "trial"))
-    document = variant.task if isinstance(variant.task, TaskDocument) else None
+            value, coverage = term_field("terms", name), term_field("coverage", name)
+            variables[value] = declaration.variable(value, term.value, leading)
+            variables[coverage] = declaration.variable(coverage, term.covered, leading)
+        variables["objective/total"] = declaration.variable("objective/total", evaluated.objective.loss, leading)
+        variables["objective/trial_loss"] = declaration.variable("objective/trial_loss", evaluated.objective.trial_losses, leading)
     trial_fields, trial_coordinates, record_layout = trial_dataset_fields(
-        paired.execution.task, evaluated, layout, leading=leading, document=document,
+        paired.execution.task, evaluated, layout, declaration=declaration, leading=leading, document=document,
         observation_origins=paired.execution.observation_origins if params.retention == "raw_states" else (),
         model_outputs=prepared.scorer.execution.model_outputs,
         places=prepared.scorer.places,
@@ -499,14 +501,16 @@ def rollout_dataset(
         name: Variable.from_field(
             coordinate_values[name], descriptor.model_copy(update={"dtype": None}), descriptor.dims,
         )
-        for name, descriptor in rollout_coordinates(update_axis).items()
+        for name, descriptor in declaration.clock.items()
     }
-    return Dataset.from_arrays(
+    dataset = Dataset.from_arrays(
         variables,
         coords=coordinates | state_coordinates,
         attrs=attrs,
         schema_id=params.states_schema,
     )
+    declaration.verify(dataset)
+    return dataset
 
 
 def _lower_rollouts[T](

@@ -274,7 +274,7 @@ def _compute(
         if parameters.model_dump(mode="json") != spec.params:
             raise ValueError(f"Operation {operation.key!r} settings differ from their validated values")
         readers = {
-            name: OperationReads(port, parameters)
+            name: OperationReads(port, parameters, operation.value.setting_paths)
             for name, port in operation.value.definition.inputs.items()
             if isinstance(port, DatasetInputPort)
         }
