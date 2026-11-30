@@ -1,10 +1,42 @@
 """Condition metadata from an authored cohort stays usable by Analyze."""
 
+from typing import Annotated
+
+import jax
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from feedbax.analysis.operation_inputs import SampledTask
+from feedbax.analysis.operations import DatasetOutput, OperationDeclaration, OperationRegistry
+from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
+from feedbax.contracts.base import StrictModel
+from feedbax.contracts.dataset import FieldDescriptor
+from feedbax.contracts.effective_success import BoundMember
+from feedbax.contracts.figure_document import FigureBindingError, StoredFigureDocument
+from feedbax.contracts.operation import DatasetInputPort, DatasetPort, JaxOperation, ModelPort, TaskPort
 from feedbax.contracts.project import Project
+from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputMember
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
-from feedbax.planner.project_plan import RunKey, compile_project
+from feedbax.dataset import Dataset, Variable
+from feedbax.dataset_sweep import stack_dataset_members
+from feedbax.execution.trial_execution import TrialExecution
+from feedbax.host.light_jobs import dataset_member
+from feedbax.host.operation_runtime import run_operation
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.dataset import open_stored_dataset
+from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.evaluation_trial_records import read_trial_clock, read_trial_layout, read_trial_record
+from feedbax.planner.project_plan import ElementKey, RunKey, compile_project
+from feedbax.plot.dataset_figure import render
+from feedbax.plugins.declarations import DistributionSource
+from feedbax.runtime.graph import Graph
+from feedbax.web.app import create_app
+from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.environment_project import rollout_project
+from tests.support.host import job_row, token, wait_until
+from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_project_analyze_plan import _operations
 
 
@@ -12,6 +44,7 @@ DISTANCE = "/v1/task/variable/distance"
 BEARING = "/v1/task/variable/bearing"
 HELD_OUT = "/v1/task/variable/held_out"
 LOAD = "/v1/task/variable/load"
+DRAW = "/v1/task/variable/draw"
 
 
 def _project():
@@ -88,3 +121,234 @@ def test_analyze_can_plan_a_figure_grouped_by_an_authored_trial_variable():
         }
         assert port.coordinates[DISTANCE].units == "m"
         assert port.coordinates[DISTANCE].label == "Reach distance"
+
+
+def test_saved_trial_coordinates_feed_analyze_and_use_current_authored_group_names(host, tmp_path, monkeypatch):
+    """Dropping a coordinate, permuting trials or freezing an authored name would break the saved view."""
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv("JAX_ENABLE_X64", "0")
+    raw = _project()
+    folders = ProjectFolderService(tmp_path, operations=_operations())
+    path = "/api/projects/trials"
+    evaluate = RunKey("default", "rollout", "default")
+    analyze = RunKey("default", "analyze", "default")
+    addresses = [{"variant": key.variant, "step": key.step, "row": key.row} for key in (evaluate, analyze)]
+    _save_project(folders, "trials", Project.model_validate(raw))
+    before = folders.read_plan("trials", revision=None)
+    source = before.plan.row(evaluate).request_id
+    speed = before.plan.elements[ElementKey(analyze, "speed")].request_id
+    figure = before.plan.elements[ElementKey(analyze, "speeds")].request_id
+
+    def expect(response, status=200):
+        assert response.status_code == status, response.text
+        return response.json()
+
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        revision = expect(client.get(path))["revision"]
+        submission = expect(client.post(f"{path}/train-runs", json={
+            "revision": revision, "token": token("trial-coordinate-figure"), "run_keys": addresses,
+        }), 202)
+        jobs = {}
+        for item in submission["items"]:
+            def finished():
+                job = job_row(host, item["job_id"])
+                return job if job is not None and job["outcome"] is not None else None
+
+            job = wait_until(finished)
+            assert job["state"] == "succeeded", job["outcome"]
+            jobs[job["request"]] = job["id"]
+
+        store = ImmutableArtifactBlobProvider(tmp_path / "trials" / "results")
+        expected = {
+            DISTANCE: [[0.25, 0.25, 0.25, 0.25, 0.75, 0.75, 0.75, 0.75]],
+            BEARING: [[-1, -1, 1, 1, -1, -1, 1, 1]],
+            HELD_OUT: [[False, False, True, True, False, False, True, True]],
+            LOAD: [["quiet", "shift", "quiet", "shift", "quiet", "shift", "quiet", "shift"]],
+        }
+        for request, role in ((source, "states"), (speed, "speed")):
+            product, = SuccessView(store).read_attempt(jobs[request]).receipt.products[role]
+            with open_stored_dataset(store, dataset_member(product)) as data:
+                assert expected.keys() <= data.descriptor.coords.keys()
+                assert not expected.keys() & data.descriptor.variables.keys()
+                assert {name: data.data(name).tolist() for name in expected} == expected
+                if request == source:
+                    layout = read_trial_layout(data.descriptor)
+                    trial_id = data.data("trial", (1,)).item()
+                    clock = read_trial_clock(data, trial_id, (0, 1), layout)
+                    replay = read_trial_record(data, trial_id, (0, 1), layout)
+                    assert clock.values["bearing"] == replay.variables["bearing"] == -1
+                    assert clock.values["load"] == replay.variables["load"] == "shift"
+
+        def traces(revision):
+            window = expect(client.get(f"{path}/train-runs", params={"revision": revision, "window_map": True}))
+            element, = [item for item in window["window_map"]["analysis_elements"] if item["name"] == "speeds"]
+            request, = element["requests"]
+            assert request["request_id"] == figure
+            assert request["result"]["job_id"] == jobs[figure]
+            return expect(client.get(request["result"]["products"]["figure"]))["data"]
+
+        assert {trace["meta"]["group"][BEARING]: trace["name"] for trace in traces(revision)} == {
+            -1: "Leftward", 1: "Rightward",
+        }
+        task = raw["documents"]["simple-reaches-task"]["payload"]
+        task["validation_trials"]["reach"]["over"]["side"]["left"]["label"] = "Port"
+        raw["documents"]["loads"]["payload"]["entries"]["shift"]["label"] = "Raised"
+        _save_project(folders, "trials", Project.model_validate(raw))
+        after = folders.read_plan("trials", revision=None)
+        assert after.plan.requests[source] == before.plan.requests[source]
+        assert after.plan.row(evaluate).request_id == source
+        assert {trace["meta"]["group"][BEARING]: trace["name"] for trace in traces(after.revision)} == {
+            -1: "Port", 1: "Rightward",
+        }
+
+
+def _runtime_bindings(plan, run, store):
+    subjects = {"model": "subject", "task": "task"}
+    bindings = {}
+    for role, source in subjects.items():
+        ref = run.inputs[source].member.reference
+        store.store_object(plan.documents[ref.sha256])
+        bindings[role] = (BoundMember(key=role, content=ref),)
+    return bindings
+
+
+def test_fixed_points_coordinate_port_matches_the_task_members_in_the_result(tmp_path):
+    """A model-consuming operation exposes its Task settings on the same rows as its numerical result."""
+    raw = _project()
+    analysis = raw["documents"]["speed-analysis"]["payload"]
+    analysis["inputs"].update(model={"kind": "model"}, task={"kind": "task"})
+    analysis["operations"]["roots"] = {
+        "label": "Roots", "operation": "feedbax.fixed_points",
+        "inputs": {"model": {"input": "model"}, "task": {"input": "task"}},
+        "params": {"max_updates": 1},
+    }
+    sources = raw["steps"]["rollout"]["inputs"]
+    raw["steps"]["analyze"]["inputs"].update(model=sources["subject"], task=sources["task"])
+    registry = new_application_registry_bundle()
+    registry.seal()
+    plan = compile_project(Project.model_validate(raw), operations=registry.operations)
+    assert not plan.diagnostics, plan.diagnostics
+    port = plan.row(RunKey("default", "analyze", "default")).dataset_outputs["roots"]["roots"]
+    run = plan.row(RunKey("default", "rollout", "default"))
+    store = ImmutableArtifactBlobProvider(tmp_path)
+    bindings = _runtime_bindings(plan, run, store)
+    operation = registry.operations.resolve("feedbax.fixed_points")
+    params = operation.value.parameter_model(max_updates=1)
+    with jax.enable_x64(False):
+        dataset = run_operation(operation, params, bindings, {}, registry=registry, artifacts=store)
+    expected = {DISTANCE: [0.25, 0.25, 0.75, 0.75], BEARING: [-1, 1, -1, 1], HELD_OUT: [False, True, False, True]}
+    for name in expected:
+        assert port.coordinates[name].dims == dataset.descriptor.coords[name].dims == ("condition",)
+        assert dataset.data(name).tolist() == expected[name]
+
+
+def test_task_port_conditions_and_seed_come_from_the_members_an_operation_receives(tmp_path):
+    """A Task-coordinate product cannot claim a draw other than the one the operation saw."""
+    raw = _project()
+    raw["steps"].pop("analyze")
+    raw["steps"]["rollout"].pop("set_fields")
+    raw["steps"]["rollout"]["base"]["inline"]["params"]["trial_set"] = {"kind": "sample", "count": 1}
+    task = raw["documents"]["simple-reaches-task"]["payload"]
+    task["validation_trials"] = {}
+    task["variables"]["draw"] = {"label": "Draw", "type": {"base": "real"}, "value": "U(1, 10)"}
+    plan = compile_project(Project.model_validate(raw))
+    run = plan.row(RunKey("default", "rollout", "default"))
+    store = ImmutableArtifactBlobProvider(tmp_path)
+    bindings = _runtime_bindings(plan, run, store)
+    registry = new_application_registry_bundle()
+
+    class Settings(StrictModel):
+        seed: int
+
+    port = DatasetPort(
+        schema_ids=("test.trials",), variables={"used": FieldDescriptor(dims=("member",))},
+        coordinates={"member": FieldDescriptor(dims=("member",))},
+    )
+
+    def sampled(
+        model: Annotated[Graph, ModelPort(label="Model")],
+        task: Annotated[SampledTask[TrialExecution], TaskPort(label="Task", seed_parameter="seed")],
+        params: Settings,
+    ) -> Annotated[Dataset, DatasetOutput("trials", port, label="Trials", carries="task", member_dimension="member")]:
+        return Dataset.from_arrays(
+            {"used": Variable(task.trials.variables["draw"], ("member",))}, schema_id="test.trials",
+        )
+
+    def replay(
+        model: Annotated[Graph, ModelPort(label="Model")],
+        task: Annotated[SampledTask[TrialExecution], TaskPort(label="Task", seed_input="previous")],
+        previous: Annotated[Dataset, DatasetInputPort(label="Previous", **port.model_dump())],
+        params: Settings,
+    ) -> Annotated[Dataset, DatasetOutput("trials", port, label="Trials", carries="task", member_dimension="member")]:
+        return sampled(model, task, params)
+
+    ops = OperationRegistry()
+    declaration = OperationDeclaration(
+        settings_model=Settings, numerical=JaxOperation(backend="cpu", floating_point_bits=64 if jax.config.x64_enabled else 32),
+    )
+    for function in (sampled, replay):
+        ops.register_declaration(
+            function, declaration, key=f"test.{function.__name__}", source=DistributionSource("test", "test", "0"),
+        )
+
+    def sample(seed, previous=None):
+        datasets = {} if previous is None else {"previous": previous}
+        key = "test.sampled" if previous is None else "test.replay"
+        return run_operation(ops.resolve(key), Settings(seed=seed), bindings, datasets, registry=registry, artifacts=store)
+
+    first = sample(7)
+    assert first.data(DRAW).tolist() == first.data("used", (0,)).tolist()
+    assert first.data(DRAW).tolist() == sample(7).data(DRAW).tolist()
+    assert first.data(DRAW).tolist() != sample(11).data(DRAW).tolist()
+    assert sample(11, first).data(DRAW).tolist() == first.data(DRAW).tolist()
+
+    false_members = Dataset.from_arrays(
+        {"used": Variable(first.data("used", (0,)), ("member",))},
+        coords={"member": Variable(np.array(["other"]), ("member",))},
+        attrs=first.descriptor.attrs, schema_id="test.trials",
+    )
+    with pytest.raises(ValueError, match="members of input 'previous' differ"):
+        sample(11, false_members)
+
+
+def test_figure_splits_stacked_trial_coordinates_only_where_they_vary():
+    """A sweep must preserve equal trial coordinates and expose the axis of differing ones."""
+    draft = _project()["documents"]["speed-analysis"]["payload"]["views"]["speeds"]["figure"]
+    layer = draft["layers"]["samples"]
+    layer["group"].append("assay")
+    figure = StoredFigureDocument.model_validate(draft).lower()
+
+    def speed(bearings):
+        return Dataset.from_arrays(
+            {"speed": Variable(np.ones((1, 2, 2)), ("condition", "trial", "state_time"))},
+            coords={
+                "condition": Variable(np.array(["controlled"]), ("condition",)),
+                "trial": Variable(np.array(["a", "b"]), ("trial",)),
+                "state_time": Variable(np.array([0.0, 0.1]), ("state_time",)),
+                DISTANCE: Variable(np.array([[0.25, 0.75]]), ("condition", "trial")),
+                BEARING: Variable(np.array([bearings]), ("condition", "trial"), label="Bearing"),
+            },
+        )
+
+    def stack(second, *, outer="assay"):
+        return stack_dataset_members([
+            (SweepInputMember(name, {outer: SweepCoordinate(name, axis_label="Assay")}), speed(bearings))
+            for name, bearings in (("first", [-1, 1]), ("second", second))
+        ])
+
+    for second, dims in (([-1, 1], ("condition", "trial")), ([-2, 2], ("assay", "condition", "trial"))):
+        stacked = stack(second)
+        assert stacked.descriptor.coords[BEARING].dims == dims
+        assert {
+            (trace.meta["group"]["assay"], trace.meta["group"][BEARING])
+            for trace in render(figure, {"speed": stacked}).data
+        } == {("first", -1), ("first", 1), ("second", second[0]), ("second", second[1])}
+
+    layer["group"] = [BEARING]
+    without_assay = StoredFigureDocument.model_validate(draft).lower()
+    with pytest.raises(FigureBindingError, match="Bearing.*Assay") as error:
+        render(without_assay, {"speed": stack([-2, 2])})
+    assert error.value.path == "layers.samples.group"
+    with pytest.raises(ValueError, match="Member labels collide.*condition"):
+        stack([-2, 2], outer="condition")

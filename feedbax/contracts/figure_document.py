@@ -449,9 +449,11 @@ def validate_figure_bindings(
                 for name, field in coords.items()
             }
         fixed = _validate_coordinates(layer.select, coords, sizes, path + ".select")
-        grouped = _validate_coordinates(
-            tuple(name for name in layer.group if name != MEMBER), coords, sizes, path + ".group", fixed,
-        )
+        grouped = {
+            dimension for _, dimension in figure_group_order(
+                tuple(name for name in layer.group if name != MEMBER), coords, sizes, fixed, path=path + ".group",
+            )
+        }
         for channel, encoding in layer_encodings(layer):
             if isinstance(encoding, float):
                 continue
@@ -495,16 +497,46 @@ def _validate_coordinates(
 ) -> set[str]:
     resolved = set(fixed)
     for name in names:
-        if name not in coords:
-            raise FigureBindingError(path, f"Unknown coordinate {name!r}.")
-        field = coords[name]
-        dimension = coordinate_dimension(field, sizes, fixed=resolved)
-        if dimension is None:
-            remaining = [dim for dim in field.dims if dim not in resolved and sizes.get(dim, 2) != 1]
-            axes = ", ".join((coords[dim].label or dim) if dim in coords else dim for dim in remaining)
-            raise FigureBindingError(
-                path, f"Coordinate {field.label or name!r} still varies along {axes}. Select a member or group by an axis.",
-            )
+        dimension = _coordinate_axis(name, coords, sizes, resolved, path)
         if isinstance(names, tuple) or isinstance(names[name], IndexSelection) or name == dimension:
             resolved.add(dimension)
     return resolved
+
+
+def _coordinate_axis(
+    name: str, coords: Mapping[str, FieldDescriptor], sizes: Mapping[str, int], fixed: Collection[str], path: str,
+) -> str:
+    if name not in coords:
+        raise FigureBindingError(path, f"Unknown coordinate {name!r}.")
+    field = coords[name]
+    dimension = coordinate_dimension(field, sizes, fixed=fixed)
+    if dimension is None:
+        remaining = [dim for dim in field.dims if dim not in fixed and sizes.get(dim, 2) != 1]
+        axes = ", ".join((coords[dim].label or dim) if dim in coords else dim for dim in remaining)
+        raise FigureBindingError(
+            path, f"Coordinate {field.label or name!r} still varies along {axes}. Select a member or group by an axis.",
+        )
+    return dimension
+
+
+def figure_group_order(
+    names: tuple[str, ...], coords: Mapping[str, FieldDescriptor], sizes: Mapping[str, int],
+    fixed: Collection[str], *, path: str,
+) -> tuple[tuple[str, str], ...]:
+    """Group by independent axes before coordinates that depend on those axes."""
+    pending = list(names)
+    resolved = set(fixed)
+    groups = []
+    while pending:
+        for name in pending:
+            if (field := coords.get(name)) is not None and (
+                dimension := coordinate_dimension(field, sizes, fixed=resolved)
+            ) is not None:
+                pending.remove(name)
+                resolved.add(dimension)
+                groups.append((name, dimension))
+                break
+        else:
+            _coordinate_axis(pending[0], coords, sizes, resolved, path)
+            raise AssertionError("Figure group did not resolve")
+    return tuple(groups)
