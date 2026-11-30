@@ -185,7 +185,7 @@ def run_operation(
         if isinstance(fitted, tuple):
             raise OperationParametersInvalid(fitted)
         sampled = None
-        if prepared is not None and prepared[2]:
+        if prepared is not None:
             role = prepared[0]
             task_port = definition.inputs[role]
             assert isinstance(task_port, TaskPort)

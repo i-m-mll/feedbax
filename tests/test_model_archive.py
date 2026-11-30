@@ -30,19 +30,18 @@ from feedbax.contracts.stored_model import StoredModelDocument
 from feedbax.contracts.task_document import StoredTaskDocument
 from feedbax.dataset import Dataset, Variable
 from feedbax.examples import load_shipped_projects
-from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
 from feedbax.host import model_archive
 from feedbax.host.model_archive import UnreadableModelArchive, export_model_archive, stage_model_archive
-from feedbax.host.model_checkpoint import SemanticModelSlot, SemanticModelWriter
+from feedbax.host.model_checkpoint import SemanticModelSlot
 from feedbax.host.model_input import ImportedModelWeights, ReconstructedModel, reconstruct_model
 from feedbax.host.operation_runtime import run_operation
 from feedbax.persistence.array_container import decode_array_container, encode_array_container
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.model_tree import MODEL_CHECKPOINT_STORE
 from feedbax.plugins.declarations import DistributionSource
 from feedbax.contracts.model_values import ModelFacts
 from feedbax.contracts.portable import Ports
 from feedbax.runtime.graph import Component, Graph
+from tests.support.native_model_archive import publish_model_archive
 
 
 @pytest.fixture(scope="module")
@@ -55,22 +54,16 @@ def native_archive(tmp_path_factory):
 
 
 def _publish_archive(model, task, registry, transaction):
-    trial = compile_trial_execution(
-        model, task, registry.components, registry.expression_functions, python_tasks=registry.python_tasks,
-        input_bindings={"target_pos": "target_pos"},
+    def edited(graph):
+        weight = graph.nodes["readout"].layer.weight
+        return eqx.tree_at(lambda model: model.nodes["readout"].layer.weight, graph, jnp.full_like(weight, 0.25))
+
+    result = publish_model_archive(
+        model, task, registry, transaction, input_bindings={"target_pos": "target_pos"}, second_replica=edited,
     )
-    assert isinstance(trial, PreparedTrialExecution), trial
-    template = trial.executable.graph
-    other = eqx.tree_at(lambda graph: graph.nodes["readout"].layer.weight, template,
-                        jnp.full_like(template.nodes["readout"].layer.weight, 0.25))
-    writer = SemanticModelWriter.for_graph(trial.executable.resolved.graph, None, registry.components)
-    assert writer is not None
-    checkpoint = writer.publish(transaction, (template, other), templates=(template, template), replica_ids=("a", "b"))
-    store = ImmutableArtifactBlobProvider(transaction / MODEL_CHECKPOINT_STORE)
-    archive = export_model_archive(store, checkpoint.tree, checkpoint.encoding)
-    assert isinstance(archive, bytes), archive
     rmtree(transaction)
-    return template, other, archive, checkpoint
+    return result
+
 
 
 def _delay_archive(root, *, x64):

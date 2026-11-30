@@ -89,6 +89,8 @@ class LightDelivery(StrictModel):
     excluded: dict[RequestId, ExcludedProduct] = Field(default_factory=dict, exclude_if=lambda value: not value)
     declaration: AdmittedDeclaration | None = Field(default=None, exclude_if=lambda value: value is None)
     """The admitted operation or synthesis method; a Figure or Report delivery has none."""
+    figure_binding_labels: dict[str, dict[str, str]] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """Current labels for a Figure's runtime binding Problems."""
 
     @field_validator("manifest_root")
     @classmethod

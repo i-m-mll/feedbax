@@ -5,6 +5,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from feedbax.analysis.operation_inputs import sample_operation_task
 from feedbax.application.composition import load_application
 from feedbax.builtins.linear_operations import LinearizeParameters, linearize as analyze_linearize
 from feedbax.compiler.model_edit import apply_model_edit
@@ -108,12 +109,17 @@ def _pair(delayed, *, grouped=False, objective=None):
     )
 
 
+def _trial(pairing):
+    key = jax.random.key(0)
+    return sample_trial(pairing.execution.task, TaskParameters(), key, key)
+
+
 @pytest.mark.parametrize(("delayed", "grouped"), [(False, False), (True, False), (True, True)])
 def test_linearize_authored_plant_and_delay(delayed, grouped):
     with jax.enable_x64(True):
         pairing = _pair(delayed, grouped=grouped)
         assert isinstance(pairing, PreparedTrialExecution), pairing
-        result = linearize(pairing, inputs=[_port("inputs", "command", "input")], outputs=[_port("outputs", "position", "output")])
+        result = linearize(pairing, _trial(pairing), inputs=[_port("inputs", "command", "input")], outputs=[_port("outputs", "position", "output")])
     assert isinstance(result, Linearization), result
     if delayed:
         expected_a = np.zeros((16, 16))
@@ -138,7 +144,7 @@ def test_opening_replaces_the_nominal_driver_at_the_authored_target():
         assert isinstance(pairing, PreparedTrialExecution), pairing
         wire = ModelAddress.model_validate({"composites": [], "element": {"kind": "wire", "id": "drive"}})
         result = linearize(
-            pairing, inputs=[_port("plant", "force", "input")], outputs=[_port("outputs", "position", "output")],
+            pairing, _trial(pairing), inputs=[_port("plant", "force", "input")], outputs=[_port("outputs", "position", "output")],
             openings=[wire], about=1,
         )
     assert isinstance(result, Linearization), result
@@ -205,7 +211,7 @@ def test_linearization_dataset_preserves_the_closed_loop_and_objective_weights()
     with jax.enable_x64(True):
         pairing = _pair(True, objective=objective)
         assert isinstance(pairing, PreparedTrialExecution), pairing
-        product = analyze_linearize(pairing.executable.graph, pairing, params)
+        product = analyze_linearize(pairing.executable.graph, sample_operation_task(pairing), params)
 
     transition = np.zeros((16, 16))
     transition[:4, :4] = A
@@ -214,10 +220,10 @@ def test_linearization_dataset_preserves_the_closed_loop_and_objective_weights()
     transition[12:16, :4] = np.eye(4)
     np.testing.assert_array_equal(product.data("step"), [2])
     assert product.data("A").dtype == np.float64
-    np.testing.assert_allclose(product.data("A")[0], transition, rtol=0, atol=1e-15)
-    np.testing.assert_allclose(product.data("D")[0, :4], B, rtol=0, atol=1e-15)
-    np.testing.assert_allclose(product.data("D")[0, 4:], 2 * B, rtol=0, atol=1e-15)
-    np.testing.assert_allclose(product.data("C")[0, 4:], 2 * transition[:4], rtol=0, atol=1e-15)
+    np.testing.assert_allclose(product.data("A")[0, 0], transition, rtol=0, atol=1e-15)
+    np.testing.assert_allclose(product.data("D")[0, 0, :4], B, rtol=0, atol=1e-15)
+    np.testing.assert_allclose(product.data("D")[0, 0, 4:], 2 * B, rtol=0, atol=1e-15)
+    np.testing.assert_allclose(product.data("C")[0, 0, 4:], 2 * transition[:4], rtol=0, atol=1e-15)
 
 
 def test_linearization_refuses_an_indefinite_objective_at_its_step():
@@ -227,7 +233,7 @@ def test_linearization_refuses_an_indefinite_objective_at_its_step():
     with jax.enable_x64(True):
         pairing = _pair(False, objective=objective)
         assert isinstance(pairing, PreparedTrialExecution), pairing
-        refused = linearize(pairing, outputs=("objective",), about=1)
+        refused = linearize(pairing, _trial(pairing), outputs=("objective",), about=1)
     (problem,) = refused
     assert problem.path == ("objective",)
     assert "not positive semidefinite at step 5" in problem.reason

@@ -14,14 +14,16 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from feedbax.host.operation_runtime import run_operation
+from feedbax.analysis.operation_inputs import OperationParametersInvalid
 from feedbax.analysis.table_document import render_table
 from feedbax.contracts.artifact_custody import ContentRootRecord
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetProductRef
 from feedbax.contracts.effective_success import Bindings, BoundMember, Product, Products, success_content_ref
-from feedbax.contracts.figure_document import PLOTLY_MEDIA_TYPE, FigureDocument
+from feedbax.contracts.figure_document import PLOTLY_MEDIA_TYPE, FigureBindingError, FigureDocument
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE
 from feedbax.contracts.operation import DatasetPort
+from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_identity import DecodedRequest
 from feedbax.contracts.model_input import read_document_input
 from feedbax.contracts.request_refs import ContentRef
@@ -33,6 +35,7 @@ from feedbax.contracts.request_specs import (
 )
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.studio_figure import FigureRun, FigureTaskNames
+from feedbax.contracts.studio_place import path_parts
 from feedbax.contracts.trial_clock import TrialMeanOptions, TrialMeanSelection
 from feedbax.contracts.table_document import TABLE_MEDIA_TYPE, TableDocument
 from feedbax.dataset import Dataset
@@ -171,6 +174,7 @@ def render_saved_figure(
     *,
     mean: TrialMeanSelection | None = None,
     task_names: Mapping[str, FigureTaskNames] = MappingProxyType({}),
+    binding_labels: Mapping[str, Mapping[str, str]] | None = None,
 ) -> bytes:
     """Draw directly from exact bound datasets, with no publication or job submission."""
     spec = request.spec
@@ -186,6 +190,7 @@ def render_saved_figure(
         figure = render_figure(
             spec.document, datasets, names=spec.names, mean=mean, recorded_trials=recorded,
             runs=figure_source_runs(success, bindings), task_names=task_names,
+            binding_labels=binding_labels,
         )
         document = figure.to_json()
         assert document is not None
@@ -245,6 +250,8 @@ def _compute(
     attempt: str,
     role: str,
     operation: ResolvedDeclaration[RegisteredOperation] | None,
+    *,
+    binding_labels: Mapping[str, Mapping[str, str]] | None = None,
 ) -> Product:
     spec = request.spec
     if operation is not None:
@@ -278,7 +285,7 @@ def _compute(
             raw = canonical_json_v2_bytes(table.model_dump(mode="json"))
             media_type = TABLE_MEDIA_TYPE
         else:
-            raw = render_saved_figure(store, request, bindings)
+            raw = render_saved_figure(store, request, bindings, binding_labels=binding_labels)
             media_type = PLOTLY_MEDIA_TYPE
         with store._exclusive_lock():
             ref = store.store_object(raw)
@@ -327,9 +334,11 @@ def check_light_environment(
 def _compute_products(
     store: ImmutableArtifactBlobProvider, request: DecodedRequest, bindings: Bindings,
     attempt: str, role: str, operation: LightDeclaration | None,
+    *,
+    binding_labels: Mapping[str, Mapping[str, str]] | None = None,
 ) -> Products:
     if not isinstance(spec := request.spec, SynthesisRequestSpec):
-        return {role: (_compute(store, request, bindings, attempt, role, operation),)}
+        return {role: (_compute(store, request, bindings, attempt, role, operation, binding_labels=binding_labels),)}
 
     from feedbax.host.synthesis import synthesize_model
 
@@ -379,10 +388,15 @@ def main(_argv: list[str]) -> int:
     with bind_managed_inputs(
         view, delivery.request, origins=exact.origins, checkpoint_bindings=exact.bindings, project=delivery.project_id,
     ) as (_, bindings, _):
-        from feedbax.analysis.operation_inputs import OperationParametersInvalid
-
         try:
-            products = _compute_products(store, request, bindings, attempt, role, operation)
+            products = _compute_products(
+                store, request, bindings, attempt, role, operation, binding_labels=delivery.figure_binding_labels,
+            )
+        except FigureBindingError as error:
+            append(log, "result", {"outcome": "failed", "error": {
+                "code": "cannot_run", "path": pointer(path_parts(error.path)), "message": str(error),
+            }}, sync=True)
+            return 1
         except OperationParametersInvalid as error:
             append(log, "result", {"outcome": "failed", "error": {
                 "code": "operation_parameters_invalid", "message": str(error),

@@ -90,7 +90,8 @@ def test_linear_operations_on_a_trained_shipped_model(host, tmp_path, monkeypatc
         assert values("frozen", "linearisation", "step") == [3]
         assert any(address.startswith("objective:") for address in values("trial", "linearisation", "output"))
         assert len(values("trial", "linearisation", "replicate")) == 2
+        assert len(values("trial", "linearisation", "member")) == 2
         assert np.all(np.asarray(values("induced", "gain", "gamma")) > 0)
-        worst = np.asarray(values("induced", "gain", "worst_input")).reshape(2, 8, 2)
-        np.testing.assert_allclose(np.linalg.norm(worst, axis=(1, 2)), 1, rtol=0, atol=1e-10)
+        worst = np.asarray(values("induced", "gain", "worst_input")).reshape(2, 2, 8, 2)
+        np.testing.assert_allclose(np.linalg.norm(worst, axis=(2, 3)), 1, rtol=0, atol=1e-10)
         assert np.all(np.asarray(values("peak", "gain", "spectral_radius")) >= 0)

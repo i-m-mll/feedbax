@@ -71,7 +71,7 @@ class RegisteredOperation:
     parameter_model: type[BaseModel]
     definition: OperationDefinition
     task_parameters: type[BaseModel] | None
-    prepared_task: tuple[str, type[TrialExecution] | type[PreparedTrialExecution], bool] | None = None
+    prepared_task: tuple[str, type[TrialExecution] | type[PreparedTrialExecution]] | None = None
     output_resolver: OutputResolver | None = None
 
     def resolve_output(
@@ -122,7 +122,7 @@ def _input_port(value_type: object, metadata: object) -> tuple[OperationInputPor
         from feedbax.execution.trial_resolution import PreparedTrialExecution
 
         if metadata.task_key is None and (
-            value_type in (TaskDocument, PreparedTrialExecution) or get_origin(value_type) is SampledTask
+            value_type is TaskDocument or get_origin(value_type) is SampledTask
             and get_args(value_type) in ((TrialExecution,), (PreparedTrialExecution,))
         ):
             return metadata, None
@@ -171,9 +171,7 @@ class OperationRegistry:
                     from feedbax.execution.trial_resolution import PreparedTrialExecution
 
                     if get_origin(value_type) is SampledTask:
-                        prepared_task = name, get_args(value_type)[0], True
-                    elif value_type is PreparedTrialExecution:
-                        prepared_task = name, value_type, False
+                        prepared_task = name, get_args(value_type)[0]
                     if port.objective is not None and (prepared_task is None or prepared_task[1] is not PreparedTrialExecution):
                         raise TypeError("an Objective requires a prepared Task")
                     if isinstance(port.objective, ObjectiveWhen) and port.objective.parameter not in model.model_fields:
@@ -204,7 +202,7 @@ class OperationRegistry:
                 if isinstance(port.takes, WholeDimensions) and port.takes.parameter not in model.model_fields:
                     raise TypeError(f"dimensions parameter {port.takes.parameter!r} is missing from params")
             if isinstance(port, TaskPort) and (port.seed_parameter is not None or port.seed_input is not None):
-                if prepared_task is None or prepared_task[0] != name or not prepared_task[2]:
+                if prepared_task is None or prepared_task[0] != name:
                     raise TypeError("a sampling seed requires a sampled Task input")
                 if port.seed_parameter is not None:
                     if port.seed_input is not None:
@@ -219,7 +217,7 @@ class OperationRegistry:
             if isinstance(carried, TaskPort):
                 if output.member_dimension not in output.port.dimensions:
                     raise TypeError("a carried Task requires a member dimension in the output port")
-                if prepared_task is None or prepared_task[0] != output.carries or not prepared_task[2]:
+                if prepared_task is None or prepared_task[0] != output.carries:
                     raise TypeError("a carried Task requires a sampled Task argument")
             elif not isinstance(carried, DatasetInputPort):
                 raise TypeError(f"output carries {output.carries!r}, which is not a Task or dataset input")

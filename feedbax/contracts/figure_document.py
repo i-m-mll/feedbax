@@ -429,6 +429,8 @@ class FigureBindingError(ValueError):
 def validate_figure_bindings(
     figure: FigureDocument,
     schemas: Mapping[str, DatasetDescriptor | DatasetPort],
+    *,
+    binding_labels: Mapping[str, Mapping[str, str]] | None = None,
 ) -> None:
     """Check the declared fields without opening any numerical tensors."""
     missing = set(figure.data) - schemas.keys()
@@ -438,6 +440,9 @@ def validate_figure_bindings(
         path = f"layers.{layer.name}"
         schema = schemas[layer.role]
         coords = schema.coords if isinstance(schema, DatasetDescriptor) else schema.coordinates
+        if binding_labels is not None and (labels := binding_labels.get(layer.role)):
+            coords = {name: field.model_copy(update={"label": labels[name]}) if name in labels else field
+                      for name, field in coords.items()}
         sizes = schema.dimensions if isinstance(schema, DatasetDescriptor) else dict.fromkeys(schema.singleton_dimensions, 1)
         fields = schema.variables | coords
         if MEMBER in layer.group and (member := coords.get(MEMBER)) is not None:

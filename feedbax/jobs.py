@@ -945,8 +945,11 @@ class JobService(PlanJobReader):
         row: PlannedRow, node: PlannedRun | PlannedElement, items: Mapping[str, AdmissionItem],
     ) -> AdmissionItem:
         from feedbax.host.light_jobs import AdmittedDeclaration, LightDelivery, validate_light_request
+        from feedbax.contracts.figure_document import FigureDocument
         from feedbax.contracts.model_input import decode_document_input
+        from feedbax.contracts.request_specs import RenderRequestSpec
         from feedbax.persistence.effective_success import store_document_inputs, store_request
+        from feedbax.planner.figure_names import figure_binding_labels
 
         if isinstance(row, (PlannedRun, PlannedAnalyzeRun)) and row.requires:
             raise ValueError("/requires: unresolved capabilities.")
@@ -989,10 +992,16 @@ class JobService(PlanJobReader):
         data = _plan_run_data(name, plan, row)
         if isinstance(node, PlannedElement):
             data["label"] = f"{data['label']} · {node.label or node.key.name}"
+        binding_labels = (
+            figure_binding_labels(plan.row, node)
+            if isinstance(node, PlannedElement) and isinstance(decoded.spec, RenderRequestSpec)
+            and isinstance(decoded.spec.document, FigureDocument) else {}
+        )
         store_document_inputs(store, decoded.inputs, plan.documents.__getitem__)
         payload = LightDelivery(
             project_id=project, manifest_root=Path(store.root), request=store_request(store, encoded), excluded=excluded,
             declaration=AdmittedDeclaration.of(operation) if operation is not None else None,
+            figure_binding_labels=binding_labels,
         )
         profile = self._light_worker
         slot = "light"
