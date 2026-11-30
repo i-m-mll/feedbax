@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Annotated
 
 import jax.numpy as jnp
 import numpy as np
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from feedbax.analysis.fp_finder import FixedPointFinder, fp_adam_optimizer
-from feedbax.analysis.operation_inputs import SampledTask
+from feedbax.analysis.operation_inputs import OperationParametersInvalid, SampledTask, dataset_port
 from feedbax.analysis.operations import DatasetOutput, operation
-from feedbax.contracts.base import StrictModel
+from feedbax.contracts.base import StrictModel, ValidationFailure
 from feedbax.contracts.dataset import FieldDescriptor, REPLICATE_DIM, replica_coordinate
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort, JaxOperation, ModelPort, TaskPort, carried_coordinates
 from feedbax.contracts.retained_state import STATE_FIELD, state_component_indices, state_field_descriptor
@@ -47,7 +48,7 @@ _PCA = DatasetPort(
         for name, field in rollout_coordinates(None).items()
         if name in ("condition", "trial", "state_time")
     } | {
-        "replicate": replica_coordinate().model_copy(update={"dtype": "text"}),
+        "replicate": replica_coordinate(),
         **{axis: rollout_coordinates(axis)[axis] for axis in ("checkpoint", "update")},
         "component": FieldDescriptor(dims=("component",), dtype="int", label="Component"),
         "hidden_unit": FieldDescriptor(dims=("hidden_unit",), label="Hidden unit"),
@@ -87,6 +88,28 @@ def _pca_state_problem(name: str, field: FieldDescriptor | None) -> str | None:
     return "Choose a dimensionless vector Model state over recorded trial time."
 
 
+def _pca_port(
+    inputs: Mapping[str, DatasetPort], params: BaseModel,
+) -> DatasetPort | tuple[ValidationFailure, ...]:
+    assert isinstance(params, HiddenStatePCAParameters)
+    source = inputs["states"]
+    field = source.variables.get(params.state)
+    if (problem := _pca_state_problem(params.state, field)) is not None:
+        return (ValidationFailure(("state",), problem, "value_error"),)
+    assert field is not None
+    *axes, unit = field.dims
+    coordinate = source.coordinates.get(unit)
+    if coordinate is None or coordinate.dims != (unit,) or coordinate.dtype is None:
+        return (ValidationFailure(("state",), "Choose a state with a typed unit coordinate.", "value_error"),)
+    return _PCA.for_dimensions(axes).model_copy(update={
+        "coordinates": carried_coordinates(source.coordinates, axes) | {
+            "component": _PCA.coordinates["component"],
+            "hidden_unit": coordinate.model_copy(update={"dims": ("hidden_unit",), "label": coordinate.label or "Hidden unit"}),
+        },
+        "singleton_dimensions": tuple(dim for dim in source.singleton_dimensions if dim in axes),
+    })
+
+
 @operation(
     settings=HiddenStatePCAParameters, label="Hidden-state PCA", numerical=_CPU,
     variable_refusals={"state": _pca_state_problem},
@@ -94,14 +117,17 @@ def _pca_state_problem(name: str, field: FieldDescriptor | None) -> str | None:
 def hidden_state_pca(
     states: Annotated[Dataset, _PCA_INPUT],
     params: HiddenStatePCAParameters,
-) -> Annotated[Dataset, DatasetOutput("pca", _PCA, label="Hidden-state PCA", carries="states")]:
+) -> Annotated[Dataset, DatasetOutput(
+    "pca", _PCA, label="Hidden-state PCA", carries="states", resolve=_pca_port, resolved_dtypes=frozenset({"hidden_unit"}),
+)]:
     """Fit one basis on a saved rollout and project every retained trial into the same axes."""
-    descriptor = states.descriptor
-    field = descriptor.variables.get(params.state)
-    if (problem := _pca_state_problem(params.state, field)) is not None:
-        raise ValueError(problem)
+    field = states.descriptor.variables.get(params.state)
+    source = dataset_port(states, selected=(params.state,))
+    port = _pca_port({"states": source}, params)
+    if isinstance(port, tuple):
+        raise OperationParametersInvalid(port)
     assert field is not None
-    *axes, unit = field.dims
+    unit = field.dims[-1]
     values = jnp.asarray(states.data(params.state))
     fitted = fit_pca_samples(
         values.reshape((-1, values.shape[-1])),
@@ -109,7 +135,6 @@ def hidden_state_pca(
         centering=params.centering,
         normalization=params.normalization,
     )
-    port = _PCA.for_dimensions(descriptor.dimensions)
     arrays = {
         "basis": fitted.basis,
         "mean": fitted.mean,
@@ -120,10 +145,12 @@ def hidden_state_pca(
     }
     coordinates = {
         name: Variable.from_field(states.data(name), coordinate, coordinate.dims)
-        for name, coordinate in carried_coordinates(descriptor.coords, axes).items()
+        for name, coordinate in port.coordinates.items() if name not in ("component", "hidden_unit")
     }
-    coordinates["component"] = Variable(np.arange(1, params.n_components + 1), ("component",))
-    coordinates["hidden_unit"] = Variable(states.data(unit), ("hidden_unit",))
+    coordinates["component"] = Variable.from_field(
+        np.arange(1, params.n_components + 1), port.coordinates["component"], ("component",),
+    )
+    coordinates["hidden_unit"] = Variable.from_field(states.data(unit), port.coordinates["hidden_unit"], ("hidden_unit",))
     return Dataset.from_arrays(
         {name: Variable.from_field(arrays[name], out, out.dims) for name, out in port.variables.items()},
         coords=coordinates,
