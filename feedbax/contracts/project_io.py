@@ -23,7 +23,7 @@ from feedbax._secure_fs import (
 )
 from feedbax.contracts._authoring_inputs import AuthoringInputs
 from feedbax.contracts.authored_arrays import check_authored_array_budget
-from feedbax.contracts.base import StrictModel, sha256_bytes
+from feedbax.contracts.base import StrictModel, diagnostic_detail, sha256_bytes
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.project import DOCUMENT, Document, Payload, Project, Step
 from feedbax.contracts.project_inputs import NonemptyText, ProjectName
@@ -150,7 +150,7 @@ def _parse[Model](model: type[Model] | TypeAdapter[Model], data: bytes, source: 
     try:
         return _validate(model, strict_json_loads(data, ref=str(source)))
     except (ValueError, RecursionError) as error:
-        raise ProjectReadError(source, str(error)) from error
+        raise ProjectReadError(source, diagnostic_detail(error)) from error
 
 
 def _directory_entries(directory: Path) -> list[Path]:
@@ -370,7 +370,7 @@ def parse_text_project_files(root: Path, files: Mapping[str, bytes]) -> TextProj
             ),
         )
     except ValidationError as error:
-        raise ProjectReadError(path, str(error)) from error
+        raise ProjectReadError(path, diagnostic_detail(error)) from error
     configuration = ProjectConfiguration(
         project=path.stem, store=manifest.store, settings=manifest.settings
     )

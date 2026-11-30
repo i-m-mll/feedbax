@@ -25,6 +25,7 @@ from feedbax._secure_fs import (
 )
 from feedbax.checkpoint_coordinates import finite_coordinates
 from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
+from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import AttemptProvenance
 from feedbax.contracts.dataset import REPLICATE_DIM, DatasetProductRef
@@ -808,7 +809,7 @@ class JobService(PlanJobReader):
                         store, registries=self.registries,
                     )
                 except (ValueError, KeyError) as error:
-                    items[name] = _rejected(name, str(error))
+                    items[name] = _rejected(name, diagnostic_detail(error))
                     continue
                 catalog = checkpoint_catalog
                 requested = current_catalogs.get(run.request_id)
@@ -985,9 +986,7 @@ class JobService(PlanJobReader):
     ) -> AdmissionItem:
         from feedbax.host.light_jobs import AdmittedDeclaration, LightDelivery, validate_light_request
         from feedbax.contracts.model_input import decode_document_input
-        from feedbax.contracts.request_specs import ReportRequestSpec
         from feedbax.persistence.effective_success import SuccessView, store_document_inputs, store_request
-        from feedbax.planner.figure_names import figure_task_names
 
         if isinstance(row, (PlannedRun, PlannedAnalyzeRun)) and row.requires:
             raise ValueError("/requires: unresolved capabilities.")
@@ -1036,16 +1035,7 @@ class JobService(PlanJobReader):
         if isinstance(node, PlannedElement):
             data["label"] = f"{data['label']} · {node.label or node.key.name}"
         store_document_inputs(store, decoded.inputs, plan.documents.__getitem__)
-        report_figure_names = {}
-        if isinstance(decoded.spec, ReportRequestSpec):
-            elements = plan.elements
-            report_figure_names = {
-                role: figure_task_names(plan, (elements[element],))
-                for role, (binding,) in planned_input_groups(node).items()
-                if (element := binding.element) is not None
-            }
         payload = LightDelivery(
-            report_figure_names=report_figure_names,
             project_id=project, manifest_root=Path(store.root), request=store_request(store, encoded), excluded=excluded,
             retained=retained,
             declaration=AdmittedDeclaration.of(operation) if operation is not None else None,
@@ -1280,7 +1270,7 @@ class JobService(PlanJobReader):
         try:
             _evaluation_replicates(view.store, result.states)
         except (OSError, ValueError) as error:
-            raise JobConflict(str(error)) from error
+            raise JobConflict(diagnostic_detail(error)) from error
         return EvaluationResult(
             view.store.root, job["id"], job["request"], result.receipt, manifest_object=result.manifest_object,
             subject_input=result.subject_input,
