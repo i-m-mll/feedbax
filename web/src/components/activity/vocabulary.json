@@ -662,6 +662,7 @@
   },
   "format": {
     "readOnly": "Read-only",
+    "showOn": "Show on {name}",
     "readOnlyIn": "Read-only · edited in {step}",
     "structureReadOnly": "Structure read-only",
     "structureReadOnlyIn": "Structure read-only · edited in {step}",
