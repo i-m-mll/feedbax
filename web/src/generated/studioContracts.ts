@@ -206,8 +206,29 @@ export interface StudioJobEventHistory {
   events: StudioJobEvent[];
 }
 
+export interface StudioTrainMetricReduction {
+  count: number;
+  mean: number;
+  min: number;
+  max: number;
+  last: number;
+}
+
+export interface StudioTrainMetricReading {
+  path: string[];
+  label: string;
+  reduction: StudioTrainMetricReduction | Array<StudioTrainMetricReduction | null> | null;
+}
+
+export interface StudioTrainMetricInterval {
+  start_exclusive: number;
+  end_inclusive: number;
+  series: StudioTrainMetricReading[];
+}
+
 export interface StudioTrainMetricSeries {
   path: string[];
+  label: string;
   mean: Array<TrainMetricValue>;
   min: Array<TrainMetricValue>;
   max: Array<TrainMetricValue>;
@@ -7283,10 +7304,43 @@ export const StudioJobEventHistorySchema: z.ZodType<StudioJobEventHistory> = z.l
     .strict()
 ) as unknown as z.ZodType<StudioJobEventHistory>;
 
+export const StudioTrainMetricReductionSchema: z.ZodType<StudioTrainMetricReduction> = z.lazy(() =>
+  z
+    .object({
+      "count": z.number().int().safe().gt(0),
+      "mean": z.number().finite(),
+      "min": z.number().finite(),
+      "max": z.number().finite(),
+      "last": z.number().finite(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioTrainMetricReduction>;
+
+export const StudioTrainMetricReadingSchema: z.ZodType<StudioTrainMetricReading> = z.lazy(() =>
+  z
+    .object({
+      "path": z.array(z.string()).min(1),
+      "label": z.string(),
+      "reduction": z.union([StudioTrainMetricReductionSchema, z.array(StudioTrainMetricReductionSchema.nullable()), z.null()]),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioTrainMetricReading>;
+
+export const StudioTrainMetricIntervalSchema: z.ZodType<StudioTrainMetricInterval> = z.lazy(() =>
+  z
+    .object({
+      "start_exclusive": z.number().int().safe().gte(0),
+      "end_inclusive": z.number().int().safe().gt(0),
+      "series": z.array(StudioTrainMetricReadingSchema),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioTrainMetricInterval>;
+
 export const StudioTrainMetricSeriesSchema: z.ZodType<StudioTrainMetricSeries> = z.lazy(() =>
   z
     .object({
       "path": z.array(z.string()).min(1),
+      "label": z.string(),
       "mean": z.array(trainMetricValueSchema),
       "min": z.array(trainMetricValueSchema),
       "max": z.array(trainMetricValueSchema),
@@ -16708,6 +16762,9 @@ export const contractSchemas = {
   StudioEventWatermark: StudioEventWatermarkSchema,
   StudioJobEvent: StudioJobEventSchema,
   StudioJobEventHistory: StudioJobEventHistorySchema,
+  StudioTrainMetricReduction: StudioTrainMetricReductionSchema,
+  StudioTrainMetricReading: StudioTrainMetricReadingSchema,
+  StudioTrainMetricInterval: StudioTrainMetricIntervalSchema,
   StudioTrainMetricSeries: StudioTrainMetricSeriesSchema,
   StudioTrainMetricHistory: StudioTrainMetricHistorySchema,
   StudioJobResumeRequest: StudioJobResumeRequestSchema,
@@ -16931,6 +16988,9 @@ export interface ContractTypeMap {
   StudioEventWatermark: StudioEventWatermark;
   StudioJobEvent: StudioJobEvent;
   StudioJobEventHistory: StudioJobEventHistory;
+  StudioTrainMetricReduction: StudioTrainMetricReduction;
+  StudioTrainMetricReading: StudioTrainMetricReading;
+  StudioTrainMetricInterval: StudioTrainMetricInterval;
   StudioTrainMetricSeries: StudioTrainMetricSeries;
   StudioTrainMetricHistory: StudioTrainMetricHistory;
   StudioJobResumeRequest: StudioJobResumeRequest;

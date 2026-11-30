@@ -36,7 +36,7 @@ from feedbax.persistence.store_sync import sync_store
 from feedbax.persistence.train_metrics import manifest_metric_history, metric_segments, read_final_train_metrics, read_metric_prefix, train_metrics_ref
 from feedbax.application.composition import load_application
 from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput, StoredTrainBinding, verify_training_request_binding
-from feedbax.persistence.evidence import evidence_objects
+from feedbax.persistence.evidence import receipt_evidence_objects
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.managed_train_fixture import managed_stored_train_payload
@@ -400,7 +400,7 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
     assert packet_ref is not None
     packet = read_store_closure_ref(packet_ref)
     expected = (
-        success.ref, request.object, *request.documents, *evidence_objects(store, success.receipt.trace),
+        success.ref, request.object, *request.documents, *receipt_evidence_objects(store, success.receipt),
         model.tree.descriptor, *(member.object for member in tree.files),
     )
     transferred = ReceiptClosure(destination).walk(packet)

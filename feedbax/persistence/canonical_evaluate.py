@@ -33,7 +33,7 @@ from feedbax.contracts.model_input import (
     document_input_object, read_document_input,
 )
 from feedbax.contracts.model_origin import ModelProductKey, SynthesizedModelOrigin
-from feedbax.contracts.objective_document import ObjectiveDocument
+from feedbax.contracts.objective_document import ObjectiveDocument, objective_term_labels
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_identity import DecodedRequest, decode_request
 from feedbax.contracts.request_refs import (
@@ -831,7 +831,7 @@ def _objective_points(
     coverage_paths = {
         key.removeprefix(coverage_prefix) for key in dataset.descriptor.variables if key.startswith(coverage_prefix + "/")
     }
-    labels = {pointer((term.report_key,)): term.name or term.report_key for term in objective.terms if term.enabled}
+    labels = {pointer((key,)): label for key, label in objective_term_labels(objective).items()}
     if paths != coverage_paths or paths != labels.keys():
         raise ValueError("Evaluate objective terms and coverage differ from the authored Objective.")
     terms: list[list[StudioEvaluationObjectiveTerm]] = [[] for _ in checkpoints]

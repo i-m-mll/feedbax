@@ -2092,7 +2092,7 @@ def _encode_row(
                 raise _PayloadProblems.unknown("method", error) from error
             try:
                 spec, method, settings = normalize_train_method(spec, training_methods)
-                metric_names = method.metric_names(spec)
+                metric_names = method.metric_names
             except ValidationError as error:
                 model = training_methods.resolve(spec.method).settings_model
                 raise _PayloadProblems(tuple(

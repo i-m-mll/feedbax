@@ -150,7 +150,7 @@ def test_recorded_relation_uses_the_drawn_anchor_and_computed_point(project, tmp
     prepared = _prepare_initial_rollout(refs, params, registry=load_application().bundle, store=store)
     result = _rollouts(
         prepared, params, lambda: False, update_axis=None,
-        computation=EvaluationComputation(store), executables=RolloutExecutables(),
+        computation=EvaluationComputation(), executables=RolloutExecutables(),
     )
     assert result is not None
     saved = publish_dataset(store, result[0])

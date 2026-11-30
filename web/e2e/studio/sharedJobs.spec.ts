@@ -8,6 +8,7 @@ import type {
 } from '../../src/generated/studioContracts';
 import { observeJobStreams } from './observeJobStreams';
 import { fixture, mapStep, openResultsSlot, runName, seedManagedProject } from './fixtures/canonicalTrain';
+import { metricPlot } from './fixtures/metricPlot';
 
 const rates = ['0.0003', '0.0004', '0.0005', '0.0006', '0.0007', '0.0008'];
 
@@ -102,7 +103,7 @@ test('shares live Jobs across windows and observes the four-slot queue', { tag: 
     }
     await row(second, first).getByRole('button', { name: runName(rowLabel(first)) }).click();
     await openResultsSlot(second);
-    await expect(second.getByRole('img', { name: 'Metric train_loss', exact: true }).locator('path[data-attempt]').first()).toBeAttached();
+    await expect(metricPlot(second, 'train_loss').getByRole('img').locator('path[data-attempt]').first()).toBeAttached();
 
     await page.reload();
     const activity = page.getByRole('region', { name: 'Activity', exact: true });

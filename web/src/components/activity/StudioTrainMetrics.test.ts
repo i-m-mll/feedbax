@@ -22,7 +22,7 @@ it('keeps loss intervals and held-out objectives across repeated checkpoint resu
       completed_updates: end, metrics: { train_loss: last },
       metric_interval: {
         start_exclusive: start, end_inclusive: end,
-        metrics: { train_loss: { count: end - start, mean, last, min: last, max: 2 * mean - last } },
+        series: [{ path: ['train_loss'], label: 'Fixture loss', reduction: { count: end - start, mean, last, min: last, max: 2 * mean - last } }],
       },
     });
   }
@@ -80,10 +80,13 @@ it('reads every metric a method names, a vector metric as one series per element
     events.push({
       cursor: events.length + 1, kind: 'progress', project_id: 'project', request_id: 'train', job_id: attempt.job_id,
       data: {
-        completed_updates: end, metrics: { price: end, losses: [end, -end], note: 'text' },
+        completed_updates: end, metrics: { price: end, losses: [end, -end] },
         metric_interval: {
           start_exclusive: start, end_inclusive: end,
-          metrics: { price: reduction(end), losses: [reduction(end), reduction(-end)], note: null },
+          series: [
+            { path: ['price'], label: 'Fixture price', reduction: reduction(end) },
+            { path: ['losses'], label: 'Fixture losses', reduction: [reduction(end), reduction(-end)] },
+          ],
         },
       },
     });
@@ -107,13 +110,13 @@ it('plots a retained attempt and the live attempt it resumes from as one metric'
       completed_updates: end, metrics: {},
       ...start !== null && { metric_interval: {
         start_exclusive: start, end_inclusive: end,
-        metrics: { terms: { effort: { count: end - start, mean: 9, min: 8, max: 10, last: 8 } } },
+        series: [{ path: ['terms', 'effort'], label: 'Fixture effort', reduction: { count: end - start, mean: 9, min: 8, max: 10, last: 8 } }],
       } },
     },
   }));
   const retained = new Map([['latest', {
     job_id: 'latest', start_exclusive: 2, ends: [3, 5],
-    metrics: [{ path: ['terms', 'effort'], mean: [3, 4.5], min: [3, 4], max: [3, 5], final: 5 }],
+    metrics: [{ path: ['terms', 'effort'], label: 'Fixture effort', mean: [3, 4.5], min: [3, 4], max: [3, 5], final: 5 }],
   }]]);
 
   const { metrics } = studioRunHistory(latest, [first, latest], events, retained);
@@ -134,16 +137,16 @@ it('maps the shared interval reply to one reading per interval and element', () 
   expect(metrics.map(({ path, vector, points }) => [path, vector, points.map(({ start, end, elements }) => [start, end,
     elements.map((reading) => reading && [reading.value, reading.interval?.count, reading.interval?.min, reading.interval?.max, reading.last])])]))
     .toEqual([
-      [['count'], false, [
-        [5, 8, [[4, 3, 2, 6, undefined]]], [8, 10, [[1.5, 2, 1, 2, undefined]]], [10, 11, [[12, 1, 12, 12, 12]]],
+      [['loss'], false, [
+        [5, 8, [[2.2, 3, 1.1, 3.3, undefined]]], [8, 10, [[6.6, 2, 5.5, 7.7, undefined]]], [10, 11, [null]],
       ]],
       [['diagnostic', 'signal.with.dot'], true, [
         [5, 8, [[2, 3, 1, 3, undefined], null]],
         [8, 10, [[0, 2, -2, 2, undefined], [6, 2, 4, 8, undefined]]],
         [10, 11, [[9, 1, 9, 9, 9], null]],
       ]],
-      [['loss'], false, [
-        [5, 8, [[2.2, 3, 1.1, 3.3, undefined]]], [8, 10, [[6.6, 2, 5.5, 7.7, undefined]]], [10, 11, [null]],
+      [['count'], false, [
+        [5, 8, [[4, 3, 2, 6, undefined]]], [8, 10, [[1.5, 2, 1, 2, undefined]]], [10, 11, [[12, 1, 12, 12, 12]]],
       ]],
     ]);
 });

@@ -178,8 +178,15 @@ def require_text(value, field: str) -> str:
     return value
 
 
+def _uses_managed_store(launch: dict) -> bool:
+    return (
+        launch["warm_entrypoint"] in MANAGED_ENTRYPOINTS
+        or launch["payload"].get("canonical_request") is not None
+    )
+
+
 def _managed_store_id(launch: dict, *, initialize: bool = False) -> str | None:
-    if launch["warm_entrypoint"] not in MANAGED_ENTRYPOINTS:
+    if not _uses_managed_store(launch):
         return None
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 
@@ -299,7 +306,7 @@ class Store:
     def _require_completion_store(self, row: sqlite3.Row, root: str | Path) -> None:
         expected = row["store_id"]
         if expected is None:
-            if json.loads(row["launch"])["warm_entrypoint"] in MANAGED_ENTRYPOINTS:
+            if _uses_managed_store(json.loads(row["launch"])):
                 raise CompletionFileError("The Host job has no authenticated Store identity.")
             return
         try:
@@ -974,7 +981,7 @@ class Store:
                 self._validate_job(job)
                 try:
                     store_id = _managed_store_id(job["launch"], initialize=True)
-                    if store_id is None and job["launch"]["warm_entrypoint"] in MANAGED_ENTRYPOINTS:
+                    if store_id is None and _uses_managed_store(job["launch"]):
                         raise ValueError("The bound Store has no identity.")
                 except (OSError, ValueError) as error:
                     raise HostError("invalid_request", str(error)) from error
@@ -1364,6 +1371,10 @@ class Store:
             raise HostError("invalid_request", "An authored Train Plan requires canonical admission.")
         project = require_text(record["project"], "project")
         root = require_text(command.get("store"), "store")
+        try:
+            store_id = self._success_view(root).store.read_store_id()
+        except (OSError, ValueError) as error:
+            raise HostError("invalid_request", "The authored Train Plan Store cannot be authenticated.") from error
         current = plan["requests"]
         if not isinstance(current, dict) or not all(
             isinstance(key, str) and isinstance(value, str) and TRAIN_REQUEST_ID.fullmatch(value)
@@ -1372,13 +1383,21 @@ class Store:
             raise HostError("invalid_request", "Invalid authored Train Plan request map.")
         for item, job in trains:
             payload = json.loads(job["launch"])["payload"]
+            launch_root = payload.get("manifest_root")
             if (
-                (job["project"], job["request"]) != (project, current.get(item["run_key"]))
-                or json.loads(job["data"]).get("manifest_root") != root
+                store_id is None or job["store_id"] != store_id
+                or job["request"] != current.get(item["run_key"])
+                or (payload.get("project_id"), payload.get("request_id")) != (job["project"], job["request"])
+                or not isinstance(launch_root, str) or json.loads(job["data"]).get("manifest_root") != launch_root
                 or payload.get("canonical_request") is None
-                or payload.get("manifest_root") != root
+                or (item["disposition"] != "attached" and (job["project"], launch_root) != (project, root))
             ):
                 raise HostError("invalid_request", "Admitted Train does not match the authored Plan.")
+            if launch_root != root:
+                try:
+                    self._require_completion_store(job, launch_root)
+                except CompletionFileError as error:
+                    raise HostError("invalid_request", "Admitted Train does not match the authored Plan.") from error
         key = plan_ref_key(project, root)
         previous = self.record_get(key)
         requests = {row["request_id"] for row in previous["rows"].values()} if previous else set()

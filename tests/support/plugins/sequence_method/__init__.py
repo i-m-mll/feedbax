@@ -1,11 +1,15 @@
-"""A Train method whose settings hold a number sequence inside a nested setting, which tests install as a plugin."""
+"""A Train method whose settings hold a number sequence inside a nested setting, which tests install as a plugin.
+
+It reports a ``spread`` it does not declare, which Studio states as a Problem and does not chart.
+"""
 
 from typing import Annotated
 
+import jax.numpy as jnp
 from pydantic import Field
 
 from feedbax.contracts.base import StrictModel
-from feedbax.training.methods import TrainingState, training_method
+from feedbax.training.methods import Metric, TrainingState, training_method
 
 
 class PriceSettings(StrictModel):
@@ -20,6 +24,9 @@ def _start(_settings: SequenceSettings, graph, _key):
     return TrainingState(graph, None)
 
 
-@training_method(settings=SequenceSettings, init=_start, label="Sequence prices")
-def priced(state, _context):
-    return state, {}
+@training_method(
+    settings=SequenceSettings, init=_start, label="Sequence prices", metrics=(Metric("price", "Price"),),
+)
+def priced(state, context):
+    knots = jnp.asarray(context.settings.prices.knots)
+    return state, {"price": knots.mean(), "spread": knots.max() - knots.min()}

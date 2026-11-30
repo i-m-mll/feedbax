@@ -1,7 +1,7 @@
 import { expect, test } from './fixtures/studio';
 import { type Locator } from '@playwright/test';
 import { fixture, mapStep, openResultsSlot, seedManagedProject } from './fixtures/canonicalTrain';
-import { pointedIntervals } from './fixtures/metricPlot';
+import { pointedIntervals, metricPlot } from './fixtures/metricPlot';
 import { formatMetric } from '../../src/components/activity/studioPlot';
 import type { StudioJobEventHistory, StudioJobSubmission, StudioTrainMetricHistory } from '../../src/generated/studioContracts';
 
@@ -53,7 +53,7 @@ test('a completed Train plots one point per update it retained', { tag: '@round'
   await table.getByRole('button').first().click();
   await openResultsSlot(page);
   const results = page.getByRole('tabpanel', { name: 'Results', exact: true });
-  const loss = results.getByRole('img', { name: 'Metric train_loss', exact: true });
+  const loss = metricPlot(results, 'train_loss').getByRole('img');
   await expect.poll(() => plottedUpdates(loss)).toEqual([1, 2, 3]);
 
   await results.getByRole('button', { name: 'Current Result', exact: true }).click();
