@@ -112,7 +112,7 @@ from feedbax.contracts.rollout import (
 )
 from feedbax.contracts.retained_state import RetainedStateField
 from feedbax.contracts.rollout_dataset import (
-    common_rollout_port, rollout_dataset_port, rollout_leading, rollout_update_axis, trial_variable_key,
+    common_rollout_port, rollout_dataset_port, rollout_leading, rollout_update_axis,
 )
 from feedbax.contracts.project_sweep import (
     CHECKPOINT_RULE_TARGET,
@@ -5266,7 +5266,7 @@ class _Compiler:
             )
             return {
                 dimension: FieldDescriptor(dims=(dimension,), dtype="text", inline_values=members),
-                **{trial_variable_key(name): field for name, field in fields.items()},
+                **fields,
             }, names
 
         def display_model(role: str, display: ModelDocument) -> ModelDocument:

@@ -59,11 +59,19 @@ class SetInterventionKey(StrictModel):
         return canonical_json_v2_bytes(self.model_dump(mode="json")).decode("utf-8")
 
 
+class SetMemberCoordinates(ValueRecord):
+    """Stable entry and index values of a generated listed member."""
+
+    entry: str
+    family: dict[str, str | LiteralValue]
+
+
 class SetVariableChoices(ValueRecord):
     """Entry identities indexed by the variable's recorded integer or Boolean value."""
 
     set: str
     entries: tuple[str | None, ...]
+    members: dict[str, SetMemberCoordinates] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
 
 class Marker(ValueRecord):
