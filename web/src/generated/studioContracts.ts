@@ -2268,37 +2268,81 @@ export interface SceneMuscleGeometry {
 
 export interface ScenePlanarGeometry {
   kind: "planar";
-  address: ModelAddress;
-  name: string;
   links: SceneLinkGeometry[];
   muscles: SceneMuscleGeometry[];
 }
 
 export interface ScenePointGeometry {
   kind: "point";
-  address: ModelAddress;
-  name: string;
   point: ModelAddress;
   position: [number, number];
 }
 
+export interface SceneGeometryElement {
+  address: ModelAddress;
+  name: string;
+}
+
+export interface SceneRecordedElement {
+  address: ModelAddress;
+  name: string;
+  diagnostic?: DomainDiagnostic | null;
+}
+
+export interface SceneRestRequest {
+  kind: "rest";
+}
+
+export interface ScenePlannedRequest {
+  kind: "planned";
+  run: StudioSavedTrainKey;
+  trial: string;
+  selection: "nominal" | "sampled" | "evaluate";
+  seed?: number;
+}
+
+export interface SceneRecordedRequest {
+  kind: "recorded";
+  result: string;
+  poses: Record<string, JsonValue>[];
+  initial_pose?: Record<string, JsonValue> | null;
+}
+
+export interface SceneRest {
+  kind: "rest";
+  elements: SceneGeometryElement[];
+  frame: StudioSceneGeometryFrame;
+}
+
+export interface ScenePlanned {
+  kind: "planned";
+  elements: SceneGeometryElement[];
+  frame: StudioSceneGeometryFrame;
+}
+
+export interface SceneRecorded {
+  kind: "recorded";
+  elements: SceneRecordedElement[];
+  frames: StudioSceneGeometryFrame[];
+  initial?: StudioSceneGeometryFrame | null;
+}
+
 export interface StudioSceneGeometryFrame {
-  mechanisms: Array<ScenePointGeometry | ScenePlanarGeometry>;
-  diagnostics: DomainDiagnostic[];
+  geometry: Record<string, ScenePointGeometry | ScenePlanarGeometry>;
   anchors?: SceneAnchorGeometry[];
 }
 
 export interface StudioSceneGeometryRequest {
   revision: string;
   document_id: string;
-  poses?: Record<string, JsonValue>[] | null;
+  draw: SceneRestRequest | ScenePlannedRequest | SceneRecordedRequest;
 }
 
 export interface StudioSceneGeometryResponse {
   revision: string;
   document_id: string;
   project_id: string;
-  frames: StudioSceneGeometryFrame[];
+  drawn: SceneRest | ScenePlanned | SceneRecorded;
 }
 
 export interface DomainRegistryPayload {
@@ -6380,6 +6424,7 @@ export type TaskDocument = {
   "fixed_steps"?: number | null;
   "validation_trials"?: Array<ValidationTrialV2>;
   "validation_set_axes"?: Array<string>;
+  "validation_trial_keys"?: ValidationTrialKeys | null;
 };
 
 export type TaskDocumentReference_DocumentReference_ = {
@@ -6486,6 +6531,11 @@ export type ValidationPlacement = {
   "location": "live" | "ordinary";
   "reason": "within_budget" | "late" | "unqualified" | "unmeasured" | "over_budget" | "driver_occupied";
   "predicted_update_fraction"?: number | null;
+};
+
+export type ValidationTrialKeys = {
+  "identity": "base_id";
+  "entry_variables"?: Array<string>;
 };
 
 export type ValidationTrialV2 = {
@@ -6608,6 +6658,15 @@ export type feedbax__contracts__task_structure__RenameMember = {
   "id": string;
   "name": string;
 };
+
+export const rolloutRetention = {
+  "title": "Retain",
+  "default": "raw_states",
+  "choices": {
+    "observations": "Outputs",
+    "raw_states": "States"
+  }
+} as const;
 
 export const acausalReportDefaults = {
   "AcausalGraphSpec": {
@@ -10969,8 +11028,6 @@ export const ScenePlanarGeometrySchema: z.ZodType<ScenePlanarGeometry> = z.lazy(
   z
     .object({
       "kind": z.literal("planar"),
-      "address": ModelAddressSchema,
-      "name": z.string(),
       "links": z.array(SceneLinkGeometrySchema).min(1),
       "muscles": z.array(SceneMuscleGeometrySchema),
     })
@@ -10981,19 +11038,97 @@ export const ScenePointGeometrySchema: z.ZodType<ScenePointGeometry> = z.lazy(()
   z
     .object({
       "kind": z.literal("point"),
-      "address": ModelAddressSchema,
-      "name": z.string(),
       "point": ModelAddressSchema,
       "position": z.tuple([z.number().finite(), z.number().finite()]),
     })
     .strict()
 ) as unknown as z.ZodType<ScenePointGeometry>;
 
+export const SceneGeometryElementSchema: z.ZodType<SceneGeometryElement> = z.lazy(() =>
+  z
+    .object({
+      "address": ModelAddressSchema,
+      "name": z.string(),
+    })
+    .strict()
+) as unknown as z.ZodType<SceneGeometryElement>;
+
+export const SceneRecordedElementSchema: z.ZodType<SceneRecordedElement> = z.lazy(() =>
+  z
+    .object({
+      "address": ModelAddressSchema,
+      "name": z.string(),
+      "diagnostic": DomainDiagnosticSchema.nullable().optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<SceneRecordedElement>;
+
+export const SceneRestRequestSchema: z.ZodType<SceneRestRequest> = z.lazy(() =>
+  z
+    .object({
+      "kind": z.literal("rest"),
+    })
+    .strict()
+) as unknown as z.ZodType<SceneRestRequest>;
+
+export const ScenePlannedRequestSchema: z.ZodType<ScenePlannedRequest> = z.lazy(() =>
+  z
+    .object({
+      "kind": z.literal("planned"),
+      "run": StudioSavedTrainKeySchema,
+      "trial": z.string(),
+      "selection": z.union([z.literal("nominal"), z.literal("sampled"), z.literal("evaluate")]),
+      "seed": z.number().int().safe().gte(0).lt(4294967296).optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<ScenePlannedRequest>;
+
+export const SceneRecordedRequestSchema: z.ZodType<SceneRecordedRequest> = z.lazy(() =>
+  z
+    .object({
+      "kind": z.literal("recorded"),
+      "result": z.string().min(1),
+      "poses": z.array(z.record(z.string(), jsonValueSchema)).min(1),
+      "initial_pose": z.record(z.string(), jsonValueSchema).nullable().optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<SceneRecordedRequest>;
+
+export const SceneRestSchema: z.ZodType<SceneRest> = z.lazy(() =>
+  z
+    .object({
+      "kind": z.literal("rest"),
+      "elements": z.array(SceneGeometryElementSchema),
+      "frame": StudioSceneGeometryFrameSchema,
+    })
+    .strict()
+) as unknown as z.ZodType<SceneRest>;
+
+export const ScenePlannedSchema: z.ZodType<ScenePlanned> = z.lazy(() =>
+  z
+    .object({
+      "kind": z.literal("planned"),
+      "elements": z.array(SceneGeometryElementSchema),
+      "frame": StudioSceneGeometryFrameSchema,
+    })
+    .strict()
+) as unknown as z.ZodType<ScenePlanned>;
+
+export const SceneRecordedSchema: z.ZodType<SceneRecorded> = z.lazy(() =>
+  z
+    .object({
+      "kind": z.literal("recorded"),
+      "elements": z.array(SceneRecordedElementSchema),
+      "frames": z.array(StudioSceneGeometryFrameSchema).min(1),
+      "initial": StudioSceneGeometryFrameSchema.nullable().optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<SceneRecorded>;
+
 export const StudioSceneGeometryFrameSchema: z.ZodType<StudioSceneGeometryFrame> = z.lazy(() =>
   z
     .object({
-      "mechanisms": z.array(z.union([ScenePointGeometrySchema, ScenePlanarGeometrySchema])),
-      "diagnostics": z.array(DomainDiagnosticSchema),
+      "geometry": z.record(z.string(), z.union([ScenePointGeometrySchema, ScenePlanarGeometrySchema])),
       "anchors": z.array(SceneAnchorGeometrySchema).optional(),
     })
     .strict()
@@ -11004,7 +11139,7 @@ export const StudioSceneGeometryRequestSchema: z.ZodType<StudioSceneGeometryRequ
     .object({
       "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
       "document_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
-      "poses": z.array(z.record(z.string(), jsonValueSchema)).min(1).nullable().optional(),
+      "draw": z.union([SceneRestRequestSchema, ScenePlannedRequestSchema, SceneRecordedRequestSchema]),
     })
     .strict()
 ) as unknown as z.ZodType<StudioSceneGeometryRequest>;
@@ -11015,7 +11150,7 @@ export const StudioSceneGeometryResponseSchema: z.ZodType<StudioSceneGeometryRes
       "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
       "document_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
       "project_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
-      "frames": z.array(StudioSceneGeometryFrameSchema).min(1),
+      "drawn": z.union([SceneRestSchema, ScenePlannedSchema, SceneRecordedSchema]),
     })
     .strict()
 ) as unknown as z.ZodType<StudioSceneGeometryResponse>;
@@ -16645,6 +16780,7 @@ export const TaskDocumentSchema: z.ZodType<TaskDocument> = z.lazy(() =>
     "fixed_steps": z.union([z.number().int().safe().min(0), z.null()]).optional(),
     "validation_trials": z.array(ValidationTrialV2Schema).min(1).optional(),
     "validation_set_axes": z.array(z.string()).optional(),
+    "validation_trial_keys": z.union([ValidationTrialKeysSchema, z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<TaskDocument>;
 
@@ -16791,6 +16927,13 @@ export const ValidationPlacementSchema: z.ZodType<ValidationPlacement> = z.lazy(
     "predicted_update_fraction": z.union([z.number().finite(), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<ValidationPlacement>;
+
+export const ValidationTrialKeysSchema: z.ZodType<ValidationTrialKeys> = z.lazy(() =>
+  z.object({
+    "identity": z.literal("base_id"),
+    "entry_variables": z.array(z.string()).optional(),
+  }).strict()
+) as unknown as z.ZodType<ValidationTrialKeys>;
 
 export const ValidationTrialV2Schema: z.ZodType<ValidationTrialV2> = z.lazy(() =>
   z.object({
