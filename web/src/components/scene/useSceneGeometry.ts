@@ -15,15 +15,15 @@ const windowSize = 256;
 
 /**
  * The Model's mechanisms in each of `poses`, read in as few requests as the window allows, so that a trial's
- * playback reads its frames once and then draws each from what was read. `at(index)` is the pose at that index;
- * `undefined` when there is no Model or nothing to pose.
+ * playback reads its frames once and then draws each from what was read; without `poses`, the Model at rest, at index
+ * 0. A pose holds recorded values only: what it does not hold is not drawn. `at(index)` is the pose at that index;
+ * `undefined` when there is no Model.
  */
 export function useSceneGeometry(projectId: string, source: Pick<StudioSceneGeometryRequest, 'revision' | 'document_id'> | null,
-  poses: readonly StateValues[] | undefined) {
-  const windows = source && poses?.length
-    ? Array.from({ length: Math.ceil(poses.length / windowSize) }, (_, index) =>
-      ({ ...source, poses: poses.slice(index * windowSize, (index + 1) * windowSize).map((pose) => ({ ...pose })) }))
-    : [];
+  poses?: readonly StateValues[]) {
+  const windows: StudioSceneGeometryRequest[] = !source ? [] : !poses ? [{ ...source }]
+    : Array.from({ length: Math.ceil(poses.length / windowSize) }, (_, index) =>
+      ({ ...source, poses: poses.slice(index * windowSize, (index + 1) * windowSize).map((pose) => ({ ...pose })) }));
   const reads = useQueries({
     queries: windows.map((request) => ({
       queryKey: ['scene-geometry', projectId, request],

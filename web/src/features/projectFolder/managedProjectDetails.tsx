@@ -7,7 +7,7 @@ import type { MapDocumentScope } from '@/components/pipeline/StudioPipelineMap';
 import { CanvasStrip } from '@/components/canvas/CanvasStrip';
 import { canvasViewportCommands } from '@/components/canvas/StudioCanvas';
 import { SceneAxesToggle, SceneCanvas, SceneDrawer, SceneElementInspector, SceneLayers, SceneTools, sceneContents, type SceneAxes, type SceneMarking, type SceneRelate } from '@/components/scene/SceneRegion';
-import { recordedStates, trialScene, type SceneTrial, type StateValues } from '@/components/scene/trialScene';
+import { meanInitialPose, recordedStates, trialScene, type SceneTrial, type StateValues } from '@/components/scene/trialScene';
 import { emptyScene, fittedCamera, sceneElements, zoomScene, type Scene, type SceneCamera, type SceneLayer, type SceneTool, type SceneView } from '@/components/scene/sceneView';
 import { useSceneGeometry } from '@/components/scene/useSceneGeometry';
 import { isHttpConflict } from '@/api/request';
@@ -112,7 +112,16 @@ interface DetailInputs {
 
 const rootModelPath: string[] = [];
 
-const noStateValues: StateValues = {};
+/**
+ * The poses the Scene reads, every one from recorded samples while a result is shown: under Mean, the mean recorded
+ * initial pose; for a recorded trial, its initial pose and then each recorded frame; for a trial not yet run, the
+ * initial values it was drawn with. Undefined, for the Model at rest, when nothing is shown or the trial sets nothing.
+ */
+function scenePoses(picked: TrialRecord | undefined, recorded: StateValues[] | undefined, meanInitial: StateValues | undefined) {
+  if (meanInitial) return [meanInitial];
+  if (recorded) return [picked!.inits, ...recorded];
+  return picked && Object.keys(picked.inits).length ? [picked.inits] : undefined;
+}
 const shownLayers = new Set<SceneLayer>();
 
 /**
@@ -265,7 +274,8 @@ function useSceneDetail({ editor, activeView, sceneTrial, checkpoints, elements,
   const source = model && visible ? { document_id: model.id, revision } : null;
   const { picked, possible, frame, task, trails, failure, mean, reading } = sceneTrial;
   const recorded = useMemo(() => picked && recordedStates(picked), [picked]);
-  const poses = useMemo(() => recorded ? [picked!.inits, ...recorded] : [picked?.inits ?? noStateValues], [picked, recorded]);
+  const poses = useMemo(() => scenePoses(picked, recorded, mean && meanInitialPose(mean.value, possible)),
+    [picked, recorded, mean, possible]);
   const geometry = useSceneGeometry(projectId, source, poses);
   const posed = geometry?.(recorded ? 1 + Math.min(frame, recorded.length - 1) : 0);
   const rest = recorded ? geometry?.(0) : undefined;

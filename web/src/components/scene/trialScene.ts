@@ -51,6 +51,29 @@ export function recordedStates(record: TrialRecord): StateValues[] | undefined {
   })));
 }
 
+/** The elementwise mean of numeric values of one shape; undefined when they are not numbers of one shape. */
+function meanValue(values: readonly JsonValue[]): JsonValue | undefined {
+  if (values.every((value) => typeof value === 'number')) return values.reduce((sum, value) => sum + value, 0) / values.length;
+  if (!values.every((value) => Array.isArray(value) && value.length === (values[0] as JsonValue[]).length)) return undefined;
+  const rows = values as JsonValue[][];
+  const means = rows[0].map((_, index) => meanValue(rows.map((row) => row[index])));
+  return means.every((value) => value !== undefined) ? means : undefined;
+}
+
+/**
+ * The mean of the initial poses recorded by the trials of the conditions `mean` shows, by state address. A state no
+ * such trial recorded is not in it.
+ */
+export function meanInitialPose(mean: TrialMean, records: readonly TrialRecord[]): StateValues {
+  const shown = new Set(mean.conditions.flatMap((condition) => Object.keys(condition.trials)));
+  const inits = records.filter((record) => shown.has(record.id)).map((record) => record.inits);
+  const addresses = new Set(inits.flatMap((init) => Object.keys(init)));
+  return Object.fromEntries([...addresses].flatMap((address) => {
+    const value = meanValue(inits.flatMap((init) => init[address] === undefined ? [] : [init[address]]));
+    return value === undefined ? [] : [[address, value]];
+  }));
+}
+
 /**
  * Each world-frame path `record` recorded, with where it is at state frame `frame`; under `trails`, drawn up to that
  * frame. The picked trial's paths mark where each epoch that ends on a condition ended: at the state frame its last
@@ -297,12 +320,13 @@ export interface SceneTrial {
 }
 
 /**
- * The Scene of what the clock shows: the mechanisms posed by the picked trial, the rest pose beneath, each recorded
- * track (the picked trial's heavier) and the task. Under Mean, the mechanisms at rest alone, drawn faint, each trial's
- * tracks thin, each condition's mean path with its spread, and where the task's places may be.
+ * The Scene of what the clock shows: the mechanisms posed by the picked trial, its initial pose beneath, each recorded
+ * track (the picked trial's heavier) and the task. Under Mean, the mechanisms in the mean initial pose alone, drawn
+ * faint, each trial's tracks thin, each condition's mean path with its spread, and where the task's places may be.
  */
 export function trialScene({ posed, rest, task, picked, possible, frame, trails, mean }: {
   posed: SceneModelGeometry;
+  /** The picked trial's initial pose. */
   rest: SceneModelGeometry | undefined;
   task: SceneTask | undefined;
   picked: TrialRecord | undefined;

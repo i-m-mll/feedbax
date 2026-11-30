@@ -124,11 +124,10 @@ import { ScrollFade } from '@/components/ui/ScrollFade';
 import type { AxisMenu } from '@/components/pipeline/PipelineRunMarks';
 import { OfferedSets, setAuthoring } from './setAuthoring';
 import { useSceneGeometry } from '@/components/scene/useSceneGeometry';
-import type { SceneTrial, StateValues } from '@/components/scene/trialScene';
+import type { SceneTrial } from '@/components/scene/trialScene';
 
 type EditorSession = ReturnType<typeof bindProjectEditor>;
 /** The Model's own initial state, at which the Scene's geometry tells whether the Model has anything to draw. */
-const restPose: readonly StateValues[] = [{}];
 /** What a Scene draws of a step the clock does not read: its Model at rest. */
 const restTrial: SceneTrial = { picked: undefined, possible: [], reading: false, frame: 0, task: undefined, trails: false };
 const slots = ['primary', 'secondary'] as const;
@@ -495,7 +494,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const viewing = viewedLoaded?.step === step?.id ? viewedLoaded?.document : undefined;
   const viewedModel = useStoredModel(editor, undefined, fittedModel(viewing ? saved.project.documents?.[viewing] : undefined));
   const loaded = viewing && viewedModel ? { document: viewing, model: viewedModel } : undefined;
-  const restGeometry = useSceneGeometry(saved.project_id, stored ? { document_id: stored.id, revision: saved.revision } : null, restPose)?.(0);
+  const restGeometry = useSceneGeometry(saved.project_id, stored ? { document_id: stored.id, revision: saved.revision } : null)?.(0);
   const scoredBy = authored?.kind === 'evaluate' ? evaluateSubject(authored) : undefined;
   /** An Evaluate is scored by the Objective of the Train that made its checkpoint, or by the one it names itself. */
   const scored = authored?.kind !== 'evaluate' || scoredBy?.kind === 'steps' || scoredBy?.kind === 'document' && !!scoredBy.objective;

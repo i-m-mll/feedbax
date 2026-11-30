@@ -2,7 +2,6 @@ import type { PlanStepView, PlanView } from '@/features/pipeline/planView';
 import { noViews, type ProjectWindowView, type SlotPin, type ViewOffer } from '@/features/projectWindow/projectWindowState';
 import type { StudioSavedTrainRuns } from '@/generated/studioContracts';
 import { useSceneGeometry } from '@/components/scene/useSceneGeometry';
-import type { StateValues } from '@/components/scene/trialScene';
 import { modelDocumentId } from './authoredEdits';
 import { evaluateSubject } from './evaluateAuthoring';
 import { useStoredModel } from './managedProjectDetails';
@@ -16,7 +15,6 @@ import { useSyncExternalStore } from 'react';
 /** The views a slot can keep while another step is selected: those that show a step without editing it. */
 export const pinnableViews: ReadonlySet<ProjectWindowView> = new Set(['model', 'scene', 'analysis', 'figures']);
 
-const restPose: readonly StateValues[] = [{}];
 
 /** The Model a step's Model and Scene show: its own, or for an Evaluate the one its subject's Train trains. */
 export function stepModelSource(plan: PlanView, step: PlanStepView | undefined) {
@@ -46,7 +44,7 @@ export function usePinnedSubject({ editor, plan, shown, variant, pin, selectedSt
   const namedRun = namedRow?.key;
   const result = focusedResult(shown, step?.id, namedRun && savedRunId(namedRun), new Set(step?.runs.map(({ id }) => id)), undefined);
   const stored = useStoredModel(editor, step, stepModelSource(plan, step));
-  const rest = useSceneGeometry(saved.project_id, step && stored ? { document_id: stored.id, revision: saved.revision } : null, restPose)?.(0);
+  const rest = useSceneGeometry(saved.project_id, step && stored ? { document_id: stored.id, revision: saved.revision } : null)?.(0);
   const authored = step && saved.project.steps?.[step.id];
   const scoredBy = authored?.kind === 'evaluate' ? evaluateSubject(authored) : undefined;
   const trialStep = step?.kind === 'train' || step?.kind === 'synthesize' || step?.kind === 'evaluate';
