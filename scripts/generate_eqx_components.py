@@ -25,6 +25,12 @@ TRAINABLE_DTYPE_PARAMS = {"dtype"}
 DEFAULT_TRAINABLE_DTYPE = "float32"
 
 
+PORT_LABELS = {
+    "input": "Input", "output": "Output", "hidden": "Hidden state", "cell": "Cell state",
+    "query": "Query", "key_": "Key", "value": "Value",
+}
+
+
 @dataclass
 class ComponentSpec:
     """Specification for generating a Component wrapper."""
@@ -61,6 +67,8 @@ class ComponentSpec:
     # Runtime contract metadata emitted on the generated class.
     state_handling: str = "stateless"
     key_handling: str = "ignored"
+    # The output is the input itself: it carries the input's unit and space, and the owner has no values or state.
+    passes_input: bool = False
 
 
 # Define specs for all Equinox classes we want to wrap
@@ -75,6 +83,7 @@ COMPONENT_SPECS: list[ComponentSpec] = [
         "Identity",
         category="linear",
         docstring="Identity layer (passes input through unchanged).",
+        passes_input=True,
     ),
     ComponentSpec(
         "MLP",
@@ -520,10 +529,17 @@ def generate_component_class(spec: ComponentSpec) -> str:
     # Build the class
     docstring = spec.docstring or f"Component wrapper for eqx.nn.{spec.eqx_class_name}."
     if portable:
+        def port_types(names: tuple[str, ...]) -> str:
+            return "{" + ", ".join(f"{name!r}: PortType(label={PORT_LABELS[name]!r}, dtype='array')" for name in names) + "}"
+
         ports = (
-            f"    ports = Ports(inputs={dict.fromkeys(spec.input_ports)!r}, "
-            f"outputs={dict.fromkeys(spec.output_ports)!r})"
-        ).replace(": None", ": PortType(dtype='array')")
+            f"    ports = Ports(inputs={port_types(spec.input_ports)}, "
+            f"outputs={port_types(spec.output_ports)})"
+        )
+        if spec.passes_input:
+            (source,), (target,) = spec.input_ports, spec.output_ports
+            ports = ports[:-1] + f", output_leaves={{({target!r},): PassedSignal(({source!r},), 'identity')}})"
+            ports += "\n    model_facts = ModelFacts()"
     else:
         ports = f"    input_ports = {spec.input_ports!r}\n    output_ports = {spec.output_ports!r}"
     contract_expr = (
@@ -592,7 +608,8 @@ from equinox.nn import State
 from jaxtyping import Array, Float, PRNGKeyArray, PyTree
 
 from feedbax.contracts.component import PortType
-from feedbax.contracts.portable import ComponentOptions, ConfigBinding, MissingPrototypeInput, Ports
+from feedbax.contracts.model_values import ModelFacts
+from feedbax.contracts.portable import ComponentOptions, ConfigBinding, MissingPrototypeInput, PassedSignal, Ports
 from feedbax.builtins.runtime.components import identity_activation, relu
 from feedbax.runtime.graph import Component, GraphNode
 

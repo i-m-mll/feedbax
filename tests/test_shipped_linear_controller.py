@@ -284,3 +284,20 @@ def test_trained_matrix_gains_publish_checkpoints_and_replay_exact_best(host, tm
         assert bound is not None and bound.evaluation_subject is not None
         assert len(bound.evaluation_subject.ranked_candidates) == (2 if key.step == "ranked" else 0)
         _assert_position_replay(result, bundle.components, expected, bound.evaluation_subject.producer.object, monkeypatch)
+
+
+def test_an_evaluate_plans_over_a_model_holding_an_identity():
+    bundle = load_application().bundle
+    project = load_shipped_projects()["point-mass-reaching"]
+    interior = project.documents["point-mass-controller"].payload["interior"]["components"]["controller"]["interior"]
+    interior["components"]["relay"] = {"kind": "leaf", "label": "Relay", "type": "feedbax.Identity"}
+    write = interior["wires"]["write-command"]
+    interior["wires"]["relay-command"] = {
+        "source": {"owner": "component", "component": "relay", "port": "output"}, "target": write["target"],
+    }
+    write["target"] = {"owner": "component", "component": "relay", "port": "input"}
+    plan = compile_project(
+        project, source_runs=(_EVALUATE,), components=bundle.components, functions=bundle.expression_functions,
+        python_tasks=bundle.python_tasks, synthesis_methods=bundle.synthesis_methods,
+    )
+    assert not plan.diagnostics, plan.diagnostics

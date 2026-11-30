@@ -88,7 +88,7 @@
                 "fields": {"value": [1]}
               },
               "initial": {"kind": "leaf", "label": "Initial estimate", "type": "feedbax.Subtract"},
-              "estimate": {"kind": "leaf", "label": "Estimate", "type": "feedbax.Sum", "port_counts": {"n_inputs": 1}},
+              "estimate": {"kind": "leaf", "label": "Estimate", "type": "feedbax.Identity"},
               "prediction": {"kind": "leaf", "label": "Prediction", "type": "feedbax.Sum", "port_counts": {"n_inputs": 3}},
               "expected-measurement": {
                 "kind": "leaf",
@@ -178,7 +178,7 @@
               },
               "estimate-register": {
                 "source": {"owner": "component", "component": "prediction", "port": "output"},
-                "target": {"owner": "component", "component": "estimate", "port": "in_0"},
+                "target": {"owner": "component", "component": "estimate", "port": "input"},
                 "attachments": {
                   "delay": {
                     "kind": "delay",
