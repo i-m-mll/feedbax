@@ -345,18 +345,30 @@ def read_analyze_authoring(
 def read_scene_geometry(
     project_id: ProjectName, body: StudioSceneGeometryRequest, request: Request, response: Response,
 ) -> StudioSceneGeometryResponse:
-    from feedbax.studio.scene_geometry import prepare_scene_geometry
+    from feedbax.contracts.studio_scene import ScenePlannedRequest
+    from feedbax.planner.project_plan import RunKey
+    from feedbax.studio.scene_geometry import planned_scene_pose, prepare_scene_geometry
+    from feedbax.web.services.trial_authoring import read_run_trial_sample
 
     def prepare() -> StudioSceneGeometryResponse:
-        snapshot = request.app.state.project_folders.read(project_id)
+        folders = request.app.state.project_folders
+        snapshot = folders.read(project_id)
         if snapshot.revision != body.revision:
             raise ProjectRevisionConflict("project", snapshot.revision)
-        frames = prepare_scene_geometry(
-            snapshot.project, body.document_id, body.poses,
-            request.app.state.bootstrap_state.bundle.components,
-        )
+        bundle = request.app.state.bootstrap_state.bundle
+        planned = None
+        try:
+            if isinstance(body.draw, ScenePlannedRequest):
+                run = body.draw.run
+                documents, graph = read_run_trial_sample(
+                    folders, project_id, body.revision, RunKey(run.variant, run.step, run.row), bundle,
+                )
+                planned = planned_scene_pose(documents, graph, body.draw, bundle)
+            drawn = prepare_scene_geometry(snapshot.project, body.document_id, body.draw, bundle.components, planned=planned)
+        except ValueError as error:
+            raise ProjectFolderInvalid(diagnostic_detail(error)) from error
         return StudioSceneGeometryResponse(
-            project_id=project_id, revision=body.revision, document_id=body.document_id, frames=frames,
+            project_id=project_id, revision=body.revision, document_id=body.document_id, drawn=drawn,
         )
 
     return _project_response(response, prepare)

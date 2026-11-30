@@ -397,8 +397,32 @@ def test_loaded_linear_state_replay_poses_and_averages_retained_replicates(
     project = Project.model_validate({"documents": {"fitted": {
         "schema": STORED_MODEL_DOCUMENT_SCHEMA_ID, "label": "Fitted Model", "payload": payload,
     }}})
-    rest, moved = prepare_scene_geometry(project, "fitted", [{}, {replay.position: track["samples"][-1]}], registry)
-    assert not rest.diagnostics and not moved.diagnostics
-    assert rest.mechanisms[0].name == "Point mass"
-    assert rest.mechanisms[0].position == (3, 5)
-    assert moved.mechanisms[0].position == tuple(track["samples"][-1])
+    from feedbax.contracts.studio_scene import SceneRecordedRequest, SceneRestRequest
+
+    rest = prepare_scene_geometry(project, "fitted", SceneRestRequest(kind="rest"), registry)
+    missing = prepare_scene_geometry(
+        project, "fitted", SceneRecordedRequest(kind="recorded", result="result", poses=[{}]), registry,
+    )
+    expected_initial = [110, 105]
+    first = prepare_scene_geometry(
+        project, "fitted", SceneRecordedRequest(
+            kind="recorded", result="result", poses=[{replay.position: track["samples"][0]}],
+            initial_pose={replay.position: expected_initial},
+        ), registry,
+    )
+    later = prepare_scene_geometry(
+        project, "fitted", SceneRecordedRequest(
+            kind="recorded", result="result", poses=[{replay.position: track["samples"][-1]}],
+        ), registry,
+    )
+    (element,) = rest.elements
+    key = element.address.to_text()
+    assert element.name == "Point mass"
+    assert rest.frame.geometry[key].position == (3, 5)
+    assert missing.frames[0].geometry == {}
+    assert missing.elements[0].address == element.address
+    assert missing.elements[0].diagnostic.message == "Point mass · vector was not retained for this trial."
+    assert first.elements == later.elements
+    assert first.initial.geometry[key].position == tuple(expected_initial)
+    assert later.initial is None
+    assert later.frames[0].geometry[key].position == tuple(track["samples"][-1])

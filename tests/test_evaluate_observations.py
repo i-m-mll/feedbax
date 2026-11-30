@@ -185,3 +185,57 @@ def test_planned_observations_refuse_a_figure_bound_to_hidden_state():
     assert current.request_id == rollout.request_id
     assert renamed.requests[current.request_id] == plan.requests[rollout.request_id]
     assert current.dataset_port.variables[_output("velocity")].label == "Hand velocity"
+
+
+def test_unrun_trial_scene_uses_the_rollout_reset_for_every_mechanism(tmp_path):
+    from copy import deepcopy
+
+    from fastapi.testclient import TestClient
+    import pytest
+    from pydantic import ValidationError
+
+    from feedbax.contracts.model_address import ModelAddress
+    from feedbax.contracts.studio_scene import StudioSceneGeometryResponse
+    from feedbax.web.app import create_app
+    from tests.support.environment_project import write_project
+
+    raw = rollout_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    model, task = _model(), _task()
+    components = model["interior"]["components"]
+    companion = deepcopy(components["plant"])
+    companion["label"] = "Companion"
+    companion["fields"]["initial_state"] = [-5, 7, 2, -1]
+    components["companion"] = companion
+    model["interior"]["wires"]["companion-drive"] = _wire("inputs.drive", "companion.force")
+    task["variables"]["start"] = {"label": "Start", "type": {"base": "real", "shape": [4]}, "value": "[11, 13, 2, -1]"}
+    task["links"] = {ModelAddress.at_state((), "plant", "vector").to_authored_text(): "start"}
+    raw["documents"]["point-mass"]["payload"] = model
+    raw["documents"]["simple-reaches-task"]["payload"] = task
+    raw["steps"]["rollout"]["base"]["inline"]["params"]["trial_set"] = {"kind": "sample", "count": 1}
+    write_project(tmp_path / "scenes", Project.model_validate(raw))
+
+    with TestClient(create_app(projects_dir=tmp_path)) as client:
+        revision = client.get("/api/projects/scenes").json()["revision"]
+        route = "/api/projects/scenes/scene/geometry"
+        source = {"revision": revision, "document_id": "point-mass"}
+        pick = {
+            "kind": "planned", "run": {"variant": "default", "step": "rollout", "row": "default"},
+            "selection": "evaluate", "trial": "trial:0", "seed": 17,
+        }
+        response = client.post(route, json=source | {"draw": pick})
+        assert response.is_success, response.text
+        reply = response.json()
+        drawn = StudioSceneGeometryResponse.model_validate(reply).drawn
+        assert drawn.kind == "planned"
+        assert {row.name: drawn.frame.geometry[row.address.to_text()].position for row in drawn.elements} == {
+            "Plant": (11, 13), "Companion": (-5, 7),
+        }
+
+        for request in ({"kind": "rest"}, pick):
+            assert client.post(route, json=source | {"draw": request | {"pose": {}}}).status_code == 422
+        for invalid in (
+            reply["drawn"] | {"initial": reply["drawn"]["frame"]},
+            reply["drawn"] | {"elements": [reply["drawn"]["elements"][0] | {"diagnostic": {}}]},
+        ):
+            with pytest.raises(ValidationError):
+                StudioSceneGeometryResponse.model_validate(reply | {"drawn": invalid})
