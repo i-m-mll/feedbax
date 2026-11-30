@@ -44,8 +44,8 @@ async function openBaseline(page: Page, path: string) {
 // Catches a Retain choice that writes the default, writes nothing for Outputs, does not read back after a reload, or
 // leaves the row Done; and a replay of an Evaluate that retained outputs that draws a pose in place of the mechanism's
 // unretained state (at rest, or the trial's start beneath), drops the root effector's track, leaves the mechanism in the
-// composite out of the drawer, puts its diagnostic on another row or none, leaves the Inspector without it, or lists
-// nothing, or a pose, under Mean.
+// composite out of the drawer, puts its diagnostic on another row or none, leaves the Inspector without it, or under
+// Mean draws the mechanism from the Task's inits, beneath or in place, instead of stating its diagnostic.
 test('an Evaluate retaining outputs replays only what it recorded, stating the undrawn mechanism\'s diagnostic once', { tag: '@round' }, async ({ page, studio }) => {
   const projectId = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.retain_outputs', 'seed', studio.home, 'retain'));
   const path = `/api/projects/${projectId}`;
@@ -94,7 +94,15 @@ test('an Evaluate retaining outputs replays only what it recorded, stating the u
   await row.click();
   await expect(inspector(page).getByText(diagnostic.message, { exact: true })).toBeVisible();
 
+  const averaged = page.waitForResponse((response) => {
+    if (new URL(response.url()).pathname !== `${path}/scene/geometry`) return false;
+    const { draw } = response.request().postDataJSON() as { draw: { kind: string; poses?: unknown[]; initial_pose?: unknown } };
+    return draw.kind === 'recorded' && draw.poses?.length === 1 && draw.initial_pose === undefined;
+  });
   await showTrials(page, 'Mean');
-  await expect(outline(page).getByRole('treeitem').filter({ hasText: name })).toHaveCount(1);
-  await expect(scene(page).locator('[data-scene-rest] > *')).toHaveCount(0);
+  const mean = await (await averaged).json() as StudioSceneGeometryResponse;
+  if (mean.drawn.kind !== 'recorded') throw new Error('The Mean was answered with another kind of pose.');
+  expect(mean.drawn.elements.find(({ address }) => address.composites.includes('body'))?.diagnostic).toEqual(diagnostic);
+  await expect(row.getByRole('img', { name: diagnostic.message, exact: true })).toHaveCount(1);
+  await expect(scene(page).locator('[data-scene-layer="bodies"], [data-scene-rest] > *')).toHaveCount(0);
 });

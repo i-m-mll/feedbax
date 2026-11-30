@@ -134,15 +134,16 @@ function sceneReason(problems: readonly StudioProjectWindowMapProblem[] | undefi
 }
 
 /**
- * What poses the Scene, every pose from recorded samples while a result is shown: under Mean, the mean recorded
- * initial pose; for a recorded trial, each recorded frame and its recorded initial pose; for a trial not yet run, the
- * Service's initial state of it. With nothing shown, the Model at rest.
+ * What poses the Scene, every pose from retained samples while a result is shown: under Mean, the mean of the shown
+ * trials' reset samples; for a recorded trial, each retained frame, beneath its reset sample; for a trial not yet run,
+ * the Service's initial state of it. With nothing shown, the Model at rest.
  */
 function sceneDraw({ source, picked }: SceneTrial, recorded: StateValues[] | undefined, meanInitial: StateValues | undefined): SceneDraw {
   if (source?.kind === 'recorded') {
     if (meanInitial) return { kind: 'recorded', result: source.result, poses: [meanInitial] };
-    const initial = picked && Object.keys(picked.inits).length ? picked.inits : undefined;
-    return { kind: 'recorded', result: source.result, poses: recorded ?? [noPose], ...initial && { initial } };
+    return recorded
+      ? { kind: 'recorded', result: source.result, poses: recorded, initial: recorded[0] }
+      : { kind: 'recorded', result: source.result, poses: [noPose] };
   }
   if (source?.kind === 'planned' && picked) {
     return { kind: 'planned', run: source.run, trial: picked.id, selection: source.selection, seed: source.seed };
