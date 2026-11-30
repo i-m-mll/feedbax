@@ -109,11 +109,10 @@ import {
   jsonPointerPath, prefetchStepForm, StudioStepField, StudioTrainAuthoringForm, SweepFieldItems, useTrainClassFields, useTrainFieldLabels,
 } from './StudioTrainAuthoringForm';
 import {
-  TrialSweepItems, TrialObjectiveInspector, measureAnchor, TrialObjectiveTable, type TrialRuns, TrialTaskForm, TrialTaskInspector, TrialTaskOutline, prefetchTrialAuthoring, useTrialAuthoring,
+  TrialSweepItems, TrialObjectiveInspector, measureAnchor, TrialObjectiveTable, type TrialRuns, TrialTaskForm, TrialTaskOutline, prefetchTrialAuthoring, useTrialAuthoring,
   type TrialChangeScope,
 } from './StudioTrialAuthoring';
-import { inGrid, TrialGridInspector } from './task/trialGrid';
-import { selectedVariable, TrialTaskDocument, TrialVariableInspector, unfedTasks } from './task/trialTask';
+import { TrialTaskDocument, trialTaskInspector, unfedTasks } from './task/trialTask';
 import { documentFamily, fittedModel, useProjectDocuments, type DocumentRole } from './useProjectDocuments';
 import { LoadedModelFacts } from './LoadedModelFacts';
 import { useManagedAnalyze } from './useManagedAnalyze';
@@ -2136,7 +2135,6 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
               const selected = term ? undefined : named(document)?.id;
               const picker = pickDocument('task', value.task_document ?? undefined, documentScopes.task);
               const unfed = unfedTasks(value);
-              const variable = selectedVariable(selected);
               const entries = { of: sets.entryTask, selected: step && sets.selectedEntry(step) };
               return {
                 padded: true,
@@ -2152,10 +2150,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                   </FocusedFields>
                   : <TrialTaskForm view={value} commit={commit} />),
                 drawer: <TrialTaskOutline sections={drawerSections} view={value} selected={selected} select={choose(document)} />,
-                inspector: termInspector || (variable ? <TrialVariableInspector view={value} commit={commit} runs={runs} entries={entries} id={variable.id} />
-                  : selected && 'variables' in value.task && inGrid(selected)
-                    ? <TrialGridInspector view={value} commit={commit} runs={runs} selected={selected} shown={trialClock.trial} />
-                    : selected && <TrialTaskInspector view={value} commit={commit} selected={selected} shown={trialClock.trial} />),
+                inspector: termInspector
+                  || trialTaskInspector({ view: value, commit, runs, entries, selected, shown: trialClock.trial }),
               };
             }
             const picker = train ? undefined : pickDocument('objective', value.objective_document ?? undefined, documentScopes.objective);
