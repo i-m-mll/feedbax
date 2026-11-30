@@ -51,6 +51,7 @@ from feedbax.contracts.task_document import (
 from feedbax.contracts.expression_check import Checked, check, dependency_order, references
 from feedbax.contracts.expression_sequence import structural_integer
 from feedbax.contracts.member_family import FamilyProblem, bind_family_expression, family_reason
+from feedbax.contracts.project_sweep import DEFAULT_SWEEP_ROW
 from feedbax.contracts.expression_text import resolve_expression
 from feedbax.expression_compile import Compiled, Inputs, compile_expression
 from feedbax.contracts.expression_registry import FunctionRegistry
@@ -129,6 +130,7 @@ class _Prepared(NamedTuple):
     trial_key: jax.Array
     lengths: jax.Array | None = None
     windows: Mapping[str, jax.Array] | None = None
+    entry_key: jax.Array | None = None
 
 
 class _Timeline(NamedTuple):
@@ -149,6 +151,7 @@ class _Field:
     code: Compiled
     list_count: int | None = None
     length_in_steps: bool = False
+    uses_entry_key: bool = False
 
     def inputs(self, parameters, prepared, values, k=0, *, epoch_entry=False, repeat=None):
         args = (
@@ -156,9 +159,8 @@ class _Field:
             if parameters.fields
             else self.code.parameters
         )
-        return Inputs(
-            args, values, prepared.run_key, prepared.trial_key, repeat=repeat, step=k, epoch_entry=epoch_entry
-        )
+        trial_key = prepared.entry_key if self.uses_entry_key and prepared.entry_key is not None else prepared.trial_key
+        return Inputs(args, values, prepared.run_key, trial_key, repeat=repeat, step=k, epoch_entry=epoch_entry)
 
     def prepare(self, parameters, prepared, values, *, repeat=None):
         def prepare(index):
@@ -221,10 +223,11 @@ class DocumentTask:
     epoch_repeats: tuple[int | None, ...]
     conditions: tuple[_Field | None, ...]
     reads_model: bool = False
+    paired_trial_ids: Mapping[str, str] | None = None
 
-    def init(self, parameters, run_key, trial_key):
+    def init(self, parameters, run_key, trial_key, *, entry_key=None):
         values = {}
-        prepared = _Prepared(values, None, None, run_key, trial_key)
+        prepared = _Prepared(values, None, None, run_key, trial_key, entry_key=entry_key)
         for variable, field in self.variable_fields:
             if variable.level < Level.STEP:
                 given = parameters.variables
@@ -423,15 +426,15 @@ class DocumentTask:
     def inits(self, variables):
         return {address: variables.values[variable] for address, variable in self.interface.links}
 
-    def sample(self, parameters, run_key, trial_key) -> Trial | PendingTrial:
+    def sample(self, parameters, run_key, trial_key, *, entry_key=None) -> Trial | PendingTrial:
         if self.reads_model:
-            return PendingTrial(parameters, *self.init(parameters, run_key, trial_key))
-        return self.ahead(parameters, run_key, trial_key)
+            return PendingTrial(parameters, *self.init(parameters, run_key, trial_key, entry_key=entry_key))
+        return self.ahead(parameters, run_key, trial_key, entry_key=entry_key)
 
-    def ahead(self, parameters, run_key, trial_key) -> Trial:
+    def ahead(self, parameters, run_key, trial_key, *, entry_key=None) -> Trial:
         if self.reads_model:
             raise ValueError("This Task needs Model outputs to produce a trial.")
-        variables, state = self.init(parameters, run_key, trial_key)
+        variables, state = self.init(parameters, run_key, trial_key, entry_key=entry_key)
 
         def step(carry, k):
             carry, inputs, present, traces, defined = self.step(parameters, variables, carry, k, {})
@@ -447,12 +450,17 @@ class DocumentTask:
         keys = validation_trial_keys(key, len(self.condition_ids) or 1, ids=self.condition_ids)
         return self._sample_rows(self.validation_rows, parameters, key, keys)
 
-    def evaluation(self, parameters, key, trial_ids, trial_keys) -> Trial | PendingTrial:
+    def evaluation(self, parameters, key, trial_ids, trial_keys, *, entry_keys=None) -> Trial | PendingTrial:
         indices = np.asarray(trial_indices(trial_ids, self.condition_ids), dtype=np.intp)
         batch = jax.tree.map(lambda column: column[indices], self.validation_rows)
-        return self._sample_rows(batch, parameters, key, trial_keys)
+        return self._sample_rows(batch, parameters, key, trial_keys, entry_keys=entry_keys)
 
-    def _sample_rows(self, batch, parameters, key, trial_keys) -> Trial | PendingTrial:
+    def _sample_rows(self, batch, parameters, key, trial_keys, *, entry_keys=None) -> Trial | PendingTrial:
+        if entry_keys is not None:
+            return map_trial_samples(
+                lambda item: self.sample(item[0]._replace(fields=parameters.fields), key, item[1], entry_key=item[2]),
+                (batch, trial_keys, entry_keys), trial_keys,
+            )
         if not batch.variables and not batch.epoch_steps:
             return map_trial_samples(lambda trial_key: self.sample(parameters, key, trial_key), trial_keys, trial_keys)
         return map_trial_samples(
@@ -694,6 +702,8 @@ def compile_task(
             return None
         return count
 
+    key_policy = document.validation_trial_keys
+    entry_variables = frozenset(key_policy.entry_variables if key_policy is not None else ())
     for key in order:
         variable = variables[key]
         count = (
@@ -712,7 +722,7 @@ def compile_task(
         if field is None or variable.count is not None and count is None:
             broken.add(key)
         else:
-            fields.append((scope[key], field))
+            fields.append((scope[key], replace(field, uses_entry_key=True) if key in entry_variables else field))
             if (
                 key in count_references and key not in variable_overrides and level == Level.RUN
                 and references(values[key]) <= fixed_values.keys()
@@ -1184,4 +1194,8 @@ def compile_task(
         repeat_indices,
         tuple(conditions[index] for index in instances),
         bool(outputs),
+        paired_trial_ids=(
+            {member.id: member.base_id or DEFAULT_SWEEP_ROW for member in selections if member.id is not None}
+            if key_policy is not None else None
+        ),
     )

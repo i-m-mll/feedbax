@@ -198,15 +198,15 @@ def linearize_fixed_points(
 ) -> Annotated[Dataset, DatasetOutput(
     "linearisation", ROOT_LINEARIZATION, label="Linearization", carries="roots", model_state_dimension="state",
 )]:
-    """Linearize each candidate at the same inputs held by Fixed points."""
+    """Linearize each candidate on the same noiseless map and inputs as Fixed points."""
     prepared = task.prepared
     assert prepared.executable.graph is model
     transition = roots.descriptor.attrs.get("transition")
     if type(transition) is not int:
         raise ValueError("Fixed points need their recorded transition.")
-    samples = equilibrium_samples(prepared, transition, task.ids, task.trials, task.keys)
+    graph, samples = equilibrium_samples(prepared, transition, task.ids, task.trials, task.keys)
     result = linearize_equilibria(
-        prepared, samples, transition, jnp.asarray(roots.data("fixed_points")), jnp.asarray(roots.data("finite")),
+        prepared, graph, samples, transition, jnp.asarray(roots.data("fixed_points")), jnp.asarray(roots.data("finite")),
         tuple(roots.data(STATE_FIELD).tolist()), inputs=params.inputs, outputs=params.outputs, openings=params.openings,
     )
     return equilibrium_linearization_dataset(result)

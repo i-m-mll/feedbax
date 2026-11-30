@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
+from functools import partial
 from os import fdopen, listdir, stat as stat_at
 from os.path import lexists
 from pathlib import Path
@@ -25,11 +26,16 @@ from feedbax.contracts._authoring_inputs import AuthoringInputs
 from feedbax.contracts.authored_arrays import check_authored_array_budget
 from feedbax.contracts.base import StrictModel, diagnostic_detail, sha256_bytes
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.project import DOCUMENT, Document, Payload, Project, Step
+from feedbax.contracts.project import DOCUMENT, BasedDocument, Document, Payload, Project, RootDocument, Step, diff
 from feedbax.contracts.project_inputs import NonemptyText, ProjectName
-from feedbax.contracts.project_storage import StoredPath, write_project_file
+from feedbax.contracts.project_resolution import compose_document
+from feedbax.contracts.project_storage import (
+    StoredPath, difference_parent_paths, document_difference_basis, stored_keyed_collection, stored_project_value,
+    write_project_file,
+)
 from feedbax.contracts.project_storage_dependencies import protected_project_fields
 from feedbax.contracts.project_sweep import Row, Sweep
+from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
 from feedbax.contracts.strict_json import strict_json_loads
 
 if TYPE_CHECKING:
@@ -413,12 +419,51 @@ def dump_studio_project(project_file: StudioProjectFile, *, registries: StoredRe
         for (family, name), paths in protected_project_fields(project_file.project, registries=registries).items()
         for path in paths
     )
+    project = project_file.project
+    documents = {
+        name: _canonical_based_model(name, document, project, registries=registries)
+        for name, document in project.documents.items()
+    }
+    project_file = project_file.model_copy(update={"project": project.model_copy(update={"documents": documents})})
     return write_project_file(project_file, protected=protected, registries=registries, source="Studio project")
 
 
 def project_semantic_root(project: Project) -> str:
     """Hash authored Project content with its ordered sweep maps intact."""
     return sha256_bytes(_revision_bytes(project))
+
+
+def _canonical_based_model[File: StrictModel](
+    name: str, document: File, project: Project, *, registries: StoredRegionResolver,
+) -> File:
+    if not isinstance(document, BasedDocument) or document.schema_id != STORED_MODEL_DOCUMENT_SCHEMA_ID:
+        return document
+    base = compose_document(project.documents.get, document.base.document, regions=registries)
+    child = compose_document(project.documents.get, name, regions=registries)
+    if not isinstance(base, RootDocument) or not isinstance(child, RootDocument):
+        return document
+    reference, value = (
+        stored_project_value(StoredModelDocument.model_validate(root.payload), registries=registries)
+        for root in (base, child)
+    )
+    assert isinstance(reference, dict) and isinstance(value, dict)
+    parents = []
+    for path in difference_parent_paths(document.differences):
+        member = value
+        for index, part in enumerate(path):
+            nested = member.get(part)
+            if not isinstance(nested, dict):
+                parents.append(path[:index])
+                break
+            member = nested
+        else:
+            parents.append(path)
+    basis = document_difference_basis(document.schema_id, reference, parents, registries=registries)
+    differences = diff(
+        basis, value, keyed_collection=partial(stored_keyed_collection, document.schema_id),
+        atomic_value=lambda path: path[-3:-2] == ("wires",) and path[-1] in {"source", "target"},
+    )
+    return document.model_copy(update={"differences": differences}) if differences != document.differences else document
 
 
 def _text_project_models(
@@ -456,7 +501,11 @@ def dump_text_project(
 ) -> dict[str, bytes]:
     """Produce authored project file bytes, optionally for the paths being created."""
     return {
-        name: write_project_file(model, protected=protected, registries=registries, source=name)
+        name: write_project_file(
+            _canonical_based_model(name.removeprefix("documents/").removesuffix(".json"), model, project,
+                                   registries=registries),
+            protected=protected, registries=registries, source=name,
+        )
         for name, (model, protected) in _text_project_models(project, configuration, registries=registries).items()
         if only is None or name in only
     }
@@ -478,6 +527,13 @@ def text_project_changes(
             continue
         model, protected = new[name]
         previous = old.get(name)
+        if only is None and previous is not None and previous[1] == protected and (
+            _revision_bytes(previous[0]) == _revision_bytes(model)
+        ):
+            continue
+        model = _canonical_based_model(
+            name.removeprefix("documents/").removesuffix(".json"), model, after, registries=registries,
+        )
         if previous is not None:
             old_model, old_protected = previous
             if old_protected == protected and _revision_bytes(old_model) == _revision_bytes(model):

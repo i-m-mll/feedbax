@@ -18,7 +18,7 @@ from feedbax.dataset import Dataset, Variable
 _STATIC = {"feedbax": {"static": True}}
 _STATISTICS = {
     "mean": "Mean", "standard_deviation": "Standard deviation", "standard_error": "Standard error",
-    "lower": "Lower bound", "upper": "Upper bound",
+    "lower": "Lower bound", "upper": "Upper bound", "maximum": "Maximum",
 }
 _SUMMARY = DatasetPort(
     schema_ids=("feedbax.analysis.summary.v1",),
@@ -78,7 +78,7 @@ class DifferenceParameters(VariableParameters):
 
 
 def _problem(setting: str, message: str) -> tuple[ValidationFailure, ...]:
-    return (ValidationFailure((setting,), message),)
+    return (ValidationFailure((setting,), message, "value_error"),)
 
 
 def _quantity(field: FieldDescriptor, dims: tuple[str, ...], label: str) -> FieldDescriptor:
@@ -249,9 +249,11 @@ def _moments(values: np.ndarray, *, ddof: int, scale: float) -> dict[str, np.nda
     deviations = np.subtract(values, mean[..., None], where=valid, out=np.zeros(values.shape))
     np.square(deviations, out=deviations)
     sd = np.sqrt(_divide(deviations.sum(axis=-1), count - ddof))
+    maximum = np.max(values, axis=-1, where=valid, initial=-np.inf)
     return {
         "mean": mean, "standard_deviation": sd, "standard_error": _divide(sd, np.sqrt(count)),
-        "lower": mean - scale * sd, "upper": mean + scale * sd, "count": count,
+        "lower": mean - scale * sd, "upper": mean + scale * sd,
+        "maximum": np.where(count > 0, maximum, np.nan), "count": count,
     }
 
 
