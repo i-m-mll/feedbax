@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
 
@@ -194,6 +196,10 @@ def _driven_defaults(
     return tuple(defaults), tuple(problems)
 
 
+if TYPE_CHECKING:
+    from feedbax.compiler.set_fields import TaskFieldLabels
+
+
 def pair_trial_source(
     model: ModelDocument,
     task: TaskDocument | PythonTaskSelection,
@@ -208,6 +214,7 @@ def pair_trial_source(
     nominal: bool = False,
     keyed_root_ports: bool = False,
     input_driver: TrainingInputDriver | None = None,
+    task_labels: TaskFieldLabels | None = None,
 ) -> TrialPair | tuple[Problem, ...]:
     """The Model and Task paired for execution, or the Problems that refuse them. ``task_sites`` receives the Task's
     field sites, and ``reset_fields`` the Model fields a trial starts from, once the Model resolves."""
@@ -234,7 +241,7 @@ def pair_trial_source(
             if recorded:
                 task = task.model_copy(update={"signals": tuple(signal for signal in task.signals if signal.id not in recorded)})
         try:
-            model, task = lower_trial_interventions(model, task, components)
+            model, task = lower_trial_interventions(model, task, components, labels=task_labels)
         except ModelCompilationProblem as error:
             return model_compilation_problems(error)
         except ValueError as error:

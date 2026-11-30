@@ -109,6 +109,7 @@ def axis_from_set(
             label=entry.label, patches=patches, task_variables=entry.task_variables, task_links=entry.task_links,
         )
         value._set_source_key = member.source_key
+        value._set_source_label = document.entries[member.source_key].label
         values[key] = value
     return NamedAxis(values=values) if where is None else NamedAxis(values=values, where=where)
 
