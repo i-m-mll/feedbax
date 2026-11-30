@@ -530,12 +530,18 @@ def _variable_choices(
     for port in definition.inputs.values():
         if isinstance(port, DatasetInputPort) and isinstance(port.takes, WholeDimensions):
             choices[port.takes.parameter] = dimensions
-        if states is None or not isinstance(port, DatasetPort) or states.schema_ids[0] not in port.schema_ids:
+        if states is None or not isinstance(port, DatasetInputPort) or (
+            port.schema_ids != "any" and states.schema_ids[0] not in port.schema_ids
+        ):
             continue
         actual_port = operation_input_port(states, port)
         for parameter, required in port.for_dimensions(actual_port.dimensions).selected_variables.items():
             matching = []
             for name, actual in actual_port.variables.items():
+                if port.schema_ids == "any":
+                    if actual.dtype is None or required.dtype is None or actual.dtype == required.dtype:
+                        matching.append(name)
+                    continue
                 try:
                     require_dataset_fields({name: actual}, {name: required})
                 except ValueError:

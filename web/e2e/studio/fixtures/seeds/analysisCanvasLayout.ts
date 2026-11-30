@@ -16,8 +16,8 @@ export const analysisCanvasLayoutAnalyze = seed('analysis-canvas-layout-analyze'
           inputs: { states: { input: 'states' } },
         },
         summarize: {
-          label: 'Summarize', operation: 'feedbax.summarize_velocity', params: { ddof: 1, bounds_scale: 1.0 },
-          inputs: { velocity: { element: 'align', product: 'velocity' } },
+          label: 'Summarize', operation: 'feedbax.summarize', params: { variable: 'parallel_velocity', over: ['trial'], ddof: 1 },
+          inputs: { dataset: { element: 'align', product: 'velocity' } },
         },
       },
     }),

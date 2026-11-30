@@ -94,9 +94,19 @@ one element of."""
 
 
 class DatasetInputPort(DatasetPort):
+    schema_ids: Annotated[tuple[str, ...], Field(min_length=1)] | Literal["any"]
     label: str = Field(pattern=r"\S")
     kind: Literal["dataset"] = "dataset"
     takes: Takes = "all"
+    replicates: Literal["map", "all"] = Field(default="map", exclude_if=lambda value: value == "map")
+    selectors: dict[str, Literal["dimension", "dimensions", "coordinates", "coordinate_value"]] = Field(
+        default_factory=dict, exclude_if=lambda value: not value,
+    )
+    """Settings that select dimensions, coordinates or a coordinate member of this port."""
+
+    @property
+    def uses_replicate_axis(self) -> bool:
+        return self.replicates == "all" or super().uses_replicate_axis
 
 
 class DatasetOutputPort(DatasetPort):
@@ -188,7 +198,7 @@ def operation_input_port(actual: DatasetPort, expected: DatasetPort) -> DatasetP
 
 
 def require_dataset_port(actual: DatasetPort, expected: DatasetPort, *, fields: bool = True) -> DatasetPort:
-    if not set(actual.schema_ids) <= set(expected.schema_ids):
+    if expected.schema_ids != "any" and not set(actual.schema_ids) <= set(expected.schema_ids):
         raise ValueError(f"Requires dataset schemas {expected.schema_ids}, got {actual.schema_ids}.")
     actual = operation_input_port(actual, expected)
     if fields:

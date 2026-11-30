@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import JsonValue, ValidationError
 
+from feedbax.analysis.operation_inputs import OperationParametersInvalid
 from feedbax.application.stored_regions import compose_document
 from feedbax.contracts.analysis_document import (
     AnalysisDocument,
@@ -40,7 +41,7 @@ from feedbax.contracts.figure_document import (
 from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, replica_coordinate
 from feedbax.contracts.member_stack import MEMBER, labelled_members, stack_layout
 from feedbax.contracts.operation import (
-    DatasetInputPort, DatasetOutputPort, DatasetPort, ModelPort, OperationDefinition, WholeDimensions, carried_coordinates,
+    DatasetInputPort, DatasetOutputPort, DatasetPort, ModelPort, WholeDimensions, carried_coordinates,
     operation_input_port, require_dataset_fields, require_dataset_port,
 )
 from feedbax.contracts.project import Document, Payload, json_pointer_parts
@@ -70,7 +71,9 @@ from feedbax.contracts.table_document import TABLE_ROLE, TableBindingError, Tabl
 from feedbax.plugins.declarations import UnknownDeclaration, missing_declaration
 
 if TYPE_CHECKING:
-    from feedbax.analysis.operations import OperationRegistry
+    from pydantic import BaseModel
+
+    from feedbax.analysis.operations import OperationRegistry, RegisteredOperation
     from feedbax.plot.templates import FigureTemplateRegistry
 
 
@@ -609,9 +612,11 @@ class _Lowerer:
         return combinations
 
     def _operation_ports(
-        self, definition: OperationDefinition, inputs: Mapping[str, tuple[PlannedInput, ...]],
-        schemas: Mapping[str, DatasetPort], sources: Mapping[str, DatasetSource],
+        self, registered: RegisteredOperation, inputs: Mapping[str, tuple[PlannedInput, ...]],
+        schemas: Mapping[str, DatasetPort], sources: Mapping[str, DatasetSource], params: BaseModel,
+        entries: Mapping[str, _Entries],
     ) -> dict[str, DatasetPort]:
+        definition = registered.definition
         model = next((
             inputs[role][0] for role, expected in definition.inputs.items() if isinstance(expected, ModelPort)
         ), None)
@@ -619,11 +624,18 @@ class _Lowerer:
             replica_coordinate(inputs[role][0].model_replicas)
             for role, expected in definition.inputs.items() if isinstance(expected, ModelPort)
         ), None)
-        dimensions = set()
+        fitted_inputs = {}
         for role, actual in schemas.items():
             expected = definition.inputs[role]
             assert isinstance(expected, DatasetPort)
-            dimensions.update(operation_input_port(actual, expected).dimensions)
+            fitted = operation_input_port(actual, expected)
+            if registered.output_resolver is not None and entries[role]:
+                axes = tuple(stack_layout(entries[role]).dimensions)
+                fitted = fitted.model_copy(update={"variables": {
+                    name: field.model_copy(update={"dims": (*tuple(dim for dim in axes if dim not in field.dims), *field.dims)})
+                    for name, field in fitted.variables.items()
+                }})
+            fitted_inputs[role] = fitted
             if expected.uses_replicate_axis or REPLICATE_DIM not in actual.dimensions:
                 continue
             coordinate = actual.coordinates.get(REPLICATE_DIM)
@@ -638,8 +650,10 @@ class _Lowerer:
 
         outputs = {}
         for role, port in definition.outputs.items():
-            fitted = port.for_dimensions(dimensions) if schemas or replica is not None else port
-            if (source := schemas.get(port.carries)) is not None:
+            fitted = registered.resolve_output(fitted_inputs, params)
+            if isinstance(fitted, tuple):
+                raise OperationParametersInvalid(fitted)
+            if registered.output_resolver is None and (source := schemas.get(port.carries)) is not None:
                 inherited = carried_coordinates(source.coordinates, fitted.dimensions)
                 fitted = fitted.model_copy(update={
                     "coordinates": inherited | fitted.coordinates,
@@ -695,7 +709,7 @@ class _Lowerer:
                 operation_output = any(binding.producer_element is not None for binding in inputs[role])
                 try:
                     fitted = require_dataset_port(actual, expected, fields=operation_output)
-                    if operation_output:
+                    if operation_output and expected.schema_ids != "any":
                         for parameter, requirement in expected.for_dimensions(fitted.dimensions).selected_variables.items():
                             require_dataset_fields(fitted.variables, {getattr(params, parameter): requirement})
                 except ValueError as error:
@@ -712,7 +726,8 @@ class _Lowerer:
                     if not any(problem.path == "inputs.objective" for problem in self.problems):
                         self.problem("inputs.objective", "Choose an Objective document.", code=ResolutionCode.BAD_REFERENCE)
                     return
-            outputs = self._operation_ports(definition, inputs, schemas, element.inputs)
+            outputs = self._operation_ports(registered.value, inputs, schemas, element.inputs, params, entries)
+            carries_stack = registered.value.output_resolver is None or any(MEMBER in port.coordinates for port in outputs.values())
             ports = {role: port for role, port in definition.inputs.items() if isinstance(port, DatasetInputPort)}
             groups = {
                 role: grouped for role, port in ports.items()
@@ -723,7 +738,7 @@ class _Lowerer:
             if not groups:
                 self._record(
                     name, spec, inputs, outputs, element.label, names,
-                    entries=_carried(entries, outputs),
+                    entries=_carried(entries, outputs) if carries_stack else (),
                 )
                 return
             requests = []
@@ -740,7 +755,7 @@ class _Lowerer:
                 }
                 inner = _carried(
                     {role: self._entries(request[role], f"inputs.{role}") for role in entries}, outputs,
-                )
+                ) if carries_stack else ()
                 requests.append((mapped, request, inner))
             members = _member_ids([mapped for mapped, *_ in requests], names)
             if len(set(members)) != len(requests):
@@ -750,6 +765,9 @@ class _Lowerer:
                     name, spec, request, outputs, element.label, names,
                     member=member, mapped=mapped, entries=inner,
                 )
+        except OperationParametersInvalid as error:
+            for failure in error.failures:
+                self.problem(f"{path}.{failure.path('params')}", failure.message, name)
         except _ElementIssue as error:
             self.problem(
                 f"{path}.{error.path}" if error.path else path, str(error), name, code=ResolutionCode.BAD_REFERENCE

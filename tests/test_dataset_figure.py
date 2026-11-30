@@ -9,6 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from feedbax.builtins.figure_templates import VelocitySummary, VelocitySummarySettings
+from feedbax.builtins.summary_operations import SummaryParameters
 from feedbax.application.composition import load_application
 from feedbax.analysis.report_document import render as render_report
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, TrialFigureTime
@@ -19,6 +20,7 @@ from feedbax.contracts.figure_document import (
     PlotlyFigureProduct,
     validate_figure_bindings,
 )
+from feedbax.contracts.operation import DatasetPort
 from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputMember
 from feedbax.contracts.report_document import ReportDocument
 from feedbax.contracts.request_identity import decode_request, encode_request
@@ -119,13 +121,24 @@ def test_published_speed_figure_keeps_trial_order_and_checkpoint_samples(tmp_pat
     ]
 
 
+def _velocity_summary_port():
+    registry = load_application().bundle.operations
+    velocity = registry.resolve("feedbax.aligned_velocity").value.definition.outputs["velocity"]
+    port = registry.resolve("feedbax.summarize").value.resolve_output(
+        {"dataset": velocity}, SummaryParameters(variable="parallel_velocity", over=("trial",), ddof=1),
+    )
+    assert isinstance(port, DatasetPort)
+    return port.model_copy(update={"coordinates": {
+        name: field for name, field in velocity.coordinates.items() if set(field.dims) <= port.dimensions
+    }})
+
+
 def test_velocity_report_references_the_saved_band_with_condition_order_and_physical_time(
     tmp_path,
     monkeypatch,
 ):
     document = VelocitySummary(VelocitySummarySettings())
-    registry = load_application().bundle.operations
-    port = registry.resolve("feedbax.summarize_velocity").value.definition.outputs["summary"]
+    port = _velocity_summary_port()
     validate_figure_bindings(document, {"summary": port})
 
     time = np.array([0.0, 0.031, 0.11], dtype=np.float64)
@@ -258,8 +271,7 @@ def test_report_shares_repeated_figure_content_and_checks_omissions_before_rende
 def test_unknown_band_channel_is_refused_against_the_operation_declaration():
     document = VelocitySummary(VelocitySummarySettings()).model_dump(mode="json")
     document["layers"][0]["encode"]["upper"] = "missing_upper"
-    registry = load_application().bundle.operations
-    port = registry.resolve("feedbax.summarize_velocity").value.definition.outputs["summary"]
+    port = _velocity_summary_port()
     with pytest.raises(ValueError, match="trial-summary.*upper.*missing_upper"):
         validate_figure_bindings(FigureDocument.model_validate(document), {"summary": port})
 

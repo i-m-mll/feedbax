@@ -383,7 +383,15 @@ def main(_argv: list[str]) -> int:
     with bind_managed_inputs(
         view, delivery.request, origins=exact.origins, checkpoint_bindings=exact.bindings, project=delivery.project_id,
     ) as (_, bindings, _):
-        products = _compute_products(store, request, bindings, attempt, role, operation, delivery.report_figure_names)
+        from feedbax.analysis.operation_inputs import OperationParametersInvalid
+
+        try:
+            products = _compute_products(store, request, bindings, attempt, role, operation, delivery.report_figure_names)
+        except OperationParametersInvalid as error:
+            append(log, "result", {"outcome": "failed", "error": {
+                "code": "operation_parameters_invalid", "message": str(error),
+            }}, sync=True)
+            return 1
     result = {"outcome": "succeeded", "products": {
         name: [product.model_dump(mode="json") for product in items] for name, items in products.items()
     }}
