@@ -2,6 +2,7 @@ import { useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, t
 import { AudioWaveform, Boxes, Circle, Layers, MousePointer2, RectangleHorizontal, Spline, Variable, Waypoints } from 'lucide-react';
 import { commandAttributes, type StudioCommand } from '@/features/projectWindow/studioCommands';
 import { IconButton } from '@/components/ui/Button';
+import { Checkbox } from '@/components/ui/Checkbox';
 import { FieldRow } from '@/components/ui/FieldRow';
 import { Inspector } from '@/components/ui/Inspector';
 import { StatusMark } from '@/components/ui/StatusMark';
@@ -142,6 +143,8 @@ type SceneDrawingProps = SceneSelection & {
   onRelate?: SceneRelate;
   /** The term whose relations are drawn heavier. */
   selectedTerm?: string;
+  /** Whether the lines x = 0 and y = 0 are drawn. */
+  axes: boolean;
 };
 
 /** A Relate drag: the end it started at, where the pointer is, and the end it is over. */
@@ -159,9 +162,8 @@ const sameBounds = (left: SceneBounds, right: SceneBounds) =>
   [...left.min, ...left.max].every((value, index) => value === [...right.min, ...right.max][index]);
 
 function SceneDrawingCanvas({
-  scene, camera, onCameraChange, hiddenLayers, selected, onSelect, fitToSlot = false, tool = 'select', onRelate, selectedTerm,
+  scene, camera, onCameraChange, hiddenLayers, selected, onSelect, fitToSlot = false, tool = 'select', onRelate, selectedTerm, axes,
 }: SceneDrawingProps & { scene: Scene }) {
-  const gridId = useId();
   const { ref: canvas, width, height } = useElementSize<SVGSVGElement>(fitToSlot);
   const viewportWidth = fitToSlot && width > 0 ? width : WORKSPACE_SVG_WIDTH;
   const viewportHeight = fitToSlot && height > 0 ? height : WORKSPACE_SVG_HEIGHT;
@@ -277,12 +279,7 @@ function SceneDrawingCanvas({
       onPointerCancel={() => { pan.current = null; setDrag(undefined); }}
       onWheel={(event) => onCameraChange(zoomScene(camera, event.deltaY > 0 ? 0.9 : 1.1))}
     >
-      <defs>
-        <pattern id={gridId} width="32" height="32" patternUnits="userSpaceOnUse">
-          <path d="M 32 0 L 0 0 0 32" fill="none" stroke="var(--studio-scene-grid)" strokeWidth="1" />
-        </pattern>
-      </defs>
-      <rect width={viewportWidth} height={viewportHeight} fill={`url(#${gridId})`} />
+      <SceneGrid project={project} unproject={unproject} width={viewportWidth} height={viewportHeight} unit={meters} axes={axes} />
       <g pointerEvents="none" aria-hidden="true" data-scene-rest>
         {scene.rest.map((shape, index) => <RestDrawing key={index} shape={shape} project={project} />)}
       </g>
@@ -356,6 +353,36 @@ function SceneDrawingCanvas({
       </g>
     </svg>
   );
+}
+
+/** Integers from `first` to `last`. */
+const steps = (first: number, last: number) => Array.from({ length: Math.max(0, last - first + 1) }, (_, at) => first + at);
+
+/**
+ * The grid in world coordinates, a line every `unit` meters across the visible part of the world, and over it the lines
+ * x = 0 and y = 0 when `axes`.
+ */
+function SceneGrid({ project, unproject, width, height, unit, axes }: {
+  project: (point: ScenePoint) => ScenePoint;
+  unproject: (point: ScenePoint) => ScenePoint;
+  width: number;
+  height: number;
+  unit: number;
+  axes: boolean;
+}) {
+  const [left, top] = unproject([0, 0]);
+  const [right, bottom] = unproject([width, height]);
+  const [x0, y0] = project([0, 0]);
+  const columns = steps(Math.ceil(left / unit), Math.floor(right / unit)).map((at) => project([at * unit, 0])[0]);
+  const rows = steps(Math.ceil(bottom / unit), Math.floor(top / unit)).map((at) => project([0, at * unit])[1]);
+  return <g pointerEvents="none" aria-hidden="true">
+    <path data-scene-grid d={[...columns.map((x) => `M${x},0V${height}`), ...rows.map((y) => `M0,${y}H${width}`)].join('')}
+      fill="none" stroke="var(--studio-scene-grid)" strokeWidth={1} />
+    {axes && <>
+      <line data-scene-axis="y" x1={x0} y1={0} x2={x0} y2={height} stroke="var(--studio-scene-faint)" strokeWidth={1.5} />
+      <line data-scene-axis="x" x1={0} y1={y0} x2={width} y2={y0} stroke="var(--studio-scene-faint)" strokeWidth={1.5} />
+    </>}
+  </g>;
 }
 
 /**
@@ -548,9 +575,16 @@ function sceneOutline(scene: Scene, marking: SceneMarking | undefined, refusal: 
   return { nodes, addresses };
 }
 
-export function SceneDrawer({ sections, scene, selected, onSelect, checkpoints, marking }: SceneSelection & {
+/** Whether the Scene draws its axes, and a choice of it. */
+export interface SceneAxes {
+  shown: boolean;
+  show(shown: boolean): void;
+}
+
+export function SceneDrawer({ sections, scene, selected, onSelect, checkpoints, marking, axes }: SceneSelection & {
   sections: DrawerSections;
   scene: Scene;
+  axes: SceneAxes;
   checkpoints?: {
     choices: readonly number[];
     selected: number;
@@ -575,6 +609,9 @@ export function SceneDrawer({ sections, scene, selected, onSelect, checkpoints, 
           </FieldRow>
         </DrawerSection>
       )}
+      <DrawerSection sections={sections} id="scene.display" name={studioName('display')} bodyClassName="grid gap-1 p-1">
+        <Checkbox label={studioName('axes')} checked={axes.shown} onCheckedChange={axes.show} />
+      </DrawerSection>
       {outline.nodes.length > 0 && (
         <DrawerSection sections={sections} id="scene.outline" name={studioName('outline')}>
           <Tree key={outline.nodes.map(({ id }) => id).join(' ')} aria-label={studioName('outline')} nodes={outline.nodes}

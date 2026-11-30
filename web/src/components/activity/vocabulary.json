@@ -453,6 +453,8 @@
     "modelCommands": "Model Commands",
     "library": "Library",
     "outline": "Outline",
+    "axes": "Axes",
+    "display": "Display",
     "over": "Over",
     "searchLibrary": "Search Library",
     "flip": "Flip",

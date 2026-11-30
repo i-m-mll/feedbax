@@ -75,6 +75,21 @@ test('selecting and deselecting leave the drawing where it is', async ({ page, r
   expect(await box()).toEqual(before);
 });
 
+// Catches a Scene without axes by default, a drawer control that does not hide them, and a choice the window forgets.
+test('the drawer hides the Scene\'s axes, and the window remembers it', async ({ page, request }) => {
+  const { snapshot } = await seedManagedProject(request, await sceneTrialBatch(2));
+  await openScene(page, snapshot.project_id, 'train');
+  const axes = scene(page).locator('[data-scene-axis]');
+  const control = page.getByRole('complementary', { name: 'Details Drawer', exact: true }).getByRole('checkbox', { name: 'Axes', exact: true });
+  await expect(axes).toHaveCount(2);
+  await control.click();
+  await expect(axes).toHaveCount(0);
+  await page.evaluate(() => window.__FEEDBAX_FLUSH_WINDOW_PREFERENCES__?.());
+  await openScene(page, snapshot.project_id, 'train');
+  await expect(control).not.toBeChecked();
+  await expect(axes).toHaveCount(0);
+});
+
 // Catches a signal drawn whether or not it is present at the playhead, and a Scene that does not follow the clock.
 test('a Point signal appears in the Scene once the playhead passes its start', async ({ page, request }) => {
   const { snapshot } = await seedManagedProject(request, await fixture('delayed-reaches-files'));
