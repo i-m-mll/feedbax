@@ -1756,6 +1756,9 @@
       "validation_set_axes": {
         "absent": []
       },
+      "validation_trial_keys": {
+        "absent": null
+      },
       "validation_trials": {
         "absent": [
           {}
@@ -1781,6 +1784,16 @@
         ]
       },
       "limit": {}
+    },
+    "feedbax.contracts.task_document.ValidationTrialKeys": {
+      "entry_variables": {
+        "absent": []
+      },
+      "identity": {
+        "values": [
+          "base_id"
+        ]
+      }
     },
     "feedbax.contracts.task_document.ValidationTrialV2": {
       "combination": {

@@ -313,6 +313,7 @@ def lower_evaluate_attachments(
         assert evaluated_task is not None and functions is not None
         resolved, evaluated_task, condition_origins = lower_trial_sets(
             resolved, evaluated_task, fields, read_document, components, functions=functions,
+            pair_listed_trials=True,
         )
     elif evaluated_task is not None:
         resolved, evaluated_task = lower_trial_interventions(resolved, evaluated_task, components)
