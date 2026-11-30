@@ -187,7 +187,7 @@ def test_planned_observations_refuse_a_figure_bound_to_hidden_state():
     assert current.dataset_port.variables[_output("velocity")].label == "Hand velocity"
 
 
-def test_unrun_trial_scene_uses_the_rollout_reset_for_every_mechanism(tmp_path):
+def test_unrun_trial_scene_uses_the_rollout_reset_for_every_mechanism(tmp_path, host, monkeypatch):
     from copy import deepcopy
 
     from fastapi.testclient import TestClient
@@ -198,6 +198,7 @@ def test_unrun_trial_scene_uses_the_rollout_reset_for_every_mechanism(tmp_path):
     from feedbax.contracts.studio_scene import StudioSceneGeometryResponse
     from feedbax.web.app import create_app
     from tests.support.environment_project import write_project
+    from tests.support.host import job_row, token, wait_until
 
     raw = rollout_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     model, task = _model(), _task()
@@ -211,10 +212,13 @@ def test_unrun_trial_scene_uses_the_rollout_reset_for_every_mechanism(tmp_path):
     task["links"] = {ModelAddress.at_state((), "plant", "vector").to_authored_text(): "start"}
     raw["documents"]["point-mass"]["payload"] = model
     raw["documents"]["simple-reaches-task"]["payload"] = task
-    raw["steps"]["rollout"]["base"]["inline"]["params"]["trial_set"] = {"kind": "sample", "count": 1}
+    raw["steps"]["rollout"]["base"]["inline"]["params"].update(
+        trial_set={"kind": "sample", "count": 1}, retention="observations",
+    )
     write_project(tmp_path / "scenes", Project.model_validate(raw))
 
-    with TestClient(create_app(projects_dir=tmp_path)) as client:
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         revision = client.get("/api/projects/scenes").json()["revision"]
         route = "/api/projects/scenes/scene/geometry"
         source = {"revision": revision, "document_id": "point-mass"}
@@ -250,3 +254,26 @@ def test_unrun_trial_scene_uses_the_rollout_reset_for_every_mechanism(tmp_path):
         ):
             with pytest.raises(ValidationError):
                 StudioSceneGeometryResponse.model_validate(reply | {"drawn": invalid})
+
+        launched = client.post("/api/projects/scenes/train-runs", json={
+            "revision": revision, "token": token("observation-scene"), "run_keys": [pick["run"]],
+        })
+        assert launched.is_success, launched.text
+        (item,) = launched.json()["items"]
+        job_id = item["job_id"]
+        finished = wait_until(lambda: job_row(host, job_id, "succeeded") or job_row(host, job_id, "failed"))
+        assert finished["state"] == "succeeded", finished.get("outcome")
+        recorded = {"kind": "recorded", "result": job_id, "poses": [{}]}
+        forbidden = recorded | {
+            "initial_pose": {ModelAddress.at_state((), "plant", "vector").to_text(): [11, 13, 2, -1]},
+        }
+        rejected = client.post(route, json=source | {"draw": forbidden})
+        assert rejected.status_code == 422
+        assert rejected.json()["detail"] == "Plant · vector was not retained by this Evaluate."
+        accepted = client.post(route, json=source | {"draw": recorded})
+        assert accepted.is_success, accepted.text
+        replay = StudioSceneGeometryResponse.model_validate(accepted.json()).drawn
+        assert replay.kind == "recorded" and replay.frames[0].geometry == {}
+        assert {item.name: item.diagnostic.kind for item in replay.elements} == {
+            "Plant": "state_not_retained", "Companion": "state_not_retained",
+        }

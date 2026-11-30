@@ -674,6 +674,25 @@ class EvaluationResult:
                 raise ValueError("Evaluation receipt names an incompatible states schema.")
             yield dataset
 
+    def _recorded_scene_points(
+        self, variables: Collection[str], member_index: int, components: ComponentRegistry,
+    ) -> tuple[tuple[str, LinearStatePoint], ...]:
+        if not any(name.startswith("/v1/model/state/") and name.endswith("/vector") for name in variables):
+            return ()
+        store = ImmutableArtifactBlobProvider(self._root)
+        manifest, params, subject = self._verified_manifest(store)
+        return _scene_points(store, manifest, subject, self._subject_input, member_index, params, components, variables)
+
+    def recorded_pose_addresses(self, components: ComponentRegistry) -> frozenset[str]:
+        """Identify the retained state samples and their derived planar point addresses."""
+        with self.open_states() as dataset:
+            variables = dataset.descriptor.variables
+            return frozenset(
+                retained_model_address(name).to_text()
+                for name, field in variables.items()
+                if name.startswith(("/v1/model/state/", "/v1/model/output/")) and "state_time" in field.dims
+            ) | frozenset(name for name, _ in self._recorded_scene_points(variables, 0, components))
+
     def replay(
         self, show: ReplaySelection, *, checkpoint: int | None = None, replicate: int | None = None,
         components: ComponentRegistry | None = None,
@@ -717,16 +736,10 @@ class EvaluationResult:
             selection = (*selected, 0)
             layout = read_trial_layout(descriptor)
             position = retained_model_address(layout.positions[0]).to_text() if layout.positions else None
-            points = ()
-            if components is not None and any(
-                name.startswith("/v1/model/state/") and name.endswith("/vector") for name in descriptor.variables
-            ):
-                store = ImmutableArtifactBlobProvider(self._root)
-                manifest, params, subject = self._verified_manifest(store)
-                points = _scene_points(
-                    store, manifest, subject, self._subject_input, selected[0] if selected else 0,
-                    params, components, descriptor.variables,
-                )
+            points = (
+                self._recorded_scene_points(descriptor.variables, selected[0] if selected else 0, components)
+                if components is not None else ()
+            )
             records = []
             for index in indices:
                 address = (*selection, index)

@@ -1,5 +1,7 @@
 """The project route serves Model-addressed geometry for one revision."""
 
+from types import SimpleNamespace
+
 from fastapi.testclient import TestClient
 import jax
 import jax.numpy as jnp
@@ -65,6 +67,11 @@ def _edit(client, document, component, path, value):
     assert response.json()["result"]["status"] == "applied", response.text
 
 
+def _recorded_fixture(client, monkeypatch, *addresses):
+    result = SimpleNamespace(recorded_pose_addresses=lambda _: frozenset(addresses))
+    monkeypatch.setattr(client.app.state.job_service, "read_evaluation_result", lambda **_: result)
+
+
 def test_scene_batches_native_poses_at_one_revision(project, monkeypatch):
     import mujoco
 
@@ -92,6 +99,7 @@ def test_scene_batches_native_poses_at_one_revision(project, monkeypatch):
     monkeypatch.setattr(scene_geometry, "compile_planar_model", count_compiles)
     source = _source(client, "chain")
     configuration = ModelAddress.at_state((), "mechanics", "skeleton/qpos").to_text()
+    _recorded_fixture(client, monkeypatch, configuration)
     request = {**source, "draw": {
         "kind": "recorded", "result": "trial", "poses": [{configuration: coordinates} for coordinates in joint_coordinates],
     }}
@@ -137,7 +145,7 @@ def test_scene_reports_missing_frames(project):
     assert cause == {"kind": "model_problem", "address": {"composites": ["mechanics"], "element": {"kind": "graph"}}}
 
 
-def test_project_geometry_matches_the_recorded_arm_tip_and_poses_every_mechanism(tmp_path):
+def test_project_geometry_matches_the_recorded_arm_tip_and_poses_every_mechanism(tmp_path, monkeypatch):
     pytest.importorskip("mujoco")
     files = scene_files()
     components = files[0]["document"]["payload"]["interior"]["components"]
@@ -169,6 +177,7 @@ def test_project_geometry_matches_the_recorded_arm_tip_and_poses_every_mechanism
     mass_skeleton = ModelAddress.at_state(("plants",), "mass", "skeleton/position").to_text()
 
     with TestClient(create_app(projects_dir=tmp_path)) as client:
+        _recorded_fixture(client, monkeypatch, arm_angles, arm_position, mass_position, mass_skeleton)
         source = {"revision": client.get(_PROJECT).json()["revision"], "document_id": "single"}
         route = f"{_PROJECT}/scene/geometry"
         response = client.post(route, json={

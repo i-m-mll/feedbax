@@ -400,20 +400,22 @@ def test_loaded_linear_state_replay_poses_and_averages_retained_replicates(
     from feedbax.contracts.studio_scene import SceneRecordedRequest, SceneRestRequest
 
     rest = prepare_scene_geometry(project, "fitted", SceneRestRequest(kind="rest"), registry)
+    retained = saved_evaluation.recorded_pose_addresses(registry)
     missing = prepare_scene_geometry(
         project, "fitted", SceneRecordedRequest(kind="recorded", result="result", poses=[{}]), registry,
+        retained=retained,
     )
     expected_initial = [110, 105]
     first = prepare_scene_geometry(
         project, "fitted", SceneRecordedRequest(
             kind="recorded", result="result", poses=[{replay.position: track["samples"][0]}],
             initial_pose={replay.position: expected_initial},
-        ), registry,
+        ), registry, retained=retained,
     )
     later = prepare_scene_geometry(
         project, "fitted", SceneRecordedRequest(
             kind="recorded", result="result", poses=[{replay.position: track["samples"][-1]}],
-        ), registry,
+        ), registry, retained=retained,
     )
     (element,) = rest.elements
     key = element.address.to_text()
