@@ -2,19 +2,20 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, test } from 'vitest';
-import type { JsonValue, StudioSettingChoices } from '@/generated/studioContracts';
+import type { JsonValue, StudioDirectSettingChoices, StudioValueChoices } from '@/generated/studioContracts';
 import { ValueField } from '../ValueField';
 import { partDraft } from '../partDrafts';
 import { settingChoiceField } from './settingChoices';
 
 afterEach(cleanup);
 
-const baseline: StudioSettingChoices = {
+const baseline: StudioValueChoices = {
   kind: 'coordinate_value',
   coordinates: [
     { value: 'load', label: 'Load bank', values: { kind: 'listed', values: [{ value: 'quiet', label: 'Quiet' }, { value: 'shift', label: 'Shifted' }] } },
-    { value: 'draw', label: 'Draw', values: { kind: 'at_run', numeric: true } },
-    { value: 'entry', label: 'Entry', values: { kind: 'at_run', numeric: false } },
+    { value: 'draw', label: 'Draw', values: { kind: 'at_run', dtype: 'real', units: 'm' } },
+    { value: 'step', label: 'Step', values: { kind: 'at_run', dtype: 'integer' } },
+    { value: 'entry', label: 'Entry', values: { kind: 'at_run', dtype: 'id' } },
   ],
 };
 
@@ -45,9 +46,12 @@ const selection = {
   } },
 };
 
+const ranged: StudioDirectSettingChoices = { kind: 'coordinate', choices: [{ value: 'draw', label: 'Draw' }] };
+
 function selectionField(value: JsonValue, reason?: (part: readonly string[]) => string | undefined) {
   const written: JsonValue[] = [];
-  const model = settingChoiceField({ id: 'selection', label: 'Selection', kind: 'coordinate_value', several: false, choices: baseline,
+  const model = settingChoiceField({ id: 'selection', label: 'Selection', kind: undefined, several: false, choices: undefined,
+    nested: ([arm]) => arm === 'range' ? ranged : arm === 'values' ? baseline : undefined,
     value, schema: selection, reason, change: (next) => { written.push(next); } });
   return { model, written, part: (id: string) => model.parts!.find((part) => part.id === `selection.${id}`)! };
 }
@@ -98,27 +102,32 @@ test('a values selection holds one coordinate and several of its values, a new c
   expect(values.value).toBeUndefined();
 });
 
-// Catches a class switch that writes a selection the Service refuses (a range or values without their coordinate,
-// values without any value), or a range bound typed in that drops the range's coordinate.
+// Catches a class switch that writes a selection the Service refuses (a range or values without their coordinate, or
+// with a coordinate only another class offers; values without any value), or a range bound that drops the coordinate.
 test('a selection switched to another class is complete, and a range bound keeps its coordinate', async () => {
   const position = selectionField({ kind: 'position', from: 1 });
   await position.model.commit!({ kind: 'set', value: 'values' });
   await position.model.commit!({ kind: 'set', value: 'range' });
-  expect(position.written).toEqual([{ kind: 'values', coordinate: 'load', values: ['quiet'] }, { kind: 'range', coordinate: 'load' }]);
+  expect(position.written).toEqual([{ kind: 'values', coordinate: 'load', values: ['quiet'] }, { kind: 'range', coordinate: 'draw' }]);
+  expect(selectionField({ kind: 'range' }).part('coordinate').type).toEqual({ kind: 'choice', options: [{ value: 'draw', label: 'Draw' }] });
   const range = selectionField({ kind: 'range', coordinate: 'draw' });
   await range.part('minimum').commit!({ kind: 'text', text: '0.5' });
   await range.model.commit!({ kind: 'set', value: 'position' });
   expect(range.written).toEqual([{ kind: 'range', coordinate: 'draw', minimum: 0.5 }, { kind: 'position' }]);
 });
 
-// Catches run-time coordinate values that cannot be typed when numeric, that write text or a refused entry, or that
-// invite a typed id when the coordinate is not numeric.
-test('values of a coordinate known only at run are typed as numbers when numeric and offered nothing otherwise', async () => {
+// Catches run-time coordinate values that cannot be typed when numeric, that lose their units, that write text, a
+// fraction of an integer coordinate or a refused entry, or that invite a typed id.
+test('values of a coordinate known only at run are typed as numbers when numeric and offered nothing for an id', async () => {
   const typed = selectionField({ kind: 'values', coordinate: 'draw', values: [1] });
+  expect(typed.part('values').unit).toBe('m');
   expect(await typed.part('values').commit!({ kind: 'text', text: '0.5, x' })).toBeTruthy();
   await typed.part('values').commit!({ kind: 'text', text: '0.5, 2' });
   expect(typed.written).toEqual([{ kind: 'values', coordinate: 'draw', values: [0.5, 2] }]);
-  expect(selectionField({ kind: 'values', coordinate: 'entry', values: ['a'] }).part('values').type).toEqual({ kind: 'choice', options: [] });
+  const steps = selectionField({ kind: 'values', coordinate: 'step', values: [1] });
+  expect(await steps.part('values').commit!({ kind: 'text', text: '0.5' })).toBeTruthy();
+  expect(steps.written).toEqual([]);
+  expect(selectionField({ kind: 'values', coordinate: 'entry', values: ['a'] }).part('values').type).toEqual({ kind: 'choices', options: [] });
 });
 
 // Catches a Problem about one part of a selection that is drawn on another part, or on none.

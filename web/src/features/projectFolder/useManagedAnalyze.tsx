@@ -24,7 +24,7 @@ import { bindStudioCommand } from '@/features/projectWindow/studioCommands';
 import {
   AnalysisDocumentSchema, type AnalysisDocument, type InputBinding, type JsonPrimitive, type JsonValue, type OperationElement,
   type ParamSchema, type PresentationPosition, type StudioAnalyzeAuthoring, type StudioAnalyzeChange, type StudioAnalyzeDeclare, type StudioProjectSnapshot,
-  type StudioSavedTrainKey, type StudioSavedTrainRuns, type SubsetTerms, type TrialMeanSelection,
+  type StudioDirectSettingChoices, type StudioSavedTrainKey, type StudioSavedTrainRuns, type SubsetTerms, type TrialMeanSelection,
 } from '@/generated/studioContracts';
 import { authoredPointer } from './authoredEdits';
 import { ManagedDocumentCanvas, type CanvasNode, type PortEnd, type Verdict } from './ManagedDocumentCanvas';
@@ -545,6 +545,16 @@ export function useManagedAnalyze({
     const history = planOf(name, name === selected ? chosenMember : undefined) ?? planned.get(name)?.requests.find(holdsProducts);
     return history && holdsProducts(history) ? [{ name, label: shown(name), history }] : [];
   });
+  /**
+   * The choices the Service offers the selected operation's setting: those under the value of the setting they depend
+   * on, and none while it is unset.
+   */
+  function settingChoices(setting: string): StudioDirectSettingChoices | undefined {
+    const choices = selected ? catalog?.choices?.[selected]?.[setting] : undefined;
+    if (choices?.kind !== 'by_setting') return choices;
+    const chosen = operation?.params?.[choices.setting];
+    return typeof chosen === 'string' ? choices.by_value[chosen] : undefined;
+  }
   function writeParameter(path: readonly string[], value: JsonValue) {
     if (!operation || !selected) return;
     const [name, ...rest] = path;
@@ -628,12 +638,15 @@ export function useManagedAnalyze({
           if (!schema) return undefined;
           const value = operation.params?.[schema.name];
           const change = canEdit ? (next: JsonValue) => writeParameter(path, next) : undefined;
-          const kind = declaredSettingKinds(definition.inputs)[schema.name];
+          const kinds = declaredSettingKinds(definition.inputs);
+          const kind = kinds[schema.name];
+          const within = Object.keys(kinds).some((setting) => setting.startsWith(schema.name + '.'));
           const root = definition.parameter_json_schema;
           const declared = isRecord(root.properties) ? root.properties[schema.name] ?? null : null;
-          return kind ? settingChoiceField({
+          return kind || within ? settingChoiceField({
             id: schema.name, label: humanizeLabel(schema.name), kind, several: schema.type === 'array', value, change,
-            choices: catalog?.choices?.[selected]?.[schema.name], schema: { property: declared, root },
+            choices: settingChoices(schema.name), nested: (part) => settingChoices([schema.name, ...part].join('.')),
+            schema: { property: declared, root },
             reason: (part) => fieldProblem(authoredPointer(['params', schema.name, ...part])),
           }) : fromParamSchema(schema, value, change);
         }}
