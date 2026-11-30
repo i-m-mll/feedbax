@@ -8,7 +8,9 @@ import {
   createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState,
   type CSSProperties, type Dispatch, type ReactNode, type SetStateAction,
 } from 'react';
-import { appTip, installTooltips } from '@window-shell/browser/tooltip';
+import { appTip } from '@window-shell/browser/tooltip';
+import { HelpEditor } from '@/help/HelpEditor';
+import { helpEditing, installStudioTooltips, setHelpEditing, useStudioHelp } from '@/help/studioHelp';
 import { installShortcuts } from '@window-shell/browser/commands';
 import { shellHost } from '@window-shell/browser/titlebar';
 import { CommandPalette } from '@window-shell/react/palette';
@@ -191,7 +193,7 @@ export function ProjectWindow({
   const pointerTransition = useRef<{ slot: ProjectWindowSlot }>(undefined);
   const handledFocusRequest = useRef(focusRequest);
   const moveFocus = (region: WindowRegion) => setRequestedFocus({ region });
-  useLayoutEffect(() => installTooltips(), []);
+  useLayoutEffect(() => installStudioTooltips(), []);
 
   const offers = {
     primary: pins?.primary?.pinned?.views ?? views,
@@ -380,6 +382,7 @@ export function ProjectWindow({
     setPaletteScope((open) => open ? null : scope);
   });
   const settings = bindStudioCommand('settings', toggleSettings);
+  const editHelp = useStudioHelp().editable ? bindStudioCommand('editHelp', () => setHelpEditing(!helpEditing())) : undefined;
   /** In a browser the start page is the project list; the desktop app opens projects from its own start window. */
   const projects = projectName && shellHost() !== 'native'
     ? bindStudioCommand('projects', () => window.location.assign(window.location.pathname)) : undefined;
@@ -393,7 +396,7 @@ export function ProjectWindow({
     back, forward, ...tabCommands,
     bindStudioCommand('nextRegion', () => cycleRegion(1)),
     bindStudioCommand('previousRegion', () => cycleRegion(-1)),
-    settings, ...projects ? [projects] : [], ...appearanceCommands(),
+    settings, ...projects ? [projects] : [], ...editHelp ? [editHelp] : [], ...appearanceCommands(),
   ];
   const shortcutCommands = useRef({ palette, paletteCommands, paletteScope });
   shortcutCommands.current = { palette, paletteCommands, paletteScope };
@@ -488,6 +491,7 @@ export function ProjectWindow({
             close={() => setPaletteScope(null)} label={studioName('commandPalette')} placeholder={studioName('findCommand')}
             empty={studioName('noCommands')} tip={commandTipName} />}
           {overlay}
+          <HelpEditor />
         </div>
       </header>
       <main ref={panel} className="shell-frame__content studio-window-panel" style={{ gridTemplateRows: panelRows }}>

@@ -284,7 +284,7 @@ export function TrialTaskForm({ view, commit }: { view: TrialView; commit?: Comm
             write(authoredPointer(['type']), key, true), write(authoredPointer(['params']), {}, has(task, 'params')),
           ])))} />
       </FieldRow>
-      {type && <SettingsForm schema={type.parameter_schema} value={params}
+      {type && <SettingsForm schema={type.parameter_schema} value={params} declaration={type.type}
         origin={(path) => {
           const origin = view.origin(view.task_field_sources?.[path[0]] ?? view.task_source);
           return origin?.kind === 'trained' && !changedAt(view, 'task', authoredPointer(['params', ...path]))

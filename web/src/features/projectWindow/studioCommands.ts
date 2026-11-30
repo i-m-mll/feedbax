@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { studioAccessibleName, studioFormat, studioName, type StudioNameId } from '@/components/activity/studioVocabulary';
 import type { AppearanceCommandId } from '@/appearance/appearance';
+import { helpAttributes } from '@/help/studioHelp';
 import { bindGesture, invokeGesture } from './heldGestures';
 import { projectWindowViews, type ProjectWindowView } from './projectWindowState';
 
@@ -71,7 +72,7 @@ export type StudioCommandId = keyof typeof shortcuts | ProjectWindowView | Appea
   'pivot' | 'pin' | 'dismiss' | 'connectPorts' | 'exposeOutput' |
   'flip' | 'arrange' | 'enter' | 'collapseAll' | 'lock' | 'portTypes' | 'addDelay' | 'addHold' | 'addIntervention' | 'addProbe' | 'addWaypoint' | 'removeWaypoint' |
   'addText' | 'addFigure' | 'addTable' | 'moveEarlier' | 'moveLater' | 'remove' |
-  'fitView' | 'zoomIn' | 'zoomOut' | 'rename' | 'projects';
+  'fitView' | 'zoomIn' | 'zoomOut' | 'rename' | 'projects' | 'editHelp';
 
 const selectionCommands = new Set<StudioCommandId>([
   'run', 'stop', 'forceStop', 'resume', 'openRun', 'check', 'accept', 'newStep', 'newSweep', 'pivot',
@@ -89,7 +90,7 @@ const selectionCommands = new Set<StudioCommandId>([
 const viewCommands = new Set<StudioCommandId>([
   ...projectWindowViews, 'commandPalette', 'settings', 'showMap', 'showBoth', 'showDetails', 'showSteps', 'showDrawer',
   'showInspector', 'splitDetails', 'switchSlot', 'pin', 'back', 'forward', 'nextRegion', 'previousRegion', 'activity', 'problems',
-  'fitView', 'zoomIn', 'zoomOut', 'enter', 'leave', 'selectTool', 'relate', 'portTypes',
+  'fitView', 'zoomIn', 'zoomOut', 'enter', 'leave', 'selectTool', 'relate', 'portTypes', 'editHelp',
 ]);
 
 function commandShortcut(id: StudioCommandId): Shortcut | undefined {
@@ -178,6 +179,7 @@ export function commandTipName(command: Pick<Command, 'title' | 'reason'>) {
 export function commandAttributes(command: StudioCommand, placement?: 'bottom' | 'right') {
   return {
     ...shellCommandAttributes(command, { placement, tip: commandTipName(command) }),
+    ...helpAttributes(command.name),
     'data-command-instance': command.instance,
   };
 }

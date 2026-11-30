@@ -28,6 +28,7 @@ import { ChangeMark, type ChangeMarkProps } from '@/components/ui/ChangeMark';
 import { TextField } from '@/components/ui/TextField';
 import { portId, portTypeLabel, portTypeName, type Port } from './modelGraph';
 import type { ModelLocation } from '@/features/projectWindow/elementSelection';
+import { helpAttributes, type HelpId } from '@/help/studioHelp';
 import './modelCanvas.css';
 
 export type ModelCardData = {
@@ -68,6 +69,8 @@ export type ModelCardData = {
   endRename?: () => void;
   /** The type's short name and headline value, or a composite's kind, shown at the header's right. */
   headline?: string;
+  /** The help its header shows: its type's. */
+  help?: HelpId;
   /** Opens, at the empty handle, the list of signals outside that can be brought in as a new port. */
   addPort?: (anchor: DOMRect) => void;
   /** Writes an Objective term on `port`, for a port a term can read. */
@@ -162,7 +165,8 @@ const Card = memo(function Card({ id, data }: NodeProps<ModelCard>) {
     data-ghost={data.ghost || undefined}
     data-holds-selection={data.holdsSelection} data-boundary={data.address.element.kind === 'inputs' || data.address.element.kind === 'outputs'}
     aria-labelledby={nameId}>
-    <CardHead as="header" className="studio-model-card-header" {...data.headline ? secondaryTip : undefined}>
+    <CardHead as="header" className="studio-model-card-header" {...data.headline ? secondaryTip : undefined}
+      {...helpAttributes(data.help)}>
       <strong id={nameId} className={data.renaming ? 'sr-only' : primaryText}>{data.name}</strong>
       {data.renaming && <form className="nodrag min-w-0 flex-1" onSubmit={(event) => {
         event.preventDefault();
@@ -233,7 +237,7 @@ const Card = memo(function Card({ id, data }: NodeProps<ModelCard>) {
             else if (!data.canPick) data.onPort(port);
           }} data-physical={physical} />
         {!data.collapsed && <span className="studio-model-port-line">
-          <span data-port-name>{port.name}</span>
+          <span data-port-name {...helpAttributes(port.help)}>{port.name}</span>
           {(port.mark || added) && <span role="img" aria-label={studioName(port.mark ?? 'objective')}
             className="studio-model-port-mark" data-added={added || undefined}
             onAnimationEnd={added ? data.endTermAdded : undefined}

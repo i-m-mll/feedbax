@@ -107,8 +107,6 @@
     "noIdleTimeout": "Until expiry",
     "madeFrom": "Made From",
     "members": "Members",
-    "metric": "Metric",
-    "heldOutObjective": "Held-out Objective",
     "mode": "Mode",
     "modelInput": "Model Input",
     "modelSelectAll": "Select All",
@@ -422,7 +420,6 @@
     "wholeTrial": "Whole Trial",
     "interval": "Interval",
     "moment": "Moment",
-    "span": "Span",
     "edge": "Edge",
     "addSpan": "Add Span",
     "reduction": "Reduction",
@@ -546,8 +543,12 @@
     "check": "Check",
     "mixed": "Mixed",
     "completions": "Completions",
-    "addAttachment": "Add Attachment"
+    "addAttachment": "Add Attachment",
+    "help": "Help",
+    "editHelp": "Edit Help",
+    "save": "Save"
   },
+  "help": {},
   "unit": {
     "second": "s",
     "hour": "h",
@@ -581,20 +582,46 @@
       "environment": "Environment changed"
     },
     "machine": {
-      "queued": "Queued", "opening": "Opening", "open": "Open", "closing": "Closing", "unreachable": "Unreachable", "off": "Off",
-      "ready": "Ready", "unavailable": "Unavailable"
+      "queued": "Queued",
+      "opening": "Opening",
+      "open": "Open",
+      "closing": "Closing",
+      "unreachable": "Unreachable",
+      "off": "Off",
+      "ready": "Ready",
+      "unavailable": "Unavailable"
     },
     "validity": {
-      "code": "Code", "environment": "Environment", "file": "File", "input": "Input",
-      "changed": "Changed", "added": "Added", "removed": "Removed", "unreadable": "Unreadable", "invalid": "Invalid", "indeterminate": "Undetermined",
-      "source": "Source changed", "computation": "Results differ", "unverifiable": "Can't be checked",
-      "pending": "Not yet checked", "confirmed": "Same results", "different": "Different results", "not_checked": "Not checked"
+      "code": "Code",
+      "environment": "Environment",
+      "file": "File",
+      "input": "Input",
+      "changed": "Changed",
+      "added": "Added",
+      "removed": "Removed",
+      "unreadable": "Unreadable",
+      "invalid": "Invalid",
+      "indeterminate": "Undetermined",
+      "source": "Source changed",
+      "computation": "Results differ",
+      "unverifiable": "Can't be checked",
+      "pending": "Not yet checked",
+      "confirmed": "Same results",
+      "different": "Different results",
+      "not_checked": "Not checked"
     },
     "environmentChange": {
-      "arguments": "Starting arguments differ", "rejected_update": "An update was rejected",
-      "output_shape_or_dtype": "Output shapes differ", "numerical_drift": "Outputs drifted", "nonfinite_outputs": "Outputs not finite"
+      "arguments": "Starting arguments differ",
+      "rejected_update": "An update was rejected",
+      "output_shape_or_dtype": "Output shapes differ",
+      "numerical_drift": "Outputs drifted",
+      "nonfinite_outputs": "Outputs not finite"
     },
-    "power": { "starting": "Starting", "on": "On", "off": "Off" },
+    "power": {
+      "starting": "Starting",
+      "on": "On",
+      "off": "Off"
+    },
     "openingStep": {
       "acquiring": "Waiting for a machine",
       "connecting": "Connecting to the machine",
@@ -609,9 +636,20 @@
       "installing": "installing the environment",
       "starting_host": "starting the worker service"
     },
-    "definition": { "earlier": "Earlier definition", "unlinked": "Unlinked", "unbound": "Unbound" },
-    "evaluationPlacement": { "live": "During training", "ordinary": "From saved checkpoints" },
-    "checkpoint": { "requested": "Requested", "scored": "Scored", "failed": "Evaluation failed" },
+    "definition": {
+      "earlier": "Earlier definition",
+      "unlinked": "Unlinked",
+      "unbound": "Unbound"
+    },
+    "evaluationPlacement": {
+      "live": "During training",
+      "ordinary": "From saved checkpoints"
+    },
+    "checkpoint": {
+      "requested": "Requested",
+      "scored": "Scored",
+      "failed": "Evaluation failed"
+    },
     "phase": {
       "importing": "Loading",
       "building": "Building",
@@ -726,31 +764,56 @@
     "replayUpdate": "{name} update {update}",
     "withUnit": "{name} ({unit})",
     "fieldLabel": "{label} {name}",
-    "mapRowsAxis": "↓\u00a0{name}{count}",
-    "mapColumnsAxis": "→\u00a0{name}{count}",
+    "mapRowsAxis": "↓ {name}{count}",
+    "mapColumnsAxis": "→ {name}{count}",
     "mapFoldedSweep": "({name}{count})",
-    "mapValueCount": "\u00a0×{count}",
+    "mapValueCount": " ×{count}",
     "fieldKind": "{label} {name}: {value}",
     "runAnnouncement": "{run}: {status}",
     "removeTrainingRun": "Remove {count} training run?",
     "removeTrainingRuns": "Remove {count} training runs?",
     "removeRun": "Remove {count} run?",
     "removeRuns": "Remove {count} runs?",
-    "runCount": "{count} runs",
     "oneRun": "1 run",
     "removedResultsRemain": "Existing results remain on disk but disappear from the project.",
     "wire": "{source} → {reader}"
   },
   "step": {
-    "train": { "glyph": "flask" },
-    "synthesize": { "glyph": "wand" },
-    "evaluate": { "glyph": "play" },
-    "analyze": { "glyph": "chart" },
-    "report": { "glyph": "page" }
+    "train": {
+      "glyph": "flask"
+    },
+    "synthesize": {
+      "glyph": "wand"
+    },
+    "evaluate": {
+      "glyph": "play"
+    },
+    "analyze": {
+      "glyph": "chart"
+    },
+    "report": {
+      "glyph": "page"
+    }
   },
   "retired": [
-    "node", "stage", "scenario", "request", "receipt", "reference", "trace", "store",
-    "manifest", "collection", "coordinate", "job", "launch", "host", "session", "target",
-    "submission", "claim", "admission"
+    "node",
+    "stage",
+    "scenario",
+    "request",
+    "receipt",
+    "reference",
+    "trace",
+    "store",
+    "manifest",
+    "collection",
+    "coordinate",
+    "job",
+    "launch",
+    "host",
+    "session",
+    "target",
+    "submission",
+    "claim",
+    "admission"
   ]
 }

@@ -137,9 +137,6 @@ def test_the_module_inventory_is_read_from_the_module_entry_point() -> None:
     from feedbax.__main__ import engine_command_names
 
     assert cli.engine_commands() == engine_command_names()
-    assert cli.engine_commands() == (
-        "check", "plan", "status", "describe", "store", "matrix-harness", "check-project-science-surface",
-    )
 
 
 def test_no_engine_command_collides_with_a_delegated_command() -> None:

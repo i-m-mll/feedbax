@@ -1,0 +1,533 @@
+{
+  "feedbax.AcausalSystem": {
+    "help": "Assembled acausal system as a standard DAE component."
+  },
+  "feedbax.Activation": {
+    "help": "Apply a named activation function elementwise."
+  },
+  "feedbax.ActuationInput": {
+    "help": "Causal signal input to an acausal conserving source."
+  },
+  "feedbax.AdaptiveAvgPool1d": {
+    "help": "1D adaptive average pooling."
+  },
+  "feedbax.AdaptiveAvgPool2d": {
+    "help": "2D adaptive average pooling."
+  },
+  "feedbax.AdaptiveAvgPool3d": {
+    "help": "3D adaptive average pooling."
+  },
+  "feedbax.AdaptiveMaxPool1d": {
+    "help": "1D adaptive max pooling."
+  },
+  "feedbax.AdaptiveMaxPool2d": {
+    "help": "2D adaptive max pooling."
+  },
+  "feedbax.AdaptiveMaxPool3d": {
+    "help": "3D adaptive max pooling."
+  },
+  "feedbax.AddNoise": {
+    "help": "Adds noise to a signal."
+  },
+  "feedbax.AffineValueComposer": {
+    "help": "Compose ``base + gain @ features(state, target) + bias``.",
+    "params": {
+      "feature_rules": "Ordered identity and target-relative difference rules."
+    }
+  },
+  "feedbax.AnalyticalMusculoskeletalPlant": {
+    "help": "Two-link musculoskeletal arm with analytical dynamics and rigid-tendon muscles."
+  },
+  "feedbax.Anchor": {
+    "help": "Ground a body frame to the world frame."
+  },
+  "feedbax.AngleSensor": {
+    "help": "Reads angle at a connection node."
+  },
+  "feedbax.AngularVelocitySensor": {
+    "help": "Reads angular velocity at a connection node."
+  },
+  "feedbax.Arm6MuscleRigidTendon": {
+    "help": "Six-muscle arm with Thelen rigid tendon."
+  },
+  "feedbax.AvgPool1d": {
+    "help": "1D average pooling."
+  },
+  "feedbax.AvgPool2d": {
+    "help": "2D average pooling."
+  },
+  "feedbax.AvgPool3d": {
+    "help": "3D average pooling."
+  },
+  "feedbax.BandPassFilter": {
+    "help": "Band-pass filter: cascade of high-pass and low-pass."
+  },
+  "feedbax.BoundaryPort": {
+    "help": "Named conserving port exposed by a nested acausal composite."
+  },
+  "feedbax.CDEAntiNF": {
+    "help": "CDE with GRU-gated negative feedback."
+  },
+  "feedbax.CDEDecay": {
+    "help": "CDE with fixed hidden-state decay."
+  },
+  "feedbax.CDEHybridV9b": {
+    "help": "CDE with fixed decay and GRU-gated negative feedback."
+  },
+  "feedbax.CDEStandard": {
+    "help": "CDE update from observation increments with a sigmoid action readout."
+  },
+  "feedbax.Channel": {
+    "help": "Delay a signal by a fixed number of steps, optionally adding noise."
+  },
+  "feedbax.Clamp": {
+    "help": "Clamp a numeric signal between two other signals."
+  },
+  "feedbax.Concatenate": {
+    "help": "Concatenate multiple inputs into a single vector."
+  },
+  "feedbax.Constant": {
+    "help": "Constant value output."
+  },
+  "feedbax.ConstantInput": {
+    "help": "Adds a constant array to a signal.",
+    "params": {
+      "arrays": "Vector to add to the signal.",
+      "payload_dtype": "Floating-point dtype of the stored transform vector."
+    }
+  },
+  "feedbax.Conv1d": {
+    "help": "1D convolution layer."
+  },
+  "feedbax.Conv2d": {
+    "help": "2D convolution layer."
+  },
+  "feedbax.Conv3d": {
+    "help": "3D convolution layer."
+  },
+  "feedbax.ConvTranspose1d": {
+    "help": "1D transposed convolution (deconvolution) layer."
+  },
+  "feedbax.ConvTranspose2d": {
+    "help": "2D transposed convolution (deconvolution) layer."
+  },
+  "feedbax.ConvTranspose3d": {
+    "help": "3D transposed convolution (deconvolution) layer."
+  },
+  "feedbax.CurlField": {
+    "help": "Velocity-dependent curl force, optionally added to an incoming force."
+  },
+  "feedbax.Damper": {
+    "help": "Viscous damper: F = b * velocity."
+  },
+  "feedbax.DeadZone": {
+    "help": "Dead-zone nonlinearity: zero output for small inputs."
+  },
+  "feedbax.DelayLine": {
+    "help": "Discrete delay buffer."
+  },
+  "feedbax.Derivative": {
+    "help": "Finite-difference derivative approximation."
+  },
+  "feedbax.Dropout": {
+    "help": "Dropout layer that honors its configured inference/deterministic settings."
+  },
+  "feedbax.DynamicsMatrixPerturb": {
+    "help": "Adds a state-feedback dynamics-matrix perturbation as a force."
+  },
+  "feedbax.ElementwiseAffineModulator": {
+    "help": "Apply per-element affine modulation to a signal."
+  },
+  "feedbax.FirstOrderFilter": {
+    "help": "First-order low-pass filter of a signal, integrated with Euler steps."
+  },
+  "feedbax.FixedField": {
+    "help": "Adds a fixed force vector to a force signal."
+  },
+  "feedbax.ForceSensor": {
+    "help": "Reads net force at a connection node."
+  },
+  "feedbax.ForceSource": {
+    "help": "External force from the causal world."
+  },
+  "feedbax.GRU": {
+    "help": "Standalone GRU cell."
+  },
+  "feedbax.GRUCell": {
+    "help": "Gated Recurrent Unit cell."
+  },
+  "feedbax.Gain": {
+    "help": "Multiply input by a constant gain."
+  },
+  "feedbax.GearRatio": {
+    "help": "Ideal gear constraint."
+  },
+  "feedbax.Ground": {
+    "help": "Fixed translational reference (pos = 0, vel = 0)."
+  },
+  "feedbax.GroupNorm": {
+    "help": "Group normalization."
+  },
+  "feedbax.HighPassFilter": {
+    "help": "High-pass filter: output = input - lowpass(input)."
+  },
+  "feedbax.Identity": {
+    "help": "Identity layer (passes input through unchanged)."
+  },
+  "feedbax.Inertia": {
+    "help": "Rotational inertia."
+  },
+  "feedbax.Input": {
+    "help": "Pass a graph input through a source-like node."
+  },
+  "feedbax.Integrator": {
+    "help": "Continuous-time integrator using Euler integration."
+  },
+  "feedbax.IntegratorDiscrete": {
+    "help": "Discrete-time accumulator (summation)."
+  },
+  "feedbax.JointMuscleGeometry": {
+    "help": "Produce musculotendon kinematics and moment arms from joint kinematics."
+  },
+  "feedbax.LSTM": {
+    "help": "Standalone LSTM cell."
+  },
+  "feedbax.LSTMCell": {
+    "help": "Long Short-Term Memory cell."
+  },
+  "feedbax.LayerNorm": {
+    "help": "Layer normalization."
+  },
+  "feedbax.Linear": {
+    "help": "Affine layer followed by a named elementwise activation."
+  },
+  "feedbax.LinearController": {
+    "help": "Estimate state from measurements and apply a scheduled feedback gain."
+  },
+  "feedbax.LinearDamper": {
+    "help": "Viscous damper: ``F = b * (vel_a - vel_b)``."
+  },
+  "feedbax.LinearSpring": {
+    "help": "Linear spring."
+  },
+  "feedbax.LinearStateSpace": {
+    "help": "Continuous linear state-space mechanics, discretized once at the Model Step."
+  },
+  "feedbax.MLP": {
+    "help": "Multi-layer perceptron."
+  },
+  "feedbax.Mass": {
+    "help": "Point mass in the translational domain."
+  },
+  "feedbax.MassSpringDamper": {
+    "help": "Executable grounded mass-spring-damper mechanics interior."
+  },
+  "feedbax.MatMul": {
+    "help": "Matrix multiply inputs ``a`` and ``b``."
+  },
+  "feedbax.MatrixGain": {
+    "help": "Multiply a vector by one matrix or by a matrix from a step-indexed schedule."
+  },
+  "feedbax.MaxPool1d": {
+    "help": "1D max pooling."
+  },
+  "feedbax.MaxPool2d": {
+    "help": "2D max pooling."
+  },
+  "feedbax.MaxPool3d": {
+    "help": "3D max pooling."
+  },
+  "feedbax.MechanicsForceSensor": {
+    "help": "ForceSensor in a mechanics interior."
+  },
+  "feedbax.MechanicsForceSource": {
+    "help": "ForceSource in a mechanics interior."
+  },
+  "feedbax.MechanicsGround": {
+    "help": "Ground in a mechanics interior."
+  },
+  "feedbax.MechanicsLinearDamper": {
+    "help": "LinearDamper in a mechanics interior."
+  },
+  "feedbax.MechanicsLinearSpring": {
+    "help": "LinearSpring in a mechanics interior."
+  },
+  "feedbax.MechanicsMass": {
+    "help": "Mass in a mechanics interior."
+  },
+  "feedbax.MechanicsPositionSensor": {
+    "help": "PositionSensor in a mechanics interior."
+  },
+  "feedbax.MechanicsVelocitySensor": {
+    "help": "VelocitySensor in a mechanics interior."
+  },
+  "feedbax.MultiheadAttention": {
+    "help": "Multi-head attention layer."
+  },
+  "feedbax.Multiply": {
+    "help": "Element-wise product of two inputs."
+  },
+  "feedbax.MusclePath": {
+    "help": "Ordered muscle path over named planar frames."
+  },
+  "feedbax.NetworkClamp": {
+    "help": "Clamps units to specified values (NaN means unchanged).",
+    "params": {
+      "payload_dtype": "Floating-point dtype of the stored transform vector.",
+      "unit_spec": "Vector of unit values. Null entries leave units unchanged."
+    }
+  },
+  "feedbax.NetworkConstantInput": {
+    "help": "Adds a constant input to a signal.",
+    "params": {
+      "payload_dtype": "Floating-point dtype of the stored transform vector.",
+      "unit_spec": "Vector of unit values. Null entries leave units unchanged."
+    }
+  },
+  "feedbax.Noise": {
+    "help": "Random noise source."
+  },
+  "feedbax.PID": {
+    "help": "Continuous PID controller with anti-windup clamping.",
+    "params": {
+      "input_dtype": "Real floating-point dtype inferred from the connected signal when omitted."
+    }
+  },
+  "feedbax.PIDDiscrete": {
+    "help": "Discrete PID controller in velocity (incremental) form.",
+    "params": {
+      "input_dtype": "Real floating-point dtype inferred from the connected signal when omitted."
+    }
+  },
+  "feedbax.PenzaiAdapter": {
+    "help": "Wrap a registered Penzai model builder for portable inference."
+  },
+  "feedbax.PlanarLink": {
+    "help": "Rigid link along local +X, with length in m and mass in kg."
+  },
+  "feedbax.PointMarker": {
+    "help": "Named point attached to a planar frame for observations or objectives."
+  },
+  "feedbax.PointMass": {
+    "help": "Point-mass plant with direct force input."
+  },
+  "feedbax.PointMass8MuscleRelu": {
+    "help": "Eight-muscle point mass with ReLU actuators."
+  },
+  "feedbax.PointMassWithMuscles": {
+    "help": "Point mass driven by one antagonistic muscle pair."
+  },
+  "feedbax.PositionSensor": {
+    "help": "Reads position at a connection node."
+  },
+  "feedbax.PrescribedMotion": {
+    "help": "Position driven from a causal input signal."
+  },
+  "feedbax.Pulse": {
+    "help": "Pulse/square wave."
+  },
+  "feedbax.RMSNorm": {
+    "help": "Root Mean Square normalization."
+  },
+  "feedbax.RadialMuscleGeometry": {
+    "help": "Produce the interleaved directions of radial antagonist pairs."
+  },
+  "feedbax.Ramp": {
+    "help": "Linear ramp over time."
+  },
+  "feedbax.RateLimiter": {
+    "help": "Limit the rate of change of a signal."
+  },
+  "feedbax.Ravel": {
+    "help": "Flatten a PyTree input to a vector."
+  },
+  "feedbax.RecurrentController": {
+    "help": "Explicit Concatenate, recurrent cell, and readout controller graph."
+  },
+  "feedbax.ReluMuscle": {
+    "help": "Simple muscle where force = clip(activation) * max_isometric_force."
+  },
+  "feedbax.Reshape": {
+    "help": "Reshape an array input to a configured shape."
+  },
+  "feedbax.RevoluteJoint": {
+    "help": "Local +Z hinge. Frame and spring angles are in radians."
+  },
+  "feedbax.RigidTendonHillMuscle": {
+    "help": "Preformed rigid-tendon Hill muscle leaf for mechanics interiors."
+  },
+  "feedbax.RigidTendonHillMuscleThelen": {
+    "help": "Thelen 2003 rigid tendon model with pre-computed FV constants."
+  },
+  "feedbax.RotaryPositionalEmbedding": {
+    "help": "Rotary positional embedding for attention."
+  },
+  "feedbax.RotationalDamper": {
+    "help": "Rotational damper: ``tau = b * (omega_a - omega_b)``."
+  },
+  "feedbax.RotationalGround": {
+    "help": "Fixed rotational reference (angle = 0, angular_vel = 0)."
+  },
+  "feedbax.Saturation": {
+    "help": "Clamp input to a min/max range."
+  },
+  "feedbax.Scale": {
+    "help": "Multiply input by a scalar or broadcastable scale."
+  },
+  "feedbax.SelectState": {
+    "help": "Output the parts of a state found at the configured paths."
+  },
+  "feedbax.SensorOutput": {
+    "help": "Acausal measurement exposed as a causal signal output."
+  },
+  "feedbax.Sigmoid": {
+    "help": "Apply a logistic sigmoid elementwise."
+  },
+  "feedbax.SimpleFeedbackLoop": {
+    "help": "Feedback channel, controller, efferent path, and mechanics loop."
+  },
+  "feedbax.Sine": {
+    "help": "Sinusoidal signal."
+  },
+  "feedbax.SpeedByTrial": {
+    "help": "One speed curve for each recorded trial of the selected checkpoint."
+  },
+  "feedbax.Split": {
+    "help": "Split a vector into multiple outputs by size."
+  },
+  "feedbax.Spring": {
+    "help": "Linear spring: F = k * displacement."
+  },
+  "feedbax.StateSpace": {
+    "help": "Continuous-time linear state-space model with Euler discretization."
+  },
+  "feedbax.StructuralLinearStateSpace": {
+    "help": "Discrete linear mechanics with a task-selectable structural ``delta_A``."
+  },
+  "feedbax.Subgraph": {
+    "help": "Editable nested graph container."
+  },
+  "feedbax.Subtract": {
+    "help": "Subtract input ``b`` from input ``a``."
+  },
+  "feedbax.Sum": {
+    "help": "Sum present inputs."
+  },
+  "feedbax.Switch": {
+    "help": "Route signal based on a threshold condition."
+  },
+  "feedbax.ThresholdLatchedForce": {
+    "help": "Add force after a selected runtime state crosses a threshold."
+  },
+  "feedbax.TorqueSensor": {
+    "help": "Reads net torque at a connection node."
+  },
+  "feedbax.TorqueSource": {
+    "help": "External torque from the causal world."
+  },
+  "feedbax.TorsionalSpring": {
+    "help": "Torsional spring: ``tau = k * (angle_a - angle_b)``."
+  },
+  "feedbax.TransferFunction": {
+    "help": "Transfer function H(s) = num(s) / den(s) in controllable canonical form."
+  },
+  "feedbax.TwoLinkArm": {
+    "help": "Two-link arm plant with direct force input."
+  },
+  "feedbax.TwoLinkArm6Muscle": {
+    "help": "Editable planar multibody arm with six rigid-tendon muscle paths."
+  },
+  "feedbax.UnitDelay": {
+    "help": "Unit delay (z^{-1}): output is the previous input."
+  },
+  "feedbax.VanillaRNN": {
+    "help": "Standalone vanilla RNN cell."
+  },
+  "feedbax.VectorElements": {
+    "help": "Route each element of a vector to its own scalar output."
+  },
+  "feedbax.VelocitySensor": {
+    "help": "Reads velocity at a connection node."
+  },
+  "feedbax.VelocitySummary": {
+    "help": "Reach-aligned velocity profiles with a variation band for each condition."
+  },
+  "feedbax.WorldFrame": {
+    "help": "Fixed inertial frame for a planar multibody interior."
+  },
+  "feedbax.ZeroOrderHold": {
+    "help": "Zero-order hold: sample input every N steps, hold between samples."
+  },
+  "feedbax.aligned_velocity": {
+    "help": "Project world velocity along and across the direction from reset to the selected target.",
+    "params": {
+      "position": "Retained reset-inclusive world position variable.",
+      "target": "World target variable on the transition axis.",
+      "target_transition": "Reference target transition, zero-based. Use -1 for the final target.",
+      "velocity": "Retained reset-inclusive world velocity variable."
+    }
+  },
+  "feedbax.equinox.Linear": {
+    "help": "Linear transformation layer."
+  },
+  "feedbax.fixed_points": {
+    "help": "Find equilibria of the Model's Step state with Task inputs and randomness held at one transition.",
+    "params": {
+      "loss_tolerance": "Maximum mean-square step residual.",
+      "max_updates": "Maximum optimizer updates per condition.",
+      "merge_tolerance": "Distance for merging duplicate roots.",
+      "seed": "Random seed for the Task conditions.",
+      "transition": "Zero-based Task transition whose inputs are held fixed."
+    }
+  },
+  "feedbax.hidden_state_pca": {
+    "help": "Fit one basis on a saved rollout and project every retained trial into the same axes.",
+    "params": {
+      "n_components": "Number of principal components to retain.",
+      "state": "Address of the vector state field retained by Evaluate."
+    }
+  },
+  "feedbax.induced_gain": {
+    "help": "Find the input that maximizes output energy over the selected trial steps from zero initial state.",
+    "params": {
+      "tolerance": "Relative normal-operator residual."
+    }
+  },
+  "feedbax.linearize": {
+    "help": "Linearize the Model along a nominal trial. The Objective output measures its quadratic loss change.",
+    "params": {
+      "about": "Zero-based step to freeze. Omit for the entire trajectory.",
+      "inputs": "Model signals to perturb.",
+      "openings": "Model wires whose driving value is set to zero.",
+      "outputs": "Model signals or the Objective to observe."
+    }
+  },
+  "feedbax.peak_gain": {
+    "help": "Find the gain and input phasor at the peak frequency of a frozen or time-invariant Model.",
+    "params": {
+      "tolerance": "Relative width of the gain bracket."
+    }
+  },
+  "feedbax.summarize_peak_velocity": {
+    "help": "Summarize each trial's maximum velocity and the time of its first occurrence.",
+    "params": {
+      "bounds_scale": "Number of standard deviations from the mean to each bound.",
+      "ddof": "Degrees of freedom deducted from trial count.",
+      "variable": "Reach-aligned velocity component to summarize over trials."
+    }
+  },
+  "feedbax.summarize_velocity": {
+    "help": "Summarize one velocity component over trials at each checkpoint, condition, and sample.",
+    "params": {
+      "bounds_scale": "Number of standard deviations from the mean to each bound.",
+      "ddof": "Degrees of freedom deducted from trial count.",
+      "variable": "Reach-aligned velocity component to summarize over trials."
+    }
+  },
+  "feedbax.trial_speed": {
+    "help": "Take the magnitude of each trial's recorded world velocity at each state sample.",
+    "params": {
+      "velocity": "Retained reset-inclusive world velocity variable."
+    }
+  }
+}

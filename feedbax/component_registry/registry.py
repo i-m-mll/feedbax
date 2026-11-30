@@ -506,7 +506,6 @@ class ComponentRegistry:
             name=meta.name,
             headline=ComponentHeadline.for_type(meta.name, meta.headline_field),
             category=meta.category,
-            description=meta.description,
             param_schema=[] if meta.is_composite else meta.param_schema,
             input_ports=meta.input_ports,
             output_ports=meta.output_ports,
