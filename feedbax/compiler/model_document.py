@@ -20,13 +20,14 @@ from feedbax.compiler.model_signals import (
 )
 from feedbax.compiler.prototypes import prototypes_from_task_bindings
 from feedbax.compiler.retained_state import resolve_retained_state_fields
+from feedbax.compiler.state_outputs import classify_state_outputs, is_state_only_output
 from feedbax.compiler.model_edit import model_graph_problems
 from feedbax.compiler.model_ports import (
     BOUNDARY_PORT_PLACEMENT_REASON, ModelRegistryPorts, derives_input_width, model_unstored_fields,
 )
 from feedbax.contracts.acausal import AcausalConnectionSpec, AcausalGraphSpec, PlanarDynamicsSpec, SolverConfigSpec
 from feedbax.contracts.acausal_interface import (
-    PLANAR_STATE_ONLY_QUANTITIES, derive_acausal_interface, is_acausal_type,
+    derive_acausal_interface, is_acausal_type,
 )
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.expression_units import UNITS
@@ -47,6 +48,7 @@ from feedbax.contracts.model_document import (
 )
 from feedbax.contracts.project import json_pointer_parts
 from feedbax.contracts.retained_state import RetainedStateField, RetainedStateLayout
+from feedbax.contracts.rollout_dataset import RolloutModelOutput
 from feedbax.contracts.task_document import TaskDocument
 from feedbax.contracts.time_units import TimeValue, length_steps, time_in_seconds
 from feedbax.mechanics.mechanics import Mechanics
@@ -855,20 +857,7 @@ class _Lower:
         )
 
     def state_only_output(self, node: ComponentSpec, child, port: str) -> bool:
-        if isinstance(child, AcausalGraphSpec):
-            return child.physical_domain == "planar_multibody" and any(
-                is_acausal_type(sensor.type, "SensorOutput")
-                and sensor.params.get("port_name") == port
-                and sensor.params.get("quantity", "position") in PLANAR_STATE_ONLY_QUANTITIES
-                for sensor in child.nodes.values()
-            )
-        if isinstance(child, GraphSpec):
-            if port not in child.output_bindings:
-                return False
-            name, output = child.output_bindings[port]
-            return self.state_only_output(child.nodes[name], (child.subgraphs or {}).get(name), output)
-        definition = self.components.get(node.type)
-        return definition is not None and port in definition.compiler.state_only_outputs
+        return is_state_only_output(node, child, port, self.components)
 
     def reject_within_step_paths(self, graph: GraphSpec) -> None:
         from feedbax.contracts.model_occurrence import graph_leaf_specs
@@ -989,8 +978,21 @@ class LoweredModelDocument:
             if incoming is not None and (leaf := table.at(boundary_signal_port((), "inputs", port.id))) is not None:
                 if not leaf.accepts(incoming):
                     raise ModelCompilationProblem(leaf.address, f"Task signal {port.name!r} does not fit the Model input")
+        lower = _Lower(model, components)
+        outputs = []
+        state_outputs = classify_state_outputs(self.graph, components)
+        projected_names = {name for name, _ in state_outputs.projection.outputs} if state_outputs.projection else set()
+        for port in model.ports.outputs:
+            if port.name not in self.graph.output_bindings:
+                continue
+            for leaf in table.at_port(boundary_signal_port((), "outputs", port.id)):
+                if (type_ := leaf.type) is not None:
+                    outputs.append(RolloutModelOutput(
+                        leaf.address.to_text(), port.name, leaf.path, type_, leaf.unit,
+                        reset_readable=port.name in state_outputs.names, projected=port.name in projected_names,
+                    ))
         return ResolvedModelInterface(
-            _Lower(model, components).period,
+            lower.period,
             _scoped_ports(model, table, "inputs"),
             _scoped_ports(model, table, "outputs"),
             tuple(_resolved_delay_links(resolution)),
@@ -998,6 +1000,7 @@ class LoweredModelDocument:
             resolve_model_reset(resolution, components),
             table,
             resolve_retained_state_fields(resolution, components),
+            tuple(outputs),
         )
 
     def source_address(self, path: str) -> ModelAddress | None:
@@ -1022,6 +1025,7 @@ class ResolvedModelInterface:
     reset: ModelResetPlan = ModelResetPlan()
     signals: ModelSignalTable = field(default_factory=ModelSignalTable)
     retained_state: RetainedStateLayout = RetainedStateLayout()
+    rollout_outputs: tuple[RolloutModelOutput, ...] = ()
 
     @property
     def retained_state_fields(self) -> tuple[RetainedStateField, ...]:

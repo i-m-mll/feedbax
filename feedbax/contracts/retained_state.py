@@ -22,6 +22,17 @@ _QUANTITIES = {
 }
 
 
+def sampled_quantity(units: str | None, space: SignalSpace | None) -> str | None:
+    unit = UNITS.get(units)
+    if unit is None:
+        return None
+    if space == "point":
+        return "position"
+    if space == "free" and unit.dimensions == LENGTH:
+        return "displacement"
+    return _QUANTITIES.get(unit.dimensions)
+
+
 @dataclass(frozen=True)
 class RetainedStateField:
     key: str
@@ -34,17 +45,9 @@ class RetainedStateField:
     floating: bool = True
 
     def descriptor(self, sample_axes: tuple[str, ...]) -> FieldDescriptor:
-        unit = UNITS.get(self.units)
-        quantity = None
-        if unit is not None:
-            if self.space == "point":
-                quantity = "position"
-            elif self.space == "free" and unit.dimensions == LENGTH:
-                quantity = "displacement"
-            else:
-                quantity = _QUANTITIES.get(unit.dimensions)
         return FieldDescriptor(
-            dims=(*sample_axes, "state_time", *self.axes), units=self.units, quantity=quantity,
+            dims=(*sample_axes, "state_time", *self.axes), units=self.units,
+            quantity=sampled_quantity(self.units, self.space),
             frame="world" if self.space is not None else None,
         )
 

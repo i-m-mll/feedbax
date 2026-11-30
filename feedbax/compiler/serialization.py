@@ -8,6 +8,7 @@ from typing import Any, Mapping, Sequence
 from jaxtyping import PRNGKeyArray
 from feedbax.contracts.acausal import AcausalGraphSpec
 from feedbax.contracts.artifact_custody import ArtifactBlobProvider
+from feedbax.compiler.state_outputs import classify_state_outputs, has_state_sample_routes
 
 from feedbax.models.feedback import feedback_state_view
 from feedbax.runtime._graph_key_schedule import derive_key
@@ -567,6 +568,8 @@ def _instantiate_graph(
             if (shape := shape_from_proto(prototype := resolution.node_inputs.get(binding))) is not None
         },
         parameter_constraints=normalize_parameter_constraints(spec.parameter_constraints),
+        state_output_projection=classify_state_outputs(spec, component_registry, scoped_schedule).projection
+        if inherited_period is None and has_state_sample_routes(spec) else None,
         component_bindings=component_bindings,
         state_consistency_fn=trial_history_plan(nodes, wires),
         state_view_fn=feedback_state_view(
