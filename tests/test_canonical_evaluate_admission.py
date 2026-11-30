@@ -151,7 +151,7 @@ def test_saved_evaluate_scores_its_own_objective_on_the_train_checkpoint(host, t
     completed = wait_until(lambda: job_row(host, check.job_id, "succeeded") or job_row(host, check.job_id, "failed"))
     assert completed["state"] == "succeeded", completed.get("outcome")
 
-    checkpoint = PublishedTrainingCheckpoint.model_validate(trained["outcome"]["completion"]["checkpoint"])
+    checkpoint = PublishedTrainingCheckpoint.model_validate(trained["checkpoint"])
     slot = read_method_checkpoint(
         checkpoint.checkpoint_root, checkpoint.pointer, components=registry.components,
         model_store=ImmutableArtifactBlobProvider(plan.store_path),
@@ -296,7 +296,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     assert settled_plan.documents == plan.plan.documents
     cold_plan = ProjectFolderService(folders.root).read_plan(project, revision=None).plan
     assert cold_plan.requests == settled_plan.requests and cold_plan.documents == settled_plan.documents
-    checkpoint = PublishedTrainingCheckpoint.model_validate(trained["outcome"]["completion"]["checkpoint"])
+    checkpoint = PublishedTrainingCheckpoint.model_validate(trained["checkpoint"])
     slot = read_method_checkpoint(
         checkpoint.checkpoint_root, checkpoint.pointer, components=registry.components,
         model_store=ImmutableArtifactBlobProvider(plan.store_path),

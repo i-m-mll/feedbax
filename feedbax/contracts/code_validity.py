@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import PurePosixPath
 from typing import Literal
 
-from pydantic import AwareDatetime, Field, NonNegativeInt, PositiveInt, UUID4, field_validator, model_validator
+from pydantic import AwareDatetime, Field, NonNegativeInt, PositiveInt, field_validator, model_validator
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.computation_validity import ComputationPrefix, ComputationTrace, DriverIdentity
@@ -87,7 +87,6 @@ class ComputationUnavailable(ReferenceValue):
 class CheckpointEvidenceRoot(ReferenceValue):
     kind: Literal["checkpoint_evidence"] = "checkpoint_evidence"
     evidence: ContentObjectRef
-    store_id: UUID4
     attempt: Name
     completed_updates: PositiveInt
 
@@ -135,7 +134,6 @@ class ReceiptEvidence(ReferenceValue):
 
 
 class ObservationGeneration(ReferenceValue):
-    store_id: UUID4
     attempt: Name
     index: NonNegativeInt
     previous: ContentObjectRef | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -165,7 +163,6 @@ class CheckpointComputation(ReferenceValue):
 
 
 class CheckpointEvidence(ReferenceValue):
-    store_id: UUID4
     attempt: Name
     completed_updates: PositiveInt
     generation: ContentObjectRef

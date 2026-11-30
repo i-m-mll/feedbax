@@ -381,7 +381,7 @@ def main(_argv: list[str]) -> int:
         assert delivery.declaration is not None
         delivery.declaration.require_resolved(operation)
     with bind_managed_inputs(
-        view, delivery.request, origins=exact.origins, checkpoint_bindings=exact.bindings, project=delivery.project_id,
+        view, delivery.request, origins=exact.origins, checkpoint_bindings=exact.bindings,
     ) as (_, bindings, _):
         products = _compute_products(store, request, bindings, attempt, role, operation, delivery.report_figure_names)
     result = {"outcome": "succeeded", "products": {

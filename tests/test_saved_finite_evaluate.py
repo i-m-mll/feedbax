@@ -165,13 +165,13 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
         assert receipt.input_training_runs == []
         assert receipt.provenance.metadata["checkpoint_selection"]["lineage_tip"] == resumed.job_id
         assert [item.id for item in receipt.provenance.parents] == [
-            item["checkpoint"]["pointer"]["transaction_id"] for item in binding["members"]
+            item["checkpoint"]["transaction_id"] for item in binding["members"]
         ]
         assert [item.metadata["publication_cursor"] for item in receipt.provenance.parents] == [
             item["publication_cursor"] for item in binding["members"]
         ]
         assert [item.metadata["manifest_sha256"] for item in receipt.provenance.parents] == [
-            item["checkpoint"]["pointer"]["manifest_sha256"] for item in binding["members"]
+            item["checkpoint"]["manifest_sha256"] for item in binding["members"]
         ]
         planned = settled.evaluations[by_step[name].key].result
         assert planned.receipt == result.receipt
