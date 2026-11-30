@@ -436,7 +436,8 @@ function ValueText({ model, id, readOnly, describedBy, invalid, term, submit, cl
   const untilDraft = drafted?.kind === 'until' ? drafted.text : undefined;
   const drafting = draft ?? untilDraft;
   const text = drafting ?? model.text ?? '';
-  const shownKind = pending ?? drafted?.kind ?? model.kind;
+  // A coordinate value's held coordinate is a group's draft, not a kind of this text.
+  const shownKind = pending ?? (drafted?.kind === 'member' ? undefined : drafted?.kind) ?? model.kind;
   function edit(next: string) {
     if (untilDraft !== undefined) setPartDraft(model.id, { kind: 'until', text: next });
     else setDraft(next);

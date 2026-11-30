@@ -5287,7 +5287,7 @@ export type StudioModelPlace = {
 };
 
 export type StudioNameChoices = {
-  "kind": "variable" | "dimension" | "dimensions" | "coordinates" | "model_states";
+  "kind": "variable" | "dimension" | "dimensions" | "coordinates" | "model_states" | "model_signals";
   "choices": Array<StudioChoice>;
 };
 
@@ -15091,7 +15091,7 @@ export const StudioModelPlaceSchema: z.ZodType<StudioModelPlace> = z.lazy(() =>
 
 export const StudioNameChoicesSchema: z.ZodType<StudioNameChoices> = z.lazy(() =>
   z.object({
-    "kind": z.union([z.literal("variable"), z.literal("dimension"), z.literal("dimensions"), z.literal("coordinates"), z.literal("model_states")]),
+    "kind": z.union([z.literal("variable"), z.literal("dimension"), z.literal("dimensions"), z.literal("coordinates"), z.literal("model_states"), z.literal("model_signals")]),
     "choices": z.array(StudioChoiceSchema),
   }).strict()
 ) as unknown as z.ZodType<StudioNameChoices>;

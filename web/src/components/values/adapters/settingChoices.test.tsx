@@ -20,7 +20,7 @@ const baseline: StudioSettingChoices = {
 
 function baselineField(value: JsonValue) {
   const written: JsonValue[] = [];
-  const model = settingChoiceField({ id: 'baseline', label: 'Baseline', kind: 'coordinate_value', choices: baseline, value,
+  const model = settingChoiceField({ id: 'baseline', label: 'Baseline', kind: 'coordinate_value', several: false, choices: baseline, value,
     change: (next) => { written.push(next); } });
   return { model, written };
 }
@@ -48,7 +48,7 @@ test('a coordinate known only at run takes a typed number when numeric and offer
 test('checking one more of several choices keeps the others in offered order', async () => {
   const written: JsonValue[] = [];
   render(<ValueField model={settingChoiceField({
-    id: 'over', label: 'Over', kind: 'dimensions', value: ['time'], change: (next) => { written.push(next); },
+    id: 'over', label: 'Over', kind: 'dimensions', several: true, value: ['time'], change: (next) => { written.push(next); },
     choices: { kind: 'dimensions', choices: [{ value: 'trial', label: 'Trial' }, { value: 'time', label: 'Time' }] },
   })} />);
   await userEvent.click(screen.getByRole('checkbox', { name: 'Trial' }));

@@ -7,18 +7,16 @@ import { isRecord, rawField, type RawChange } from './raw';
 /** How a setting names what its bound dataset or Model offers: the kind the operation declares for it. */
 export type SettingChoiceKind = StudioSettingChoices['kind'];
 
-const several: ReadonlySet<SettingChoiceKind> = new Set(['dimensions', 'coordinates', 'model_states']);
-
 const options = (choices: readonly { value: JsonValue; label: string }[]): FieldOption[] =>
   choices.map(({ value, label }) => ({ value, label }));
 
 /**
  * A setting that names a variable, dimensions, coordinates or coordinate values of the dataset its operation reads, or
- * states of its Model, offered only the Service's choices under their labels. A setting whose input is not bound or
- * planned offers none.
+ * states or signals of its Model, offered only the Service's choices under their labels; `several` when the setting
+ * holds a list of them. A setting whose input is not bound or planned offers none.
  */
-export function settingChoiceField({ id, label, kind, choices, value, change }: {
-  id: string; label: string; kind: SettingChoiceKind; choices: StudioSettingChoices | undefined;
+export function settingChoiceField({ id, label, kind, several, choices, value, change }: {
+  id: string; label: string; kind: SettingChoiceKind; several: boolean; choices: StudioSettingChoices | undefined;
   value: JsonValue | undefined; change?: RawChange;
 }): FieldModel {
   if (kind === 'coordinate_value') {
@@ -29,7 +27,7 @@ export function settingChoiceField({ id, label, kind, choices, value, change }: 
     return rawField({ id, label, value, change, type: { kind: 'choices', options: options(values) } });
   }
   const offered = choices && 'choices' in choices ? options(choices.choices) : [];
-  return rawField({ id, label, value, change, type: { kind: several.has(kind) ? 'choices' : 'choice', options: offered } });
+  return rawField({ id, label, value, change, type: { kind: several ? 'choices' : 'choice', options: offered } });
 }
 
 /**
@@ -65,7 +63,7 @@ export function declaredSettingKinds(inputs: OperationDefinition['inputs']): Rec
   for (const port of Object.values(inputs)) {
     if (!('schema_ids' in port)) {
       const model = 'selectors' in port ? port.selectors ?? {} : {};
-      for (const [setting, kind] of Object.entries(model)) if (kind === 'model_states') kinds[setting] = kind;
+      Object.assign(kinds, model);
       continue;
     }
     for (const setting of Object.keys(port.selected_variables ?? {})) kinds[setting] = 'variable';

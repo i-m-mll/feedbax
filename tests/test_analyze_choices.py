@@ -16,6 +16,7 @@ from feedbax.plugins.declarations import DistributionSource
 from feedbax.web.services.analyze_choices import setting_choices
 from tests.test_evaluate_condition_coordinates import BEARING, DISTANCE, DRAW, LOAD, _project
 from tests.test_project_analyze_plan import _operations
+from tests.test_trial_gain import _managed_project
 
 
 def _choices(raw):
@@ -88,3 +89,14 @@ def test_an_operation_with_an_unlabelled_output_field_is_refused():
             unnamed, OperationDeclaration(settings_model=_Settings), key="tests.unnamed",
             source=DistributionSource("tests", "tests", "0"),
         )
+
+
+def test_a_model_signal_setting_offers_the_signals_plan_lists_for_the_element():
+    raw = _managed_project()
+    operations = _operations()
+    row = compile_project(Project.model_validate(raw), operations=operations).row(RunKey("default", "analyze", "default"))
+    definitions = {definition.key: definition for definition in operations.definitions()}
+    analysis = AnalysisDocument.model_validate(raw["documents"]["analysis"]["payload"])
+    hold = setting_choices(analysis, definitions, row, [])["gain"]["hold"]
+    assert hold.kind == "model_signals"
+    assert [(choice.value, choice.label) for choice in hold.choices] == list(row.model_selector_choices["gain"]["hold"])

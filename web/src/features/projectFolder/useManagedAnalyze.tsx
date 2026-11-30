@@ -586,7 +586,7 @@ export function useManagedAnalyze({
           const change = canEdit ? (next: JsonValue) => writeParameter(path, next) : undefined;
           const kind = declaredSettingKinds(definition.inputs)[schema.name];
           return kind ? settingChoiceField({
-            id: schema.name, label: humanizeLabel(schema.name), kind, value, change,
+            id: schema.name, label: humanizeLabel(schema.name), kind, several: schema.type === 'array', value, change,
             choices: catalog?.choices?.[selected]?.[schema.name],
           }) : fromParamSchema(schema, value, change);
         }}

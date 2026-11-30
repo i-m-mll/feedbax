@@ -38,7 +38,7 @@ def setting_choices(
                 planned = row.model_selector_choices.get(name, {})
                 choices.update({setting: StudioNameChoices(kind=kind, choices=[
                     StudioChoice(value=value, label=label) for value, label in planned.get(setting, ())
-                ]) for setting, kind in expected.selectors.items() if kind == "model_states"})
+                ]) for setting, kind in expected.selectors.items()})
             source = operation.inputs.get(role)
             if not isinstance(expected, DatasetInputPort) or source is None:
                 continue
