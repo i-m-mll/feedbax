@@ -212,6 +212,40 @@ def _mean_figure_project():
     return raw
 
 
+def seed_member_figure(home: str, project_id: str):
+    """An Analyze that stacks two Evaluates, labelled apart from their keys, and draws their positions in one layer."""
+    raw = _mean_conditions_project()
+    raw["steps"] = {
+        "train": raw["steps"]["train"],
+        "first": _evaluation_step("Quiet room"),
+        "second": _evaluation_step("Loud room"),
+        "analyze": {
+            "kind": "analyze", "label": "Analyze", "base": {"document": "analysis"},
+            "inputs": {"states": [{"step": "first"}, {"step": "second"}]},
+        },
+    }
+    raw["documents"]["analysis"] = {"schema": ANALYSIS_SCHEMA, "label": "Analysis", "payload": {
+        "inputs": {"states": {"kind": "dataset"}},
+        "views": {"positions": {
+            "label": "Positions",
+            "inputs": {"trials": {"input": "states"}},
+            "figure": {
+                "data": ["trials"],
+                "layout": {"hand": {"row": 1, "col": 1}},
+                "layers": {"line": {
+                    "role": "trials", "panel": "hand", "mark": "line",
+                    "group": ["member", "trial"], "select": {"checkpoint": {"index": 0}},
+                    "encode": {"x": "state_time", "y": {
+                        "variable": "/v1/model/state/plant/effector~1position", "select": {"xy": "x"},
+                    }},
+                    "style": {"label": "Position"},
+                }},
+            },
+        }},
+    }}
+    return _seed(home, project_id, raw)
+
+
 def seed_step_rename(home: str, project_id: str):
     """Train, an Evaluate reading it, a Train-scoped project sweep target, a group and an arranged sweep order."""
     raw = _evaluation_project()
@@ -448,6 +482,7 @@ ACTIONS = {
     "seed-mean-conditions": HomeSeed(seed_mean_conditions),
     "seed-mean-figure": HomeSeed(seed_mean_figure),
     "seed-selected-figure": HomeSeed(seed_selected_figure),
+    "seed-member-figure": HomeSeed(seed_member_figure),
     "seed-step-rename": HomeSeed(seed_step_rename),
     "observe": NonSeed(observe, "reads evaluated trial results from the Host"),
     "walkthrough-files": FileSeed(walkthrough_files, cases=((), ("2",))),
