@@ -3131,6 +3131,7 @@ export type DatasetInputPort = {
   "variables"?: Record<string, FieldDescriptor>;
   "selected_variables"?: Record<string, FieldDescriptor>;
   "coordinates"?: Record<string, FieldDescriptor>;
+  "value_labels"?: Record<string, Record<string, string>>;
   "optional_dimensions"?: Array<string>;
   "singleton_dimensions"?: Array<string>;
   "label": string;
@@ -3145,6 +3146,7 @@ export type DatasetOutputPort = {
   "variables"?: Record<string, FieldDescriptor>;
   "selected_variables"?: Record<string, FieldDescriptor>;
   "coordinates"?: Record<string, FieldDescriptor>;
+  "value_labels"?: Record<string, Record<string, string>>;
   "optional_dimensions"?: Array<string>;
   "singleton_dimensions"?: Array<string>;
   "label": string;
@@ -3157,6 +3159,7 @@ export type DatasetPort = {
   "variables"?: Record<string, FieldDescriptor>;
   "selected_variables"?: Record<string, FieldDescriptor>;
   "coordinates"?: Record<string, FieldDescriptor>;
+  "value_labels"?: Record<string, Record<string, string>>;
   "optional_dimensions"?: Array<string>;
   "singleton_dimensions"?: Array<string>;
 };
@@ -12122,6 +12125,7 @@ export const DatasetInputPortSchema: z.ZodType<DatasetInputPort> = z.lazy(() =>
     "variables": z.record(z.string(), FieldDescriptorSchema).optional(),
     "selected_variables": z.record(z.string(), FieldDescriptorSchema).optional(),
     "coordinates": z.record(z.string(), FieldDescriptorSchema).optional(),
+    "value_labels": z.record(z.string(), z.record(z.string(), z.string())).optional(),
     "optional_dimensions": z.array(z.string()).optional(),
     "singleton_dimensions": z.array(z.string()).optional(),
     "label": z.string().regex(new RegExp("\\S")),
@@ -12138,6 +12142,7 @@ export const DatasetOutputPortSchema: z.ZodType<DatasetOutputPort> = z.lazy(() =
     "variables": z.record(z.string(), FieldDescriptorSchema).optional(),
     "selected_variables": z.record(z.string(), FieldDescriptorSchema).optional(),
     "coordinates": z.record(z.string(), FieldDescriptorSchema).optional(),
+    "value_labels": z.record(z.string(), z.record(z.string(), z.string())).optional(),
     "optional_dimensions": z.array(z.string()).optional(),
     "singleton_dimensions": z.array(z.string()).optional(),
     "label": z.string().regex(new RegExp("\\S")),
@@ -12152,6 +12157,7 @@ export const DatasetPortSchema: z.ZodType<DatasetPort> = z.lazy(() =>
     "variables": z.record(z.string(), FieldDescriptorSchema).optional(),
     "selected_variables": z.record(z.string(), FieldDescriptorSchema).optional(),
     "coordinates": z.record(z.string(), FieldDescriptorSchema).optional(),
+    "value_labels": z.record(z.string(), z.record(z.string(), z.string())).optional(),
     "optional_dimensions": z.array(z.string()).optional(),
     "singleton_dimensions": z.array(z.string()).optional(),
   }).strict()
