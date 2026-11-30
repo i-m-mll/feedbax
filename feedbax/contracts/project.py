@@ -256,6 +256,7 @@ class DifferenceNotApplied(ValueError):
 
 def diff(
     base: Payload, content: Payload, *, keyed_collection: KeyedCollectionPath = _no_keyed_collections,
+    atomic_value: KeyedCollectionPath = _no_keyed_collections,
 ) -> Differences:
     """The member edits and collection orders that turn ``base`` into ``content``."""
     differences: Differences = {}
@@ -270,7 +271,7 @@ def diff(
             child = (*parts, key)
             if key not in before:
                 differences[pointer(child)] = SetDocumentValue(value=deepcopy(value))
-            elif isinstance(value, dict) and isinstance(before[key], dict):
+            elif isinstance(value, dict) and isinstance(before[key], dict) and not atomic_value(child):
                 walk(before[key], value, child)
             elif not same_json(before[key], value):
                 differences[pointer(child)] = SetDocumentValue(value=deepcopy(value))

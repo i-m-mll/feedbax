@@ -295,7 +295,10 @@ class ModelEditDraft:
             ids.add(address.element.id)
         return graph, ids
 
-    def connect(self, address: ModelAddress, source: Record, target: Record) -> str:
+    def connect(
+        self, address: ModelAddress, source: Record, target: Record, *,
+        key: str | None = None, reference: edits.ModelEditState | None = None,
+    ) -> str:
         owner, graph = self.graph(address)
         output = self.port(owner, graph, source, "output")
         verdict = self.connection_verdict(address, owner, graph, source, output, target)
@@ -303,12 +306,24 @@ class ModelEditDraft:
             raise _Refusal(address, verdict.reason)
         assert output is not None
         wires = graph["wires"]
-        if len(verdict.replaced) == 1:
-            key = verdict.replaced[0].address.element.id
-            attachments = wires[key]["attachments"]
+        previous = verdict.replaced[0].address.element.id if len(verdict.replaced) == 1 else None
+        if key is not None and key != previous:
+            for kind, collection in (("component", "components"), ("wire", "wires"), ("physical_connection", "connections")):
+                if key in graph.get(collection, {}):
+                    raise _Refusal(_address(address.composites, kind, id=key), "This id is already used in the graph")
+        key = key or previous or _id(graph)
+        base = None
+        if reference is not None and key not in wires:
+            try:
+                _, base = ModelEditDraft(reference, self.leaf_ports).context(address)
+            except _Refusal:
+                pass
+        inherited = base is not None and key in base["wires"]
+        if inherited:
+            attachments = base["wires"][key]["attachments"]
         else:
-            key = _id(graph)
-            attachments = []
+            attachments = wires[previous]["attachments"] if previous is not None else []
+        if key != previous:
             for displaced in verdict.replaced:
                 self.remove(displaced.address, release=False)
                 for layout in self.layout().values():
@@ -321,7 +336,11 @@ class ModelEditDraft:
                 "kind": "delay", "id": _new_model_id(), "delay": {"value": 1, "unit": "st"},
                 "initial_source": {"kind": "value", "value": 0},
             })
-        graph["wires"][key] = _signal(source, target, attachments)
+        record = _signal(source, target, attachments)
+        if inherited:
+            self.restore_member(graph, base, "wires", key, record)
+        else:
+            wires[key] = record
         self.changed.append(_address(address.composites, "wire", id=key))
         return key
 
@@ -1602,7 +1621,10 @@ def apply_model_edit(
                     if growth is None or growth[0] != target.port:
                         raise _Refusal(primary, "The target has no matching growing input")
                     component["port_counts"][growth[1]] = growth[2]
-                edit.connect(primary, left, right)
+                edit.connect(
+                    primary, left, right, key=operation.id,
+                    reference=reference() if operation.id is not None and reference is not None else None,
+                )
             case edits.ConnectTaskSignal(graph=primary, target=target):
                 if task_signal is None or primary.composites:
                     raise _Refusal(primary, "A task signal connects at the Model root")
