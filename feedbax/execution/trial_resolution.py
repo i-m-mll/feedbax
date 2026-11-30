@@ -42,7 +42,7 @@ from feedbax.contracts.task_document import PythonTaskSelection
 from feedbax.contracts.trial_bindings import TrainingInputDriver, selected_signal_id
 from feedbax.contracts.expression_registry import FunctionRegistry
 from feedbax.objectives.document import ObjectiveDocument, ObjectiveExecutor, ObjectiveUse, compile_objective
-from feedbax.runtime.graph import GraphTraceRequest
+from feedbax.runtime.graph import GraphTraceRequest, InitialOrderError
 from feedbax.execution.trial_execution import TrialExecution, TrialModelOutput
 from feedbax.tasks.document import TaskDocument, TrialSource, bind_task_inputs, compile_task, delay_initial_problems
 from feedbax.tasks.registry import (
@@ -605,6 +605,18 @@ def model_compilation_problems(error: ModelCompilationProblem) -> tuple[Problem,
 
 
 def _graph_problems(error: GraphCompilationError) -> tuple[Problem, ...]:
+    if isinstance(error.__cause__, InitialOrderError) and error.__cause__.delays:
+        wire, delay = error.__cause__.delays[0]
+        address = ModelAddress.model_validate({
+            "composites": [],
+            "element": {"kind": "field", "path": ["initial_source"], "parent": {
+                "kind": "attachment", "parent": {"kind": "wire", "id": wire}, "id": delay,
+            }},
+        })
+        return (Problem(
+            code=ProblemCode.STRUCTURE, reason=str(error.__cause__),
+            path=("model", *address.stored_path()), model_address=address,
+        ),)
     return tuple(
         Problem(
             code=ProblemCode.STRUCTURE,
