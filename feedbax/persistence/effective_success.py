@@ -24,6 +24,7 @@ from feedbax.contracts.effective_success import (
     Selection,
     Success,
     SuccessIndex,
+    UncommittedReceipt,
     decode_success_index,
     exact_model_checkpoint_input,
     read_committed_success,
@@ -465,11 +466,12 @@ class SuccessView:
                 try:
                     SuccessView(self.store).read_current_format(current)
                 except ReceiptFormatError:
-                    pass  # A prior format can remain on disk after the new index commits.
-                else:
-                    raise PublicationConflict(
-                        f"Run {request_id} already has receipt {current.sha256}; incoming receipt is {receipt.sha256}"
-                    )
+                    return value  # A prior format can remain on disk after the new index commits.
+                except UncommittedReceipt:
+                    pass  # An imported receipt has a run ref and no index entry.
+                raise PublicationConflict(
+                    f"Run {request_id} already has receipt {current.sha256}; incoming receipt is {receipt.sha256}"
+                )
         return value
 
     def _publish_run_ref(
