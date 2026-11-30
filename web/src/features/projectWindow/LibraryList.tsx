@@ -11,6 +11,7 @@ import { StudioRegion, type StudioRegionState } from '@/components/activity/Stud
 import { studioName, type StudioNameId } from '@/components/activity/studioVocabulary';
 import { DrawerSection, type DrawerSections } from './DrawerForms';
 import type { ProjectWindowSection } from './projectWindowState';
+import { StudioName } from '@/help/StudioName';
 
 export interface LibraryItem {
   id: string;
@@ -59,7 +60,7 @@ function AboutCard({ item: { name, about, refusal } }: { item: LibraryItem & { a
     {about.help && <HelpText id={about.help} />}
     {lists.length > 0 && <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
       {lists.map((list) => <div key={list} className="contents">
-        <dt className="text-shell-muted">{studioName(list)}</dt>
+        <dt className="text-shell-muted"><StudioName id={list} /></dt>
         <dd className="min-w-0 break-words font-mono text-sm">{about[list].join(', ')}</dd>
       </div>)}
     </dl>}

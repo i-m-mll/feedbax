@@ -3,10 +3,11 @@ import { studioName, type StudioNameId } from '@/components/activity/studioVocab
 import { Table, TableCell, TableHeaderCell, TableRow, TableRowHeader } from '@/components/ui/Table';
 import { ValueField } from '@/components/values/ValueField';
 import type { TaskPythonView } from './taskModel';
+import { StudioName } from '@/help/StudioName';
 
 function TaskSection({ name, children }: { name: StudioNameId; children: ReactNode }) {
   return <section aria-label={studioName(name)} className="grid min-w-0 gap-1">
-    <h3 className="flex h-row items-center text-sm font-medium text-shell-muted">{studioName(name)}</h3>
+    <h3 className="flex h-row items-center text-sm font-medium text-shell-muted"><StudioName id={name} /></h3>
     {children}
   </section>;
 }
@@ -28,8 +29,8 @@ export function TaskPythonBody({ view }: { view: TaskPythonView }) {
     <TaskSection name="signals">
       <Table aria-label={studioName('signals')} held={1} columns={[{ least: '5rem', greatest: '16rem' }, { least: '8rem' }]}>
         <thead><tr>
-          <TableHeaderCell scope="col">{studioName('name')}</TableHeaderCell>
-          <TableHeaderCell scope="col">{studioName('type')}</TableHeaderCell>
+          <TableHeaderCell scope="col"><StudioName id="name" /></TableHeaderCell>
+          <TableHeaderCell scope="col"><StudioName id="type" /></TableHeaderCell>
         </tr></thead>
         <tbody>{view.signals.map((signal) => <TableRow key={signal.id}>
           <TableRowHeader className="font-mono">{signal.name}</TableRowHeader>

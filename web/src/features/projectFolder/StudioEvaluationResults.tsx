@@ -3,6 +3,7 @@ import { UpdateCadenceSchema, type StudioSavedEvaluationRow } from '@/generated/
 import { Button } from '@/components/ui/Button';
 import { Table, TableCell, TableHeaderCell, TableRowHeader } from '@/components/ui/Table';
 import { studioCheckpointStatus, studioEvaluationPlacement, studioFormat, studioFormatParts, studioName, studioReason, studioReplayLabel } from '@/components/activity/studioVocabulary';
+import { StudioName } from '@/help/StudioName';
 
 const percent = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 });
 
@@ -43,7 +44,7 @@ export function StudioEvaluationAttemptDetails({ evaluation, stepName, onShowSte
   }
   return <>
     {placement && <dl className="flex gap-2">
-      <dt className="font-medium">{studioName('timing')}</dt>
+      <dt className="font-medium"><StudioName id="timing" /></dt>
       <dd>{studioEvaluationPlacement(placement)}</dd>
     </dl>}
     {detail && <p className="text-shell-muted">{detail}</p>}
@@ -69,8 +70,8 @@ export function StudioEvaluationResults({ evaluation, stepName, onReplay }: {
       columns={[{ least: '6rem', greatest: '16rem' }, { least: '8rem' }]}>
       <thead>
         <tr>
-          <TableHeaderCell scope="col">{studioName('update')}</TableHeaderCell>
-          <TableHeaderCell scope="col">{studioName('result')}</TableHeaderCell>
+          <TableHeaderCell scope="col"><StudioName id="update" /></TableHeaderCell>
+          <TableHeaderCell scope="col"><StudioName id="result" /></TableHeaderCell>
         </tr>
       </thead>
       <tbody>{series.requested.map((update) => <tr key={update}>
@@ -78,7 +79,7 @@ export function StudioEvaluationResults({ evaluation, stepName, onReplay }: {
         <TableCell>
           {sources.has(update) ? <Button variant="ghost" className="-ml-control-inline"
             aria-label={studioReplayLabel(update)}
-            onClick={() => onReplay(update)}>{studioName('replay')}</Button>
+            onClick={() => onReplay(update)}><StudioName id="replay" /></Button>
             : gaps.get(update) === 'checkpoint_unavailable' ? studioReason('unavailable', studioName('checkpoint'))
               : studioCheckpointStatus(points.get(update) ?? 'requested')}
         </TableCell>

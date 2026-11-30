@@ -23,6 +23,7 @@ import { filesRemoval, type ConfirmRunRemoval } from './runRemoval';
 import type { EntryTask, TaskSetVariable, WeightEdit } from './task/taskModel';
 import { labelOf } from './memberLabels';
 import { documentTreeOf } from './useProjectDocuments';
+import { StudioName } from '@/help/StudioName';
 
 
 type SetCommand = StudioSetEditRequest['command'];
@@ -269,7 +270,7 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
       id: 'combination',
       bar: <Select aria-label={studioName('combination')} value={value} disabled={!applies} onValueChange={change} items={items} />,
       menu: <MenuGroup>
-        <MenuGroupLabel>{studioName('combination')}</MenuGroupLabel>
+        <MenuGroupLabel><StudioName id="combination" /></MenuGroupLabel>
         <MenuRadioGroup value={value} onValueChange={(next: string) => change(next)} disabled={!applies}>
           {items.map(({ value: id, label }) => <MenuRadioItem key={id} value={id}>{label}</MenuRadioItem>)}
         </MenuRadioGroup>

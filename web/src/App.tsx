@@ -8,6 +8,7 @@ import { studioName } from '@/components/activity/studioVocabulary';
 import { Button } from '@/components/ui/Button';
 import { ProjectlessWindow, ProjectWindowPalette } from '@/features/projectWindow/ProjectWindow';
 import { StartPage } from '@/features/projectWindow/StartPage';
+import { StudioName } from '@/help/StudioName';
 
 const StudioProjectWorkspace = lazy(() => import('@/features/projectFolder/SavedTrainWorkspace'));
 
@@ -37,7 +38,7 @@ function ProjectEntry({ requestedId }: { requestedId: string }) {
   if (project.isError && !project.isFetching) return (
     <main className="p-4">
       <p role="alert">{shownError(project.error)}</p>
-      <Button onClick={() => void project.refetch()}>{studioName('retry')}</Button>
+      <Button onClick={() => void project.refetch()}><StudioName id="retry" /></Button>
     </main>
   );
   return <ProjectlessWindow pending />;
@@ -47,7 +48,7 @@ export default function App({ projectId, activity }: { projectId: string | null;
   if (activity) return (
     <StudioJobsProvider projectId={null}>
       <main className="h-screen overflow-auto bg-shell-surface p-3 text-shell-foreground">
-        <h1 className="mb-2 font-medium">{studioName('activity')}</h1>
+        <h1 className="mb-2 font-medium"><StudioName id="activity" /></h1>
         <StudioActivityPane standalone projectNames={new Map()} onOpenRun={async () => false} onClose={() => {}} />
       </main>
     </StudioJobsProvider>

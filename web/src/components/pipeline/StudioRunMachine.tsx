@@ -11,6 +11,8 @@ import { StatusMark, type MachineMarkStatus } from '@/components/ui/StatusMark';
 import { humanizeLabel } from '@/components/values/humanizeLabel';
 import type { ExecutionTargets, StudioMachineQuote, StudioRemoteSession, TargetOption } from '@/generated/studioContracts';
 import { useStudioJobs } from '@/hooks/useStudioJobs';
+import { StudioName } from '@/help/StudioName';
+import type { StudioNameId } from '@/components/activity/studioVocabulary';
 
 interface MachineProps {
   catalog?: ExecutionTargets;
@@ -86,7 +88,7 @@ function StudioRunMachine({ catalog, value, disabled, onChange }: MachineProps) 
 function StudioRunMachineMenu({ catalog, value, disabled, onChange }: MachineProps) {
   const { selection, items } = useMachineChoices({ catalog, value });
   return <MenuGroup>
-    <MenuGroupLabel>{studioName('machine')}</MenuGroupLabel>
+    <MenuGroupLabel><StudioName id="machine" /></MenuGroupLabel>
     <MenuRadioGroup value={selection} onValueChange={(next: string) => onChange(next)} disabled={disabled}>
       {items.map((item) => <MenuRadioItem key={item.value} value={item.value} disabled={item.disabled}
         mark={<MachineMark {...item} />}>{item.label}</MenuRadioItem>)}
@@ -112,17 +114,17 @@ export function StudioMachineApproval({ quote, busy, error, onApprove, onCancel 
 }) {
   const status = studioRunStatus(quote.status);
   const rate = studioMoney(quote.hourly_microusd);
-  const values: [string, ReactNode][] = [
-    [studioName('machine'), quote.machine],
-    [studioName('resources'), <dl>
+  const values: [StudioNameId, ReactNode][] = [
+    ['machine', quote.machine],
+    ['resources', <dl>
       {Object.entries(quote.resources).map(([key, value]) => (
         <div key={key} className="flex flex-wrap gap-x-2">
           <dt>{humanizeLabel(key)}</dt><dd>{valueLabel(value)}</dd>
         </div>
       ))}
     </dl>],
-    [studioName('hourlyRate'), rate],
-    [studioName('runs'), <ol className="list-decimal ps-5">
+    ['hourlyRate', rate],
+    ['runs', <ol className="list-decimal ps-5">
       {quote.rows.map(({ key, label, axes }) => (
         <li key={JSON.stringify(key)}>
           {label}
@@ -132,14 +134,14 @@ export function StudioMachineApproval({ quote, busy, error, onApprove, onCancel 
         </li>
       ))}
     </ol>],
-    [studioName('costCeiling'), studioMoney(quote.ceiling_microusd)],
-    [studioName('expiry'), <time dateTime={new Date(quote.expires_at_ms).toISOString()}>
+    ['costCeiling', studioMoney(quote.ceiling_microusd)],
+    ['expiry', <time dateTime={new Date(quote.expires_at_ms).toISOString()}>
       {studioDateTime(quote.expires_at_ms)}
     </time>],
-    [studioName('idleTimeout'), quote.idle_timeout_seconds === null
+    ['idleTimeout', quote.idle_timeout_seconds === null
       ? studioName('noIdleTimeout') : `${quote.idle_timeout_seconds} ${studioUnit('second')}`],
-    [studioName('atExpiry'), studioName('undownloadedResultsDestroyed')],
-    [studioName('idleWithResults'), `${studioName(quote.idle_with_results)} · ${rate}/h`],
+    ['atExpiry', studioName('undownloadedResultsDestroyed')],
+    ['idleWithResults', `${studioName(quote.idle_with_results)} · ${rate}/h`],
   ];
   return <RunConfirmation heading={status} values={values} busy={busy} error={error}
     action={studioName('approve')} onConfirm={onApprove} onCancel={onCancel} />;
@@ -153,9 +155,9 @@ export function StudioTrainConfirmation({ trains, busy, error, onStart, onCancel
   onStart: () => void;
   onCancel: () => void;
 }) {
-  const values: [string, ReactNode][] = [
-    [studioName('machine'), studioName('thisMac')],
-    [studioName('runs'), <ol className="list-decimal ps-5">
+  const values: [StudioNameId, ReactNode][] = [
+    ['machine', studioName('thisMac')],
+    ['runs', <ol className="list-decimal ps-5">
       {trains.map(({ id, label, lastSeconds }) => <li key={id} data-run-id={id}>
         {label}
         <span className="ms-2 text-shell-muted">
@@ -171,7 +173,7 @@ export function StudioTrainConfirmation({ trains, busy, error, onStart, onCancel
 
 function RunConfirmation({ heading, values, busy, error, action, onConfirm, onCancel }: {
   heading: string;
-  values: readonly [string, ReactNode][];
+  values: readonly [StudioNameId, ReactNode][];
   busy: boolean;
   error?: string;
   action: string;
@@ -183,13 +185,13 @@ function RunConfirmation({ heading, values, busy, error, action, onConfirm, onCa
     panelClassName="max-h-[90vh] w-[min(32rem,90vw)] overflow-auto">
     <h2 className="font-semibold">{heading}</h2>
     <dl className="my-3 space-y-2 text-sm">
-      {values.map(([label, value]) => <div key={label} className="grid grid-cols-[9rem_minmax(0,1fr)] gap-2">
-        <dt className="font-medium">{label}</dt><dd className="break-words">{value}</dd>
+      {values.map(([name, value]) => <div key={name} className="grid grid-cols-[9rem_minmax(0,1fr)] gap-2">
+        <dt className="font-medium"><StudioName id={name} /></dt><dd className="break-words">{value}</dd>
       </div>)}
     </dl>
     {error && <p className="text-shell-status-failure" role="alert">{error}</p>}
     <div className="mt-3 flex justify-end gap-2">
-      <Button data-dialog-autofocus onClick={onCancel} disabled={busy}>{studioName('cancel')}</Button>
+      <Button data-dialog-autofocus onClick={onCancel} disabled={busy}><StudioName id="cancel" /></Button>
       <Button variant="primary" onClick={onConfirm} disabled={busy}>{action}</Button>
     </div>
   </Dialog>;

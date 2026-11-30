@@ -21,6 +21,7 @@ import { elementLabel } from './analysisElements';
 import { savedRunId } from './projectWindowPlan';
 import { SavedReportResult } from './SavedLightProducts';
 import type { GestureFailures } from './refusals';
+import { StudioName, studioLabel } from '@/help/StudioName';
 
 type Block = ReportDocument['blocks'][number];
 type BlockAction = Extract<StudioCommandId, 'moveEarlier' | 'moveLater' | 'remove'>;
@@ -234,7 +235,7 @@ export function useManagedReport({
 
   function action(command: StudioCommand) {
     return <Button key={command.id} {...commandAttributes(command)}
-      disabled={!command.enabled} onClick={command.run}>{studioName(command.name)}</Button>;
+      disabled={!command.enabled} onClick={command.run}><StudioName id={command.name} /></Button>;
   }
 
   const body = report && <div className="mx-auto grid w-full max-w-3xl gap-4 p-4">
@@ -248,7 +249,7 @@ export function useManagedReport({
     {planned?.light?.changed && <ChangeRow change={planned.light.changed} />}
     {previewUrl && <SavedReportResult key={retained.job_id} url={previewUrl} />}
     <div className="flex flex-wrap items-end gap-3">
-      <label className="grid min-w-36 flex-1 gap-1">{studioName('reportTitle')}
+      <label className="grid min-w-36 flex-1 gap-1"><StudioName id="reportTitle" />
         <TextField defaultValue={report.title} key={scope + report.title} disabled={!editable}
           onBlur={({ currentTarget }) => {
             const title = currentTarget.value.trim() || report.title;
@@ -258,11 +259,11 @@ export function useManagedReport({
           onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
         {refusalAt('title')}
       </label>
-      <label className="grid gap-1">{studioName('completeness')}
+      <label className="grid gap-1"><StudioName id="completeness" />
         <Select aria-label={studioName('completeness')} disabled={!editable} value={values!.completeness}
           items={[
-            { value: 'complete', label: studioName('complete') },
-            { value: 'allow_omissions', label: studioName('allowOmissions') },
+            { value: 'complete', ...studioLabel('complete') },
+            { value: 'allow_omissions', ...studioLabel('allowOmissions') },
           ]}
           onValueChange={(value) => save(studioName('completeness'), 'completeness', [{
             op: report.completeness === undefined ? 'add' : 'replace', path: '/payload/completeness', value,
@@ -276,7 +277,7 @@ export function useManagedReport({
         const reference = role !== undefined ? StepReferenceSchema.safeParse(inputs[role]) : undefined;
         return <li key={index} className="grid gap-2 rounded-surface border border-shell-divider p-3"
           onFocus={() => setSelection({ scope, index })}>
-          {'markdown' in block ? <label className="grid gap-1">{studioName('text')}
+          {'markdown' in block ? <label className="grid gap-1"><StudioName id="text" />
             <TextArea disabled={!editable} defaultValue={block.markdown} key={block.markdown}
               onBlur={({ currentTarget }) => {
                 const markdown = currentTarget.value;
@@ -286,7 +287,7 @@ export function useManagedReport({
           </label> : <>
             <span className="font-medium">{reference?.success && reference.data.element
               ? referenceName(reference.data.step, reference.data.element, reference.data.unresolved) : role}</span>
-            <label className="grid gap-1">{studioName('caption')}
+            <label className="grid gap-1"><StudioName id="caption" />
               <TextField defaultValue={block.caption ?? ''} key={block.caption ?? ''} disabled={!editable}
                 onBlur={({ currentTarget }) => {
                   const caption = currentTarget.value.trim() || null;
@@ -307,9 +308,9 @@ export function useManagedReport({
     manageFocus panelClassName="grid w-[min(28rem,90vw)] gap-3" onClose={() => setDialog(undefined)}>
     {refusalAt('dialog')}
     <form className="grid gap-2" onSubmit={addBlock}>
-      {opened === 'text' ? <label className="grid gap-1">{studioName('text')}
+      {opened === 'text' ? <label className="grid gap-1"><StudioName id="text" />
         <TextArea name="block" required data-dialog-autofocus />
-      </label> : <label className="grid gap-1">{studioName(opened === 'table' ? 'tables' : 'figures')}
+      </label> : <label className="grid gap-1"><StudioName id={opened === 'table' ? 'tables' : 'figures'} />
         <Select aria-label={studioName(opened === 'table' ? 'tables' : 'figures')} value={viewChoice} onValueChange={setViewChoice}
           items={viewsOf(opened).map((source) => ({ value: viewAddress(source), label: viewName(names, plan, source) }))} />
       </label>}

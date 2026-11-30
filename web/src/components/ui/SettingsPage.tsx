@@ -1,11 +1,12 @@
 import { installSettings } from '@window-shell/browser/settings';
 import { useId, useLayoutEffect, useRef, type ReactNode } from 'react';
+import { helpAttributes, type HelpId } from '@/help/studioHelp';
 
 /** A label and its control; the search field matches on the label and `search`. */
-export function SettingRow({ label, search, children }: { label: string; search?: string; children: ReactNode }) {
+export function SettingRow({ label, help, search, children }: { label: string; help?: HelpId; search?: string; children: ReactNode }) {
   return (
     <div className="shell-settings__row" data-settings-search-text={search}>
-      <span aria-hidden="true" className="shell-settings__row-label">{label}</span>
+      <span aria-hidden="true" className="shell-settings__row-label" {...helpAttributes(help)}>{label}</span>
       <div className="shell-settings__row-control">{children}</div>
     </div>
   );
@@ -14,6 +15,7 @@ export function SettingRow({ label, search, children }: { label: string; search?
 export interface SettingsSection {
   readonly id: string;
   readonly title: string;
+  readonly help?: HelpId;
   readonly rows: ReactNode;
 }
 
@@ -40,7 +42,7 @@ export function SettingsPage({ label, searchLabel, sections }: {
           {sections.map((section) => (
             <section key={section.id} id={`${id}-${section.id}`} className="shell-settings__section"
               aria-labelledby={`${id}-${section.id}-title`}>
-              <h3 id={`${id}-${section.id}-title`} className="shell-settings__section-title">{section.title}</h3>
+              <h3 id={`${id}-${section.id}-title`} className="shell-settings__section-title" {...helpAttributes(section.help)}>{section.title}</h3>
               {section.rows}
             </section>
           ))}

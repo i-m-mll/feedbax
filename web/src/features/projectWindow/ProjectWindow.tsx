@@ -45,6 +45,7 @@ import { nativeOwnsShortcut, useStudioNativeMenu } from './studioNativeMenu';
 import { useStudioTitleBar } from './studioTitleBar';
 import { appearanceCommands } from '@/appearance/appearanceCommands';
 import './projectWindow.css';
+import { StudioName } from '@/help/StudioName';
 
 export interface ProjectWindowViewRegion {
   body: ReactNode;
@@ -581,7 +582,7 @@ export function ProjectWindow({
                 {isFolded && (
                   <Button variant="ghost" className="studio-window-slot__strip" aria-label={studioName(view)}
                     onClick={() => { focusSlot(slot); moveFocus(slot); }} {...appTip(studioName(view), 'right')}>
-                    {studioName(view)}
+                    <StudioName id={view} />
                   </Button>
                 )}
                 <section id={ids[slot]} role="tabpanel" aria-labelledby={tabId(view)} data-studio-focus-region={slot} className="studio-window-slot__view" tabIndex={0}
@@ -639,7 +640,7 @@ export function ProjectWindow({
               event.preventDefault();
               closeSettings();
             }}>
-            <h2 className="sr-only">{studioName('settings')}</h2>
+            <h2 className="sr-only"><StudioName id="settings" /></h2>
             <StudioSettings project={projectSettings} />
           </section>
         )}

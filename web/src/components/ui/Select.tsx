@@ -4,10 +4,13 @@ import { Check, ChevronsUpDown } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { disabledLook, focusRing, glyph, leadingSlot, popupItem, popupSurface, primaryText } from './styles';
 import { usePopupLayer } from './popupLayer';
+import { helpAttributes, type HelpId } from '@/help/studioHelp';
 
 export interface Option<Value extends string> {
   value: Value;
   label: string;
+  /** The help of what the label names. */
+  help?: HelpId;
   glyph?: ReactNode;
   /** Trailing text in the list, such as a declaration's package. */
   detail?: string;
@@ -77,7 +80,7 @@ export function Select<Value extends string>(
                     <BaseSelect.ItemIndicator className="flex"><Check /></BaseSelect.ItemIndicator>
                   </span>
                   {item.glyph}
-                  <BaseSelect.ItemText>{item.label}</BaseSelect.ItemText>
+                  <BaseSelect.ItemText {...helpAttributes(item.help)}>{item.label}</BaseSelect.ItemText>
                   {item.mark}
                 </BaseSelect.Item>
               ))}

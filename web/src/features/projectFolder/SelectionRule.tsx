@@ -8,6 +8,7 @@ import type { ElementSelectionStore } from '@/features/projectWindow/elementSele
 import type { StudioRunRuleRequest, SubsetTerms } from '@/generated/studioContracts';
 import { clauseRuns, clauseText, pinnedSelectionLabels, savedRunId, selectedRowTerms, type SourceRows } from './projectWindowPlan';
 import { replacedAxisValue, type RuleProblem } from './selectionEdits';
+import { studioLabel } from '@/help/StudioName';
 
 /** Where a rule is checked: the saved revision and variant whose plan holds the producer's runs. */
 export interface RuleScope {
@@ -117,8 +118,8 @@ export function SelectionRule({ scope, source, terms, planned, ranked = true, la
       reason: problem.reason, ...problem.span && { term: { text: rule, ...problem.span } }, ...offers && { offers },
     } : undefined;
   const commands: RuleFieldCommand[] = [
-    ...pick ? [{ label: studioName('pickRuns'), disabled: disabled || !source.runs.length, run: () => setPicked(new Set()) }] : [],
-    ...onToRows ? [{ label: studioName('toRows'), disabled: disabled || writing, run: onToRows }] : [],
+    ...pick ? [{ ...studioLabel('pickRuns'), disabled: disabled || !source.runs.length, run: () => setPicked(new Set()) }] : [],
+    ...onToRows ? [{ ...studioLabel('toRows'), disabled: disabled || writing, run: onToRows }] : [],
   ];
   return <RuleField label={label} value={rule} disabled={disabled} count={count} pinned={pinned} clauses={lines}
     vocabulary={{ axes: Object.fromEntries(Object.entries(source.ruleAxes ?? {}).map(([axis, values]) => [axis, Object.values(values)])),

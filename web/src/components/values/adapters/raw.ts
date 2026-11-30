@@ -1,5 +1,6 @@
 import type { JsonValue } from '@/generated/studioContracts';
 import { studioReason } from '@/components/activity/studioVocabulary';
+import type { HelpId } from '@/help/studioHelp';
 import { withReset, type ChangeMark, type FieldModel, type FieldRefusal, type FieldType } from '../fieldModel';
 
 /** Writes a value the client holds raw; answers with a reason when it refuses. */
@@ -23,8 +24,8 @@ export function rawText(value: JsonValue | undefined) {
  * A field whose value the client holds as JSON: it parses text by the field's type. Raw fields offer Value only.
  * A `changed` value carries the changed mark.
  */
-export function rawField({ id, label, type, value, unit, origin, change, parts, changed }: {
-  id: string; label: string; type: FieldType; value: JsonValue | undefined; unit?: string; origin?: string;
+export function rawField({ id, label, help, type, value, unit, origin, change, parts, changed }: {
+  id: string; label: string; help?: HelpId; type: FieldType; value: JsonValue | undefined; unit?: string; origin?: string;
   change?: RawChange; parts?: readonly FieldModel[]; changed?: ChangeMark;
 }): FieldModel {
   const write = async (next: JsonValue): Promise<FieldRefusal | undefined> => (await change!(next)) || undefined;
@@ -35,7 +36,7 @@ export function rawField({ id, label, type, value, unit, origin, change, parts, 
     return 'reason' in parsed ? parsed.reason : write(parsed.value);
   }), changed);
   return {
-    id, label, type, unit, value: value ?? undefined, text: rawText(value), kind: 'value',
+    id, label, help, type, unit, value: value ?? undefined, text: rawText(value), kind: 'value',
     origin, change: changed,
     kinds: [{ kind: 'value', enabled: !!commit }], names: [], functions: [], parts, commit,
   };

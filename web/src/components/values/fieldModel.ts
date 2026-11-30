@@ -17,6 +17,7 @@ export type FieldType =
 export interface FieldOption {
   readonly value: JsonValue;
   readonly label: string;
+  readonly help?: HelpId;
 }
 
 /**

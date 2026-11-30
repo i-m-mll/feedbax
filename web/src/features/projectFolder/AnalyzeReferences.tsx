@@ -15,6 +15,7 @@ import {
   chosenDocument, documentChoice, documentGroup, documentKind, stepChoice, stepChoiceId, stepGroup,
 } from './referenceChoices';
 import type { PlanStepView } from '@/features/pipeline/planView';
+import { studioLabel } from '@/help/StudioName';
 
 type Declaration = NonNullable<AnalysisDocument['inputs']>[string];
 type Source = StepInput | OperationDataset;
@@ -145,8 +146,8 @@ export function AnalyzeElementInputs({ document, element, roles, inputs, declara
     return <FieldRow key={name} label={label} labelId={`${labelId}-${name}`}>
       <ReferenceField label={label} aria-labelledby={`${labelId}-${name}`} picking={picking} problem={refused}
         groups={[
-          ...documentInputs.length || kind === 'dataset' ? [{ label: studioName('inputs'), choices: documentInputs }] : [],
-          ...kind === 'dataset' ? [{ label: studioName('operations'), choices: products }] : readable,
+          ...documentInputs.length || kind === 'dataset' ? [{ ...studioLabel('inputs'), choices: documentInputs }] : [],
+          ...kind === 'dataset' ? [{ ...studioLabel('operations'), choices: products }] : readable,
         ]}
         value={wired ? ('input' in wired && read(wired.input)) || choices.get(sourceId(wired)) || { id: sourceId(wired), label: 'input' in wired ? inputName(wired.input)
           : wiredOutput(wired) } : null}

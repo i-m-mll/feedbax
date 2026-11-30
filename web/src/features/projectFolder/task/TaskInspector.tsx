@@ -9,9 +9,11 @@ import { BatchTrace, TrialTrace } from './SignalTrace';
 import { LevelMark, variableType } from './TaskVariables';
 import type { TaskDocumentView, TaskSelection, TaskVariable } from './taskModel';
 import { drawnVariables, epochBoundaries, signalAggregate, signalSteps, type TrialShown } from './trialSample';
+import { StudioName, studioLabel } from '@/help/StudioName';
+import type { HelpId } from '@/help/studioHelp';
 
-function Fact({ label, children }: { label: string; children: ReactNode }) {
-  return <FieldRow label={label}><span className="flex h-control items-center tabular-nums text-shell-muted">{children}</span></FieldRow>;
+function Fact({ label, help, children }: { label: string; help?: HelpId; children: ReactNode }) {
+  return <FieldRow label={label} help={help}><span className="flex h-control items-center tabular-nums text-shell-muted">{children}</span></FieldRow>;
 }
 
 /** A signal's trace over the shown trial or trials, with one trial's epoch boundaries. */
@@ -48,7 +50,7 @@ export function TaskInspector({ view, selected, shown }: { view: TaskDocumentVie
       const variable = view.variables.find(({ id }) => id === selected.id);
       if (!variable) return null;
       return <VariableInspector variable={variable}>
-        {drawn && <Fact label={shown?.kind === 'all' ? studioName('allTrials') : studioName('trial')}>{drawn[variable.id]}</Fact>}
+        {drawn && <Fact label={shown?.kind === 'all' ? studioName('allTrials') : studioName('trial')} help={shown?.kind === 'all' ? 'allTrials' : 'trial'}>{drawn[variable.id]}</Fact>}
       </VariableInspector>;
     }
     case 'epoch': case 'end': {
@@ -56,9 +58,9 @@ export function TaskInspector({ view, selected, shown }: { view: TaskDocumentVie
       if (!epoch) return null;
       const { least, nominal, greatest } = epoch.bounds;
       const span = (value: number) => timeText(value, view.stepSeconds, unit);
-      return <Inspector name={<span className="font-mono">{epoch.name}</span>} type={studioName(selected.kind === 'end' ? 'end' : 'epoch')}>
+      return <Inspector name={<span className="font-mono">{epoch.name}</span>} type={<StudioName id={selected.kind === 'end' ? 'end' : 'epoch'} />}>
         <ValueField model={epoch.end} />
-        {epoch.bounds.ends !== 'length' && !epoch.end.reason && <Fact label={studioName('length')}>
+        {epoch.bounds.ends !== 'length' && !epoch.end.reason && <Fact {...studioLabel('length')}>
           {least === greatest ? span(nominal) : `${span(least)} – ${span(greatest)}`}
         </Fact>}
       </Inspector>;
@@ -80,7 +82,7 @@ export function TaskInspector({ view, selected, shown }: { view: TaskDocumentVie
       const repeat = view.repeats.find(({ id }) => id === selected.id);
       if (!repeat) return null;
       const names = (id: string) => view.epochs.find((epoch) => epoch.id === id)?.name;
-      return <Inspector name={studioName('repeat')} type={`${names(repeat.first)}–${names(repeat.last)}`}>
+      return <Inspector name={<StudioName id="repeat" />} type={`${names(repeat.first)}–${names(repeat.last)}`}>
         <ValueField model={repeat.count} />
       </Inspector>;
     }

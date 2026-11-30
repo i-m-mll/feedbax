@@ -16,6 +16,7 @@ import type {
   StoredWindowPosition as WindowPosition, StoredWindowRelativePosition as WindowRelativePosition, WindowEpoch, WindowEpochAnchor,
   WindowTrialAnchor,
 } from '@/generated/studioContracts';
+import { StudioName, studioLabel } from '@/help/StudioName';
 
 type Span = Window['spans'][number];
 type Anchor = WindowTrialAnchor | WindowEpochAnchor;
@@ -140,11 +141,11 @@ function PositionFields({ host, position, site, relative, disabled, set }: {
   const anchored = 'anchor' in position ? position.anchor : undefined;
   const label = studioName(site[2]);
   const places = [
-    { value: trialKey, label: studioName('trial') },
+    { value: trialKey, ...studioLabel('trial') },
     ...epochItems(host.epochs),
-    ...relative ? [{ value: lengthKey, label: studioName('length') }] : [],
+    ...relative ? [{ value: lengthKey, ...studioLabel('length') }] : [],
   ];
-  const edges = [{ value: 'start', label: studioName('start') }, { value: 'end', label: studioName('end') }] as const;
+  const edges = [{ value: 'start', ...studioLabel('start') }, { value: 'end', ...studioLabel('end') }] as const;
   return <div role="group" aria-label={studioName(site[2])} className="flex min-w-0 flex-wrap items-center gap-1">
     <span className="w-8 shrink-0 text-xs text-shell-muted">{label}</span>
     <Select className="min-w-16 flex-1" aria-label={studioAccessibleName('anchor', label)} items={places} disabled={disabled}
@@ -204,12 +205,12 @@ export function WindowEditor({ window, host, labelId }: { window: Window | null 
       {spans.map((span, index) => <SpanFields key={index} host={host} span={span} index={index}
         set={(next) => store(spans.map((old, position) => position === index ? next : old))}
         remove={() => store(spans.filter((_, position) => position !== index))} />)}
-    </ol> : <span className="text-shell-muted">{studioName('wholeTrial')}</span>}
+    </ol> : <span className="text-shell-muted"><StudioName id="wholeTrial" /></span>}
     {host.change && <Menu>
-      <MenuTrigger render={<IconButton size="mark" label={studioName('addSpan')} icon={<Plus />} />} />
+      <MenuTrigger render={<IconButton size="mark" {...studioLabel('addSpan')} icon={<Plus />} />} />
       <MenuContent aria-label={studioName('addSpan')}>
         {kinds.map((kind) => <MenuItem key={kind} disabled={kind === 'epoch' && !host.epochs.length} onClick={() => add(kind)}>
-          {studioName(kind)}
+          <StudioName id={kind} />
         </MenuItem>)}
       </MenuContent>
     </Menu>}
@@ -221,7 +222,7 @@ export function WindowCell({ window, host }: { window: Window | null | undefined
   const shown = windowText(window, host);
   const text = plainText(shown);
   const missing = holdsMissing(shown) || undefined;
-  const drawn = text ? <Shown text={shown} /> : <span className="font-sans text-shell-muted">{studioName('wholeTrial')}</span>;
+  const drawn = text ? <Shown text={shown} /> : <span className="font-sans text-shell-muted"><StudioName id="wholeTrial" /></span>;
   const { changed } = host;
   if (!host.change) return <span className="truncate px-control-inline font-mono text-xs" aria-invalid={missing}>{drawn}</span>;
   return <Popover>

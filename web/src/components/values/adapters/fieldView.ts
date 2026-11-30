@@ -6,6 +6,7 @@ import {
   studioEvaluateValueSource, studioName, studioPlanValueSource, studioReason, type EvaluateOrigin,
 } from '@/components/activity/studioVocabulary';
 import { evaluateChange, valueKind, withReset, type ChangeMark, type FieldModel, type FieldRefusal } from '../fieldModel';
+import { studioLabel } from '@/help/StudioName';
 
 /** The sites and function lists a field view response states once, which its fields name by key. */
 export interface FieldSites {
@@ -91,7 +92,7 @@ export function fromFieldView(field: StudioFieldView, tables: FieldSites, option
   const base = { names: [], functions: [], kinds: [], type: { kind: 'number' } } as const;
   const part = (id: string, name: Parameters<typeof studioName>[0], text: string,
     write: (text: string) => Promise<FieldRefusal | undefined>, integer = false): FieldModel => ({
-    ...base, id, label: studioName(name), text, kind: 'value', type: { kind: integer ? 'integer' : 'number' },
+    ...base, id, ...studioLabel(name), text, kind: 'value', type: { kind: integer ? 'integer' : 'number' },
     commit: rule && ((edit) => edit.kind === 'text' ? write(edit.text) : Promise.resolve(undefined)),
   });
   const range = sweep?.kind === 'range' ? sweep.rule : undefined;
@@ -102,17 +103,17 @@ export function fromFieldView(field: StudioFieldView, tables: FieldSites, option
   const sampler = sweep?.kind === 'sampler' && typeof sweep.rule.distribution !== 'string' ? sweep.rule : undefined;
   const parts: FieldModel[] = range ? [
     part('start', 'first', String(range.start), (text) => updateRange('start', text)),
-    part('stop', 'last', String(range.stop), (text) => updateRange('stop', text)),
-    part('count', 'count', String(range.count), (text) => updateRange('count', text), true),
+    part('stop', 'rangeLast', String(range.stop), (text) => updateRange('stop', text)),
+    part('count', 'rangeCount', String(range.count), (text) => updateRange('count', text), true),
     {
-      ...base, id: 'scale', label: studioName('spacing'), text: null, value: range.scale, kind: 'value',
+      ...base, id: 'scale', ...studioLabel('spacing'), text: null, value: range.scale, kind: 'value',
       type: { kind: 'choice', options: [
-        { value: 'linear', label: studioName('linear') }, { value: 'log', label: studioName('logarithmic') },
+        { value: 'linear', ...studioLabel('linear') }, { value: 'log', ...studioLabel('logarithmic') },
       ] },
       commit: rule && ((edit) => edit.kind === 'set' ? updateRange('scale', String(edit.value)) : Promise.resolve(undefined)),
     },
   ] : sampler ? [
-    part('count', 'count', String(sampler.count),
+    part('count', 'drawCount', String(sampler.count),
       (text) => commit!({ kind: 'text', text: field.text.replace(/\d+\)$/, `${text})`) }), true),
     part('seed', 'seed', String(sampler.seed), (text) => {
       const seed = Number(text);

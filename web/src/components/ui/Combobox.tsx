@@ -5,6 +5,7 @@ import { useMemo, type ReactNode, type Ref } from 'react';
 import type { Option } from './Select';
 import { fieldBox, fieldInput, glyph, leadingSlot, popupItem, popupSurface, primaryText, secondaryText } from './styles';
 import { usePopupLayer } from './popupLayer';
+import { helpAttributes } from '@/help/studioHelp';
 
 /**
  * One item chosen; or a set of items checked, which choosing an item checks or unchecks, with the box showing `text`,
@@ -80,7 +81,7 @@ export function Combobox<Value extends string>(props: ComboboxProps<Value>) {
                   className={clsx(popupItem, 'data-[selected]:font-medium')}>
                   <span className="flex w-[1.15em] justify-center">{indicator(item)}</span>
                   {item.glyph}
-                  <span className={primaryText}>{item.label}</span>
+                  <span className={primaryText} {...helpAttributes(item.help)}>{item.label}</span>
                   {item.detail ? <span className={secondaryText}>{item.detail}</span> : null}
                 </BaseCombobox.Item>
               )}

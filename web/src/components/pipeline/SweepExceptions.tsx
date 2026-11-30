@@ -5,6 +5,7 @@ import { studioName, studioRunReason, studioRunStatus } from '@/components/activ
 import { IconButton } from '@/components/ui/Button';
 import { ListRow } from '@/components/ui/ListRow';
 import { StatusMark } from '@/components/ui/StatusMark';
+import { studioLabel } from '@/help/StudioName';
 
 /** An exception to a step's sweep: what it changes (`Batch Size 20`) and for which runs (`Seed 2 · 2 runs`). */
 export interface SweepExceptionView {
@@ -33,7 +34,7 @@ export function SweepExceptions({ exceptions, revealed, refusal, onRemove }: {
           {refusal?.id === id && <span className="inline-flex" aria-description={refusal.reason} {...appTip(studioRunReason({ reason: refusal.reason }))}>
             <StatusMark status="cannot_run" label={studioRunStatus('cannot_run')} />
           </span>}
-          {onRemove && <IconButton size="mark" label={studioName('removeException')} icon={<X aria-hidden="true" />}
+          {onRemove && <IconButton size="mark" {...studioLabel('removeException')} icon={<X aria-hidden="true" />}
             onClick={() => onRemove(id)} />}
         </>} />{rule && <div className="px-1">{rule}</div>}</div>)}
   </div>;

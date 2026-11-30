@@ -27,6 +27,7 @@ import {
   selectionOf, type EntryTask, type ModelStart, type SetEntryWeight, type TaskSelection, type TaskSetVariable, type TaskVariable,
   type UnstartedValue, type VariableInitializes,
 } from './taskModel';
+import { studioLabel } from '@/help/StudioName';
 
 const sameType = (a: ValueType, b: ValueType) => studioValueType(a) === studioValueType(b);
 
@@ -142,7 +143,7 @@ function variables(view: TrialView, task: StoredTaskDocument, types: readonly St
     const name = typeName(variable.type, types);
     const options = [...named ? [] : [{ value: name, label: name }], ...types.map(({ name }) => ({ value: name, label: name }))];
     const typeChoice = rawField({
-      id: `type:${key}`, label: studioName('type'), value: name, type: { kind: 'choice', options },
+      id: `type:${key}`, ...studioLabel('type'), value: name, type: { kind: 'choice', options },
       changed: changedAt(view, 'task', stored('type'), commit),
       change: (owner ? owner.entry.write : commit) && (async (chosen) => {
         const type = types.find((item) => item.name === chosen)?.type;
@@ -165,14 +166,14 @@ function variables(view: TrialView, task: StoredTaskDocument, types: readonly St
         chooseMember: sweep && runs?.choose ? (member, extend) => runs.choose!(sweep, member, extend) : undefined,
       }),
       anchor: variableAnchor(key),
-    } : rawField({ id: `value:${key}`, label: studioName('value'), value: '', type: { kind: 'readOnly' } });
+    } : rawField({ id: `value:${key}`, ...studioLabel('value'), value: '', type: { kind: 'readOnly' } });
     const countPath = authoredPointer(['task', 'variables', key, 'count']);
     const countProjection = variable.count ? view.fields.find((field) => field.path === countPath) : undefined;
-    const count = variable.count ? countProjection ? trialField(view, countProjection, studioName('count'), runs, {
-      id: `count:${key}`,
+    const count = variable.count ? countProjection ? trialField(view, countProjection, studioName('listCount'), runs, {
+      id: `count:${key}`, help: 'listCount',
       changed: changedAt(view, 'task', stored('count'), commit),
-      commit: commit && ((edit) => commit(studioAccessibleName('set', studioName('count')), { kind: 'expression', path: countPath, edit })),
-    }) : rawField({ id: `count:${key}`, label: studioName('count'), value: '', type: { kind: 'readOnly' } }) : undefined;
+      commit: commit && ((edit) => commit(studioAccessibleName('set', studioName('listCount')), { kind: 'expression', path: countPath, edit })),
+    }) : rawField({ id: `count:${key}`, ...studioLabel('listCount'), value: '', type: { kind: 'readOnly' } }) : undefined;
     return {
       id: key, ...taskVariableName(view, key, variable), type: name, valueType: variable.type, typeChoice, value, count,
       level: levels.get(key) === 2 ? 'step' : 'trial', initializes: initializes(view, task, key, variable, commit, owner),
@@ -213,7 +214,7 @@ export function variableEdits(task: StoredTaskDocument, commit?: Commit, owned: 
     },
     move: (id, index) => structure(studioAccessibleName('move', named(id)),
       { kind: 'structure', changes: [{ op: 'move', member: 'variable', id, index }] }),
-    list: (id, list) => structure(studioAccessibleName('set', studioName('list')), { kind: 'structure', changes: [
+    list: (id, list) => structure(studioAccessibleName('set', studioName('listVariable')), { kind: 'structure', changes: [
       { op: 'set_variable_count', id, count: list ? { kind: 'literal', value: 2 } : null }] }),
   };
 }
@@ -247,9 +248,9 @@ function setVariables(view: TrialView, setName: (set: string) => string, weigh?:
     const projection = view.fields.find((field) => field.path === path);
     return {
       axis, name: setName(set), weigh: weigh?.(axis),
-      condition: projection && trialField(view, projection, studioName('condition'), runs, {
-        id: `condition:${axis}`,
-        commit: commit && ((edit) => commit(studioAccessibleName('set', studioName('condition')), { kind: 'expression', path, edit })),
+      condition: projection && trialField(view, projection, studioName('setCondition'), runs, {
+        id: `condition:${axis}`, help: 'setCondition',
+        commit: commit && ((edit) => commit(studioAccessibleName('set', studioName('setCondition')), { kind: 'expression', path, edit })),
       }),
       entries: [...entries.filter(({ entry }) => entry !== null), ...entries.filter(({ entry }) => entry === null)]
         .map(({ entry, label, weight, member_count }) => ({

@@ -7,6 +7,7 @@ import type { PlanRunView, PlanStepView } from '@/features/pipeline/planView';
 import { useCommandSource } from '@/features/projectWindow/heldGestures';
 import { shortcutLabel } from '@window-shell/browser/commands';
 import type { StudioCommand } from '@/features/projectWindow/studioCommands';
+import { StudioName } from '@/help/StudioName';
 
 /** The commands on a set of runs, with the element they were invoked from. */
 export type RunMenu = (runs: readonly PlanRunView[], anchor: Element | undefined) => readonly StudioCommand[];
@@ -24,7 +25,7 @@ export function CommandMenuItems({ commands }: { commands: () => readonly Studio
   return commands().map((command) => (
     <MenuItem key={command.id} data-command-id={command.id} disabled={!command.enabled} onClick={command.run}
       shortcut={command.shortcut && shortcutLabel(command.shortcut)}>
-      {studioName(command.name)}
+      <StudioName id={command.name} />
     </MenuItem>
   ));
 }

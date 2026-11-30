@@ -3,6 +3,7 @@ import clsx from 'clsx';
 import { studioName } from '@/components/activity/studioVocabulary';
 import { Menu, MenuContent, MenuItem, MenuTrigger } from './Menu';
 import { focusRing } from './styles';
+import { StudioName } from '@/help/StudioName';
 
 /** M on a value that differs, A on an element that was added, D on one that was removed. */
 export type ChangeLetter = 'M' | 'A' | 'D';
@@ -42,7 +43,7 @@ export function ChangeMark({ letter = 'M', tip, id, reset, className }: ChangeMa
       {letter}{description}
     </MenuTrigger>
     <MenuContent aria-label={name}>
-      <MenuItem onClick={reset}>{studioName('reset')}</MenuItem>
+      <MenuItem onClick={reset}><StudioName id="reset" /></MenuItem>
     </MenuContent>
   </Menu>;
 }
