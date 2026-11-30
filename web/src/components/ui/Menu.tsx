@@ -5,6 +5,7 @@ import { Check, ChevronRight } from 'lucide-react';
 import { useRef, type ComponentPropsWithoutRef, type ReactNode } from 'react';
 import { popupItem, popupSurface, primaryText, secondaryText } from './styles';
 import { usePopupLayer } from './popupLayer';
+import { helpAttributes, type HelpId } from '@/help/studioHelp';
 
 export const Menu = BaseMenu.Root;
 export const MenuTrigger = BaseMenu.Trigger;
@@ -94,14 +95,14 @@ export function MenuItem({ glyph, shortcut, children, className, ...props }: Men
 }
 
 /** An item that opens a menu of `children` beside it. */
-export function MenuSubmenu({ label, glyph, disabled, children, ...attributes }: {
-  label: string; glyph?: ReactNode; disabled?: boolean; children: ReactNode; [data: `data-${string}`]: string | undefined;
+export function MenuSubmenu({ label, help, glyph, disabled, children, ...attributes }: {
+  label: string; help?: HelpId; glyph?: ReactNode; disabled?: boolean; children: ReactNode; [data: `data-${string}`]: string | undefined;
 }) {
   return (
     <BaseMenu.SubmenuRoot disabled={disabled}>
       <BaseMenu.SubmenuTrigger className={clsx(popupItem, 'data-[popup-open]:bg-shell-hover')} {...attributes}>
         {glyph}
-        <span className={primaryText}>{label}</span>
+        <span className={primaryText} {...helpAttributes(help)}>{label}</span>
         <ChevronRight aria-hidden className="ml-auto text-shell-muted" />
       </BaseMenu.SubmenuTrigger>
       <MenuContent side="inline-end" align="start" aria-label={label}>{children}</MenuContent>

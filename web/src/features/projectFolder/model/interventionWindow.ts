@@ -3,7 +3,7 @@ import { studioName, studioReason } from '@/components/activity/studioVocabulary
 import { rawField } from '@/components/values/adapters/raw';
 import type { FieldModel } from '@/components/values/fieldModel';
 import type { StoredExpression, StoredWindow } from '@/generated/studioContracts';
-import { windowText, type OffsetSite, type WindowEpochChoice, type WindowHost } from '../WindowEditor';
+import { positionNames, windowText, type OffsetSite, type WindowEpochChoice, type WindowHost } from '../WindowEditor';
 import type { Attachment } from './modelGraph';
 
 type Intervention = Extract<Attachment, { kind: 'intervention' }>;
@@ -25,7 +25,7 @@ function rawOffset(item: Intervention, site: OffsetSite, change?: (item: Interve
   const label = studioName(site[2]);
   const offset = offsetAt(item.window, site);
   return rawField({
-    id: site.join('-'), label, type: { kind: 'string' }, value: offset == null ? '' : String(offset),
+    id: site.join('-'), label, help: positionNames[site[2]], type: { kind: 'string' }, value: offset == null ? '' : String(offset),
     change: change && item.window ? ((raw) => {
       const text = String(raw).trim();
       if (!text) return studioReason('takesDuration', label);
@@ -46,7 +46,10 @@ export function interventionWindow({ item, epochs, projected, change }: {
 }): WindowHost {
   return {
     epochs,
-    offset: (site) => projected(site) ?? rawOffset(item, site, change),
+    offset: (site) => {
+      const field = projected(site);
+      return field ? { ...field, help: positionNames[site[2]] } : rawOffset(item, site, change);
+    },
     change: change && ((window) => {
       const { window: _whole, ...rest } = item;
       return change(window ? { ...item, window } : rest);

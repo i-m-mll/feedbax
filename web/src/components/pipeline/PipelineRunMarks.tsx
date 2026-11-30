@@ -40,6 +40,7 @@ import { Button } from '@/components/ui/Button';
 import { Menu, MenuContent, MenuItem, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuSubmenu, MenuTrigger } from '@/components/ui/Menu';
 import { followPress, type Point } from '@/components/ui/pointerPress';
 import { ScrollFade } from '@/components/ui/ScrollFade';
+import { StudioName, studioLabel } from '@/help/StudioName';
 
 export type ApplyMapSelection = (change: (state: PipelineSelectionState) => PipelineSelectionState) => void;
 
@@ -151,11 +152,11 @@ function MapAxisLabel({
               <span style={depth ? { paddingInlineStart: `${depth}rem` } : undefined}>{name}</span>
             </MenuRadioItem>)}
           </MenuRadioGroup>
-          <MenuItem disabled={!picker.duplicate} onClick={() => { void picker.duplicate?.(); }}>{studioName('duplicate')}</MenuItem>
-          {picker.detach && <MenuItem onClick={picker.detach}>{studioName('detach')}</MenuItem>}
+          <MenuItem disabled={!picker.duplicate} onClick={() => { void picker.duplicate?.(); }}><StudioName id="duplicate" /></MenuItem>
+          {picker.detach && <MenuItem onClick={picker.detach}><StudioName id="detach" /></MenuItem>}
         </>}
         {(!!authored?.commands.length || !!removals.length) && <MenuSeparator />}
-        {!!removals.length && <MenuSubmenu label={studioName(removals[0].command.name)}>
+        {!!removals.length && <MenuSubmenu {...studioLabel(removals[0].command.name)}>
           {removals.map(({ value, command }) => <MenuItem key={value.id} disabled={!command.enabled} onClick={command.run}>
             {value.valueLabel}
           </MenuItem>)}
@@ -165,8 +166,8 @@ function MapAxisLabel({
           <MenuSeparator />
           <MenuRadioGroup value={folded ? '' : place}
             onValueChange={(next: string) => placeAt(next as 'rows' | 'columns')}>
-            <MenuRadioItem value="rows">{studioName('rows')}</MenuRadioItem>
-            <MenuRadioItem value="columns">{studioName('columns')}</MenuRadioItem>
+            <MenuRadioItem value="rows"><StudioName id="rows" /></MenuRadioItem>
+            <MenuRadioItem value="columns"><StudioName id="columns" /></MenuRadioItem>
           </MenuRadioGroup>
         </>}
       </MenuContent>

@@ -11,6 +11,7 @@ import {
   parseContract, type DatasetDescriptor, type FieldDescriptor, type JsonValue, type StudioSavedLightHistory, type StudioSavedLightResult,
 } from '@/generated/studioContracts';
 import { LightResultChoice } from './SavedLightProducts';
+import { StudioName } from '@/help/StudioName';
 
 /** An Analyze operation whose current or previous result the Results read. */
 export interface OperationResult {
@@ -70,9 +71,9 @@ function FieldValues({ url, descriptor, field }: { url: string; descriptor: Data
     {data && <div className="grid gap-1">
       <div className="flex items-center gap-2">
         <Button disabled={data.offset === 0} onClick={() => setOffset(Math.max(0, data.offset - productPageSize))}>
-          {studioName('previousPage')}
+          <StudioName id="previousPage" />
         </Button>
-        <Button disabled={through >= data.total} onClick={() => setOffset(through)}>{studioName('nextPage')}</Button>
+        <Button disabled={through >= data.total} onClick={() => setOffset(through)}><StudioName id="nextPage" /></Button>
         <span className="tabular-nums text-shell-muted">{studioFormat('pageRange', {
           from: count.format(data.total ? data.offset + 1 : 0), through: count.format(through), total: count.format(data.total),
         })}</span>
@@ -108,9 +109,9 @@ function FieldTable({ name, fields, descriptor, selected, onSelect }: {
     .map((dimension) => `${humanizeLabel(dimension)} ${count.format(descriptor.dimensions[dimension])}`).join(' × ');
   return <Table aria-label={studioName(name)} held={1} columns={[columnBounds, columnBounds, columnBounds]}>
     <thead><tr>
-      <TableHeaderCell>{studioName(name)}</TableHeaderCell>
-      <TableHeaderCell>{studioName('dimensions')}</TableHeaderCell>
-      <TableHeaderCell>{studioName('units')}</TableHeaderCell>
+      <TableHeaderCell><StudioName id={name} /></TableHeaderCell>
+      <TableHeaderCell><StudioName id="dimensions" /></TableHeaderCell>
+      <TableHeaderCell><StudioName id="units" /></TableHeaderCell>
     </tr></thead>
     <tbody>{Object.entries(fields).map(([key, field]) => <TableRow key={key} selected={key === selected}>
       <TableRowHeader>

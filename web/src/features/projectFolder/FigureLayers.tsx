@@ -11,6 +11,8 @@ import type {
   ColorEncoding, ContinuousColorScale, DatasetPort, FieldDescriptor, JsonValue, OrdinalColorScale, StoredFigureDocument,
   StoredFigurePanel, StudioAnalyzeFigureValues, StudioFigureColorScaleValues, StudioFigureLayerValues, StoredPointsLayer, StoredRuleLayer, StoredSpanLayer, StoredTrajectoryLayer, VariableBinding,
 } from '@/generated/studioContracts';
+import type { HelpId } from '@/help/studioHelp';
+import { StudioName, studioLabel } from '@/help/StudioName';
 
 type Figure = StoredFigureDocument;
 type Layer = Figure['layers'][string];
@@ -32,7 +34,7 @@ const markGlyphs: Record<Layer['mark'], ReactNode> = {
   trajectory: <Spline />,
 };
 const addedMarks: readonly AddedMark[] = ['points', 'rule', 'span', 'trajectory'];
-const axes: readonly FieldOption[] = [{ value: 'x', label: studioName('xAxis') }, { value: 'y', label: studioName('yAxis') }];
+const axes: readonly FieldOption[] = [{ value: 'x', ...studioLabel('xAxis') }, { value: 'y', ...studioLabel('yAxis') }];
 const palettes: Record<ColorScale['kind'], readonly string[]> = {
   continuous: ['viridis', 'cividis', 'plasma', 'turbo'],
   ordinal: ['category10', 'plotly', 'dark24'],
@@ -202,25 +204,25 @@ export function FigureLayers({ figure, values, roles, fields, edit, addLayer, re
       nodes={[
         ...Object.entries(figure.layers).flatMap(([key, item]) => values.layers[key] ? [{
           id: partId({ kind: 'layer', name: key }), name: values.layers[key].name, glyph: markGlyphs[item.mark],
-          detail: studioName(item.mark),
+          detail: <StudioName id={item.mark} />,
         }] : []),
         ...Object.keys(scales).map((name) => ({
-          id: partId({ kind: 'scale', name }), name, glyph: <Palette />, detail: studioName('colorScale'),
+          id: partId({ kind: 'scale', name }), name, glyph: <Palette />, detail: <StudioName id="colorScale" />,
         })),
         ...Object.entries(figure.layout).map(([key, item]) => ({
           id: partId({ kind: 'panel', name: key }), name: item.title || key, glyph: <LayoutPanelTop />,
-          detail: studioName('panel'),
+          detail: <StudioName id="panel" />,
         })),
       ]}
       onSelectedChange={(ids) => { const id = ids.at(-1); setChosen(id === undefined ? undefined : partOf(id)); }}
       menu={edit ? (node) => removable(partOf(node.id))
-        ? <MenuItem onClick={() => remove(partOf(node.id))}>{studioName('remove')}</MenuItem> : undefined : undefined} />
-    {edit && <InspectorAddRow label={studioName('addMark')}>
+        ? <MenuItem onClick={() => remove(partOf(node.id))}><StudioName id="remove" /></MenuItem> : undefined : undefined} />
+    {edit && <InspectorAddRow {...studioLabel('addMark')}>
       {addedMarks.map((mark) => <MenuItem key={mark} glyph={markGlyphs[mark]} onClick={() => void add(mark)}>
-        {studioName(mark)}
+        <StudioName id={mark} />
       </MenuItem>)}
-      <MenuItem glyph={<Palette />} onClick={addScale}>{studioName('colorScale')}</MenuItem>
-      <MenuItem glyph={<Database />} onClick={addRole}>{studioName('dataRole')}</MenuItem>
+      <MenuItem glyph={<Palette />} onClick={addScale}><StudioName id="colorScale" /></MenuItem>
+      <MenuItem glyph={<Database />} onClick={addRole}><StudioName id="dataRole" /></MenuItem>
     </InspectorAddRow>}
     {refusal && <p role="alert">{refusal}</p>}
     {shownFields.length > 0 && <div className="grid min-w-0 gap-1 pt-1">
@@ -233,11 +235,11 @@ export function FigureLayers({ figure, values, roles, fields, edit, addLayer, re
 type Change = (label: string, figure: Figure) => void;
 
 function fieldMaker(change: Change | undefined) {
-  return (id: StudioNameId | { id: string; label: string }, type: FieldModel['type'], value: JsonValue | undefined,
+  return (id: StudioNameId | { id: string; label: string; help?: HelpId }, type: FieldModel['type'], value: JsonValue | undefined,
     next?: (value: JsonValue) => Figure | string) => {
-    const { id: key, label } = typeof id === 'string' ? { id, label: studioName(id) } : id;
+    const { id: key, label, help } = typeof id === 'string' ? { id, ...studioLabel(id) } : id;
     return rawField({
-      id: key, label, type, value,
+      id: key, label, help, type, value,
       change: change && next && ((value) => {
         const result = next(value);
         if (typeof result === 'string') return result;
@@ -266,7 +268,7 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
   const common: FieldModel[] = [
     ...panels.length > 1 ? [field('panel', choice(panels), layer.panel,
       (panel) => replaced({ ...layer, panel: String(panel) }))] : [],
-    ...figure.data.length > 1 ? [field('dataRole', {
+    ...figure.data.length > 1 ? [field('markData', {
       kind: 'choice' as const, options: figure.data.filter((role) => role in roles).map((role) => ({ value: role, label: roles[role] })),
     }, layer.role,
       (role) => replaced({ ...layer, role: String(role) }))] : [],
@@ -291,13 +293,13 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
       (value) => replaced({ ...layer, encode: { ...encode, axis: value } } as Layer));
   if (layer.mark === 'rule') {
     const { encode } = layer;
-    return [...common, axis(encode), position('at', encode.at, (at) => ({ ...layer, encode: { ...encode, at } })), ...looks];
+    return [...common, axis(encode), position('markAt', encode.at, (at) => ({ ...layer, encode: { ...encode, at } })), ...looks];
   }
   if (layer.mark === 'span') {
     const { encode } = layer;
     return [...common, axis(encode),
-      position('start', encode.start, (start) => ({ ...layer, encode: { ...encode, start } })),
-      position('end', encode.end, (end) => ({ ...layer, encode: { ...encode, end } })),
+      position('markStart', encode.start, (start) => ({ ...layer, encode: { ...encode, start } })),
+      position('markEnd', encode.end, (end) => ({ ...layer, encode: { ...encode, end } })),
       ...looks,
       field('fillAlpha', { kind: 'number' }, own.fill_alpha, (alpha) => {
         const value = Number(alpha);
@@ -321,7 +323,7 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
     return free.map((dim) => {
       const selected = selectOf(value)[dim];
       const shown = selected !== null && typeof selected === 'object' ? selected.index : selected;
-      return field({ id: `${id}.${dim}`, label: studioParameterLabel(studioName(id), dim) },
+      return field({ id: `${id}.${dim}`, label: studioParameterLabel(studioName(id), dim), help: id },
         { kind: 'string' }, shown ?? undefined, (entered) => {
           const typed = String(entered).trim();
           return replaced(set(selecting(value, dim, typed ? typedValue(typed) : undefined)));

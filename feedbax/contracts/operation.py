@@ -145,7 +145,6 @@ class OperationDefinition(StrictModel):
     owner_version: str
     renamed_from: tuple[str, ...] = ()
     label: str
-    description: str
     param_schema: list[ParamSchema]
     parameter_json_schema: dict[str, JsonValue]
     static_parameters: tuple[str, ...]

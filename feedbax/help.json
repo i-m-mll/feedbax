@@ -1,0 +1,1872 @@
+{
+  "feedbax.AcausalSystem": {
+    "help": "Physical system assembled from connected elements.",
+    "inputs": {
+      "input": "Signals that drive the system's sources."
+    },
+    "outputs": {
+      "state": "Full state of the system."
+    }
+  },
+  "feedbax.Activation": {
+    "help": "Apply a named activation function elementwise.",
+    "params": {
+      "activation": "Function applied to each element."
+    }
+  },
+  "feedbax.ActuationInput": {
+    "help": "Signal input that drives the physical system.",
+    "inputs": {
+      "flange": "Where the source acts.",
+      "u": "Signal that drives the source."
+    },
+    "params": {
+      "order": "Position of this port among the parent's inputs.",
+      "port_name": "Name of this input port on the parent component.",
+      "size": "Number of actuator controls (actuator control only).",
+      "source_kind": "What the signal drives."
+    }
+  },
+  "feedbax.AdaptiveAvgPool1d": {
+    "help": "1D adaptive average pooling.",
+    "inputs": {
+      "input": "Array of shape (channels, length)."
+    },
+    "outputs": {
+      "output": "Array of shape (channels, target_shape)."
+    },
+    "params": {
+      "target_shape": "Output length."
+    }
+  },
+  "feedbax.AdaptiveAvgPool2d": {
+    "help": "2D adaptive average pooling.",
+    "inputs": {
+      "input": "Array of shape (channels, height, width)."
+    },
+    "outputs": {
+      "output": "Array of shape (channels, target_shape)."
+    },
+    "params": {
+      "target_shape": "Output spatial size, one number or one per dimension."
+    }
+  },
+  "feedbax.AdaptiveAvgPool3d": {
+    "help": "3D adaptive average pooling.",
+    "inputs": {
+      "input": "Array of shape (channels, depth, height, width)."
+    },
+    "outputs": {
+      "output": "Array of shape (channels, target_shape)."
+    },
+    "params": {
+      "target_shape": "Output spatial size, one number or one per dimension."
+    }
+  },
+  "feedbax.AdaptiveMaxPool1d": {
+    "help": "1D adaptive max pooling.",
+    "inputs": {
+      "input": "Array of shape (channels, length)."
+    },
+    "outputs": {
+      "output": "Array of shape (channels, target_shape)."
+    },
+    "params": {
+      "target_shape": "Output length."
+    }
+  },
+  "feedbax.AdaptiveMaxPool2d": {
+    "help": "2D adaptive max pooling.",
+    "inputs": {
+      "input": "Array of shape (channels, height, width)."
+    },
+    "outputs": {
+      "output": "Array of shape (channels, target_shape)."
+    },
+    "params": {
+      "target_shape": "Output spatial size, one number or one per dimension."
+    }
+  },
+  "feedbax.AdaptiveMaxPool3d": {
+    "help": "3D adaptive max pooling.",
+    "inputs": {
+      "input": "Array of shape (channels, depth, height, width)."
+    },
+    "outputs": {
+      "output": "Array of shape (channels, target_shape)."
+    },
+    "params": {
+      "target_shape": "Output spatial size, one number or one per dimension."
+    }
+  },
+  "feedbax.AdditiveMultiplicativeNoise": {
+    "help": "Adds noise in proportion to the signal, and more noise independent of it."
+  },
+  "feedbax.AdditiveNoise": {
+    "help": "Adds a random sample to each element of the signal."
+  },
+  "feedbax.AffineValueComposer": {
+    "help": "Base value plus a gain times state features, plus a bias.",
+    "inputs": {
+      "base": "Value the weighted features are added to.",
+      "bias": "Bias, replacing the stored bias when connected.",
+      "gain": "Gain matrix, replacing the stored gain when connected.",
+      "state": "State vector the features are sliced from.",
+      "target": "Target vector, for target-relative features."
+    },
+    "outputs": {
+      "value": "Composed value, shaped like base."
+    },
+    "params": {
+      "bias_init": "Initial bias, one per output.",
+      "feature_rules": "Ordered identity and target-relative difference rules.",
+      "gain_init": "Initial gain, outputs by features.",
+      "output_block_size": "Length of base and of the output.",
+      "use_bias": "Add the bias to the value."
+    }
+  },
+  "feedbax.AnalyticalMusculoskeletalPlant": {
+    "help": "Two-link arm driven by six rigid-tendon muscles.",
+    "inputs": {
+      "excitation": "Excitation of each of the six muscles, 0 to 1."
+    },
+    "outputs": {
+      "effector": "Endpoint position, velocity and force.",
+      "state": "Full plant state."
+    },
+    "params": {
+      "clip_states": "Keep joint angles and activations within their limits.",
+      "dt": "Time step, in s.",
+      "n_steps": "Solver substeps per Model step.",
+      "solver_type": "Integration method for each substep.",
+      "tau_act": "Activation time constant, in s.",
+      "tau_deact": "Deactivation time constant, in s."
+    }
+  },
+  "feedbax.Anchor": {
+    "help": "Ground a body frame to the world frame.",
+    "inputs": {
+      "frame": "Body frame to hold fixed.",
+      "world": "Connection to the world frame."
+    },
+    "params": {
+      "frame": "Name of the frame to ground, e.g. link0.proximal.",
+      "world_frame": "Name of the world frame to ground it to."
+    }
+  },
+  "feedbax.AngleSensor": {
+    "help": "Reads angle at a connection node.",
+    "inputs": {
+      "flange": "Connection whose angle is read."
+    }
+  },
+  "feedbax.AngularVelocitySensor": {
+    "help": "Reads angular velocity at a connection node.",
+    "inputs": {
+      "flange": "Connection whose angular velocity is read."
+    }
+  },
+  "feedbax.Arm6MuscleRigidTendon": {
+    "help": "Six-muscle arm with Thelen rigid tendon.",
+    "inputs": {
+      "angles": "Joint angles, in rad.",
+      "angular_velocities": "Joint angular velocities, in rad/s.",
+      "excitation": "Excitation of each of the six muscles."
+    },
+    "outputs": {
+      "activations": "Activation of each muscle.",
+      "forces": "Force of each muscle, in N.",
+      "torques": "Joint torques from the muscles, in N·m."
+    }
+  },
+  "feedbax.AvgPool1d": {
+    "help": "1D average pooling.",
+    "inputs": {
+      "input": "Array of shape (channels, length)."
+    },
+    "params": {
+      "kernel_size": "Pooling window length.",
+      "padding": "Padding before and after each spatial dimension.",
+      "stride": "Step between window positions.",
+      "use_ceil": "Round the output size up instead of down."
+    }
+  },
+  "feedbax.AvgPool2d": {
+    "help": "2D average pooling.",
+    "inputs": {
+      "input": "Array of shape (channels, height, width)."
+    },
+    "params": {
+      "kernel_size": "Pooling window size, one number or one per dimension.",
+      "padding": "Padding before and after each spatial dimension.",
+      "stride": "Step between window positions.",
+      "use_ceil": "Round the output size up instead of down."
+    }
+  },
+  "feedbax.AvgPool3d": {
+    "help": "3D average pooling.",
+    "inputs": {
+      "input": "Array of shape (channels, depth, height, width)."
+    },
+    "params": {
+      "kernel_size": "Pooling window size, one number or one per dimension.",
+      "padding": "Padding before and after each spatial dimension.",
+      "stride": "Step between window positions.",
+      "use_ceil": "Round the output size up instead of down."
+    }
+  },
+  "feedbax.BandPassFilter": {
+    "help": "Band-pass filter: cascade of high-pass and low-pass.",
+    "params": {
+      "dt": "Time step, in s.",
+      "input_dtype": "Data type of the input, used when it can't be inferred.",
+      "input_shape": "Shape of the input, used when it can't be inferred.",
+      "n_dims": "Signal size, used when the input shape can't be inferred.",
+      "tau_high": "Time constant setting the upper cutoff, in s.",
+      "tau_low": "Time constant setting the lower cutoff, in s."
+    }
+  },
+  "feedbax.BoundaryPort": {
+    "help": "Named physical connection exposed by a nested composite.",
+    "inputs": {
+      "flange": "Interior connection this port exposes."
+    },
+    "params": {
+      "order": "Position of this port among the parent's ports.",
+      "port_name": "Name of the exposed port on the parent component."
+    }
+  },
+  "feedbax.CDEAntiNF": {
+    "help": "CDE with GRU-gated negative feedback.",
+    "inputs": {
+      "h_prev": "Hidden state from the previous step.",
+      "obs": "Current observation.",
+      "obs_prev": "Observation at the previous step; the update uses the change."
+    },
+    "outputs": {
+      "action": "Sigmoid readout of the updated hidden state, in 0 to 1.",
+      "h_new": "Updated hidden state."
+    }
+  },
+  "feedbax.CDEDecay": {
+    "help": "CDE with fixed hidden-state decay.",
+    "inputs": {
+      "h_prev": "Hidden state from the previous step.",
+      "obs": "Current observation.",
+      "obs_prev": "Observation at the previous step; the update uses the change."
+    },
+    "outputs": {
+      "action": "Sigmoid readout of the updated hidden state, in 0 to 1.",
+      "h_new": "Updated hidden state."
+    }
+  },
+  "feedbax.CDEHybridV9b": {
+    "help": "CDE with fixed decay and GRU-gated negative feedback.",
+    "inputs": {
+      "h_prev": "Hidden state from the previous step.",
+      "obs": "Current observation.",
+      "obs_prev": "Observation at the previous step; the update uses the change."
+    },
+    "outputs": {
+      "action": "Sigmoid readout of the updated hidden state, in 0 to 1.",
+      "h_new": "Updated hidden state."
+    }
+  },
+  "feedbax.CDEStandard": {
+    "help": "Neural CDE step from observation increments, sigmoid readout.",
+    "inputs": {
+      "h_prev": "Hidden state from the previous step.",
+      "obs": "Current observation.",
+      "obs_prev": "Observation at the previous step; the update uses the change."
+    },
+    "outputs": {
+      "action": "Sigmoid readout of the updated hidden state, in 0 to 1.",
+      "h_new": "Updated hidden state."
+    }
+  },
+  "feedbax.Channel": {
+    "help": "Delay a signal by whole steps, optionally adding noise.",
+    "outputs": {
+      "output": "Delayed input, plus any noise."
+    },
+    "params": {
+      "add_noise": "Add the noise to the output.",
+      "additive_noise_std": "Standard deviation of the additive part of combined noise.",
+      "delay": "Delay, in steps.",
+      "include_zero_noise_terms": "Keep noise terms whose standard deviation is zero.",
+      "init_value": "Output value until the delayed input arrives.",
+      "input_dtype": "Data type of the input, used when it can't be inferred.",
+      "input_shape": "Shape of the input, used when it can't be inferred.",
+      "noise_model": "Kind of noise added to the output.",
+      "noise_role": "Label for what the noise represents, such as motor command.",
+      "noise_std": "Standard deviation of the noise, for additive_gaussian.",
+      "noise_timing": "Label for where the noise enters, such as post-controller.",
+      "signal_dependent_noise_std": "Standard deviation of noise proportional to the signal."
+    }
+  },
+  "feedbax.Clamp": {
+    "help": "Clamp a numeric signal between two other signals.",
+    "inputs": {
+      "high": "Upper bound on the output.",
+      "low": "Lower bound on the output."
+    }
+  },
+  "feedbax.Concatenate": {
+    "help": "Concatenate multiple inputs into a single vector.",
+    "inputs": {
+      "in_0": "Input placed first; each input is flattened.",
+      "in_1": "Input placed after in_0."
+    },
+    "params": {
+      "dtype": "Data type of the output; empty keeps the inputs' type.",
+      "n_inputs": "Number of input ports."
+    }
+  },
+  "feedbax.Constant": {
+    "help": "Constant value output.",
+    "params": {
+      "dtype": "Data type of the value; inferred when empty.",
+      "value": "Value to output: a number, array or nested structure."
+    }
+  },
+  "feedbax.ConstantInput": {
+    "help": "Add a constant array to a signal.",
+    "params": {
+      "active": "Whether the array is added.",
+      "arrays": "Vector to add to the signal.",
+      "payload_dtype": "Floating-point type of the stored vector.",
+      "scale": "Factor on the added array."
+    }
+  },
+  "feedbax.Conv1d": {
+    "help": "1D convolution layer.",
+    "inputs": {
+      "input": "Array of shape (in_channels, length)."
+    },
+    "outputs": {
+      "output": "Array with out_channels channels."
+    },
+    "params": {
+      "dilation": "Spacing between kernel points.",
+      "dtype": "Floating-point type of the weights.",
+      "groups": "Number of channel groups convolved separately.",
+      "in_channels": "Number of input channels.",
+      "kernel_size": "Kernel length.",
+      "out_channels": "Number of output channels.",
+      "padding": "Padding per side, or SAME, SAME_LOWER or VALID.",
+      "padding_mode": "Padding values: ZEROS, REFLECT, REPLICATE or CIRCULAR.",
+      "stride": "Step between kernel positions.",
+      "use_bias": "Add a learned bias."
+    }
+  },
+  "feedbax.Conv2d": {
+    "help": "2D convolution layer.",
+    "inputs": {
+      "input": "Array of shape (in_channels, height, width)."
+    },
+    "outputs": {
+      "output": "Array with out_channels channels."
+    },
+    "params": {
+      "dilation": "Spacing between kernel points.",
+      "dtype": "Floating-point type of the weights.",
+      "groups": "Number of channel groups convolved separately.",
+      "in_channels": "Number of input channels.",
+      "kernel_size": "Kernel size, one number or one per dimension.",
+      "out_channels": "Number of output channels.",
+      "padding": "Padding per side, or SAME, SAME_LOWER or VALID.",
+      "padding_mode": "Padding values: ZEROS, REFLECT, REPLICATE or CIRCULAR.",
+      "stride": "Step between kernel positions.",
+      "use_bias": "Add a learned bias."
+    }
+  },
+  "feedbax.Conv3d": {
+    "help": "3D convolution layer.",
+    "inputs": {
+      "input": "Array of shape (in_channels, depth, height, width)."
+    },
+    "outputs": {
+      "output": "Array with out_channels channels."
+    },
+    "params": {
+      "dilation": "Spacing between kernel points.",
+      "dtype": "Floating-point type of the weights.",
+      "groups": "Number of channel groups convolved separately.",
+      "in_channels": "Number of input channels.",
+      "kernel_size": "Kernel size, one number or one per dimension.",
+      "out_channels": "Number of output channels.",
+      "padding": "Padding per side, or SAME, SAME_LOWER or VALID.",
+      "padding_mode": "Padding values: ZEROS, REFLECT, REPLICATE or CIRCULAR.",
+      "stride": "Step between kernel positions.",
+      "use_bias": "Add a learned bias."
+    }
+  },
+  "feedbax.ConvTranspose1d": {
+    "help": "1D transposed convolution (deconvolution) layer.",
+    "inputs": {
+      "input": "Array of shape (in_channels, length)."
+    },
+    "outputs": {
+      "output": "Array with out_channels channels."
+    },
+    "params": {
+      "dilation": "Spacing between kernel points.",
+      "dtype": "Floating-point type of the weights.",
+      "groups": "Number of channel groups convolved separately.",
+      "in_channels": "Number of input channels.",
+      "kernel_size": "Kernel length.",
+      "out_channels": "Number of output channels.",
+      "output_padding": "Extra output size, to resolve stride > 1.",
+      "padding": "Padding of the equivalent forward convolution.",
+      "padding_mode": "Padding values: ZEROS or CIRCULAR.",
+      "stride": "Stride of the equivalent forward convolution.",
+      "use_bias": "Add a learned bias."
+    }
+  },
+  "feedbax.ConvTranspose2d": {
+    "help": "2D transposed convolution (deconvolution) layer.",
+    "inputs": {
+      "input": "Array of shape (in_channels, height, width)."
+    },
+    "outputs": {
+      "output": "Array with out_channels channels."
+    },
+    "params": {
+      "dilation": "Spacing between kernel points.",
+      "dtype": "Floating-point type of the weights.",
+      "groups": "Number of channel groups convolved separately.",
+      "in_channels": "Number of input channels.",
+      "kernel_size": "Kernel size, one number or one per dimension.",
+      "out_channels": "Number of output channels.",
+      "output_padding": "Extra output size, to resolve stride > 1.",
+      "padding": "Padding of the equivalent forward convolution.",
+      "padding_mode": "Padding values: ZEROS or CIRCULAR.",
+      "stride": "Stride of the equivalent forward convolution.",
+      "use_bias": "Add a learned bias."
+    }
+  },
+  "feedbax.ConvTranspose3d": {
+    "help": "3D transposed convolution (deconvolution) layer.",
+    "inputs": {
+      "input": "Array of shape (in_channels, depth, height, width)."
+    },
+    "outputs": {
+      "output": "Array with out_channels channels."
+    },
+    "params": {
+      "dilation": "Spacing between kernel points.",
+      "dtype": "Floating-point type of the weights.",
+      "groups": "Number of channel groups convolved separately.",
+      "in_channels": "Number of input channels.",
+      "kernel_size": "Kernel size, one number or one per dimension.",
+      "out_channels": "Number of output channels.",
+      "output_padding": "Extra output size, to resolve stride > 1.",
+      "padding": "Padding of the equivalent forward convolution.",
+      "padding_mode": "Padding values: ZEROS or CIRCULAR.",
+      "stride": "Stride of the equivalent forward convolution.",
+      "use_bias": "Add a learned bias."
+    }
+  },
+  "feedbax.CurlField": {
+    "help": "Velocity-dependent curl force, added to any incoming force.",
+    "inputs": {
+      "effector": "Effector whose velocity sets the curl force.",
+      "force": "Force the curl force is added to; zero if unwired.",
+      "params_override": "Values that override the parameters for this step."
+    },
+    "outputs": {
+      "force": "Incoming force plus the curl force."
+    },
+    "params": {
+      "active": "Whether the force is applied.",
+      "amplitude": "Curl strength, as force per unit velocity.",
+      "scale": "Multiplies the added force."
+    }
+  },
+  "feedbax.Damper": {
+    "help": "Viscous damper: F = b * velocity.",
+    "params": {
+      "damping": "Damping coefficient b."
+    }
+  },
+  "feedbax.DeadZone": {
+    "help": "Dead-zone nonlinearity: zero output for small inputs.",
+    "outputs": {
+      "output": "Input shifted toward zero by the threshold, or zero."
+    },
+    "params": {
+      "threshold": "Half-width of the band around zero that outputs zero."
+    }
+  },
+  "feedbax.DelayLine": {
+    "help": "Delay a signal by a fixed number of steps.",
+    "outputs": {
+      "output": "The input from delay steps earlier."
+    },
+    "params": {
+      "delay": "Delay, in steps.",
+      "init_value": "Output value until the delayed input arrives.",
+      "input_dtype": "Data type of the input, used when it can't be inferred.",
+      "input_shape": "Shape of the input, used when it can't be inferred."
+    }
+  },
+  "feedbax.Derivative": {
+    "help": "Finite-difference derivative approximation.",
+    "inputs": {
+      "input": "Signal to differentiate."
+    },
+    "outputs": {
+      "output": "Backward-difference derivative of the input."
+    },
+    "params": {
+      "dt": "Time step between successive inputs.",
+      "initial_value": "Previous input assumed at the first step.",
+      "input_dtype": "Data type of the input, used when it can't be inferred.",
+      "n_dims": "Number of signal dimensions."
+    }
+  },
+  "feedbax.Dropout": {
+    "help": "Zeros random entries, unless inference is on.",
+    "params": {
+      "deterministic": "Deprecated; use inference.",
+      "inference": "Skip dropout and pass the input through.",
+      "p": "Fraction of entries set to zero, on average."
+    }
+  },
+  "feedbax.DynamicsMatrixPerturb": {
+    "help": "Adds a force equivalent to a change in the dynamics matrix.",
+    "inputs": {
+      "effector": "Effector position and velocity the force depends on.",
+      "force": "Force the perturbation is added to.",
+      "params_override": "Values that override the parameters for this step."
+    },
+    "outputs": {
+      "force": "Incoming force plus the perturbation force."
+    },
+    "params": {
+      "active": "Whether the force is applied.",
+      "delta_A": "2x4 matrix from [pos, vel] to added acceleration.",
+      "mass": "Plant mass; must match the wired plant.",
+      "scale": "Multiplies the added force."
+    }
+  },
+  "feedbax.ElementwiseAffineModulator": {
+    "help": "Apply per-element affine modulation to a signal.",
+    "inputs": {
+      "bias": "Modulator bias, replacing the stored bias when connected.",
+      "modulator": "Modulating value, one number or one per element.",
+      "scale": "Modulator gain, replacing the stored gain when connected.",
+      "signal": "Signal to modulate, shaped as signal_shape."
+    },
+    "outputs": {
+      "output": "Signal * (baseline + scale * modulator) + bias * modulator."
+    },
+    "params": {
+      "baseline": "Gain on the signal when the modulator is zero.",
+      "bias_init": "Initial bias, added as bias * modulator.",
+      "gain_init": "Initial gain of the modulator on the signal.",
+      "signal_shape": "Shape of the signal.",
+      "trainable": "Let training update the baseline, gain and bias."
+    }
+  },
+  "feedbax.FirstOrderFilter": {
+    "help": "First-order low-pass filter, integrated with Euler steps.",
+    "params": {
+      "dt": "Time step, in s.",
+      "init_value": "Output value before the first step.",
+      "input_dtype": "Data type of the input, used when it can't be inferred.",
+      "input_shape": "Shape of the input, used when it can't be inferred.",
+      "tau_decay": "Time constant while the input is below the output, in s.",
+      "tau_rise": "Time constant while the input is above the output, in s."
+    }
+  },
+  "feedbax.FixedField": {
+    "help": "Adds a fixed force vector to a force signal.",
+    "inputs": {
+      "force": "Force the fixed vector is added to.",
+      "params_override": "Values that override the parameters for this step."
+    },
+    "outputs": {
+      "force": "Incoming force plus the fixed vector."
+    },
+    "params": {
+      "active": "Whether the force is applied.",
+      "amplitude": "Multiplies the field vector.",
+      "field": "Force vector to add, before scaling.",
+      "scale": "Multiplies the added force."
+    }
+  },
+  "feedbax.ForceSensor": {
+    "help": "Reads net force at a connection node.",
+    "inputs": {
+      "flange": "Connection whose net force is read."
+    }
+  },
+  "feedbax.ForceSource": {
+    "help": "External force set by an input signal.",
+    "inputs": {
+      "flange": "Where the force is applied."
+    }
+  },
+  "feedbax.GRU": {
+    "help": "Gated recurrent unit (GRU) cell.",
+    "inputs": {
+      "hidden": "Previous hidden state; overrides the stored one."
+    },
+    "outputs": {
+      "hidden": "Updated hidden state.",
+      "output": "Updated hidden state, same as hidden."
+    },
+    "params": {
+      "dtype": "Floating-point type of the weights.",
+      "hidden_size": "Size of the hidden state.",
+      "input_size": "Size of the input vector.",
+      "stateful": "Store the hidden state between steps; if off, connect hidden.",
+      "use_bias": "Add a learned bias."
+    }
+  },
+  "feedbax.GRUCell": {
+    "help": "Gated Recurrent Unit cell.",
+    "inputs": {
+      "hidden": "Hidden state from the previous step.",
+      "input": "Input vector for this step, of size input_size."
+    },
+    "outputs": {
+      "hidden": "Updated hidden state.",
+      "output": "Updated hidden state, same as the hidden output."
+    },
+    "params": {
+      "dtype": "Floating-point type of the weights.",
+      "hidden_size": "Size of the hidden state.",
+      "input_size": "Size of the input vector.",
+      "use_bias": "Add a learned bias."
+    }
+  },
+  "feedbax.Gain": {
+    "help": "Multiply input by a constant gain.",
+    "params": {
+      "gain": "Constant multiplier."
+    }
+  },
+  "feedbax.GearRatio": {
+    "help": "Ideal gear constraint.",
+    "inputs": {
+      "flange_a": "Input shaft.",
+      "flange_b": "Output shaft."
+    },
+    "params": {
+      "ratio": "Output shaft angle per unit input shaft angle."
+    }
+  },
+  "feedbax.Ground": {
+    "help": "Fixed translational reference at zero position and velocity.",
+    "inputs": {
+      "flange": "Connection held at zero position and velocity."
+    }
+  },
+  "feedbax.GroupNorm": {
+    "help": "Group normalization.",
+    "inputs": {
+      "input": "Array of shape (channels, ...)."
+    },
+    "params": {
+      "channels": "Number of input channels; needed for channelwise_affine.",
+      "channelwise_affine": "Learn a per-channel scale and shift.",
+      "dtype": "Floating-point type of the weights.",
+      "eps": "Added to the denominator for numerical stability.",
+      "groups": "Number of groups the channels are split into."
+    }
+  },
+  "feedbax.HighPassFilter": {
+    "help": "High-pass filter: output = input - lowpass(input).",
+    "params": {
+      "dt": "Time step, in s.",
+      "input_dtype": "Data type of the input, used when it can't be inferred.",
+      "input_shape": "Shape of the input, used when it can't be inferred.",
+      "n_dims": "Signal size, used when the input shape can't be inferred.",
+      "tau": "Time constant, in s; the cutoff is 1 / (2 pi tau)."
+    }
+  },
+  "feedbax.Identity": {
+    "help": "Identity layer (passes input through unchanged)."
+  },
+  "feedbax.Inertia": {
+    "help": "Rotational inertia.",
+    "inputs": {
+      "flange": "Where torques act on the inertia."
+    },
+    "params": {
+      "inertia": "Moment of inertia, in kg·m²."
+    }
+  },
+  "feedbax.Input": {
+    "help": "Pass a signal through unchanged, under a chosen port name.",
+    "outputs": {
+      "output": "The input, unchanged."
+    },
+    "params": {
+      "output_port": "Name of the output port."
+    }
+  },
+  "feedbax.Integrator": {
+    "help": "Continuous-time integrator using Euler integration.",
+    "inputs": {
+      "input": "Signal to integrate."
+    },
+    "outputs": {
+      "output": "Integral of the input."
+    },
+    "params": {
+      "dt": "Time step of each Euler update.",
+      "initial_value": "Value before the first step, in every dimension.",
+      "input_dtype": "Data type of the input, used when it can't be inferred.",
+      "n_dims": "Number of signal dimensions."
+    }
+  },
+  "feedbax.IntegratorDiscrete": {
+    "help": "Discrete-time accumulator (summation).",
+    "inputs": {
+      "input": "Signal to accumulate."
+    },
+    "outputs": {
+      "output": "Running sum of the input times dt."
+    },
+    "params": {
+      "dt": "Scale on each input before it is added; 1 gives a plain sum.",
+      "initial_value": "Value before the first step, in every dimension.",
+      "input_dtype": "Data type of the input, used when it can't be inferred.",
+      "n_dims": "Number of signal dimensions."
+    }
+  },
+  "feedbax.JointMuscleGeometry": {
+    "help": "Muscle lengths, velocities and moment arms from the joints.",
+    "inputs": {
+      "angles": "Joint angles, in rad.",
+      "angular_velocities": "Joint angular velocities, in rad/s."
+    },
+    "outputs": {
+      "directions": "Moment arms: a row per muscle, a column per joint.",
+      "lengths": "Musculotendon length of each muscle, in m.",
+      "velocities": "Musculotendon velocity of each muscle, in m/s."
+    },
+    "params": {
+      "paths": "One path per muscle: its geometry kind and parameters."
+    }
+  },
+  "feedbax.LSTM": {
+    "help": "Long short-term memory (LSTM) cell.",
+    "inputs": {
+      "cell": "Previous cell state; overrides the stored one.",
+      "hidden": "Previous hidden state; overrides the stored one."
+    },
+    "outputs": {
+      "cell": "Updated cell state.",
+      "hidden": "Updated hidden state.",
+      "output": "Updated hidden state, same as hidden."
+    },
+    "params": {
+      "dtype": "Floating-point type of the weights.",
+      "hidden_size": "Size of the hidden state.",
+      "input_size": "Size of the input vector.",
+      "use_bias": "Add a learned bias."
+    }
+  },
+  "feedbax.LSTMCell": {
+    "help": "Long Short-Term Memory cell.",
+    "inputs": {
+      "cell": "Cell state from the previous step.",
+      "hidden": "Hidden state from the previous step.",
+      "input": "Input vector for this step, of size input_size."
+    },
+    "outputs": {
+      "cell": "Updated cell state.",
+      "hidden": "Updated hidden state.",
+      "output": "Updated hidden state, same as the hidden output."
+    },
+    "params": {
+      "dtype": "Floating-point type of the weights.",
+      "hidden_size": "Size of the hidden state.",
+      "input_size": "Size of the input vector.",
+      "use_bias": "Add a learned bias."
+    }
+  },
+  "feedbax.LayerNorm": {
+    "help": "Layer normalization.",
+    "params": {
+      "dtype": "Floating-point type of the weights.",
+      "elementwise_affine": "Deprecated; use use_weight and use_bias.",
+      "eps": "Added to the denominator for numerical stability.",
+      "shape": "Shape of the input, all of which is normalized.",
+      "use_bias": "Learn a shift applied after normalizing.",
+      "use_weight": "Learn a scale applied after normalizing."
+    }
+  },
+  "feedbax.Linear": {
+    "help": "Affine layer followed by a named elementwise activation.",
+    "params": {
+      "activation": "Function applied to each output.",
+      "bias_init": "Initial value of every bias, overriding initialization.",
+      "dtype": "Floating-point type of the weights.",
+      "initialization": "How weights and bias start: random, zero bias, or all zeros.",
+      "input_size": "Size of the input vector.",
+      "output_size": "Size of the output vector.",
+      "use_bias": "Add a learned bias."
+    }
+  },
+  "feedbax.LinearController": {
+    "help": "State observer with a scheduled feedback gain.",
+    "inputs": {
+      "measurement": "Measurement, compared with the one the estimate predicts.",
+      "reference": "Reference the state is regulated toward."
+    },
+    "outputs": {
+      "command": "Feedback command: minus the gain times the estimate.",
+      "estimate": "Observer's current state estimate."
+    }
+  },
+  "feedbax.LinearDamper": {
+    "help": "Viscous damper: F = b * (vel_a - vel_b).",
+    "inputs": {
+      "flange_a": "One end of the damper.",
+      "flange_b": "Other end of the damper."
+    },
+    "params": {
+      "damping": "Damping coefficient b, in N·s/m."
+    }
+  },
+  "feedbax.LinearSpring": {
+    "help": "Linear spring.",
+    "inputs": {
+      "flange_a": "One end of the spring.",
+      "flange_b": "Other end of the spring."
+    },
+    "params": {
+      "stiffness": "Spring stiffness, in N/m."
+    }
+  },
+  "feedbax.LinearStateSpace": {
+    "help": "Continuous linear mechanics, discretized at the Model step.",
+    "inputs": {
+      "epsilon": "Disturbance input, entering through B_w.",
+      "force": "Control input, entering through B."
+    },
+    "outputs": {
+      "effector": "Position and velocity slices of the state, and the force.",
+      "state": "State vector after this step."
+    },
+    "params": {
+      "A": "Continuous-time state matrix.",
+      "B": "Continuous-time input matrix for the force.",
+      "B_w": "Disturbance input matrix; empty for no disturbance.",
+      "discretization": "Exact zero-order hold, or forward Euler.",
+      "dt": "Time step that A, B and B_w are discretized over.",
+      "initial_state": "Starting state vector; zeros if empty.",
+      "pos_slice": "Start and end indices of position in the state.",
+      "vel_slice": "Start and end indices of velocity in the state."
+    }
+  },
+  "feedbax.MLP": {
+    "help": "Multi-layer perceptron.",
+    "params": {
+      "activation": "Function applied after each hidden layer.",
+      "dtype": "Floating-point type of the weights.",
+      "final_activation": "Function applied to the output layer.",
+      "hidden_sizes": "Size of each hidden layer, in order.",
+      "input_size": "Size of the input vector.",
+      "output_size": "Size of the output vector."
+    }
+  },
+  "feedbax.Mass": {
+    "help": "Point mass in the translational domain.",
+    "inputs": {
+      "flange": "Where forces act on the mass."
+    },
+    "params": {
+      "mass": "Mass, in kg."
+    }
+  },
+  "feedbax.MassSpringDamper": {
+    "help": "Grounded mass-spring-damper.",
+    "inputs": {
+      "force": "Force applied to the mass, in N."
+    },
+    "outputs": {
+      "position": "Position of the mass, in m.",
+      "velocity": "Velocity of the mass, in m/s."
+    }
+  },
+  "feedbax.MatMul": {
+    "help": "Matrix multiply inputs a and b.",
+    "inputs": {
+      "a": "Left matrix.",
+      "b": "Right matrix."
+    },
+    "outputs": {
+      "out": "The matrix product of a and b."
+    }
+  },
+  "feedbax.MatrixGain": {
+    "help": "Multiply a vector by a matrix, fixed or scheduled per step.",
+    "inputs": {
+      "input": "Vector to multiply."
+    },
+    "outputs": {
+      "output": "Gain matrix times the input."
+    },
+    "params": {
+      "gain": "Gain matrix, or a schedule of one matrix per step."
+    }
+  },
+  "feedbax.MaxPool1d": {
+    "help": "1D max pooling.",
+    "inputs": {
+      "input": "Array of shape (channels, length)."
+    },
+    "params": {
+      "kernel_size": "Pooling window length.",
+      "padding": "Padding before and after each spatial dimension.",
+      "stride": "Step between window positions.",
+      "use_ceil": "Round the output size up instead of down."
+    }
+  },
+  "feedbax.MaxPool2d": {
+    "help": "2D max pooling.",
+    "inputs": {
+      "input": "Array of shape (channels, height, width)."
+    },
+    "params": {
+      "kernel_size": "Pooling window size, one number or one per dimension.",
+      "padding": "Padding before and after each spatial dimension.",
+      "stride": "Step between window positions.",
+      "use_ceil": "Round the output size up instead of down."
+    }
+  },
+  "feedbax.MaxPool3d": {
+    "help": "3D max pooling.",
+    "inputs": {
+      "input": "Array of shape (channels, depth, height, width)."
+    },
+    "params": {
+      "kernel_size": "Pooling window size, one number or one per dimension.",
+      "padding": "Padding before and after each spatial dimension.",
+      "stride": "Step between window positions.",
+      "use_ceil": "Round the output size up instead of down."
+    }
+  },
+  "feedbax.MechanicsForceSensor": {
+    "help": "Force sensor in the Mechanics domain.",
+    "inputs": {
+      "flange": "Connection whose net force is read."
+    }
+  },
+  "feedbax.MechanicsForceSource": {
+    "help": "Force source in the Mechanics domain.",
+    "inputs": {
+      "flange": "Where the force is applied."
+    }
+  },
+  "feedbax.MechanicsGround": {
+    "help": "Ground in the Mechanics domain.",
+    "inputs": {
+      "flange": "Connection held at zero position and velocity."
+    }
+  },
+  "feedbax.MechanicsLinearDamper": {
+    "help": "Linear damper in the Mechanics domain.",
+    "inputs": {
+      "flange_a": "One end of the damper.",
+      "flange_b": "Other end of the damper."
+    },
+    "params": {
+      "damping": "Damping coefficient b, in N·s/m."
+    }
+  },
+  "feedbax.MechanicsLinearSpring": {
+    "help": "Linear spring in the Mechanics domain.",
+    "inputs": {
+      "flange_a": "One end of the spring.",
+      "flange_b": "Other end of the spring."
+    },
+    "params": {
+      "stiffness": "Spring stiffness, in N/m."
+    }
+  },
+  "feedbax.MechanicsMass": {
+    "help": "Point mass in the Mechanics domain.",
+    "inputs": {
+      "flange": "Where forces act on the mass."
+    },
+    "params": {
+      "mass": "Mass, in kg."
+    }
+  },
+  "feedbax.MechanicsPositionSensor": {
+    "help": "Position sensor in the Mechanics domain.",
+    "inputs": {
+      "flange": "Connection whose position is read."
+    }
+  },
+  "feedbax.MechanicsVelocitySensor": {
+    "help": "Velocity sensor in the Mechanics domain.",
+    "inputs": {
+      "flange": "Connection whose velocity is read."
+    }
+  },
+  "feedbax.MultiheadAttention": {
+    "help": "Multi-head attention layer.",
+    "inputs": {
+      "key_": "Key sequence, shape (key length, key_size).",
+      "query": "Query sequence, shape (query length, query_size).",
+      "value": "Value sequence, shape (key length, value_size)."
+    },
+    "outputs": {
+      "output": "Shape (query length, output_size)."
+    },
+    "params": {
+      "dropout_p": "Dropout probability on the attention weights.",
+      "dtype": "Floating-point type of the weights.",
+      "inference": "Skip dropout on the attention weights.",
+      "key_size": "Channels of the key input; defaults to query_size.",
+      "num_heads": "Number of attention heads.",
+      "output_size": "Channels of the output; defaults to query_size.",
+      "qk_size": "Per-head size over which query and key are compared.",
+      "query_size": "Channels of the query input.",
+      "use_key_bias": "Add a bias to the key projection.",
+      "use_output_bias": "Add a bias to the output projection.",
+      "use_query_bias": "Add a bias to the query projection.",
+      "use_value_bias": "Add a bias to the value projection.",
+      "value_size": "Channels of the value input; defaults to query_size.",
+      "vo_size": "Per-head size of the attention-weighted values."
+    }
+  },
+  "feedbax.MultiplicativeNoise": {
+    "help": "Adds noise to the signal in proportion to the signal."
+  },
+  "feedbax.Multiply": {
+    "help": "Element-wise product of any number of inputs."
+  },
+  "feedbax.MusclePath": {
+    "help": "Ordered muscle path over named planar frames.",
+    "params": {
+      "law": "Component that computes the muscle force.",
+      "law_parameters": "Muscle law parameters; replace the fields above when set.",
+      "law_revision": "Revision of the muscle law component to use.",
+      "max_contraction_velocity": "Maximum shortening speed, in optimal lengths per s.",
+      "max_isometric_force": "Peak muscle force, in N.",
+      "moment_arm": "Constant moment arm at each joint, in m.",
+      "optimal_muscle_length": "Fiber length at which force peaks, in m.",
+      "path_points": "Ordered points the muscle passes through, each on a frame.",
+      "reference_length": "Muscle-tendon length at zero joint angles, in m.",
+      "state_size": "Number of state values the muscle law keeps.",
+      "tau_act": "Activation time constant, in s.",
+      "tau_deact": "Deactivation time constant, in s.",
+      "tendon_slack_length": "Unstretched tendon length, in m."
+    }
+  },
+  "feedbax.NetworkClamp": {
+    "help": "Hold chosen units of a signal at set values.",
+    "params": {
+      "active": "Whether the clamp applies.",
+      "payload_dtype": "Floating-point type of the stored vector.",
+      "unit_spec": "Value to hold each unit at; empty entries leave it free."
+    }
+  },
+  "feedbax.NetworkConstantInput": {
+    "help": "Add a constant to chosen units of a signal.",
+    "params": {
+      "active": "Whether the constant is added.",
+      "payload_dtype": "Floating-point type of the stored vector.",
+      "scale": "Factor on the added values.",
+      "unit_spec": "Value added to each unit; empty entries add nothing."
+    }
+  },
+  "feedbax.PID": {
+    "help": "Continuous PID controller with anti-windup clamping.",
+    "inputs": {
+      "error": "Error signal to correct."
+    },
+    "outputs": {
+      "output": "Control signal."
+    },
+    "params": {
+      "Kd": "Derivative gain.",
+      "Ki": "Integral gain.",
+      "Kp": "Proportional gain.",
+      "dt": "Time step for integration and differentiation.",
+      "input_dtype": "Data type of the input, used when it can't be inferred.",
+      "integral_limit": "Limit on the magnitude of the error integral, if any.",
+      "n_dims": "Number of signal dimensions."
+    }
+  },
+  "feedbax.PIDDiscrete": {
+    "help": "Discrete PID controller in velocity (incremental) form.",
+    "inputs": {
+      "error": "Error signal to correct."
+    },
+    "outputs": {
+      "output": "Control signal."
+    },
+    "params": {
+      "Kd": "Derivative gain.",
+      "Ki": "Integral gain.",
+      "Kp": "Proportional gain.",
+      "dt": "Time step for integration and differentiation.",
+      "input_dtype": "Data type of the input, used when it can't be inferred.",
+      "n_dims": "Number of signal dimensions.",
+      "output_limit": "Limit on the magnitude of the output, if any."
+    }
+  },
+  "feedbax.PenzaiAdapter": {
+    "help": "Wrap a registered Penzai model builder for portable inference.",
+    "inputs": {
+      "input": "Input passed to the Penzai model."
+    },
+    "outputs": {
+      "output": "Output of the Penzai model."
+    },
+    "params": {
+      "builder_name": "Name of the registered Penzai model builder.",
+      "input_port": "Name of this component's input port.",
+      "output_port": "Name of this component's output port."
+    }
+  },
+  "feedbax.PlanarLink": {
+    "help": "Rigid link along local +X, with length in m and mass in kg.",
+    "inputs": {
+      "distal": "Frame at the link's tip.",
+      "proximal": "Frame at the link's base."
+    },
+    "params": {
+      "com": "Center of mass, as a fraction of length from the base.",
+      "com_y": "Transverse offset of the center of mass, in m.",
+      "inertia": "Moment of inertia about the center of mass, in kg·m².",
+      "length": "Link length, in m.",
+      "mass": "Link mass, in kg."
+    }
+  },
+  "feedbax.PointMarker": {
+    "help": "Named point on a planar frame, for observations or objectives.",
+    "params": {
+      "frame": "Name of the frame the point is on, e.g. link1.distal.",
+      "marker_name": "Name of the point; defaults to the component's name.",
+      "offset": "Position relative to the frame (x, y), in m."
+    }
+  },
+  "feedbax.PointMass": {
+    "help": "Point-mass plant with direct force input.",
+    "inputs": {
+      "force": "Force on the point, in N."
+    },
+    "outputs": {
+      "effector": "Position, velocity and force of the point.",
+      "state": "Full plant state."
+    },
+    "params": {
+      "damping": "Drag force per unit velocity.",
+      "dt": "Time step, in s.",
+      "mass": "Mass of the point; acceleration is force / mass."
+    }
+  },
+  "feedbax.PointMass8MuscleRelu": {
+    "help": "Eight-muscle point mass with ReLU actuators.",
+    "inputs": {
+      "excitation": "Excitation of each muscle."
+    },
+    "outputs": {
+      "activations": "Activation of each muscle.",
+      "force_2d": "Net 2D force of the muscles on the point mass, in N.",
+      "forces": "Force of each muscle, in N."
+    }
+  },
+  "feedbax.PointMassWithMuscles": {
+    "help": "Point mass driven by one antagonistic muscle pair.",
+    "inputs": {
+      "extensor": "Extensor activation, 0 to 1; pulls in the negative direction.",
+      "flexor": "Flexor activation, 0 to 1; pulls in the positive direction."
+    },
+    "outputs": {
+      "position": "Position of the mass, in m.",
+      "velocity": "Velocity of the mass, in m/s."
+    }
+  },
+  "feedbax.PositionSensor": {
+    "help": "Reads position at a connection node.",
+    "inputs": {
+      "flange": "Connection whose position is read."
+    }
+  },
+  "feedbax.PrescribedMotion": {
+    "help": "Position driven from a causal input signal.",
+    "inputs": {
+      "flange": "Connection whose position follows the input."
+    }
+  },
+  "feedbax.Pulse": {
+    "help": "Pulse/square wave.",
+    "params": {
+      "amplitude": "Height of each pulse above the offset.",
+      "dt": "Time step, in s.",
+      "duty_cycle": "Fraction of each period the pulse is on.",
+      "offset": "Value between pulses.",
+      "period": "Time from one pulse start to the next, in s."
+    }
+  },
+  "feedbax.RMSNorm": {
+    "help": "Root Mean Square normalization.",
+    "params": {
+      "dtype": "Floating-point type of the weights.",
+      "eps": "Added to the denominator for numerical stability.",
+      "shape": "Shape of the input, all of which is normalized.",
+      "use_bias": "Learn a shift applied after normalizing.",
+      "use_weight": "Learn a scale applied after normalizing."
+    }
+  },
+  "feedbax.RadialMuscleGeometry": {
+    "help": "Pulling directions of radial antagonist muscle pairs.",
+    "outputs": {
+      "directions": "Unit direction of each muscle, pairs interleaved."
+    },
+    "params": {
+      "n_pairs": "Antagonist pairs, spaced evenly over 180 degrees."
+    }
+  },
+  "feedbax.Ramp": {
+    "help": "Linear ramp over time.",
+    "outputs": {
+      "output": "Intercept plus slope times elapsed time."
+    },
+    "params": {
+      "dt": "Time step, in s.",
+      "intercept": "Value at the first step.",
+      "slope": "Increase per second."
+    }
+  },
+  "feedbax.RandomSample": {
+    "help": "A random value drawn again at every step.",
+    "inputs": {
+      "like": "Signal whose shape the sample takes; its values are not used."
+    },
+    "params": {
+      "family": "Distribution the sample is drawn from.",
+      "mean": "For a truncated exponential, the mean above Low before truncation.",
+      "shape": "Shape of each sample when Like is not wired."
+    }
+  },
+  "feedbax.RateLimiter": {
+    "help": "Limit the rate of change of a signal.",
+    "outputs": {
+      "output": "The input, changing no faster than max_rate."
+    },
+    "params": {
+      "dt": "Time step, in s.",
+      "initial_value": "Output value before the first step.",
+      "input_dtype": "Data type of the input, used when it can't be inferred.",
+      "input_shape": "Shape of the input, used when it can't be inferred.",
+      "max_rate": "Largest change in the output, per second.",
+      "n_dims": "Signal size, used when the input shape can't be inferred."
+    }
+  },
+  "feedbax.Ravel": {
+    "help": "Flatten an input of any structure into one vector."
+  },
+  "feedbax.RecurrentController": {
+    "help": "Recurrent cell on joined input and feedback, with a readout.",
+    "inputs": {
+      "feedback": "Feedback, joined with the task input before the cell.",
+      "input": "Task input, joined with the feedback before the cell."
+    },
+    "outputs": {
+      "hidden": "Hidden state of the recurrent cell.",
+      "output": "Readout of the hidden state."
+    }
+  },
+  "feedbax.ReluMuscle": {
+    "help": "Muscle whose force is its activation times peak force.",
+    "inputs": {
+      "excitation": "Neural excitation, nominally 0 to 1."
+    },
+    "outputs": {
+      "activation": "Activation after this step.",
+      "force": "Muscle force, in N."
+    },
+    "params": {
+      "dt": "Time step, in s.",
+      "initial_activation": "Activation at the start of a trial.",
+      "max_isometric_force": "Force at full activation, in N.",
+      "min_activation": "Lower bound on activation.",
+      "tau_activation": "Activation time constant, in s.",
+      "tau_deactivation": "Deactivation time constant, in s."
+    }
+  },
+  "feedbax.Reshape": {
+    "help": "Reshape an array input to a configured shape.",
+    "inputs": {
+      "input": "Array with as many elements as the shape."
+    },
+    "params": {
+      "shape": "Shape of the output."
+    }
+  },
+  "feedbax.RevoluteJoint": {
+    "help": "Hinge about local +Z joining two frames.",
+    "inputs": {
+      "child": "Frame on the child link, usually its base.",
+      "parent": "Frame on the parent side of the joint."
+    },
+    "params": {
+      "child_frame": "Name of the child frame, e.g. link1.proximal.",
+      "damping": "Joint damping, in N·m·s/rad.",
+      "frame_angle": "Angle of the child frame relative to the parent, in rad.",
+      "frame_offset": "Joint offset from the parent frame (x, y), in m.",
+      "limit_max": "Upper joint angle limit, in rad.",
+      "limit_min": "Lower joint angle limit, in rad.",
+      "parent_frame": "Name of the parent frame, e.g. link0.distal.",
+      "rest_angle": "Angle at which the joint spring is relaxed, in rad.",
+      "stiffness": "Joint spring stiffness, in N·m/rad."
+    }
+  },
+  "feedbax.RigidTendonHillMuscle": {
+    "help": "Rigid-tendon muscle whose force scales with activation.",
+    "inputs": {
+      "flange": "Where the muscle force acts."
+    },
+    "params": {
+      "direction": "Sign of the muscle force on the flange (+1 or -1).",
+      "max_isometric_force": "Peak muscle force, in N."
+    }
+  },
+  "feedbax.RigidTendonHillMuscleThelen": {
+    "help": "Thelen (2003) Hill-type muscle with a rigid tendon.",
+    "inputs": {
+      "excitation": "Neural excitation, nominally 0 to 1.",
+      "musculotendon_length": "Musculotendon length, in m.",
+      "musculotendon_velocity": "Musculotendon velocity, in m/s; positive lengthens."
+    },
+    "outputs": {
+      "activation": "Activation after this step.",
+      "fiber_length": "Musculotendon length minus tendon slack, in m.",
+      "fiber_velocity": "Equals the musculotendon velocity (rigid tendon).",
+      "force": "Muscle force, in N."
+    },
+    "params": {
+      "dt": "Time step, in s.",
+      "initial_activation": "Activation at the start of a trial.",
+      "max_isometric_force": "Peak active force at optimal length, in N.",
+      "min_activation": "Lower bound on activation.",
+      "n_muscles": "Number of muscles; above 1, signals are vectors.",
+      "optimal_muscle_length": "Fiber length at peak force, in m.",
+      "tau_activation": "Activation time constant, in s.",
+      "tau_deactivation": "Deactivation time constant, in s.",
+      "tendon_slack_length": "Unstretched tendon length, in m.",
+      "vmax_factor": "Peak shortening speed, in optimal lengths per s."
+    }
+  },
+  "feedbax.RotaryPositionalEmbedding": {
+    "help": "Rotary positional embedding for attention.",
+    "inputs": {
+      "input": "Shape (sequence length, embedding_size)."
+    },
+    "outputs": {
+      "output": "Input with positions encoded by rotation."
+    },
+    "params": {
+      "dtype": "Floating-point type of the rotation tables.",
+      "embedding_size": "Size of each embedding vector; must be even.",
+      "theta": "Base of the rotation frequencies."
+    }
+  },
+  "feedbax.RotationalDamper": {
+    "help": "Rotational damper: tau = b * (omega_a - omega_b).",
+    "inputs": {
+      "flange_a": "One end of the damper.",
+      "flange_b": "Other end of the damper."
+    },
+    "params": {
+      "damping": "Damping coefficient b, in N·m·s/rad."
+    }
+  },
+  "feedbax.RotationalGround": {
+    "help": "Fixed rotational reference at zero angle and velocity.",
+    "inputs": {
+      "flange": "Connection held at zero angle and velocity."
+    }
+  },
+  "feedbax.Saturation": {
+    "help": "Clamp input to a min/max range.",
+    "params": {
+      "max_val": "Upper limit of the output.",
+      "min_val": "Lower limit of the output."
+    }
+  },
+  "feedbax.Scale": {
+    "help": "Multiply input by a scalar or broadcastable scale.",
+    "params": {
+      "fixed": "Hold the scale as a fixed scalar, kept out of checkpoints.",
+      "scale": "Scalar or array the input is multiplied by."
+    }
+  },
+  "feedbax.SelectState": {
+    "help": "Output the parts of a state found at the configured paths.",
+    "inputs": {
+      "state": "State to select from."
+    },
+    "outputs": {
+      "output": "Selected part, or one part per path when several."
+    },
+    "params": {
+      "paths": "Dotted paths of the state parts to output."
+    }
+  },
+  "feedbax.SensorOutput": {
+    "help": "Physical measurement exposed as a signal output.",
+    "inputs": {
+      "flange": "Where the measurement is taken."
+    },
+    "outputs": {
+      "y": "The measured value."
+    },
+    "params": {
+      "order": "Position of this port among the parent's outputs.",
+      "port_name": "Name of this output port on the parent component.",
+      "quantity": "Quantity to measure.",
+      "units": "Units of the output, replacing the quantity's default."
+    }
+  },
+  "feedbax.Sigmoid": {
+    "help": "Apply a logistic sigmoid elementwise."
+  },
+  "feedbax.SimpleFeedbackLoop": {
+    "help": "Controller driving mechanics, closed by a feedback channel.",
+    "inputs": {
+      "input": "Task input to the controller."
+    },
+    "outputs": {
+      "effector": "Effector state of the mechanics."
+    }
+  },
+  "feedbax.Sine": {
+    "help": "Sinusoidal signal.",
+    "params": {
+      "amplitude": "Peak deviation from the offset.",
+      "dt": "Time step, in s.",
+      "frequency": "Frequency, in Hz.",
+      "offset": "Value the wave oscillates about.",
+      "phase": "Phase at the first step, in radians."
+    }
+  },
+  "feedbax.SpeedByTrial": {
+    "help": "One speed curve for each trial at one checkpoint.",
+    "params": {
+      "checkpoint_index": "Checkpoint plotted, from zero."
+    }
+  },
+  "feedbax.Split": {
+    "help": "Split a vector into multiple outputs by size.",
+    "inputs": {
+      "input": "Vector whose length is the sum of sizes."
+    },
+    "outputs": {
+      "out_0": "First slice of the input.",
+      "out_1": "Second slice of the input."
+    },
+    "params": {
+      "sizes": "Size of each output, along the last axis."
+    }
+  },
+  "feedbax.Spring": {
+    "help": "Linear spring: F = k * displacement.",
+    "params": {
+      "stiffness": "Spring constant k."
+    }
+  },
+  "feedbax.StateSpace": {
+    "help": "Continuous-time linear state-space model with Euler discretization.",
+    "inputs": {
+      "input": "Input vector u."
+    },
+    "outputs": {
+      "output": "Output y = Cx + Du."
+    },
+    "params": {
+      "A": "State matrix A, n by n.",
+      "B": "Input matrix B, n by m.",
+      "C": "Output matrix C, p by n.",
+      "D": "Feedthrough matrix D, p by m.",
+      "dt": "Time step of each Euler update."
+    }
+  },
+  "feedbax.StructuralLinearStateSpace": {
+    "help": "Discrete linear mechanics with a per-trial change to A.",
+    "inputs": {
+      "epsilon": "Disturbance input, entering through B_w.",
+      "force": "Control input, entering through B."
+    },
+    "outputs": {
+      "effector": "Position and velocity slices of the state, and the force.",
+      "state": "State vector after this step."
+    },
+    "params": {
+      "A": "Discrete-time transition matrix.",
+      "B": "Discrete-time input matrix for the force.",
+      "B_w": "Disturbance input matrix; empty for no disturbance.",
+      "active": "Whether delta_A is added to A.",
+      "delta_A": "Change to A; the step uses A + scale * delta_A.",
+      "initial_state": "Starting state vector; zeros if empty.",
+      "pos_slice": "Start and end indices of position in the state.",
+      "scale": "Multiplies delta_A.",
+      "vel_slice": "Start and end indices of velocity in the state."
+    }
+  },
+  "feedbax.Subgraph": {
+    "help": "Editable nested graph container."
+  },
+  "feedbax.Subtract": {
+    "help": "Subtract input b from input a.",
+    "inputs": {
+      "a": "Value to subtract from.",
+      "b": "Value to subtract."
+    },
+    "outputs": {
+      "out": "The difference a - b."
+    }
+  },
+  "feedbax.Sum": {
+    "help": "Sum of any number of inputs."
+  },
+  "feedbax.Switch": {
+    "help": "Pick one of two inputs by a threshold on a condition.",
+    "inputs": {
+      "condition": "Value compared with the threshold.",
+      "false_input": "Output when the condition is at or below the threshold.",
+      "true_input": "Output when the condition is above the threshold."
+    },
+    "params": {
+      "threshold": "Condition value above which true_input is chosen."
+    }
+  },
+  "feedbax.ThresholdLatchedForce": {
+    "help": "Adds a force once a chosen state value crosses a threshold.",
+    "inputs": {
+      "force": "Force the latched force is added to.",
+      "params_override": "Values that override the parameters for this step.",
+      "state": "State the watched value is read from.",
+      "target": "Trial target, read by a target-relative selector."
+    },
+    "outputs": {
+      "force": "Incoming force plus the latched force."
+    },
+    "params": {
+      "active": "Whether the force is applied.",
+      "direction": "Crossing direction that latches the force.",
+      "dt": "Time step, in s.",
+      "force": "Force added once latched, for a fixed-path selector.",
+      "lateral_force": "Force across the start-to-target line, once latched.",
+      "ramp_duration": "Time to ramp up to full force, in s; 0 for a step.",
+      "scale": "Multiplies the added force.",
+      "state_selector": "Value to watch: a state path, or progress to target.",
+      "threshold": "Value the watched state must cross."
+    }
+  },
+  "feedbax.TorqueSensor": {
+    "help": "Reads net torque at a connection node.",
+    "inputs": {
+      "flange": "Connection whose net torque is read."
+    }
+  },
+  "feedbax.TorqueSource": {
+    "help": "External torque set by an input signal.",
+    "inputs": {
+      "flange": "Where the torque is applied."
+    }
+  },
+  "feedbax.TorsionalSpring": {
+    "help": "Torsional spring: tau = k * (angle_a - angle_b).",
+    "inputs": {
+      "flange_a": "One end of the spring.",
+      "flange_b": "Other end of the spring."
+    },
+    "params": {
+      "stiffness": "Spring stiffness k, in N·m/rad."
+    }
+  },
+  "feedbax.TransferFunction": {
+    "help": "Transfer function H(s) = num(s) / den(s).",
+    "inputs": {
+      "input": "Input signal, a one-element vector."
+    },
+    "outputs": {
+      "output": "Output signal, a one-element vector."
+    },
+    "params": {
+      "den": "Denominator coefficients, highest power of s first.",
+      "dt": "Time step of each Euler update.",
+      "num": "Numerator coefficients, highest power of s first."
+    }
+  },
+  "feedbax.TwoLinkArm": {
+    "help": "Two-link arm driven directly by joint torques.",
+    "inputs": {
+      "force": "Shoulder and elbow torques, in N·m."
+    },
+    "outputs": {
+      "effector": "Endpoint position, velocity and force.",
+      "state": "Full plant state."
+    },
+    "params": {
+      "dt": "Time step, in s.",
+      "link_lengths": "Upper and lower link lengths, in m."
+    }
+  },
+  "feedbax.TwoLinkArm6Muscle": {
+    "help": "Planar two-link arm with six rigid-tendon muscle paths.",
+    "inputs": {
+      "excitation": "Excitation of each of the six muscles."
+    },
+    "outputs": {
+      "effector": "Endpoint position, velocity and force."
+    }
+  },
+  "feedbax.UnitDelay": {
+    "help": "Unit delay: output is the previous step's input.",
+    "inputs": {
+      "input": "Signal to delay by one step."
+    },
+    "outputs": {
+      "output": "Input from the previous step."
+    },
+    "params": {
+      "initial_value": "Output at the first step, before any input.",
+      "input_dtype": "Data type of the input, used when it can't be inferred.",
+      "n_dims": "Number of signal dimensions."
+    }
+  },
+  "feedbax.VanillaRNN": {
+    "help": "Vanilla RNN cell with a leaky hidden state.",
+    "inputs": {
+      "hidden": "Hidden state to update; the carried state if unconnected."
+    },
+    "outputs": {
+      "hidden": "New hidden state.",
+      "output": "New hidden state."
+    },
+    "params": {
+      "activation": "Nonlinearity applied in the hidden update.",
+      "dt": "Time step; the leak rate is dt / tau.",
+      "dtype": "Floating-point type of the weights and state.",
+      "hidden_size": "Number of hidden units.",
+      "input_size": "Width of the input vector.",
+      "noise_strength": "Scale of the noise added to each hidden update.",
+      "tau": "Time constant of the hidden state.",
+      "use_bias": "Add a learned bias to each hidden unit.",
+      "use_noise": "Add Gaussian noise to each hidden update."
+    }
+  },
+  "feedbax.VectorElements": {
+    "help": "Route each element of a vector to its own scalar output.",
+    "inputs": {
+      "input": "Vector to split; its length must equal size."
+    },
+    "outputs": {
+      "out_0": "First element of the input.",
+      "out_1": "Second element of the input."
+    },
+    "params": {
+      "size": "Length of the input; one output per element."
+    }
+  },
+  "feedbax.VelocitySensor": {
+    "help": "Reads velocity at a connection node.",
+    "inputs": {
+      "flange": "Connection whose velocity is read."
+    }
+  },
+  "feedbax.VelocitySummary": {
+    "help": "Mean reach-aligned velocity with a spread band, for each condition.",
+    "params": {
+      "checkpoint_index": "Checkpoint plotted, from zero."
+    }
+  },
+  "feedbax.WorldFrame": {
+    "help": "Fixed inertial frame of a planar multibody system.",
+    "inputs": {
+      "frame": "Connect an Anchor's world port here."
+    }
+  },
+  "feedbax.ZeroOrderHold": {
+    "help": "Zero-order hold: sample input every N steps, hold between samples.",
+    "inputs": {
+      "input": "Signal to sample."
+    },
+    "outputs": {
+      "output": "Most recent sample of the input."
+    },
+    "params": {
+      "hold_steps": "Number of steps each sample is held.",
+      "input_dtype": "Data type of the input, used when it can't be inferred.",
+      "n_dims": "Number of signal dimensions."
+    }
+  },
+  "feedbax.aligned_velocity": {
+    "help": "Velocity along and across the line from each trial's start to its target.",
+    "inputs": {
+      "states": "An Evaluate's recorded states, with position, velocity and target."
+    },
+    "outputs": {
+      "velocity": "Velocity along and across the reach, in m/s."
+    },
+    "params": {
+      "position": "Recorded world position, in m.",
+      "target": "Target position on each transition, in m.",
+      "target_transition": "Transition whose target sets the reach direction, from zero; -1 is the last.",
+      "velocity": "Recorded world velocity, in m/s."
+    }
+  },
+  "feedbax.constant_parameters": {
+    "help": "Set every addressed parameter to one constant.",
+    "params": {
+      "value": "Value given to every addressed parameter."
+    }
+  },
+  "feedbax.equinox.Linear": {
+    "help": "Linear layer: weights and optional bias, no activation.",
+    "inputs": {
+      "input": "Vector of size in_features."
+    },
+    "outputs": {
+      "output": "Vector of size out_features."
+    },
+    "params": {
+      "dtype": "Floating-point type of the weights.",
+      "in_features": "Input size, or scalar for a single number.",
+      "out_features": "Output size, or scalar for a single number.",
+      "use_bias": "Add a learned bias."
+    }
+  },
+  "feedbax.fixed_points": {
+    "help": "States the Model's step leaves unchanged, with the Task's inputs held at one transition.",
+    "inputs": {
+      "task": "Task whose conditions give the held inputs and the starting states."
+    },
+    "outputs": {
+      "roots": "Candidate fixed points of each condition, with their residuals and which were accepted."
+    },
+    "params": {
+      "loss_tolerance": "Largest mean-square step residual accepted.",
+      "max_updates": "Most optimizer updates per condition.",
+      "merge_tolerance": "Distance within which two roots count as one.",
+      "seed": "Random seed for drawing the Task's conditions.",
+      "transition": "Transition whose inputs are held, from zero."
+    }
+  },
+  "feedbax.hidden_state_pca": {
+    "help": "Fit one PCA basis to a recorded Model state and project every trial onto it.",
+    "inputs": {
+      "states": "One Evaluate's recorded states."
+    },
+    "outputs": {
+      "pca": "Basis, explained variance and each sample's component scores."
+    },
+    "params": {
+      "centering": "Whether each unit's mean is subtracted before fitting.",
+      "n_components": "Number of components kept.",
+      "normalization": "Whether each unit is divided by its standard deviation before fitting.",
+      "state": "Model state vector recorded by Evaluate."
+    }
+  },
+  "feedbax.induced_gain": {
+    "help": "Largest ratio of output to input energy over the trial's steps, from zero state.",
+    "inputs": {
+      "linearisation": "One linearization, from Linearize."
+    },
+    "outputs": {
+      "gain": "Gain, worst-case input, iterations, residual and whether it converged."
+    },
+    "params": {
+      "max_iterations": "Most power iterations.",
+      "tolerance": "Relative residual at which the iteration stops."
+    }
+  },
+  "feedbax.linearize": {
+    "help": "Linear model of the Model's step along a nominal trial, between chosen signals.",
+    "inputs": {
+      "task": "Task supplying the nominal trial."
+    },
+    "outputs": {
+      "linearisation": "Matrices A, B, C and D at each step, with the nominal state and output."
+    },
+    "params": {
+      "about": "Step to freeze the linearization at, from zero; empty for every step.",
+      "inputs": "Model signals to perturb.",
+      "openings": "Model wires cut, their driving value set to zero.",
+      "outputs": "Model signals to observe, or the Objective for its loss change."
+    }
+  },
+  "feedbax.lqg": {
+    "help": "Regulator and predictor gains for a linear Model with additive noise, from its Objective."
+  },
+  "feedbax.peak_gain": {
+    "help": "Peak frequency-response gain of a time-invariant linearization, and its worst input.",
+    "inputs": {
+      "linearisation": "One time-invariant linearization, from Linearize."
+    },
+    "outputs": {
+      "gain": "Gain and its upper bound, peak frequency in rad/step, worst input phasor and spectral radius."
+    },
+    "params": {
+      "max_iterations": "Most bisection steps.",
+      "tolerance": "Relative width of the gain bracket at which bisection stops."
+    }
+  },
+  "feedbax.rollout": {
+    "params": {
+      "retention": "Choose whether a rollout saves Model state or only its declared outputs."
+    }
+  },
+  "feedbax.summarize_peak_velocity": {
+    "help": "Mean and spread over trials of each trial's peak velocity, and when it occurs.",
+    "inputs": {
+      "velocity": "Each trial's velocity along and across the reach."
+    },
+    "outputs": {
+      "summary": "Peak velocity mean, standard deviation, bounds and trial count, and the mean peak time."
+    },
+    "params": {
+      "bounds_scale": "Standard deviations from the mean to each bound.",
+      "ddof": "Degrees of freedom subtracted from the trial count in the standard deviation.",
+      "variable": "Velocity component: along or across the reach."
+    }
+  },
+  "feedbax.summarize_velocity": {
+    "help": "Mean and spread over trials of one velocity component, at each sample.",
+    "inputs": {
+      "velocity": "Each trial's velocity along and across the reach."
+    },
+    "outputs": {
+      "summary": "Mean, standard deviation, bounds and trial count at each sample."
+    },
+    "params": {
+      "bounds_scale": "Standard deviations from the mean to each bound.",
+      "ddof": "Degrees of freedom subtracted from the trial count in the standard deviation.",
+      "variable": "Velocity component: along or across the reach."
+    }
+  },
+  "feedbax.supervised_gradient": {
+    "help": "Gradient descent on the Objective's loss over trials drawn from the Task.",
+    "params": {
+      "grad_clip": "Limit on the global gradient norm; empty for none.",
+      "optimizer": "Optimizer and its learning rate schedule."
+    }
+  },
+  "feedbax.trial_speed": {
+    "help": "Each trial's speed at each sample: the magnitude of its world velocity.",
+    "inputs": {
+      "states": "An Evaluate's recorded states, with velocity."
+    },
+    "outputs": {
+      "speed": "Speed of each trial at each sample, in m/s."
+    },
+    "params": {
+      "velocity": "Recorded world velocity, in m/s."
+    }
+  }
+}

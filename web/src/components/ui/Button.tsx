@@ -3,6 +3,7 @@ import { appTip } from '@window-shell/browser/tooltip';
 import clsx from 'clsx';
 import { forwardRef, type ComponentPropsWithoutRef, type ReactNode } from 'react';
 import { disabledLook, focusRing, glyph } from './styles';
+import { helpAttributes, type HelpId } from '@/help/studioHelp';
 
 export type ButtonVariant = 'default' | 'primary' | 'ghost' | 'bare';
 export type ButtonSize = 'control' | 'mark' | 'content';
@@ -52,13 +53,15 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
 
 export interface IconButtonProps extends Omit<ButtonProps, 'children' | 'aria-label' | 'align'> {
   label: string;
+  /** The help of what the label names. */
+  help?: HelpId;
   icon: ReactNode;
   pressed?: boolean;
   tipPlacement?: 'bottom' | 'right';
 }
 
 export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(function IconButton(
-  { label, icon, pressed, tipPlacement = 'bottom', variant = 'ghost', size = 'control', className, type = 'button', ...props }, ref,
+  { label, help, icon, pressed, tipPlacement = 'bottom', variant = 'ghost', size = 'control', className, type = 'button', ...props }, ref,
 ) {
   return (
     <BaseButton
@@ -69,6 +72,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
       focusableWhenDisabled
       className={clsx(base, variants[variant], iconSizes[size], 'justify-center px-0', className)}
       {...appTip(label, tipPlacement)}
+      {...helpAttributes(help)}
       {...props}
     >
       {icon}

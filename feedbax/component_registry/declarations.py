@@ -237,7 +237,6 @@ class ComponentAuthoringFacet:
 @dataclass(frozen=True)
 class ComponentStudioFacet:
     category: str
-    description: str
     icon: str = "box"
     template_ui_state: GraphUIState | None = None
     representation: RepresentationSpec | None = None
@@ -294,10 +293,6 @@ class DeclaredComponent:
     @property
     def category(self) -> str:
         return self.studio.category if self.studio is not None else ""
-
-    @property
-    def description(self) -> str:
-        return self.studio.description if self.studio is not None else ""
 
     @property
     def icon(self) -> str:

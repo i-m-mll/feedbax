@@ -10,6 +10,7 @@ import { useElementSize } from '@/hooks/useElementSize';
 import type { ObjectiveTrack } from './heldOutObjective';
 import { PlotTrack, formatMetric, metricTickFormat, trackMarkRadius } from './studioPlot';
 import { studioAccessibleName, studioFormat, studioMetricSample, studioName, studioReason } from './studioVocabulary';
+import { StudioName } from '@/help/StudioName';
 
 type Attempt = Pick<StudioActivityJob, 'job_id' | 'continues'>;
 
@@ -245,7 +246,7 @@ export function MetricPlots({ series, objectives = [] }: { series: MetricSeries[
             ))}
           </ol>
         )}
-        <span>{studioName(chained ? 'cumulativeUpdates' : 'updates')}</span>
+        <span><StudioName id={chained ? 'cumulativeUpdates' : 'updates'} /></span>
       </div>}
     </div>
   );
@@ -350,7 +351,7 @@ function MetricPlot({ metricKey, metric, vector, series, objectives }: {
     <section ref={ref} data-metric={metricKey}
       aria-label={metric === undefined ? studioName('heldOutObjective') : studioAccessibleName('metric', metric)} className="min-w-0 space-y-1">
       <div className="flex justify-between gap-2 text-xs font-medium">
-        <h4>{metric ?? studioName('heldOutObjective')}</h4>
+        <h4>{metric ?? <StudioName id="heldOutObjective" />}</h4>
         {latest?.reading.last !== undefined && !primary?.result && (
           <span className="tabular-nums" aria-description={studioFormat('lastValueAtUpdate', { end: latest.update })}>
             {formatMetric(latest.reading.last)}
@@ -442,7 +443,7 @@ function MetricPlot({ metricKey, metric, vector, series, objectives }: {
           {tracks.map(({ result, dashed, empty }) => result && (
             <li key={result.name} className="flex items-center gap-1">
               <span aria-hidden="true" className={`w-4 border-t-2 ${dashed ? 'border-dashed' : ''}`} />
-              {studioName(result.name)}{empty &&
+              <StudioName id={result.name} />{empty &&
                 <span role="status">{studioReason('unavailable', metric ?? studioName('heldOutObjective'))}</span>}
             </li>
           ))}

@@ -8,13 +8,14 @@ import type { ModelOrigin, StudioSavedTrainRuns } from '@/generated/studioContra
 import { savedRunId, type SavedTrainRow as SavedRow } from './projectWindowPlan';
 import { StudioEvaluationResults } from './StudioEvaluationResults';
 import { ChangeRow } from '@/features/projectWindow/StudioProblems';
+import { StudioName } from '@/help/StudioName';
 
 function ResultDetail({ name, result }: { name: 'currentResult' | 'previousResult'; result: NonNullable<SavedRow['result']> }) {
   const [copyError, setCopyError] = useState(false);
   return <section aria-label={studioName(name)} className="min-w-0">
-    <h3 className="font-medium">{studioName(name)}</h3>
+    <h3 className="font-medium"><StudioName id={name} /></h3>
     {result.progress && <dl className="space-y-1">
-      <div><dt>{studioName('updates')}</dt><dd>{result.progress.completed_updates}</dd></div>
+      <div><dt><StudioName id="updates" /></dt><dd>{result.progress.completed_updates}</dd></div>
     </dl>}
     <Button onClick={async () => {
       setCopyError(false);
@@ -23,7 +24,7 @@ function ResultDetail({ name, result }: { name: 'currentResult' | 'previousResul
       } catch {
         setCopyError(true);
       }
-    }}>{studioName('copyDetails')}</Button>
+    }}><StudioName id="copyDetails" /></Button>
     {copyError && <p role="alert">{studioReason('copyFailed', studioName('details'))}</p>}
   </section>;
 }
@@ -57,7 +58,7 @@ function TrainResults({ row, attempt, ...plot }: Omit<Parameters<typeof StudioTr
     <>
       {selection && <StudioTrainResults {...plot} row={row} selection={selection} />}
       {results.length > 0 && <Section level="group" className="mt-3" bodyClassName="text-sm" open={comparing}
-        onOpenChange={setComparing} name={studioName(results.length === 2 ? 'compareResults' : results[0].name)}>
+        onOpenChange={setComparing} name={studioName(results.length === 2 ? 'compareResults' : results[0].name)} help={results.length === 2 ? 'compareResults' : results[0].name}>
         {row.change && <ChangeRow change={row.change} />}
         <div className="mt-2 grid gap-3 sm:grid-cols-2">
           {results.map(({ name, result }) => <ResultDetail key={name} name={name} result={result} />)}
@@ -75,7 +76,7 @@ function ModelOriginHeader({ origin, stepLabel, onShowStep }: {
 }) {
   const step = 'key' in origin ? origin.key.step : undefined;
   return <p className="flex gap-1 text-sm">
-    <span>{studioName(origin.kind)}</span>
+    <span><StudioName id={origin.kind} /></span>
     {step && <>{'·'}<Button variant="bare" size="content" className="underline-offset-2 hover:underline"
       onClick={() => onShowStep(step)}>{stepLabel(step)}</Button></>}
   </p>;

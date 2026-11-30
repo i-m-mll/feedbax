@@ -27,6 +27,10 @@ for (const [id, value] of Object.entries(vocabulary.name)) {
   const words = value.trim().split(/\s+/);
   if (!value.trim() || words.length > 2) errors.push(`Vocabulary ${id} must have one or two words`);
 }
+for (const [id, value] of Object.entries(vocabulary.help as Record<string, string>)) {
+  if (!(id in vocabulary.name)) errors.push(`Help ${id} is not a name id`);
+  verifyEntry(id, value);
+}
 for (const [id, value] of Object.entries(vocabulary.reason)) {
   verifyEntry(id, value);
   if (!value.includes('{value}')) errors.push(`Vocabulary ${id} needs an object value`);

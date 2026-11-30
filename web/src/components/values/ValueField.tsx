@@ -34,6 +34,8 @@ import { ShapeParts } from './ShapeParts';
 import { FieldIntent } from './fieldIntent';
 import { useFieldGroup } from './fieldGroups';
 import './valueField.css';
+import type { StudioNameId } from '@/components/activity/studioVocabulary';
+import { StudioName, studioLabel } from '@/help/StudioName';
 
 export type ValueFieldForm = 'row' | 'cell';
 
@@ -201,7 +203,7 @@ function Field({ model, form }: { model: FieldModel; form: ValueFieldForm }) {
         return <Select aria-labelledby={labelId} aria-describedby={describedBy} className="w-full" disabled={readOnly}
           value={index < 0 ? null : String(index)} placeholder={model.text === null ? studioName('mixed') : undefined}
           trailing={problem || change} onOpenChange={model.listOpen}
-          items={type.options.map((option, position) => ({ value: String(position), label: option.label }))}
+          items={type.options.map((option, position) => ({ value: String(position), label: option.label, help: option.help }))}
           onValueChange={(position) => void submit({ kind: 'set', value: type.options[Number(position)].value })} />;
       }
       case 'class':
@@ -236,13 +238,13 @@ function Field({ model, form }: { model: FieldModel; form: ValueFieldForm }) {
     {model.members && <Members model={model} />}
     {indented && model.parts!.map((part) => <ValueField key={part.id} model={part} />)}
     {model.canList && <Button variant="ghost" className="justify-self-start" disabled={readOnly}
-      onClick={() => void submit({ kind: 'to_list' })}>{studioName('toList')}</Button>}
+      onClick={() => void submit({ kind: 'to_list' })}><StudioName id="toList" /></Button>}
   </div>;
   if (boxed) return <ClassValue model={model} parameter={parameter!} labelId={labelId} picker={widget} pickReason={reason} />;
   const headerMarks = (problem || change) && <span className="inline-flex items-center">{problem}{change}</span>;
   if (type.kind === 'class' && !model.parts?.length) {
     return <section className="value-field grid min-w-0 gap-1" aria-label={studioFieldLabel('field', label)}>
-      <FieldRow label={label} labelId={labelId} below={below}>
+      <FieldRow label={label} help={model.help} labelId={labelId} below={below}>
         {widget}
       </FieldRow>
       {parts(false)}
@@ -255,7 +257,7 @@ function Field({ model, form }: { model: FieldModel; form: ValueFieldForm }) {
     </FieldGroup>;
   }
   return <section className="value-field grid min-w-0 tabular-nums" aria-label={studioFieldLabel('field', label)}>
-    <FieldRow label={label} labelId={labelId} htmlFor={textual ? id : undefined}
+    <FieldRow label={label} help={model.help} labelId={labelId} htmlFor={textual ? id : undefined}
       actions={type.kind === 'vector' ? headerMarks : undefined}
       below={below}>
       {widget}
@@ -313,15 +315,15 @@ function UntilParts({ model, text }: { model: FieldModel; text: string }) {
     setPartDraft(model.id, failure ? { kind: 'until', text: next } : undefined);
     return failure;
   }
-  const part = (key: string, label: string, value: string, written: (edited: string) => string): FieldModel => ({
-    id: `${model.id}.${key}`, label, text: value, type: { kind: 'string' }, kind: 'value', kinds: [],
+  const part = (key: string, name: StudioNameId, value: string, written: (edited: string) => string): FieldModel => ({
+    id: `${model.id}.${key}`, ...studioLabel(name), text: value, type: { kind: 'string' }, kind: 'value', kinds: [],
     names, functions: model.functions,
     commit: commit && ((edit) => edit.kind === 'text' ? write(written(edit.text)) : Promise.resolve(undefined)),
   });
   return <div className="grid gap-1">
     {[
-      part('condition', studioName('condition'), condition, (edited) => untilText(edited, limit)),
-      part('limit', studioName('atMost'), limit, (edited) => untilText(condition, edited)),
+      part('condition', 'endCondition', condition, (edited) => untilText(edited, limit)),
+      part('limit', 'atMost', limit, (edited) => untilText(condition, edited)),
     ].map((field) => <ValueField key={field.id + field.text} model={field} />)}
   </div>;
 }
@@ -333,7 +335,7 @@ function UntilParts({ model, text }: { model: FieldModel; text: string }) {
 function FieldGroup({ model, labelId, picker, mark, children }: {
   model: FieldModel; labelId: string; picker: ReactNode; mark?: ReactNode; children: ReactNode;
 }) {
-  return <Section level="field" name={model.label} nameId={labelId} control={picker} actions={mark} bodyClassName="grid gap-1"
+  return <Section level="field" name={model.label} help={model.help} nameId={labelId} control={picker} actions={mark} bodyClassName="grid gap-1"
     className="value-field tabular-nums" {...useFieldGroup(model.id)}>
     {children}
   </Section>;
@@ -367,7 +369,7 @@ function ClassValue({ model, parameter, labelId, picker, pickReason }: {
   }
   return <section className={clsx('value-field value-field-class grid min-w-0 tabular-nums', parameter.members && 'value-field-class-swept')}
     aria-label={studioFieldLabel('field', model.label)}>
-    <FieldRow label={model.label} labelId={labelId}
+    <FieldRow label={model.label} help={model.help} labelId={labelId}
       below={origin && <Origin id={originId} text={origin} reveal={parameter.origin ? parameter.revealOrigin : model.revealOrigin} />}>
       <div data-field={parameter.anchor} className="contents">
         <ValueText model={parameter} id={id} readOnly={readOnly} describedBy={describedBy} invalid={!!shown}
@@ -379,7 +381,7 @@ function ClassValue({ model, parameter, labelId, picker, pickReason }: {
     {(parameter.members || parameter.canList) && <div className="value-field-parts grid gap-1">
       {parameter.members && <Members model={parameter} />}
       {parameter.canList && <Button variant="ghost" className="justify-self-start" disabled={readOnly}
-        onClick={() => void submit({ kind: 'to_list' })}>{studioName('toList')}</Button>}
+        onClick={() => void submit({ kind: 'to_list' })}><StudioName id="toList" /></Button>}
     </div>}
   </section>;
 }
@@ -598,7 +600,7 @@ function KindMark({ model, kind = model.kind, label = model.label, readOnly, ope
     <MenuContent aria-label={studioFieldLabel('kinds', label)} finalFocus={finalFocus}>
       <MenuRadioGroup value={kind} onValueChange={(chosen: ValueKind) => { onOpenChange(false); onChoose(chosen); }}>
         {offers.map((offer) => <MenuRadioItem key={offer.kind} value={offer.kind} disabled={!offer.enabled}
-          glyph={<span className="flex text-shell-muted">{kindGlyphs[offer.kind]}</span>}>{studioName(offer.kind)}</MenuRadioItem>)}
+          glyph={<span className="flex text-shell-muted">{kindGlyphs[offer.kind]}</span>}><StudioName id={offer.kind} /></MenuRadioItem>)}
       </MenuRadioGroup>
     </MenuContent>
   </Menu>;
@@ -632,7 +634,7 @@ function ClassPicker({ model, labelId, inline, readOnly, submit, chooseKind, mar
     const checked = members.map(({ option }) => String(optionIndex(options, option)));
     return <Combobox {...common} checked={checked} text={model.text ?? ''}
       items={options.map((option, position) => ({
-        value: String(position), label: option.label, disabled: checked.length === 1 && checked[0] === String(position),
+        value: String(position), label: option.label, help: option.help, disabled: checked.length === 1 && checked[0] === String(position),
       }))}
       onToggle={(position) => {
         const member = members.find((_, index) => checked[index] === position);
@@ -643,7 +645,7 @@ function ClassPicker({ model, labelId, inline, readOnly, submit, chooseKind, mar
   const index = optionIndex(options, model.value);
   return <Combobox {...common} value={index < 0 ? null : String(index)}
     placeholder={model.text === null ? studioName('mixed') : undefined}
-    items={options.map((option, position) => ({ value: String(position), label: option.label }))}
+    items={options.map((option, position) => ({ value: String(position), label: option.label, help: option.help }))}
     onValueChange={(position) => {
       if (position !== null && Number(position) !== index) void submit({ kind: 'set', value: options[Number(position)].value });
     }} />;

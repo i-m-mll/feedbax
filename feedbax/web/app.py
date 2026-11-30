@@ -30,6 +30,7 @@ from feedbax.web.api import (
     figures,
     folders,
     graphs,
+    help,
     inspection,
     jobs,
     penzai,
@@ -176,6 +177,7 @@ def create_app(
     )
 
     app.include_router(figures.router, prefix="/api/figures", tags=["figures"])
+    app.include_router(help.router)
 
     return app
 

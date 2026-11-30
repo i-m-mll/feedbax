@@ -78,7 +78,6 @@ class ParamSchema(BaseModel):
     option_fields: Optional[Dict[str, List[str]]] = None
     """For a choice among options that each read some of the component's other fields, those fields by option."""
     option_descriptions: Optional[Dict[str, str]] = None
-    description: Optional[str] = None
     required: bool = False
     nested_schema: Optional[List["ParamSchema"]] = None
 
@@ -126,7 +125,6 @@ def parameter_schema_from_model(
                 type=field_type,
                 default=default,
                 required=bool(extra.get("required", model_field.is_required())),
-                description=model_field.description or "",
                 min=next(
                     (item.ge for item in model_field.metadata if hasattr(item, "ge")),
                     None,

@@ -28,6 +28,7 @@ import { batchRows, meanRows, nominalRows, trialRows, trialTermRows, type ShelfT
 import { shelfTask, taskDocumentOf, useNominalTrial, useTaskBatch, useTaskSamples, type SampledRun } from './task/taskTrials';
 import type { TrialShown, TrialsUnavailable } from './task/trialSample';
 import { hasMember } from './memberKeys';
+import { StudioName } from '@/help/StudioName';
 
 interface TrialClockInputs {
   readonly windowState: ProjectWindowState;
@@ -222,7 +223,7 @@ export function useTrialClock({
       onClick={() => choose(problem)}>{problem.reason}</Button>
     : <span key={at} className="block">{problem.reason}</span>);
   const trails = pick?.trials === 'recorded' && <Button variant="ghost" pressed={clock.trails}
-    onClick={() => change({ ...clock, trails: !clock.trails })}>{studioName('trails')}</Button>;
+    onClick={() => change({ ...clock, trails: !clock.trails })}><StudioName id="trails" /></Button>;
   const scene: SceneTrial = {
     picked,
     possible,

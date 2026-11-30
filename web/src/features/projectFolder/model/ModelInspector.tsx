@@ -8,6 +8,8 @@ import type { FieldCommit, FieldModel } from '@/components/values/fieldModel';
 import { fromParamSchema } from '@/components/values/adapters/paramSchema';
 import { rawField, type RawChange } from '@/components/values/adapters/raw';
 import type { Attachment, Component } from './modelGraph';
+import { studioLabel } from '@/help/StudioName';
+import type { HelpId } from '@/help/studioHelp';
 
 /** Writes a raw value at a path under the element; answers with a reason when the edit is refused. */
 export type FieldChange = (path: string[], value: JsonValue) => Promise<string | undefined>;
@@ -17,11 +19,19 @@ export type AttachmentChange = (item: Attachment) => Promise<string | undefined>
 const typed = (raw: unknown, label: string, write: (text: string) => ReturnType<RawChange>) =>
   String(raw).trim() ? write(String(raw).trim()) : studioReason('takesText', label);
 
+/** The help of a field Studio names itself: the Model's Step, a composite's Substeps, or an attachment's own field. */
+export function elementFieldHelp({ parent, path }: Extract<ModelAddress['element'], { kind: 'field' }>): HelpId | undefined {
+  if (parent.kind === 'graph' && path[0] === 'step_seconds') return 'modelStep';
+  if (parent.kind === 'component' && path[0] === 'substeps') return 'substeps';
+  if (parent.kind === 'attachment' && path[0] === 'delay') return 'delayTime';
+  return undefined;
+}
+
 /** The model's own fields, shown when nothing is selected. */
 export function modelFields(model: StoredModelDocument, change?: FieldChange): FieldModel[] {
-  const label = studioName('step');
+  const label = studioName('modelStep');
   return [rawField({
-    id: 'step_seconds', label, type: { kind: 'string' }, value: model.step_seconds,
+    id: 'step_seconds', ...studioLabel('modelStep'), type: { kind: 'string' }, value: model.step_seconds,
     change: change && ((raw) => typed(raw, label, (text) => change(['step_seconds'], text))),
   })];
 }
@@ -54,7 +64,7 @@ export function componentFields(component: Component, definition: ComponentDefin
       const others = new Set(Object.values(byOption).flat().filter((field) => !read.includes(field)));
       const kept = Object.fromEntries(Object.entries(component.fields ?? {}).filter(([field]) => !others.has(field)));
       return change(['fields'], { ...kept, [schema.name]: value } as JsonValue);
-    })));
+    }), { declaration: definition?.name }));
 }
 
 /**
@@ -66,22 +76,22 @@ export function attachmentFields(item: Attachment, change?: AttachmentChange, pr
   if (item.kind === 'hold') return [];
   if (item.kind === 'delay') {
     if (projected?.has('delay')) return [];
-    const label = studioName('delay');
+    const label = studioName('delayTime');
     return [rawField({
-      id: 'delay', label, type: { kind: 'string' }, value: item.delay,
+      id: 'delay', ...studioLabel('delayTime'), type: { kind: 'string' }, value: item.delay,
       change: change && ((raw) => typed(raw, label, (delay) => write({ ...item, delay }))),
     })];
   }
   if (item.kind === 'probe') {
     const label = studioName('name');
     return [rawField({
-      id: 'name', label, type: { kind: 'string' }, value: item.label,
+      id: 'name', ...studioLabel('name'), type: { kind: 'string' }, value: item.label,
       change: change && ((raw) => String(raw).trim() ? write({ ...item, label: String(raw).trim() }) : studioReason('takesText', label)),
     })];
   }
   return [rawField({
-    id: 'operation', label: studioName('operation'), value: operationOf(item) ?? item.operation,
-    type: { kind: 'choice', options: operations.map((operation) => ({ value: operation, label: studioName(operation) })) },
+    id: 'operation', ...studioLabel('operation'), value: operationOf(item) ?? item.operation,
+    type: { kind: 'choice', options: operations.map((operation) => ({ value: operation, ...studioLabel(operation) })) },
     // Operands left out of another operation are the Service's defaults for it.
     change: change && ((operation) => {
       const { operands: _, ...rest } = item;
@@ -111,6 +121,7 @@ export type SourceValue =
 export interface AttachmentSource {
   readonly id: string;
   readonly label: string;
+  readonly help?: HelpId;
   readonly field: string;
   readonly read: SourceValue;
   readonly set?: (value: SourceValue) => ReturnType<RawChange>;
@@ -160,6 +171,7 @@ export function attachmentSources(item: Attachment, graph: ModelAddress, change?
     return [{
       ...signalSource('initial', studioName('initial'), 'initial_source.value', graph, item.initial_source,
         change && ((initial_source) => change({ ...item, initial_source }))),
+      help: 'initial',
       clear: change && (() => change(unread)),
     }];
   }
@@ -205,7 +217,7 @@ export function sharedFields(lists: readonly (readonly FieldModel[])[]): FieldMo
     } : undefined;
     const same = sameValue(all);
     return [{
-      ...model, commit, members: undefined, parts: same ? model.parts : undefined,
+      ...model, help: all.every(({ help }) => help === model.help) ? model.help : undefined, commit, members: undefined, parts: same ? model.parts : undefined,
       reason: all.find(({ reason }) => reason)?.reason, span: same ? model.span : undefined,
       ...(same ? {} : { text: null, value: undefined }),
     }];

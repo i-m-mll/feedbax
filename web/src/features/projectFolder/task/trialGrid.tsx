@@ -10,6 +10,8 @@ import { TaskInspector } from './TaskInspector';
 import type { TrialShown } from './trialSample';
 import { endsBy } from './taskTrials';
 import { selectionKey, selectionOf, type TaskCell, type TaskDocumentView, type TaskEpoch, type TaskRepeat, type TaskSignal } from './taskModel';
+import { studioLabel } from '@/help/StudioName';
+import type { HelpId } from '@/help/studioHelp';
 
 type Structure = Extract<Parameters<Commit>[1], { kind: 'structure' }>['changes'][number];
 
@@ -18,15 +20,15 @@ type Structure = Extract<Parameters<Commit>[1], { kind: 'structure' }>['changes'
  * there (a task whose problems stop it before that part).
  */
 function projected(view: TrialView, parts: readonly string[], options: {
-  id: string; label: string; commit?: Commit; runs?: TrialRuns; name: string;
+  id: string; label: string; help?: HelpId; commit?: Commit; runs?: TrialRuns; name: string;
 }): FieldModel {
   const path = authoredPointer(['task', ...parts]);
   const stored = authoredPointer(parts);
   const projection = view.fields.find((field) => field.path === path);
-  if (!projection) return rawField({ id: options.id, label: options.label, value: '', type: { kind: 'readOnly' } });
+  if (!projection) return rawField({ id: options.id, label: options.label, help: options.help, value: '', type: { kind: 'readOnly' } });
   const { commit, runs } = options;
   return trialField(view, projection, options.label, runs, {
-    id: options.id, changed: changedAt(view, 'task', stored, commit),
+    id: options.id, help: options.help, changed: changedAt(view, 'task', stored, commit),
     commit: commit && ((edit) => commit(studioAccessibleName('set', options.name), { kind: 'expression', path, edit })),
   });
 }
@@ -40,11 +42,11 @@ function endField(view: TrialView, task: StoredTaskDocument, key: string, commit
   const epoch = task.epochs[key];
   const label = studioName('end');
   const end = epoch.end;
-  const at = (part: 'length' | 'condition' | 'limit', partLabel: string) =>
+  const at = (part: 'length' | 'condition' | 'limit', partLabel: string, help?: HelpId) =>
     projected(view, ['epochs', key, 'end', part],
-      { id: `end:${key}${part === 'length' ? '' : `.${part}`}`, label: partLabel, commit, name: `${epoch.label} ${partLabel}` });
-  const length = at('length', label);
-  const condition = at('condition', studioName('condition'));
+      { id: `end:${key}${part === 'length' ? '' : `.${part}`}`, label: partLabel, help, commit, name: `${epoch.label} ${partLabel}` });
+  const length = at('length', label, 'end');
+  const condition = at('condition', studioName('endCondition'), 'endCondition');
   const kinds = [
     ...length.kinds.filter(({ kind }) => 'length' in end || kind !== 'sweep'),
     { kind: 'until' as const, enabled: !!length.commit, names: [
@@ -54,7 +56,7 @@ function endField(view: TrialView, task: StoredTaskDocument, key: string, commit
   ];
   if ('length' in end) return { ...length, kinds };
   if ('condition' in end) {
-    const limit = at('limit', studioName('atMost'));
+    const limit = at('limit', studioName('atMost'), 'atMost');
     return {
       ...length, kind: 'until', text: untilText(condition.text ?? '', limit.text ?? ''), structure: undefined, kinds,
       parts: [condition, limit],
@@ -102,13 +104,13 @@ function grid(view: TrialView, task: StoredTaskDocument, types: readonly StudioN
     return {
       id: key, name: signal.label, type, valueType: signal.type, cells,
       absent: projected(view, ['signals', key, 'absent'],
-        { id: `absent:${key}`, label: studioName('absent'), commit, name: signal.label }),
+        { id: `absent:${key}`, ...studioLabel('absent'), commit, name: signal.label }),
     };
   });
   const repeats = Object.entries(task.repeats ?? {}).map(([key, repeat]): TaskRepeat => ({
     id: key, first: repeat.first_epoch, last: repeat.last_epoch,
     count: projected(view, ['repeats', key, 'count'],
-      { id: `repeat:${key}`, label: studioName('count'), commit, name: studioName('repeat') }),
+      { id: `repeat:${key}`, ...studioLabel('repeatCount'), commit, name: studioName('repeat') }),
     reason: view.problems.find(({ path = [] }) => path[0] === 'repeats' && path[1] === key && path.length === 2)?.reason,
   }));
   return { epochs, repeats, signals };
