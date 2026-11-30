@@ -261,6 +261,30 @@ def operation_input_port(actual: DatasetPort, expected: DatasetPort) -> DatasetP
     return actual._without_dimensions({REPLICATE_DIM})
 
 
+def require_restricted_output(input_port: DatasetPort, output: DatasetPort) -> None:
+    detail = "The operation's restricted output must preserve its input schema and fields."
+    if (
+        input_port.schema_ids != output.schema_ids
+        or input_port.optional_dimensions != output.optional_dimensions
+        or not set(input_port.singleton_dimensions) <= set(output.singleton_dimensions) <= input_port.dimensions
+    ):
+        raise ValueError(detail)
+    for before, after in ((input_port.variables, output.variables), (input_port.coordinates, output.coordinates)):
+        if before.keys() != after.keys():
+            raise ValueError(detail)
+        for name, narrowed in after.items():
+            original = before[name]
+            if original.model_copy(update={"inline_values": None}) != narrowed.model_copy(update={"inline_values": None}):
+                raise ValueError(detail)
+            if narrowed.inline_values is not None:
+                known = iter(original.inline_values or ())
+                if not all(any(same_typed_value(value, candidate) for candidate in known) for value in narrowed.inline_values):
+                    raise ValueError("The operation's restricted output must preserve the order of known values.")
+    if any(input_port.value_labels.get(name, {}).get(value) != label
+           for name, labels in output.value_labels.items() for value, label in labels.items()):
+        raise ValueError(detail)
+
+
 def require_dataset_port(actual: DatasetPort, expected: DatasetPort, *, fields: bool = True) -> DatasetPort:
     if expected.schema_ids != "any" and not set(actual.schema_ids) <= set(expected.schema_ids):
         raise ValueError(f"Requires dataset schemas {expected.schema_ids}, got {actual.schema_ids}.")

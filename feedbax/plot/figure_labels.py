@@ -5,11 +5,12 @@ from string import Formatter
 
 from pydantic import JsonValue
 
+from feedbax.contracts.dataset import CoordinateScalar
 from feedbax.contracts.figure_document import (
     FigureDocument, FigureLayer, FigurePanel, VariableBinding, dash_coordinate, position_encodings,
 )
 from feedbax.contracts.member_stack import MEMBER
-from feedbax.contracts.studio_figure import FigureGroupValue, FigureNames, FigureProduct
+from feedbax.contracts.studio_figure import FigureNames, FigureProduct
 
 
 class _EmptyGroupLabel(str):
@@ -21,7 +22,7 @@ class _EmptyGroupLabel(str):
 
 
 def layer_group_label(
-    layer: FigureLayer, group: Mapping[str, FigureGroupValue], *, dash_label: str | None = None,
+    layer: FigureLayer, group: Mapping[str, CoordinateScalar], *, dash_label: str | None = None,
 ) -> str:
     dash = dash_coordinate(layer)
     if dash_label is None and dash is not None and group.get(dash) is not None:

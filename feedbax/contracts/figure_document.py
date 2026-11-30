@@ -8,7 +8,7 @@ from typing import Annotated, Generic, Literal, TypeVar, get_args
 from pydantic import AfterValidator, Field, JsonValue, StrictBool, StrictFloat, StrictInt, StrictStr, model_validator
 
 from feedbax.contracts.base import StrictModel
-from feedbax.contracts.dataset import DatasetDescriptor, FieldDescriptor, Name
+from feedbax.contracts.dataset import CoordinateScalar, DatasetDescriptor, FieldDescriptor, Name
 from feedbax.contracts.figure_layout import AxisLabels, ComparisonGridParams, FigureView, PanelAxis
 from feedbax.contracts.member_stack import MEMBER
 from feedbax.contracts.operation import DatasetPort
@@ -31,7 +31,7 @@ class IndexSelection(StrictModel):
     index: Annotated[StrictInt, Field(ge=0)]
 
 
-Selection = StrictStr | StrictInt | StrictFloat | StrictBool | None | IndexSelection
+Selection = CoordinateScalar | IndexSelection
 
 
 class VariableBinding(StrictModel):
