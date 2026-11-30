@@ -432,6 +432,7 @@ class _Lowerer:
         """Operation outputs read by a wire or by a role: one output is the dataset the operation made, and several
         are stacked flat by their labels, which requires them to have one port."""
         ports = []
+        flatten = len(inputs) != 1 or bool(inputs[0].member.labels)
         for binding in inputs:
             producer = self._producer(binding)
             reference = binding.member.reference
@@ -442,13 +443,32 @@ class _Lowerer:
                 raise _ElementIssue(
                     path, f"Operation {binding.producer_element!r} has no dataset product {reference.role!r}."
                 )
+            if flatten and producer.entries:
+                inner = stack_layout(producer.entries)
+                labels = inner.fields()
+                output = output._without_dimensions(set(inner.dimensions))
+                output = output.model_copy(update={"coordinates": {
+                    name: field for name, field in output.coordinates.items() if name not in labels
+                }})
             ports.append(output)
-        schema = ports[0].model_dump(exclude={"label"})
-        if any(port.model_dump(exclude={"label"}) != schema for port in ports[1:]):
+
+        metadata = {"__all__": {"inline_values", "label"}}
+        exclude = {"label": True, "variables": metadata, "coordinates": metadata}
+        prototype = ports[0]
+        schema = prototype.model_dump(exclude=exclude)
+        if any(port.model_dump(exclude=exclude) != schema for port in ports[1:]):
             raise _ElementIssue(path, "Stacked operation outputs must have one dataset port.")
+        coordinates = {}
+        for name, field in prototype.coordinates.items():
+            others = [port.coordinates[name] for port in ports[1:]]
+            coordinates[name] = field.model_copy(update={
+                attribute: getattr(field, attribute)
+                if all(getattr(other, attribute) == getattr(field, attribute) for other in others) else None
+                for attribute in ("label", "inline_values")
+            })
         entries = self._entries(inputs, path)
         labels = _fields(entries, path)
-        return inputs, _with_stack(ports[0], labels), entries
+        return inputs, _with_stack(prototype.model_copy(update={"coordinates": coordinates}), labels), entries
 
     def _step_input(
         self, source: DatasetSource, kind: str, path: str,

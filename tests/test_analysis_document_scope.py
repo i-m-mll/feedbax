@@ -115,6 +115,7 @@ def test_removing_an_operation_unbinds_its_readers_and_a_foreign_step_is_refused
 def test_a_swept_analyze_step_takes_an_edit_of_its_document():
     operations = _operations()
     project = _shared()
+    project.documents["velocity-analysis"].payload["operations"]["summarize"]["params"]["bounds_scale"] = 0.5
     project.steps["analyze"] = Step.model_validate(
         project.steps["analyze"].model_dump(mode="json", exclude_unset=True) | {"sweep": {"axes": {"scale": {"values": {
             name: {"patches": {"operations.summarize.params.bounds_scale": {"value": value}}}
