@@ -158,11 +158,20 @@ function owner(address: ModelAddress) {
   return id === undefined ? undefined : { key: JSON.stringify([address.composites, id]), id };
 }
 
+/** A Scene element's diagnostic. */
+export type SceneDiagnostic = NonNullable<SceneRecordedElement['diagnostic']>;
+
+/**
+ * The text Studio shows for a diagnostic: the reason it shows for the Model Problem a build failure refers to, or the
+ * diagnostic's own message.
+ */
+export type SceneReason = (diagnostic: SceneDiagnostic) => string | undefined;
+
 /**
  * A row for each element of the Scene: one the frame poses with its bodies, joints and muscles; one it does not, with
  * no shape and the diagnostic that says why.
  */
-export function mechanismGroups(geometry: SceneModelGeometry): SceneGroup[] {
+export function mechanismGroups(geometry: SceneModelGeometry, reason: SceneReason): SceneGroup[] {
   const document = geometry.document_id;
   const located = (address: ModelAddress): ElementAddress => ({ document, address });
   const element = (address: ModelAddress, name: string, layer: SceneElement['layer'], shape: SceneShape,
@@ -189,14 +198,14 @@ export function mechanismGroups(geometry: SceneModelGeometry): SceneGroup[] {
     const posed = geometry.frame.geometry[addressKey(item.address)];
     return {
       key: elementKey(address), address, name: item.name, elements: posed ? parts(item.name, posed) : [],
-      ...!posed && item.diagnostic ? { problem: item.diagnostic.message } : {},
+      ...!posed && item.diagnostic ? { problem: reason(item.diagnostic) } : {},
     };
   });
 }
 
 /** The shapes of each mechanism the geometry holds. */
-export const mechanismShapes = (geometry: SceneModelGeometry): SceneShape[] =>
-  mechanismGroups(geometry).flatMap((group) => group.elements.flatMap((element) => element.shape ?? []));
+const mechanismShapes = (geometry: SceneModelGeometry): SceneShape[] =>
+  mechanismGroups(geometry, () => undefined).flatMap((group) => group.elements.flatMap((element) => element.shape ?? []));
 
 /** A task variable's place at `step` of `record`: its value, or its value at that step when it varies within the trial. */
 function variablePlace(record: TrialRecord, id: string, step: number): ScenePoint | undefined {
@@ -340,8 +349,9 @@ export interface SceneTrial {
  * and listed with its coordinates, each trial's tracks thin, each condition's mean path with its spread, and where the
  * task's places may be.
  */
-export function trialScene({ posed, rest, task, picked, possible, frame, trails, mean }: {
+export function trialScene({ posed, rest, task, picked, possible, frame, trails, mean, reason }: {
   posed: SceneModelGeometry;
+  reason: SceneReason;
   /** The picked trial's initial pose. */
   rest: SceneModelGeometry | undefined;
   task: SceneTask | undefined;
@@ -354,7 +364,7 @@ export function trialScene({ posed, rest, task, picked, possible, frame, trails,
 }): Scene {
   if (mean) {
     const places = task && taskGroup(task, undefined, possible, 0);
-    const averaged = mechanismGroups(posed).map((group) => ({
+    const averaged = mechanismGroups(posed, reason).map((group) => ({
       ...group, elements: group.elements.map(({ shape: _shape, ...element }) => element),
     }));
     return {
@@ -368,7 +378,7 @@ export function trialScene({ posed, rest, task, picked, possible, frame, trails,
   }
   const drawn = task && taskGroup(task, picked, possible, frame);
   return {
-    groups: [...mechanismGroups(posed), ...drawn ? [drawn] : []],
+    groups: [...mechanismGroups(posed, reason), ...drawn ? [drawn] : []],
     ends: relateEnds(posed, drawn),
     ...termDrawings(picked, posed, frame),
     rest: rest ? mechanismShapes(rest) : [],

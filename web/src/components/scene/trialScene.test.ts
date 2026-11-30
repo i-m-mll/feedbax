@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { DomainDiagnostic, ModelAddress, TrialMean, TrialRecord } from '@/generated/studioContracts';
+import type { ModelAddress, TrialMean, TrialRecord } from '@/generated/studioContracts';
 import { addressKey } from '@/features/projectFolder/model/modelGraph';
 import { meanInitialPose, mechanismGroups, recordedTracks } from './trialScene';
 
@@ -55,10 +55,10 @@ describe('mechanismGroups', () => {
       document_id: 'model',
       elements: [
         { address: drawn, name: 'Hand' },
-        { address: undrawn, name: 'Arm', diagnostic: { code: 'scene.unretained', message: 'Needs Arm angles', severity: 'info' } as DomainDiagnostic },
+        { address: undrawn, name: 'Arm', diagnostic: { kind: 'state_not_retained', message: 'Needs Arm angles' } },
       ],
       frame: { geometry: { [addressKey(drawn)]: { kind: 'point', point: drawn, position: [1, 2] } } },
-    });
+    }, (diagnostic) => diagnostic.kind === 'state_not_retained' ? diagnostic.message : undefined);
     expect(groups.map(({ name, elements, problem }) => ({ name, drawn: elements.length > 0, problem }))).toEqual([
       { name: 'Hand', drawn: true, problem: undefined },
       { name: 'Arm', drawn: false, problem: 'Needs Arm angles' },

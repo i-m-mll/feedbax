@@ -18,21 +18,22 @@ const outline = (page: Page) => page.getByRole('complementary', { name: 'Details
   .getByRole('tree', { name: 'Outline', exact: true });
 const retain = (page: Page) => inspector(page).locator(`[data-field="${retention}"]`).getByRole('combobox');
 
-async function run(page: Page, runs: string) {
+async function run(page: Page, runs: string, step: string) {
+  await mapStep(page, step).click();
   await tab(page, 'Runs').click();
   const accepted = page.waitForResponse((response) => response.request().method() === 'POST' && new URL(response.url()).pathname === runs);
   await page.getByRole('button', { name: 'Run', exact: true }).click();
   const response = await accepted;
   expect(response.status(), await response.text()).toBe(202);
-  expect(submittedFor((await response.json() as StudioJobSubmission).items, 'rollout').map(({ disposition }) => disposition))
+  expect(submittedFor((await response.json() as StudioJobSubmission).items, step).map(({ disposition }) => disposition))
     .toContain('admitted');
   await expect(runsTable(page).getByText('Done', { exact: true }).first()).toBeVisible({ timeout: jobTimeout });
 }
 
-/** Selects the rollout step, and the labels the Service's form gives the Retain choice's values. */
-async function openRollout(page: Page, path: string) {
-  const read = page.waitForResponse((response) => new URL(response.url()).pathname === `${path}/authoring/train/rollout`);
-  await mapStep(page, 'rollout').click();
+/** Selects the Evaluate step, and the labels the Service's form gives the Retain choice's values. */
+async function openBaseline(page: Page, path: string) {
+  const read = page.waitForResponse((response) => new URL(response.url()).pathname === `${path}/authoring/train/baseline`);
+  await mapStep(page, 'baseline').click();
   await tab(page, 'Runs').click();
   const form = await (await read).json() as StudioTrainAuthoring;
   const control = form.fields.find(({ id }) => id === retention)?.control;
@@ -53,14 +54,15 @@ test('an Evaluate retaining outputs replays only what it recorded, stating the u
     await pick(retain(page), label);
     const response = await saving;
     expect(response.ok(), await response.text()).toBe(true);
-    const step = storedStep(await response.json() as StudioProjectSnapshot, 'rollout');
+    const step = storedStep(await response.json() as StudioProjectSnapshot, 'baseline');
     const inline = step?.base && 'inline' in step.base ? step.base.inline : undefined;
     return (inline?.params as Record<string, unknown> | undefined)?.retention;
   }
   await page.goto(`/?project=${encodeURIComponent(projectId)}`);
+  await run(page, `${path}/train-runs`, 'train');
+  const labels = await openBaseline(page, path);
+  await run(page, `${path}/train-runs`, 'baseline');
   await reveal(page, 'Inspector');
-  const labels = await openRollout(page, path);
-  await run(page, `${path}/train-runs`);
   await expect(retain(page)).toHaveText(labels.raw_states);
 
   expect(await choose(labels.observations)).toBe('observations');
@@ -69,27 +71,28 @@ test('an Evaluate retaining outputs replays only what it recorded, stating the u
   await expect(runsTable(page).getByText('Done', { exact: true }).first()).toBeVisible();
   expect(await choose(labels.observations)).toBe('observations');
   await page.reload();
-  await openRollout(page, path);
+  await openBaseline(page, path);
   await expect(retain(page)).toHaveText(labels.observations);
 
-  await run(page, `${path}/train-runs`);
+  await run(page, `${path}/train-runs`, 'baseline');
   const replayed = page.waitForResponse((response) => new URL(response.url()).pathname === `${path}/scene/geometry` &&
     (response.request().postDataJSON() as { draw: { kind: string } }).draw.kind === 'recorded');
-  await runsTable(page).getByRole('button', { name: /^\d+ Rollout$/ }).click();
+  await runsTable(page).getByRole('button', { name: /^\d+ Baseline$/ }).click();
   await tab(page, 'Scene').click();
   const reply = await (await replayed).json() as StudioSceneGeometryResponse;
   if (reply.drawn.kind !== 'recorded') throw new Error('A recorded trial was answered with another kind of pose.');
   const undrawn = reply.drawn.elements.filter(({ address }) => address.composites.includes('body'));
-  expect(undrawn.map(({ diagnostic }) => !!diagnostic)).toEqual([true]);
+  expect(undrawn.map(({ diagnostic }) => diagnostic?.kind)).toEqual(['state_not_retained']);
   await expect(scene(page).locator('[data-scene-track]')).not.toHaveCount(0);
   await expect(scene(page).locator('[data-scene-layer="bodies"], [data-scene-rest] > *')).toHaveCount(0);
   await reveal(page, 'Drawer');
   const [{ name, diagnostic }] = undrawn;
+  if (diagnostic?.kind !== 'state_not_retained') throw new Error('The mechanism in the composite is drawn.');
   const row = outline(page).getByRole('treeitem').filter({ hasText: name });
-  await expect(row.getByRole('img', { name: diagnostic!.message, exact: true })).toHaveCount(1);
-  await expect(page.getByRole('img', { name: diagnostic!.message, exact: true })).toHaveCount(1);
+  await expect(row.getByRole('img', { name: diagnostic.message, exact: true })).toHaveCount(1);
+  await expect(page.getByRole('img', { name: diagnostic.message, exact: true })).toHaveCount(1);
   await row.click();
-  await expect(inspector(page).getByText(diagnostic!.message, { exact: true })).toBeVisible();
+  await expect(inspector(page).getByText(diagnostic.message, { exact: true })).toBeVisible();
 
   await showTrials(page, 'Mean');
   await expect(outline(page).getByRole('treeitem').filter({ hasText: name })).toHaveCount(1);

@@ -7,7 +7,7 @@ import type { MapDocumentScope } from '@/components/pipeline/StudioPipelineMap';
 import { CanvasStrip } from '@/components/canvas/CanvasStrip';
 import { canvasViewportCommands } from '@/components/canvas/StudioCanvas';
 import { SceneAxesToggle, SceneCanvas, SceneDrawer, SceneElementInspector, SceneLayers, SceneTools, sceneContents, sceneDraws, type SceneAxes, type SceneMarking, type SceneRelate } from '@/components/scene/SceneRegion';
-import { meanInitialPose, recordedStates, trialScene, type SceneTrial, type StateValues } from '@/components/scene/trialScene';
+import { meanInitialPose, recordedStates, trialScene, type SceneReason, type SceneTrial, type StateValues } from '@/components/scene/trialScene';
 import { emptyScene, fittedCamera, sceneElements, zoomScene, type Scene, type SceneCamera, type SceneLayer, type SceneTool, type SceneView } from '@/components/scene/sceneView';
 import { atRest, useSceneGeometry, type SceneDraw } from '@/components/scene/useSceneGeometry';
 import { isHttpConflict } from '@/api/request';
@@ -23,6 +23,7 @@ import {
 } from '@/generated/studioContracts';
 import { modelDocumentId, ownDefinition } from './authoredEdits';
 import { placeMember, type Reveal } from './projectWindowProblems';
+import { addressKey } from './model/modelGraph';
 import type { ProjectEditController } from './projectEditController';
 import { useStoredModelView, type ModelReadOnly } from './model/ModelView';
 import type { DrawerSections } from '@/features/projectWindow/DrawerForms';
@@ -113,6 +114,24 @@ interface DetailInputs {
 const rootModelPath: string[] = [];
 
 const noPose: StateValues = {};
+
+/**
+ * The text of a Scene diagnostic: for a build failure that refers to a Problem of the Model `document`, the reason Studio
+ * shows for that Problem; otherwise the diagnostic's message.
+ */
+function sceneReason(problems: readonly StudioProjectWindowMapProblem[] | undefined, document: string | undefined): SceneReason {
+  return (diagnostic) => {
+    if (diagnostic.kind === 'state_not_retained') return diagnostic.message;
+    const { cause } = diagnostic;
+    if (cause.kind === 'message') return cause.message;
+    const at = addressKey(cause.address);
+    const problem = problems?.find((item) => {
+      const member = placeMember(item.place);
+      return !!member && member.document === document && addressKey(member.address) === at && (cause.code == null || item.code === cause.code);
+    });
+    return problem?.detail;
+  };
+}
 
 /**
  * What poses the Scene, every pose from recorded samples while a result is shown: under Mean, the mean recorded
@@ -277,7 +296,7 @@ function useSceneSelection(elements: ElementSelectionStore, scene: Scene | null)
   };
 }
 
-function useSceneDetail({ editor, activeView, sceneTrial, checkpoints, elements, drawerSections, relate, marking, sceneAxes }: DetailInputs,
+function useSceneDetail({ editor, activeView, sceneTrial, checkpoints, elements, drawerSections, relate, marking, sceneAxes, modelProblems }: DetailInputs,
   model: StoredModel | undefined, scope: string, projectId: string, revision: string): ManagedProjectDetail {
   const visible = activeView === 'scene';
   const source = model && visible ? { document_id: model.id, revision } : null;
@@ -300,9 +319,10 @@ function useSceneDetail({ editor, activeView, sceneTrial, checkpoints, elements,
     select: bindStudioCommand('selectTool', () => setTool('select')),
     relate: bindStudioCommand('relate', () => setTool('relate')),
   };
+  const reason = useMemo(() => sceneReason(modelProblems, model?.id), [modelProblems, model?.id]);
   const read = useMemo(() => posed?.kind === 'ready' && !reading ? trialScene({
-    posed: posed.geometry, rest: rest?.kind === 'ready' ? rest.geometry : undefined, task, picked, possible, frame, trails, mean,
-  }) : null, [posed, rest, reading, task, picked, possible, frame, trails, mean]);
+    posed: posed.geometry, rest: rest?.kind === 'ready' ? rest.geometry : undefined, task, picked, possible, frame, trails, mean, reason,
+  }) : null, [posed, rest, reading, task, picked, possible, frame, trails, mean, reason]);
   /** The last Scene drawn of this subject, which stays drawn while an edit or a new pick is read. */
   const drawnLast = useRef<{ scope: string; scene: Scene }>(undefined);
   useEffect(() => { if (read) drawnLast.current = { scope: sceneScope, scene: read }; });
