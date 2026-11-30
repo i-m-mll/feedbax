@@ -50,6 +50,7 @@ import {
   lineageRoots,
   selectedRuns,
   selectStep,
+  type MapWire,
   type PipelineSelection,
   type PipelineSelectionState,
   type RunSetsByStep,
@@ -131,6 +132,8 @@ export interface StudioPipelineMapProps {
   pick?: ReferencePick | null;
   /** Wires dragged from a card's output to a card that takes it as one more selection of an input. */
   connect?: MapConnect;
+  /** The commands on a wire: its context menu's. */
+  wireMenu?: (wire: MapWire) => readonly StudioCommand[];
   rename?: MapStepRename;
   /** Go into a step: its views, with the keyboard in the slot that shows its Runs. */
   onEnterStep?: (stepId: string) => void;
@@ -468,6 +471,13 @@ export const StepCard = memo(function StepCard({
   );
 });
 
+/** How wide a wire is to a pointer, wider than it is drawn. */
+const wireHitWidth = 12;
+
+function sameWire(a: MapWire, b: MapWire) {
+  return a.source === b.source && a.reader === b.reader && a.inputId === b.inputId;
+}
+
 /** Where a wire is dropped: the card under the pointer, or none. */
 function dropTarget(event: PointerEvent<Element>) {
   const card = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-map-step]');
@@ -490,6 +500,9 @@ function MapDiagram({
   viewportRef,
   fitReady,
   wiring,
+  selectedWire,
+  selectWire,
+  wireMenu,
 }: {
   layout: MapLayout;
   card: (step: PlanStepView, compact: boolean) => ReactNode;
@@ -502,6 +515,10 @@ function MapDiagram({
   fitReady?: boolean;
   /** A wire dragged from a card's handle: `start` with its card, `end` with the card it was dropped on. */
   wiring?: { start(source: string): void; end(source: string, target: string | null): void };
+  /** The selected wire, drawn selected; `selectWire` selects one. */
+  selectedWire?: MapWire;
+  selectWire: (wire: MapWire) => void;
+  wireMenu?: (wire: MapWire) => readonly StudioCommand[];
 }) {
   const [grid, setGrid] = useState<HTMLDivElement | null>(null);
   const [wire, setWire] = useState<{ source: string; from: { x: number; y: number }; to: { x: number; y: number } }>();
@@ -522,7 +539,7 @@ function MapDiagram({
   })), [layout, heights, compact, fullSteps]);
   const [geometry, setGeometry] = useState<{
     width: number; height: number; compact: boolean;
-    paths: readonly { id: string; d: string }[];
+    paths: readonly { id: string; wire: MapWire; d: string }[];
   }>();
   useLayoutEffect(() => {
     if (!grid) return;
@@ -541,12 +558,12 @@ function MapDiagram({
         const bounds = anchor.getBoundingClientRect();
         positions.set(anchor.dataset.mapAnchor!, { x: (bounds.left - origin.left) / zoom, y: (bounds.top - origin.top) / zoom });
       }
-      const paths = layout.edges.flatMap(({ id, from, to, inputId }) => {
+      const paths = layout.edges.flatMap(({ id, from, to, inputId, atInput }) => {
         const a = positions.get(mapAnchor(from, 'out'));
-        const b = positions.get(mapAnchor(to, 'in', inputId)) ?? positions.get(mapAnchor(to, 'in'));
+        const b = (atInput ? positions.get(mapAnchor(to, 'in', inputId!)) : undefined) ?? positions.get(mapAnchor(to, 'in'));
         if (!a || !b) return [];
         const bend = Math.max(16, (b.x - a.x) / 2);
-        return [{ id, d: `M ${a.x} ${a.y} C ${a.x + bend} ${a.y}, ${b.x - bend} ${b.y}, ${b.x} ${b.y}` }];
+        return [{ id, wire: { source: from, reader: to, inputId }, d: `M ${a.x} ${a.y} C ${a.x + bend} ${a.y}, ${b.x - bend} ${b.y}, ${b.x} ${b.y}` }];
       });
       setGeometry({ width: grid.offsetWidth, height: grid.offsetHeight, compact, paths });
     };
@@ -607,10 +624,19 @@ function MapDiagram({
                   <stop offset="100%" style={{ stopColor: 'var(--turbo-end)' }} />
                 </linearGradient>
               </defs>
-              {geometry?.paths.map(({ id, d }) => <path key={id} d={d} stroke="currentColor" fill="none"
-                data-map-edge={id} data-map-emphasis={strongEdges.has(id) ? 'strong' : 'light'}
-                className={`studio-map-edge ${strongEdges.has(id) ? 'text-shell-muted' : 'text-shell-divider'}`}
-                strokeWidth={strongEdges.has(id) ? 2 : 1.5} />)}
+              {geometry?.paths.map(({ id, d, wire }) => {
+                const selected = !!selectedWire && sameWire(selectedWire, wire);
+                return <g key={id}>
+                  <path d={d} stroke="currentColor" fill="none"
+                    data-map-edge={id} data-map-emphasis={selected || strongEdges.has(id) ? 'strong' : 'light'}
+                    data-map-selected={selected || undefined}
+                    className={`studio-map-edge ${selected ? 'text-shell-foreground' : strongEdges.has(id) ? 'text-shell-muted' : 'text-shell-divider'}`}
+                    strokeWidth={selected ? 2.5 : strongEdges.has(id) ? 2 : 1.5} />
+                  <CommandContextMenu commands={wireMenu && (() => wireMenu(wire))} onOpen={() => { if (!selected) selectWire(wire); }}
+                    trigger={<path d={d} stroke="transparent" fill="none" strokeWidth={wireHitWidth} data-map-wire-hit={id}
+                      className="nopan cursor-pointer" style={{ pointerEvents: 'stroke' }} onClick={() => selectWire(wire)} />} />
+                </g>;
+              })}
               {wire && <path data-map-wire={wire.source} stroke="currentColor" fill="none" strokeWidth={2}
                 className="text-shell-muted" d={`M ${wire.from.x} ${wire.from.y} L ${wire.to.x} ${wire.to.y}`} />}
             </svg>
@@ -848,6 +874,7 @@ export function StudioPipelineMap({
   pick,
   choosing,
   connect,
+  wireMenu,
   onEnterStep,
   pending = false,
 }: StudioPipelineMapProps) {
@@ -874,8 +901,10 @@ export function StudioPipelineMap({
     if (current.current.focus) onSelectionChange({ ...current.current, focus: null });
   }, [onSelectionChange]);
   const clearSelection = useCallback(() => {
-    if (current.current.selection || current.current.focus) onSelectionChange(emptyPipelineSelection);
+    const { selection, focus, wire } = current.current;
+    if (selection || focus || wire) onSelectionChange(emptyPipelineSelection);
   }, [onSelectionChange]);
+  const selectWire = useCallback((wire: MapWire) => onSelectionChange({ selection: null, focus: null, wire }), [onSelectionChange]);
   const layout = useMemo(() => layoutPipelineMap(plan), [plan]);
   const root = useRef<HTMLElement>(null);
   useRenameFocus(rename, root);
@@ -956,6 +985,7 @@ export function StudioPipelineMap({
           )}
           <ReactFlowProvider><MapDiagram layout={layout} clearSelection={clearSelection} fullSteps={fullSteps}
             strongEdges={strongEdges} viewportRef={viewportRef} fitReady={fitReady} wiring={wiring}
+            selectedWire={state.wire} selectWire={selectWire} wireMenu={wireMenu}
             card={(step, compact) => step.adding ? <AddingCard step={step} compact={compact} /> : (
               <StepCard
                 step={step}

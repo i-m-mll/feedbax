@@ -15,7 +15,10 @@ interface MapEdge {
   id: string;
   from: string;
   to: string;
-  inputId?: string;
+  /** The input of `to` whose selection of `from` the edge draws, or null for a dependency only the plan draws. */
+  inputId: string | null;
+  /** Whether the edge ends at its input's own row on the card, which an input with a subset has. */
+  atInput: boolean;
 }
 
 export const mapCardWidth = 256;
@@ -77,21 +80,21 @@ export function layoutPipelineMap(plan: PlanView) {
   const downstream = new Map(plan.steps.map(({ id }) => [id, new Set<string>()]));
   const edges = new Map<string, MapEdge>();
 
-  function connect(from: string, to: string, inputId?: string) {
+  function connect(from: string, to: string, inputId: string | null, atInput = false) {
     if (from === to || !upstream.has(from) || !upstream.has(to)) return;
-    const id = JSON.stringify([from, to, inputId ?? null]);
-    edges.set(id, { id, from, to, inputId });
+    const id = JSON.stringify([from, to, inputId]);
+    edges.set(id, { id, from, to, inputId, atInput });
     upstream.get(to)!.add(from);
     downstream.get(from)!.add(to);
   }
 
   for (const step of plan.steps) {
     for (const input of step.inputs) {
-      if (input.sourceStepId) connect(input.sourceStepId, step.id, input.subset ? input.id : undefined);
+      if (input.sourceStepId) connect(input.sourceStepId, step.id, input.id, !!input.subset);
     }
   }
   for (const { from, to } of plan.edges) {
-    if (!upstream.get(to.stepId)?.has(from.stepId)) connect(from.stepId, to.stepId);
+    if (!upstream.get(to.stepId)?.has(from.stepId)) connect(from.stepId, to.stepId, null);
   }
 
   const remaining = new Map(Array.from(upstream, ([id, sources]) => [id, sources.size]));

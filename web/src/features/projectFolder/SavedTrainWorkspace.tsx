@@ -35,10 +35,11 @@ import { TextField } from '@/components/ui/TextField';
 import { humanizeLabel } from '@/components/values/humanizeLabel';
 import type { PipelineCardPresentation } from '@/components/pipeline/pipelineMapLayout';
 import { type PlanRunView, type PlanStepView, type PlanView } from '@/features/pipeline/planView';
+import { FieldRow } from '@/components/ui/FieldRow';
 import { labelOf, nameIn, shownDocuments, variantNames, type ShownDocuments, type VariantNames } from './memberLabels';
 import { Shown, type TextPart } from '@/components/ui/ShownText';
 import {
-  emptyPipelineSelection, selectRun, selectStep, selectSweepValue, selectedRuns, type PipelineSelection, type PipelineSelectionState,
+  emptyPipelineSelection, selectRun, selectStep, selectSweepValue, selectedRuns, type MapWire, type PipelineSelection, type PipelineSelectionState,
 } from '@/features/pipeline/selection';
 import { ProjectWindow, type SlotPinning } from '@/features/projectWindow/ProjectWindow';
 import { ProjectSettingRows } from '@/features/projectWindow/StudioSettings';
@@ -93,7 +94,7 @@ import { settledWindowSelection, useProjectWindowSelection } from './projectWind
 import { planWithRefusal, problemKey, type GestureFailures, type Refusal } from './refusals';
 import { SubjectTask, TrialsEditor, type StepField } from './StudioEvaluateAuthoring';
 import { SelectionRule } from './SelectionRule';
-import { authoredSubset, bindingEdit, connection, exceptionRuleProblem, selectionProblems, stepSelections, subjectAxisEdits, withSubsetTerms } from './selectionEdits';
+import { authoredSubset, bindingEdit, connection, disconnection, exceptionRuleProblem, selectionProblems, stepSelections, subjectAxisEdits, withSubsetTerms } from './selectionEdits';
 import { InputEditor, type InputGesture } from './InputEditor';
 import { SynthesisForm, withMethodLabels } from './SynthesisForm';
 import { documentChoice } from './referenceChoices';
@@ -432,7 +433,9 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     setWindowState((current) => current.focus?.stepId === focusStep && current.focus?.runId === focusRun ? current
       : { ...current, focus: focusStep === undefined || focusRun === undefined ? undefined : { stepId: focusStep, runId: focusRun } });
   }, [focusStep, focusRun, selection.edited, setWindowState]);
-  const singleStep = state.selection?.kind === 'steps' && state.selection.stepIds.length === 1 && state.selection.stepIds[0] === step?.id;
+  /** The step is selected whole: alone, or as the reader of a selected wire, whose editors write its definition. */
+  const singleStep = state.selection?.kind === 'steps' && state.selection.stepIds.length === 1 && state.selection.stepIds[0] === step?.id
+    || !state.selection && !!step && state.wire?.reader === step.id;
   const wholeStep = singleStep && primaryVariant;
   /** The selected values as an edit names them; the runs an optional axis keeps are named by row. */
   const valueTerms = state.selection?.kind === 'values' && !state.selection.terms.some(({ valueIds }) => valueIds.includes(unvalued))
@@ -1325,7 +1328,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const startCheckpoints = startSelections && selectionCheckpoints(startSelections);
   /** An input's drafts belong to the runs they were made on, so its editor is remade for another selection. */
   const inputEditorKey = JSON.stringify([variant, selection.pipeline]);
-  const inputEditor = step && (trainStart && startRole ? <InputEditor key={inputEditorKey} label={studioName('start')} role={startRole}
+  /** The step's Start or Subject input, or, with `only`, that one selection of it alone. */
+  const inputEditorOf = (only?: number) => step && (trainStart && startRole ? <InputEditor key={inputEditorKey} label={studioName('start')} role={startRole} only={only}
     binding={authored?.inputs?.checkpoint} self={step.id} steps={plan.steps} project={saved.project} documents={namedDocuments} picking={elements}
     absent={documentChoice(namedDocuments, 'model', trainStart)} refusal={refusedAt('input')}
     onReveal={(source) => selection.select(selectStep(state, source))}
@@ -1340,7 +1344,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       onSave: (rule) => onCurrentPlan('startTrain')({ ...startSelections[0], checkpoint: storedCheckpointRule(rule) }, 'checkpoint'),
     }}
     onChange={applies ? onCurrentPlan('changeTrainStart') : undefined} />
-    : evaluateInputs && subjectRole ? <InputEditor key={inputEditorKey} label={studioName('subject')} role={subjectRole}
+    : evaluateInputs && subjectRole ? <InputEditor key={inputEditorKey} label={studioName('subject')} role={subjectRole} only={only}
       binding={evaluateInputs.inputs?.subject} self={step.id} steps={plan.steps} project={saved.project} documents={namedDocuments} picking={elements}
       refusal={refusedAt('input')} onReveal={(source) => selection.select(selectStep(state, source))}
       selection={(index, reference) => {
@@ -1373,6 +1377,18 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       }}
       onChange={applies && wholeStep ? onCurrentPlan('changeEvaluateSubject') : undefined} />
       : undefined);
+  const inputEditor = inputEditorOf();
+  /** A selected wire's Inspector: the wire, and what it stores, drawn by the reader's editor for that one selection. */
+  function wireInspector({ source, inputId }: MapWire) {
+    const input = step?.inputs.find(({ id }) => id === inputId);
+    const [role, position] = inputId?.split('.') ?? [];
+    const edits = role !== undefined && (trainStart ? role === 'checkpoint' : evaluateInputs ? role === 'subject' : false);
+    return step && <section aria-label={studioName('wire')} className="grid min-w-0 content-start gap-3 text-sm">
+      <h3 className="min-w-0 break-words font-semibold">{wireLabel({ source, reader: step.id, inputId })}</h3>
+      {edits ? inputEditorOf(position === undefined ? 0 : Number(position))
+        : input && <FieldRow label={input.label}>{inputDetail(input)}</FieldRow>}
+    </section>;
+  }
   const evaluatedSubject = evaluateInputs && evaluateSubject(evaluateInputs);
   const subjectDocuments = evaluatedSubject?.kind === 'document' ? evaluatedSubject : undefined;
   const objectiveRole = stepInputs?.evaluate?.objective;
@@ -1854,6 +1870,25 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       await editor.flush();
     }, refuseStep(target));
   }
+  const wireLabel = ({ source, reader }: MapWire) => studioFormat('wire', { source: stepLabel(source), reader: stepLabel(reader) });
+  /** Removing a wire takes the source's selection out of the reader's input; a wire no input stores cannot be removed. */
+  function disconnectSteps(wire: MapWire) {
+    const removal = wire.inputId !== null && disconnection(saved.project.steps, wire.source, wire.reader, wire.inputId);
+    if (!removal || !applies) return;
+    const files = [{ address: { kind: 'step' as const, id: wire.reader }, patches: removal.edits }];
+    void perform(async (current) => {
+      if (!await runRemoval.confirm(filesRemoval(current.project_id, current.revision, files, editor.signal))) return;
+      editor.editFiles(studioAccessibleName('remove', wireLabel(wire)), files, {
+        reviewedRevision: current.revision, dependencies: removal.reads.map((id) => ({ kind: 'step' as const, id })),
+      });
+      await editor.flush();
+      selection.select(selectStep(latestState.current, wire.reader));
+    }, refuseStep(wire.reader));
+  }
+  const wireCommands = (wire: MapWire) => [bindStudioCommand('modelRemove', () => disconnectSteps(wire), {
+    name: 'remove', subject: wireLabel(wire), instance: JSON.stringify(wire), enabled: applies,
+    reason: wire.inputId === null ? studioReason('unselectedWire', stepLabel(wire.reader)) : undefined,
+  })];
   // Once the saved revision holds the new step, the step is drawn from its document instead of the placeholder.
   const placeholder = adding?.revision === saved.revision ? adding : undefined;
   const mapPlan = useMemo(() => placeholder ? { ...shownPlan, steps: [...shownPlan.steps, {
@@ -1865,11 +1900,15 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       accepts: (source: string, target: string) => !!connection(saved.project.steps, source, target),
       connect: connectSteps,
     } : undefined,
+    wireMenu: wireCommands,
     plan: mapPlan, state, problemSteps, rename: renameStep, onEnterStep: enterStep, stepMenu: stepCommands,
     onSelectionChange: (value: PipelineSelectionState) => {
       setResultAttempt(undefined);
       setProblemReveal(undefined);
       selection.select(value);
+      if (value.wire && windowState.mode !== 'map') {
+        setWindowState((current) => showProjectWindowView({ ...current, inspectorOpen: true }, 'runs', focusSlot));
+      }
     },
     onProblems: (step: string, opener: HTMLButtonElement) => setPanel({ kind: 'problems', scope: { step, variant }, opener }),
     newStepCommand, newSweepCommand, onChooseStep: chooseMapStep, runMenu, axisMenu,
@@ -1942,6 +1981,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     ...(focusedDetail?.commands ?? []),
     // After the focused view's commands, so its own F2 (a Model component's rename) comes first.
     ...(step ? stepCommands(step) : []),
+    ...(state.wire ? wireCommands(state.wire) : []),
     step && selectedRuns(step, state.selection).length > 0 && sets.duplicateRun(step),
     ...analyze.commands,
     ...report.commands,
@@ -2248,7 +2288,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                   onChange: (value) => setMachines((current) => ({ ...current, [step.id]: value })) })}
                 pivotCommand={pivot} pivotActive={pivotActive} sending={runSending}
                 combination={sets.combination(step.id)} />,
-              inspector: <StudioStepInspector plan={plan} step={step} state={state} onReveal={revealRunMention} stepMenu={stepCommands}
+              inspector: state.wire ? wireInspector(state.wire) : <StudioStepInspector plan={plan} step={step} state={state} onReveal={revealRunMention} stepMenu={stepCommands}
                 onChooseStep={(stepId) => selection.select(selectStep(state, stepId))}
                 revealed={fieldReveal?.view === 'runs'
                   ? { name: fieldReveal.name, place: fieldReveal.place, detail: fieldReveal.reason, problem: fieldReveal.problem } : undefined}

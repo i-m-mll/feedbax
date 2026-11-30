@@ -182,3 +182,21 @@ export function subjectAxisEdits(step: Step): ProjectValueEdit[] {
   if (!axes) return [{ op: 'add', path: '/sweep/axes', value: { subject: axis } }];
   return [{ op: 'subject' in axes ? 'replace' : 'add', path: '/sweep/axes/subject', value: axis }];
 }
+
+/**
+ * What removing the wire from step `source` to input `inputId` of step `reader` writes: the input without its
+ * selection of `source`, unbound when that was its only selection. An input that does not select `source` has none.
+ */
+export function disconnection(
+  steps: Readonly<Record<string, Step | null>> | null | undefined, source: string, reader: string, inputId: string,
+): { role: string; edits: ProjectValueEdit[]; reads: string[] } | undefined {
+  const to = steps?.[reader];
+  const [role, position] = inputId.split('.');
+  const selections = stepSelections(to?.inputs?.[role]);
+  const index = position === undefined ? 0 : Number(position);
+  if (!to || !selections || selections[index]?.step !== source) return undefined;
+  const path = authoredPointer(['inputs', role]);
+  if (selections.length === 1) return { role, edits: [{ op: 'remove', path }], reads: [] };
+  const next = changedSelections(selections, { kind: 'remove', index });
+  return { role, edits: [bindingEdit(to.inputs, role, next)], reads: [...new Set(stepSelections(next)!.map(({ step }) => step))] };
+}

@@ -10,9 +10,21 @@ export type PipelineSelection =
   | { readonly kind: "values"; readonly stepId: string; readonly terms: readonly SweepSelectionTerm[] }
   | { readonly kind: "rows"; readonly stepId: string; readonly runIds: readonly string[] };
 
+/**
+ * A wire on the map: the selection of step `source` in input `inputId` of step `reader`, or, with no input, a
+ * dependency the plan draws that no input selection stores.
+ */
+export interface MapWire {
+  readonly source: string;
+  readonly reader: string;
+  readonly inputId: string | null;
+}
+
+/** The selected steps or runs, the focused run, and the selected wire, which only an empty selection has. */
 export interface PipelineSelectionState {
   readonly selection: PipelineSelection | null;
   readonly focus: RunAddress | null;
+  readonly wire?: MapWire;
 }
 
 export const emptyPipelineSelection: PipelineSelectionState = { selection: null, focus: null };
