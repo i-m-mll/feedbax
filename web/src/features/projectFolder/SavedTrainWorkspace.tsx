@@ -870,6 +870,10 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     variantId: variant, evaluation: selectedEvaluation, sceneTrial: trialClock.scene, checkpoints: evaluationReplay.checkpoints,
     namedRun, documentScopes, planCurrent: plans.current, elements, trial: trial.view, valueEditing: !!selectedValue, evaluateScope: evaluateScope || undefined, stored, modelProblems, selectedSweepValues, confirmRunRemoval: runRemoval.confirm, askStore,
     drawerSections,
+    sceneAxes: {
+      shown: windowState.sceneAxes !== false,
+      show: (shown: boolean) => setWindowState(({ sceneAxes: _shown, ...current }) => shown ? current : { ...current, sceneAxes: false }),
+    },
     openModelProblems: (element: ModelAddress, opener: HTMLElement) => {
       const owner = modelProblems?.find((problem) => {
         const member = placeMember(problem.place);

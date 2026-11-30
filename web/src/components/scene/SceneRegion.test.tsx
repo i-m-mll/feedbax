@@ -7,7 +7,7 @@ import type { DrawerSections } from '@/features/projectWindow/DrawerForms';
 import { studioAccessibleName, studioName } from '@/components/activity/studioVocabulary';
 import { elementKey, type ElementAddress } from '@/features/projectWindow/elementSelection';
 import { SceneCanvas, SceneDrawer, SceneElementInspector, SceneLayers, sceneContents } from './SceneRegion';
-import { fittedCamera, type Scene, type SceneElement, type SceneEnd, type SceneLayer, type SceneView } from './sceneView';
+import { fittedCamera, type Scene, type SceneCamera, type SceneElement, type SceneEnd, type SceneLayer, type SceneView } from './sceneView';
 
 afterEach(cleanup);
 beforeEach(() => {
@@ -46,8 +46,8 @@ describe('Scene regions', () => {
         <>
           <SceneLayers layers={sceneContents(view).layers} hidden={hidden} onToggle={(layer) => setHidden(new Set([layer]))} />
           <SceneCanvas view={view} selected={selected} onSelect={onSelect}
-            camera={camera} onCameraChange={onCameraChange} hiddenLayers={hidden} />
-          <SceneDrawer sections={sections} scene={scene} selected={selected} onSelect={onSelect} />
+            camera={camera} onCameraChange={onCameraChange} hiddenLayers={hidden} axes />
+          <SceneDrawer sections={sections} scene={scene} selected={selected} onSelect={onSelect} axes={{ shown: true, show: () => {} }} />
           <SceneElementInspector scene={scene} selected={selected} />
         </>
       );
@@ -71,7 +71,7 @@ describe('Scene regions', () => {
     const retry = vi.fn();
     render(<SceneCanvas view={{ kind: 'failed', issue: { reason: 'Replay unavailable', detail: 'The selected output could not be read.' }, retry }}
       selected={null} onSelect={vi.fn()} camera={fittedCamera}
-      onCameraChange={vi.fn()} hiddenLayers={noLayersHidden} />);
+      onCameraChange={vi.fn()} hiddenLayers={noLayersHidden} axes />);
     expect(screen.getByRole('alert')).toBeDefined();
     expect(screen.queryByRole('group', { name: studioName('scene') })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: studioName('retry') }));
@@ -92,7 +92,7 @@ describe('Scene regions', () => {
       { left: 0, top: 0, width: 860, height: 520, x: 0, y: 0, right: 860, bottom: 520, toJSON: () => ({}) });
     Object.assign(Element.prototype, { setPointerCapture() {}, releasePointerCapture() {}, hasPointerCapture: () => true });
     render(<SceneCanvas view={{ kind: 'drawn', scene: { ...scene, ends: [hand, target, unread] } }} selected={null} onSelect={vi.fn()}
-      camera={fittedCamera} onCameraChange={vi.fn()} hiddenLayers={noLayersHidden} tool="relate" onRelate={relate} />);
+      camera={fittedCamera} onCameraChange={vi.fn()} hiddenLayers={noLayersHidden} tool="relate" onRelate={relate} axes />);
     const canvas = screen.getByRole('group', { name: studioName('scene') });
     const at = (end: SceneEnd) => {
       const circle = canvas.querySelector(`[data-scene-end="${end.key}"] circle`)!;
@@ -117,5 +117,32 @@ describe('Scene regions', () => {
     drag(unread, at(target));
     drag(hand, at(unread));
     expect(relate).not.toHaveBeenCalled();
+  });
+
+  // Catches axes drawn at the slot's centre or the extent's rather than at the world origin, axes or a grid that stay
+  // put while the content pans or zooms, and a grid whose lines miss the origin.
+  it('draws the axes and a grid line through the world origin at every camera', () => {
+    const shoulder = () => {
+      const circle = screen.getByRole('button', { name: studioAccessibleName('select', 'shoulder') }).querySelector('[data-scene-shown]')!;
+      return [Number(circle.getAttribute('cx')), Number(circle.getAttribute('cy'))];
+    };
+    const drawn = (camera: SceneCamera) => <SceneCanvas view={{ kind: 'drawn', scene }} selected={null} onSelect={vi.fn()}
+      camera={camera} onCameraChange={vi.fn()} hiddenLayers={noLayersHidden} axes />;
+    const { rerender, container } = render(drawn(fittedCamera));
+    for (const camera of [fittedCamera, { zoom: 2.5, pan: { x: 40, y: -200 } }, { zoom: 0.5, pan: { x: -300, y: 15 } }]) {
+      rerender(drawn(camera));
+      const [x, y] = shoulder();
+      const axis = (name: string) => container.querySelector(`[data-scene-axis="${name}"]`)!;
+      expect(Number(axis('y').getAttribute('x1'))).toBeCloseTo(x, 6);
+      expect(Number(axis('x').getAttribute('y1'))).toBeCloseTo(y, 6);
+      const grid = container.querySelector('[data-scene-grid]')!.getAttribute('d')!;
+      const columns = [...grid.matchAll(/M([-\d.e]+),0V/g)].map(([, at]) => Number(at));
+      const rows = [...grid.matchAll(/M0,([-\d.e]+)H/g)].map(([, at]) => Number(at));
+      expect(columns.some((at) => Math.abs(at - x) < 1e-6)).toBe(true);
+      expect(rows.some((at) => Math.abs(at - y) < 1e-6)).toBe(true);
+    }
+    rerender(<SceneCanvas view={{ kind: 'drawn', scene }} selected={null} onSelect={vi.fn()}
+      camera={fittedCamera} onCameraChange={vi.fn()} hiddenLayers={noLayersHidden} axes={false} />);
+    expect(container.querySelector('[data-scene-axis]')).toBeNull();
   });
 });

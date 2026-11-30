@@ -49,6 +49,8 @@ export interface ProjectWindowState {
   focus?: RunAddress;
   /** The clock's picked trial, the seed and count it samples with, and whether its shelf is open. */
   clock?: TrialClock;
+  /** Present when the Scene's axes are hidden; they are drawn by default. */
+  sceneAxes?: false;
 }
 
 /** A drawer section, named by its view. */
@@ -179,6 +181,7 @@ function windowArrangement(value: unknown): ProjectWindowState {
     ...(typeof prefs.stepId === 'string' && { stepId: prefs.stepId }),
     ...(focus && { focus }),
     ...(clock && { clock }),
+    ...(prefs.sceneAxes === false && { sceneAxes: false }),
   };
 }
 
