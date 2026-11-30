@@ -138,7 +138,19 @@ class CoordinateValues(StrictModel):
     coordinate: str = Field(min_length=1)
 
 
-type DatasetSelector = Literal["dimension", "dimensions", "coordinates", "coordinate_value"] | CoordinateValues
+type DirectDatasetSelector = Literal["dimension", "dimensions", "coordinate", "coordinates", "coordinate_value"]
+type SelectorSetting = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_-]*(\.[A-Za-z0-9_][A-Za-z0-9_-]*)*$")]
+
+
+class DependentDatasetSelector(StrictModel):
+    """A selector whose choices depend on another named setting of the operation."""
+
+    kind: Literal["by_setting"] = "by_setting"
+    setting: SelectorSetting
+    selector: DirectDatasetSelector
+
+
+type DatasetSelector = DirectDatasetSelector | CoordinateValues | DependentDatasetSelector
 """What a setting of a dataset port names: one dimension, several dimensions, several coordinates, a coordinate and
 one of its values, or values of one fixed coordinate."""
 
@@ -149,7 +161,7 @@ class DatasetInputPort(DatasetPort):
     kind: Literal["dataset"] = "dataset"
     takes: Takes = "all"
     replicates: Literal["map", "all"] = Field(default="map", exclude_if=lambda value: value == "map")
-    selectors: dict[str, DatasetSelector] = Field(
+    selectors: dict[SelectorSetting, DatasetSelector] = Field(
         default_factory=dict, exclude_if=lambda value: not value,
     )
     """Settings that select dimensions, coordinates or a coordinate member of this port."""

@@ -370,14 +370,17 @@ def _verify_dataset_output(
     store: ImmutableArtifactBlobProvider, product: Product, port: DatasetPort, *, restriction_of: Dataset | None = None,
 ) -> None:
     # Opening a dataset loads JAX; the Host admits light jobs and must not pay for it.
-    from feedbax.analysis.operation_inputs import dataset_port, verify_dataset
+    from feedbax.analysis.operation_inputs import dataset_port, require_dtype, verify_dataset
     from feedbax.contracts.operation import require_restricted_output
     from feedbax.dataset_replicates import replicate_ids, select_replicate
     from feedbax.persistence.dataset import open_stored_dataset
 
     with open_stored_dataset(store, dataset_member(product)) as dataset:
         if restriction_of is not None:
-            require_restricted_output(dataset_port(restriction_of), dataset_port(dataset))
+            source = dataset_port(restriction_of)
+            require_restricted_output(source, dataset_port(dataset))
+            for name in source.variables.keys() | source.coordinates.keys():
+                require_dtype(dataset, name, restriction_of.field_dtype(name))
             before, after = restriction_of.descriptor.dimensions, dataset.descriptor.dimensions
             if before.keys() != after.keys() or any(
                 size > before[dim] or (size == 0 and before[dim] != 0) for dim, size in after.items()
@@ -386,7 +389,7 @@ def _verify_dataset_output(
             return
         if not port.uses_replicate_axis and replicate_ids(dataset) is not None:
             dataset = select_replicate(dataset, 0)
-        verify_dataset(dataset, port)
+        verify_dataset(dataset, port, check_dtypes=True)
 
 
 def _verify_staged_product(

@@ -13,12 +13,13 @@ from jax.tree_util import DictKey, GetAttrKey, KeyPath, SequenceKey, keystr
 import numpy as np
 from pydantic import ValidationError
 
+from feedbax.contracts.dataset import FieldDType
 from feedbax.contracts.graph import GraphSpec
 from feedbax.contracts.model_delay import ModelDelayCarry
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.retained_state import RetainedStateField, delay_state_field, owner_state_field
 from feedbax.contracts.semantic_values import semantic_key
-from feedbax.dataset import Variable
+from feedbax.dataset import Variable, semantic_dtype
 from feedbax.runtime.delay import DelayLeaf
 from feedbax.runtime.graph import Graph, _nested_cycle_key, init_state_from_component
 
@@ -140,7 +141,7 @@ def _bind_owner(
             try:
                 array = leaves[fields]
                 field = owner_state_field(
-                    (*scope, name), leaf, array.shape, floating=jnp.issubdtype(array.dtype, jnp.floating), suffix=suffix,
+                    (*scope, name), leaf, array.shape, dtype=semantic_dtype(array.dtype), suffix=suffix,
                 )
             except ValueError as error:
                 raise StateLayoutError(path, str(error)) from error
@@ -182,7 +183,9 @@ def _delay_reader(target, scope, wire_id: str, leaf: DelayLeaf, steps: int, inde
     return read
 
 
-def _bind_carries(graph: Graph, authored: GraphSpec, scope: tuple[str, ...]) -> tuple[BoundStateValue, ...]:
+def _bind_carries(
+    graph: Graph, authored: GraphSpec, scope: tuple[str, ...], owner_dtypes: Mapping[str, FieldDType],
+) -> tuple[BoundStateValue, ...]:
     """Bind explicit model delays and recurrent reads of declared reset state."""
     path = "/inputs/subject/graph/wires"
     expected = {}
@@ -247,7 +250,7 @@ def _bind_carries(graph: Graph, authored: GraphSpec, scope: tuple[str, ...]) -> 
         if layout is None:
             raise StateLayoutError(f"{path}/{delay.model_wire_id}", "delay has no resolved raw carry layout")
         for index, leaf in enumerate(layout.leaves):
-            field = delay_state_field(scope, delay, leaf.path, leaf.shape, jnp.issubdtype(leaf.dtype, jnp.floating))
+            field = delay_state_field(scope, delay, leaf.path, leaf.shape, semantic_dtype(leaf.dtype))
             delays.append(BoundStateValue(
                 field,
                 _delay_reader(target, scope, delay.model_wire_id, leaf, layout.steps, index),
@@ -258,7 +261,8 @@ def _bind_carries(graph: Graph, authored: GraphSpec, scope: tuple[str, ...]) -> 
         BoundStateValue(
             RetainedStateField(
                 semantic_key("model", "carry", scope, state.symbol, wire=f"{node}:{port}"),
-                (f"{'/'.join((*scope, node))}:{state.axis}",), state.units, space=state.space,
+                (f"{'/'.join((*scope, node))}:{state.axis}",), state.units,
+                owner_dtypes[semantic_key("model", "state", (*scope, node), state.symbol)], space=state.space,
             ),
             _carry_reader((node, port), scope),
             (*scope, node),
@@ -278,6 +282,7 @@ def bind_raw_state(
     def bind(current: Graph, spec: GraphSpec, scope: tuple[str, ...]):
         if current.nodes.keys() != spec.nodes.keys() or current.nodes.keys() != current.component_bindings.keys():
             raise StateLayoutError("/inputs/subject/graph/nodes", "runtime occurrences differ from declared owners")
+        owner_dtypes = {}
         for name in current.nodes:
             child = (spec.subgraphs or {}).get(name)
             if isinstance(child, GraphSpec):
@@ -286,9 +291,11 @@ def bind_raw_state(
                     raise StateLayoutError("/inputs/subject/graph/nodes", "runtime composite is missing")
                 yield from bind(runtime, child, (*scope, name))
             else:
-                yield from _bind_owner(name, current, spec, initial, selected=selected, scope=scope)
+                values = _bind_owner(name, current, spec, initial, selected=selected, scope=scope)
+                owner_dtypes.update((value.field.key, value.field.dtype) for value in values)
+                yield from values
         if selected is None:
-            yield from _bind_carries(current, spec, scope)
+            yield from _bind_carries(current, spec, scope, owner_dtypes)
 
     values = tuple(bind(graph, authored, ()))
     if selected is not None and selected != {value.field.key for value in values}:

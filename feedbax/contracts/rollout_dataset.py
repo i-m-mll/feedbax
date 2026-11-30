@@ -147,7 +147,10 @@ def rollout_dataset_port(
         key, descriptor = rollout_signal_field(signal.id, signal.type, leading)
         label = signal_labels.get(signal.id, signal.name) if signal_labels is not None else signal.name
         fields[key] = descriptor.model_copy(update={"label": label})
-    fields.update({state.key: state.descriptor((*leading, "trial")) for state in model_states})
+    fields.update({
+        state.key: state.descriptor((*leading, "trial")).model_copy(update={"dtype": state.dtype})
+        for state in model_states
+    })
     if model_outputs:
         assert output_labels is not None
         fields.update({
@@ -157,7 +160,7 @@ def rollout_dataset_port(
             for output in model_outputs
         })
     coordinates = rollout_coordinates(update_axis) | {
-        axis: FieldDescriptor(dims=(axis,)) for state in model_states for axis in state.axes
+        axis: FieldDescriptor(dims=(axis,), dtype="int") for state in model_states for axis in state.axes if axis != "xy"
     }
     if any("xy" in field.dims for field in fields.values()):
         coordinates["xy"] = XY

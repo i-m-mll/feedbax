@@ -74,7 +74,55 @@ def test_a_drawn_coordinate_offers_its_values_only_at_run():
     task["validation_trials"] = {}
     task["variables"]["draw"] = {"label": "Draw", "type": {"base": "real"}, "value": "U(1, 10)"}
     values = _values(_choices(raw)["change"]["baseline"], DRAW)
-    assert (values.kind, values.numeric) == ("at_run", True)
+    assert (values.kind, values.dtype) == ("at_run", "real")
+
+
+def test_select_offers_distinct_coordinate_choices_for_each_arm_and_dimension(tmp_path):
+    raw = _project()
+    analysis = raw["documents"]["speed-analysis"]["payload"]
+    analysis["operations"]["restrict"] = {
+        "label": "Choose samples", "operation": "feedbax.select", "inputs": {"dataset": {"input": "states"}},
+        "params": {"dimension": "trial", "selection": {"kind": "position", "from": 1}},
+    }
+    operations = _operations()
+    key = RunKey("default", "analyze", "default")
+    project = Project.model_validate(raw)
+    folders = ProjectFolderService(tmp_path)
+    _save_project(folders, "choices", project)
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        response = client.post("/api/projects/choices/authoring/analyze", json={
+            "revision": folders.read("choices").revision,
+            "key": {"variant": "default", "step": "analyze", "row": "default"},
+        })
+    assert response.status_code == 200, response.text
+    offered = response.json()["choices"]["restrict"]
+
+    ranges = offered["selection.range.coordinate"]
+    assert ranges["setting"] == "dimension"
+    assert {"state_time", "trial"} <= ranges["by_value"].keys()
+    trial_names = {choice["value"] for choice in ranges["by_value"]["trial"]["choices"]}
+    assert DISTANCE not in trial_names  # This field also has a condition dimension.
+    assert "trial" not in trial_names
+    assert ranges["by_value"]["state_time"]["choices"] == [{"value": "state_time", "label": "Time"}]
+
+    choices = offered["selection.values.coordinate"]["by_value"]
+    (trials,) = (choice for choice in choices["trial"]["coordinates"] if choice["value"] == "trial")
+    assert len(trials["values"]["values"]) == 8
+    assert {choice["value"] for choice in choices["state_time"]["coordinates"]} == {"state_time"}
+
+    selection = {"kind": "range", "coordinate": "state_time", "minimum": 0.0}
+    analysis["operations"]["restrict"]["params"]["selection"] = selection
+    analysis["operations"]["restrict"]["params"]["dimension"] = "state_time"
+    valid = compile_project(Project.model_validate(raw), operations=operations)
+    assert valid.row(key).requests("restrict")
+    analysis["operations"]["restrict"]["params"]["dimension"] = "trial"
+    invalid = compile_project(Project.model_validate(raw), operations=operations)
+    assert [p.path for p in invalid.diagnostics if p.element == "restrict"] == [
+        "payload.operations.restrict.params.selection.range.coordinate",
+    ]
+    analysis["operations"]["restrict"]["params"]["dimension"] = "missing dimension"
+    absent = compile_project(Project.model_validate(raw), operations=operations)
+    assert [p.path for p in absent.diagnostics if p.element == "restrict"] == ["payload.operations.restrict.params.dimension"]
 
 
 def test_stacked_operation_outputs_offer_trials_in_cohort_order():
@@ -120,13 +168,36 @@ def test_an_operation_with_an_unlabelled_output_field_is_refused():
     def unnamed(
         data: Annotated[Dataset, DatasetInputPort(label="Data", schema_ids=("tests.data",))], params: _Settings,
     ) -> Annotated[Dataset, DatasetOutput("result", DatasetPort(
-        schema_ids=("tests.result",), variables={"value": FieldDescriptor(dims=())},
+        schema_ids=("tests.result",), variables={"value": FieldDescriptor(dims=(), dtype="float")},
     ), label="Result")]:
         return data
 
     with pytest.raises(TypeError, match="labels"):
         OperationRegistry().register_declaration(
             unnamed, OperationDeclaration(settings_model=_Settings), key="tests.unnamed",
+            source=DistributionSource("tests", "tests", "0"),
+        )
+
+
+@pytest.mark.parametrize(("dtype", "resolved_dtypes", "reason"), [
+    (None, frozenset(), "output fields need dtypes"),
+    ("int", frozenset({"position"}), "resolved dtypes need untyped declared output fields"),
+])
+def test_registration_refuses_missing_or_conflicting_output_dtypes(dtype, resolved_dtypes, reason):
+    port = DatasetPort(schema_ids=("tests.result",), coordinates={
+        "position": FieldDescriptor(dims=("position",), dtype=dtype, label="Position"),
+    })
+
+    def declare(
+        data: Annotated[Dataset, DatasetInputPort(label="Data", schema_ids=("tests.data",))], params: _Settings,
+    ) -> Annotated[Dataset, DatasetOutput(
+        "result", port, label="Result", resolve=lambda _inputs, _params: port, resolved_dtypes=resolved_dtypes,
+    )]:
+        return data
+
+    with pytest.raises(TypeError, match=rf"{reason}.*position"):
+        OperationRegistry().register_declaration(
+            declare, OperationDeclaration(settings_model=_Settings), key="tests.position",
             source=DistributionSource("tests", "tests", "0"),
         )
 

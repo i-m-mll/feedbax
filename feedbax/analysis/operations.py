@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Annotated, Literal, get_args, get_origin, get_
 from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
 
 from feedbax.analysis.operation_inputs import VariableRefusal, selected_variable_failures
+from feedbax.analysis.selector_settings import ChoicePredicate, SettingPath, dependent_choice_failures, register_choices
 from feedbax.contracts.base import ValidationFailure
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.operation import (
@@ -46,6 +47,8 @@ class DatasetOutput:
     """None declares a restriction of the entire carried input dataset."""
     label: str = field(kw_only=True)
     resolve: OutputResolver | None = field(default=None, kw_only=True)
+    resolved_dtypes: frozenset[str] = field(default=frozenset(), kw_only=True)
+    """Declared output fields whose dtype the resolver reads from a selected input field."""
     carries: str | None = None
     """The input role whose surviving coordinates and labelled entries this output carries."""
     member_dimension: str | None = None
@@ -58,6 +61,7 @@ class OperationDeclaration(CallableDeclaration):
     numerical: JaxOperation | None = None
     signal_predicates: Mapping[str, ModelSignalPredicate] = field(default_factory=dict)
     variable_refusals: Mapping[str, VariableRefusal] = field(default_factory=dict)
+    choice_predicates: Mapping[str, ChoicePredicate] = field(default_factory=dict)
 
 
 def operation(
@@ -69,12 +73,14 @@ def operation(
     numerical: JaxOperation | None = None,
     signal_predicates: Mapping[str, ModelSignalPredicate] | None = None,
     variable_refusals: Mapping[str, VariableRefusal] | None = None,
+    choice_predicates: Mapping[str, ChoicePredicate] | None = None,
 ):
     """Declare a dataset-producing function for discovery by the package scanner."""
     declaration = OperationDeclaration(
         key=key, label=label, settings_model=settings,
         renamed_from=renamed_from, numerical=numerical, signal_predicates=dict(signal_predicates or {}),
         variable_refusals=dict(variable_refusals or {}),
+        choice_predicates=dict(choice_predicates or {}),
     )
     return lambda function: mark_callable(function, declaration)
 
@@ -88,6 +94,9 @@ class RegisteredOperation:
     output_resolver: OutputResolver | None = None
     signal_predicates: Mapping[str, ModelSignalPredicate] = field(default_factory=dict)
     variable_refusals: Mapping[str, VariableRefusal] = field(default_factory=dict)
+    choice_predicates: Mapping[str, ChoicePredicate] = field(default_factory=dict)
+    named_settings: Mapping[str, tuple[str, str]] = field(default_factory=dict)
+    setting_paths: Mapping[str, SettingPath] = field(default_factory=dict)
 
     def variable_problem(self, setting: str, name: str, field: FieldDescriptor | None) -> str | None:
         predicate = self.variable_refusals.get(setting)
@@ -115,6 +124,12 @@ class RegisteredOperation:
             if isinstance(port := self.definition.inputs[role], DatasetInputPort)
             for failure in selected_variable_failures(port, actual, params, self.variable_refusals)
         )
+        if self.choice_predicates:
+            failures += dependent_choice_failures(
+                {role: port for role, port in self.definition.inputs.items() if isinstance(port, DatasetInputPort)},
+                inputs, params.model_dump(mode="json", by_alias=True), self.named_settings, self.setting_paths,
+                self.choice_predicates,
+            )
         if failures:
             return failures
         if self.output_resolver is None:
@@ -125,8 +140,16 @@ class RegisteredOperation:
         if output.schema_ids == "input":
             assert output.carries is not None
             require_restricted_output(inputs[output.carries], resolved)
-        elif resolved.schema_ids != output.schema_ids or resolved.variables.keys() != output.variables.keys():
-            raise TypeError("resolved output must keep the operation's declared schema and variable names")
+        else:
+            if resolved.schema_ids != output.schema_ids or resolved.variables.keys() != output.variables.keys():
+                raise TypeError("resolved output must keep the operation's declared schema and variable names")
+            fields = resolved.variables | resolved.coordinates
+            for name, declared in (output.variables | output.coordinates).items():
+                present = fields.get(name)
+                if declared.dtype is None and (present is None or present.dtype is None):
+                    raise TypeError(f"resolved output field {name!r} must declare its dtype")
+                if declared.dtype is not None and present is not None and present.dtype != declared.dtype:
+                    raise TypeError(f"resolved output field {name!r} must preserve its declared dtype")
         fitted = output.model_copy(update={
             "schema_ids": resolved.schema_ids, "variables": resolved.variables, "coordinates": resolved.coordinates,
             "optional_dimensions": resolved.optional_dimensions, "singleton_dimensions": resolved.singleton_dimensions,
@@ -246,18 +269,24 @@ class OperationRegistry:
             or output.member_dimension is not None or output.model_state_dimension is not None
         ):
             raise TypeError("a restricted output needs a carried dataset input and a resolver")
-        if output.port is not None and (unlabelled := sorted(
-            name for fields in (output.port.variables, output.port.coordinates)
-            for name, field in fields.items() if not field.label
-        )):
-            raise TypeError(f"output fields need labels: {unlabelled}")
+        if output.resolved_dtypes and (output.port is None or output.resolve is None):
+            raise TypeError("resolved output dtypes need a declared output port and a resolver")
+        if output.port is not None:
+            fields = output.port.variables | output.port.coordinates
+            if unlabelled := sorted(name for name, field in fields.items() if not field.label):
+                raise TypeError(f"output fields need labels: {unlabelled}")
+            untyped = {name for name, field in fields.items() if field.dtype is None}
+            if invalid := sorted(output.resolved_dtypes - untyped):
+                raise TypeError(f"resolved dtypes need untyped declared output fields: {invalid}")
+            if missing := sorted(untyped - output.resolved_dtypes):
+                raise TypeError(f"output fields need dtypes: {missing}")
         for name, port in inputs.items():
             if isinstance(port, DatasetInputPort):
                 if port.schema_ids == "any" and not port.selected_variables and not (
                     output.port is None and output.carries == name
                 ):
                     raise TypeError("an any-schema dataset input must declare a selected variable")
-                if missing := (port.selected_variables.keys() | port.selectors.keys()) - model.model_fields.keys():
+                if missing := port.selected_variables.keys() - model.model_fields.keys():
                     raise TypeError(f"dataset selectors are missing from params: {sorted(missing)}")
                 if isinstance(port.takes, WholeDimensions) and port.takes.parameter not in model.model_fields:
                     raise TypeError(f"dimensions parameter {port.takes.parameter!r} is missing from params")
@@ -310,6 +339,10 @@ class OperationRegistry:
             if prepared_task is None or not any(isinstance(port, ModelPort) for port in inputs.values()):
                 raise TypeError("a Model state coordinate requires a Model and a sampled Task")
         schema = settings_schema(model)
+        named_settings, setting_paths = register_choices(
+            {role: port for role, port in inputs.items() if isinstance(port, DatasetInputPort)},
+            schema.parameter_json_schema, declaration.choice_predicates,
+        )
         definition = OperationDefinition(
             key=key,
             owner=source.distribution,
@@ -333,6 +366,7 @@ class OperationRegistry:
             key, source, function, RegisteredOperation(
                 model, definition, task_parameters, prepared_task, output.resolve,
                 declaration.signal_predicates, declaration.variable_refusals,
+                declaration.choice_predicates, named_settings, setting_paths,
             ),
             renamed_from=declaration.renamed_from,
         )

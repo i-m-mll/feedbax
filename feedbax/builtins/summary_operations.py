@@ -170,8 +170,10 @@ def _difference_port(inputs: Mapping[str, DatasetPort], parameters: BaseModel) -
     })
 
 
-def _resolve(resolve: OutputResolver, dataset: Dataset, parameters: VariableParameters) -> DatasetPort:
-    source = dataset_port(dataset, selected=(parameters.variable,))
+def _resolve(
+    resolve: OutputResolver, dataset: Dataset, parameters: VariableParameters, *, selected_coordinates: tuple[str, ...] = (),
+) -> DatasetPort:
+    source = dataset_port(dataset, selected=(parameters.variable,), selected_coordinates=selected_coordinates)
     if failures := selected_variable_failures(_DATASET, source, parameters):
         raise OperationParametersInvalid(failures)
     output = resolve({"dataset": source}, parameters)
@@ -307,9 +309,11 @@ def summarize(
 def peak(
     dataset: Annotated[Dataset, _PEAK_INPUT],
     params: PeakParameters,
-) -> Annotated[Dataset, DatasetOutput("peak", _PEAK, label="Peak", carries="dataset", resolve=_peak_port)]:
+) -> Annotated[Dataset, DatasetOutput(
+    "peak", _PEAK, label="Peak", carries="dataset", resolve=_peak_port, resolved_dtypes=frozenset({"peak_at"}),
+)]:
     """Take each maximum and the coordinate of its first occurrence along a dimension."""
-    port = _resolve(_peak_port, dataset, params)
+    port = _resolve(_peak_port, dataset, params, selected_coordinates=(params.over,))
     dims = dataset.descriptor.variables[params.variable].dims
     axis = dims.index(params.over)
     values = np.asarray(dataset.data(params.variable))

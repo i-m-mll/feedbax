@@ -289,3 +289,19 @@ def test_pca_accepts_a_delayed_state_and_offers_only_vector_states(host, tmp_pat
         bases, scores = values("basis").reshape(4, 4), values("scores").reshape(*samples.shape[:-1], 4)
         np.testing.assert_allclose(scores @ bases + values("mean"), samples, rtol=0, atol=1e-5)
         np.testing.assert_allclose(values("explained_variance"), component_fit.data("explained_variance"), rtol=0, atol=1e-6)
+
+
+@pytest.mark.parametrize(("units", "kind"), [([10, 20], "int"), (["first", "second"], "text")])
+def test_pca_preserves_the_selected_state_unit_coordinate(units, kind):
+    state = Dataset.from_arrays(
+        {_COMPONENT_STATE: Variable(
+            np.arange(12, dtype=float).reshape(1, 2, 3, 2),
+            ("condition", "trial", "state_time", "unit"), units="1",
+        )},
+        coords={"unit": Variable(np.asarray(units), ("unit",), label="Controller units")},
+        schema_id=RAW_STATES_SCHEMA,
+    )
+    result = hidden_state_pca(state, HiddenStatePCAParameters(state=_COMPONENT_STATE, n_components=2))
+    assert result.descriptor.coords["hidden_unit"].dtype == kind
+    assert result.descriptor.coords["hidden_unit"].label == "Controller units"
+    np.testing.assert_array_equal(result.data("hidden_unit"), units)

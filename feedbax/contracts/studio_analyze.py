@@ -9,7 +9,7 @@ from feedbax.contracts.base import StrictModel
 from feedbax.contracts.dataset import DimensionSize, Name
 from feedbax.contracts.figure_document import ContinuousPalette, OrdinalPalette, StoredFigureDocument, StoredFigureLayer
 from feedbax.contracts.jobs import StudioProjectWindowMapProblem, StudioSavedTrainKey
-from feedbax.contracts.operation import DatasetOutputPort, DatasetPort, OperationDefinition
+from feedbax.contracts.operation import DatasetOutputPort, DatasetPort, OperationDefinition, SelectorSetting
 from feedbax.contracts.project import DocumentEdit, Pointer, Sha256
 from feedbax.contracts.project_inputs import DocumentInputReference, NonemptyText, ProjectName, StepReference
 from feedbax.contracts.stored_members import StoredMemberKey
@@ -113,7 +113,9 @@ class StudioNameChoices(StrictModel):
     """The variables, dimensions or coordinates of the bound dataset, or the states of the bound Model, a setting may
     name."""
 
-    kind: Literal["variable", "dimension", "dimensions", "coordinates", "model_states", "model_signals", "model_wires"]
+    kind: Literal[
+        "variable", "dimension", "dimensions", "coordinate", "coordinates", "model_states", "model_signals", "model_wires",
+    ]
     choices: list[StudioChoice]
 
 
@@ -123,10 +125,11 @@ class StudioListedValues(StrictModel):
 
 
 class StudioRunValues(StrictModel):
-    """Values known only once the request runs: a typed number when they are numeric, and none otherwise."""
+    """Values whose membership can be checked only after the request runs."""
 
     kind: Literal["at_run"]
-    numeric: bool
+    dtype: Literal["integer", "real", "boolean", "id"]
+    units: str | None = Field(default=None, exclude_if=lambda unit: unit is None)
 
 
 class StudioCoordinateChoice(StrictModel):
@@ -149,8 +152,21 @@ class StudioMemberChoices(StrictModel):
     values: Annotated[StudioListedValues | StudioRunValues, Field(discriminator="kind")]
 
 
-type StudioSettingChoices = Annotated[
+type StudioDirectSettingChoices = Annotated[
     StudioNameChoices | StudioValueChoices | StudioMemberChoices, Field(discriminator="kind"),
+]
+
+
+class StudioDependentChoices(StrictModel):
+    """The choices available for each name accepted by another setting."""
+
+    kind: Literal["by_setting"]
+    setting: SelectorSetting
+    by_value: dict[Name, StudioDirectSettingChoices]
+
+
+type StudioSettingChoices = Annotated[
+    StudioNameChoices | StudioValueChoices | StudioMemberChoices | StudioDependentChoices, Field(discriminator="kind"),
 ]
 
 
@@ -174,7 +190,7 @@ class StudioAnalyzeAuthoring(StrictModel):
     by receiving element and role."""
     input_names: dict[ProjectName, NonemptyText] = Field(default_factory=dict)
     """Each declared input's name: what the step binds it to, or its kind while it is unbound."""
-    choices: dict[ProjectName, dict[Name, StudioSettingChoices]] = Field(default_factory=dict)
+    choices: dict[ProjectName, dict[SelectorSetting, StudioSettingChoices]] = Field(default_factory=dict)
     """Each operation element's choices for the settings its dataset inputs declare, from its planned input ports."""
     figure: StoredFigureDocument
     figure_values: dict[ProjectName, StudioAnalyzeFigureValues]
