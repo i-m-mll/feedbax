@@ -1248,7 +1248,8 @@
     },
     "params": {
       "family": "Distribution the sample is drawn from.",
-      "mean": "For a truncated exponential, the mean above Low before truncation.",
+      "mean": "Mean of a Normal; for a truncated exponential, the mean above Low before truncation.",
+      "probability": "Chance that each sample is 1.",
       "shape": "Shape of each sample when Like is not wired."
     }
   },
@@ -1511,6 +1512,7 @@
       "B_w": "Disturbance input matrix; empty for no disturbance.",
       "active": "Whether delta_A is added to A.",
       "delta_A": "Change to A; the step uses A + scale * delta_A.",
+      "dt": "Time step that A, B and B_w are discretized over.",
       "initial_state": "Starting state vector; zeros if empty.",
       "pos_slice": "Start and end indices of position in the state.",
       "scale": "Multiplies delta_A.",
@@ -1727,6 +1729,17 @@
       "value": "Value given to every addressed parameter."
     }
   },
+  "feedbax.difference": {
+    "help": "Each member's value minus its matching baseline's.",
+    "outputs": {
+      "difference": "The differences, in the variable's dimensions."
+    },
+    "params": {
+      "baseline": "Coordinate and value that mark the baseline members.",
+      "pair_by": "Coordinates a member shares with its baseline; they must pick out exactly one.",
+      "variable": "Variable to subtract."
+    }
+  },
   "feedbax.equinox.Linear": {
     "help": "Linear layer: weights and optional bias, no activation.",
     "inputs": {
@@ -1751,6 +1764,7 @@
       "roots": "Candidate fixed points of each condition, with their residuals and which were accepted."
     },
     "params": {
+      "held_states": "State fields kept at their starting values during the search.",
       "loss_tolerance": "Largest mean-square step residual accepted.",
       "max_updates": "Most optimizer updates per condition.",
       "merge_tolerance": "Distance within which two roots count as one.",
@@ -1796,13 +1810,40 @@
     },
     "params": {
       "about": "Step to freeze the linearization at, from zero; empty for every step.",
+      "hold": "Model signals kept at their nominal values, so changes do not pass through them.",
+      "inputs": "Model signals to perturb.",
+      "noise": "Whether the nominal trial includes the Model's noise, as drawn for that trial.",
+      "openings": "Model wires cut, their driving value set to zero.",
+      "outputs": "Model signals to observe, or the Objective for its loss change.",
+      "seed": "Random seed for the Task's conditions and the Model's trials."
+    }
+  },
+  "feedbax.linearize_fixed_points": {
+    "help": "Linear model of the Model's step at each candidate fixed point.",
+    "inputs": {
+      "roots": "Candidates from Fixed points, which also fix the transition and held inputs."
+    },
+    "outputs": {
+      "linearisation": "Matrices A, B, C and D at each candidate, with its nominal state and output."
+    },
+    "params": {
       "inputs": "Model signals to perturb.",
       "openings": "Model wires cut, their driving value set to zero.",
-      "outputs": "Model signals to observe, or the Objective for its loss change."
+      "outputs": "Model signals to observe."
     }
   },
   "feedbax.lqg": {
     "help": "Regulator and predictor gains for a linear Model with additive noise, from its Objective."
+  },
+  "feedbax.peak": {
+    "help": "Largest value along a dimension, and where it first occurs.",
+    "outputs": {
+      "peak": "Each maximum and its coordinate along the dimension."
+    },
+    "params": {
+      "over": "Dimension to search along.",
+      "variable": "Variable to search."
+    }
   },
   "feedbax.peak_gain": {
     "help": "Peak frequency-response gain of a time-invariant linearization, and its worst input.",
@@ -1822,11 +1863,68 @@
       "retention": "Choose whether a rollout saves Model state or only its declared outputs."
     }
   },
+  "feedbax.select": {
+    "help": "Keeps part of a dataset along one dimension.",
+    "inputs": {
+      "dataset": "Dataset to take part of."
+    },
+    "outputs": {
+      "dataset": "The kept members in their original order, with every variable."
+    },
+    "params": {
+      "dimension": "Dimension to keep part of.",
+      "selection": "What to keep: positions, a range of a coordinate, or chosen values."
+    }
+  },
+  "feedbax.spectrum": {
+    "help": "Eigenvalues of a linearized Model's state transition, largest magnitude first.",
+    "inputs": {
+      "linearisation": "One linearization, from Linearize or Linearize at fixed points."
+    },
+    "outputs": {
+      "spectrum": "Eigenvalues, spectral radius, and how many lie outside the unit circle."
+    },
+    "params": {
+      "states": "State fields whose part of the transition is used; empty for all."
+    }
+  },
+  "feedbax.summarize": {
+    "help": "Mean, spread, bounds, maximum and count over chosen dimensions, ignoring missing values.",
+    "outputs": {
+      "summary": "The statistics for each group."
+    },
+    "params": {
+      "bounds_scale": "Standard deviations from the mean to each bound.",
+      "by": "Coordinates whose values form separate groups.",
+      "ddof": "Subtracted from the count in the standard deviation; 1 gives the sample estimate.",
+      "over": "Dimensions to combine.",
+      "variable": "Variable to summarize."
+    }
+  },
   "feedbax.supervised_gradient": {
     "help": "Gradient descent on the Objective's loss over trials drawn from the Task.",
     "params": {
       "grad_clip": "Limit on the global gradient norm; empty for none.",
       "optimizer": "Optimizer and its learning rate schedule."
+    }
+  },
+  "feedbax.trial_gain": {
+    "help": "Induced gain along each Task trial, without saving the linearization.",
+    "inputs": {
+      "task": "Task supplying the nominal trials."
+    },
+    "outputs": {
+      "gain": "Gain, worst-case input, iterations, residual and whether it converged."
+    },
+    "params": {
+      "hold": "Model signals kept at their nominal values, so changes do not pass through them.",
+      "inputs": "Model signals to perturb.",
+      "max_iterations": "Most power iterations.",
+      "noise": "Whether the nominal trial includes the Model's noise, as drawn for that trial.",
+      "openings": "Model wires cut, their driving value set to zero.",
+      "outputs": "Model signals to observe, or the Objective for its loss change.",
+      "seed": "Random seed for the Task's conditions and the Model's trials.",
+      "tolerance": "Relative residual at which the iteration stops."
     }
   },
   "feedbax.trial_speed": {
