@@ -5,7 +5,9 @@ from dataclasses import replace
 from pathlib import Path
 import sys
 
-from feedbax.host import AdmissionItem, Job, Launch
+import pytest
+
+from feedbax.host import AdmissionItem, HostError, Job, Launch
 from feedbax.host.protocol import TRAINING_ENTRYPOINT
 from feedbax.host.store import Store, dump
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -24,6 +26,7 @@ def train(attempt: str, project: str, folder: Path, store: ImmutableArtifactBlob
                 "canonical_request": {"request": "fixed-request"},
             },
         ),
+        data={"manifest_root": str(store.root)},
     )
 
 
@@ -95,3 +98,21 @@ def test_upgrade_keeps_existing_activity_and_fences_preexisting_live_collisions(
         assert admit(host, replace(third, id="fourth"))["job_id"] == second.id
         host.stop([second.id], "force")
         assert admit(host, replace(third, id="fifth"))["disposition"] == "admitted"
+
+
+def test_checkpoint_export_refuses_replacement_store_at_the_same_path(tmp_path):
+    root = tmp_path / "results"
+    store = ImmutableArtifactBlobProvider(root)
+    original_id = store.store_id
+    host = Store(tmp_path / "host.sqlite3")
+    with closing(host.db):
+        job = train("train", "folder", tmp_path, store)
+        assert admit(host, job)["disposition"] == "admitted"
+        export = {"job_id": job.id, "project": job.project, "manifest_root": str(root), "update": 1}
+        assert host.checkpoint_for_export(**export) is None
+
+        root.rename(tmp_path / "original")
+        assert ImmutableArtifactBlobProvider(root).store_id != original_id
+        with pytest.raises(HostError, match="belongs to a different Store") as refused:
+            host.checkpoint_for_export(**export)
+        assert refused.value.code == "checkpoint_unavailable"

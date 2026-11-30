@@ -292,6 +292,19 @@ class Store:
         except (OSError, ValueError):
             return False
 
+    def _require_completion_store(self, row: sqlite3.Row, root: str | Path) -> None:
+        expected = row["store_id"]
+        if expected is None:
+            if json.loads(row["launch"])["warm_entrypoint"] in MANAGED_ENTRYPOINTS:
+                raise CompletionFileError("The Host job has no authenticated Store identity.")
+            return
+        try:
+            observed = self._success_view(root).store.read_store_id()
+        except (OSError, ValueError) as error:
+            raise CompletionFileError(f"Cannot authenticate the Store for this Host job: {error}") from error
+        if observed != expected:
+            raise CompletionFileError("This Host job belongs to a different Store.")
+
     def _live_job(self, project: str, request: str, store_id: str | None) -> sqlite3.Row | None:
         scope, identity = (
             ("store_id=?", store_id) if store_id is not None
@@ -617,9 +630,10 @@ class Store:
         if any(type(value) is not int or value < 0 for value in (submitted_at_ms, ended_at_ms)):
             raise HostError("invalid_request", "Collected attempt times must be Unix epoch milliseconds.")
         data = job["data"]
+        store_id = _managed_store_id(job["launch"], initialize=True)
         with self.db:
             if (previous := self.get(job["id"])) is not None:
-                if (
+                if previous["store_id"] not in (None, store_id) or (
                     previous["project"], previous["request"], previous["continues"], previous["state"],
                     json.loads(previous["outcome"] or "null"),
                     json.loads(previous["data"]), json.loads(previous["launch"]),
@@ -636,9 +650,9 @@ class Store:
                 if previous is None or (previous["project"], previous["request"]) != (job["project"], job["request"]):
                     raise HostError("invalid_resume", "Collect the exact continued Train attempt first.")
             self.db.execute(
-                """INSERT INTO jobs(id, project, request, launch, slot, continues, data,
-                   state, progress, checkpoint, outcome, delivery) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (job["id"], job["project"], job["request"], dump(job["launch"]), "compute", job["continues"], dump(data),
+                """INSERT INTO jobs(id, project, store_id, request, launch, slot, continues, data,
+                   state, progress, checkpoint, outcome, delivery) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (job["id"], job["project"], store_id, job["request"], dump(job["launch"]), "compute", job["continues"], dump(data),
                  state, dump(progress) if progress is not None else None,
                  dump(checkpoint) if checkpoint is not None else None, dump(outcome), delivery),
             )
@@ -763,10 +777,10 @@ class Store:
 
         return SuccessView(ImmutableArtifactBlobProvider(root))
 
-    @staticmethod
-    def _light_receipt(view, source: sqlite3.Row) -> list[str | int]:
+    def _light_receipt(self, view, source: sqlite3.Row) -> list[str | int]:
         if source["state"] != "succeeded":
             raise ValueError("The exact light producer did not succeed.")
+        self._require_completion_store(source, view.store.root)
         outcome = json.loads(source["outcome"])
         ref = ContentObjectRef.model_validate(outcome.get("store_success"))
         receipt = view.read_receipt(ref)
@@ -2014,6 +2028,7 @@ class Store:
             (attempt["id"],),
         ).fetchone()
         launch = json.loads(attempt["launch"])["payload"]
+        self._require_completion_store(attempt, launch["manifest_root"])
         if (
             not isinstance(completion, dict)
             or binding_event is None
@@ -2082,6 +2097,7 @@ class Store:
         if missing and not selection.allows_gaps:
             return missing, []
         members = []
+        verified_attempts = set()
         for coordinate in coordinates:
             if coordinate not in found:
                 continue
@@ -2098,6 +2114,9 @@ class Store:
             digest = json.loads(binding[0]).get("binding_sha256")
             if not isinstance(digest, str):
                 raise CompletionFileError("Checkpoint publication lacks a valid binding digest.")
+            if attempt["id"] not in verified_attempts:
+                self._require_completion_store(attempt, launch["manifest_root"])
+                verified_attempts.add(attempt["id"])
             member = verify_selected_publication(
                 publication,
                 attempt=attempt["id"], project=attempt["project"], request=attempt["request"],
@@ -2115,6 +2134,10 @@ class Store:
             or json.loads(attempt["data"]).get("manifest_root") != manifest_root
         ):
             return None
+        try:
+            self._require_completion_store(attempt, manifest_root)
+        except CompletionFileError as error:
+            raise HostError("checkpoint_unavailable", str(error)) from error
         path = [attempt]
         while path[-1]["continues"] is not None:
             ancestor = self.get(path[-1]["continues"])
@@ -2639,6 +2662,8 @@ class Store:
         payload = launch["payload"]
         request = payload.get("canonical_request") or {}
         terminal = request.get("terminal")
+        if (bindings or terminal is not None) and (root := payload.get("manifest_root")) is not None:
+            self._require_completion_store(row, root)
         for binding in bindings if terminal is None else ({"terminal": terminal},):
             checkpoint = request.get("checkpoint")
             if isinstance(checkpoint, dict) and checkpoint.get("kind") == "conditional":
