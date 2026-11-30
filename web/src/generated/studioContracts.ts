@@ -2389,6 +2389,7 @@ export interface FigurePanelMeta {
   y_axis: string;
   z_axis?: string | null;
   time?: TrialFigureTime | null;
+  time_title?: string | null;
 }
 
 export interface FigureRun {
@@ -10963,6 +10964,7 @@ export const FigurePanelMetaSchema: z.ZodType<FigurePanelMeta> = z.lazy(() =>
       "y_axis": z.string(),
       "z_axis": z.string().nullable().optional(),
       "time": TrialFigureTimeSchema.nullable().optional(),
+      "time_title": z.string().nullable().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<FigurePanelMeta>;

@@ -57,6 +57,7 @@ class WindowArrangement(StrictModel):
     focus: _RunAddress | None = None
     clock: dict[str, JsonValue] | None = None
     sceneAxes: Literal[False] | None = None
+    timeUnit: Literal["steps"] | None = None
 
 
 def _legacy_bindings(settings: Path, alias: str) -> list[object]:

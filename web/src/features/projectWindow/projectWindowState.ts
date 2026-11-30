@@ -53,6 +53,8 @@ export interface ProjectWindowState {
   clock?: TrialClock;
   /** Present when the Scene's axes are hidden; they are drawn by default. */
   sceneAxes?: false;
+  /** Present when read-only times are shown in steps; they are shown in seconds by default. */
+  timeUnit?: 'steps';
 }
 
 /** A drawer section, named by its view. */
@@ -201,6 +203,7 @@ function windowArrangement(value: unknown): ProjectWindowState {
     ...(focus && { focus }),
     ...(clock && { clock }),
     ...(prefs.sceneAxes === false && { sceneAxes: false }),
+    ...(prefs.timeUnit === 'steps' && { timeUnit: 'steps' }),
   };
 }
 

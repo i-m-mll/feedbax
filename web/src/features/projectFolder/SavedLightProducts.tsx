@@ -7,7 +7,8 @@ import { useRootAttribute } from '@/appearance/useRootAttribute';
 import { studioAccessibleName, studioName, studioRunStatus } from '@/components/activity/studioVocabulary';
 import { StatusMark } from '@/components/ui/StatusMark';
 import { parseContract, type FigureProduct, type StudioSavedLightHistory, type StudioSavedLightResult, type TrialMeanSelection } from '@/generated/studioContracts';
-import { axisAttribute, FigureClockContext, marksTrials, plottedTraces, timePanels, traceTrial, trialRestyle, type TimePanel } from './figureClock';
+import { useTimeUnit } from '@/components/timeline/timeText';
+import { axisAttribute, FigureClockContext, figureInUnit, marksTrials, plottedTraces, timePanels, traceTrial, trialRestyle, type TimePanel } from './figureClock';
 import { Button } from '@/components/ui/Button';
 import { Section } from '@/components/ui/Section';
 
@@ -38,26 +39,29 @@ function themedLayout(layout: Fields | undefined): Fields {
   };
 }
 
-/** Where the playhead is drawn in each time panel, in the plot's pixels; null where the time is outside the panel's range. */
-function playheadPlaces(node: PlotElement, panels: readonly TimePanel[], time: number) {
+/**
+ * Where the playhead is drawn in each time panel, whose axes read `per` seconds to their unit, in the plot's pixels;
+ * null where the time is outside the panel's range.
+ */
+function playheadPlaces(node: PlotElement, panels: readonly TimePanel[], per: number, time: number) {
   return panels.map(({ x, y }) => {
     const xa = node._fullLayout[axisAttribute(x)] as FullAxis | undefined;
     const ya = node._fullLayout[axisAttribute(y)] as FullAxis | undefined;
     if (!xa || !ya) return null;
-    const left = xa.l2p(time);
+    const left = xa.l2p(time / per);
     return left < 0 || left > xa._length ? null : { left: xa._offset + left, top: ya._offset, height: ya._length };
   });
 }
 
-/** The time panel at a point of the plot, and the time there. */
-function timeAt(node: PlotElement, panels: readonly TimePanel[], clientX: number, clientY: number) {
+/** The time panel at a point of the plot, and the time there, in seconds. */
+function timeAt(node: PlotElement, panels: readonly TimePanel[], per: number, clientX: number, clientY: number) {
   const box = node.getBoundingClientRect();
   const [px, py] = [clientX - box.left, clientY - box.top];
   for (const { x, y } of panels) {
     const xa = node._fullLayout[axisAttribute(x)] as FullAxis | undefined;
     const ya = node._fullLayout[axisAttribute(y)] as FullAxis | undefined;
     if (xa && ya && px >= xa._offset && px <= xa._offset + xa._length && py >= ya._offset && py <= ya._offset + ya._length) {
-      return xa.p2l(px - xa._offset);
+      return xa.p2l(px - xa._offset) * per;
     }
   }
   return undefined;
@@ -111,13 +115,17 @@ function SavedPlot({ source, name }: { source: FigureSource; name: string }) {
     if (declare && runs) declare(runs);
   }, [declare, runs]);
   const epoch = clock?.epoch ?? null;
+  const unit = useTimeUnit();
+  const step = clock?.step;
+  const shown = useMemo(() => figure.data && figureInUnit(figure.data, unit, step), [figure.data, unit, step]);
+  const per = shown !== figure.data && step ? step : 1;
   const panels = useMemo(() => figure.data ? timePanels(figure.data, epoch) : [], [figure.data, epoch]);
   useEffect(() => {
     const node = target.current;
-    if (!node || !figure.data) return;
+    if (!node || !shown) return;
     let active = true;
     let purge: (() => void) | undefined;
-    const product = figure.data;
+    const product = shown;
     const { layout, frames } = product;
     const timed = timePanels(product, latest.current?.epoch ?? null).length > 0;
     void (async () => {
@@ -144,7 +152,7 @@ function SavedPlot({ source, name }: { source: FigureSource; name: string }) {
       setDrawn(undefined);
       purge?.();
     };
-  }, [figure.data, theme, plot.attempt]);
+  }, [shown, theme, plot.attempt]);
   const restyle = figure.data && trialRestyle(figure.data, clock);
   const restyled = JSON.stringify(restyle);
   useEffect(() => {
@@ -156,7 +164,7 @@ function SavedPlot({ source, name }: { source: FigureSource; name: string }) {
   const time = clock?.time ?? 0;
   const place = useCallback(() => {
     if (!drawn) return;
-    const places = playheadPlaces(drawn, panels, latest.current?.time ?? 0);
+    const places = playheadPlaces(drawn, panels, per, latest.current?.time ?? 0);
     places.forEach((at, index) => {
       const line = lines.current[index];
       if (!line) return;
@@ -167,18 +175,18 @@ function SavedPlot({ source, name }: { source: FigureSource; name: string }) {
         line.style.height = `${at.height}px`;
       }
     });
-  }, [drawn, panels]);
+  }, [drawn, panels, per]);
   useLayoutEffect(place, [place, time]);
   useEffect(() => {
     drawn?.on('plotly_afterplot', place);
   }, [drawn, place]);
   function press(event: React.PointerEvent) {
     if (!drawn || !clock || event.button !== 0) return;
-    const at = timeAt(drawn, panels, event.clientX, event.clientY);
+    const at = timeAt(drawn, panels, per, event.clientX, event.clientY);
     if (at === undefined) return;
     latest.current?.setTime(at);
     const move = (moved: PointerEvent) => {
-      const next = timeAt(drawn, panels, moved.clientX, moved.clientY);
+      const next = timeAt(drawn, panels, per, moved.clientX, moved.clientY);
       if (next !== undefined) latest.current?.setTime(next);
     };
     const release = () => {
