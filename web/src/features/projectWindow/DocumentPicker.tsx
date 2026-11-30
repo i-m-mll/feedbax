@@ -1,4 +1,3 @@
-import { appTip } from '@window-shell/browser/tooltip';
 import { ChevronDown, FileCode, Package } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { studioAccessibleName, studioCountOf, studioName, type StudioNameId } from '@/components/activity/studioVocabulary';
@@ -10,7 +9,7 @@ import {
   Menu, MenuContent, MenuItem, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuSubmenu, MenuTrigger,
 } from '@/components/ui/Menu';
 import { StatusMark } from '@/components/ui/StatusMark';
-import { StudioName, studioLabel } from '@/help/StudioName';
+import { StudioName, studioLabel, studioTip } from '@/help/StudioName';
 
 /** What the slot header can do with the document its view shows. An absent command is not offered. */
 export interface DocumentPickerModel {
@@ -60,12 +59,12 @@ export interface PickerTemplate {
 }
 
 function PythonMark() {
-  return <span role="img" aria-label={studioName('python')} {...appTip(studioName('python'))}
+  return <span role="img" aria-label={studioName('python')} {...studioTip('python')}
     className="flex shrink-0 text-shell-muted [&_svg]:size-[1em]"><FileCode aria-hidden="true" /></span>;
 }
 
 function LoadedMark() {
-  return <span role="img" aria-label={studioName('loaded_model')} {...appTip(studioName('loaded_model'))}
+  return <span role="img" aria-label={studioName('loaded_model')} {...studioTip('loaded_model')}
     className="flex shrink-0 text-shell-muted [&_svg]:size-[1em]"><Package aria-hidden="true" /></span>;
 }
 

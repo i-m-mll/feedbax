@@ -112,6 +112,7 @@ export type LibraryEntry = {
   readonly id: string;
   readonly name: string;
   readonly group: string;
+  readonly groupHelp?: HelpId;
   readonly definition: ComponentDefinition;
   readonly equations?: EquationsDomain;
 };
@@ -134,17 +135,17 @@ export function libraryEntries(definitions: readonly ComponentDefinition[], doma
     const domains = definition.equations_domains ?? [];
     if (domains.length) {
       return domains.filter((each) => !domain || each === domain).map((equations) => ({
-        id: `${definition.name}:${equations}`, name: humanizeLabel(equations), group: studioName('equations'), definition, equations,
+        id: `${definition.name}:${equations}`, name: humanizeLabel(equations), group: studioName('equations'), groupHelp: 'equations', definition, equations,
       }));
     }
     if (definition.library === false || (definition.is_composite && !isTemplate(definition))) return [];
-    const group = isTemplate(definition) ? studioName('templates') : definition.category;
-    if (!domain) return definition.domain === 'feedbax.domain.causal' ? [{ ...own, group }] : [];
+    const group = isTemplate(definition) ? { group: studioName('templates'), groupHelp: 'templates' as const } : { group: definition.category };
+    if (!domain) return definition.domain === 'feedbax.domain.causal' ? [{ ...own, ...group }] : [];
     if (definition.is_composite) return [];
     const mechanics = domain === 'planar_multibody' || domain === 'spatial_multibody';
     if (mechanics) return definition.domain === 'feedbax.domain.acausal' || definition.domain === 'feedbax.domain.mechanics'
-      ? [{ ...own, group }] : [];
-    return definition.domain === 'feedbax.domain.acausal' && conservesIn(definition, domain) ? [{ ...own, group }] : [];
+      ? [{ ...own, ...group }] : [];
+    return definition.domain === 'feedbax.domain.acausal' && conservesIn(definition, domain) ? [{ ...own, ...group }] : [];
   });
 }
 
@@ -216,7 +217,7 @@ function leafPorts(id: string, component: StoredLeafComponent, definition: Compo
         end: { owner: 'component', component: id, direction: kind, port },
         direction: kind, name: grow?.port === port ? studioName('addInput') : type.label, growing: grow?.port === port,
         type: kind === 'physical' ? type.physical_domain ?? '' : signalType(type),
-        help: declared.has(port) ? declarationHelpId(definition.name, { section, name: port }) : undefined,
+        help: grow?.port === port ? 'addInput' : declared.has(port) ? declarationHelpId(definition.name, { section, name: port }) : undefined,
         ...unnamed && !fixed.includes(port) ? { unnamed: true } : {},
       } satisfies Port;
     });
@@ -276,8 +277,12 @@ export function fieldAddress(address: ModelAddress, ...path: (string | number)[]
 }
 
 export function graphKind(component: StoredCompositeComponent) {
-  const domain = component.interior.physical_domain;
-  return domain === 'planar_multibody' || domain === 'spatial_multibody' ? 'Mechanics' : domain ? studioName('equations') : 'Graph';
+  return isEquations(component) ? studioName('equations') : component.interior.physical_domain ? 'Mechanics' : 'Graph';
+}
+
+/** Whether a composite is Equations: a physical graph that is not mechanics. */
+export function isEquations({ interior: { physical_domain: domain } }: StoredCompositeComponent) {
+  return !!domain && domain !== 'planar_multibody' && domain !== 'spatial_multibody';
 }
 
 type Element = ModelAddress['element'];

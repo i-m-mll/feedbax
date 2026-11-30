@@ -46,7 +46,7 @@ import { nativeOwnsShortcut, useStudioNativeMenu } from './studioNativeMenu';
 import { useStudioTitleBar } from './studioTitleBar';
 import { appearanceCommands } from '@/appearance/appearanceCommands';
 import './projectWindow.css';
-import { StudioName } from '@/help/StudioName';
+import { StudioName, studioLabel, studioTip } from '@/help/StudioName';
 
 export interface ProjectWindowViewRegion {
   body: ReactNode;
@@ -584,7 +584,7 @@ export function ProjectWindow({
               <div key={slot} className="studio-window-slot" data-slot={slot} style={{ width: slotWidth(slot) }}>
                 {isFolded && (
                   <Button variant="ghost" className="studio-window-slot__strip" aria-label={studioName(view)}
-                    onClick={() => { focusSlot(slot); moveFocus(slot); }} {...appTip(studioName(view), 'right')}>
+                    onClick={() => { focusSlot(slot); moveFocus(slot); }} {...studioTip(view, 'right')}>
                     <StudioName id={view} />
                   </Button>
                 )}
@@ -659,7 +659,7 @@ export function ProjectWindow({
           <div className="studio-window-bottom__clock">{clock}</div>
           <div className="studio-window-bottom__unit">
             <SegmentedControl<TimeUnit> aria-label={studioName('timeUnit')} value={timeUnit}
-              items={[{ value: 'second', label: studioName('time') }, { value: 'steps', label: studioName('steps') }]}
+              items={[{ value: 'second', ...studioLabel('time') }, { value: 'steps', ...studioLabel('timeSteps') }]}
               onValueChange={(unit) => onStateChange(({ timeUnit: _unit, ...current }) =>
                 unit === 'steps' ? { ...current, timeUnit: 'steps' } : current)} />
           </div>

@@ -93,7 +93,7 @@ export function CheckpointEditor({ initial, step, kinds = checkpointKinds, range
     event.preventDefault();
     event.stopPropagation();
     setDraft(saved);
-  }}><Section level="field" name={step ?? name} bodyClassName={members}
+  }}><Section level="field" name={step ?? name} help="checkpoint" bodyClassName={members}
     control={<>
       <Select aria-label={studioAccessibleName('checkpoint', step)} value={draft.kind}
         disabled={fixed}

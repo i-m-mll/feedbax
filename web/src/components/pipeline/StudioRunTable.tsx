@@ -177,7 +177,7 @@ export function StudioRunTable({ step, state, onSelectionChange, rows, related, 
         <thead className="sticky top-0 z-10">
           <tr aria-rowindex={1}>
             <TableHeaderCell aria-hidden="true" className={gutter} />
-            {named && <TableHeaderCell scope="col"><StudioName id="run" /></TableHeaderCell>}
+            {named && <TableHeaderCell scope="col"><StudioName id="runColumn" /></TableHeaderCell>}
             {showVariant && <TableHeaderCell scope="col"><StudioName id="variant" /></TableHeaderCell>}
             {sweeps.map((sweep) => <AxisHead key={sweep.id} step={step.id} sweep={sweep} axisMenu={axisMenu} />)}
             <TableHeaderCell scope="col"><StudioName id="status" /></TableHeaderCell>

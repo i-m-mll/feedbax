@@ -275,9 +275,9 @@ export function TaskGrid({ epochs, repeats, signals, selected, select, edits }: 
   if (pending !== undefined) epochColumns.splice(pending, 0, epochColumn);
   return <Table aria-label={studioName('epochs')} held={1}
     columns={[{ least: '5rem', greatest: '16rem' }, ...epochColumns]} moveRow={moveSignal} moveColumn={moveEpoch}
-    addColumn={edits.addEpoch && { label: studioName('addEpoch'), onAdd: () => setAdding({ kind: 'epoch', at: epochs.length }),
+    addColumn={edits.addEpoch && { ...studioLabel('addEpoch'), onAdd: () => setAdding({ kind: 'epoch', at: epochs.length }),
       disabled: !!adding }}
-    addRow={edits.addSignal && { label: studioName('addSignal'), onAdd: () => setAdding({ kind: 'signal' }), disabled: !!adding }}>
+    addRow={edits.addSignal && { ...studioLabel('addSignal'), onAdd: () => setAdding({ kind: 'signal' }), disabled: !!adding }}>
     <thead>
       {repeatRows(epochs, repeats).map((row, at) => <RepeatLane key={at} epochs={epochs} repeats={row} selected={selected}
         select={select} commands={repeatCommands} refusal={refusal} />)}

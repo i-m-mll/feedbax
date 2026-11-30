@@ -56,7 +56,7 @@ export function DrawParts({ model, draw }: { model: FieldModel; draw: DrawDraft 
     ...perIsFree(model) ? [{
       ...base, id: model.id + '.per', ...studioLabel('per'), text: null, value: draw.per,
       type: { kind: 'choice', options: [
-        { value: 'trial', ...studioLabel('trial') }, { value: 'run', ...studioLabel('run') },
+        { value: 'trial', ...studioLabel('drawPerTrial') }, { value: 'run', ...studioLabel('drawPerRun') },
       ] },
       commit: commit && ((edit: Parameters<NonNullable<FieldModel['commit']>>[0]) =>
         edit.kind === 'set' && edit.value !== draw.per

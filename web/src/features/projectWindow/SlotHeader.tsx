@@ -1,6 +1,6 @@
 import type { LucideIcon } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
-import { appTip } from '@window-shell/browser/tooltip';
+import { studioTip } from '@/help/StudioName';
 import { StudioRegionBoundary } from '@/components/activity/StudioRegion';
 import { studioName } from '@/components/activity/studioVocabulary';
 import { DocumentPicker, type DocumentPickerModel } from './DocumentPicker';
@@ -21,7 +21,7 @@ export function SlotHeader({ view, icon: Icon, picker, step, children, trailing 
   const [editing, setEditing] = useState<string>();
   return <header className="studio-window-slot__header">
     {Icon
-      ? <h2 className="studio-window-slot__name" {...appTip(studioName(view))}>
+      ? <h2 className="studio-window-slot__name" {...studioTip(view)}>
           <Icon aria-hidden="true" />
           <span className="sr-only">{name}</span>
         </h2>

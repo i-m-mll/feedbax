@@ -17,6 +17,8 @@ export interface LibraryItem {
   id: string;
   name: string;
   group: string;
+  /** The help of the group's name. */
+  groupHelp?: HelpId;
   glyph?: ReactNode;
   /** Further text a search matches, beside the name and group. */
   terms?: string;
@@ -116,7 +118,7 @@ export function LibraryList({
   return <DrawerSection sections={sections} id={section} name={name} lead={searchRegion}>
     <StudioRegion state={state}>
       {[...groups].map(([group, list], index) => <DrawerSection key={group} sections={sections} id={groupKey(group)}
-        level="group" name={group} nameId={`${names}-${index}`} initially={false} forceOpen={!!search}>
+        level="group" name={group} help={list[0].groupHelp} nameId={`${names}-${index}`} initially={false} forceOpen={!!search}>
         <div role="listbox" aria-labelledby={`${names}-${index}`} className="grid gap-px px-1 pb-1">
           {list.map((item) => {
             const placeable = !item.refusal;

@@ -3,6 +3,7 @@ import clsx from 'clsx';
 import { Check, ChevronDown, Crosshair } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, type ReactNode } from 'react';
 import { studioAccessibleName } from '@/components/activity/studioVocabulary';
+import { helpAttributes, type HelpId } from '@/help/studioHelp';
 import { IconButton } from '@/components/ui/Button';
 import { FieldProblem, FieldProblemReason } from '@/components/ui/FieldProblem';
 import { usePopupLayer } from '@/components/ui/popupLayer';
@@ -22,6 +23,7 @@ export interface ReferenceChoice {
 
 export interface ReferenceGroup {
   readonly label: string;
+  readonly help?: HelpId;
   readonly choices: readonly ReferenceChoice[];
 }
 
@@ -54,7 +56,7 @@ export function ReferenceField({ label, groups, value, onChoose, picking, proble
   const disabled = !onChoose;
   return <div className={clsx('flex min-w-0 items-center gap-1', className)}>
     <Combobox.Root<ReferenceChoice>
-      items={shown.map(({ label, choices }) => ({ value: label, items: choices }))}
+      items={shown.map(({ label, help, choices }) => ({ value: label, help, items: choices }))}
       value={value}
       onValueChange={(next: ReferenceChoice | null) => { if (next && next.id !== value?.id) onChoose?.(next); }}
       isItemEqualToValue={(item: ReferenceChoice, current: ReferenceChoice) => item.id === current.id}
@@ -82,9 +84,10 @@ export function ReferenceField({ label, groups, value, onChoose, picking, proble
             className={clsx(popupSurface, 'grid min-w-[var(--anchor-width)] max-w-[var(--available-width)] gap-1')}>
             <Combobox.Input aria-labelledby={aria['aria-labelledby']} className={clsx(fieldFrame, fieldInput, 'h-control')} />
             <Combobox.List className="max-h-[min(22rem,var(--available-height))] overflow-y-auto empty:hidden">
-              {(group: { value: string; items: readonly ReferenceChoice[] }) => (
+              {(group: { value: string; help?: HelpId; items: readonly ReferenceChoice[] }) => (
                 <Combobox.Group key={group.value} items={group.items}>
-                  <Combobox.GroupLabel className="px-row-inline pt-1 text-xs text-shell-muted">{group.value}</Combobox.GroupLabel>
+                  <Combobox.GroupLabel className="px-row-inline pt-1 text-xs text-shell-muted"
+                    {...helpAttributes(group.help)}>{group.value}</Combobox.GroupLabel>
                   <Combobox.Collection>
                     {(choice: ReferenceChoice) => (
                       <Combobox.Item key={choice.id} value={choice} className={clsx(popupItem, 'data-[selected]:font-medium')}>

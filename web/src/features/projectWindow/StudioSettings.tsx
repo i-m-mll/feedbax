@@ -16,7 +16,7 @@ import type { JsonValue } from '@/generated/studioContracts';
 import type { PlanRunView, PlanStepView } from '@/features/pipeline/planView';
 import { setRemovalThreshold, useRemovalThreshold } from '@/features/projectFolder/runRemoval';
 import {
-  resolveAppearance, setAppearance, subscribeAppearance, type AppearanceChoice, type AppearanceValue,
+  appearanceChoices, resolveAppearance, setAppearance, subscribeAppearance, type AppearanceChoice, type AppearanceValue,
 } from '@/appearance/appearance';
 import { setHelpShown, useHelpShown } from '@/help/studioHelp';
 import { studioShortcuts } from './studioCommands';
@@ -51,6 +51,8 @@ function AppearanceRow<Choice extends AppearanceChoice>({ choice }: { choice: Ch
   const row = appearanceRows[choice];
   const items = Object.entries(row.values).map(([value, name]) => ({
     value: value as AppearanceValue<Choice>, ...studioLabel(name as StudioNameId),
+    // A card look's own name has no help; the command that chooses it does.
+    ...choice === 'card' && { help: appearanceChoices.card.commands[value as AppearanceValue<'card'>] },
   }));
   const change = (next: AppearanceValue<Choice>) => setAppearance(window, choice, next);
   const label = studioName(row.name);
@@ -98,7 +100,7 @@ function Specimen() {
       <Table aria-label={studioName('runs')} columns={[{ least: '4rem' }, { least: '3rem' }, { least: '4rem' }]}
         box={{ className: 'rounded-control border border-shell-divider' }}>
         <thead><tr>
-          <TableHeaderCell scope="col"><StudioName id="run" /></TableHeaderCell>
+          <TableHeaderCell scope="col"><StudioName id="runColumn" /></TableHeaderCell>
           <TableHeaderCell scope="col"><StudioName id="seed" /></TableHeaderCell>
           <TableHeaderCell scope="col"><StudioName id="learningRate" /></TableHeaderCell>
         </tr></thead>
@@ -126,9 +128,8 @@ function HelpRow() {
 function ThresholdRow() {
   const seconds = useRemovalThreshold();
   const [draft, setDraft] = useState<number | null>();
-  const label = studioName('removalThreshold');
   return (
-    <SettingRow label={label}>
+    <SettingRow {...studioLabel('removalThreshold')}>
       <NumberField aria-label={studioName('removalThreshold')} className="w-20" min={0} step={1} value={draft === undefined ? seconds : draft}
         onValueChange={setDraft}
         onValueCommitted={(next) => { setDraft(undefined); if (next !== null) setRemovalThreshold(next); }} />
@@ -170,14 +171,14 @@ export function StudioSettings({ project }: { project?: ReactNode }) {
     {
       id: 'shortcuts', title: studioName('shortcuts'), help: 'shortcuts', rows: (
         <div className="shell-settings__rows">
-          {studioShortcuts().map(({ name, keys }) => (
-            <SettingRow key={`${name} ${keys}`} label={name}><kbd className="font-sans text-shell-muted">{keys}</kbd></SettingRow>
+          {studioShortcuts().map(({ label, help, keys }) => (
+            <SettingRow key={`${label} ${keys}`} label={label} help={help}><kbd className="font-sans text-shell-muted">{keys}</kbd></SettingRow>
           ))}
         </div>
       ),
     },
     { id: 'machines', title: studioName('machines'), help: 'machines', rows: <div className="shell-settings__rows"><Machines /></div> },
-    ...project ? [{ id: 'project', title: studioName('thisProject'), rows: <div className="shell-settings__rows">{project}</div> }] : [],
+    ...project ? [{ id: 'project', title: studioName('thisProject'), help: 'thisProject' as const, rows: <div className="shell-settings__rows">{project}</div> }] : [],
   ];
   return <SettingsPage label={studioName('settings')} searchLabel={studioName('searchSettings')} sections={sections} />;
 }
@@ -198,7 +199,7 @@ export function ProjectSettingRows({ settings, defaultDays, steps, change }: {
   const holdLabel = studioName('manualSteps');
   return (
     <>
-      <SettingRow label={keepLabel}>
+      <SettingRow {...studioLabel('keepSuperseded')}>
         <NumberField aria-label={studioName('keepSuperseded')} className="w-20" min={0} step={1} value={draft === undefined ? days : draft}
           onValueChange={setDraft}
           onValueCommitted={(next) => {
@@ -207,7 +208,7 @@ export function ProjectSettingRows({ settings, defaultDays, steps, change }: {
           }} />
         <span className="text-shell-muted">{studioUnit('day')}</span>
       </SettingRow>
-      {steps.length > 0 && <SettingRow label={holdLabel} search={steps.map(({ label }) => label).join(' ')}>
+      {steps.length > 0 && <SettingRow {...studioLabel('manualSteps')} search={steps.map(({ label }) => label).join(' ')}>
         <div role="group" aria-label={studioName('manualSteps')} className="grid gap-1">
           {steps.map(({ id, label }) => (
             <Checkbox key={id} label={label} checked={held.has(id)} onCheckedChange={(checked) => {

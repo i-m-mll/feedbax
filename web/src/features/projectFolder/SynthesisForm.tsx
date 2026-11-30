@@ -71,7 +71,7 @@ export function SynthesisForm({ step, refusal, mark, onEdit }: {
           ]);
         }} />
     </FieldRow>
-    {schema && settingsFields({ schema, value: settings, write, choose: write })
+    {schema && settingsFields({ schema, declaration: payload.method, value: settings, write, choose: write })
       .map((model) => <ValueField key={model.id} model={model} />)}
   </section>;
 }
