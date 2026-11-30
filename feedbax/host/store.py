@@ -174,7 +174,7 @@ def require_text(value, field: str) -> str:
     return value
 
 
-def _managed_store_id(launch: dict) -> str | None:
+def _managed_store_id(launch: dict, *, initialize: bool = False) -> str | None:
     if launch["warm_entrypoint"] not in MANAGED_ENTRYPOINTS:
         return None
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -182,7 +182,11 @@ def _managed_store_id(launch: dict) -> str | None:
     root = launch["payload"].get("manifest_root")
     if not isinstance(root, str) or not Path(root).is_absolute():
         raise ValueError("Managed jobs require an explicit Store.")
-    return ImmutableArtifactBlobProvider(root).read_store_id()
+    store = ImmutableArtifactBlobProvider(root)
+    store_id = store.read_store_id()
+    if store_id is None and initialize and store.root.is_dir():
+        return store.store_id
+    return store_id
 
 
 def _scheduled_checkpoint(update: int, spec: DocumentTrainingRequestSpec) -> bool:
@@ -254,7 +258,7 @@ class Store:
             seen = set()
             for row in self.db.execute(f"SELECT * FROM jobs WHERE state IN {LIVE} ORDER BY seq").fetchall():
                 try:
-                    store_id = _managed_store_id(json.loads(row["launch"]))
+                    store_id = _managed_store_id(json.loads(row["launch"]), initialize=True)
                 except (OSError, ValueError):
                     # The bound location can be missing or damaged after an upgrade.
                     continue
@@ -933,7 +937,7 @@ class Store:
                     continue
                 self._validate_job(job)
                 try:
-                    store_id = _managed_store_id(job["launch"])
+                    store_id = _managed_store_id(job["launch"], initialize=True)
                     if store_id is None and job["launch"]["warm_entrypoint"] in MANAGED_ENTRYPOINTS:
                         raise ValueError("The bound Store has no identity.")
                 except (OSError, ValueError) as error:

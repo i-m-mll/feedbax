@@ -36,7 +36,9 @@ def admit(host: Store, job: Job) -> dict:
 def test_same_store_attaches_across_folders_and_another_store_admits(tmp_path):
     store = ImmutableArtifactBlobProvider(tmp_path / "shared")
     independent = ImmutableArtifactBlobProvider(tmp_path / "independent")
-    store_id, independent_id = store.store_id, independent.store_id
+    store.store_object(b"Unpublished canonical inputs")
+    assert store.read_store_id() is None
+    independent_id = independent.store_id
     host = Store(tmp_path / "host.sqlite3")
     with closing(host.db):
         first = train("first", "folder-a", tmp_path / "a", store)
@@ -44,6 +46,8 @@ def test_same_store_attaches_across_folders_and_another_store_admits(tmp_path):
         other_store = train("other-store", "folder-a", tmp_path / "a", independent)
 
         assert admit(host, first)["disposition"] == "admitted"
+        store_id = store.read_store_id()
+        assert store_id is not None
         attached = admit(host, second)
         assert (attached["job_id"], attached["disposition"]) == (first.id, "attached")
         assert admit(host, other_store)["disposition"] == "admitted"
