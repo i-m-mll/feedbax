@@ -453,7 +453,7 @@ test('the window commands, tab rail and selection history work without a pointer
   await expectVisibleFocus(modelTab);
   await expect(modelTab).toHaveAttribute('tabindex', '0');
   await expect(tabs.getByRole('tab', { name: 'Runs', exact: true })).toHaveAttribute('tabindex', '-1');
-  await expect(page.getByRole('tooltip')).toHaveText('Model · ⌘2');
+  await expect(page.getByRole('tooltip').locator('.app-hover-tip__name')).toHaveText('Model · ⌘2');
   await expect(modelTab).not.toHaveAttribute('title', /.+/);
   await page.keyboard.press('Enter');
   await expect(modelTab).toHaveAttribute('aria-selected', 'true');

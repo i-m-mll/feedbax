@@ -148,14 +148,12 @@ function dashStart(model: ReturnType<Page['locator']>, wire: string) {
 test('a delay is a square where its wire turns dashed, and drags to another wire of its loop', async ({ page, request }) => {
   const { model, errors, edit } = await openModel(page, request, modelSelectionDelayedFeedback());
   const delay = model.getByRole('button', { name: 'Attachment Delay', exact: true });
-  const centre = async () => {
-    const box = (await delay.boundingBox())!;
-    return { x: box.x + box.width / 2, y: box.y + box.height / 2, width: box.width, height: box.height };
-  };
   const onSquare = async (wire: string) => {
     if (!await delay.isVisible()) return false;
-    const [square, start] = [await centre(), await dashStart(model, wire)];
-    return !!start && Math.hypot(square.x - start.x, square.y - start.y) < 6;
+    const box = await delay.boundingBox();
+    if (!box) return false;
+    const start = await dashStart(model, wire);
+    return !!start && Math.hypot(box.x + box.width / 2 - start.x, box.y + box.height / 2 - start.y) < 6;
   };
   await expect(delay).toHaveText('0.05 s');
   expect(await delay.evaluate((element) => getComputedStyle(element).borderTopLeftRadius)).toBe('0px');
