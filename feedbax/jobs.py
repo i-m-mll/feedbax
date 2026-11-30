@@ -1568,11 +1568,15 @@ class JobService(PlanJobReader):
                     chosen.append(item)
                     continue
                 job = item.job
+                reused_parents = {
+                    result.receipt.attempt: result
+                    for edge in job.edges if not edge.authenticated_completion
+                    if (result := reused.get(edge.job_id)) is not None
+                }
                 if job.launch.warm_entrypoint == LIGHT_ENTRYPOINT:
                     pinned = {
                         result.receipt.request.id: result.ref.model_dump(mode="json")
-                        for edge in job.edges if not edge.authenticated_completion
-                        if (result := reused.get(edge.job_id)) is not None
+                        for result in reused_parents.values()
                     }
                     if pinned:
                         payload = job.launch.payload
@@ -1619,7 +1623,7 @@ class JobService(PlanJobReader):
                     reusable = self._reusable(
                         job, history.get(job.request, ()), view=view, observer=observer,
                         attempts=attempts, snapshot=snapshot, policy=policy,
-                        terminal_receipt=receipt,
+                        reused_parents=reused_parents, terminal_receipt=receipt,
                         requires_terminal_receipt=terminal is not None,
                     )
                 if automatic and selected and reusable is None:
@@ -2212,7 +2216,7 @@ class JobService(PlanJobReader):
     def _reusable(
         self, candidate: Job, jobs: Sequence[dict[str, Any]], *, view: SuccessView, observer: ProjectValidity,
         attempts: Mapping[str, dict[str, Any]], snapshot: JobsSnapshot, policy: ReusePolicy,
-        terminal_receipt: ContentObjectRef | None = None,
+        reused_parents: Mapping[str, PublishedSuccess], terminal_receipt: ContentObjectRef | None = None,
         requires_terminal_receipt: bool = False,
     ) -> PublishedSuccess | DeferredReuse | None:
         from feedbax.persistence.effective_success import PublishedSuccess
@@ -2223,12 +2227,16 @@ class JobService(PlanJobReader):
         pending = any(
             (parent := attempts.get(edge.job_id)) is None or parent["state"] in _LIVE_STATES
             for edge in candidate.edges
+            if edge.authenticated_completion or edge.job_id not in reused_parents
         )
         payload = candidate.launch.payload
         origins = {
             key: ExcludedProduct.model_validate(value) for key, value in payload.get("excluded", {}).items()
         } | {key: ContentObjectRef.model_validate(value) for key, value in payload.get("retained", {}).items()}
+        origins.update({result.receipt.request.id: result.ref for result in reused_parents.values()})
         for edge in parents:
+            if edge.job_id in reused_parents:
+                continue
             if (parent := attempts.get(edge.job_id)) is not None and parent["state"] == "reused":
                 parent = attempts.get(parent["outcome"]["retained_attempt"])
             if parent is not None and parent["state"] == "succeeded" and (ref := view.attempt_ref(parent["id"])) is not None:
