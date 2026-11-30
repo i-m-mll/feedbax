@@ -674,7 +674,7 @@ def test_real_studio_worker_resume_binds_completion_after_daemon_restart(
     from feedbax.persistence.checkpoint_errors import CheckpointCustodyError
     from feedbax.training.method_runtime import TrainingLoop
     from feedbax.host.training_worker import check_train
-    from feedbax.persistence.evidence import read_execution_evidence, release_checkpoint_evidence, stage_checkpoint_evidence
+    from feedbax.persistence.evidence import read_execution_evidence, read_result_evidence, release_checkpoint_evidence, stage_checkpoint_evidence
     from feedbax.web.api import jobs, projects
     from feedbax.web.services.project_folder import ProjectFolderService
     from feedbax.web.services.job_activity import JobActivity
@@ -870,7 +870,7 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
     store = ImmutableArtifactBlobProvider(Path(resumed_launch["payload"]["manifest_root"]))
     reference = ContentObjectRef.model_validate(finished["outcome"]["store_success"])
     receipt = SuccessView(store).read_receipt(reference)
-    trace = receipt.trace
+    trace = read_result_evidence(store, receipt).trace
     history = read_metric_prefix(store, train_metrics_ref(receipt), completed=2, origin=0)
     assert history.chunks[0][0] == stopped_prefix
     assert [segment[("wrapper",)].tolist() for segment in metric_segments(store, history)] == [[1], [1]]
