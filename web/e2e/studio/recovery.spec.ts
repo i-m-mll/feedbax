@@ -58,14 +58,15 @@ test('a page loaded without the service shows its regions loading and the reason
   page, studio, request,
 }) => {
   const { snapshot } = await seedManagedProject(request, await fixture('ordinary-files', '2'), studio.origin);
-  await studio.stopBackend();
+  const service = (url: URL) => url.pathname.startsWith('/api/');
+  await page.route(service, (route) => route.abort('connectionrefused'));
   await page.goto(studio.origin + '/?project=' + snapshot.project_id);
   const footer = page.locator('[data-studio-focus-region="bottom"]');
   await expect(footer.getByRole('alert')).toHaveText(new RegExp(unreachable));
   await expect(page.getByText(unreachable)).toHaveCount(1);
   await expect(page.locator('[data-studio-focus-region="map"] [aria-busy="true"]')).toBeVisible();
 
-  await studio.startBackend();
+  await page.unroute(service);
   await expect(mapStep(page, 'train')).toBeVisible({ timeout: jobTimeout });
   await expect(footer.getByRole('alert')).toHaveCount(0);
 });

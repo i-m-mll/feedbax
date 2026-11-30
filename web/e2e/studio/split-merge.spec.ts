@@ -117,7 +117,7 @@ test('splits an Analyze card into three and merges it back, recomputing nothing'
   await mapStep(page, last).click();
   await tab(page, 'Analysis').click();
   // The source card reads by its step's name, as the Service names a split card (`analyze-2` reads `Analyze 2`).
-  const bound = 'Analyze 2 · Summarize · Velocity summary';
+  const bound = 'Analyze 2 · Summarize · Summary';
   await element(bound).click();
   const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
   if (!await inspector.isVisible()) await page.getByRole('button', { name: 'Show Inspector', exact: true }).click();

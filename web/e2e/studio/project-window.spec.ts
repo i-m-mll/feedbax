@@ -687,7 +687,7 @@ test('a view with nothing to show is dimmed in the rail, and an open one gives w
   await expect(runs).toBeVisible();
   await expect(sceneTab).toHaveAttribute('aria-disabled', 'true');
   await sceneTab.hover();
-  await expect(page.getByRole('tooltip')).toHaveText('Scene · Model has no planar geometry');
+  await expect(page.getByRole('tooltip').locator('.app-hover-tip__name')).toHaveText('Scene · Model has no planar geometry');
   await sceneTab.click({ force: true });
   await expect(runsTab).toHaveAttribute('aria-selected', 'true');
   await expect(scene).toHaveCount(0);
