@@ -19,6 +19,8 @@ class DatasetPort(StrictModel):
     variables: dict[str, FieldDescriptor] = Field(default_factory=dict)
     selected_variables: dict[str, FieldDescriptor] = Field(default_factory=dict)
     coordinates: dict[str, FieldDescriptor] = Field(default_factory=dict)
+    value_labels: dict[str, dict[str, str]] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """Current display labels by coordinate and stable member ID. Only planned ports supply them."""
     optional_dimensions: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     """Declared scientific axes preserved when present in the bound dataset."""
     singleton_dimensions: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
@@ -70,7 +72,7 @@ class DatasetPort(StrictModel):
                 for name, field in fields.items()
             }
 
-        return self.model_copy(update={
+        return with_coordinate_value_labels(self.model_copy(update={
             "variables": fitted(self.variables),
             "selected_variables": fitted(self.selected_variables),
             "coordinates": fitted({
@@ -78,7 +80,24 @@ class DatasetPort(StrictModel):
                 if not field.dims or not absent.issuperset(field.dims)
             }),
             "singleton_dimensions": tuple(dim for dim in self.singleton_dimensions if dim not in absent),
-        })
+        }), {})
+
+
+def with_coordinate_value_labels[P: DatasetPort](
+    port: P, candidates: Mapping[str, Mapping[str, str]],
+) -> P:
+    """Project names to the members of the coordinates this port exposes."""
+    labels = {}
+    for name, names in (port.value_labels | dict(candidates)).items():
+        if not names or (field := port.coordinates.get(name)) is None:
+            continue
+        if field.inline_values is None:
+            labels[name] = dict(names)
+        else:
+            members = {str(value) for value in field.inline_values}
+            if selected := {key: label for key, label in names.items() if key in members}:
+                labels[name] = selected
+    return port.model_copy(update={"value_labels": labels})
 
 
 class WholeDimensions(StrictModel):
@@ -93,13 +112,23 @@ type Takes = Literal["all", "one"] | WholeDimensions
 one element of."""
 
 
+class CoordinateValues(StrictModel):
+    """A setting selects values of one declared dataset coordinate."""
+
+    kind: Literal["coordinate_value"] = "coordinate_value"
+    coordinate: str = Field(min_length=1)
+
+
+type DatasetSelector = Literal["dimension", "dimensions", "coordinates", "coordinate_value"] | CoordinateValues
+
+
 class DatasetInputPort(DatasetPort):
     schema_ids: Annotated[tuple[str, ...], Field(min_length=1)] | Literal["any"]
     label: str = Field(pattern=r"\S")
     kind: Literal["dataset"] = "dataset"
     takes: Takes = "all"
     replicates: Literal["map", "all"] = Field(default="map", exclude_if=lambda value: value == "map")
-    selectors: dict[str, Literal["dimension", "dimensions", "coordinates", "coordinate_value"]] = Field(
+    selectors: dict[str, DatasetSelector] = Field(
         default_factory=dict, exclude_if=lambda value: not value,
     )
     """Settings that select dimensions, coordinates or a coordinate member of this port."""
@@ -115,11 +144,14 @@ class DatasetOutputPort(DatasetPort):
     """The input role whose surviving coordinates and labelled entries this output carries."""
     member_dimension: str | None = Field(default=None, exclude_if=lambda value: value is None)
     """The output dimension that indexes a carried Task's trials."""
+    model_state_dimension: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The output dimension partitioned by the bound Model's independent state fields."""
 
 
 class ModelPort(StrictModel):
     label: str = Field(pattern=r"\S")
     kind: Literal["model"] = "model"
+    selectors: dict[str, Literal["model_states", "model_signals"]] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
 
 class ObjectiveWhen(StrictModel):

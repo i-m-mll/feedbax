@@ -33,7 +33,7 @@ from feedbax.runtime._signal_schedule import ScopedPort, SignalSchedule, SignalS
 from feedbax.runtime.graph import (
     Graph, GraphSignalEdits, GraphTraceRequest, _select_state_path, signal_leaf_value,
 )
-from feedbax.runtime.raw_state import BoundStateValue, StateCoordinates, StateLayoutError, flatten_step_state, state_component_labels
+from feedbax.runtime.raw_state import BoundStateValue, StateCoordinates, StateLayoutError, flatten_step_state, step_state_components
 from feedbax.tasks.document import PendingTrial, TaskParameters, Trial
 
 
@@ -731,7 +731,7 @@ def linearize_equilibria(
     graph = model.executable.graph
     first = samples[0]
     layout, capture, restore, _ = flatten_step_state(graph, model.executable.resolved.graph, first.state, first.carry)
-    if state_components != state_component_labels(layout):
+    if state_components != step_state_components(layout):
         raise ValueError("Fixed-point state coordinates differ from the Model's Step state.")
     differentiate, advance, zero, _, input_names, output_names = _linear_transition(
         model, graph, inputs, outputs, openings, capture, restore, mute_noise=False,

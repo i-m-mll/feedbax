@@ -11,12 +11,13 @@ from feedbax.builtins.linear_operations import (
     InducedGainParameters, LinearizeFixedPointsParameters, LinearizeParameters, SpectrumParameters,
     induced_gain, linearize, linearize_fixed_points, spectrum,
 )
+from feedbax.contracts.retained_state import STATE_FIELD
 from feedbax.contracts.semantic_values import semantic_key
 from feedbax.contracts.stored_model import StoredModelDocument
 from feedbax.contracts.task_document import StoredTaskDocument
 from feedbax.dataset import Dataset, Variable
 from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
-from feedbax.linear import Linearization
+from feedbax.linear import Linearization, StateCoordinates
 from tests.test_linearize import _port
 
 
@@ -93,7 +94,7 @@ def test_holding_a_state_solves_only_the_remaining_residual():
             held_states=(_LEADER,), max_updates=1200, loss_tolerance=1e-12,
         ))
     assert roots.data("accepted").item()
-    row = dict(zip(roots.data("state_component"), roots.data("fixed_points")[0, 0], strict=True))
+    row = dict(zip(roots.data(STATE_FIELD), roots.data("fixed_points")[0, 0], strict=True))
     assert row[_LEADER] == 2
     np.testing.assert_allclose(row[_FOLLOWER], 4, atol=2e-6, rtol=0)
 
@@ -144,7 +145,7 @@ def test_spectrum_reports_real_and_imaginary_components_of_rotating_modes():
         transition = linearization_dataset(Linearization(
             A=np.array([[0, -1.1, 0], [1.1, 0, 0], [0, 0, .75]]),
             B=np.zeros((3, 1)), C=np.zeros((1, 3)), D=np.zeros((1, 1)),
-            layout=(), states=np.zeros((1, 3)), outputs=np.zeros((1, 1)), steps=(0,), dt=.1,
+            layout=(StateCoordinates(_FOLLOWER, (3,), 0, 3),), states=np.zeros((1, 3)), outputs=np.zeros((1, 1)), steps=(0,), dt=.1,
             input_coordinates=("Drive",), output_coordinates=("Response",),
         ))
         modes = spectrum(transition, SpectrumParameters())
@@ -305,7 +306,7 @@ def test_loaded_replicas_keep_finite_candidates_with_different_acceptance(host, 
             assert values(roots_name, "roots", "accepted_count") == [1, 0]
             (drive,) = values(roots_name, "roots", trial_variable_key("bias"))
             draws.append(drive)
-            leader = values(roots_name, "roots", "state_component").index(_LEADER)
+            leader = values(roots_name, "roots", STATE_FIELD).index(_LEADER)
             states = np.asarray(values(roots_name, "roots", "fixed_points")).reshape(2, 2)
             expected = 1.2 * states[:, leader] + [0, 2 * drive]
             np.testing.assert_allclose(values(jacobians_name, "linearisation", "nominal_output"), expected, atol=1e-9, rtol=0)
@@ -314,3 +315,125 @@ def test_loaded_replicas_keep_finite_candidates_with_different_acceptance(host, 
         assert values("spectrum", "spectrum", "condition") == ["0"]
         assert values("spectrum", "spectrum", "candidate") == [0]
         np.testing.assert_allclose(values("spectrum", "spectrum", "eigenvalue_real"), [1.2, .5, 1.2, .5], atol=1e-6)
+
+
+def _plan_stability(model, *, states=None):
+    from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
+    from feedbax.contracts.project import Project
+    from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
+    from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID
+    from feedbax.planner.project_plan import compile_project
+
+    sources = {"model": {"input": "model"}, "task": {"input": "task"}}
+    operations = {
+        "roots": {
+            "label": "Roots", "operation": "feedbax.fixed_points", "inputs": sources,
+            "params": {"held_states": [_LEADER]},
+        },
+        "trajectory": {
+            "label": "Trajectory", "operation": "feedbax.linearize", "inputs": sources,
+            "params": {
+                "inputs": [_port("inputs", "force", "input").model_dump(mode="json")],
+                "outputs": [_port("outputs", "leader-state", "output").model_dump(mode="json")],
+            },
+        },
+    }
+    if states is not None:
+        operations["modes"] = {
+            "label": "Modes", "operation": "feedbax.spectrum",
+            "inputs": {"linearisation": {"element": "trajectory", "product": "linearisation"}},
+            "params": {"states": states},
+        }
+    return compile_project(Project.model_validate({
+        "documents": {
+            "model": {"label": "Model", "schema": STORED_MODEL_DOCUMENT_SCHEMA_ID, "payload": model},
+            "task": {"label": "Task", "schema": STORED_TASK_DOCUMENT_SCHEMA_ID, "payload": _task()},
+            "analysis": {"label": "Analysis", "schema": ANALYSIS_SCHEMA, "payload": {
+                "inputs": {"model": {"kind": "model"}, "task": {"kind": "task"}}, "operations": operations,
+            }},
+        },
+        "steps": {"analyze": {
+            "label": "Analyze", "kind": "analyze", "base": {"document": "analysis"},
+            "inputs": {
+                "model": {"kind": "initial_model", "source": {"document": "model"}},
+                "task": {"kind": "task", "source": {"document": "task"}},
+            },
+        }},
+    }))
+
+
+def test_plan_exposes_state_components_and_refuses_unknown_spectrum_settings():
+    from feedbax.planner.project_plan import RunKey
+
+    model = _model()
+    follower = model["interior"]["components"]["follower"]
+    follower["fields"].update(
+        A=[[-5, 0], [0, -7.5]], B=[[10], [0]], initial_state=[1, 0], vel_slice=[1, 2],
+    )
+    model["ports"]["outputs"]["position"]["type"]["shape"] = [2]
+    key = RunKey("default", "analyze", "default")
+    before = _plan_stability(model, states=[_FOLLOWER])
+    assert not before.diagnostics, before.diagnostics
+    row = before.row(key)
+
+    ports = [row.dataset_outputs["trajectory"]["linearisation"], row.dataset_outputs["roots"]["roots"]]
+    for port in ports:
+        assert port.coordinates[STATE_FIELD].inline_values == (_FOLLOWER, _FOLLOWER, _LEADER)
+        assert port.value_labels[STATE_FIELD] == {_FOLLOWER: "Follower · vector", _LEADER: "Leader · vector"}
+
+    with jax.enable_x64(True):
+        pair = _pair(model=model)
+        roots = fixed_points(pair.executable.graph, sample_operation_task(pair, seed=0), FixedPointParameters(
+            held_states=(_LEADER,), max_updates=1,
+        ))
+        transition = linearize(pair.executable.graph, sample_operation_task(pair), LinearizeParameters(
+            inputs=(_port("inputs", "force", "input"),),
+            outputs=(_port("outputs", "leader-state", "output"),),
+        ))
+    for product in (roots, transition):
+        assert product.data(STATE_FIELD).tolist() == [_FOLLOWER, _FOLLOWER, _LEADER]
+        assert "state_layout" not in product.descriptor.attrs
+        assert "value_labels" not in product.descriptor.json_value()["coords"][STATE_FIELD]
+
+    follower["label"] = "Downstream plant"
+    renamed = _plan_stability(model, states=[_FOLLOWER])
+    assert renamed.requests == before.requests
+    labels = renamed.row(key).dataset_outputs["roots"]["roots"].value_labels[STATE_FIELD]
+    assert labels[_FOLLOWER] == "Downstream plant · vector"
+
+    unknown = _plan_stability(model, states=["missing"])
+    (problem,) = unknown.diagnostics
+    assert problem.path == "payload.operations.modes.params.states"
+    assert not unknown.row(key).requests("modes")
+
+
+def test_opaque_channel_has_a_model_problem_and_a_delay_has_planned_state():
+    from feedbax.planner.project_plan import RunKey
+
+    model = _model()
+    interior = model["interior"]
+    interior["components"]["relay"] = {"kind": "leaf", "label": "Hidden feedback queue", "type": "feedbax.Channel"}
+    coupling = interior["wires"]["coupling"]
+    lead = coupling["source"]
+    interior["wires"]["channel-input"] = {
+        "source": lead, "target": {"owner": "component", "component": "relay", "port": "input"},
+    }
+    coupling["source"] = {"owner": "component", "component": "relay", "port": "output"}
+    opaque = _plan_stability(model)
+    assert {problem.path for problem in opaque.diagnostics} == {
+        "payload.operations.roots.inputs.model", "payload.operations.trajectory.inputs.model",
+    }
+    assert all("Hidden feedback queue" in problem.detail for problem in opaque.diagnostics)
+    assert not opaque.requests
+
+    del interior["components"]["relay"]
+    del interior["wires"]["channel-input"]
+    coupling["source"] = lead
+    coupling["attachments"] = {"lag": {"kind": "delay", "delay": "2 st"}}
+    delayed = _plan_stability(model)
+    assert not delayed.diagnostics, delayed.diagnostics
+    row = delayed.row(RunKey("default", "analyze", "default"))
+    carry = semantic_key("model", "carry", (), "lag", wire="coupling")
+    assert row.dataset_outputs["roots"]["roots"].coordinates[STATE_FIELD].inline_values == (
+        _FOLLOWER, _LEADER, carry, carry,
+    )

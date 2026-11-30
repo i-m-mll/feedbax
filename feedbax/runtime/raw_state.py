@@ -16,7 +16,7 @@ from pydantic import ValidationError
 from feedbax.contracts.graph import GraphSpec
 from feedbax.contracts.model_delay import ModelDelayCarry
 from feedbax.contracts.project_sources import pointer
-from feedbax.contracts.retained_state import RetainedStateField, owner_state_field
+from feedbax.contracts.retained_state import RetainedStateField, delay_state_field, owner_state_field
 from feedbax.contracts.semantic_values import semantic_key
 from feedbax.dataset import Variable
 from feedbax.runtime.delay import DelayLeaf
@@ -138,7 +138,10 @@ def _bind_owner(
             relative = fields[len(root):]
             suffix = f"/{keystr(relative, separator='/')}" if relative else ""
             try:
-                field = owner_state_field((*scope, name), leaf, leaves[fields].shape, suffix=suffix)
+                array = leaves[fields]
+                field = owner_state_field(
+                    (*scope, name), leaf, array.shape, floating=jnp.issubdtype(array.dtype, jnp.floating), suffix=suffix,
+                )
             except ValueError as error:
                 raise StateLayoutError(path, str(error)) from error
             if selected is None or field.key in selected:
@@ -177,18 +180,6 @@ def _delay_reader(target, scope, wire_id: str, leaf: DelayLeaf, steps: int, inde
             )
         return value
     return read
-
-
-def _delay_dimensions(
-    delay: ModelDelayCarry, scope: tuple[str, ...], leaf: DelayLeaf, steps: int,
-) -> tuple[str, ...] | None:
-    name = "/".join((*scope, delay.model_wire_id, delay.model_delay_id))
-    history = (f"{name}:history",) if steps > 1 else ()
-    field = name + pointer(leaf.path) if leaf.path else name
-    signal = (field,) if len(leaf.shape) == 1 else tuple(
-        f"{field}:axis{axis}" for axis in range(len(leaf.shape))
-    )
-    return (*history, *signal) or None
 
 
 def _bind_carries(graph: Graph, authored: GraphSpec, scope: tuple[str, ...]) -> tuple[BoundStateValue, ...]:
@@ -255,13 +246,10 @@ def _bind_carries(graph: Graph, authored: GraphSpec, scope: tuple[str, ...]) -> 
         layout = actual[target].delay_layout
         if layout is None:
             raise StateLayoutError(f"{path}/{delay.model_wire_id}", "delay has no resolved raw carry layout")
-        base = semantic_key("model", "carry", scope, delay.model_delay_id, wire=delay.model_wire_id)
         for index, leaf in enumerate(layout.leaves):
+            field = delay_state_field(scope, delay, leaf.path, leaf.shape, jnp.issubdtype(leaf.dtype, jnp.floating))
             delays.append(BoundStateValue(
-                RetainedStateField(
-                    base + pointer(leaf.path) if leaf.path else base,
-                    _delay_dimensions(delay, scope, leaf, layout.steps) or (), None if leaf.path else delay.units,
-                ),
+                field,
                 _delay_reader(target, scope, delay.model_wire_id, leaf, layout.steps, index),
                 scope,
                 (delay.model_wire_id, delay.model_delay_id),
@@ -316,10 +304,9 @@ class StateCoordinates:
     stop: int
 
 
-def state_component_labels(layout: tuple[StateCoordinates, ...]) -> tuple[str, ...]:
+def step_state_components(layout: tuple[StateCoordinates, ...]) -> tuple[str, ...]:
     return tuple(
-        part.key if part.stop - part.start == 1 else f"{part.key}[{component}]"
-        for part in layout for component in range(part.stop - part.start)
+        part.key for part in layout for _ in range(part.stop - part.start)
     )
 
 

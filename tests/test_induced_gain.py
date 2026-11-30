@@ -7,7 +7,7 @@ import pytest
 from feedbax.analysis.induced_gain import stationary_gain, trajectory_gain
 from feedbax.analysis.linear_dataset import linearization_dataset
 from feedbax.builtins.linear_operations import PeakGainParameters, peak_gain
-from feedbax.linear import Linearization
+from feedbax.linear import Linearization, StateCoordinates
 
 
 def test_trajectory_gain_reverses_the_causal_state_and_feedthrough():
@@ -59,7 +59,7 @@ def test_peak_preserves_unstable_results_and_refuses_the_first_changed_step(chan
     matrix = np.ones((1, 1))
     model = Linearization(
         A=np.array([1.02, 1.10 if changed else 1.02]).reshape(2, 1, 1), B=matrix, C=matrix, D=matrix,
-        layout=(), states=np.zeros((2, 1)), outputs=np.zeros((2, 1)), steps=(4, 5), dt=0.1,
+        layout=(StateCoordinates("state", (1,), 0, 1),), states=np.zeros((2, 1)), outputs=np.zeros((2, 1)), steps=(4, 5), dt=0.1,
         input_coordinates=("Drive",), output_coordinates=("Response",),
     )
     data = linearization_dataset(model)
