@@ -14,6 +14,7 @@ import { contextMenuKey } from '@/components/pipeline/CommandContextMenu';
 import { rulePickSurface } from '@/features/projectWindow/elementSelection';
 import { useDraft } from '@/hooks/useDraft';
 import { ruleCompletions, type RuleCompletion, type RuleVocabulary } from './runRule';
+import { StudioName } from '@/help/StudioName';
 
 /** A rule's problem, and the term it is about in the text it is about, drawn while the field shows that text. */
 export interface RuleFieldProblem {
@@ -172,7 +173,7 @@ export function RuleField({
         }
       }} />
     {shownPinned?.length
-      ? <span className="shrink-0 pr-1 text-shell-muted" aria-description={shownPinned.join(', ')}>{studioName('rows')}</span> : null}
+      ? <span className="shrink-0 pr-1 text-shell-muted" aria-description={shownPinned.join(', ')}><StudioName id="rows" /></span> : null}
     {count ? <span className="shrink-0 pr-control-inline tabular-nums text-shell-muted">{count}</span> : null}
     {term && element && <TermText input={element} text={draft} term={term} />}
     {problem && <ProblemMark problem={problem} id={`${id}-problem`} />}

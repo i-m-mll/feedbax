@@ -30,6 +30,7 @@ import { portId, portTypeLabel, portTypeName, type Port } from './modelGraph';
 import type { ModelLocation } from '@/features/projectWindow/elementSelection';
 import { helpAttributes, type HelpId } from '@/help/studioHelp';
 import './modelCanvas.css';
+import { StudioName } from '@/help/StudioName';
 
 export type ModelCardData = {
   address: ModelAddress;
@@ -258,7 +259,7 @@ const Card = memo(function Card({ id, data }: NodeProps<ModelCard>) {
       <Button variant="bare" size="content" aria-label={studioName('addPort')} aria-haspopup="menu"
         className={`nodrag react-flow__handle react-flow__handle-${data.flipped ? 'left' : 'right'}`}
         onClick={(event) => { event.stopPropagation(); data.addPort?.(event.currentTarget.getBoundingClientRect()); }} />
-      <span>{studioName('addPort')}</span>
+      <span><StudioName id="addPort" /></span>
     </div>}
   </SurfaceCard>;
 });

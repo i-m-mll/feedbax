@@ -49,6 +49,7 @@ import { holdsProducts, OperationProducts } from './OperationProducts';
 import { newTable, SavedTableResult, TableFields, tableHeaders, tablePlaces } from './TableView';
 import { ElementRequests, requestMember } from './ElementRequests';
 import type { GestureFailures } from './refusals';
+import { StudioName } from '@/help/StudioName';
 
 type Source = OperationElement['inputs'][string];
 type View = NonNullable<AnalysisDocument['views']>[string];
@@ -592,7 +593,7 @@ export function useManagedAnalyze({
         write={canEdit ? writeParameter : undefined} />
     </div>}
     {figure && selected && selectedFigure && <label className="grid gap-1">
-      {studioName('caption')}
+      <StudioName id="caption" />
       <TextField key={JSON.stringify([saved.revision, selected, selectedFigure.caption])}
         defaultValue={selectedFigure.caption ?? ''} disabled={!canEdit || !inlineFigure}
         onBlur={({ currentTarget }) => {
@@ -640,7 +641,7 @@ export function useManagedAnalyze({
     </Button>}
   </Inspector>;
   const drawer = <Drawer sections={sections}>
-    <LibraryList sections={sections} section="analysis.library" name={studioName('library')} searchName="searchLibrary"
+    <LibraryList sections={sections} section="analysis.library" name={<StudioName id="library" />} searchName="searchLibrary"
       state={catalogState} items={library} selected={shownItem?.id} carried={canEdit ? operationCarry : undefined}
       onInspect={(id) => setInspected({ scope, id })}
       onPlace={canEdit ? (id) => place(id) : undefined} />

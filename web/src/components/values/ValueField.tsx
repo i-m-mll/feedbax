@@ -34,6 +34,7 @@ import { ShapeParts } from './ShapeParts';
 import { FieldIntent } from './fieldIntent';
 import { useFieldGroup } from './fieldGroups';
 import './valueField.css';
+import { StudioName } from '@/help/StudioName';
 
 export type ValueFieldForm = 'row' | 'cell';
 
@@ -201,7 +202,7 @@ function Field({ model, form }: { model: FieldModel; form: ValueFieldForm }) {
         return <Select aria-labelledby={labelId} aria-describedby={describedBy} className="w-full" disabled={readOnly}
           value={index < 0 ? null : String(index)} placeholder={model.text === null ? studioName('mixed') : undefined}
           trailing={problem || change} onOpenChange={model.listOpen}
-          items={type.options.map((option, position) => ({ value: String(position), label: option.label }))}
+          items={type.options.map((option, position) => ({ value: String(position), label: option.label, help: option.help }))}
           onValueChange={(position) => void submit({ kind: 'set', value: type.options[Number(position)].value })} />;
       }
       case 'class':
@@ -236,7 +237,7 @@ function Field({ model, form }: { model: FieldModel; form: ValueFieldForm }) {
     {model.members && <Members model={model} />}
     {indented && model.parts!.map((part) => <ValueField key={part.id} model={part} />)}
     {model.canList && <Button variant="ghost" className="justify-self-start" disabled={readOnly}
-      onClick={() => void submit({ kind: 'to_list' })}>{studioName('toList')}</Button>}
+      onClick={() => void submit({ kind: 'to_list' })}><StudioName id="toList" /></Button>}
   </div>;
   if (boxed) return <ClassValue model={model} parameter={parameter!} labelId={labelId} picker={widget} pickReason={reason} />;
   const headerMarks = (problem || change) && <span className="inline-flex items-center">{problem}{change}</span>;
@@ -320,7 +321,7 @@ function UntilParts({ model, text }: { model: FieldModel; text: string }) {
   });
   return <div className="grid gap-1">
     {[
-      part('condition', studioName('condition'), condition, (edited) => untilText(edited, limit)),
+      part('condition', studioName('endCondition'), condition, (edited) => untilText(edited, limit)),
       part('limit', studioName('atMost'), limit, (edited) => untilText(condition, edited)),
     ].map((field) => <ValueField key={field.id + field.text} model={field} />)}
   </div>;
@@ -379,7 +380,7 @@ function ClassValue({ model, parameter, labelId, picker, pickReason }: {
     {(parameter.members || parameter.canList) && <div className="value-field-parts grid gap-1">
       {parameter.members && <Members model={parameter} />}
       {parameter.canList && <Button variant="ghost" className="justify-self-start" disabled={readOnly}
-        onClick={() => void submit({ kind: 'to_list' })}>{studioName('toList')}</Button>}
+        onClick={() => void submit({ kind: 'to_list' })}><StudioName id="toList" /></Button>}
     </div>}
   </section>;
 }
@@ -598,7 +599,7 @@ function KindMark({ model, kind = model.kind, label = model.label, readOnly, ope
     <MenuContent aria-label={studioFieldLabel('kinds', label)} finalFocus={finalFocus}>
       <MenuRadioGroup value={kind} onValueChange={(chosen: ValueKind) => { onOpenChange(false); onChoose(chosen); }}>
         {offers.map((offer) => <MenuRadioItem key={offer.kind} value={offer.kind} disabled={!offer.enabled}
-          glyph={<span className="flex text-shell-muted">{kindGlyphs[offer.kind]}</span>}>{studioName(offer.kind)}</MenuRadioItem>)}
+          glyph={<span className="flex text-shell-muted">{kindGlyphs[offer.kind]}</span>}><StudioName id={offer.kind} /></MenuRadioItem>)}
       </MenuRadioGroup>
     </MenuContent>
   </Menu>;
@@ -632,7 +633,7 @@ function ClassPicker({ model, labelId, inline, readOnly, submit, chooseKind, mar
     const checked = members.map(({ option }) => String(optionIndex(options, option)));
     return <Combobox {...common} checked={checked} text={model.text ?? ''}
       items={options.map((option, position) => ({
-        value: String(position), label: option.label, disabled: checked.length === 1 && checked[0] === String(position),
+        value: String(position), label: option.label, help: option.help, disabled: checked.length === 1 && checked[0] === String(position),
       }))}
       onToggle={(position) => {
         const member = members.find((_, index) => checked[index] === position);
@@ -643,7 +644,7 @@ function ClassPicker({ model, labelId, inline, readOnly, submit, chooseKind, mar
   const index = optionIndex(options, model.value);
   return <Combobox {...common} value={index < 0 ? null : String(index)}
     placeholder={model.text === null ? studioName('mixed') : undefined}
-    items={options.map((option, position) => ({ value: String(position), label: option.label }))}
+    items={options.map((option, position) => ({ value: String(position), label: option.label, help: option.help }))}
     onValueChange={(position) => {
       if (position !== null && Number(position) !== index) void submit({ kind: 'set', value: options[Number(position)].value });
     }} />;

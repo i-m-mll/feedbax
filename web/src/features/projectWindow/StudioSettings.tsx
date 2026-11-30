@@ -20,18 +20,21 @@ import {
 } from '@/appearance/appearance';
 import { setHelpShown, useHelpShown } from '@/help/studioHelp';
 import { studioShortcuts } from './studioCommands';
+import { StudioName, studioLabel } from '@/help/StudioName';
 
 const appearanceRows = {
-  theme: { control: 'segments', values: { system: 'system', light: 'light', dark: 'dark' } },
-  face: { control: 'select', values: { system: 'system', 'work-sans': 'faceWorkSans', 'space-grotesk': 'faceSpaceGrotesk' } },
-  size: { control: 'segments', values: { 12: 'pixels12', 13: 'pixels13', 14: 'pixels14' } },
-  density: { control: 'segments', values: { compact: 'compact', regular: 'regular' } },
+  theme: { name: 'theme', control: 'segments', values: { system: 'system', light: 'light', dark: 'dark' } },
+  face: { name: 'face', control: 'select', values: { system: 'system', 'work-sans': 'faceWorkSans', 'space-grotesk': 'faceSpaceGrotesk' } },
+  size: { name: 'textSize', control: 'segments', values: { 12: 'pixels12', 13: 'pixels13', 14: 'pixels14' } },
+  density: { name: 'density', control: 'segments', values: { compact: 'compact', regular: 'regular' } },
   card: {
+    name: 'card',
     control: 'select',
     values: { flow: 'cardFlowName', 'flow-ui': 'cardFlowUiName', turbo: 'cardTurboName', quiet: 'cardQuietName', ring: 'cardRingName' },
   },
 } as const satisfies {
   [Choice in AppearanceChoice]: {
+    name: StudioNameId;
     control: 'segments' | 'select';
     values: Record<AppearanceValue<Choice>, StudioNameId>;
   }
@@ -47,15 +50,15 @@ function AppearanceRow<Choice extends AppearanceChoice>({ choice }: { choice: Ch
   const value = useAppearance(choice);
   const row = appearanceRows[choice];
   const items = Object.entries(row.values).map(([value, name]) => ({
-    value: value as AppearanceValue<Choice>, label: studioName(name as StudioNameId),
+    value: value as AppearanceValue<Choice>, ...studioLabel(name as StudioNameId),
   }));
   const change = (next: AppearanceValue<Choice>) => setAppearance(window, choice, next);
-  const label = studioName(choice);
+  const label = studioName(row.name);
   return (
-    <SettingRow label={label} search={items.map(({ label }) => label).join(' ')}>
+    <SettingRow label={label} help={row.name} search={items.map(({ label }) => label).join(' ')}>
       {row.control === 'select'
-        ? <Select aria-label={studioName(choice)} items={items} value={value} onValueChange={change} />
-        : <SegmentedControl aria-label={studioName(choice)} items={items} value={value} onValueChange={change} />}
+        ? <Select aria-label={studioName(row.name)} items={items} value={value} onValueChange={change} />
+        : <SegmentedControl aria-label={studioName(row.name)} items={items} value={value} onValueChange={change} />}
     </SettingRow>
   );
 }
@@ -85,9 +88,9 @@ function Specimen() {
         compact={false} dimmed={false} />
       <div className="grid gap-1">
         <ValueField model={rawField({
-          id: `${id}-rate`, label: studioName('learningRate'), type: { kind: 'number' }, value: 0.003, change: none,
+          id: `${id}-rate`, ...studioLabel('learningRate'), type: { kind: 'number' }, value: 0.003, change: none,
         })} />
-        <FieldRow label={studioName('seed')}>
+        <FieldRow {...studioLabel('seed')}>
           <SegmentedControl aria-label={studioName('seed')} value="0" onValueChange={none}
             items={seeds.values.map(({ id, label }) => ({ value: id, label }))} />
         </FieldRow>
@@ -95,9 +98,9 @@ function Specimen() {
       <Table aria-label={studioName('runs')} columns={[{ least: '4rem' }, { least: '3rem' }, { least: '4rem' }]}
         box={{ className: 'rounded-control border border-shell-divider' }}>
         <thead><tr>
-          <TableHeaderCell scope="col">{studioName('run')}</TableHeaderCell>
-          <TableHeaderCell scope="col">{studioName('seed')}</TableHeaderCell>
-          <TableHeaderCell scope="col">{studioName('learningRate')}</TableHeaderCell>
+          <TableHeaderCell scope="col"><StudioName id="run" /></TableHeaderCell>
+          <TableHeaderCell scope="col"><StudioName id="seed" /></TableHeaderCell>
+          <TableHeaderCell scope="col"><StudioName id="learningRate" /></TableHeaderCell>
         </tr></thead>
         <tbody>{sampleRuns.map(([run, seed, value], index) => (
           <TableRow key={run} selected={index === 0}>
@@ -114,7 +117,7 @@ function Specimen() {
 function HelpRow() {
   const shown = useHelpShown();
   return (
-    <SettingRow label={studioName('help')}>
+    <SettingRow {...studioLabel('help')}>
       <Checkbox aria-label={studioName('help')} checked={shown} onCheckedChange={setHelpShown} />
     </SettingRow>
   );
@@ -153,7 +156,7 @@ function Machines() {
 export function StudioSettings({ project }: { project?: ReactNode }) {
   const sections: SettingsSection[] = [
     {
-      id: 'appearance', title: studioName('appearance'), rows: (
+      id: 'appearance', title: studioName('appearance'), help: 'appearance', rows: (
         <div className="studio-settings-appearance">
           <div className="shell-settings__rows">
             {(Object.keys(appearanceRows) as AppearanceChoice[]).map((choice) => <AppearanceRow key={choice} choice={choice} />)}
@@ -163,9 +166,9 @@ export function StudioSettings({ project }: { project?: ReactNode }) {
         </div>
       ),
     },
-    { id: 'runs', title: studioName('runs'), rows: <div className="shell-settings__rows"><ThresholdRow /></div> },
+    { id: 'runs', title: studioName('runs'), help: 'runs', rows: <div className="shell-settings__rows"><ThresholdRow /></div> },
     {
-      id: 'shortcuts', title: studioName('shortcuts'), rows: (
+      id: 'shortcuts', title: studioName('shortcuts'), help: 'shortcuts', rows: (
         <div className="shell-settings__rows">
           {studioShortcuts().map(({ name, keys }) => (
             <SettingRow key={`${name} ${keys}`} label={name}><kbd className="font-sans text-shell-muted">{keys}</kbd></SettingRow>
@@ -173,7 +176,7 @@ export function StudioSettings({ project }: { project?: ReactNode }) {
         </div>
       ),
     },
-    { id: 'machines', title: studioName('machines'), rows: <div className="shell-settings__rows"><Machines /></div> },
+    { id: 'machines', title: studioName('machines'), help: 'machines', rows: <div className="shell-settings__rows"><Machines /></div> },
     ...project ? [{ id: 'project', title: studioName('thisProject'), rows: <div className="shell-settings__rows">{project}</div> }] : [],
   ];
   return <SettingsPage label={studioName('settings')} searchLabel={studioName('searchSettings')} sections={sections} />;

@@ -64,7 +64,7 @@ function NamedValue({ value }: { value: FamilyValue }) {
 /** A family's Over group: each index in `over` order, then how they combine when there are two or more. */
 export function FamilyOver({ indices, combination }: { indices: readonly FamilyIndex[]; combination?: FieldModel }) {
   const removable = indices.flatMap(({ name, remove }) => remove ? [{ name, remove }] : []);
-  return <Section level="group" name={studioName('over')} bodyClassName="grid gap-1"
+  return <Section level="group" name={studioName('over')} help={'over'} bodyClassName="grid gap-1"
     actions={removable.length > 0 && <IndexMenu of={studioName('over')} items={removable} />}>
     {indices.map(({ name, rule, values }) => {
       if (rule) return <ValueField key={name + JSON.stringify(rule.value ?? rule.text)} model={rule} />;

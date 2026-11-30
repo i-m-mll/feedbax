@@ -110,7 +110,7 @@ function Segment({ segment, origin, duration, step, chosen }: {
   const missing = holdsMissing(name) || undefined;
   return <>
     <span role={selects ? 'button' : undefined} tabIndex={selects ? -1 : undefined}
-      aria-label={ended ? `${text}, ${studioName(ended)}` : text} aria-invalid={missing}
+      aria-label={ended ? `${text}, ${studioName(ended === 'condition' ? 'endCondition' : ended)}` : text} aria-invalid={missing}
       aria-pressed={selects ? chosen : undefined} {...{ [markAttribute]: key }} data-start={start} data-end={end} data-ended={ended}
       className={clsx('absolute inset-y-0 flex min-w-0 items-center overflow-hidden rounded-sm border px-1 text-xs',
         chosen ? 'border-shell-foreground' : 'border-shell-control', dashedFrom === undefined && 'bg-shell-field')}

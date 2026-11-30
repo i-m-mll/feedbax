@@ -6,6 +6,7 @@ import { TextArea } from '@/components/ui/TextField';
 import { shownError } from '@/api/shownErrors';
 import vocabulary from '@/components/activity/vocabulary.json';
 import { saveStudioHelp, studioHelpText, useHelpEditing, useStudioHelp, type HelpId } from './studioHelp';
+import { StudioName } from '@/help/StudioName';
 
 const interfaceHelp: Readonly<Record<string, string>> = vocabulary.help;
 
@@ -70,8 +71,8 @@ export function HelpEditor() {
         }} />
       {reason && <p role="status" className="text-shell-status-failure">{reason}</p>}
       <div className="flex justify-end gap-1">
-        <Button variant="ghost" type="button" onClick={close}>{studioName('cancel')}</Button>
-        <Button type="submit">{studioName('save')}</Button>
+        <Button variant="ghost" type="button" onClick={close}><StudioName id="cancel" /></Button>
+        <Button type="submit"><StudioName id="save" /></Button>
       </div>
     </form>
   </Dialog>;

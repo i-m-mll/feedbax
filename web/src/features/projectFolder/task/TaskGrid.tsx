@@ -19,6 +19,7 @@ import { withAttention } from './attention';
 import {
   sameSelection, type TaskCell, type TaskEpoch, type TaskRepeat, type TaskSelection, type TaskSignal,
 } from './taskModel';
+import { StudioName, studioLabel } from '@/help/StudioName';
 
 /** A refusal of an edit, or nothing once it is made. */
 export type Made = Promise<string | undefined> | void;
@@ -211,9 +212,9 @@ export function TaskGrid({ epochs, repeats, signals, selected, select, edits }: 
     return {
       on: 'cells', of: signal.name,
       items: <>
-        <MenuItem disabled={!merge} onClick={merge}>{studioName('merge')}</MenuItem>
-        <MenuItem disabled={!split} onClick={split}>{studioName('split')}</MenuItem>
-        <MenuCheckboxItem checked={allAbsent} disabled={!toggle} closes onCheckedChange={() => toggle?.()}>{studioName('absent')}</MenuCheckboxItem>
+        <MenuItem disabled={!merge} onClick={merge}><StudioName id="merge" /></MenuItem>
+        <MenuItem disabled={!split} onClick={split}><StudioName id="split" /></MenuItem>
+        <MenuCheckboxItem checked={allAbsent} disabled={!toggle} closes onCheckedChange={() => toggle?.()}><StudioName id="absent" /></MenuCheckboxItem>
       </>,
     };
   };
@@ -226,31 +227,31 @@ export function TaskGrid({ epochs, repeats, signals, selected, select, edits }: 
     return {
       on: 'epoch', of: epoch.name,
       items: <>
-        <MenuItem disabled={chosen.length > 1 || !edits.renameEpoch} onClick={rename}>{studioName('rename')}</MenuItem>
+        <MenuItem disabled={chosen.length > 1 || !edits.renameEpoch} onClick={rename}><StudioName id="rename" /></MenuItem>
         <MenuItem disabled={!edits.addEpoch} onClick={() => setAdding({ kind: 'epoch', at: index(epoch.id) })}>
-          {studioName('insertEpoch')}
+          <StudioName id="insertEpoch" />
         </MenuItem>
-        <MenuItem disabled={!repeat} onClick={repeat}>{studioName('repeat')}</MenuItem>
-        <MenuItem disabled={!remove} onClick={remove}>{studioName('remove')}</MenuItem>
+        <MenuItem disabled={!repeat} onClick={repeat}><StudioName id="repeat" /></MenuItem>
+        <MenuItem disabled={!remove} onClick={remove}><StudioName id="remove" /></MenuItem>
       </>,
     };
   };
   const repeatCommands = (repeat: TaskRepeat): Commands => ({
     on: 'repeat', of: `${epochs[index(repeat.first)]?.name}–${epochs[index(repeat.last)]?.name}`,
     items: <MenuItem disabled={!edits.removeRepeat} onClick={() => settle(repeat.id, edits.removeRepeat?.(repeat.id))}>
-      {studioName('remove')}
+      <StudioName id="remove" />
     </MenuItem>,
   });
   const signalCommands = (signal: TaskSignal, row: number, rename: () => void): Commands => ({
     on: 'signal', of: signal.name,
     items: <>
-      <MenuItem disabled={!edits.renameSignal} onClick={rename}>{studioName('rename')}</MenuItem>
+      <MenuItem disabled={!edits.renameSignal} onClick={rename}><StudioName id="rename" /></MenuItem>
       <MenuItem disabled={row === 0 || !edits.moveSignal}
-        onClick={() => settle(signal.id, edits.moveSignal?.(signal.id, row - 1))}>{studioName('moveEarlier')}</MenuItem>
+        onClick={() => settle(signal.id, edits.moveSignal?.(signal.id, row - 1))}><StudioName id="moveEarlier" /></MenuItem>
       <MenuItem disabled={row === signals.length - 1 || !edits.moveSignal}
-        onClick={() => settle(signal.id, edits.moveSignal?.(signal.id, row + 1))}>{studioName('moveLater')}</MenuItem>
+        onClick={() => settle(signal.id, edits.moveSignal?.(signal.id, row + 1))}><StudioName id="moveLater" /></MenuItem>
       <MenuItem disabled={!edits.removeSignal} onClick={() => settle(signal.id, edits.removeSignal?.(signal.id))}>
-        {studioName('remove')}
+        <StudioName id="remove" />
       </MenuItem>
     </>,
   });
@@ -299,7 +300,7 @@ export function TaskGrid({ epochs, repeats, signals, selected, select, edits }: 
     <tbody>
       <tr>
         <TableMarginCell />
-        <TableRowHeader className="text-shell-muted">{studioName('end')}</TableRowHeader>
+        <TableRowHeader className="text-shell-muted"><StudioName id="end" /></TableRowHeader>
         {withPending(epochs.map((epoch, column) => ({
           first: column, last: column, node: () => {
             const selection = { kind: 'end', id: epoch.id } as const;
@@ -374,7 +375,7 @@ function EpochHeader({ epoch, chosen, menu, commands, refusal, choose, insert, r
           aria-label={studioAccessibleName('rename', epoch.name)} onCommit={edits.renameEpoch ? rename : () => false} />
         {refusal && <FieldProblem reason={refusal} />}
       </span>
-      {insert && <IconButton variant="ghost" size="mark" label={studioName('insertEpoch')} icon={<Plus aria-hidden="true" />}
+      {insert && <IconButton variant="ghost" size="mark" {...studioLabel('insertEpoch')} icon={<Plus aria-hidden="true" />}
         onPointerDown={stop} onClick={insert}
         className={clsx('absolute -left-2.5 top-1/2 z-10 -translate-y-1/2 rounded-full bg-shell-surface', withAttention)} />}
     </TableHeaderCell>} />;

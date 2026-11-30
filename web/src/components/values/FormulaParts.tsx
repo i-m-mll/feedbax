@@ -5,6 +5,7 @@ import { callText, parameterLabel, rootFunctions, withFunction, type CallDraft, 
 import { setPartDraft } from './partDrafts';
 import { usePartMenu } from './partMenu';
 import { ValueField } from './ValueField';
+import { studioLabel } from '@/help/StudioName';
 
 /**
  * A call's parts under its field: its function as a choice among `offered`, and each positional argument as a field.
@@ -35,7 +36,7 @@ export function CallParts({ model, call, offered, kind, menu }: {
   const base = { names: model.names, functions: model.functions, kinds: [], kind: 'value' } as const;
   const parts: FieldModel[] = [
     {
-      ...base, ...menu, id: model.id + '.function', label: studioName('function'), text: null, value: call.function,
+      ...base, ...menu, id: model.id + '.function', ...studioLabel('function'), text: null, value: call.function,
       type: { kind: 'choice', options: offered.map(({ id, label }) => ({ value: id, label })) },
       commit: commit && ((edit: FieldEdit) => {
         const chosen = edit.kind === 'set' && offered.find(({ id }) => id === edit.value);

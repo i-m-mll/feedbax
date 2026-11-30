@@ -17,6 +17,7 @@ import { studioName, studioReason } from './studioVocabulary';
 import { MetricPlots, studioRunHistory } from './StudioTrainMetrics';
 import { PlotTrack, plotHeight, plotWidth, projectSeries } from './studioPlot';
 import { ScrollFade } from '@/components/ui/ScrollFade';
+import { StudioName } from '@/help/StudioName';
 
 const emptyJobs: readonly StudioActivityJob[] = [];
 const emptyEvents: readonly StudioJobEvent[] = [];
@@ -34,7 +35,7 @@ function RunScene({ event, retry }: { event?: StudioJobEvent; retry: () => void 
   const [effector = [], goal = []] = tracks;
   return (
     <section aria-label={studioName('scene')} className="min-w-0 space-y-1">
-      <h4 className="text-xs font-medium">{studioName('scene')}</h4>
+      <h4 className="text-xs font-medium"><StudioName id="scene" /></h4>
       {parsed?.success === false ? (
         <StudioRegion
           state={{
@@ -57,8 +58,8 @@ function RunScene({ event, retry }: { event?: StudioJobEvent; retry: () => void 
             <PlotTrack points={effector} />
           </svg>
           <div className="flex flex-wrap gap-2 text-xs">
-            {effector.length > 0 && <span className="text-shell-foreground">{studioName('effector')}</span>}
-            {goal.length > 0 && <span className="decoration-dashed underline">{studioName('goal')}</span>}
+            {effector.length > 0 && <span className="text-shell-foreground"><StudioName id="effector" /></span>}
+            {goal.length > 0 && <span className="decoration-dashed underline"><StudioName id="goal" /></span>}
           </div>
         </>
       )}
@@ -92,7 +93,7 @@ function RunInspector({ job }: { job: StudioActivityJob }) {
         <RunScene event={data.trajectory} retry={retry} />
       </div>
       <section aria-label={studioName('log')} className="min-w-0 space-y-1">
-        <h4 className="text-xs font-medium">{studioName('log')}</h4>
+        <h4 className="text-xs font-medium"><StudioName id="log" /></h4>
         <ScrollFade className="min-h-9 max-h-32 rounded border border-shell-divider bg-shell-surface p-2">
           <pre className="select-text whitespace-pre-wrap break-words text-xs text-shell-muted">{job.log_tail?.join('\n') ?? data.log}</pre>
         </ScrollFade>

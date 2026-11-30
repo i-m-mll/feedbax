@@ -8,6 +8,8 @@ import type { FieldCommit, FieldModel } from '@/components/values/fieldModel';
 import { fromParamSchema } from '@/components/values/adapters/paramSchema';
 import { rawField, type RawChange } from '@/components/values/adapters/raw';
 import type { Attachment, Component } from './modelGraph';
+import { studioLabel } from '@/help/StudioName';
+import type { HelpId } from '@/help/studioHelp';
 
 /** Writes a raw value at a path under the element; answers with a reason when the edit is refused. */
 export type FieldChange = (path: string[], value: JsonValue) => Promise<string | undefined>;
@@ -61,7 +63,7 @@ export function attachmentFields(item: Attachment, change?: AttachmentChange, pr
     })];
   }
   return [rawField({
-    id: 'operation', label: studioName('operation'), value: operationOf(item) ?? item.operation,
+    id: 'operation', ...studioLabel('operation'), value: operationOf(item) ?? item.operation,
     type: { kind: 'choice', options: operations.map((operation) => ({ value: operation, label: studioName(operation) })) },
     // Operands left out of another operation are the Service's defaults for it.
     change: change && ((operation) => {
@@ -92,6 +94,7 @@ export type SourceValue =
 export interface AttachmentSource {
   readonly id: string;
   readonly label: string;
+  readonly help?: HelpId;
   readonly field: string;
   readonly read: SourceValue;
   readonly set?: (value: SourceValue) => ReturnType<RawChange>;
@@ -141,6 +144,7 @@ export function attachmentSources(item: Attachment, graph: ModelAddress, change?
     return [{
       ...signalSource('initial', studioName('initial'), 'initial_source.value', graph, item.initial_source,
         change && ((initial_source) => change({ ...item, initial_source }))),
+      help: 'initial',
       clear: change && (() => change(unread)),
     }];
   }

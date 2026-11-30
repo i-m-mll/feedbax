@@ -11,6 +11,7 @@ import type {
   ColorEncoding, ContinuousColorScale, DatasetPort, FieldDescriptor, JsonValue, OrdinalColorScale, StoredFigureDocument,
   StoredFigurePanel, StudioAnalyzeFigureValues, StudioFigureColorScaleValues, StudioFigureLayerValues, StoredPointsLayer, StoredRuleLayer, StoredSpanLayer, StoredTrajectoryLayer, VariableBinding,
 } from '@/generated/studioContracts';
+import { StudioName, studioLabel } from '@/help/StudioName';
 
 type Figure = StoredFigureDocument;
 type Layer = Figure['layers'][string];
@@ -32,7 +33,7 @@ const markGlyphs: Record<Layer['mark'], ReactNode> = {
   trajectory: <Spline />,
 };
 const addedMarks: readonly AddedMark[] = ['points', 'rule', 'span', 'trajectory'];
-const axes: readonly FieldOption[] = [{ value: 'x', label: studioName('xAxis') }, { value: 'y', label: studioName('yAxis') }];
+const axes: readonly FieldOption[] = [{ value: 'x', ...studioLabel('xAxis') }, { value: 'y', ...studioLabel('yAxis') }];
 const palettes: Record<ColorScale['kind'], readonly string[]> = {
   continuous: ['viridis', 'cividis', 'plasma', 'turbo'],
   ordinal: ['category10', 'plotly', 'dark24'],
@@ -214,13 +215,13 @@ export function FigureLayers({ figure, values, roles, fields, edit, addLayer, re
       ]}
       onSelectedChange={(ids) => { const id = ids.at(-1); setChosen(id === undefined ? undefined : partOf(id)); }}
       menu={edit ? (node) => removable(partOf(node.id))
-        ? <MenuItem onClick={() => remove(partOf(node.id))}>{studioName('remove')}</MenuItem> : undefined : undefined} />
+        ? <MenuItem onClick={() => remove(partOf(node.id))}><StudioName id="remove" /></MenuItem> : undefined : undefined} />
     {edit && <InspectorAddRow label={studioName('addMark')}>
       {addedMarks.map((mark) => <MenuItem key={mark} glyph={markGlyphs[mark]} onClick={() => void add(mark)}>
-        {studioName(mark)}
+        <StudioName id={mark} />
       </MenuItem>)}
-      <MenuItem glyph={<Palette />} onClick={addScale}>{studioName('colorScale')}</MenuItem>
-      <MenuItem glyph={<Database />} onClick={addRole}>{studioName('dataRole')}</MenuItem>
+      <MenuItem glyph={<Palette />} onClick={addScale}><StudioName id="colorScale" /></MenuItem>
+      <MenuItem glyph={<Database />} onClick={addRole}><StudioName id="dataRole" /></MenuItem>
     </InspectorAddRow>}
     {refusal && <p role="alert">{refusal}</p>}
     {shownFields.length > 0 && <div className="grid min-w-0 gap-1 pt-1">

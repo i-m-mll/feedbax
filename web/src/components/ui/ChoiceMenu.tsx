@@ -1,11 +1,13 @@
 import { appTip } from '@window-shell/browser/tooltip';
 import { useCallback, useState, type ReactNode } from 'react';
 import { Menu, MenuContent, MenuItem } from './Menu';
+import { helpAttributes, type HelpId } from '@/help/studioHelp';
 
 /** An entry of a choice menu: a short label, and a tip saying what choosing it affects. */
 export interface Choice {
   readonly id: string;
   readonly label: string;
+  readonly help?: HelpId;
   readonly tip: string;
 }
 
@@ -50,7 +52,7 @@ export function useChoiceMenu() {
   const menu: ReactNode = asking && <Menu open modal={false} onOpenChange={(open) => { if (!open) asking.answer(undefined); }}>
     <MenuContent anchor={asking.anchor} aria-label={asking.label}>
       {asking.choices.map((choice) => <MenuItem key={choice.id} aria-description={choice.tip} {...appTip(choice.tip, 'right')}
-        onClick={() => asking.answer(choice.id)}>{choice.label}</MenuItem>)}
+        onClick={() => asking.answer(choice.id)}><span {...helpAttributes(choice.help)}>{choice.label}</span></MenuItem>)}
     </MenuContent>
   </Menu>;
   return { ask, menu };

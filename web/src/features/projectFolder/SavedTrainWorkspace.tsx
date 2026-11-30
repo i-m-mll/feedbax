@@ -125,6 +125,7 @@ import type { AxisMenu } from '@/components/pipeline/PipelineRunMarks';
 import { OfferedSets, setAuthoring } from './setAuthoring';
 import { useSceneGeometry } from '@/components/scene/useSceneGeometry';
 import type { SceneTrial, StateValues } from '@/components/scene/trialScene';
+import { StudioName, studioLabel } from '@/help/StudioName';
 
 type EditorSession = ReturnType<typeof bindProjectEditor>;
 /** The Model's own initial state, at which the Scene's geometry tells whether the Model has anything to draw. */
@@ -217,7 +218,7 @@ export default function StudioProjectWorkspace({
   if (!load) return <main aria-busy="true" />;
   if ('error' in load) return (
     <main className="p-4"><p role="alert">{load.error}</p>
-      <Button onClick={() => setRetry((attempt) => attempt + 1)}>{studioName('retry')}</Button>
+      <Button onClick={() => setRetry((attempt) => attempt + 1)}><StudioName id="retry" /></Button>
     </main>
   );
   return <ManagedProjectWindow session={load.session} onNewStep={onNewStep} />;
@@ -2066,7 +2067,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
               }, (reason) => ({ kind: 'projectName', reason }));
             }}>
               <label className="grid gap-1">
-                {studioName('name')}
+                <StudioName id="name" />
                 <TextField data-dialog-autofocus value={rename.name} required
                   invalid={!!projectNameProblem}
                   aria-describedby={projectNameProblem ? projectNameProblemId : undefined}
@@ -2079,7 +2080,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                 ? <div role="alert">{studioReason('nameChangedDuringEdit', studioName('project'))}</div>
                 : projectNameProblem && <div id={projectNameProblemId} role="alert">{projectNameProblem}</div>}
               <Button type="submit" className="justify-self-end" disabled={!!outside || rename.revision !== saved.revision}>
-                {studioName('rename')}
+                <StudioName id="rename" />
               </Button>
             </form>
           </Dialog>}
@@ -2121,7 +2122,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
         failure={failure && <div role="alert" className="flex min-w-0 items-center gap-1">
           <span className="min-w-0 break-words">{failure}</span>
           {!isStudioDefect(failureCause) &&
-            <Button {...commandAttributes(retryCommand)} onClick={retryCommand.run}>{studioName('retry')}</Button>}
+            <Button {...commandAttributes(retryCommand)} onClick={retryCommand.run}><StudioName id="retry" /></Button>}
         </div>}
         problems={<StudioProblems command={problemCommand} count={problemCount} open={!!problemPanel}
           opener={problemPanel?.opener ?? null} onClose={() => setPanel(null)}
@@ -2151,7 +2152,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
           const withProblem = (body: ReactNode) => revealed?.view === view && slot === focusSlot && !fieldReveal
             ? <ProblemDestination reveal={revealed} action={graphRepair && <Button
               disabled={!applies} onClick={removeRefusedVariation}>
-              {studioName('removeVariation')}
+              <StudioName id="removeVariation" />
             </Button>}>{body}</ProblemDestination> : body;
           if (view === 'analysis' || view === 'figures') {
             const detail = analyze[view];
@@ -2330,7 +2331,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                     {objectiveEditor}
                     {trialsEditor && trial.view && <TrialsEditor key={step.id} initial={trialsEditor.rule}
                       domain={trialsEditor.domain} disabled={!applies} refusal={refusedAt('trials')}
-                      count={ownFieldProps && <StudioStepField {...ownFieldProps} anchor={trialCount} label={studioName('count')} />}
+                      count={ownFieldProps && <StudioStepField {...ownFieldProps} anchor={trialCount} {...studioLabel('sampleCount')} />}
                       onSave={(rule) => onCurrentPlan('editEvaluation')('trials', studioName('trials'),
                         { op: 'replace', path: '/base/inline/params/trial_set', value: rule })} />}
                     {authored?.kind === 'evaluate' && ownFields}
@@ -2371,7 +2372,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                 className="flex items-center gap-2">
                 <h3 id={stoppedCheckpointId} className="font-semibold">{checkpointLabel(stoppedSubject.at)}</h3>
                 <Button {...commandAttributes(stoppedNewStep)}
-                  disabled={!stoppedNewStep.enabled} onClick={stoppedNewStep.run}>{studioName('newStep')}</Button>
+                  disabled={!stoppedNewStep.enabled} onClick={stoppedNewStep.run}><StudioName id="newStep" /></Button>
               </section>}
               onReplay={(update) => onCurrentPlan('replay')(update, slot)}
               stepLabel={stepLabel} onShowStep={(id) => selection.select(selectStep(state, id))} />,

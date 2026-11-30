@@ -9,6 +9,7 @@ import { setIn } from '@/components/values/adapters/jsonSchema';
 import { humanizeLabel } from '@/components/values/humanizeLabel';
 import type { PlanView } from '@/features/pipeline/planView';
 import type { JsonValue, Project, ProjectValueEdit, Step, StudioAuthoringCatalog } from '@/generated/studioContracts';
+import { studioLabel } from '@/help/StudioName';
 
 const inline = '/base/inline';
 
@@ -59,7 +60,7 @@ export function SynthesisForm({ step, refusal, mark, onEdit }: {
     return Promise.resolve(undefined);
   });
   return <section aria-label={studioName('definition')} className="grid gap-1">
-    <FieldRow label={studioName('method')} labelId={labelId} below={refusal && <p role="alert">{refusal}</p>}>
+    <FieldRow {...studioLabel('method')} labelId={labelId} below={refusal && <p role="alert">{refusal}</p>}>
       <CatalogPicker aria-labelledby={labelId} className="w-full" entries={methods} value={payload.method}
         disabled={!onEdit} trailing={mark}
         onChoose={(key) => {

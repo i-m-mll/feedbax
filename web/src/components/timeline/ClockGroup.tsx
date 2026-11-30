@@ -8,6 +8,7 @@ import { Slider } from '@/components/ui/Slider';
 import { useNamesEndWithin, usePublishedAxis, type TimeAxisStore } from './timeAxis';
 import { timeText, useTimeUnit } from './timeText';
 import { TrialPicker, type TrialPickerProps } from './TrialPicker';
+import { studioLabel } from '@/help/StudioName';
 
 /**
  * The shown time, in seconds: where it starts (0, the trial's start, or under Mean the earliest time from Align's
@@ -26,7 +27,7 @@ const speedItems = SPEED_OPTIONS.map((option) => ({ value: String(option), label
 function ClockButton({ name, icon: Icon, onClick, pressed, disabled }: {
   name: StudioNameId; icon: LucideIcon; onClick: () => void; pressed?: boolean; disabled?: boolean;
 }) {
-  return <IconButton label={studioName(name)} icon={<Icon aria-hidden="true" />} pressed={pressed} disabled={disabled} onClick={onClick} />;
+  return <IconButton {...studioLabel(name)} icon={<Icon aria-hidden="true" />} pressed={pressed} disabled={disabled} onClick={onClick} />;
 }
 
 /** The replicates a recorded result holds, when it holds more than one: how many, the one read by position, and its pick. */
@@ -101,7 +102,7 @@ export function ClockGroup({ timeline, time, onTimeChange, axis, shelfOpen, onSh
         <ClockButton name="loop" icon={Repeat} onClick={transport.toggleLoop} pressed={transport.looping} />
         <Select items={speedItems} value={String(speed)} onValueChange={(value) => setSpeed(Number(value))}
           aria-label={studioName('playbackSpeed')} className="w-20" />
-        <IconButton label={studioName('shelf')} icon={<PanelBottomOpen aria-hidden="true" />} pressed={shelfOpen}
+        <IconButton {...studioLabel('shelf')} icon={<PanelBottomOpen aria-hidden="true" />} pressed={shelfOpen}
           className="studio-window-control" onClick={() => onShelfChange(!shelfOpen)} />
       </div>
     </div>

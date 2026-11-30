@@ -23,6 +23,7 @@ import { savedRunId } from './projectWindowPlan';
 import { changedSelections, stepSelections, type SelectionProblems } from './selectionEdits';
 import { CheckpointEditor } from './StudioEvaluateAuthoring';
 import { outputChoice, outputChoiceId, type CardOutput } from './AnalyzeReferences';
+import { studioLabel } from '@/help/StudioName';
 
 /** What a gesture on an input asks for: its step selections changed, a document read instead, or nothing bound. */
 export type InputGesture =
@@ -136,7 +137,7 @@ export function InputEditor({ label, role, binding, self, steps, project, docume
   const offered = role.producers.some((entry) => entry.operation_outputs) ? outputs : [];
   const stepGroups: ReferenceGroup[] = [
     ...role.producers.length ? [stepGroup(producers)] : [],
-    ...offered.length ? [{ label: studioName('operations'), choices: offered.map(outputChoice) }] : [],
+    ...offered.length ? [{ ...studioLabel('operations'), choices: offered.map(outputChoice) }] : [],
   ];
   const documentGroups = role.documents.length ? [documentGroup(project, role.documents)]
     .map((group) => ({ ...group, choices: group.choices.filter(({ id }) => id !== absent?.id) })) : [];
@@ -179,7 +180,7 @@ export function InputEditor({ label, role, binding, self, steps, project, docume
     onChange({ kind: 'select', binding: changedSelections(current, { kind: 'replace', index, reference: added(reference) }) });
   };
   const groups = (only: boolean): ReferenceGroup[] => [
-    ...absent ? [{ label: studioName('documents'), choices: [absent] }] : [],
+    ...absent ? [{ ...studioLabel('documents'), choices: [absent] }] : [],
     ...only || !role.gathers ? documentGroups : [],
     ...stepGroups,
   ];

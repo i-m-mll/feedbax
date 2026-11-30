@@ -10,6 +10,7 @@ import {
   Menu, MenuContent, MenuItem, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuSubmenu, MenuTrigger,
 } from '@/components/ui/Menu';
 import { StatusMark } from '@/components/ui/StatusMark';
+import { StudioName, studioLabel } from '@/help/StudioName';
 
 /** What the slot header can do with the document its view shows. An absent command is not offered. */
 export interface DocumentPickerModel {
@@ -122,17 +123,17 @@ export function DocumentPicker({ model, editing, setEditing }: {
       </MenuRadioGroup>
       <MenuSeparator />
       {templates && create
-        ? <MenuSubmenu label={studioName('new')}>
-          <MenuItem onClick={edit(() => create())}>{studioName('blank')}</MenuItem>
+        ? <MenuSubmenu {...studioLabel('new')}>
+          <MenuItem onClick={edit(() => create())}><StudioName id="blank" /></MenuItem>
           {templates.map((template) => <MenuItem key={template.key} onClick={edit(() => create(template.key))}>
             {template.name}{template.python && <PythonMark />}
           </MenuItem>)}
         </MenuSubmenu>
-        : <MenuItem disabled={!create} onClick={edit(create && (() => create()))}>{studioName('new')}</MenuItem>}
-      <MenuItem disabled={!duplicate} onClick={edit(duplicate)}>{studioName('duplicate')}</MenuItem>
-      {load && <MenuItem onClick={() => { void chooseFile().then((file) => { if (file) load(file); }); }}>{studioName('load')}</MenuItem>}
-      <MenuItem disabled={!rename} onClick={startRename}>{studioName('rename')}</MenuItem>
-      {detach && <MenuItem onClick={detach}>{studioName('detach')}</MenuItem>}
+        : <MenuItem disabled={!create} onClick={edit(create && (() => create()))}><StudioName id="new" /></MenuItem>}
+      <MenuItem disabled={!duplicate} onClick={edit(duplicate)}><StudioName id="duplicate" /></MenuItem>
+      {load && <MenuItem onClick={() => { void chooseFile().then((file) => { if (file) load(file); }); }}><StudioName id="load" /></MenuItem>}
+      <MenuItem disabled={!rename} onClick={startRename}><StudioName id="rename" /></MenuItem>
+      {detach && <MenuItem onClick={detach}><StudioName id="detach" /></MenuItem>}
     </MenuContent>
   </Menu>
   {refusal && <span role="alert" className="min-w-0 truncate text-xs text-shell-muted">{refusal}</span>}

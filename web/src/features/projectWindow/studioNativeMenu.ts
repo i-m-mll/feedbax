@@ -8,7 +8,7 @@ const groups = {
   App: ['settings'],
   File: ['rename'],
   Edit: [
-    'undo', 'redo', 'addComponent', 'connectPorts', 'exposeOutput', 'modelSelectAll', 'modelRemove',
+    'undo', 'redo', 'addComponent', 'connectPorts', 'modelSelectAll', 'modelRemove',
     'modelRename', 'modelDuplicate', 'modelGroup', 'modelUngroup', 'modelCopy', 'modelCut', 'modelPaste',
     'flip', 'arrange', 'enter', 'leave', 'addDelay', 'addHold', 'addIntervention', 'addProbe', 'addWaypoint', 'removeWaypoint',
   ],

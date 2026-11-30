@@ -7,6 +7,7 @@ import { readSettings, subscribeSettings, writeSetting } from '@/appearance/appS
 import { studioFormat, studioName } from '@/components/activity/studioVocabulary';
 import { Button } from '@/components/ui/Button';
 import { Dialog } from '@/components/ui/Dialog';
+import { StudioName } from '@/help/StudioName';
 
 const defaultThreshold = 30;
 
@@ -99,8 +100,8 @@ export function useRunRemovalDialog(read: () => Promise<StudioSavedTrainRuns>) {
     <h2 className="font-medium">{title}</h2>
     <p className="text-shell-muted">{studioFormat('removedResultsRemain')}</p>
     <div className="flex justify-end gap-2">
-      <Button onClick={() => asking.answer(false)}>{studioName('cancel')}</Button>
-      <Button variant="primary" data-dialog-autofocus onClick={() => asking.answer(true)}>{studioName('remove')}</Button>
+      <Button onClick={() => asking.answer(false)}><StudioName id="cancel" /></Button>
+      <Button variant="primary" data-dialog-autofocus onClick={() => asking.answer(true)}><StudioName id="remove" /></Button>
     </div>
   </Dialog>;
   return { confirm, dialog };

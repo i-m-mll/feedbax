@@ -5,6 +5,7 @@ import { studioAccessibleName, studioChangeDetail, studioName, studioPlaceName, 
 import type { StudioDefinitionChange, StudioProjectWindowMapProblem, StudioSavedTrainChange } from '@/generated/studioContracts';
 import { commandTip, type StudioCommand } from './studioCommands';
 import { Button, IconButton } from '@/components/ui/Button';
+import { StudioName, studioLabel } from '@/help/StudioName';
 
 /** A reason that names a place: pressed, it reveals the place. Every list of problems and changes draws this row. */
 export function MentionRow({ name, detail, context = [], placeShown = true, refusal, onReveal }: {
@@ -156,8 +157,8 @@ export function StudioProblems({ command, count, open, opener, onOpen, onClose, 
         <section ref={panel} id={id} role="dialog" aria-labelledby={`${id}-title`}
           className="absolute bottom-full right-0 z-50 mb-2 grid w-[34rem] gap-3 overflow-auto rounded-shell-control border border-shell-divider bg-shell-chrome p-4 text-shell-foreground shadow-xl">
           <header className="flex items-center justify-between gap-2">
-            <h2 id={`${id}-title`} className="font-semibold">{studioName('problems')}</h2>
-            <IconButton ref={close} label={studioName('close')} icon={<X aria-hidden="true" />} onClick={closeAndRestore} />
+            <h2 id={`${id}-title`} className="font-semibold"><StudioName id="problems" /></h2>
+            <IconButton ref={close} {...studioLabel('close')} icon={<X aria-hidden="true" />} onClick={closeAndRestore} />
           </header>
           {children}
         </section>
