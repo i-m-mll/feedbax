@@ -6683,15 +6683,6 @@ export type feedbax__contracts__task_structure__RenameMember = {
   "name": string;
 };
 
-export const rolloutRetention = {
-  "title": "Retain",
-  "default": "raw_states",
-  "choices": {
-    "observations": "Outputs",
-    "raw_states": "States"
-  }
-} as const;
-
 export const acausalReportDefaults = {
   "AcausalGraphSpec": {
     "schema_id": "feedbax.spec.acausal_graph",

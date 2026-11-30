@@ -481,6 +481,12 @@ export function sceneContents(view: SceneView): { navigable: boolean; layers: re
   };
 }
 
+/** Whether the Scene draws anything: an element with a place, a track, a mean path or a faint pose. */
+export function sceneDraws(scene: Scene) {
+  return sceneElements(scene).some((element) => elementPoints(element).length > 0 || !!element.possible?.length) ||
+    scene.tracks.some((track) => track.points.length > 0) || scene.means.length > 0 || scene.rest.length > 0;
+}
+
 /** The strip's tools, of which the one in use is pressed. */
 export function SceneTools({ tool, commands }: { tool: SceneTool; commands: Readonly<Record<SceneTool, StudioCommand>> }) {
   const icons = { select: <MousePointer2 />, relate: <Spline /> } satisfies Record<SceneTool, unknown>;
@@ -653,10 +659,10 @@ export function SceneElementInspector({ scene, selected }: { scene: Scene; selec
   if (!element) return null;
   return (
     <Inspector name={element.name}>
-      {'values' in element && element.values.map((value) => <ValueField key={value.label} model={rawField({
+      {'values' in element ? element.values.map((value) => <ValueField key={value.label} model={rawField({
         id: `${element.key}/${value.label}`, label: value.label, type: { kind: 'readOnly' }, unit: studioUnit('meter'),
         value: value.point.map((coordinate) => coordinateFormat.format(coordinate)).join(', '),
-      })} />)}
+      })} />) : !element.elements.length && element.problem && <p className="min-w-0 break-words">{element.problem}</p>}
     </Inspector>
   );
 }
