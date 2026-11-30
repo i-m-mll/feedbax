@@ -49,22 +49,22 @@ def _model(*, noise=True, multiplicative=False):
                             pos_slice=[0, 1], vel_slice=[1, 1], discretization="euler"),
     }
     all_wires = {
-        "command": _wire("inputs.force", "drive.a"),
-        "square-a": _wire("drive.output", "nonlinear.a"),
-        "square-b": _wire("drive.output", "nonlinear.b"),
+        "command": _wire("inputs.force", "drive.in_0"),
+        "square-a": _wire("drive.output", "nonlinear.in_0"),
+        "square-b": _wire("drive.output", "nonlinear.in_1"),
         "advance": _wire("nonlinear.output", "plant.force"),
         "response": _wire("nonlinear.output", "outputs.response"),
         "applied": _wire("drive.output", "outputs.applied"),
     }
     if noise:
-        components["draw"] = _component("Noise", "Disturbance", std=.25)
-        all_wires["noise"] = _wire("draw.output", "drive.b")
+        components["draw"] = _component("RandomSample", "Disturbance", sd=.25)
+        all_wires["noise"] = _wire("draw.output", "drive.in_1")
     if multiplicative:
         components["modulation"] = _component("Multiply", "Signal dependent disturbance")
         all_wires.update({
-            "noise": _wire("draw.output", "modulation.b"),
-            "modulate": _wire("inputs.force", "modulation.a"),
-            "disturbance": _wire("modulation.output", "drive.b"),
+            "noise": _wire("draw.output", "modulation.in_1"),
+            "modulate": _wire("inputs.force", "modulation.in_0"),
+            "disturbance": _wire("modulation.output", "drive.in_1"),
         })
     return StoredModelDocument.model_validate({
         "step_seconds": "125 ms",
@@ -218,11 +218,11 @@ def _measure_gain_memory(width, steps):
     interior["components"]["plant"]["fields"].update(
         A=(-4 * np.eye(width)).tolist(), B=np.full((width, 1), 8.).tolist(), initial_state=[.2] * width,
     )
-    interior["components"]["measurement-noise"] = _component("Noise", "Measurement noise", shape=[width])
+    interior["components"]["measurement-noise"] = _component("RandomSample", "Measurement noise", shape=[width])
     interior["components"]["measurement"] = _component("Multiply", "Noisy measurement")
     interior["wires"].update({
-        "measure": _wire("plant.state", "measurement.a"),
-        "measure-noise": _wire("measurement-noise.output", "measurement.b"),
+        "measure": _wire("plant.state", "measurement.in_0"),
+        "measure-noise": _wire("measurement-noise.output", "measurement.in_1"),
         "response": _wire("measurement.output", "outputs.response"),
     })
     model["ports"]["outputs"]["response"]["type"]["shape"] = [width]

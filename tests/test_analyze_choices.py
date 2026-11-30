@@ -165,7 +165,7 @@ def test_blank_linearizations_offer_authored_signals_and_only_openable_wires(hos
         assert labels(operation, "inputs", _DRIVE) == ["Force"]
         assert labels(operation, "outputs", _RESPONSE) == ["Response"]
         assert choices[operation]["openings"]["kind"] == "model_wires"
-        assert labels(operation, "openings", command) == ["Inputs · Force → Command · Operand A"]
+        assert labels(operation, "openings", command) == ["Inputs · Force → Command · Operand 1"]
         assert not labels(operation, "openings", boundary)
     for operation in ("gain", "trajectory"):
         assert labels(operation, "hold", _MODULATION) == ["Signal dependent disturbance · Output"]
