@@ -122,7 +122,7 @@ def _shift_delivery(installed_site, tmp_path, declaration=None):
     """An Analyze delivery of the installed operation over a stored source series, and how to run its worker."""
     store = ImmutableArtifactBlobProvider(tmp_path / "store")
     dataset = Dataset.from_arrays(
-        {"value": Variable(np.array([2, 4]), ("step",))}, schema_id="fixture.series.v1",
+        {"value": Variable(np.array([2.0, 4.0]), ("step",))}, schema_id="fixture.series.v1",
     )
     source = publish_dataset(store, dataset)
     producer = store_request(store, encode_request(AnalysisRequestSpec(analysis_type="fixture.source"), {}))

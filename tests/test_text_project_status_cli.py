@@ -263,8 +263,10 @@ def test_status_displays_failed_element_with_valid_siblings(tmp_path, monkeypatc
     assert step.status_counts == {"cannot_run": 1}
     assert any(
         (problem.place, problem.document_path)
-        == (StudioAnalysisPlace(part="analysis", element="bad", name="Saved comparison"),
-            "payload.layers.bounds.style.band_alpha")
+        == (StudioAnalysisPlace(
+            part="analysis", element="bad", name="Saved comparison",
+            field="/figure/layers/bounds/style/band_alpha",
+        ), "payload.layers.bounds.style.band_alpha")
         for problem in mounted.problems
     )
     assert any(element.name == "profile" and element.status == "waiting" for element in mounted.analysis_elements)
