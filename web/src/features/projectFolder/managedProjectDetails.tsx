@@ -369,7 +369,8 @@ export function useManagedProjectDetails(input: DetailInputs): Record<DetailName
       ? { address: revealedMember.address, reason: reveal!.problem?.detail ?? reveal!.reason } : undefined,
     problems: input.modelProblems?.flatMap((item) => {
       const member = placeMember(item.place);
-      return member && member.document === storedId ? [{ address: member.address, reason: item.detail }] : [];
+      return member && member.document === storedId
+        ? [{ address: member.address, reason: item.detail, ...item.package != null && { package: item.package } }] : [];
     }),
     path: input.modelPath && input.modelPath.document === storedId ? input.modelPath.path : rootModelPath,
     setPath: (path, document = storedId) => { if (document) input.setModelPath(document, path); },
