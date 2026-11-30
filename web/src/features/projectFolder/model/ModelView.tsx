@@ -1,7 +1,7 @@
 import { holdsMissing, joinText, plainText, referentName, Shown, type ShownText } from '@/components/ui/ShownText';
 import { useQueries, useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { MarkerType, type OnConnectStart } from '@xyflow/react';
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { useStore } from 'zustand';
 import { componentsQuery } from '@/api/components';
 import {
@@ -10,7 +10,7 @@ import {
 import { ApiRequestError, isRefusal } from '@/api/request';
 import { shownError } from '@/api/shownErrors';
 import { StudioRegion, studioReadState } from '@/components/activity/StudioRegion';
-import { evaluateOrigin, studioAccessibleName, studioFormat, studioName, studioReason } from '@/components/activity/studioVocabulary';
+import { evaluateOrigin, studioAccessibleName, studioFormat, studioFormatParts, studioName, studioReason } from '@/components/activity/studioVocabulary';
 import { baseChain, baseOf, documentPayload } from '../documentPayload';
 import { labelOf } from '../memberLabels';
 import { canonicalJsonV2 } from '@/utils/canonicalJsonV2';
@@ -85,10 +85,10 @@ type Props = {
   /** Whether the Model's topology can be edited; an edit made while the workspace saves or loads runs when it settles. */
   topologyApplies: boolean;
   /**
-   * Set when the Model is not the shown step's to edit, which the view's header then says of what it cannot edit:
-   * `editedIn` names the step whose Model it is, when one is.
+   * Set when the Model's structure cannot be edited from the selection, which the view's header then says of what it
+   * cannot edit: `editedIn` names the step whose Model it is, when one is, and selects it.
    */
-  readOnly?: { editedIn?: string };
+  readOnly?: { editedIn?: { label: string; select(): void } };
   /** Whether the Model's fields can be edited; an edit made while the workspace saves runs when it settles. */
   fieldEditable: boolean;
   fieldChosenSteps?: ReadonlySet<string>;
@@ -1774,7 +1774,10 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
       </nav>}
       {readOnly && !editTopology && <span className="min-w-0 truncate text-sm text-shell-muted" data-model-read-only>
         {readOnly.editedIn
-          ? studioFormat(canEditField ? 'structureReadOnlyIn' : 'readOnlyIn', { step: readOnly.editedIn })
+          ? studioFormatParts(canEditField ? 'structureReadOnlyIn' : 'readOnlyIn', {
+            step: <Button variant="bare" size="content" className="hover:underline" data-model-edited-in
+              onClick={readOnly.editedIn.select}>{readOnly.editedIn.label}</Button>,
+          }).map((part, index) => <Fragment key={index}>{part}</Fragment>)
           : studioFormat(canEditField ? 'structureReadOnly' : 'readOnly')}
       </span>}
     </>,

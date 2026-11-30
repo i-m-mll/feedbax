@@ -40,7 +40,7 @@ import { FieldRow } from '@/components/ui/FieldRow';
 import { labelOf, nameIn, shownDocuments, variantNames, type ShownDocuments, type VariantNames } from './memberLabels';
 import { Shown, type TextPart } from '@/components/ui/ShownText';
 import {
-  emptyPipelineSelection, selectRun, selectStep, selectSweepValue, selectedRuns, type MapWire, type PipelineSelection, type PipelineSelectionState,
+  coversStep, emptyPipelineSelection, selectRun, selectStep, selectSweepValue, selectedRuns, type MapWire, type PipelineSelection, type PipelineSelectionState,
 } from '@/features/pipeline/selection';
 import { ProjectWindow, type SlotPinning } from '@/features/projectWindow/ProjectWindow';
 import { ProjectSettingRows } from '@/features/projectWindow/StudioSettings';
@@ -434,9 +434,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     setWindowState((current) => current.focus?.stepId === focusStep && current.focus?.runId === focusRun ? current
       : { ...current, focus: focusStep === undefined || focusRun === undefined ? undefined : { stepId: focusStep, runId: focusRun } });
   }, [focusStep, focusRun, selection.edited, setWindowState]);
-  /** The step is selected whole: alone, or as the reader of a selected wire, whose editors write its definition. */
-  const singleStep = state.selection?.kind === 'steps' && state.selection.stepIds.length === 1 && state.selection.stepIds[0] === step?.id
-    || !state.selection && !!step && state.wire?.reader === step.id;
+  /** The step is selected whole: alone, by all of its runs, or as the reader of a selected wire, whose editors write its definition. */
+  const singleStep = !!step && (coversStep(step, state.selection) || !state.selection && state.wire?.reader === step.id);
   const wholeStep = singleStep && primaryVariant;
   /** The selected values as an edit names them; the runs an optional axis keeps are named by row. */
   const valueTerms = state.selection?.kind === 'values' && !state.selection.terms.some(({ valueIds }) => valueIds.includes(unvalued))
@@ -765,8 +764,9 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     (!problem.row || !namedRun || problem.step !== step?.id || problem.row === namedRun.row))
     .map((problem) => problem.package != null ? { ...problem, detail: packageReason(problem.package) } : problem);
   const axis = trialSelection && valueTerms?.length === 1 ? valueTerms[0] : undefined;
-  const trialScope = trialSelection && (state.selection?.kind === 'steps'
-    ? singleStep ? (primaryVariant ? { kind: 'step' } as const : { kind: 'variant', variant: namedRun.variant } as const) : undefined
+  const trialScope = trialSelection && (singleStep
+    ? primaryVariant ? { kind: 'step' } as const : { kind: 'variant', variant: namedRun.variant } as const
+    : state.selection?.kind === 'steps' ? undefined
     : axis?.valueIds.length === 1 ? { kind: 'axis_value', axis: axis.sweepId, value: axis.valueIds[0] } as const
       : selectedDefinitionRows.length ? { kind: 'rows', rows: selectedDefinitionRows.map(({ key }) => key.row) } as const
         : undefined);
@@ -866,7 +866,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       { kind: 'structure', changes: [{ op: 'set_variable_marker', id: variable, marker }] })),
   } : undefined, [trial.commit, taskDocument]);
   const detailInputs = {
-    editor, step, planSteps: plan.steps, stepId: step?.id ?? null, focus: state.focus, selection: state.selection, relate, marking,
+    editor, step, planSteps: plan.steps, stepId: step?.id ?? null, focus: state.focus, selection: state.selection, wholeStep: singleStep, relate, marking,
+    selectStep: (id: string) => selection.select(selectStep(latestState.current, id)),
     variantId: variant, evaluation: selectedEvaluation, sceneTrial: trialClock.scene, checkpoints: evaluationReplay.checkpoints,
     namedRun, documentScopes, planCurrent: plans.current, elements, trial: trial.view, valueEditing: !!selectedValue, evaluateScope: evaluateScope || undefined, stored, modelProblems, selectedSweepValues, confirmRunRemoval: runRemoval.confirm, askStore,
     drawerSections,
@@ -881,7 +882,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       });
       if (owner?.step) setPanel({ kind: 'problems', scope: { step: owner.step, variant, element }, opener });
     },
-    fieldRows: state.selection && state.selection.kind !== 'steps' ? selectedDefinitionRows.map(({ key }) => key.row) : undefined,
+    fieldRows: state.selection && !singleStep && state.selection.kind !== 'steps' ? selectedDefinitionRows.map(({ key }) => key.row) : undefined,
     fieldAxes: valueTerms && Object.fromEntries(valueTerms.map(({ sweepId, valueIds }) => [sweepId, [...valueIds]])),
     sourceNaming: { exceptions: exceptionMention },
   };
@@ -895,7 +896,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     const subject = held[slot];
     if (!subject.step && loaded) {
       return {
-        ...detailInputs, focus: null, selection: null, namedRun: undefined, documentScopes: { graph: undefined, task: undefined },
+        ...detailInputs, focus: null, selection: null, wholeStep: false, namedRun: undefined, documentScopes: { graph: undefined, task: undefined },
         valueEditing: false, evaluateScope: undefined, stored: loaded.model, modelProblems: [],
         selectedSweepValues: new Map<string, Set<string>>(), fieldRows: undefined, fieldAxes: undefined,
       };
@@ -905,7 +906,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     }
     const clocked = slot === clockSlot;
     return {
-      ...detailInputs, step: subject.step, stepId: subject.step.id, focus: null, selection: null, evaluation: subject.evaluation, relate: undefined, marking: undefined,
+      ...detailInputs, step: subject.step, stepId: subject.step.id, focus: null, selection: null, wholeStep: false, evaluation: subject.evaluation, relate: undefined, marking: undefined,
       sceneTrial: clocked ? trialClock.scene : restTrial, checkpoints: clocked ? evaluationReplay.checkpoints : undefined,
       namedRun: undefined, documentScopes: { graph: undefined, task: undefined }, valueEditing: false, evaluateScope: undefined,
       stored: subject.stored, modelProblems: [], selectedSweepValues: new Map<string, Set<string>>(), fieldRows: undefined,
