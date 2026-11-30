@@ -10,6 +10,7 @@ from abc import abstractmethod
 import dataclasses
 from operator import attrgetter
 from collections.abc import Callable, Mapping
+from types import MappingProxyType
 from copy import copy
 from typing import ClassVar, Literal, NamedTuple, Optional, Self
 
@@ -42,6 +43,36 @@ from feedbax.runtime.selectors import Selection, select
 _NESTED_CYCLE_NODE = "__nested__"
 _MISSING_RESET_INPUT = object()
 _ResetInputLookup = Callable[[str], PyTree]
+
+
+class InitialOrderError(ValueError):
+    """Delay Initials that cannot be evaluated at trial start.
+
+    ``delays`` holds the ``(composites, model_wire_id, model_delay_id)`` of each Delay involved, the first being
+    the one whose Initial source takes the Problem.
+    """
+
+    def __init__(self, message: str, delays: tuple[tuple[tuple[str, ...], str, str], ...]):
+        super().__init__(message)
+        self.delays = delays
+
+    def within(self, composite: str) -> "InitialOrderError":
+        """The same refusal, raised from the graph that holds ``composite``."""
+        return InitialOrderError(str(self), tuple(((composite, *scope), wire, delay) for scope, wire, delay in self.delays))
+
+
+def _delay_identity(wire: "Wire") -> tuple[tuple[str, ...], str, str] | None:
+    initializer = wire.recurrent_initializer or {}
+    if "model_delay_id" in initializer:
+        return (), initializer["model_wire_id"], initializer["model_delay_id"]
+    return None
+
+
+def _delay_name(wire: "Wire") -> str:
+    identity = _delay_identity(wire)
+    if identity is not None:
+        return f"Delay {identity[2]!r} on wire {identity[1]!r}"
+    return f"recurrent edge {wire.source_node}.{wire.source_port} -> {wire.target_node}.{wire.target_port}"
 
 
 def _nested_cycle_key(node_name: str) -> tuple[str, str]:
@@ -526,6 +557,7 @@ class Graph(GraphNode):
                 f"Wire {wire.source_node}.{wire.source_port} -> "
                 f"{wire.target_node}.{wire.target_port} recurrent_initializer kind 'node-output'"
             ),
+            reads_initials=True,
         )
 
     def _initializer_upstream_nodes(
@@ -534,7 +566,13 @@ class Graph(GraphNode):
         target: Wire,
         *,
         description: str,
+        reads_initials: bool = False,
     ) -> set[str]:
+        """The nodes the source reads at trial start.
+
+        With ``reads_initials``, a recurrent edge is read at its own first value and ends the walk;
+        otherwise reaching one is refused.
+        """
         source_node, source_port = source
         incoming = self._incoming_wires_by_target_node()
         upstream: set[str] = set()
@@ -553,6 +591,8 @@ class Graph(GraphNode):
             visiting.add(node_name)
             for incoming_wire in incoming.get(node_name, []):
                 if incoming_wire.temporality == "recurrent":
+                    if reads_initials:
+                        continue
                     raise ValueError(
                         f"{description} source {source_node}.{source_port} depends on recurrent edge "
                         f"{incoming_wire.source_node}.{incoming_wire.source_port} -> "
@@ -637,6 +677,47 @@ class Graph(GraphNode):
             initializer = wire.recurrent_initializer
             if wire.temporality == "recurrent" and initializer is not None:
                 self._node_output_initializer_upstream_nodes(wire)
+        self._initial_order()
+
+    def _initial_dependencies(self, wire: Wire) -> tuple[Wire, ...]:
+        """The recurrent edges whose first values the wire's Initial source reads."""
+        if self._node_output_initializer_source(wire) is None:
+            return ()
+        upstream = self._node_output_initializer_upstream_nodes(wire)
+        return tuple(edge for edge in self._cycle_wires if edge.target_node in upstream)
+
+    def _initial_order(self) -> tuple[Wire, ...]:
+        """The recurrent edges, each wire-sourced Initial after the Initials it reads.
+
+        Raises:
+            InitialOrderError: If Initials read each other's first values.
+        """
+        order: list[Wire] = []
+        done: set[tuple[str, str]] = set()
+        visiting: list[Wire] = []
+
+        def visit(wire: Wire) -> None:
+            target = (wire.target_node, wire.target_port)
+            if target in done:
+                return
+            keys = [(edge.target_node, edge.target_port) for edge in visiting]
+            if target in keys:
+                cycle = visiting[keys.index(target):]
+                names = ", ".join(_delay_name(edge) for edge in cycle)
+                raise InitialOrderError(
+                    f"The Initials of {names} read each other's first values",
+                    tuple(identity for edge in cycle if (identity := _delay_identity(edge)) is not None),
+                )
+            visiting.append(wire)
+            for dependency in self._initial_dependencies(wire):
+                visit(dependency)
+            visiting.pop()
+            done.add(target)
+            order.append(wire)
+
+        for wire in self._cycle_wires:
+            visit(wire)
+        return tuple(order)
 
     def get_node(self, path: str | tuple[str, ...]) -> Component:
         """Return a named graph node by dotted graph-node path.
@@ -1470,7 +1551,19 @@ class Graph(GraphNode):
             if node.state_view(state) is not None
         }
 
-        for wire in cycle_wires:
+        def seeds(wire: Wire) -> dict[tuple[str, str], PyTree]:
+            values = {}
+            for edge in self._initial_dependencies(wire):
+                edge_key = (edge.target_node, edge.target_port)
+                if edge_key not in init_values:
+                    raise InitialOrderError(
+                        f"The Initial of {_delay_name(wire)} reads {_delay_name(edge)}, which has no initial value",
+                        tuple(identity for item in (wire, edge) if (identity := _delay_identity(item)) is not None),
+                    )
+                values[edge_key] = _cycle_sample(edge, init_values[edge_key])
+            return values
+
+        for wire in self._initial_order():
             target_key = (wire.target_node, wire.target_port)
             if target_key in init_values:
                 continue
@@ -1487,7 +1580,9 @@ class Graph(GraphNode):
                         raise ValueError(f"{wire} reset output {end.component}.{end.port} is unavailable")
                     init_values[target_key] = layout.seeded(outputs[end.port])
                 elif delay.reset_evaluate is not None:
-                    value = self._evaluate_node_output_initializer(wire, input_value=model_sample, state=state, key=key)
+                    value = self._evaluate_node_output_initializer(
+                        wire, input_value=model_sample, state=state, key=key, seeds=seeds(wire), reset_values=reset_values,
+                    )
                     init_values[target_key] = layout.seeded(value)
                 elif delay.reset_value is not None:
                     if delay.reset_value not in reset_values:
@@ -1516,6 +1611,8 @@ class Graph(GraphNode):
                     input_value=input_value,
                     state=state,
                     key=key,
+                    seeds=seeds(wire),
+                    reset_values=reset_values,
                 )
                 if metadata_value is not None:
                     init_values[target_key] = metadata_value
@@ -1539,6 +1636,8 @@ class Graph(GraphNode):
                 input_value=input_value,
                 state=state,
                 key=key,
+                seeds=seeds(wire),
+                reset_values=reset_values,
             )
             if metadata_value is not None:
                 init_values[target_key] = metadata_value
@@ -1622,6 +1721,8 @@ class Graph(GraphNode):
         input_value: _ResetInputLookup | None = None,
         state: State | None = None,
         key: PRNGKeyArray | None = None,
+        seeds: Mapping[tuple[str, str], PyTree] = MappingProxyType({}),
+        reset_values: Mapping[str, PyTree] = MappingProxyType({}),
     ) -> PyTree | None:
         initializer = wire.recurrent_initializer
         if initializer is None:
@@ -1689,6 +1790,8 @@ class Graph(GraphNode):
                 input_value=input_value or (lambda name: _MISSING_RESET_INPUT),
                 state=state,
                 key=key,
+                seeds=seeds,
+                reset_values=reset_values,
             )
         raise ValueError(
             f"Wire {wire.source_node}.{wire.source_port} -> "
@@ -1703,6 +1806,8 @@ class Graph(GraphNode):
         input_value: _ResetInputLookup,
         state: State,
         key: PRNGKeyArray | None,
+        seeds: Mapping[tuple[str, str], PyTree] = MappingProxyType({}),
+        reset_values: Mapping[str, PyTree] = MappingProxyType({}),
     ) -> PyTree:
         source = self._node_output_initializer_source(wire)
         if source is None:
@@ -1718,6 +1823,8 @@ class Graph(GraphNode):
             state,
             key=key,
             description=f"{description} could not evaluate source {source_node}.{source_port}",
+            seeds=seeds,
+            reset_values=reset_values,
         )
         if source not in outputs:
             raise ValueError(f"{description} did not produce source {source_node}.{source_port}")
@@ -1731,8 +1838,15 @@ class Graph(GraphNode):
         *,
         key: PRNGKeyArray | None,
         description: str,
+        seeds: Mapping[tuple[str, str], PyTree] = MappingProxyType({}),
+        reset_values: Mapping[str, PyTree] = MappingProxyType({}),
     ) -> dict[tuple[str, str], PyTree]:
-        port_values: dict[tuple[str, str], PyTree] = {}
+        """Evaluate ``upstream_nodes`` once at trial start.
+
+        ``seeds`` gives the first value each recurrent edge into these nodes carries. A recurrent subgraph
+        among them steps once from its own initial carry.
+        """
+        port_values: dict[tuple[str, str], PyTree] = dict(seeds)
         for name, (node, port) in self.input_bindings.items():
             if node in upstream_nodes:
                 value = input_value(name)
@@ -1769,9 +1883,17 @@ class Graph(GraphNode):
                 if (node_name, port_name) in port_values
             }
             if isinstance(node, Graph):
+                carry = None
+                if node._needs_iteration:
+                    lookup = lambda port, values=node_inputs: values.get(port, _MISSING_RESET_INPUT)
+                    carry = node._get_initial_cycle_values(
+                        eval_state, input_value=lookup, model_sample=lookup, reset_values=reset_values,
+                        key=reset_key(node_key),
+                    )
                 node_outputs, eval_state, _, _ = node._transition(
                     node_inputs,
                     eval_state,
+                    carry,
                     key=node_key,
                     t=0,
                     rollout_step_hook=None,
