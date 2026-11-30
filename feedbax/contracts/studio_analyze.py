@@ -150,6 +150,27 @@ class StudioFigurePort(StrictModel):
     line_dash: list[StudioChoice]
     group: list[StudioChoice]
     selection: list[StudioCoordinateChoice]
+    index_selection: list[StudioChoice]
+    """Coordinates that can also be selected by a zero-based position."""
+
+
+class StudioFigureBindingName(StrictModel):
+    kind: Literal["named"]
+    label: NonemptyText
+
+
+class StudioFigureBindingAtRun(StrictModel):
+    kind: Literal["at_run"]
+
+
+class StudioFigureBindingProblem(StrictModel):
+    kind: Literal["problem"]
+    detail: NonemptyText
+
+
+type StudioFigureBinding = Annotated[
+    StudioFigureBindingName | StudioFigureBindingAtRun | StudioFigureBindingProblem, Field(discriminator="kind"),
+]
 
 
 class StudioValueChoices(StrictModel):
@@ -217,6 +238,8 @@ class StudioAnalyzeAuthoring(StrictModel):
     """Figure authoring projections of the Analyze step's bound dataset inputs."""
     figure_outputs: dict[ProjectName, dict[ProjectName, StudioFigurePort]] = Field(default_factory=dict)
     """Figure authoring projections of the Analyze step's operation outputs, by element and product."""
+    figure_bindings: dict[ProjectName, dict[Pointer, StudioFigureBinding]] = Field(default_factory=dict)
+    """The status of each stored binding, by figure and pointer relative to its figure document."""
     created_layer: StoredMemberKey | None = Field(default=None, exclude_if=lambda key: key is None)
     changed: list[Pointer] = Field(default_factory=list)
     """The pointers at which the document's composed content differs from its base's."""

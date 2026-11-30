@@ -4999,6 +4999,7 @@ export type StudioAnalyzeAuthoring = {
   "figure_roles"?: Record<string, Record<string, string>>;
   "figure_inputs"?: Record<string, StudioFigurePort>;
   "figure_outputs"?: Record<string, Record<string, StudioFigurePort>>;
+  "figure_bindings"?: Record<string, Record<string, StudioFigureBinding>>;
   "created_layer"?: StoredMemberKey | null;
   "changed"?: Array<Pointer>;
   "files"?: Array<StudioProjectFilePatch>;
@@ -5405,6 +5406,22 @@ export type StudioFieldSite = {
   "name_paths"?: Record<string, Array<string>>;
 };
 
+export type StudioFigureBinding = StudioFigureBindingName | StudioFigureBindingAtRun | StudioFigureBindingProblem;
+
+export type StudioFigureBindingAtRun = {
+  "kind": "at_run";
+};
+
+export type StudioFigureBindingName = {
+  "kind": "named";
+  "label": string;
+};
+
+export type StudioFigureBindingProblem = {
+  "kind": "problem";
+  "detail": string;
+};
+
 export type StudioFigureColorScaleValues = {
   "legend": boolean;
   "palette": "viridis" | "cividis" | "plasma" | "turbo" | "category10" | "plotly" | "dark24";
@@ -5424,6 +5441,7 @@ export type StudioFigurePort = {
   "line_dash": Array<StudioChoice>;
   "group": Array<StudioChoice>;
   "selection": Array<StudioCoordinateChoice>;
+  "index_selection": Array<StudioChoice>;
 };
 
 export type StudioFigureRole = {
@@ -15068,6 +15086,7 @@ export const StudioAnalyzeAuthoringSchema: z.ZodType<StudioAnalyzeAuthoring> = z
     "figure_roles": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(NameSchema, z.string().min(1))).optional(),
     "figure_inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioFigurePortSchema).optional(),
     "figure_outputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioFigurePortSchema)).optional(),
+    "figure_bindings": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(PointerSchema, StudioFigureBindingSchema)).optional(),
     "created_layer": z.union([StoredMemberKeySchema, z.null()]).optional(),
     "changed": z.array(PointerSchema).optional(),
     "files": z.array(StudioProjectFilePatchSchema).optional(),
@@ -15601,6 +15620,30 @@ export const StudioFieldSiteSchema: z.ZodType<StudioFieldSite> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<StudioFieldSite>;
 
+export const StudioFigureBindingSchema: z.ZodType<StudioFigureBinding> = z.lazy(() =>
+  z.union([StudioFigureBindingNameSchema, StudioFigureBindingAtRunSchema, StudioFigureBindingProblemSchema])
+) as unknown as z.ZodType<StudioFigureBinding>;
+
+export const StudioFigureBindingAtRunSchema: z.ZodType<StudioFigureBindingAtRun> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("at_run"),
+  }).strict()
+) as unknown as z.ZodType<StudioFigureBindingAtRun>;
+
+export const StudioFigureBindingNameSchema: z.ZodType<StudioFigureBindingName> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("named"),
+    "label": z.string().min(1),
+  }).strict()
+) as unknown as z.ZodType<StudioFigureBindingName>;
+
+export const StudioFigureBindingProblemSchema: z.ZodType<StudioFigureBindingProblem> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("problem"),
+    "detail": z.string().min(1),
+  }).strict()
+) as unknown as z.ZodType<StudioFigureBindingProblem>;
+
 export const StudioFigureColorScaleValuesSchema: z.ZodType<StudioFigureColorScaleValues> = z.lazy(() =>
   z.object({
     "legend": z.boolean(),
@@ -15625,6 +15668,7 @@ export const StudioFigurePortSchema: z.ZodType<StudioFigurePort> = z.lazy(() =>
     "line_dash": z.array(StudioChoiceSchema),
     "group": z.array(StudioChoiceSchema),
     "selection": z.array(StudioCoordinateChoiceSchema),
+    "index_selection": z.array(StudioChoiceSchema),
   }).strict()
 ) as unknown as z.ZodType<StudioFigurePort>;
 
