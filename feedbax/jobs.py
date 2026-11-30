@@ -351,6 +351,8 @@ class PlanJobReader:
     ) -> PlanJobAttempts:
         """Read saved Plan attempts and authenticate any selected stopped checkpoints."""
         manifest_root = str(store)
+        provider = ImmutableArtifactBlobProvider(store)
+        store_id = provider.read_store_id()
         key = plan_ref_key(project, manifest_root)
         include_producers = any(request.startswith("evaluate:") for request in requests)
         try:
@@ -359,6 +361,7 @@ class PlanJobReader:
                 checkpoint_progress_root=manifest_root if include_producers else None,
                 checkpoint_admission=(manifest_root, sorted(requests)),
                 attempt_addresses=(manifest_root, sorted(addresses)) if addresses else None,
+                live_store_id=store_id,
             )
         except HostError as error:
             if not isinstance(error.__cause__, (FileNotFoundError, ConnectionRefusedError)):
@@ -376,6 +379,7 @@ class PlanJobReader:
         by_id = {
             job["id"]: job for job in cast(list[dict[str, Any]], snapshot["jobs"])
             if job["data"].get("manifest_root") == manifest_root
+            or (store_id is not None and job.get("store_id") == store_id and job["state"] in _LIVE_STATES)
         }
         catalogs = {
             request: tuple(by_id[anchor]["launch"]["payload"].get("checkpoint_catalog", ()))
@@ -383,7 +387,7 @@ class PlanJobReader:
         }
         from feedbax.persistence.effective_success import SuccessView
 
-        success_view = SuccessView(ImmutableArtifactBlobProvider(store))
+        success_view = SuccessView(provider)
         observer = (
             self._validity_observer(project_root)
             if project_root is not None and self._validity_registries is not None else None
@@ -962,13 +966,19 @@ class JobService(PlanJobReader):
 
     def _product_anchor(
         self, project: str, store: ImmutableArtifactBlobProvider, request: RequestId, candidate: AdmissionItem | None,
+        *, include_success: bool = True,
     ) -> str | None:
         if candidate is not None:
             return candidate.job.id if candidate.job is not None and candidate.job.request == request else None
-        anchors = cast(list[dict[str, Any]], self.host.jobs(project=project, request=request))
+        store_id = store.read_store_id()
+        anchors = self.host.jobs_snapshot(project=project, request=request, live_store_id=store_id)["jobs"]
         return next((job["id"] for job in reversed(anchors) if (
-            job["data"].get("manifest_root") == str(store.root)
-            and (job["state"] in _LIVE_STATES | {"not_chosen"} or (job["state"] == "succeeded" and self._receipt_matches(job)))
+            (job["data"].get("manifest_root") == str(store.root) or (
+                store_id is not None and job.get("store_id") == store_id and job["state"] in _LIVE_STATES
+            ))
+            and (job["state"] in _LIVE_STATES | {"not_chosen"} or (
+                include_success and job["state"] == "succeeded" and self._receipt_matches(job)
+            ))
         )), None)
 
     def _light_item(
@@ -1009,7 +1019,7 @@ class JobService(PlanJobReader):
                 if candidate is None and exact_checkpoint:
                     anchor = self._checkpoint_producer(project, store.root, reference.request_id)
                 else:
-                    anchor = self._product_anchor(project, store, reference.request_id, candidate)
+                    anchor = self._product_anchor(project, store, reference.request_id, candidate, include_success=False)
                 if anchor is None:
                     if not exact_checkpoint and candidate is None and (ref := view.authored_ref(reference.request_id)) is not None:
                         retained[reference.request_id] = ref
@@ -1526,17 +1536,23 @@ class JobService(PlanJobReader):
 
         requested = sorted({item.job.request for item in candidates if item.job is not None})
         for attempt in range(3):
+            store = ImmutableArtifactBlobProvider(current.store_path)
+            store_id = store.read_store_id()
             snapshot = self.host.jobs_snapshot(
                 project=record["project"], terminal_train=terminal_train,
                 checkpoint_admission=(str(current.store_path), requested),
+                live_store_id=store_id,
             )
-            view = SuccessView(ImmutableArtifactBlobProvider(current.store_path))
+            view = SuccessView(store)
             observer = self._validity_observer(current.project_root)
             terminal_receipts = snapshot.get("terminal_train_receipts", {})
             history: dict[str, list[dict[str, Any]]] = {}
             attempts: dict[str, dict[str, Any]] = {}
             for row in cast(list[dict[str, Any]], snapshot["jobs"]):
-                if _is_studio_job(row) and row["data"].get("manifest_root") == record["command"]["store"]:
+                if _is_studio_job(row) and (
+                    row["data"].get("manifest_root") == record["command"]["store"]
+                    or (store_id is not None and row.get("store_id") == store_id and row["state"] in _LIVE_STATES)
+                ):
                     history.setdefault(row["request"], []).append(row)
                     attempts[row["id"]] = row
             chosen = []
