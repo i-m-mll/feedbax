@@ -100,7 +100,8 @@ function readFigure(source: FigureSource, signal: AbortSignal) {
 function SavedPlot({ source, name }: { source: FigureSource; name: string }) {
   const target = useRef<HTMLDivElement>(null);
   const lines = useRef<(HTMLDivElement | null)[]>([]);
-  const [drawn, setDrawn] = useState<PlotElement>();
+  /** The drawn plot, and the seconds each unit of its time axes reads. */
+  const [drawn, setDrawn] = useState<{ node: PlotElement; per: number }>();
   const [plot, setPlot] = useState<{ attempt: number; error?: unknown }>({ attempt: 0 });
   const theme = useRootAttribute('data-theme');
   const { clock, declare } = useContext(FigureClockContext);
@@ -117,15 +118,19 @@ function SavedPlot({ source, name }: { source: FigureSource; name: string }) {
   const epoch = clock?.epoch ?? null;
   const unit = useTimeUnit();
   const step = clock?.step;
-  const shown = useMemo(() => figure.data && figureInUnit(figure.data, unit, step), [figure.data, unit, step]);
-  const per = shown !== figure.data && step ? step : 1;
+  /** The product as the window's unit reads it, and the seconds each unit of its time axes reads. */
+  const shown = useMemo(() => {
+    if (!figure.data) return undefined;
+    const product = figureInUnit(figure.data, unit, step);
+    return { product, per: product !== figure.data && step ? step : 1 };
+  }, [figure.data, unit, step]);
   const panels = useMemo(() => figure.data ? timePanels(figure.data, epoch) : [], [figure.data, epoch]);
   useEffect(() => {
     const node = target.current;
     if (!node || !shown) return;
     let active = true;
     let purge: (() => void) | undefined;
-    const product = shown;
+    const { product, per } = shown;
     const { layout, frames } = product;
     const timed = timePanels(product, latest.current?.epoch ?? null).length > 0;
     void (async () => {
@@ -142,7 +147,7 @@ function SavedPlot({ source, name }: { source: FigureSource; name: string }) {
           const trial = trace === undefined ? undefined : traceTrial(product, trace);
           if (trial !== undefined && marksTrials(product, latest.current)) latest.current!.pickTrial(trial);
         });
-        if (active) setDrawn(plotted);
+        if (active) setDrawn({ node: plotted, per });
       } catch (error) {
         if (active) setPlot((current) => ({ ...current, error }));
       }
@@ -157,14 +162,14 @@ function SavedPlot({ source, name }: { source: FigureSource; name: string }) {
   const restyled = JSON.stringify(restyle);
   useEffect(() => {
     if (!drawn || !restyle) return;
-    void import('plotly.js-dist-min').then((Plotly) => Plotly.restyle(drawn, restyle.update, restyle.traces));
+    void import('plotly.js-dist-min').then((Plotly) => Plotly.restyle(drawn.node, restyle.update, restyle.traces));
     // The restyle is keyed by its value, which a new clock object with the same pick leaves unchanged.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [drawn, restyled]);
   const time = clock?.time ?? 0;
   const place = useCallback(() => {
     if (!drawn) return;
-    const places = playheadPlaces(drawn, panels, per, latest.current?.time ?? 0);
+    const places = playheadPlaces(drawn.node, panels, drawn.per, latest.current?.time ?? 0);
     places.forEach((at, index) => {
       const line = lines.current[index];
       if (!line) return;
@@ -175,18 +180,18 @@ function SavedPlot({ source, name }: { source: FigureSource; name: string }) {
         line.style.height = `${at.height}px`;
       }
     });
-  }, [drawn, panels, per]);
+  }, [drawn, panels]);
   useLayoutEffect(place, [place, time]);
   useEffect(() => {
-    drawn?.on('plotly_afterplot', place);
+    drawn?.node.on('plotly_afterplot', place);
   }, [drawn, place]);
   function press(event: React.PointerEvent) {
     if (!drawn || !clock || event.button !== 0) return;
-    const at = timeAt(drawn, panels, per, event.clientX, event.clientY);
+    const at = timeAt(drawn.node, panels, drawn.per, event.clientX, event.clientY);
     if (at === undefined) return;
     latest.current?.setTime(at);
     const move = (moved: PointerEvent) => {
-      const next = timeAt(drawn, panels, per, moved.clientX, moved.clientY);
+      const next = timeAt(drawn.node, panels, drawn.per, moved.clientX, moved.clientY);
       if (next !== undefined) latest.current?.setTime(next);
     };
     const release = () => {
