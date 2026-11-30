@@ -2,14 +2,14 @@
 
 from typing import Annotated, Literal
 
-from pydantic import Field, FiniteFloat, JsonValue
+from pydantic import Field, FiniteFloat, JsonValue, model_validator
 
 from feedbax.contracts.base import StrictModel
-from feedbax.contracts.domain import DomainDiagnostic
 from feedbax.contracts.jobs import StudioSavedTrainKey
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.project_inputs import ProjectName
 from feedbax.contracts.request_refs import Sha256
+from feedbax.contracts.studio_refinements import validate_cross_field_refinements
 
 
 type ScenePoint = tuple[FiniteFloat, FiniteFloat]
@@ -89,13 +89,37 @@ class StudioSceneGeometryRequest(StudioSceneModelSource):
     draw: Annotated[SceneRestRequest | ScenePlannedRequest | SceneRecordedRequest, Field(discriminator="kind")]
 
 
+class SceneModelProblemCause(StrictModel):
+    kind: Literal["model_problem"]
+    address: ModelAddress
+    code: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class SceneGeometryMessage(StrictModel):
+    kind: Literal["message"]
+    message: str
+
+
+class SceneGeometryCannotBeBuilt(StrictModel):
+    kind: Literal["geometry_cannot_be_built"]
+    cause: Annotated[SceneModelProblemCause | SceneGeometryMessage, Field(discriminator="kind")]
+
+
+class SceneStateNotRetained(StrictModel):
+    kind: Literal["state_not_retained"]
+    message: str
+
+
 class SceneGeometryElement(StrictModel):
     address: ModelAddress
     name: str
+    diagnostic: SceneGeometryCannotBeBuilt | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class SceneRecordedElement(SceneGeometryElement):
-    diagnostic: DomainDiagnostic | None = Field(default=None, exclude_if=lambda value: value is None)
+    diagnostic: Annotated[SceneGeometryCannotBeBuilt | SceneStateNotRetained, Field(discriminator="kind")] | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 class StudioSceneGeometryFrame(StrictModel):
@@ -109,11 +133,21 @@ class SceneRest(StrictModel):
     elements: list[SceneGeometryElement]
     frame: StudioSceneGeometryFrame
 
+    @model_validator(mode="after")
+    def _validate_element_coverage(self):
+        validate_cross_field_refinements("SceneRest", self)
+        return self
+
 
 class ScenePlanned(StrictModel):
     kind: Literal["planned"]
     elements: list[SceneGeometryElement]
     frame: StudioSceneGeometryFrame
+
+    @model_validator(mode="after")
+    def _validate_element_coverage(self):
+        validate_cross_field_refinements("ScenePlanned", self)
+        return self
 
 
 class SceneRecorded(StrictModel):
@@ -122,6 +156,11 @@ class SceneRecorded(StrictModel):
     frames: Annotated[list[StudioSceneGeometryFrame], Field(min_length=1)]
     initial: StudioSceneGeometryFrame | None = Field(default=None, exclude_if=lambda value: value is None)
     """Geometry of the requested recorded initial pose, confined to the first window."""
+
+    @model_validator(mode="after")
+    def _validate_element_coverage(self):
+        validate_cross_field_refinements("SceneRecorded", self)
+        return self
 
 
 type StudioSceneDrawn = Annotated[SceneRest | ScenePlanned | SceneRecorded, Field(discriminator="kind")]

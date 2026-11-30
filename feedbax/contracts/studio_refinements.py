@@ -80,7 +80,42 @@ _ONE_TRIAL_SOURCE = CrossFieldRefinement(
 )
 
 
+def _scene_geometry_coverage(value: Any) -> bool:
+    keys = {element.address.to_text(): element.diagnostic for element in value.elements}
+    if len(keys) != len(value.elements):
+        return True
+    drawn = {key for key, diagnostic in keys.items() if diagnostic is None}
+    frames = value.frames if value.kind == "recorded" else (value.frame,)
+    return any(frame.geometry.keys() != drawn for frame in frames) or (
+        value.kind == "recorded" and value.initial is not None and not value.initial.geometry.keys() <= drawn
+    )
+
+
+_SCENE_GEOMETRY = CrossFieldRefinement(
+    "scene-geometry.element-coverage",
+    "Every Scene element needs its geometry or one diagnostic.",
+    _scene_geometry_coverage,
+    """(() => {
+      const addressKey = (address: ModelAddress) => JSON.stringify(
+        { ...address, composites: address.composites ?? [] },
+        (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
+          ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item,
+      );
+      const keys = new Set(value.elements.map(({ address }) => addressKey(address)));
+      if (keys.size !== value.elements.length) return true;
+      const drawn = new Set(value.elements.flatMap(({ address, diagnostic }) => diagnostic ? [] : [addressKey(address)]));
+      const frames = 'frames' in value ? value.frames : [value.frame];
+      return frames.some(({ geometry }) => Object.keys(geometry).length !== drawn.size ||
+        Object.keys(geometry).some((key) => !drawn.has(key))) ||
+        ('initial' in value && value.initial != null && Object.keys(value.initial.geometry).some((key) => !drawn.has(key)));
+    })()""",
+)
+
+
 CROSS_FIELD_REFINEMENTS: dict[str, tuple[CrossFieldRefinement, ...]] = {
+    "SceneRest": (_SCENE_GEOMETRY,),
+    "ScenePlanned": (_SCENE_GEOMETRY,),
+    "SceneRecorded": (_SCENE_GEOMETRY,),
     "StudioTrainMetricHistory": (
         CrossFieldRefinement(
             "train-metric-history.ordered-ends",
@@ -551,6 +586,9 @@ CROSS_FIELD_REFINEMENTS.update(
 
 
 REGISTERED_CONSTRAINT_VALIDATORS: dict[str, frozenset[str]] = {
+    "SceneRest": frozenset({"_validate_element_coverage"}),
+    "ScenePlanned": frozenset({"_validate_element_coverage"}),
+    "SceneRecorded": frozenset({"_validate_element_coverage"}),
     "StudioTrainMetricHistory": frozenset({"_intervals"}),
     "StudioSetFieldEntry": frozenset({"_entry_label"}),
     "PlaceCard": frozenset({"_places"}),
