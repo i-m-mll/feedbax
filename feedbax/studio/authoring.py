@@ -654,9 +654,10 @@ class _StepFields:
             held = _get(self.current, retention[:-1])
             return [OverridePatch(op="remove", path=".".join(retention))] if isinstance(held, dict) and "retention" in held else []
 
+        choices = declared["x-feedbax-choices"]
         self.field(
             retention, declared["title"], params.get("retention", declared["default"]),
-            _options(declared["x-feedbax-choices"]), retain,
+            _options({declared["default"]: choices[declared["default"]], **choices}), retain,
         )
         rule = params.get("trial_set")
         if isinstance(rule, dict) and rule.get("kind") == "sample":
