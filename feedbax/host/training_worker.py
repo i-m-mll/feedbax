@@ -10,7 +10,7 @@ import json
 import os
 import time
 import traceback
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -85,11 +85,22 @@ def _accumulate_metric(reduction: Any, value: Any) -> Any:
 
 
 def _serialize_reduction(reduction: Any) -> Any:
-    if isinstance(reduction, _MetricReduction):
-        return asdict(reduction)
+    """A scalar's reduction, or a vector's per element in row-major order; none where no value was finite."""
     if isinstance(reduction, list):
-        return [_serialize_reduction(item) for item in reduction]
-    return None
+        return [_scalar_reduction(item) for item in _elements(reduction)]
+    return _scalar_reduction(reduction)
+
+
+def _elements(reduction: list[Any]) -> Iterator[Any]:
+    for item in reduction:
+        if isinstance(item, list):
+            yield from _elements(item)
+        else:
+            yield item
+
+
+def _scalar_reduction(reduction: Any) -> dict[str, Any] | None:
+    return asdict(reduction) if isinstance(reduction, _MetricReduction) else None
 
 
 class _Events:
@@ -435,9 +446,10 @@ def _run(
         bind_method_checkpoint_content, materialize_checkpoint_content,
     )
     from feedbax.persistence.train_metrics import (
-        MetricDelta, metric_segments, metric_tree, read_metric_prefix, summary_metrics, train_metric_artifact,
+        MetricDelta, metric_segments, read_metric_prefix, summary_metrics, train_metric_artifact,
     )
     from feedbax.runtime._graph_key_schedule import derive_key
+    from feedbax.training.methods import labelled_metrics, undeclared_metrics
     from feedbax.persistence.canonical_train import (
         BoundStudioTrainingJobInput, PinnedTrainCheckpoint, StoredTrainBinding, read_collected_train_job,
         resolve_training_request_binding, train_attempt_path,
@@ -645,9 +657,11 @@ def _run(
         pending: list[MetricArrays] = []
         last_progress = float("-inf")
         last_frame = -1
+        labels = method.metric_labels(spec.trial_documents.objective)
+        metric_problem: str | None = None
 
         def publish_progress() -> None:
-            nonlocal last_progress, reduction_start
+            nonlocal last_progress, reduction_start, metric_problem
             if pending:
                 last_progress = events.elapsed()
                 reductions = {}
@@ -657,13 +671,22 @@ def _run(
                         for value in array.tolist():
                             reduction = _accumulate_metric(reduction, value)
                         reductions[path] = reduction
+                if reduction_start == start_boundary and (undeclared := undeclared_metrics(labels, reductions)):
+                    metric_problem = (
+                        f"{method.label or method.key} reports {', '.join('.'.join(path) for path in undeclared)}, "
+                        "which it does not declare."
+                    )
                 events.append("progress", {
                     "completed_updates": completed, "total_updates": target,
                     "elapsed_seconds": last_progress, "metrics": summary_metrics(latest_metric_arrays),
                     "metric_interval": {
                         "start_exclusive": reduction_start, "end_inclusive": completed,
-                        "metrics": metric_tree({path: _serialize_reduction(value) for path, value in reductions.items()}),
+                        "series": [
+                            {"path": list(path), "label": label, "reduction": _serialize_reduction(value)}
+                            for path, label, value in labelled_metrics(labels, reductions)
+                        ],
                     },
+                    **({"metric_problem": metric_problem} if metric_problem is not None else {}),
                 })
                 pending.clear()
                 reduction_start = completed

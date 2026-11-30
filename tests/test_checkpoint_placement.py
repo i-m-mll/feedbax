@@ -259,7 +259,7 @@ def test_saved_evaluates_use_their_own_trials_and_the_placing_trains_weights(hos
             capture_state=lambda state, _: {"velocity": state.get(plant_index).effector.vel},
         )
         assert direct.objective is not None and direct.history is not None
-        result = jobs.read_evaluation_result(project=snapshot.project_id, store=snapshot.store_path, job_id=job.job_id)
+        result = jobs.read_evaluation_result(store=snapshot.store_path, job_id=job.job_id)
         with result.open_states() as states:
             assert tuple(states.data("trial")) == trial_ids
             velocity = states.data("/v1/model/state/plant/effector~1velocity")[0, 0]

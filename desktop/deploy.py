@@ -31,7 +31,7 @@ from seal import APP_NAME, LAUNCHER, MANIFEST, PRODUCTION_BUNDLE_ID, installatio
 BRANCH = "refs/heads/develop"
 APP_INPUTS = ("feedbax", "web", "desktop", "vendor/window-shell", "pyproject.toml", "uv.lock")
 SIGNING_TEAM = "5N6K6Y3R5N"
-RUNPOD_UV_URL = "https://github.com/astral-sh/uv/releases/download/{version}/uv-x86_64-unknown-linux-gnu.tar.gz"
+UV_URL = "https://github.com/astral-sh/uv/releases/download/{version}/uv-{target}.tar.gz"
 JOB_RECHECK_SECONDS = 60
 STALE_FIXTURE_SECONDS = 86400
 FAILURE_TITLE = "Studio deploy of develop failed"
@@ -74,10 +74,17 @@ class Inputs:
     signing_identity: str
     numerical_manifest: Path
     runpod_uv: Path
+    studio_uv: Path
 
     @classmethod
     def resolve(cls, root: Path, cache: Path) -> Inputs:
-        return cls(_signing_identity(), _numerical_manifest(root, cache), _runpod_uv(cache))
+        from feedbax.desktop.venue_release import UV_MACOS_SHA256, UV_SHA256
+
+        return cls(
+            _signing_identity(), _numerical_manifest(root, cache),
+            _uv_binary(cache, "x86_64-unknown-linux-gnu", UV_SHA256),
+            _uv_binary(cache, "aarch64-apple-darwin", UV_MACOS_SHA256),
+        )
 
 
 def _signing_identity() -> str:
@@ -118,25 +125,25 @@ def _numerical_manifest(root: Path, cache: Path) -> Path:
     return Path(output.strip().splitlines()[-1])
 
 
-def _runpod_uv(cache: Path) -> Path:
-    from feedbax.desktop.venue_release import UV_SHA256, UV_VERSION
+def _uv_binary(cache: Path, target: str, digest: str) -> Path:
+    from feedbax.desktop.venue_release import UV_VERSION
 
-    binary = cache / "uv" / UV_VERSION / "uv"
-    if binary.is_file() and sha256(binary) == UV_SHA256:
+    binary = cache / "uv" / UV_VERSION / target / "uv"
+    if binary.is_file() and sha256(binary) == digest:
         return binary
     binary.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=binary.parent) as directory:
         archive = Path(directory) / "uv.tar.gz"
         subprocess.run(
             ["/usr/bin/curl", "--fail", "--location", "--silent", "--show-error", "--output", archive,
-             RUNPOD_UV_URL.format(version=UV_VERSION)],
+             UV_URL.format(version=UV_VERSION, target=target)],
             check=True, timeout=600,
         )
         with tarfile.open(archive) as package:
-            package.extract("uv-x86_64-unknown-linux-gnu/uv", directory, filter="data")
-        extracted = Path(directory) / "uv-x86_64-unknown-linux-gnu" / "uv"
-        if sha256(extracted) != UV_SHA256:
-            raise RuntimeError(f"the uv {UV_VERSION} release does not match the qualified RunPod binary")
+            package.extract(f"uv-{target}/uv", directory, filter="data")
+        extracted = Path(directory) / f"uv-{target}" / "uv"
+        if sha256(extracted) != digest:
+            raise RuntimeError(f"the uv {UV_VERSION} release does not match the qualified {target} binary")
         extracted.replace(binary)
     return binary
 
@@ -185,6 +192,7 @@ class Effects:
             [*PACKAGER, package, "bundle", "--output", release.directory,
              "--build-number", git(self.root, "rev-list", "--count", target),
              "--numerical-manifest", inputs.numerical_manifest, "--runpod-uv", inputs.runpod_uv,
+             "--studio-uv", inputs.studio_uv,
              "--signing-identity", inputs.signing_identity],
             cwd=self.root, check=True, timeout=1800,
         )
@@ -353,6 +361,7 @@ def main() -> None:
             ("STUDIO_SIGNING_IDENTITY", inputs.signing_identity),
             ("STUDIO_NUMERICAL_MANIFEST", inputs.numerical_manifest),
             ("STUDIO_RUNPOD_UV", inputs.runpod_uv),
+            ("STUDIO_MACOS_UV", inputs.studio_uv),
         ):
             print(f"export {name}={shlex.quote(str(value))}")
         return

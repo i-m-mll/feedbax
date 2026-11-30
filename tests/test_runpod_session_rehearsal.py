@@ -286,7 +286,7 @@ packages = ["remote_method_probe"]
 ''')
     original = '''import jax.numpy as jnp
 from pydantic import BaseModel
-from feedbax.training.methods import TrainingState, training_method
+from feedbax.training.methods import Metric, TrainingState, training_method
 
 class Settings(BaseModel):
     pass
@@ -294,7 +294,7 @@ class Settings(BaseModel):
 def init(settings, model, key):
     return TrainingState(model)
 
-@training_method(settings=Settings, init=init, metrics=("package_value",))
+@training_method(settings=Settings, init=init, metrics=(Metric("package_value", "Package value"),))
 def observe(state, ctx):
     return state, {"package_value": jnp.asarray(27.5)}
 '''
@@ -528,7 +528,7 @@ def test_runpod_saved_plan_uses_real_venue_paths_and_collects_over_ssh(host, nat
     subject = recorded.inputs["subject"][0].evaluation_subject
     assert subject.terminal_receipt == original[0][0]
     assert subject.terminal_checkpoint.run_id == train_id
-    result = local_jobs.read_evaluation_result(project=project_id, store=local_store, job_id=evaluate_id)
+    result = local_jobs.read_evaluation_result(store=local_store, job_id=evaluate_id)
     with result.open_states(verify=True) as states:
         assert states.descriptor.dimensions["checkpoint"] == 1
 

@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 import importlib
 import importlib.util
+import json
 import os
 from pathlib import Path
 import re
@@ -16,13 +17,13 @@ import pytest
 
 from feedbax.application.composition import load_application
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.code_validity import SourcePath
+from feedbax.contracts.code_validity import AttemptProvenance, CodeTrace, ReceiptEvidence, SourcePath, SourceSnapshot
 from feedbax.contracts.effective_success import Product
 from feedbax.contracts.report_document import ReportDocument, ReportText
 from feedbax.contracts.request_identity import encode_request
 from feedbax.contracts.request_refs import ContentRef
 from feedbax.contracts.request_specs import ReportRequestSpec
-from feedbax.contracts.store_closure import StoreClosureRef
+from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
 from feedbax.contracts.task_document import PythonTaskSelection
 from feedbax.host import worker
 from feedbax.host.io import EVIDENCE_FILE, TOKEN_ENV, append, read_worker_result
@@ -37,10 +38,48 @@ from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.store_sync import sync_store
 from feedbax.plugins.declarations import DeclarationRegistry, DistributionSource
 from feedbax.validity.environment import EnvironmentMismatch, InstalledInventory, read_environment
-from feedbax.persistence.evidence import read_execution_evidence, stage_evidence
+from feedbax.persistence.evidence import read_execution_evidence, read_result_evidence, stage_evidence
 from feedbax.validity.project_admission import ProjectValidity
 from feedbax.validity.recording import WorkerRecorder, checkpoint_execution_endpoint, numerical_work
 from feedbax.validity.source import SourceCatalog, plugin_packages, source_catalog
+
+
+def test_published_results_share_one_roster_and_retain_their_evidence(tmp_path):
+    store = ImmutableArtifactBlobProvider(tmp_path / "source")
+    body = b"def score(): return 3\n"
+    snapshot = SourceSnapshot(
+        path=SourcePath(scope="project", path="analysis.py"), content=store.store_object(body), entered=("score",),
+    )
+    provenance = AttemptProvenance(
+        feedbax_commit="example", feedbax_dirty=False, platform="cpu", lock_sha256=None,
+        started_at=datetime(2026, 1, 1, tzinfo=UTC), ended_at=datetime(2026, 1, 2, tzinfo=UTC),
+    )
+    trace = CodeTrace(sources=(snapshot,), registry=(), files=(), environment={}, indeterminate=())
+    product_blob = store.store_object(b"report")
+    product = Product(name="report", content=ContentRef(sha256=product_blob.sha256, size=product_blob.size_bytes))
+    results, rosters = [], []
+    for attempt in ("first", "second"):
+        request = store_request(store, encode_request(ReportRequestSpec(
+            document=ReportDocument(title=attempt, blocks=(ReportText(markdown="scores"),)),
+        ), {}))
+        evidence = stage_evidence(store, ReceiptEvidence(attempt=attempt, trace=trace, provenance=provenance))
+        result = SuccessView(store).publish_bound(
+            request, attempt=attempt, products={"report": (product,)}, bindings={}, execution_evidence=evidence,
+        )
+        assert store.read_ref(f"execution/staged/{attempt}") is None
+        assert result.receipt.evidence == evidence
+        rosters.append(ContentObjectRef.model_validate(json.loads(store.get_object(evidence))["trace"]["sources"]))
+        results.append(result)
+
+    first, second = rosters
+    assert first == second
+    selection = StoreClosureRef(roots=tuple(ReceiptRoot(receipt=result.ref) for result in results))
+    destination = ImmutableArtifactBlobProvider(tmp_path / "destination")
+    sync_store(store, destination, selection, destination_ref="receipts")
+    for result in results:
+        observed = read_result_evidence(destination, result.receipt)
+        assert observed.trace.sources == (snapshot,)
+        assert destination.get_object(observed.trace.sources[0].content) == body
 
 
 def test_source_comparison_counts_new_names_and_only_observed_function_bodies(tmp_path):
@@ -112,7 +151,6 @@ def task_result(tmp_path, monkeypatch):
     site = tmp_path / "site"
     site.mkdir()
     monkeypatch.syspath_prepend(str(site))
-    monkeypatch.setattr(sys, "modules", dict(sys.modules))
     monkeypatch.setattr(
         "feedbax.validity.recording.resolve_feedbax_provenance",
         lambda: FeedbaxProvenance(Path("/example/feedbax"), "a" * 40, False),
@@ -170,6 +208,9 @@ def task_result(tmp_path, monkeypatch):
         )
         yield project, site, settings, unused, unused_metadata, view, result
     finally:
+        for module in tuple(sys.modules):
+            if module.partition(".")[0] in {"v2_task", "v2_unused", "v2_new_plugin"}:
+                sys.modules.pop(module)
         plugin_packages.cache_clear()
 
 
@@ -183,7 +224,7 @@ def test_installing_an_unrelated_plugin_keeps_a_retained_result_current(task_res
     _install_plugin(site, "v2_new_plugin", "VALUE = 42\n")
     importlib.invalidate_caches()
 
-    assert original.projection.current((result.receipt.trace,))
+    assert original.projection.current((read_result_evidence(view.store, result.receipt).trace,))
     assert ProjectValidity(project, load_application().bundle).inspect(view, result).decision.state == "current"
 
 
@@ -284,8 +325,7 @@ def test_warm_job_retains_observed_source_registry_and_file_identity(tmp_path, m
     success = SuccessView(store).publish_bound(
         request, attempt="final", products={"report": (product,)}, bindings={}, execution_evidence=stage,
     )
-    trace = success.receipt.trace
-    assert trace is not None
+    trace = read_result_evidence(store, success.receipt).trace
     captured = next(item for item in trace.sources if item.path == SourcePath(scope="project", path=source.name))
     assert "prepare" in captured.entered and "prepare" in captured.host_product
     assert {"run", "read_input"} <= set(captured.host_product)
@@ -492,7 +532,7 @@ def test_checkpoint_custody_carries_incremental_observations_to_another_store(tm
     closure = StoreClosureRef(roots=(final,))
     destination = ImmutableArtifactBlobProvider(tmp_path / "other-store")
     sync_store(store, destination, closure, destination_ref="checkpoint")
-    assert destination.store_id != str(final.store_id)
+    assert destination.store_id != store.store_id
 
     trace = read_execution_evidence(destination, final).trace
     final_source = next(item for item in trace.sources if item.path == source_path)
@@ -510,7 +550,7 @@ def test_checkpoint_custody_carries_incremental_observations_to_another_store(tm
     assert reachability.eligible_digests is not None
     assert {first.evidence.sha256, second.evidence.sha256} <= set(reachability.eligible_digests)
     assert not {final.evidence.sha256, final_source.content.sha256} & set(reachability.eligible_digests)
-    with pytest.raises(ValueError, match="Store, attempt or coordinate"):
+    with pytest.raises(ValueError, match="coordinate"):
         read_execution_evidence(destination, final.model_copy(update={"completed_updates": 2}))
 
 

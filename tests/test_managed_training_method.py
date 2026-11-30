@@ -268,7 +268,7 @@ def test_external_adversarial_method_resumes_and_supplies_its_model(request, tmp
     evaluator_id = _launch(local_jobs, folders, evaluation_plan, "evaluate", "evaluate")
     evaluation = _terminal(local, evaluator_id, "succeeded")
     result = local_jobs.read_evaluation_result(
-        project=local_plan.project_id, store=local_plan.store_path, job_id=evaluator_id,
+        store=local_plan.store_path, job_id=evaluator_id,
     )
     with result.open_states(verify=True) as dataset:
         assert dataset.data("checkpoint").tolist() == [_TOTAL]

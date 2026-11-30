@@ -17,6 +17,7 @@ import { pick, pickRecordedTrial, reveal, trialPicker } from './fixtures/control
 import { hold } from './fixtures/heldRequest';
 import { pythonSeeds } from './fixtures/seeds/registry';
 import { mappedStep, stepKeys, storedMembers, storedStep, storedSweep, storedValue, submittedFor, taskMemberLabels } from './fixtures/stored';
+import { metricPlot } from './fixtures/metricPlot';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -847,7 +848,7 @@ test('authors and replays Evaluate from the selected stopped Train checkpoint', 
   await plans(page).getByRole('button').first().click();
   await page.getByRole('button', { name: 'Open Run', exact: true }).click();
   const results = page.getByRole('tabpanel', { name: 'Results', exact: true });
-  await expect(results.getByRole('img', { name: 'Metric train_loss', exact: true }).locator('path[data-attempt]').first())
+  await expect(metricPlot(results, 'train_loss').getByRole('img').locator('path[data-attempt]').first())
     .toBeAttached({ timeout: jobTimeout });
   const stop = posted(page, '/api/jobs/stop');
   await page.keyboard.press('Meta+Period');
