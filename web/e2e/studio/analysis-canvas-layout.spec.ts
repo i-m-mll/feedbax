@@ -1,8 +1,8 @@
 import { expect, test } from './fixtures/studio';
 import type { Locator } from '@playwright/test';
 import type { StudioProjectDocument, StudioProjectSnapshot } from '../../src/generated/studioContracts';
-import { appendManagedFiles, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { pick } from './fixtures/controls';
+import { appendManagedFiles, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { analysisCanvasLayoutAnalyze } from './fixtures/seeds/analysisCanvasLayout';
 
 test.use({ viewport: { width: 1440, height: 900 } });
@@ -82,18 +82,18 @@ test('keeps every Analysis card clear of the others and every wire clear of the 
   await expect(analysis.locator('.react-flow__edge')).toHaveCount(2);
   await expectClearCanvas(analysis);
 
-  await drawer.getByRole('textbox', { name: 'Search Library' }).fill('Trial summary');
+  await drawer.getByRole('textbox', { name: 'Search Library' }).fill('Peak');
   const [pane, target] = await Promise.all([analysis.locator('.react-flow__pane').boundingBox(), align.boundingBox()]);
-  await edit(() => drawer.getByRole('option', { name: 'Trial summary', exact: true }).dragTo(analysis.locator('.react-flow__pane'), {
+  await edit(() => drawer.getByRole('option', { name: 'Peak', exact: true }).dragTo(analysis.locator('.react-flow__pane'), {
     targetPosition: { x: target!.x - pane!.x + 10, y: target!.y - pane!.y + 5 },
   }));
-  const summary = analysis.getByRole('group', { name: 'Select Trial summary', exact: true });
-  await expect(summary).toBeVisible();
+  const peak = analysis.getByRole('group', { name: 'Select Peak', exact: true });
+  await expect(peak).toBeVisible();
   await expectClearCanvas(analysis);
 
-  await summary.click();
+  await peak.click();
   if (!await inspector.isVisible()) await page.getByRole('button', { name: 'Show Inspector', exact: true }).click();
-  await edit(() => pick(inspector.getByRole('combobox', { name: 'Aligned velocity', exact: true }), 'Align · Aligned velocity'));
+  await edit(() => pick(inspector.getByRole('combobox', { name: 'Dataset', exact: true }), 'Align · Aligned velocity'));
   await expect(analysis.locator('.react-flow__edge')).toHaveCount(3);
   await expectClearCanvas(analysis);
   await page.screenshot({ path: test.info().outputPath('canvas.png') });
