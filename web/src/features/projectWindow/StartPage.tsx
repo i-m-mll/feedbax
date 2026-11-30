@@ -199,7 +199,7 @@ export function StartPage() {
                   ? <MenuItem onClick={() => setDeleting(project)}>{studioName('delete')}</MenuItem>
                   : <MenuItem onClick={() => unlist.mutate(project)}>{studioFormat('removeFrom', { name: studioName('list') })}</MenuItem>,
               }}>
-                <TableRowHeader><a href={projectHref(project.project_id)} className="block truncate">{project.name}</a></TableRowHeader>
+                <TableRowHeader><a href={project.location ?? projectHref(project.project_id)} className="block truncate">{project.name}</a></TableRowHeader>
                 <TableCell className="tabular-nums text-shell-muted">{studioDateTime(Date.parse(project.modified))}</TableCell>
                 <TableCell className="text-right tabular-nums text-shell-muted">{project.step_count}</TableCell>
                 <TableCell className="text-shell-muted"><FolderPath folder={project.folder} /></TableCell>
