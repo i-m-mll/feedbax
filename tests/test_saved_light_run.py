@@ -1333,7 +1333,7 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(host, tmp_path, m
     assert varied
     summary = plan.elements[ElementKey(analyze, "summarize")]
     summary_ref, summarized = proof(summary.request_id)
-    assert summarized.inputs["velocity"][0].selection.receipt == align_ref
+    assert summarized.inputs["dataset"][0].selection.receipt == align_ref
     for product, element in ((aligned, "velocity"), (summarized, "summary")):
         with open_stored_dataset(store, dataset_member(product.products[element][0])) as data:
             assert data.data("mass").tolist() == list(order)

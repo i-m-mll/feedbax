@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from feedbax.host.operation_runtime import run_operation
+from feedbax.analysis.operation_inputs import OperationParametersInvalid
 from feedbax.analysis.table_document import render_table
 from feedbax.contracts.artifact_custody import ContentRootRecord
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
@@ -394,6 +395,11 @@ def main(_argv: list[str]) -> int:
         except FigureBindingError as error:
             append(log, "result", {"outcome": "failed", "error": {
                 "code": "cannot_run", "path": pointer(path_parts(error.path)), "message": str(error),
+            }}, sync=True)
+            return 1
+        except OperationParametersInvalid as error:
+            append(log, "result", {"outcome": "failed", "error": {
+                "code": "operation_parameters_invalid", "message": str(error),
             }}, sync=True)
             return 1
     result = {"outcome": "succeeded", "products": {

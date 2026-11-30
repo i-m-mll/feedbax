@@ -3127,7 +3127,7 @@ export type DatasetDescriptor = {
 };
 
 export type DatasetInputPort = {
-  "schema_ids": Array<string>;
+  "schema_ids": Array<string> | "any";
   "variables"?: Record<string, FieldDescriptor>;
   "selected_variables"?: Record<string, FieldDescriptor>;
   "coordinates"?: Record<string, FieldDescriptor>;
@@ -3136,6 +3136,8 @@ export type DatasetInputPort = {
   "label": string;
   "kind"?: "dataset";
   "takes"?: Takes;
+  "replicates"?: "map" | "all";
+  "selectors"?: Record<string, "dimension" | "dimensions" | "coordinates" | "coordinate_value">;
 };
 
 export type DatasetOutputPort = {
@@ -12116,7 +12118,7 @@ export const DatasetDescriptorSchema: z.ZodType<DatasetDescriptor> = z.lazy(() =
 
 export const DatasetInputPortSchema: z.ZodType<DatasetInputPort> = z.lazy(() =>
   z.object({
-    "schema_ids": z.array(z.string()).min(1),
+    "schema_ids": z.union([z.array(z.string()).min(1), z.literal("any")]),
     "variables": z.record(z.string(), FieldDescriptorSchema).optional(),
     "selected_variables": z.record(z.string(), FieldDescriptorSchema).optional(),
     "coordinates": z.record(z.string(), FieldDescriptorSchema).optional(),
@@ -12125,6 +12127,8 @@ export const DatasetInputPortSchema: z.ZodType<DatasetInputPort> = z.lazy(() =>
     "label": z.string().regex(new RegExp("\\S")),
     "kind": z.literal("dataset").optional(),
     "takes": TakesSchema.optional(),
+    "replicates": z.union([z.literal("map"), z.literal("all")]).optional(),
+    "selectors": z.record(z.string(), z.union([z.literal("dimension"), z.literal("dimensions"), z.literal("coordinates"), z.literal("coordinate_value")])).optional(),
   }).strict()
 ) as unknown as z.ZodType<DatasetInputPort>;
 

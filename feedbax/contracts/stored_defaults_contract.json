@@ -158,10 +158,6 @@
     "target_transition": -1
   },
   "feedbax.builtins.operations.TrialSpeedParameters": {},
-  "feedbax.builtins.operations.VelocitySummaryParameters": {
-    "variable": "parallel_velocity",
-    "bounds_scale": 1.0
-  },
   "feedbax.builtins.runtime.affine_composer._AffineValueComposerConfig": {
     "output_block_size": 1,
     "feature_rules": [
@@ -362,6 +358,15 @@
     "payload_dtype": "float32",
     "unit_spec": null,
     "scale": 1.0
+  },
+  "feedbax.builtins.summary_operations.BaselineMember": {},
+  "feedbax.builtins.summary_operations.DifferenceParameters": {
+    "pair_by": []
+  },
+  "feedbax.builtins.summary_operations.PeakParameters": {},
+  "feedbax.builtins.summary_operations.SummaryParameters": {
+    "by": [],
+    "bounds_scale": 1.0
   },
   "feedbax.builtins.synthesis.ConstantParametersSettings": {
     "value": 0

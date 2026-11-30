@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from inspect import Parameter, signature
 from typing import TYPE_CHECKING, Annotated, Literal, get_args, get_origin, get_type_hints
 
 from pydantic import BaseModel
 
+from feedbax.analysis.operation_inputs import selected_variable_failures
+from feedbax.contracts.base import ValidationFailure
 from feedbax.contracts.operation import (
     DatasetInputPort, DatasetOutputPort, DatasetPort, JaxOperation, ModelPort, ObjectiveWhen, OperationDefinition,
     OperationInputPort, TaskPort, WholeDimensions,
@@ -28,11 +30,15 @@ if TYPE_CHECKING:
     from feedbax.execution.trial_resolution import PreparedTrialExecution
 
 
+type OutputResolver = Callable[[Mapping[str, DatasetPort], BaseModel], DatasetPort | tuple[ValidationFailure, ...]]
+
+
 @dataclass(frozen=True)
 class DatasetOutput:
     name: str
     port: DatasetPort
     label: str = field(kw_only=True)
+    resolve: OutputResolver | None = field(default=None, kw_only=True)
     carries: str | None = None
     """The input role whose surviving coordinates and labelled entries this output carries."""
     member_dimension: str | None = None
@@ -66,6 +72,31 @@ class RegisteredOperation:
     definition: OperationDefinition
     task_parameters: type[BaseModel] | None
     prepared_task: tuple[str, type[TrialExecution] | type[PreparedTrialExecution], bool] | None = None
+    output_resolver: OutputResolver | None = None
+
+    def resolve_output(
+        self, inputs: Mapping[str, DatasetPort], params: BaseModel,
+    ) -> DatasetOutputPort | tuple[ValidationFailure, ...]:
+        (output,) = self.definition.outputs.values()
+        failures = tuple(
+            failure
+            for role, actual in inputs.items()
+            if isinstance(port := self.definition.inputs[role], DatasetInputPort) and port.schema_ids == "any"
+            for failure in selected_variable_failures(port, actual, params)
+        )
+        if failures:
+            return failures
+        if self.output_resolver is None:
+            return output.for_dimensions({dim for port in inputs.values() for dim in port.dimensions}) if inputs else output
+        resolved = self.output_resolver(inputs, params)
+        if isinstance(resolved, tuple):
+            return resolved
+        if resolved.schema_ids != output.schema_ids or resolved.variables.keys() != output.variables.keys():
+            raise TypeError("resolved output must keep the operation's declared schema and variable names")
+        return output.model_copy(update={
+            "variables": resolved.variables, "coordinates": resolved.coordinates,
+            "optional_dimensions": resolved.optional_dimensions, "singleton_dimensions": resolved.singleton_dimensions,
+        })
 
 
 def _port_annotation(annotation: object) -> tuple[object, object]:
@@ -166,7 +197,9 @@ class OperationRegistry:
             raise TypeError("expected a Dataset return annotation with DatasetOutput metadata")
         for name, port in inputs.items():
             if isinstance(port, DatasetInputPort):
-                if missing := port.selected_variables.keys() - model.model_fields.keys():
+                if port.schema_ids == "any" and not port.selected_variables:
+                    raise TypeError("an any-schema dataset input must declare a selected variable")
+                if missing := (port.selected_variables.keys() | port.selectors.keys()) - model.model_fields.keys():
                     raise TypeError(f"dataset selectors are missing from params: {sorted(missing)}")
                 if isinstance(port.takes, WholeDimensions) and port.takes.parameter not in model.model_fields:
                     raise TypeError(f"dimensions parameter {port.takes.parameter!r} is missing from params")
@@ -213,7 +246,7 @@ class OperationRegistry:
             numerical=declaration.numerical,
         )
         self._entries.add(
-            key, source, function, RegisteredOperation(model, definition, task_parameters, prepared_task),
+            key, source, function, RegisteredOperation(model, definition, task_parameters, prepared_task, output.resolve),
             renamed_from=declaration.renamed_from,
         )
 

@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+import jax
+import numpy as np
+
+from feedbax.contracts.base import ValidationFailure
 from feedbax.contracts.model_input import DocumentInput, TaskInputSource
 from feedbax.contracts.dataset import FieldDescriptor
-from feedbax.contracts.operation import DatasetPort
+from feedbax.contracts.operation import DatasetInputPort, DatasetPort
 from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
 from feedbax.dataset import Dataset
 
 if TYPE_CHECKING:
-    import jax
     from pydantic import BaseModel
     from feedbax.execution.trial_execution import TrialExecution
     from feedbax.execution.trial_resolution import PreparedTrialExecution
@@ -32,8 +36,6 @@ class SampledTask[Prepared: (TrialExecution, PreparedTrialExecution)]:
 def sample_operation_task[Prepared: (TrialExecution, PreparedTrialExecution)](
     prepared: Prepared, *, seed: int | None = None,
 ) -> SampledTask[Prepared]:
-    import jax
-
     from feedbax.execution.trial_execution import TrialExecution, sample_evaluation_trials, sample_trial
     from feedbax.tasks.document import TaskParameters
 
@@ -64,6 +66,51 @@ def _leading(name: str, actual: FieldDescriptor | None, required: FieldDescripto
     return actual.dims[:count]
 
 
+class OperationParametersInvalid(ValueError):
+    """A dataset or its coordinates refused the operation's validated settings."""
+
+    def __init__(self, failures: tuple[ValidationFailure, ...]):
+        self.failures = failures
+        super().__init__("\n".join(f"{failure.path('params')}: {failure.message}" for failure in failures))
+
+
+def dataset_port(dataset: Dataset, *, selected: Iterable[str] = ()) -> DatasetPort:
+    descriptor = dataset.descriptor
+    variables = dict(descriptor.variables)
+    for name in selected:
+        field = variables.get(name)
+        if field is not None:
+            index = tuple(0 if descriptor.dimensions[dim] else slice(None) for dim in field.dims)
+            dtype = dataset.data(name, index).dtype
+            kind = next((kind for type_, kind in (
+                (np.floating, "float"), (np.integer, "int"), (np.complexfloating, "complex"), (np.bool_, "bool"),
+            ) if jax.dtypes.issubdtype(dtype, type_)), "text")
+            variables[name] = field.model_copy(update={"dtype": kind})
+    return DatasetPort(
+        schema_ids=(descriptor.schema_id or descriptor.schema_version,),
+        variables=variables, coordinates=descriptor.coords,
+        singleton_dimensions=tuple(name for name, size in descriptor.dimensions.items() if size == 1),
+    )
+
+
+def selected_variable_failures(
+    port: DatasetInputPort, actual: DatasetPort, parameters: BaseModel,
+) -> tuple[ValidationFailure, ...]:
+    failures = []
+    for parameter, required in port.selected_variables.items():
+        name = getattr(parameters, parameter)
+        field = actual.variables.get(name)
+        if field is None or (
+            field.dtype is not None and required.dtype is not None and field.dtype != required.dtype
+        ) or any(
+            getattr(required, attr) is not None and getattr(field, attr) != getattr(required, attr)
+            for attr in ("units", "frame")
+        ):
+            kind = f"{required.dtype} " if required.dtype else ""
+            failures.append(ValidationFailure((parameter,), f"Choose a {kind}variable of the input dataset."))
+    return tuple(failures)
+
+
 def verify_dataset(
     dataset: Dataset, port: DatasetPort, parameters: BaseModel | None = None,
 ) -> tuple[str, ...]:
@@ -72,6 +119,8 @@ def verify_dataset(
     Every declared variable has the same stacking dimensions; a declared coordinate has some of them.
     """
     descriptor = dataset.descriptor
+    if isinstance(port, DatasetInputPort) and port.schema_ids == "any":
+        return ()
     if descriptor.schema_id not in port.schema_ids:
         raise ValueError(f"Operation dataset requires one of {port.schema_ids}, got {descriptor.schema_id!r}")
     port = port.for_dimensions(descriptor.dimensions)

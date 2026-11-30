@@ -6,7 +6,6 @@ from xml.etree import ElementTree
 
 from fastapi.testclient import TestClient
 from markdown_it import MarkdownIt
-import numpy as np
 
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
 from feedbax.contracts.effective_success import BoundMember, success_content_ref
@@ -95,7 +94,7 @@ def test_saved_render_formats_seeded_evaluate_values_once_for_the_report(tmp_pat
         seeded.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE}),
         {"descriptor_sha256": seeded.descriptor_sha256},
     )})
-    summary = compute("summarize", {"velocity": artifact(aligned)})
+    summary = compute("summarize", {"dataset": artifact(aligned)})
     table = compute("values", {"summary": artifact(summary)})
     content = TableContent.model_validate_json(store.get_object(success_content_ref(table.content)))
     expected = tuple(

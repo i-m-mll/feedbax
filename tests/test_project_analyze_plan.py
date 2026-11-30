@@ -144,7 +144,7 @@ def test_text_and_studio_compile_the_same_saved_evaluate_element_plan(tmp_path):
     assert align.inputs["states"][0].reference == ProductRef(
         request_id=evaluate.request_id, role="states"
     )
-    assert summary.inputs["velocity"][0].reference == ProductRef(
+    assert summary.inputs["dataset"][0].reference == ProductRef(
         request_id=align.id, role="velocity"
     )
     assert figure.inputs["summary"][0].reference == ProductRef(
@@ -289,7 +289,7 @@ def test_analyze_authoring_returns_the_sources_and_changes_of_a_narrowed_edit(ho
     velocity = analysis["operations"]["align"]["params"]["velocity"]
     analysis["views"]["profile"] = {"label": "Profile", "figure": {"template": "feedbax.SpeedByTrial"}, "inputs": {}}
     summary = analysis["operations"]["summarize"]
-    summary.pop("params")
+    summary["params"].pop("ddof")
     analysis["views"]["summary"] = {
         "label": "Summary",
         "figure": {"template": "feedbax.VelocitySummary"}, "inputs": {},
@@ -316,7 +316,7 @@ def test_analyze_authoring_returns_the_sources_and_changes_of_a_narrowed_edit(ho
         assert before["operation_outputs"]["align"]["velocity"]["label"] == "Aligned velocity"
         assert before["states"] is None
         assert before["sources"]["profile"]["speed"] == []
-        assert before["sources"]["summarize"]["velocity"] == [{"element": "align", "product": "velocity"}]
+        assert {"element": "align", "product": "velocity"} in before["sources"]["summarize"]["dataset"]
         assert before["sources"]["summary"]["summary"] == []
         assert {problem["path"]: problem["place"]["field"] for problem in before["problems"]} == {
             "payload.operations.summarize.params.ddof": "/params/ddof",
@@ -337,7 +337,7 @@ def test_analyze_authoring_returns_the_sources_and_changes_of_a_narrowed_edit(ho
         after = edit.json()
         assert after["document"] == after["created"][0]["id"] != before["document"]
         assert "/operations/trial_speed" in after["changed"]
-        assert after["created"][0]["document"]["differences"]["/operations/summarize/params"] == {"value": {"ddof": 0}}
+        assert after["created"][0]["document"]["differences"]["/operations/summarize/params/ddof"] == {"value": 0}
         assert after["sources"]["profile"]["speed"] == [{"element": "trial_speed", "product": "speed"}]
         assert after["sources"]["summary"]["summary"] == [{"element": "summarize", "product": "summary"}]
         assert {problem["place"]["field"] for problem in after["problems"]} == {"/inputs/speed", "/inputs/summary"}
@@ -432,8 +432,6 @@ def test_analyze_projects_effective_styles_without_adding_them_to_the_figure(hos
 
 
 def test_managed_wire_review_uses_plan_ports_without_writing_a_draft():
-    import pytest
-
     from feedbax.contracts.operation import DatasetPort
     from feedbax.contracts.studio_analyze import StudioAnalyzeWire
     from feedbax.project_folder import preview_authored_files
@@ -456,15 +454,15 @@ def test_managed_wire_review_uses_plan_ports_without_writing_a_draft():
         stored, _ = analyze_edit(project, plan, _KEY, "velocity-analysis", wire, frozenset(), registry, states)
         return stored.files
 
-    with pytest.raises(ValueError, match="Requires dataset schemas"):
-        review("summarize", "velocity", {"input": "states"})
-    result = review("summarize", "velocity", {"element": "align", "product": "velocity"})
+    # The generic operation can be wired to any dataset while its settings are incomplete.
+    assert review("summarize", "dataset", {"input": "states"})
+    result = review("summarize", "dataset", {"element": "align", "product": "velocity"})
     wired = preview_authored_files(project, result).documents["velocity-analysis"].payload
-    assert wired["operations"]["summarize"]["inputs"] == {"velocity": {"element": "align", "product": "velocity"}}
+    assert wired["operations"]["summarize"]["inputs"] == {"dataset": {"element": "align", "product": "velocity"}}
     assert summary["inputs"] == {}
     assert "ddof" not in summary["params"]
-    summary["inputs"]["velocity"] = {"element": "align", "product": "velocity"}
-    assert not review("summarize", "velocity", {"element": "align", "product": "velocity"})
+    summary["inputs"]["dataset"] = {"element": "align", "product": "velocity"}
+    assert not review("summarize", "dataset", {"element": "align", "product": "velocity"})
 
     summary["params"]["ddof"] = ddof
     view = document["views"]["profile"]
@@ -694,11 +692,11 @@ def test_element_aliases_share_identity_and_refusals_name_the_authored_element()
     original = compile_project(project, operations=operations)
     document = project.documents["velocity-analysis"].payload
     document["operations"]["alias"] = deepcopy(document["operations"]["align"])
-    document["operations"]["summarize"]["inputs"]["velocity"]["element"] = "alias"
+    document["operations"]["summarize"]["inputs"]["dataset"]["element"] = "alias"
     changed = compile_project(project, operations=operations)
     assert changed.requests == original.requests
     assert changed.elements[ElementKey(_KEY, "alias")].request_id == _decode(original, "align").id
-    assert changed.elements[ElementKey(_KEY, "summarize")].inputs["velocity"][0].element == ElementKey(
+    assert changed.elements[ElementKey(_KEY, "summarize")].inputs["dataset"][0].element == ElementKey(
         _KEY, "alias"
     )
 

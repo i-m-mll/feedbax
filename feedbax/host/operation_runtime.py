@@ -18,6 +18,8 @@ from feedbax.contracts.objective_document import ObjectiveDocument
 from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
 from feedbax.dataset import Dataset, Variable
 from feedbax.analysis.operation_inputs import (
+    OperationParametersInvalid,
+    dataset_port,
     require_task_source,
     sample_operation_task,
     verify_dataset,
@@ -172,6 +174,16 @@ def run_operation(
     ((output_role, output),) = definition.outputs.items()
 
     def execute(inputs) -> Dataset:
+        ports = {}
+        for name, value in inputs.items():
+            if isinstance(value, Dataset):
+                port = definition.inputs[name]
+                assert isinstance(port, DatasetPort)
+                selected = (getattr(parameters, setting) for setting in port.selected_variables) if port.schema_ids == "any" else ()
+                ports[name] = dataset_port(value, selected=selected)
+        fitted = operation.value.resolve_output(ports, parameters)
+        if isinstance(fitted, tuple):
+            raise OperationParametersInvalid(fitted)
         sampled = None
         if prepared is not None and prepared[2]:
             role = prepared[0]
@@ -201,9 +213,15 @@ def run_operation(
                 attrs={"seed": seed if seed is not None else 0, "task_member_dimension": dimension},
             )
             _check_members(output_role, result, sampled.ids)
-        elif output.carries is not None:
+        elif output.carries is not None and operation.value.output_resolver is None:
             result = result.inherit_coordinates(inputs[output.carries])
-        verify_dataset(result, output)
+        verify_dataset(result, fitted)
+        if operation.value.output_resolver is not None:
+            actual = dataset_port(result)
+            for provided, expected in ((actual.variables, fitted.variables), (actual.coordinates, fitted.coordinates)):
+                for name, field in expected.items():
+                    if provided[name].model_dump(exclude={"inline_values"}) != field.model_dump(exclude={"inline_values"}):
+                        raise ValueError(f"Operation output field {name!r} does not match its resolved port")
         return result
 
     if ids is None:
