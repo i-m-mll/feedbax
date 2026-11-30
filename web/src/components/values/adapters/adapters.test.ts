@@ -2,6 +2,7 @@ import { expect, test } from 'vitest';
 import type { JsonValue } from '@/generated/studioContracts';
 import { fromJsonSchema } from './jsonSchema';
 import { fromParamSchema } from './paramSchema';
+import { settingChoiceField } from './settingChoices';
 
 test('a part edit writes the whole parameter back, and text is parsed by type', async () => {
   const written: JsonValue[] = [];
@@ -133,8 +134,8 @@ test('a projected field keeps the Changed mark of its path and resets through it
   const reset: string[] = [];
   const field = fromJsonSchema('velocity', { type: 'string' }, 'b', {
     root: null,
-    projected: () => fromParamSchema({ name: 'velocity', type: 'str' }, 'b', () => undefined,
-      { options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }] }),
+    projected: () => settingChoiceField({ id: 'velocity', label: 'Velocity', kind: 'variable', several: false, value: 'b', change: () => undefined,
+      choices: { kind: 'variable', choices: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }] } }),
     changed: (path) => path.join('/') === 'velocity'
       ? { from: { kind: 'base', name: 'base' }, reset: async () => { reset.push('velocity'); return undefined; } } : undefined,
   });

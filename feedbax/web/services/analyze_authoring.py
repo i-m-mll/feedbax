@@ -14,14 +14,10 @@ from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
 from feedbax.contracts.operation import (
-    DatasetInputPort,
     DatasetOutputPort,
     DatasetPort,
     ModelPort,
-    OperationDefinition,
     TaskPort,
-    WholeDimensions,
-    operation_input_port, require_dataset_fields,
     require_dataset_port,
 )
 from feedbax.contracts.project import (
@@ -33,7 +29,6 @@ from feedbax.contracts.project_inputs import StepReference
 from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCode
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.project_storage import stored_project_value
-from feedbax.contracts.semantic_values import model_state_address
 from feedbax.contracts.studio_analyze import (
     StudioAnalyzeAddFigureLayer,
     StudioAnalyzeAuthoring,
@@ -49,13 +44,14 @@ from feedbax.contracts.studio_analyze import (
     StudioFigureColorScaleValues,
     StudioFigureLayerValues,
 )
-from feedbax.contracts.studio_place import path_parts, task_start
+from feedbax.contracts.studio_place import path_parts
 from feedbax.contracts.table_document import table_default_format, table_field_dtype, table_header
 from feedbax.contracts.studio_project import AuthoredFileAddress, StudioProjectFilePatch
 from feedbax.jobs import JobConflict, JobNotFound
-from feedbax.planner.project_plan import EVALUATION_MODEL, PlannedAnalyzeRun, PlannedRun, ProjectPlan, RunKey, compile_project
+from feedbax.planner.project_plan import EVALUATION_MODEL, PlannedAnalyzeRun, ProjectPlan, RunKey, compile_project
 from feedbax.plot.templates import FigureTemplateRegistry
 from feedbax.project_members import figure_role_names, generated_name
+from feedbax.web.services.analyze_choices import setting_choices
 from feedbax.web.services.authored_scope import preview_plan
 from feedbax.web.services.project_folder import ProjectFolderInvalid
 from feedbax.web.services.project_plan import ProjectPlanRead, ProjectPlanService
@@ -521,36 +517,6 @@ def _add_figure_layer(
     return key, StudioAnalyzeEdit(kind="edit", edits=[edit])
 
 
-def _variable_choices(
-    definition: OperationDefinition, states: DatasetPort | None, dimensions: list[str],
-) -> dict[str, list[str]]:
-    """Each parameter's choices: the matching variables of a dataset selector, and the bound label dimensions of a
-    parameter that lists the dimensions a port takes whole."""
-    choices: dict[str, list[str]] = {}
-    for port in definition.inputs.values():
-        if isinstance(port, DatasetInputPort) and isinstance(port.takes, WholeDimensions):
-            choices[port.takes.parameter] = dimensions
-        if states is None or not isinstance(port, DatasetInputPort) or (
-            port.schema_ids != "any" and states.schema_ids[0] not in port.schema_ids
-        ):
-            continue
-        actual_port = operation_input_port(states, port)
-        for parameter, required in port.for_dimensions(actual_port.dimensions).selected_variables.items():
-            matching = []
-            for name, actual in actual_port.variables.items():
-                if port.schema_ids == "any":
-                    if actual.dtype is None or required.dtype is None or actual.dtype == required.dtype:
-                        matching.append(name)
-                    continue
-                try:
-                    require_dataset_fields({name: actual}, {name: required})
-                except ValueError:
-                    continue
-                matching.append(name)
-            choices[parameter] = sorted(matching)
-    return choices
-
-
 def _common_fields(
     left: dict[str, FieldDescriptor], right: dict[str, FieldDescriptor],
 ) -> dict[str, FieldDescriptor]:
@@ -640,43 +606,6 @@ def _state_models(
     return models
 
 
-def _task_names(plan: ProjectPlan, row: PlannedAnalyzeRun) -> dict[str, str]:
-    """The current Task labels common to the Evaluate members whose states the Analyze reads."""
-    names: dict[str, set[str | None]] = {}
-    members = dict.fromkeys(binding.producer for binding in row.inputs.get("states", ()))
-    for key in members:
-        if key is None or not isinstance(run := plan.row(key), PlannedRun) or run.dataset_port is None:
-            continue
-        for field, descriptor in run.dataset_port.variables.items():
-            if field.startswith("/v1/task/output/"):
-                names.setdefault(field, set()).add(descriptor.label)
-    return {
-        field: (next(iter(labels)) if len(labels) == 1 else None) or path_parts(field)[-1]
-        for field, labels in names.items()
-    }
-
-
-def _variable_names(
-    options: dict[str, dict[str, list[str]]], states: DatasetPort | None, models: list[ModelDocument],
-    task_names: dict[str, str],
-) -> dict[str, str]:
-    fields = states.variables if states is not None else {}
-    names = {}
-    for key in dict.fromkeys(key for selectors in options.values() for choices in selectors.values() for key in choices):
-        if key in task_names:
-            names[key] = task_names[key]
-            continue
-        field = fields.get(key)
-        if field is not None and key.startswith("/v1/model/state/"):
-            address = model_state_address(key)
-            labels = {task_start(model, address).name for model in models}
-            if len(labels) == 1:
-                names[key] = labels.pop()
-                continue
-        names[key] = (field.label or field.quantity if field is not None else None) or "Signal"
-    return names
-
-
 def analyze_authoring(
     service: ProjectPlanService, project_id: str, body: StudioAnalyzeRequest
 ) -> StudioAnalyzeAuthoring:
@@ -753,19 +682,16 @@ def analyze_authoring(
         } | {
             name: figure_role_names(view.inputs) for name, view in analysis.views.items() if isinstance(view, TableElement)
         } if analysis is not None else {}
-        dimensions = sorted({
-            label
-            for bindings in row.inputs.values() for binding in bindings for label in binding.member.labels
-        }) if row is not None else []
         problems.extend(
             problem for problem in plan.diagnostics
             if (problem.variant, problem.step, problem.row) == (key.variant, key.step, key.row)
             and problem.element is not None
             and path_parts(problem.path)[3:4] in (("params",), ("inputs",), ("table",))
         )
-        variables = {definition.key: _variable_choices(definition, states, dimensions) for definition in definitions}
-        models = _state_models(project, plan, row, service.folders.components) if row is not None and states is not None else []
-        task_names = _task_names(plan, row) if row is not None and states is not None else {}
+        choices = setting_choices(
+            analysis, {definition.key: definition for definition in definitions}, row,
+            _state_models(project, plan, row, service.folders.components),
+        ) if analysis is not None and row is not None else {}
     except (JobConflict, JobNotFound, KeyError, ValueError) as error:
         raise ProjectFolderInvalid(str(error)) from error
     return StudioAnalyzeAuthoring(
@@ -778,8 +704,7 @@ def analyze_authoring(
             for name, ports in row.dataset_outputs.items()
         } if row is not None else {},
         sources=sources,
-        variables=variables,
-        variable_names=_variable_names(variables, states, models, task_names),
+        choices=choices,
         figure=StoredFigureDocument.from_lowered(VelocitySummary(VelocitySummarySettings())),
         figure_values=_figure_values(analysis),
         table_values=_table_values(analysis, row),

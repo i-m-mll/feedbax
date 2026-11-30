@@ -134,6 +134,8 @@ class CoordinateValues(StrictModel):
 
 
 type DatasetSelector = Literal["dimension", "dimensions", "coordinates", "coordinate_value"] | CoordinateValues
+"""What a setting of a dataset port names: one dimension, several dimensions, several coordinates, a coordinate and
+one of its values, or values of one fixed coordinate."""
 
 
 class DatasetInputPort(DatasetPort):

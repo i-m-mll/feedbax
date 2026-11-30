@@ -31,15 +31,15 @@ _PCA = DatasetPort(
     schema_ids=("feedbax.analysis.hidden_state_pca.v1",),
     optional_dimensions=("replicate", "checkpoint", "update"),
     variables={
-        "basis": FieldDescriptor(dims=("component", "hidden_unit"), units="1"),
-        "mean": FieldDescriptor(dims=("hidden_unit",), units="1"),
-        "scale": FieldDescriptor(dims=("hidden_unit",), units="1"),
-        "explained_variance": FieldDescriptor(dims=("component",), units="1"),
-        "explained_variance_ratio": FieldDescriptor(dims=("component",), units="1"),
-        "scores": FieldDescriptor(dims=(*_ROLLOUT_AXES, "component"), units="1"),
+        "basis": FieldDescriptor(dims=("component", "hidden_unit"), units="1", label="Basis"),
+        "mean": FieldDescriptor(dims=("hidden_unit",), units="1", label="Mean"),
+        "scale": FieldDescriptor(dims=("hidden_unit",), units="1", label="Scale"),
+        "explained_variance": FieldDescriptor(dims=("component",), units="1", label="Explained variance"),
+        "explained_variance_ratio": FieldDescriptor(dims=("component",), units="1", label="Explained variance ratio"),
+        "scores": FieldDescriptor(dims=(*_ROLLOUT_AXES, "component"), units="1", label="Scores"),
     },
     coordinates={
-        name: FieldDescriptor(dims=(name,))
+        name: FieldDescriptor(dims=(name,), label=name.replace("_", " ").capitalize())
         for name in ("replicate", "checkpoint", "update", "condition", "trial", "component", "hidden_unit")
     } | {
         "state_time": rollout_coordinates(None)["state_time"],

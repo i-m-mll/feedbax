@@ -16,6 +16,7 @@ import { humanizeLabel } from '@/components/values/humanizeLabel';
 import { SettingsForm } from '@/components/values/SettingsForm';
 import { setIn } from '@/components/values/adapters/jsonSchema';
 import { fromParamSchema } from '@/components/values/adapters/paramSchema';
+import { declaredSettingKinds, settingChoiceField } from '@/components/values/adapters/settingChoices';
 import { Drawer, DrawerSection, type DrawerSections } from '@/features/projectWindow/DrawerForms';
 import { LibraryList, type LibraryItem } from '@/features/projectWindow/LibraryList';
 import { bindStudioCommand } from '@/features/projectWindow/studioCommands';
@@ -581,9 +582,13 @@ export function useManagedAnalyze({
           // A parameter reads as authored: an unset one is drawn unset, not as its declared default.
           const schema = path.length === 1 && definition.param_schema.find(({ name }) => name === path[0]);
           if (!schema) return undefined;
-          const variables = catalog?.variables[definition.key]?.[schema.name];
-          return fromParamSchema(schema, operation.params?.[schema.name], canEdit ? (value) => writeParameter(path, value) : undefined,
-            variables ? { options: variables.map((option) => ({ value: option, label: catalog?.variable_names?.[option] ?? option })) } : {});
+          const value = operation.params?.[schema.name];
+          const change = canEdit ? (next: JsonValue) => writeParameter(path, next) : undefined;
+          const kind = declaredSettingKinds(definition.inputs)[schema.name];
+          return kind ? settingChoiceField({
+            id: schema.name, label: humanizeLabel(schema.name), kind, several: schema.type === 'array', value, change,
+            choices: catalog?.choices?.[selected]?.[schema.name],
+          }) : fromParamSchema(schema, value, change);
         }}
         changed={(path) => changedAt(['operations', selected, 'params', ...path])}
         reason={(path) => fieldProblem(authoredPointer(['params', ...path]))}

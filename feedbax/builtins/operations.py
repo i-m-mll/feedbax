@@ -49,7 +49,9 @@ _VELOCITY = DatasetPort(
     schema_ids=(_VELOCITY_SCHEMA,),
     optional_dimensions=_OPTIONAL_AXES,
     variables={
-        name: FieldDescriptor(dims=_STATE_AXES, dtype="float", units="m/s", frame=_REACH_FRAME)
+        name: FieldDescriptor(
+            dims=_STATE_AXES, dtype="float", units="m/s", frame=_REACH_FRAME, label=name.replace("_", " ").capitalize(),
+        )
         for name in _VELOCITY_FIELDS
     },
     coordinates=_STATE_COORDS,
@@ -64,7 +66,7 @@ _SPEED_STATES = DatasetInputPort(
 _SPEED = DatasetPort(
     schema_ids=(_SPEED_SCHEMA,),
     optional_dimensions=_OPTIONAL_AXES,
-    variables={"speed": FieldDescriptor(dims=_STATE_AXES, dtype="float", units="m/s", frame="world")},
+    variables={"speed": FieldDescriptor(dims=_STATE_AXES, dtype="float", units="m/s", frame="world", label="Speed")},
     coordinates=_STATE_COORDS,
 )
 

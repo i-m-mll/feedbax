@@ -204,6 +204,16 @@ function Field({ model, form }: { model: FieldModel; form: ValueFieldForm }) {
           items={type.options.map((option, position) => ({ value: String(position), label: option.label }))}
           onValueChange={(position) => void submit({ kind: 'set', value: type.options[Number(position)].value })} />;
       }
+      case 'choices': {
+        const held = Array.isArray(value) ? value : [];
+        const holds = (option: FieldOption) => held.some((item) => JSON.stringify(item) === JSON.stringify(option.value));
+        return <span role="group" aria-labelledby={labelId} aria-describedby={describedBy} className="value-field-choices flex flex-wrap items-center gap-x-3">
+          {type.options.map((option) => <Checkbox key={JSON.stringify(option.value)} label={option.label} disabled={readOnly}
+            checked={holds(option)} onCheckedChange={(checked) => void submit({ kind: 'set', value: type.options
+              .filter((other) => other === option ? checked : holds(other)).map((other) => other.value) })} />)}
+          {marks}
+        </span>;
+      }
       case 'class':
         return <ClassPicker model={model} labelId={labelId} inline={boxed} readOnly={readOnly} submit={submit}
           chooseKind={chooseKind} mark={boxed ? undefined : marks} describedBy={describedBy} />;
@@ -234,7 +244,7 @@ function Field({ model, form }: { model: FieldModel; form: ValueFieldForm }) {
   const parts = (indented: boolean) => (indented || model.members || model.canList || valueParts) && <div className="value-field-parts grid gap-1">
     {valueParts}
     {model.members && <Members model={model} />}
-    {indented && model.parts!.map((part) => <ValueField key={part.id} model={part} />)}
+    {indented && (drafted && model.draftParts ? model.draftParts(drafted) : model.parts!).map((part) => <ValueField key={part.id} model={part} />)}
     {model.canList && <Button variant="ghost" className="justify-self-start" disabled={readOnly}
       onClick={() => void submit({ kind: 'to_list' })}>{studioName('toList')}</Button>}
   </div>;
@@ -268,7 +278,7 @@ const optionIndex = (options: readonly FieldOption[], value: unknown) =>
   options.findIndex((option) => JSON.stringify(option.value) === JSON.stringify(value));
 
 const textualKind = (kind: FieldModel['type']['kind']) =>
-  !['boolean', 'choice', 'class', 'vector', 'group', 'list'].includes(kind);
+  !['boolean', 'choice', 'choices', 'class', 'vector', 'group', 'list'].includes(kind);
 
 /**
  * The parts of the field's value, or of its unfilled draft: a Draw's, a list item's (a root that reads a list), a
@@ -426,7 +436,8 @@ function ValueText({ model, id, readOnly, describedBy, invalid, term, submit, cl
   const untilDraft = drafted?.kind === 'until' ? drafted.text : undefined;
   const drafting = draft ?? untilDraft;
   const text = drafting ?? model.text ?? '';
-  const shownKind = pending ?? drafted?.kind ?? model.kind;
+  // A coordinate value's held coordinate is a group's draft, not a kind of this text.
+  const shownKind = pending ?? (drafted?.kind === 'member' ? undefined : drafted?.kind) ?? model.kind;
   function edit(next: string) {
     if (untilDraft !== undefined) setPartDraft(model.id, { kind: 'until', text: next });
     else setDraft(next);

@@ -104,6 +104,56 @@ class StudioAnalyzeTableValues(StrictModel):
     columns: list[StudioAnalyzeTableColumnValues]
 
 
+class StudioChoice(StrictModel):
+    value: JsonValue
+    label: NonemptyText
+
+
+class StudioNameChoices(StrictModel):
+    """The variables, dimensions or coordinates of the bound dataset, or the states of the bound Model, a setting may
+    name."""
+
+    kind: Literal["variable", "dimension", "dimensions", "coordinates", "model_states", "model_signals"]
+    choices: list[StudioChoice]
+
+
+class StudioListedValues(StrictModel):
+    kind: Literal["listed"]
+    values: list[StudioChoice]
+
+
+class StudioRunValues(StrictModel):
+    """Values known only once the request runs: a typed number when they are numeric, and none otherwise."""
+
+    kind: Literal["at_run"]
+    numeric: bool
+
+
+class StudioCoordinateChoice(StrictModel):
+    value: Name
+    label: NonemptyText
+    values: Annotated[StudioListedValues | StudioRunValues, Field(discriminator="kind")]
+
+
+class StudioValueChoices(StrictModel):
+    """The coordinates of the bound dataset a setting may take a value of, with each one's values."""
+
+    kind: Literal["coordinate_value"]
+    coordinates: list[StudioCoordinateChoice]
+
+
+class StudioMemberChoices(StrictModel):
+    """The values of the one coordinate a setting takes several of."""
+
+    kind: Literal["coordinate_values"]
+    values: Annotated[StudioListedValues | StudioRunValues, Field(discriminator="kind")]
+
+
+type StudioSettingChoices = Annotated[
+    StudioNameChoices | StudioValueChoices | StudioMemberChoices, Field(discriminator="kind"),
+]
+
+
 class StudioAnalyzeAuthoring(StrictModel):
     revision: Sha256
     document: ProjectName
@@ -116,11 +166,8 @@ class StudioAnalyzeAuthoring(StrictModel):
     """Compatible inputs and outputs of plannable operations, by receiving element and role."""
     input_names: dict[ProjectName, NonemptyText] = Field(default_factory=dict)
     """Each declared input's name: what the step binds it to, or its kind while it is unbound."""
-    variables: dict[str, dict[str, list[str]]]
-    """Each operation's parameter choices: the matching variables of a dataset selector, and the bound label
-    dimensions of a parameter that lists the dimensions a port takes whole."""
-    variable_names: dict[str, str] = Field(default_factory=dict)
-    """Display names for the dataset field IDs offered in ``variables``."""
+    choices: dict[ProjectName, dict[Name, StudioSettingChoices]] = Field(default_factory=dict)
+    """Each operation element's choices for the settings its dataset inputs declare, from its planned input ports."""
     figure: StoredFigureDocument
     figure_values: dict[ProjectName, StudioAnalyzeFigureValues]
     """Layer names, span styles, and color scales of the Analysis document's inline views."""

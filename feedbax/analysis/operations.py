@@ -219,6 +219,11 @@ class OperationRegistry:
         value_type, output = _port_annotation(annotations.get("return"))
         if value_type is not Dataset or not isinstance(output, DatasetOutput):
             raise TypeError("expected a Dataset return annotation with DatasetOutput metadata")
+        if unlabelled := sorted(
+            name for fields in (output.port.variables, output.port.coordinates)
+            for name, field in fields.items() if not field.label
+        ):
+            raise TypeError(f"output fields need labels: {unlabelled}")
         for name, port in inputs.items():
             if isinstance(port, DatasetInputPort):
                 if port.schema_ids == "any" and not port.selected_variables:

@@ -4779,8 +4779,7 @@ export type StudioAnalyzeAuthoring = {
   "operation_outputs"?: Record<string, Record<string, DatasetOutputPort>>;
   "sources": Record<string, Record<string, Array<StepInput | OperationDataset>>>;
   "input_names"?: Record<string, string>;
-  "variables": Record<string, Record<string, Array<string>>>;
-  "variable_names"?: Record<string, string>;
+  "choices"?: Record<string, Record<string, StudioSettingChoices>>;
   "figure": StoredFigureDocument;
   "figure_values": Record<string, StudioAnalyzeFigureValues>;
   "table_values": Record<string, StudioAnalyzeTableValues>;
@@ -5013,6 +5012,11 @@ export type StudioCheckpointRuleToSweep = {
   "kind": "to_sweep";
 };
 
+export type StudioChoice = {
+  "value": JsonValue;
+  "label": string;
+};
+
 export type StudioClassField = {
   "id": string;
   "label": string;
@@ -5046,6 +5050,12 @@ export type StudioClassToSweep = {
 export type StudioClassToValue = {
   "kind": "to_value";
   "value_id": string;
+};
+
+export type StudioCoordinateChoice = {
+  "value": Name;
+  "label": string;
+  "values": StudioListedValues | StudioRunValues;
 };
 
 export type StudioDefinitionChange = {
@@ -5199,6 +5209,11 @@ export type StudioLibraryDocument = {
   "document": RootDocument;
 };
 
+export type StudioListedValues = {
+  "kind": "listed";
+  "values": Array<StudioChoice>;
+};
+
 export type StudioLoadedModelDoesNotFit = {
   "status": "does_not_fit";
   "report": ModelFitReport;
@@ -5230,6 +5245,11 @@ export type StudioLoadedModelUnreadableArchive = {
   "status": "unreadable_archive";
   "path": string;
   "detail": string;
+};
+
+export type StudioMemberChoices = {
+  "kind": "coordinate_values";
+  "values": StudioListedValues | StudioRunValues;
 };
 
 export type StudioMemberCommand = {
@@ -5264,6 +5284,11 @@ export type StudioModelPlace = {
   "part": "model";
   "document": string | null;
   "member"?: ModelAddress | null;
+};
+
+export type StudioNameChoices = {
+  "kind": "variable" | "dimension" | "dimensions" | "coordinates" | "model_states" | "model_signals";
+  "choices": Array<StudioChoice>;
 };
 
 export type StudioNamedValueType = {
@@ -5681,6 +5706,11 @@ export type StudioRunSelection = {
   "chosen_steps"?: Array<string>;
 };
 
+export type StudioRunValues = {
+  "kind": "at_run";
+  "numeric": boolean;
+};
+
 export type StudioSavedLightHistory = {
   "result"?: StudioSavedLightResult | null;
   "previous"?: StudioSavedLightResult | null;
@@ -5754,6 +5784,8 @@ export type StudioSetsOfferedRequest = {
   "revision": string;
   "step": string;
 };
+
+export type StudioSettingChoices = StudioNameChoices | StudioValueChoices | StudioMemberChoices;
 
 export type StudioStepNameReference = {
   "kind": "step";
@@ -6098,6 +6130,11 @@ export type StudioTrialVariable = {
   "level": Level;
   "list_count"?: number | null;
   "set_entry"?: StudioSetVariableOrigin | null;
+};
+
+export type StudioValueChoices = {
+  "kind": "coordinate_value";
+  "coordinates": Array<StudioCoordinateChoice>;
 };
 
 export type StudioValueStructure = {
@@ -14384,8 +14421,7 @@ export const StudioAnalyzeAuthoringSchema: z.ZodType<StudioAnalyzeAuthoring> = z
     "operation_outputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), DatasetOutputPortSchema)).optional(),
     "sources": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(z.union([StepInputSchema, OperationDatasetSchema])))),
     "input_names": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.string().min(1)).optional(),
-    "variables": z.record(z.string(), z.record(z.string(), z.array(z.string()))),
-    "variable_names": z.record(z.string(), z.string()).optional(),
+    "choices": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(NameSchema, StudioSettingChoicesSchema)).optional(),
     "figure": StoredFigureDocumentSchema,
     "figure_values": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioAnalyzeFigureValuesSchema),
     "table_values": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioAnalyzeTableValuesSchema),
@@ -14693,6 +14729,13 @@ export const StudioCheckpointRuleToSweepSchema: z.ZodType<StudioCheckpointRuleTo
   }).strict()
 ) as unknown as z.ZodType<StudioCheckpointRuleToSweep>;
 
+export const StudioChoiceSchema: z.ZodType<StudioChoice> = z.lazy(() =>
+  z.object({
+    "value": jsonValueSchema,
+    "label": z.string().min(1),
+  }).strict()
+) as unknown as z.ZodType<StudioChoice>;
+
 export const StudioClassFieldSchema: z.ZodType<StudioClassField> = z.lazy(() =>
   z.object({
     "id": z.string(),
@@ -14739,6 +14782,14 @@ export const StudioClassToValueSchema: z.ZodType<StudioClassToValue> = z.lazy(()
     "value_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
   }).strict()
 ) as unknown as z.ZodType<StudioClassToValue>;
+
+export const StudioCoordinateChoiceSchema: z.ZodType<StudioCoordinateChoice> = z.lazy(() =>
+  z.object({
+    "value": NameSchema,
+    "label": z.string().min(1),
+    "values": z.union([StudioListedValuesSchema, StudioRunValuesSchema]),
+  }).strict()
+) as unknown as z.ZodType<StudioCoordinateChoice>;
 
 export const StudioDefinitionChangeSchema: z.ZodType<StudioDefinitionChange> = z.lazy(() =>
   z.object({
@@ -14933,6 +14984,13 @@ export const StudioLibraryDocumentSchema: z.ZodType<StudioLibraryDocument> = z.l
   }).strict()
 ) as unknown as z.ZodType<StudioLibraryDocument>;
 
+export const StudioListedValuesSchema: z.ZodType<StudioListedValues> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("listed"),
+    "values": z.array(StudioChoiceSchema),
+  }).strict()
+) as unknown as z.ZodType<StudioListedValues>;
+
 export const StudioLoadedModelDoesNotFitSchema: z.ZodType<StudioLoadedModelDoesNotFit> = z.lazy(() =>
   z.object({
     "status": z.literal("does_not_fit"),
@@ -14977,6 +15035,13 @@ export const StudioLoadedModelUnreadableArchiveSchema: z.ZodType<StudioLoadedMod
     "detail": z.string().min(1),
   }).strict()
 ) as unknown as z.ZodType<StudioLoadedModelUnreadableArchive>;
+
+export const StudioMemberChoicesSchema: z.ZodType<StudioMemberChoices> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("coordinate_values"),
+    "values": z.union([StudioListedValuesSchema, StudioRunValuesSchema]),
+  }).strict()
+) as unknown as z.ZodType<StudioMemberChoices>;
 
 export const StudioMemberCommandSchema: z.ZodType<StudioMemberCommand> = z.lazy(() =>
   z.object({
@@ -15023,6 +15088,13 @@ export const StudioModelPlaceSchema: z.ZodType<StudioModelPlace> = z.lazy(() =>
     "member": z.union([ModelAddressSchema, z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioModelPlace>;
+
+export const StudioNameChoicesSchema: z.ZodType<StudioNameChoices> = z.lazy(() =>
+  z.object({
+    "kind": z.union([z.literal("variable"), z.literal("dimension"), z.literal("dimensions"), z.literal("coordinates"), z.literal("model_states"), z.literal("model_signals")]),
+    "choices": z.array(StudioChoiceSchema),
+  }).strict()
+) as unknown as z.ZodType<StudioNameChoices>;
 
 export const StudioNamedValueTypeSchema: z.ZodType<StudioNamedValueType> = z.lazy(() =>
   z.object({
@@ -15553,6 +15625,13 @@ export const StudioRunSelectionSchema: z.ZodType<StudioRunSelection> = z.lazy(()
   }).strict()
 ) as unknown as z.ZodType<StudioRunSelection>;
 
+export const StudioRunValuesSchema: z.ZodType<StudioRunValues> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("at_run"),
+    "numeric": z.boolean(),
+  }).strict()
+) as unknown as z.ZodType<StudioRunValues>;
+
 export const StudioSavedLightHistorySchema: z.ZodType<StudioSavedLightHistory> = z.lazy(() =>
   z.object({
     "result": z.union([StudioSavedLightResultSchema, z.null()]).optional(),
@@ -15646,6 +15725,10 @@ export const StudioSetsOfferedRequestSchema: z.ZodType<StudioSetsOfferedRequest>
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
   }).strict()
 ) as unknown as z.ZodType<StudioSetsOfferedRequest>;
+
+export const StudioSettingChoicesSchema: z.ZodType<StudioSettingChoices> = z.lazy(() =>
+  z.union([StudioNameChoicesSchema, StudioValueChoicesSchema, StudioMemberChoicesSchema])
+) as unknown as z.ZodType<StudioSettingChoices>;
 
 export const StudioStepNameReferenceSchema: z.ZodType<StudioStepNameReference> = z.lazy(() =>
   z.object({
@@ -16079,6 +16162,13 @@ export const StudioTrialVariableSchema: z.ZodType<StudioTrialVariable> = z.lazy(
     "set_entry": z.union([StudioSetVariableOriginSchema, z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioTrialVariable>;
+
+export const StudioValueChoicesSchema: z.ZodType<StudioValueChoices> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("coordinate_value"),
+    "coordinates": z.array(StudioCoordinateChoiceSchema),
+  }).strict()
+) as unknown as z.ZodType<StudioValueChoices>;
 
 export const StudioValueStructureSchema: z.ZodType<StudioValueStructure> = z.lazy(() =>
   z.object({
