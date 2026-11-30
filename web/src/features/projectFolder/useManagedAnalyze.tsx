@@ -44,9 +44,9 @@ import { savedRunId, stepSourceRows } from './projectWindowPlan';
 import { placeElement, placedField, type Reveal } from './projectWindowProblems';
 import { ProblemRow } from '@/features/projectWindow/StudioProblems';
 import { SavedFigureResult } from './SavedLightProducts';
-import { FigureLayers, offeredFields, type FigureMemberEdit, type RoleFields } from './FigureLayers';
+import { FigureLayers, type FigureMemberEdit } from './FigureLayers';
 import { holdsProducts, OperationProducts } from './OperationProducts';
-import { newTable, SavedTableResult, TableFields, tableHeaders, tablePlaces } from './TableView';
+import { newTable, SavedTableResult, TableFields, tableHeaders, tablePlaces, type RoleFields } from './TableView';
 import { ElementRequests, requestMember } from './ElementRequests';
 import type { GestureFailures } from './refusals';
 
@@ -491,19 +491,19 @@ export function useManagedAnalyze({
       id: JSON.stringify([target, role]), target, targetHandle: role,
       ...'input' in source ? { source: source.input } : { source: source.element, sourceHandle: source.product },
     })));
-  /** The port of the data bound to the selected view's `role`. */
-  function rolePort(role: string, view: View | undefined = figure) {
-    const source = view?.inputs[role];
-    return !source ? undefined : 'input' in source ? source.input === 'states' ? catalog?.states ?? undefined : undefined
-      : source.product ? catalog?.operation_outputs?.[source.element]?.[source.product] : undefined;
-  }
-  /** The fields the data bound to the selected view's `role` offers. */
-  function roleFields(role: string, view: View | undefined = figure): RoleFields {
-    const port = rolePort(role, view);
-    return port ? offeredFields(port) : {};
+  /** What the data bound to the selected figure's `role` offers it. */
+  function figurePort(role: string) {
+    const source = figure?.inputs[role];
+    return !source ? undefined : 'input' in source ? catalog?.figure_inputs?.[source.input]
+      : source.product ? catalog?.figure_outputs?.[source.element]?.[source.product] : undefined;
   }
   /** The fields a table reads from its one input. */
-  const fieldsOf = (view: TableView) => roleFields(Object.keys(view.inputs)[0], view);
+  function fieldsOf(view: TableView): RoleFields {
+    const source = Object.values(view.inputs)[0];
+    const port = !source ? undefined : 'input' in source ? source.input === 'states' ? catalog?.states : undefined
+      : source.product ? catalog?.operation_outputs?.[source.element]?.[source.product] : undefined;
+    return { ...port?.variables, ...port?.selected_variables, ...port?.coordinates };
+  }
   const tableFields: RoleFields = table ? fieldsOf(table) : {};
   const landed = refusal?.scope === scope ? refusal : undefined;
   const elementProblems = diagnostics.filter((item) => selected && placeElement(item.place) === selected);
@@ -564,8 +564,8 @@ export function useManagedAnalyze({
   const authoredFigure = figure && 'data' in figure.figure ? figure.figure : undefined;
   const figureValues = selected ? catalog?.figure_values[selected] : undefined;
   const layers = selected && authoredFigure && figureValues && <FigureLayers key={JSON.stringify([scope, selected])}
-    figure={authoredFigure} values={figureValues} roles={figureRoles(selected)} fields={roleFields}
-    coordinates={(role) => Object.keys(rolePort(role)?.coordinates ?? {})} refusal={roleRefusal(selected, layersPlace)}
+    figure={authoredFigure} values={figureValues} roles={figureRoles(selected)} port={figurePort}
+    refusal={roleRefusal(selected, layersPlace)}
     reason={(path) => fieldProblem(authoredPointer(['figure', ...path]))}
     edit={canEdit ? (label, edits) => void perform(
       (current) => save(current, label, atFigure(['views', selected, 'figure'], edits)), canEdit, [selected, layersPlace],
