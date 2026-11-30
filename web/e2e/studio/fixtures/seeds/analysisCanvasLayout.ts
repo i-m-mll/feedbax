@@ -1,26 +1,36 @@
 import { analysisDocumentSchemaId } from '../../../../src/generated/studioContracts';
 import { rootDocument, seed } from './registry';
 
-/** An Analysis `analysis` that aligns the states' velocity then summarizes it, and an Analyze step reading `baseline`. */
-export const analysisCanvasLayoutAnalyze = seed('analysis-canvas-layout-analyze', {
-  files: () => [
-    rootDocument('analysis', analysisDocumentSchemaId, 'Analysis', {
-      inputs: { states: { kind: 'dataset' } },
-      operations: {
-        align: {
-          label: 'Align', operation: 'feedbax.aligned_velocity',
-          params: {
-            position: '/v1/model/state/plant/effector~1position', velocity: '/v1/model/state/plant/effector~1velocity',
-            target: '/v1/task/output/target_pos',
-          },
-          inputs: { states: { input: 'states' } },
-        },
-        summarize: {
-          label: 'Summarize', operation: 'feedbax.summarize_velocity', params: { ddof: 1, bounds_scale: 1.0 },
-          inputs: { velocity: { element: 'align', product: 'velocity' } },
-        },
-      },
-    }),
-    { kind: 'step', id: 'analyze', step: { kind: 'analyze', label: 'Analyze', base: { document: 'analysis' }, inputs: { states: { step: 'baseline' } } } },
-  ],
+const align = {
+  label: 'Align', operation: 'feedbax.aligned_velocity',
+  params: {
+    position: '/v1/model/state/plant/effector~1position', velocity: '/v1/model/state/plant/effector~1velocity',
+    target: '/v1/task/output/target_pos',
+  },
+  inputs: { states: { input: 'states' } },
+};
+
+const summarize = {
+  label: 'Summarize', operation: 'feedbax.summarize_velocity', params: { ddof: 1, bounds_scale: 1.0 },
+  inputs: { velocity: { element: 'align', product: 'velocity' } },
+};
+
+/** An Analysis `analysis` that aligns the states' velocity then summarizes it, with `more` operations, and an Analyze step reading `baseline`. */
+const alignAndSummarize = (more: Record<string, unknown> = {}) => [
+  rootDocument('analysis', analysisDocumentSchemaId, 'Analysis', {
+    inputs: { states: { kind: 'dataset' } },
+    operations: {
+      align,
+      summarize,
+      ...more,
+    },
+  }),
+  { kind: 'step' as const, id: 'analyze', step: { kind: 'analyze' as const, label: 'Analyze', base: { document: 'analysis' }, inputs: { states: { step: 'baseline' } } } },
+];
+
+export const analysisCanvasLayoutAnalyze = seed('analysis-canvas-layout-analyze', { files: () => alignAndSummarize() });
+
+/** The same, with a second summary `again` whose velocity is not wired. */
+export const analysisGesturesAnalyze = seed('analysis-gestures-analyze', {
+  files: () => alignAndSummarize({ again: { ...summarize, label: 'Again', inputs: {} } }),
 });

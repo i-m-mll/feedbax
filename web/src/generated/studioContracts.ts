@@ -4363,6 +4363,11 @@ export type SourcePath = {
   "path": string;
 };
 
+export type SourceVerdict = {
+  "source": StepInput | OperationDataset;
+  "refused"?: string | null;
+};
+
 export type SpanEncodings = {
   "axis": "x" | "y";
   "start": Name | VariableBinding | number;
@@ -4841,7 +4846,7 @@ export type StudioAnalyzeAuthoring = {
   "operations": Array<OperationDefinition>;
   "states": DatasetPort | null;
   "operation_outputs"?: Record<string, Record<string, DatasetOutputPort>>;
-  "sources": Record<string, Record<string, Array<StepInput | OperationDataset>>>;
+  "sources": Record<string, Record<string, Array<SourceVerdict>>>;
   "input_names"?: Record<string, string>;
   "variables": Record<string, Record<string, Array<string>>>;
   "variable_names"?: Record<string, string>;
@@ -13886,6 +13891,13 @@ export const SourcePathSchema: z.ZodType<SourcePath> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<SourcePath>;
 
+export const SourceVerdictSchema: z.ZodType<SourceVerdict> = z.lazy(() =>
+  z.object({
+    "source": z.union([StepInputSchema, OperationDatasetSchema]),
+    "refused": z.union([z.string().min(1), z.null()]).optional(),
+  }).strict()
+) as unknown as z.ZodType<SourceVerdict>;
+
 export const SpanEncodingsSchema: z.ZodType<SpanEncodings> = z.lazy(() =>
   z.object({
     "axis": z.union([z.literal("x"), z.literal("y")]),
@@ -14553,7 +14565,7 @@ export const StudioAnalyzeAuthoringSchema: z.ZodType<StudioAnalyzeAuthoring> = z
     "operations": z.array(OperationDefinitionSchema),
     "states": z.union([DatasetPortSchema, z.null()]),
     "operation_outputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), DatasetOutputPortSchema)).optional(),
-    "sources": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(z.union([StepInputSchema, OperationDatasetSchema])))),
+    "sources": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(SourceVerdictSchema))),
     "input_names": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.string().min(1)).optional(),
     "variables": z.record(z.string(), z.record(z.string(), z.array(z.string()))),
     "variable_names": z.record(z.string(), z.string()).optional(),
