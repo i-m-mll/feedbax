@@ -19,7 +19,7 @@ class _Projection(NamedTuple):
     zod: str
 
 
-_ANNOTATIONS = {"title", "description", "default"}
+_ANNOTATIONS = {"title", "description", "default", "x-feedbax-choices"}
 _SCALARS = {
     "string": _Projection("string", "z.string()"),
     "number": _Projection("number", "z.number().finite()"),

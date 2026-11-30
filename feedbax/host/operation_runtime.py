@@ -180,7 +180,8 @@ def run_operation(
             if isinstance(value, Dataset):
                 port = definition.inputs[name]
                 assert isinstance(port, DatasetPort)
-                selected = (getattr(parameters, setting) for setting in port.selected_variables) if port.schema_ids == "any" else ()
+                selected = (getattr(parameters, setting) for setting in port.selected_variables
+                            if port.schema_ids == "any" or setting in operation.value.variable_refusals)
                 ports[name] = dataset_port(value, selected=selected)
         fitted = operation.value.resolve_output(ports, parameters)
         if isinstance(fitted, tuple):

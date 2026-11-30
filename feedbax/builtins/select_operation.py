@@ -15,7 +15,7 @@ from feedbax.dataset import Dataset, Variable
 
 
 class PositionSelection(StrictModel):
-    model_config = ConfigDict(serialize_by_alias=True)
+    model_config = ConfigDict(title="Position", serialize_by_alias=True)
     kind: Literal["position"]
     start: int | None = Field(
         default=None, alias="from", exclude_if=lambda value: value is None, strict=True, ge=0,
@@ -28,6 +28,7 @@ class PositionSelection(StrictModel):
 
 
 class RangeSelection(StrictModel):
+    model_config = ConfigDict(title="Range")
     kind: Literal["range"]
     coordinate: Name
     minimum: float | None = Field(
@@ -41,6 +42,7 @@ class RangeSelection(StrictModel):
 
 
 class ValueSelection(StrictModel):
+    model_config = ConfigDict(title="Values")
     kind: Literal["values"]
     coordinate: Name
     values: tuple[StrictStr | StrictBool | StrictInt | StrictFloat | None, ...] = Field(min_length=1)

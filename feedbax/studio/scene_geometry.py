@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable
 from itertools import pairwise
 from operator import attrgetter
 
@@ -14,7 +14,7 @@ from pydantic import JsonValue
 from feedbax.application.stored_regions import compose_document
 from feedbax.builtins.mechanics.linear_state_space import LinearStateSpacePlant
 from feedbax.compiler.acausal_compiler import compile_acausal_authoring_report
-from feedbax.compiler.linear_state_geometry import LinearStatePoint, linear_state_point
+from feedbax.compiler.linear_state_geometry import LinearStatePoint, linear_state_point, linear_state_points
 from feedbax.compiler.model_anchors import geometry_address, portable_model_anchors
 from feedbax.compiler.model_document import lower_planar_scene_interior
 from feedbax.component_registry import ComponentRegistry
@@ -26,6 +26,8 @@ from feedbax.contracts.model_document import (
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_resolution import ProjectDiagnostic
+from feedbax.contracts.semantic_values import model_state_address
+from feedbax.contracts.studio_place import task_start
 from feedbax.contracts.studio_scene import (
     SceneAnchorGeometry,
     SceneLinkGeometry,
@@ -34,7 +36,9 @@ from feedbax.contracts.studio_scene import (
     ScenePlanarGeometry,
     ScenePoint,
     ScenePointGeometry,
-    StudioSceneGeometryFrame,
+    SceneGeometryElement, SceneRecordedElement, ScenePose,
+    ScenePlanned, ScenePlannedRequest, SceneRecorded, SceneRecordedRequest, SceneRest, SceneRestRequest,
+    StudioSceneDrawn, StudioSceneGeometryFrame,
 )
 from feedbax.mechanics.authored_model import compile_planar_model
 from feedbax.mechanics.compiled_model import CompiledPhysicalModel
@@ -42,8 +46,12 @@ from feedbax.mechanics.mechanics import Mechanics
 from feedbax.runtime.graph import GraphNode, init_state_from_component
 
 
-type PoseValues = Mapping[str, JsonValue]
-type MechanismPose = Callable[[PoseValues], tuple[SceneMechanismGeometry, list[SceneAnchorGeometry]]]
+type MechanismPose = Callable[[ScenePose | None], tuple[SceneMechanismGeometry, list[SceneAnchorGeometry]]]
+
+
+class _MissingState(ValueError):
+    def __init__(self, address: ModelAddress):
+        self.address = address
 
 
 def _read_model(project: Project, document_id: str, registry: ComponentRegistry) -> ModelDocument:
@@ -67,7 +75,7 @@ def _compile_planar(
             return None, [item for item in report.diagnostics if item.severity == "error"]
         return compile_planar_model(graph), []
     except ValueError as exc:
-        return None, [_invalid_model(exc, path)]
+        return None, [DomainDiagnostic(code="scene.invalid_model", message=str(exc))]
     except ModuleNotFoundError as exc:
         if exc.name != "mujoco":
             raise
@@ -77,10 +85,6 @@ def _compile_planar(
                 message="Planar Scene geometry requires the Feedbax MuJoCo extra.",
             )
         ]
-
-
-def _invalid_model(error: ValueError, path: Sequence[str] = ()) -> DomainDiagnostic:
-    return DomainDiagnostic(code="scene.invalid_model", node_ids=list(path[-1:]), message=str(error))
 
 
 def _component_address(path: tuple[str, ...]) -> ModelAddress:
@@ -115,15 +119,18 @@ def _prepare_linear_state_geometry(
     rest = owner.state_view(init_state_from_component(owner)).vector[point.span]
     if rest.shape != (2,):
         raise ValueError("The effector position slice lies outside the state vector.")
-    address = _component_address(point.owner)
     anchor = geometry_address(point.owner, ("point",))
     pose_key = point.address.to_text()
 
-    def pose(values: PoseValues):
-        supplied = values.get(pose_key)
-        position = _point(rest if supplied is None else _pose_value(supplied, rest))
+    def pose(values: ScenePose | None):
+        if values is None:
+            position = _point(rest)
+        elif pose_key in values:
+            position = _point(_pose_value(values[pose_key], rest))
+        else:
+            raise _MissingState(ModelAddress.at_state(point.owner[:-1], point.owner[-1], "vector"))
         return ScenePointGeometry(
-            kind="point", address=address, name=component.name, point=anchor, position=position,
+            kind="point", point=anchor, position=position,
         ), [SceneAnchorGeometry(address=anchor, signal=None, position=position)]
 
     return pose
@@ -161,9 +168,6 @@ def _prepare_portable_geometry(
 
     owner = resolved.meta.owner_class(**resolved.params)
     rest = owner.state_view(init_state_from_component(owner))
-    address = _component_address(path)
-    position_key = _state_key(path, position.symbol) if position is not None else None
-    reference_position = attrgetter(".".join(position.fields))(rest) if position is not None else None
     if not planar and position is not None:
         point_anchors = [
             (
@@ -176,15 +180,21 @@ def _prepare_portable_geometry(
             for anchor in anchors if anchor.state is not None and anchor.signal is not None
         ]
 
-        def pose_point(values: PoseValues):
+        def pose_point(values: ScenePose | None):
             posed = []
             for anchor, reference, keys in point_anchors:
-                supplied = next((value for key in keys if (value := values.get(key)) is not None), None)
-                value = _pose_value(supplied, reference) if supplied is not None else reference
+                value = reference
+                if values is not None:
+                    key = next((key for key in keys if key in values), None)
+                    if key is None:
+                        if not posed:
+                            raise _MissingState(ModelAddress.at_state(path[:-1], path[-1], anchor.state.symbol))
+                        continue
+                    value = _pose_value(values[key], reference)
                 posed.append(SceneAnchorGeometry(address=anchor.address, signal=anchor.signal, position=_point(value)))
             primary = posed[0]
             return ScenePointGeometry(
-                kind="point", address=address, name=component.name, point=primary.address, position=primary.position,
+                kind="point", point=primary.address, position=primary.position,
             ), posed
 
         return pose_point
@@ -192,7 +202,7 @@ def _prepare_portable_geometry(
     if not isinstance(owner, Mechanics) or not configurations:
         raise ValueError("Planar chain geometry requires a mechanics owner with declared configuration.")
     layout = [
-        (_state_key(path, leaf.symbol), leaf.fields, attrgetter(".".join(leaf.fields))(rest))
+        (ModelAddress.at_state(path[:-1], path[-1], leaf.symbol), leaf.fields, attrgetter(".".join(leaf.fields))(rest))
         for leaf in configurations
     ]
     skeleton_owner = owner.plant.skeleton
@@ -206,26 +216,19 @@ def _prepare_portable_geometry(
         for index in range(len(rest_endpoints))
     )
 
-    def pose_chain(values: PoseValues):
-        supplied = [
-            (fields, reference, value) for key, fields, reference in layout
-            if (value := values.get(key)) is not None
-        ]
-        supplied_position = values.get(position_key) if position_key is not None else None
+    def pose_chain(values: ScenePose | None):
         endpoints = rest_endpoints
-        if supplied or supplied_position is not None:
+        if values is not None:
             state = init_state_from_component(owner)
-            if supplied:
-                for fields, reference, value in supplied:
-                    state = owner.replace_state_value(state, fields, _pose_value(value, reference))
-            else:
-                state = owner.replace_state_value(
-                    state, position.fields, _pose_value(supplied_position, reference_position),
-                )
+            for key, fields, reference in layout:
+                address_key = key.to_text()
+                if address_key not in values:
+                    raise _MissingState(key)
+                state = owner.replace_state_value(state, fields, _pose_value(values[address_key], reference))
             endpoints = skeleton_owner.forward_kinematics(owner.state_view(state).plant.skeleton).pos
         posed = [(0.0, 0.0), *map(_point, endpoints)]
         return ScenePlanarGeometry(
-            kind="planar", address=address, name=component.name, muscles=[],
+            kind="planar", muscles=[],
             links=[
                 SceneLinkGeometry(
                     body=body, body_name=body_name, joint=joint, joint_name=joint_name,
@@ -251,8 +254,8 @@ def _prepare_native_geometry(
     import mujoco
 
     children = component.interior.components
-    address = _component_address(path)
-    configuration_key = _state_key(path, "skeleton/qpos")
+    configuration = ModelAddress.at_state(path[:-1], path[-1], "skeleton/qpos")
+    configuration_key = configuration.to_text()
     native = compiled.model
     data = mujoco.MjData(native)
     body_names = {index: name for name, index in compiled.body_ids.items()}
@@ -281,9 +284,11 @@ def _prepare_native_geometry(
                 [compiled.site_ids[site] for site in binding.sites],
             ))
 
-    def pose_native(values: PoseValues):
+    def pose_native(values: ScenePose | None):
         qpos = native.qpos0
-        if configuration_key in values:
+        if values is not None:
+            if configuration_key not in values:
+                raise _MissingState(configuration)
             supplied = np.asarray(values[configuration_key])
             if (supplied.shape != qpos.shape or supplied.dtype.kind not in "iuf"
                 or not np.isfinite(supplied).all()):
@@ -300,7 +305,7 @@ def _prepare_native_geometry(
                 start=_point(start), end=_point(end), pivot=_point(data.xanchor[joint, :2]),
             ))
         return ScenePlanarGeometry(
-            kind="planar", address=address, name=component.name, links=posed_links,
+            kind="planar", links=posed_links,
             muscles=[
                 SceneMuscleGeometry(
                     address=muscle_address, name=name,
@@ -313,53 +318,131 @@ def _prepare_native_geometry(
     return pose_native, diagnostics
 
 
+def planned_scene_pose(documents, graph_override, request: ScenePlannedRequest, bundle) -> ScenePose:
+    """Compute the picked trial's complete geometric pose from the rollout reset."""
+    from feedbax.execution.trial_execution import sample_evaluation_trials, sample_trial, trial_model_key
+    from feedbax.execution.trial_resolution import resolve_trial_execution
+    from feedbax.runtime._graph_key_schedule import model_initialization_key, sampled_training_trial_key
+    from feedbax.runtime.raw_state import bind_raw_state
+    from feedbax.tasks.document import PendingTrial, TaskParameters
+
+    nominal = request.selection == "nominal"
+    seed = 0 if nominal else request.seed
+    model = documents.model
+    resolved = resolve_trial_execution(
+        model, documents.task_source, bundle.components, bundle.expression_functions,
+        python_tasks=bundle.python_tasks, graph_override=graph_override, input_bindings=documents.input_bindings,
+        nominal=nominal,
+    )
+    if isinstance(resolved, tuple):
+        raise ValueError(resolved[0].reason)
+    prepared = resolved.realize(initialization_key=model_initialization_key(seed))
+    if isinstance(prepared, tuple):
+        raise ValueError(prepared[0].reason)
+    task = prepared.execution.task
+    key = jax.random.PRNGKey(seed)
+    parameters = TaskParameters()
+    if request.selection == "evaluate":
+        trials, keys = sample_evaluation_trials(task, parameters, key=key, trial_ids=(request.trial,))
+        trial, trial_key = jax.tree.map(lambda values: values[0], trials), keys[0]
+    else:
+        if nominal:
+            if request.trial != "nominal":
+                raise ValueError("The nominal trial is named nominal.")
+            index = 0
+        else:
+            prefix, separator, text = request.trial.partition(":")
+            if prefix != "trial" or not separator or not text.isascii() or not text.isdecimal():
+                raise ValueError(f"Unknown sampled trial {request.trial!r}.")
+            index = int(text)
+        trial_key = sampled_training_trial_key(key, index)
+        trial = sample_trial(task, parameters, key, trial_key)
+    inits = task.inits(trial.prepared) if isinstance(trial, PendingTrial) else trial.inits
+    graph = prepared.executable.graph
+    state = prepared.execution.reset.reset_state(graph, inits, key=trial_model_key(trial_key))
+
+    points = tuple(linear_state_points(model, bundle.components, {}))
+    fields = {field.key for field in prepared.retained_state.fields if field.position or field.configuration}
+    layout = bind_raw_state(
+        graph, prepared.executable.resolved.graph, selected=frozenset(fields | {point.vector for point in points}),
+    )
+    values = layout.capture(state, None)
+    return {
+        **{model_state_address(name).to_text(): np.asarray(values[name]).tolist() for name in fields},
+        **{point.address.to_text(): np.asarray(values[point.vector])[point.span].tolist() for point in points},
+    }
+
+
 def prepare_scene_geometry(
     project: Project,
     document_id: str,
-    poses: Sequence[PoseValues],
+    request: SceneRestRequest | ScenePlannedRequest | SceneRecordedRequest,
     registry: ComponentRegistry,
-) -> list[StudioSceneGeometryFrame]:
-    """Prepare each model occurrence once and draw poses without realizing the surrounding graph."""
-    try:
-        model = _read_model(project, document_id, registry)
-    except ValueError as exc:
-        return [StudioSceneGeometryFrame(mechanisms=[], diagnostics=[_invalid_model(exc)]) for _ in poses]
-
-    mechanisms: list[tuple[tuple[str, ...], MechanismPose]] = []
-    diagnostics = []
+    *, planned: ScenePose | None = None,
+) -> StudioSceneDrawn:
+    """Project the same addressed elements into every frame of the Scene."""
+    model = _read_model(project, document_id, registry)
+    mechanisms: list[tuple[SceneGeometryElement, MechanismPose]] = []
 
     def visit(interior: GraphInterior, scope: tuple[str, ...]) -> None:
         for name, component in interior.components.items():
             path = (*scope, name)
             if isinstance(component, LeafComponent):
-                try:
-                    pose = _prepare_portable_geometry(component, path, registry)
-                except ValueError as exc:
-                    diagnostics.append(_invalid_model(exc, path))
-                else:
-                    if pose is not None:
-                        mechanisms.append((path, pose))
+                pose = _prepare_portable_geometry(component, path, registry)
             elif isinstance(component.interior, GraphInterior):
                 visit(component.interior, path)
+                continue
             elif component.interior.physical_domain == "planar_multibody":
                 compiled, problems = _compile_planar(model, path, registry)
-                diagnostics.extend(problems)
-                if compiled is not None:
-                    pose, problems = _prepare_native_geometry(compiled, path, component)
-                    diagnostics.extend(problems)
-                    mechanisms.append((path, pose))
+                if compiled is None:
+                    raise ValueError(problems[0].message)
+                pose, _ = _prepare_native_geometry(compiled, path, component)
+            else:
+                continue
+            if pose is not None:
+                mechanisms.append((SceneGeometryElement(address=_component_address(path), name=component.name), pose))
 
     visit(model.interior, ())
 
-    frames = []
-    for values in poses:
-        frame = StudioSceneGeometryFrame(mechanisms=[], diagnostics=list(diagnostics))
-        for path, pose in mechanisms:
+    def put(frame: StudioSceneGeometryFrame, element: SceneGeometryElement, posed) -> None:
+        geometry, anchors = posed
+        frame.geometry[element.address.to_text()] = geometry
+        frame.anchors.extend(anchors)
+
+    if not isinstance(request, SceneRecordedRequest):
+        frame = StudioSceneGeometryFrame(geometry={})
+        if isinstance(request, ScenePlannedRequest) and planned is None:
+            raise ValueError("The planned trial has no reset pose.")
+        for element, pose in mechanisms:
             try:
-                mechanism, anchors = pose(values)
-                frame.mechanisms.append(mechanism)
-                frame.anchors.extend(anchors)
-            except ValueError as exc:
-                frame.diagnostics.append(_invalid_model(exc, path))
-        frames.append(frame)
-    return frames
+                put(frame, element, pose(planned))
+            except _MissingState as error:
+                raise ValueError(f"The planned trial has no value for {task_start(model, error.address).name}.") from error
+        elements = [element for element, _ in mechanisms]
+        if isinstance(request, ScenePlannedRequest):
+            return ScenePlanned(kind="planned", elements=elements, frame=frame)
+        return SceneRest(kind="rest", elements=elements, frame=frame)
+
+    frames = [StudioSceneGeometryFrame(geometry={}) for _ in request.poses]
+    initial = StudioSceneGeometryFrame(geometry={}) if request.initial_pose is not None else None
+    elements = []
+    for element, pose in mechanisms:
+        diagnostic = None
+        try:
+            samples = [pose(values) for values in request.poses]
+        except _MissingState as error:
+            label = task_start(model, error.address).name
+            diagnostic = DomainDiagnostic(
+                code="scene.state_not_retained", severity="info",
+                message=f"{label} was not retained for this trial.",
+            )
+        else:
+            for frame, sample in zip(frames, samples, strict=True):
+                put(frame, element, sample)
+            if initial is not None:
+                try:
+                    put(initial, element, pose(request.initial_pose))
+                except _MissingState:
+                    pass
+        elements.append(SceneRecordedElement(address=element.address, name=element.name, diagnostic=diagnostic))
+    return SceneRecorded(kind="recorded", elements=elements, frames=frames, initial=initial)

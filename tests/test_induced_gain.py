@@ -19,12 +19,26 @@ def test_trajectory_gain_reverses_the_causal_state_and_feedthrough():
     )
     response = np.array([[1, 0, 0], [8, -2, 0], [-5, 15, 3]])
     with jax.enable_x64(True):
-        result = trajectory_gain(A, B, C, D, rtol=1e-10, max_iterations=100)
+        result = trajectory_gain(A, B, C, D, rtol=1e-10, max_iterations=1)
     expected = np.linalg.svd(response, compute_uv=False)[0]
     assert result.gamma == pytest.approx(expected, rel=1e-11)
     assert result.residual <= 1e-10
+    assert result.iterations == 0
     assert np.linalg.norm(result.worst_input) == pytest.approx(1)
     assert np.linalg.norm(response @ result.worst_input) == pytest.approx(expected)
+
+
+def test_wide_gain_keeps_the_matrix_free_iteration():
+    width = 721
+    d = np.arange(1., width + 1).reshape((1, 1, width))
+    with jax.enable_x64(True):
+        result = trajectory_gain(
+            np.empty((1, 0, 0)), np.empty((1, 0, width)), np.empty((1, 1, 0)), d,
+            rtol=1e-10, max_iterations=10,
+        )
+    assert result.iterations > 0 and result.residual <= 1e-10
+    assert result.gamma == pytest.approx(np.linalg.norm(d), rel=1e-11)
+    np.testing.assert_allclose(result.worst_input, d[0] / np.linalg.norm(d), atol=1e-15, rtol=0)
 
 
 def test_stationary_and_long_hold_gain_match_the_first_order_transfer():

@@ -1,5 +1,6 @@
 """A dataset restriction keeps its schema and the aligned fields a reader needs."""
 
+from copy import deepcopy
 from typing import Annotated
 
 import numpy as np
@@ -134,6 +135,40 @@ def test_known_empty_selection_has_one_plan_problem(registry):
     problem, = plan.diagnostics
     assert problem.path == "payload.operations.slice.params.selection"
     assert "no members" in problem.detail
+
+
+def test_select_keeps_the_fields_a_figure_reads_from_a_stack(registry):
+    """A figure still binds the same trace when the first trial in each source is excluded."""
+    raw = _fixture(_operation({"kind": "position", "from": 1}))
+    raw["steps"]["second-rollout"] = deepcopy(raw["steps"]["rollout"]) | {"label": "Second rollout"}
+    raw["steps"]["analyze"]["inputs"]["states"] = [{"step": "rollout"}, {"step": "second-rollout"}]
+    figure = {
+        "data": ["traces"],
+        "layout": {"target": {"row": 1, "col": 1}},
+        "layers": {"trace": {
+            "role": "traces", "panel": "target", "mark": "line", "group": ["source", "trial"],
+            "select": {"checkpoint": {"index": 0}, "condition": {"index": 0}},
+            "encode": {
+                "x": "transition_end",
+                "y": {"variable": "/v1/task/output/target_pos", "select": {"xy": {"index": 0}}},
+            },
+        }},
+    }
+    raw["documents"]["dynamics-analysis"]["payload"]["views"] = {
+        name: {"label": label, "inputs": {"traces": source}, "figure": figure}
+        for name, label, source in (
+            ("before", "All trials", {"input": "states"}),
+            ("after", "Selected trials", {"element": "slice", "product": "dataset"}),
+        )
+    }
+    plan = compile_project(Project.model_validate(raw), operations=registry.operations)
+    assert not plan.diagnostics, plan.diagnostics
+    row = RunKey("default", "analyze", "default")
+    for name in ("before", "after"):
+        assert plan.elements[ElementKey(row, name)].kind == "render"
+    selected = plan.elements[ElementKey(row, "slice")].datasets["dataset"]
+    assert selected.variables["/v1/task/output/target_pos"].dims[0] == "source"
+    assert len(selected.coordinates["trial"].inline_values) == 1
 
 
 _ANY = DatasetInputPort(label="Dataset", schema_ids="any", replicates="all")

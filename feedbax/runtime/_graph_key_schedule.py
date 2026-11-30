@@ -116,12 +116,21 @@ def sample_steps(
     return map_trial_samples(sample, keys, keys)
 
 
+def _nonzero_training_trial_key(update_key: PRNGKeyArray, index: int | jax.Array) -> PRNGKeyArray:
+    return derive_key(update_key, "studio_training", "trial", index=index)
+
+
+def sampled_training_trial_key(update_key: PRNGKeyArray, index: int) -> PRNGKeyArray:
+    """Read one trial stream from the same schedule as Studio's sampled batch."""
+    return update_key if index == 0 else _nonzero_training_trial_key(update_key, index)
+
+
 def sample_training_trials(
     sample: Callable[[PRNGKeyArray], SampleT], update_key: PRNGKeyArray, count: int
 ) -> SampleT:
     """Map a scalar trial over stable keys, retaining the original trial-zero stream."""
     additional = _derive_many(
-        lambda key, index: derive_key(key, "studio_training", "trial", index=index),
+        _nonzero_training_trial_key,
         update_key,
         jnp.arange(1, count, dtype=jnp.uint32),
     )

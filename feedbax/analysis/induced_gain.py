@@ -5,7 +5,15 @@ from dataclasses import dataclass
 import jax
 import jax.numpy as jnp
 import numpy as np
-from scipy.linalg import eigvals
+from scipy.linalg import eigvals, svd
+
+
+# On a 60-step controller witness (216 states, 720 lifted outputs), a
+# 360-column SVD took 0.015 s with a 14 MB RSS increase. At 720/1440
+# columns with proportionally widened outputs it took 0.059/0.365 s and
+# 48/216 MB; the matching power solve used about 135 MB at both widths.
+_DENSE_GAIN_COLUMNS = 720
+_DENSE_GAIN_WORKSPACE_BYTES = 64 * 2**20
 
 
 @dataclass(frozen=True)
@@ -61,12 +69,54 @@ def _power(A, B, C, D, tolerance, max_iterations):
     return jax.lax.while_loop(keep_going, advance, (0, initial, 0., jnp.inf, initial))
 
 
+def _dense_trajectory_gain(A, B, C, D):
+    """Propagate only the disturbance columns that can have entered each step."""
+    steps, state_width, input_width = B.shape
+    output_width = C.shape[1]
+    n_columns = steps * input_width
+    if not output_width:
+        witness = np.zeros((steps, input_width), dtype=B.dtype)
+        witness[0, 0] = 1
+        return witness, 0.0, 0.0
+    response = np.zeros((steps, output_width, n_columns), dtype=B.dtype)
+    state = np.zeros((state_width, n_columns), dtype=B.dtype)
+    for step, (a, b, c, d) in enumerate(zip(A, B, C, D, strict=True)):
+        start = step * input_width
+        new = slice(start, start + input_width)
+        previous = state[:, :start]
+        response[step, :, :start] = c @ previous
+        response[step, :, new] = d
+        previous[:] = a @ previous
+        state[:, new] = b
+
+    response = response.reshape(steps * output_width, n_columns)
+    _, values, right = svd(response, full_matrices=False)
+    gamma, witness = values[0], right[0]
+    normal = response.T @ (response @ witness)
+    scale = np.linalg.norm(normal)
+    residual = np.linalg.norm(normal - gamma**2 * witness) / (scale if scale > 0 else 1)
+    return witness.reshape(steps, input_width), gamma, residual
+
+
 def trajectory_gain(
     A: np.ndarray, B: np.ndarray, C: np.ndarray, D: np.ndarray, *,
     rtol: float, max_iterations: int,
 ) -> TrajectoryGain:
     """Return the zero-initial-state gain and unit-energy input over the specified steps."""
-    iterations, worst, gamma, residual, _ = _power(A, B, C, D, rtol, max_iterations)
+    steps, states, inputs = B.shape
+    columns = steps * inputs
+    rows = steps * C.shape[1]
+    rank = min(rows, columns)
+    # Budget the lifted response and its LAPACK copy, state propagation,
+    # the singular-vector arrays and the divide-and-conquer SVD workspace.
+    workspace = B.dtype.itemsize * (
+        2 * rows * columns + 2 * states * columns + 2 * (rows + columns) * rank + 4 * rank**2
+    )
+    if columns <= _DENSE_GAIN_COLUMNS and workspace <= _DENSE_GAIN_WORKSPACE_BYTES:
+        worst, gamma, residual = _dense_trajectory_gain(A, B, C, D)
+        iterations = 0
+    else:
+        iterations, worst, gamma, residual, _ = _power(A, B, C, D, rtol, max_iterations)
     witness = np.asarray(worst)
     pivot = witness.flat[np.argmax(np.abs(witness))]
     return TrajectoryGain(float(gamma), witness * np.sign(pivot), int(iterations), float(residual))

@@ -282,14 +282,16 @@ def _induced_record(matrices, params: InducedGainParameters, *, has_steps: bool 
     if all(np.isfinite(matrix).all() for matrix in matrices):
         gain = trajectory_gain(*matrices, rtol=params.tolerance, max_iterations=params.max_iterations)
         gamma, input_, iterations, residual = gain.gamma, gain.worst_input, gain.iterations, gain.residual
+        converged = iterations == 0 or residual <= params.tolerance
     else:
         gamma, input_, iterations, residual = np.nan, np.full(matrices[1].shape[::2], np.nan), 0, np.nan
+        converged = False
     return {
         "gamma": gamma,
         "worst_input": input_ if has_steps else input_[0],
         "iterations": iterations,
         "residual": residual,
-        "converged": residual <= params.tolerance,
+        "converged": converged,
     }
 
 

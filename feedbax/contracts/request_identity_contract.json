@@ -398,6 +398,9 @@
       "color": {
         "absent": null
       },
+      "line_dash": {
+        "absent": null
+      },
       "x": {},
       "y": {}
     },
@@ -617,6 +620,9 @@
     },
     "feedbax.contracts.figure_document.TrajectoryEncodings": {
       "color": {
+        "absent": null
+      },
+      "line_dash": {
         "absent": null
       },
       "x": {},

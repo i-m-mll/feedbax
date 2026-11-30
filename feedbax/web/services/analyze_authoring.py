@@ -701,7 +701,7 @@ def analyze_authoring(
             and path_parts(problem.path)[3:4] in (("params",), ("inputs",), ("table",))
         )
         choices = setting_choices(
-            analysis, {definition.key: definition for definition in definitions}, row,
+            analysis, registry, row,
             _state_models(project, plan, row, service.folders.components),
         ) if analysis is not None and row is not None else {}
     except (JobConflict, JobNotFound, KeyError, ValueError) as error:

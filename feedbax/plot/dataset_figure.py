@@ -23,9 +23,12 @@ from feedbax.contracts.figure_document import (
     BandLayer,
     BandStyle,
     Encoding,
+    FigureBindingError,
     FigureDocument,
     FigureLayer,
     LineLayer,
+    LineDash,
+    LINE_DASH_STYLES,
     PointsLayer,
     ReferenceValue,
     RuleLayer,
@@ -33,6 +36,9 @@ from feedbax.contracts.figure_document import (
     TrajectoryLayer,
     VariableBinding,
     color_encoding,
+    dash_binding_error,
+    dash_coordinate,
+    dash_encoding,
     figure_group_order,
     ordinal_key,
     position_encodings,
@@ -157,14 +163,16 @@ def _encoded(
     return _Samples(name, descriptor, dimension, np.atleast_1d(data), retained)
 
 
-def _color_sample(source: DatasetViewSource, encoding: Encoding, group: Group, title: str | None) -> ColorSample:
+def _channel_sample(
+    source: DatasetViewSource, encoding: Encoding, group: Group, title: str | None, channel: str,
+) -> ColorSample:
     _, positions, member = group
     sample = _encoded(source, encoding, positions, member)
     value = sample.values.item(0)
     if not isinstance(value, (str, bool, int, float)) or not np.all(sample.values == value):
-        raise ValueError("A color channel requires one scalar value per plotted group.")
+        raise ValueError(f"A {channel} channel requires one scalar value per plotted group.")
     if isinstance(value, float) and not np.isfinite(value):
-        raise ValueError("A color channel requires finite numerical values.")
+        raise ValueError(f"A {channel} channel requires finite numerical values.")
     shown = str(source.printed(sample.name, value))
     axis = sample.field.label or sample.field.quantity
     if axis and (title or sample.label.text).partition(" (")[0].casefold() == axis.casefold():
@@ -184,7 +192,9 @@ def _color_groups(
         source = sources[layer.role]
         try:
             title = figure.color_scales[color.scale].title
-            entries = [(group, _color_sample(source, color.field, group, title)) for group in _layer_groups(source, layer)]
+            entries = [
+                (group, _channel_sample(source, color.field, group, title, "color")) for group in _layer_groups(source, layer)
+            ]
         except (KeyError, ValueError) as error:
             raise ValueError(f"Layer {layer.name!r} color field: {error}") from error
         grouped[layer.name] = entries
@@ -247,12 +257,13 @@ def _check_bounds(channels: Mapping[str, _Samples], names: tuple[str, ...]) -> N
 
 def _path_trace(
     values: Mapping[str, Sequence[float] | np.ndarray],
-    layer: LineLayer | BandLayer | TrajectoryLayer, label: str, color: str, group: dict[str, Label], *, thin: bool = False,
+    layer: LineLayer | BandLayer | TrajectoryLayer, label: str, color: str, group: dict[str, Label], *,
+    thin: bool = False, dash: LineDash | None = None,
 ) -> FigureTrace:
     trace = go.Scatter3d if "z" in values else go.Scatter
     return trace(
         **values, name=label, legendgroup=label, showlegend=False if thin else layer.style.showlegend,
-        mode="lines", line={"color": color, "dash": layer.style.line_dash, "width": 1 if thin else layer.style.line_width},
+        mode="lines", line={"color": color, "dash": dash, "width": 1 if thin else layer.style.line_width},
         opacity=0.3 if thin else None,
         meta=FigureTraceMeta(layer=layer.name, group=group).model_dump(mode="json"),
     )
@@ -265,10 +276,12 @@ def _draw(
     color: str,
     *,
     group: dict[str, Label],
+    dash: LineDash | None,
 ) -> tuple[FigureTrace, ...]:
     x, y = channels["x"], channels["y"]
     if isinstance(layer, TrajectoryLayer):
-        return (_path_trace({name: channel.values for name, channel in channels.items()}, layer, label, color, group),)
+        return (_path_trace({name: channel.values for name, channel in channels.items()},
+                            layer, label, color, group, dash=dash),)
     meta = FigureTraceMeta(layer=layer.name, group=group).model_dump(mode="json")
     if isinstance(layer, PointsLayer):
         error_y = None
@@ -297,7 +310,7 @@ def _draw(
         x=x.values,
         y=y.values,
         mode="lines",
-        line={"color": color, "dash": layer.style.line_dash, "width": layer.style.line_width},
+        line={"color": color, "dash": dash, "width": layer.style.line_width},
         meta=meta,
     )
     if isinstance(layer, LineLayer):
@@ -388,6 +401,8 @@ class _TrialTrace:
     coordinates: dict[str, Label]
     channels: dict[str, _Samples]
     color: str
+    dash: LineDash | None
+    dash_label: str | None
     clock: _Samples | None
     record: TrialClockRecord
     options: TrialMeanOptions
@@ -471,6 +486,8 @@ def _trial_traces(
             color = (
                 by_trial[condition.trials[0].record.id].color if not has_color or len(colors) == 1 else "#666666"
             )
+            dashes = {by_trial[trial.record.id].dash for trial in condition.trials}
+            dash = next(iter(dashes)) if len(dashes) == 1 else None
             series = []
             group = dict(coordinates)
             parts = {name: str(cohort[0].group[name]) for name in group if cohort[0].group[name] is not None}
@@ -496,12 +513,12 @@ def _trial_traces(
                 samples = AlignedSeries(time, np.column_stack(tuple(positions.values())), trial.alignment.span)
                 series.append(samples)
                 inside = (time >= trial.alignment.span.start) & (time <= trial.alignment.span.end)
-                label = layer_group_label(layer, row.group)
+                label = layer_group_label(layer, row.group, dash_label=row.dash_label)
                 if is_time:
                     positions["x"] = time
                 traces.append(_path_trace(
                     {axis: values[inside].tolist() for axis, values in positions.items()}, layer, label,
-                    row.color if has_color else color, row.coordinates, thin=True,
+                    row.color if has_color else color, row.coordinates, thin=True, dash=row.dash,
                 ))
             span = common_span(item.extent for item in series)
             if span is None:
@@ -513,7 +530,9 @@ def _trial_traces(
                 mean_path = dict(zip(axes, np.asarray(summary.mean).T, strict=True))
                 if is_time:
                     mean_path["x"] = time
-                trace = _path_trace({axis: value.tolist() for axis, value in mean_path.items()}, layer, layer.name, color, group)
+                trace = _path_trace(
+                    {axis: value.tolist() for axis, value in mean_path.items()}, layer, layer.name, color, group, dash=dash,
+                )
                 traces.append(trace)
                 legends.append(_MeanLegend(layer.name, group, parts, [trace]))
                 continue
@@ -528,7 +547,7 @@ def _trial_traces(
                     showlegend=center and layer.style.showlegend,
                     x=x_mean.tolist(), y=(y_mean if center else np.asarray(values)[:, 1]).tolist(), mode="lines",
                     line=(
-                        {"color": color, "dash": layer.style.line_dash, "width": layer.style.line_width}
+                        {"color": color, "dash": dash, "width": layer.style.line_width}
                         if center else {"color": "rgba(0,0,0,0)"}
                     ),
                     fill="tonexty" if name == "lower" else None,
@@ -593,7 +612,25 @@ def render(
                 groups = color_groups[layer.name] if color_spec is not None else (
                     (group, None) for group in _layer_groups(source, layer)
                 )
-                for (group, positions, member), palette_value in groups:
+                dash_samples = []
+                dash_styles = {}
+                dash_field = dash_coordinate(layer)
+                seen_dashes = set()
+                if (dash_spec := dash_encoding(layer)) is not None:
+                    assert dash_field is not None
+                    groups = list(groups)
+                    path = f"layers.{layer.name}.encode.line_dash"
+                    try:
+                        dash_samples = [_channel_sample(source, dash_spec, group, None, "line dash") for group, _ in groups]
+                    except (KeyError, ValueError) as error:
+                        raise FigureBindingError(path, str(error)) from error
+                    plotted = {ordinal_key(sample.value) for sample in dash_samples}
+                    ordered = (ordinal_key(value) for value in source.read(dash_field).ravel().tolist())
+                    keys = tuple(dict.fromkeys(key for key in ordered if key in plotted))
+                    if len(keys) > len(LINE_DASH_STYLES):
+                        raise dash_binding_error(path, len(keys))
+                    dash_styles = dict(zip(keys, LINE_DASH_STYLES[:len(keys)], strict=True))
+                for index, ((group, positions, member), palette_value) in enumerate(groups):
                     channels = {}
                     for channel, encoding in position_encodings(layer):
                         try:
@@ -605,6 +642,12 @@ def render(
                         channel.values.dtype.kind not in "fiu" for channel in channels.values()
                     ):
                         raise ValueError("A trajectory requires numerical position channels.")
+                    dash, dash_label = layer.style.line_dash, None
+                    if dash_field is not None:
+                        value = dash_samples[index].value
+                        group = group | {dash_field: value}
+                        dash = dash_styles[ordinal_key(value)]
+                        dash_label = str(source.printed(dash_field, value))
                     printed = source.group_names(group)
                     if "trial" in group:
                         dimension, _ = source.coordinate("trial", member)
@@ -616,12 +659,20 @@ def render(
                     if clock is not None:
                         record, options = clock.project(positions)
                         trial_rows.append(_TrialTrace(
-                            printed, group, channels, color, _trial_samples(source, channels["x"], positions), record, options,
+                            printed, group, channels, color, dash, dash_label,
+                            _trial_samples(source, channels["x"], positions), record, options,
                         ))
                     else:
-                        label = layer_group_label(layer, printed)
-                        drawn = _draw(layer, channels, label, color, group=group)
-                        layer_legends.append((label, group.get(MEMBER), drawn))
+                        label = layer_group_label(layer, printed, dash_label=dash_label)
+                        drawn = _draw(layer, channels, label, color, group=group, dash=dash)
+                        if dash_field is not None and layer.style.label is None:
+                            category = ordinal_key(dash_samples[index].value)
+                            drawn[0].update(legendgroup=canonical_json_v2_bytes([layer.name, *category]).decode())
+                            if category in seen_dashes:
+                                drawn[0].update(showlegend=False)
+                            seen_dashes.add(category)
+                        else:
+                            layer_legends.append((label, group.get(MEMBER), drawn))
                         traces[layer.panel].extend(drawn)
                     time = channels["x"].field.trial_time
                     if panel_times.setdefault(layer.panel, time) != time:
@@ -643,7 +694,7 @@ def render(
                     ))
                     if trial_rows[0].channels["x"].field.trial_time is not None:
                         mean_panel_times[layer.panel] = TrialFigureTime(zero_epoch=mean.align)
-        except CannotRun:
+        except (CannotRun, FigureBindingError):
             raise
         except (KeyError, ValueError) as error:
             raise ValueError(f"Layer {layer.name!r}: {error}") from error

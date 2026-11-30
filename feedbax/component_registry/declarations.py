@@ -414,13 +414,13 @@ class SettingsSchema:
 
 
 def settings_schema(model: type[BaseModel]) -> SettingsSchema:
-    field_schema = model.model_json_schema(by_alias=False)
-    fields = field_schema.get("properties", {})
-    schema = (
-        model.model_json_schema()
+    schema = model.model_json_schema(by_alias=True)
+    field_schema = (
+        model.model_json_schema(by_alias=False)
         if any(field.validation_alias is not None for field in model.model_fields.values())
-        else field_schema
+        else schema
     )
+    fields = field_schema.get("properties", {})
     return SettingsSchema(
         param_schema=parameter_schema_from_model(model, properties=fields),
         parameter_json_schema=schema,

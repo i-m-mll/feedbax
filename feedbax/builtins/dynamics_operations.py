@@ -12,11 +12,12 @@ from feedbax.analysis.fp_finder import FixedPointFinder, fp_adam_optimizer
 from feedbax.analysis.operation_inputs import SampledTask
 from feedbax.analysis.operations import DatasetOutput, operation
 from feedbax.contracts.base import StrictModel
-from feedbax.contracts.dataset import FieldDescriptor
+from feedbax.contracts.dataset import FieldDescriptor, REPLICATE_DIM
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort, JaxOperation, ModelPort, TaskPort, carried_coordinates
 from feedbax.contracts.retained_state import STATE_FIELD, state_component_indices, state_field_descriptor
 from feedbax.contracts.rollout import RAW_STATES_SCHEMA
 from feedbax.contracts.rollout_dataset import rollout_coordinates
+from feedbax.contracts.semantic_values import model_state_key_parts
 from feedbax.dataset import Dataset, Variable
 from feedbax.execution.trial_resolution import PreparedTrialExecution
 from feedbax.pca import PCACentering, PCANormalization, fit_pca_samples
@@ -27,6 +28,9 @@ from feedbax.runtime.raw_state import flatten_step_state, step_state_components
 
 _CPU = JaxOperation(backend="cpu", floating_point_bits=32)
 _ROLLOUT_AXES = ("checkpoint", "update", "condition", "trial", "state_time")
+_PCA_INPUT = DatasetInputPort(
+    label="States", schema_ids=(RAW_STATES_SCHEMA,), takes="one", selected_variables={"state": FieldDescriptor(dims=())},
+)
 _PCA = DatasetPort(
     schema_ids=("feedbax.analysis.hidden_state_pca.v1",),
     optional_dimensions=("replicate", "checkpoint", "update"),
@@ -70,19 +74,30 @@ class HiddenStatePCAParameters(StrictModel):
     normalization: PCANormalization = "none"
 
 
-@operation(settings=HiddenStatePCAParameters, label="Hidden-state PCA", numerical=_CPU)
+def _pca_state_problem(name: str, field: FieldDescriptor | None) -> str | None:
+    if field is not None and model_state_key_parts(name) and field.units == "1" and field.dtype in (None, "float"):
+        dims = tuple(dim for dim in field.dims if dim != REPLICATE_DIM)
+        samples = tuple(axis for axis in _ROLLOUT_AXES if axis in dims)
+        if samples[-1:] == ("state_time",) and dims[:-1] == samples:
+            return None
+    return "Choose a dimensionless vector Model state over recorded trial time."
+
+
+@operation(
+    settings=HiddenStatePCAParameters, label="Hidden-state PCA", numerical=_CPU,
+    variable_refusals={"state": _pca_state_problem},
+)
 def hidden_state_pca(
-    states: Annotated[Dataset, DatasetInputPort(label="States", schema_ids=(RAW_STATES_SCHEMA,), takes="one")],
+    states: Annotated[Dataset, _PCA_INPUT],
     params: HiddenStatePCAParameters,
 ) -> Annotated[Dataset, DatasetOutput("pca", _PCA, label="Hidden-state PCA", carries="states")]:
     """Fit one basis on a saved rollout and project every retained trial into the same axes."""
     descriptor = states.descriptor
-    if (field := descriptor.variables.get(params.state)) is None:
-        raise ValueError(f"Evaluate did not retain the state field {params.state!r}.")
-    axes = tuple(axis for axis in _ROLLOUT_AXES if axis in descriptor.dimensions)
-    if field.dims[:-1] != axes or not params.state.startswith("/v1/model/state/") or field.units != "1":
-        raise ValueError("PCA requires a dimensionless vector Model state over recorded trial time.")
-    unit = field.dims[-1]
+    field = descriptor.variables.get(params.state)
+    if (problem := _pca_state_problem(params.state, field)) is not None:
+        raise ValueError(problem)
+    assert field is not None
+    *axes, unit = field.dims
     values = jnp.asarray(states.data(params.state))
     fitted = fit_pca_samples(
         values.reshape((-1, values.shape[-1])),
