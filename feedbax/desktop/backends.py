@@ -180,7 +180,7 @@ class Backends:
                 env.pop("FEEDBAX_DESKTOP_RELEASE_ROOT", None)
                 return subprocess.Popen(
                     [
-                        str(environment.interpreter), "-I", "-B", "-m", "feedbax.web.serve",
+                        str(environment.interpreter), "-I", "-B", "-m", "feedbax.desktop.serve",
                         "--fd", str(fd), "--owner", str(os.getpid()),
                         "--desktop-record", str(record_path), "--control-fd", str(private_fd),
                     ],

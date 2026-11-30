@@ -501,6 +501,7 @@ export interface StudioMachineQuoteRow {
 
 export interface StudioSavedTrainRuns {
   revision: string;
+  host_answered: boolean;
   rows: StudioSavedTrainRow[];
   window_map?: StudioProjectWindowMap | null;
   review?: StudioPlanReviewEntry[] | null;
@@ -7777,6 +7778,7 @@ export const StudioSavedTrainRunsSchema: z.ZodType<StudioSavedTrainRuns> = z.laz
   z
     .object({
       "revision": z.string(),
+      "host_answered": z.boolean(),
       "rows": z.array(StudioSavedTrainRowSchema),
       "window_map": StudioProjectWindowMapSchema.nullable().optional(),
       "review": z.array(StudioPlanReviewEntrySchema).nullable().optional(),

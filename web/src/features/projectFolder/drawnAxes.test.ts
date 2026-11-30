@@ -44,7 +44,7 @@ function evaluateStep(
     evaluate: { kind: 'evaluate', label: 'evaluate', base: { inline: {} }, sweep: { axes: { subject: { input: 'subject' } } } },
   } };
   const saved: StudioSavedTrainRuns = {
-    revision: '0'.repeat(64), rows: [],
+    revision: '0'.repeat(64), host_answered: true, rows: [],
     window_map: {
       variants: [{ id: 'base', label: 'Base' }],
       steps: [...trains, 'evaluate'].map((step_id) => ({
@@ -120,7 +120,7 @@ it('lists steps in one order whether or not the plan has been read', () => {
   const project: Project = { steps: Object.fromEntries(['train-2', 'analyze', 'train-10'].map((id) =>
     [id, { kind: 'train', label: id, base: { inline: {} } }])) };
   const saved: StudioSavedTrainRuns = {
-    revision: '0'.repeat(64), rows: [],
+    revision: '0'.repeat(64), host_answered: true, rows: [],
     window_map: {
       variants: [{ id: 'base', label: 'Base' }], rows: [], edges: [], problems: [],
       steps: ['train-10', 'train-2', 'analyze'].map((step_id) => ({

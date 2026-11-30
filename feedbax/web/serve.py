@@ -7,6 +7,8 @@ from the code a job would run. The listening socket belongs to the launcher, so 
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
+from contextlib import suppress
 from importlib.util import find_spec
 import os
 from pathlib import Path
@@ -16,7 +18,7 @@ import socket
 import uvicorn
 from starlette.types import ASGIApp
 from uvicorn.importer import import_from_string
-from uvicorn.supervisors import ChangeReload
+from uvicorn.supervisors.basereload import BaseReload
 
 from feedbax.host.platform import end_with
 from feedbax.plugins.bootstrap import installed_packages
@@ -28,11 +30,11 @@ OWNER_VARIABLE = "FEEDBAX_STUDIO_OWNER"
 APP_VARIABLE = "FEEDBAX_STUDIO_APP"
 FRONTEND_VARIABLE = "FEEDBAX_STUDIO_FRONTEND_PORT"
 RULES_VARIABLE = "FEEDBAX_STUDIO_RULES"
-DESKTOP_RECORD_VARIABLE = "FEEDBAX_STUDIO_DESKTOP_RECORD"
 STUDIO_APP = "feedbax.web.serve:studio_app"
 
 
-def _end_with_owner() -> None:
+def end_with_owner() -> None:
+    """End this process when the owner it was started with exits."""
     if (owner := os.environ.get(OWNER_VARIABLE)) is not None:
         end_with(int(owner))
 
@@ -46,35 +48,10 @@ def studio_app() -> ASGIApp:
 
 def served_app() -> ASGIApp:
     """The application named by the launcher, refusing what a page of another site could send it."""
-    _end_with_owner()
-    if record := os.environ.get(DESKTOP_RECORD_VARIABLE):
-        return desktop_app(Path(record))
+    end_with_owner()
     target = os.environ[APP_VARIABLE]
     app = studio_app() if target == STUDIO_APP else import_from_string(target)
     return StudioOrigin(app, origins=frontend_origins(int(os.environ[FRONTEND_VARIABLE])))
-
-
-def desktop_app(record_path: Path) -> ASGIApp:
-    from starlette.staticfiles import StaticFiles
-
-    from feedbax.desktop.backends import BackendRecord
-    from feedbax.desktop.control import Endpoint
-    from feedbax.desktop.preferences import register_preferences
-    from feedbax.desktop.transport import DesktopTransport
-    from feedbax.host import HostClient
-    from feedbax.web.app import create_studio_app
-
-    record = BackendRecord.read(record_path)
-    app = create_studio_app(
-        rules=os.environ[RULES_VARIABLE], host=HostClient(interpreter=None),
-        opened_folders=tuple((folder.path, folder.identity) for folder in record.folders),
-    )
-    transport = DesktopTransport(app, Endpoint(record.port, record.generation), session=record.session)
-    transport.register_ticket_route(
-        lambda: False, rebind_arrangement=register_preferences(app, record.preferences),
-    )
-    app.mount("/", StaticFiles(directory=record.frontend, html=True), name="studio")
-    return transport
 
 
 class _Server(uvicorn.Server):
@@ -84,8 +61,41 @@ class _Server(uvicorn.Server):
             raise SystemExit(3)
 
 
-class _Reload(ChangeReload):
-    """Report an unrequested worker exit, including a failed first import, to the backend owner."""
+class _Reload(BaseReload):
+    """Restart on any change to the watched sources since the worker was started.
+
+    It reports an unrequested worker exit, including a failed first import, to the backend owner.
+    """
+
+    def __init__(
+        self, config: uvicorn.Config, target: Callable[[list[socket.socket] | None], None],
+        sockets: list[socket.socket],
+    ) -> None:
+        super().__init__(config, target, sockets)
+        self.reloader_name = "Feedbax"
+        self._started_with: dict[Path, tuple[int, int]] = {}
+
+    def _sources(self) -> dict[Path, tuple[int, int]]:
+        sources = {}
+        for directory in self.config.reload_dirs:
+            for path in directory.rglob("*.py"):
+                with suppress(OSError):
+                    found = path.stat()
+                    sources[path] = (found.st_mtime_ns, found.st_size)
+        return sources
+
+    # The state is read before uvicorn stops one worker and starts the next, so no edit in between is missed.
+    def startup(self) -> None:
+        self._started_with = self._sources()
+        super().startup()
+
+    def restart(self) -> None:
+        self._started_with = self._sources()
+        super().restart()
+
+    def should_restart(self) -> list[Path] | None:
+        self.pause()
+        return sorted({path for path, _ in self._started_with.items() ^ self._sources().items()}) or None
 
     def run(self) -> None:
         self.startup()
@@ -106,9 +116,11 @@ class _Reload(ChangeReload):
             raise SystemExit(code)
 
 
-def _serve(listeners: list[socket.socket], watched: list[Path]) -> None:
+def serve(factory: str, listeners: list[socket.socket]) -> None:
+    """Serve the application ``factory`` names, and restart it when a project package's source changes."""
+    watched = project_package_sources()
     config = uvicorn.Config(
-        "feedbax.web.serve:served_app", factory=True, reload=bool(watched),
+        factory, factory=True, reload=bool(watched),
         reload_dirs=[str(directory) for directory in watched], access_log=False, proxy_headers=False,
     )
     server = _Server(config)
@@ -136,35 +148,18 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--owner", type=int, required=True, help="exit when this process exits")
     parser.add_argument("--launcher", type=Path, help="the launcher's private channel, which holds the opened folders")
     parser.add_argument("--app", default=STUDIO_APP, help="serve this application instead of Studio's")
-    parser.add_argument("--frontend-port", type=int, help="accept browser requests from this port only")
-    parser.add_argument("--rules", help="the origin of the rules process the launcher started")
-    parser.add_argument("--desktop-record", type=Path, help="the desktop supervisor's private backend record")
-    parser.add_argument("--control-fd", type=int, help="serve native control on this inherited socket")
+    parser.add_argument("--frontend-port", type=int, required=True, help="accept browser requests from this port only")
+    parser.add_argument("--rules", required=True, help="the origin of the rules process the launcher started")
     args = parser.parse_args(argv)
     os.environ[OWNER_VARIABLE] = str(args.owner)
-    _end_with_owner()
-    watched = project_package_sources()
+    end_with_owner()
+    os.environ[APP_VARIABLE] = args.app
+    os.environ[FRONTEND_VARIABLE] = str(args.frontend_port)
+    os.environ[RULES_VARIABLE] = args.rules
+    if args.launcher is not None:
+        os.environ[LAUNCHER_VARIABLE] = str(args.launcher)
     with socket.socket(fileno=args.fd) as listener:
-        if args.desktop_record is not None:
-            if args.control_fd is None:
-                parser.error("--desktop-record requires --control-fd")
-            from feedbax.desktop.control import Endpoint
-            from feedbax.web.rules import rules_process
-
-            os.environ[DESKTOP_RECORD_VARIABLE] = str(args.desktop_record)
-            origin = Endpoint(listener.getsockname()[1], "").origin
-            with socket.socket(fileno=args.control_fd) as control, rules_process({origin}) as rules:
-                os.environ[RULES_VARIABLE] = rules
-                _serve([listener, control], watched)
-        else:
-            if args.frontend_port is None or args.rules is None:
-                parser.error("--frontend-port and --rules are required")
-            os.environ[APP_VARIABLE] = args.app
-            os.environ[FRONTEND_VARIABLE] = str(args.frontend_port)
-            os.environ[RULES_VARIABLE] = args.rules
-            if args.launcher is not None:
-                os.environ[LAUNCHER_VARIABLE] = str(args.launcher)
-            _serve([listener], watched)
+        serve("feedbax.web.serve:served_app", [listener])
 
 
 if __name__ == "__main__":

@@ -289,7 +289,7 @@ class ProjectPlanRead:
 
     @classmethod
     def without_history(cls, settled: SettledProjectPlan) -> ProjectPlanRead:
-        jobs = PlanJobAttempts(0, {})
+        jobs = PlanJobAttempts(0, {}, host_answered=False)
         return cls(settled, jobs, {}, _train_history(settled, jobs), {}, (), {})
 
     def response(
@@ -298,6 +298,7 @@ class ProjectPlanRead:
     ) -> StudioSavedTrainRuns:
         result = StudioSavedTrainRuns(
             revision=self.settled.revision,
+            host_answered=self.jobs.host_answered,
             rows=[
                 StudioSavedTrainRow(
                     key=StudioSavedTrainKey.model_validate(run.key, from_attributes=True),

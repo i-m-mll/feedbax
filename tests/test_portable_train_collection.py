@@ -7,6 +7,7 @@ import sys
 import shutil
 import signal
 
+import numpy as np
 import pytest
 
 from feedbax.contracts.artifact_custody import ArtifactBlobCustodyError, ContentObjectRef
@@ -22,6 +23,7 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evidence import read_result_evidence
 from feedbax.persistence.store_sync import collect_success
 from feedbax.persistence.train_job import collect_train_job, read_train_job
+from feedbax.persistence.train_metrics import metric_segments, read_metric_prefix, train_metrics_ref
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
@@ -75,6 +77,10 @@ def test_collect_train_and_resume_a_stopped_successor_after_venue_removal(host, 
         ref = ContentObjectRef.model_validate(row["outcome"]["store_success"])
         return SuccessView(provider).read_owned_success(ref)
 
+    def recorded_metrics(provider, receipt):
+        segments = tuple(metric_segments(provider, read_metric_prefix(provider, train_metrics_ref(receipt))))
+        return {path: np.concatenate([segment[path] for segment in segments]).tolist() for path in segments[0]}
+
     with ExitStack() as cleanup:
         venue.policy(compute=1)
         cleanup.callback(close_venue)
@@ -83,6 +89,7 @@ def test_collect_train_and_resume_a_stopped_successor_after_venue_removal(host, 
         original_producer = observed_success(producer, source)
         control_id = launch(venue_jobs, folders, reviewed, child, "venue-control")
         control = observed_success(terminal(venue, control_id, "succeeded"), source).receipt
+        control_metrics = recorded_metrics(source, control)
 
         gated = JobService(venue, registries)
         gate = tmp_path / "checkpoint-gate"
@@ -212,7 +219,7 @@ def test_collect_train_and_resume_a_stopped_successor_after_venue_removal(host, 
             local_jobs.collect_session_attempt(source, stopped, **(destination_project | {"project_root": other_root}))
         retry = local_jobs.collect_session_attempt(source, stopped, **destination_project)
         assert retry.activity == mirrored
-        assert retry.evidence_sha256 == stopped["outcome"]["store_job_entry"]["sha256"]
+        assert retry.evidence_sha256 == observed_entry.sha256
         assert host.jobs_snapshot()["cursor"] == observed_cursor
         assert SuccessView(destination).authored(original_producer.receipt.request.id) == advanced
         assert SuccessView(destination).attempt_ref(stopped_id) is None
@@ -230,6 +237,9 @@ def test_collect_train_and_resume_a_stopped_successor_after_venue_removal(host, 
         assert result.recovery == CheckpointOccurrenceRef(
             run_id=recovered.run_id, transaction_id=recovered.transaction_id, manifest_sha256=recovered.manifest_sha256,
         )
-        assert result.products == control.products
+        # A segment holds the updates between two checkpoints, and the stop adds a checkpoint.
+        assert result.products["checkpoint"] == control.products["checkpoint"]
+        assert result.products.keys() == control.products.keys() == {"checkpoint", "metrics"}
+        assert recorded_metrics(destination, result) == control_metrics
         assert result.continuation.clock == control.continuation.clock
         assert result.continuation.state == control.continuation.state
