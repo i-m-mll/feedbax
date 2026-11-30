@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
@@ -31,6 +32,7 @@ _FEEDBAX_PROBE = (
     "else (spec.submodule_search_locations[0], m.version('feedbax'))))"
 )
 _LOG = logging.getLogger("uvicorn.error")
+_PREPARE_SECONDS = 520
 
 
 @dataclass(frozen=True)
@@ -101,24 +103,26 @@ def project_environment(folder: Path, *, uv: str | None, feedbax: HostSource) ->
         return EnvironmentFailure(EnvironmentFault.NO_UV, root, "No `uv` command is on PATH.")
     environment = {key: value for key, value in os.environ.items() if key != "VIRTUAL_ENV"}
     environment.setdefault("HOME", str(Path.home()))
+    # Either uv command can download Python. Together they leave time for the probe and the desktop ticket.
+    deadline = time.monotonic() + _PREPARE_SECONDS
 
-    def run(*arguments: str, timeout: int) -> subprocess.CompletedProcess[str]:
+    def run(*arguments: str) -> subprocess.CompletedProcess[str]:
         result = subprocess.run(
             [uv, *arguments, "--project", str(root)], env=environment, capture_output=True, text=True,
-            check=False, timeout=timeout,
+            check=False, timeout=max(0, deadline - time.monotonic()),
         )
         if result.stderr:
             _LOG.info("uv %s in %s\n%s", arguments[0], root, result.stderr.rstrip())
         return result
 
     try:
-        checked = run("lock", "--check", timeout=15)
+        checked = run("lock", "--check")
     except subprocess.TimeoutExpired:
         return EnvironmentFailure(EnvironmentFault.SYNC_FAILED, root, "uv lock --check did not finish.")
     if checked.returncode:
         return EnvironmentFailure(EnvironmentFault.LOCK_STALE, root, checked.stderr.strip())
     try:
-        synced = run("sync", "--locked", "--output-format", "json", timeout=500)
+        synced = run("sync", "--locked", "--output-format", "json")
     except subprocess.TimeoutExpired:
         return EnvironmentFailure(EnvironmentFault.SYNC_FAILED, root, "uv sync --locked did not finish.")
     if synced.returncode:
