@@ -908,6 +908,7 @@ export interface ConnectSignal {
   graph: ModelAddress;
   source: ComponentPortEnd | InputBoundaryEnd;
   target: ComponentPortEnd | OutputBoundaryEnd;
+  id?: string | null;
   grow_source?: boolean;
   grow_target?: boolean;
 }
@@ -8564,6 +8565,7 @@ export const ConnectSignalSchema: z.ZodType<ConnectSignal> = z.lazy(() =>
       "graph": ModelAddressSchema,
       "source": z.union([ComponentPortEndSchema, InputBoundaryEndSchema]),
       "target": z.union([ComponentPortEndSchema, OutputBoundaryEndSchema]),
+      "id": z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")).nullable().optional(),
       "grow_source": z.boolean().optional(),
       "grow_target": z.boolean().optional(),
     })
