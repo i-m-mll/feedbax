@@ -349,7 +349,7 @@ def test_relabelling_one_member_renames_its_stacked_field_without_changing_resul
         }
 
         assert main(["run", str(tmp_path / "stack"), "plot"]) == 0
-        started = {job["id"] for job in host.jobs()} - {item["job_id"] for item in submitted.json()["items"]}
+        started = {job["id"] for job in host.jobs(project=folders.open("stack").snapshot.project_id)} - {item["job_id"] for item in submitted.json()["items"]}
         succeeded(started)
         _, _, rerun = current()
         assert all(rerun[name]["result"]["job_id"] != before[name]["result"]["job_id"] for name in before)
@@ -1462,11 +1462,11 @@ def test_kicks_with_different_set_signals_finish_one_analysis_and_report(host, t
             )],
         })
         assert response.status_code == 202, response.text
-        assert [item["disposition"] for item in response.json()["items"]] == ["admitted"] * 10, response.text
+        assert [item["disposition"] for item in response.json()["items"]] == ["admitted"] * 11, response.text
 
         def terminal():
             rows = host.jobs(project=review.project_id)
-            return rows if len(rows) == 10 and all(row["outcome"] is not None for row in rows) else None
+            return rows if len(rows) == 11 and all(row["outcome"] is not None for row in rows) else None
 
         jobs = wait_until(terminal)
         assert {job["state"] for job in jobs} == {"succeeded"}, jobs
