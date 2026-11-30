@@ -34,3 +34,8 @@ export const analysisCanvasLayoutAnalyze = seed('analysis-canvas-layout-analyze'
 export const analysisGesturesAnalyze = seed('analysis-gestures-analyze', {
   files: () => alignAndSummarize({ again: { ...summarize, label: 'Again', inputs: {} } }),
 });
+
+/** The same, with a second alignment `again` whose states are not wired. */
+export const analysisChoicesAnalyze = seed('analysis-choices-analyze', {
+  files: () => alignAndSummarize({ again: { ...align, label: 'Again', inputs: {} } }),
+});

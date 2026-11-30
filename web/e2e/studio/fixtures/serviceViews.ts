@@ -1,6 +1,6 @@
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
 import type {
-  ModelFieldResponse, StudioAnalyzeAuthoring, ModelFieldView, StudioProjectSnapshot, StudioSavedTrainKey, StudioTrainAuthoring,
+  ModelFieldResponse, StudioAnalyzeAuthoring, StudioChoice, ModelFieldView, StudioProjectSnapshot, StudioSavedTrainKey, StudioTrainAuthoring,
 } from '../../../src/generated/studioContracts';
 import { seedManagedProject } from './canonicalTrain';
 import type { Seed } from './seeds/registry';
@@ -63,4 +63,19 @@ export async function analyzeInputNames(page: Page): Promise<Readonly<Record<str
   const response = await page.waitForResponse((reply) => reply.request().method() === 'POST' &&
     new URL(reply.url()).pathname.endsWith('/authoring/analyze') && reply.ok());
   return (await response.json() as StudioAnalyzeAuthoring).input_names ?? {};
+}
+
+/** What the Service says of the Analyze `step` as saved: its data's choices, and its figures' names and statuses. */
+export async function analyzeCatalog(request: APIRequestContext, projectPath: string, step: string) {
+  const response = await readAtCurrent(request, projectPath, '/authoring/analyze', {
+    key: { variant: 'default', step, row: 'default' },
+  });
+  return await response.json() as StudioAnalyzeAuthoring;
+}
+
+/** The label the Service offers the stored `value` by. */
+export function choiceLabel(choices: readonly StudioChoice[], value: string) {
+  const choice = choices.find((choice) => choice.value === value);
+  if (!choice) throw new Error(`The Service does not offer ${value}`);
+  return choice.label;
 }

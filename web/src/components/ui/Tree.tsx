@@ -12,6 +12,8 @@ export interface TreeNode {
   id: string;
   /** The row's name; a missing referent in it is drawn as missing. */
   name: ShownText;
+  /** Drawn in place of the row's name while the name is read. */
+  loading?: ReactNode;
   glyph?: ReactNode;
   /** Secondary text after the name, cut before it. */
   detail?: ReactNode;
@@ -368,7 +370,7 @@ export const Tree = forwardRef<TreeHandle, TreeProps>(function Tree(
                 onCommit={(name) => onRename(node.id, name)}
                 aria-label={renameLabel}
               />
-            </span> : node.struck ? <s><Shown text={node.name} /></s> : <Shown text={node.name} />}
+            </span> : node.loading ?? (node.struck ? <s><Shown text={node.name} /></s> : <Shown text={node.name} />)}
             onClick={(event) => onRowClick(event, node)}
             onDoubleClick={(event) => {
               if (node.disabled) return;

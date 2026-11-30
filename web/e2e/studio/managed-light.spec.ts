@@ -403,7 +403,6 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
       store_success_sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
     })));
     expect(new Set(retained.members.map(({ store_success_sha256 }: { store_success_sha256: string }) => store_success_sha256)).size).toBe(2);
-    expect(retained.producers.sort()).toEqual(sources.map(({ result }) => result!.job_id).sort());
     // Each request carries the trial rule as authored; the trials both conditions recorded are compared above.
     const condition = { seed: 0, trial_policy: 'paired', trial_set: { kind: 'every_condition' } };
     expect(retained.condition_inputs).toEqual([

@@ -24,6 +24,10 @@ export interface SelectProps<Value extends string> {
   value: NoInfer<Value> | null;
   onValueChange: (value: Value) => void;
   placeholder?: string;
+  /** The help of what the placeholder names. */
+  placeholderHelp?: HelpId;
+  /** Drawn in place of the value while its name is read. */
+  loading?: ReactNode;
   /** A glyph drawn at the start of the trigger and not in the list, such as the picker's kind. */
   leading?: ReactNode;
   /** A control at the box's trailing end, before the list's glyph: the changed mark. */
@@ -40,7 +44,7 @@ export interface SelectProps<Value extends string> {
 }
 
 export function Select<Value extends string>(
-  { items, value, onValueChange, onOpenChange, placeholder, leading, trailing, disabled, finalFocus, id, className, ...aria }: SelectProps<Value>,
+  { items, value, onValueChange, onOpenChange, placeholder, placeholderHelp, loading, leading, trailing, disabled, finalFocus, id, className, ...aria }: SelectProps<Value>,
 ) {
   const selectedMark = items.find((item) => item.value === value)?.mark;
   const select = (
@@ -63,7 +67,9 @@ export function Select<Value extends string>(
         {...aria}
       >
         {leading ? <span aria-hidden="true" className={leadingSlot}>{leading}</span> : null}
-        <BaseSelect.Value className={clsx(primaryText, 'text-left data-[placeholder]:text-shell-muted')} placeholder={placeholder} />
+        {loading ? <span className="min-w-0 flex-1">{loading}</span>
+          : <BaseSelect.Value className={clsx(primaryText, 'text-left data-[placeholder]:text-shell-muted')} placeholder={placeholder}
+            {...helpAttributes(value === null ? placeholderHelp : undefined)} />}
         {selectedMark}
         {trailing ? <span aria-hidden="true" className="size-[1.5em] shrink-0" /> : null}
         <BaseSelect.Icon className="flex text-shell-muted"><ChevronsUpDown /></BaseSelect.Icon>
