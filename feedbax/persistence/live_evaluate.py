@@ -10,7 +10,7 @@ from feedbax.contracts.live_evaluate import (
     LiveEvaluationPoint, ScoredEvaluationPoint, require_evaluation_coverage, rollout_slot,
 )
 from feedbax.persistence.content_retention import require_active_root
-from feedbax.persistence.evidence import StagedEvidenceMissing, read_execution_evidence, read_staged_evidence
+from feedbax.persistence.evidence import StagedEvidenceMissing, read_execution_evidence, read_result_evidence, read_staged_evidence
 
 if TYPE_CHECKING:
     from feedbax.contracts.code_validity import ReceiptEvidence
@@ -40,8 +40,9 @@ def read_live_evaluation_evidence(
         if ref is None:
             raise
         success = read_success_object(ref, store.get_object)
-        if success.attempt != point.evaluation_job_id or success.trace is None or (
-            result.evidence not in success.trace.prefixes
+        retained = read_result_evidence(store, success)
+        if success.attempt != point.evaluation_job_id or retained is None or (
+            result.evidence not in retained.trace.prefixes
         ):
             raise
         evidence = read_execution_evidence(store, result.evidence)

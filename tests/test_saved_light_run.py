@@ -209,13 +209,13 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_p
         # The Plan can diagnose that record without decoding it or reusing it.
         from feedbax import jobs as jobs_module
 
-        authenticate = jobs_module._verified_evaluation_result
+        authenticate = jobs_module._verify_stored_evaluation
 
-        def with_legacy_states(job, view, **kwargs):
-            result = authenticate(job, view, **kwargs)
-            return replace(result, states=legacy) if result is not None and job["id"] == source["job_id"] else result
+        def with_legacy_states(store, success, receipt, manifest):
+            result = authenticate(store, success, receipt, manifest)
+            return replace(result, states=legacy) if success.attempt == source["job_id"] else result
 
-        monkeypatch.setattr(jobs_module, "_verified_evaluation_result", with_legacy_states)
+        monkeypatch.setattr(jobs_module, "_verify_stored_evaluation", with_legacy_states)
         (unreadable,) = window()["evaluations"]
         assert unreadable["status"] == "corrupt"
         assert unreadable["result"] is None and unreadable["can_run"]
@@ -641,7 +641,7 @@ def test_a_late_host_refusal_prunes_only_descendants(host, tmp_path, monkeypatch
                 if job is by_name[name(cut)]:
                     launch = seeded["launch"]
                     if cut == "train":
-                        launch["payload"]["manifest_root"] = str(tmp_path / "different-store")
+                        launch["payload"]["checkpoint_catalog"] = [1]
                     else:
                         launch["env"]["TEST_LATE_BINDING"] = edge
                 seeds.append(asdict(AdmissionItem(seeded["id"])) | {"job": seeded})

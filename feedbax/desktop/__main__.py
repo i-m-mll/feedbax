@@ -52,7 +52,10 @@ def _register_stop(app, server) -> None:
             return result
 
 
-async def _serve_until_stopped(server, app, sockets, stop_requested: asyncio.Event) -> None:
+async def _serve_until_stopped(
+    server, app, sockets, stop_requested: asyncio.Event,
+    backend_exit: asyncio.Future[int | Exception] | None = None,
+) -> None:
     async def interrupt() -> None:
         await stop_requested.wait()
         while not server.started:
@@ -65,9 +68,17 @@ async def _serve_until_stopped(server, app, sockets, stop_requested: asyncio.Eve
     serving = asyncio.create_task(server.serve(sockets=sockets))
     stopping = asyncio.create_task(interrupt())
     try:
-        done, _ = await asyncio.wait((serving, stopping), return_when=asyncio.FIRST_COMPLETED)
+        watched = (serving, stopping) if backend_exit is None else (serving, stopping, backend_exit)
+        done, _ = await asyncio.wait(watched, return_when=asyncio.FIRST_COMPLETED)
         if stopping in done:
             await stopping
+        if backend_exit is not None and backend_exit in done:
+            server.should_exit = True
+            await serving
+            result = backend_exit.result()
+            if isinstance(result, Exception):
+                raise result
+            raise SystemExit(result)
         await serving
     finally:
         for task in (serving, stopping):
@@ -86,6 +97,7 @@ async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket
     from starlette.staticfiles import StaticFiles
 
     from feedbax.desktop.activity import register_activity
+    from feedbax.desktop.backends import Backends
     from feedbax.desktop.preferences import register_preferences
     from feedbax.desktop.remote_runs import load_remote_runs
     from feedbax.desktop.transport import DesktopTransport
@@ -157,8 +169,21 @@ async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket
             "runtime": runtime,
         }
 
+    loop = asyncio.get_running_loop()
+    backend_exit: asyncio.Future[int | Exception] = loop.create_future()
+
+    def report_exit(result: int | Exception) -> None:
+        def report() -> None:
+            if not backend_exit.done():
+                backend_exit.set_result(result)
+
+        loop.call_soon_threadsafe(report)
+
+    backends = Backends(paths, release, report_exit)
     transport.register_ticket_route(
-        lambda: server.should_exit, rebind_arrangement=register_preferences(app, paths.settings / "studio.json"),
+        lambda: server.should_exit,
+        rebind_arrangement=register_preferences(app, paths.settings / "studio.json"),
+        backends=backends,
     )
     register_activity(app, release.digest)
 
@@ -172,7 +197,6 @@ async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket
     control_socket_path = paths.control / "service.sock"
     control_socket_path.unlink(missing_ok=True)
     stop_requested = asyncio.Event()
-    loop = asyncio.get_running_loop()
     signals = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
     for signum in signals:
         loop.add_signal_handler(signum, stop_requested.set)
@@ -180,10 +204,11 @@ async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket
         try:
             control_socket.bind(str(control_socket_path))
             control_socket_path.chmod(0o600)
-            await _serve_until_stopped(server, app, [control_socket, studio_socket], stop_requested)
+            await _serve_until_stopped(server, app, [control_socket, studio_socket], stop_requested, backend_exit)
             if not server.started:
                 raise RuntimeError("Studio failed before entering its ready state")
         finally:
+            backends.close()
             control_socket_path.unlink(missing_ok=True)
             for signum in signals:
                 loop.remove_signal_handler(signum)

@@ -231,13 +231,15 @@ def publish_evaluate_success(
 
 
 def _release_adopted_points(store: ImmutableArtifactBlobProvider, receipt: Success, binding: dict) -> None:
-    trace = receipt.trace
-    if trace is None or not trace.prefixes:
+    from feedbax.persistence.evidence import read_result_evidence
+
+    evidence = read_result_evidence(store, receipt)
+    if evidence is None or not evidence.trace.prefixes:
         return
     for raw in binding.get("live_evaluation_points", ()):
         point = BoundLiveEvaluationPoint.model_validate(raw)
         if point.evaluation_job_id == receipt.attempt and isinstance(point.result, ScoredEvaluationPoint) and (
-            point.result.evidence in trace.prefixes
+            point.result.evidence in evidence.trace.prefixes
         ):
             release_staged_evidence(store, receipt.attempt, scope=point.root_id)
 

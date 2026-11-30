@@ -7,13 +7,16 @@ from dataclasses import dataclass
 from enum import StrEnum
 from importlib import metadata
 import json
+import logging
 import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
+from feedbax.contracts.base import feedbax_version
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.host.source import HostSource, host_source
 from feedbax.plugins.bootstrap import PackageLoadFailure
@@ -23,11 +26,13 @@ ENVIRONMENT_VARIABLE = "FEEDBAX_STUDIO_ENVIRONMENT"
 """Names the uv project whose environment a Studio backend was started in; unset in Studio's own runtime."""
 
 _FEEDBAX_PROBE = (
-    "import json, importlib.util as u; "
+    "import json, importlib.util as u, importlib.metadata as m; "
     "spec = u.find_spec('feedbax'); "
     "print(json.dumps(None if spec is None or any(u.find_spec(name) is None for name in ('fastapi', 'uvicorn')) "
-    "else spec.submodule_search_locations[0]))"
+    "else (spec.submodule_search_locations[0], m.version('feedbax'))))"
 )
+_LOG = logging.getLogger("uvicorn.error")
+_PREPARE_SECONDS = 520
 
 
 @dataclass(frozen=True)
@@ -97,33 +102,51 @@ def project_environment(folder: Path, *, uv: str | None, feedbax: HostSource) ->
     if uv is None:
         return EnvironmentFailure(EnvironmentFault.NO_UV, root, "No `uv` command is on PATH.")
     environment = {key: value for key, value in os.environ.items() if key != "VIRTUAL_ENV"}
+    environment.setdefault("HOME", str(Path.home()))
+    # Either uv command can download Python. Together they leave time for the probe and the desktop ticket.
+    deadline = time.monotonic() + _PREPARE_SECONDS
 
     def run(*arguments: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [uv, *arguments, "--project", str(root)], env=environment, capture_output=True, text=True, check=False,
+        result = subprocess.run(
+            [uv, *arguments, "--project", str(root)], env=environment, capture_output=True, text=True,
+            check=False, timeout=max(0, deadline - time.monotonic()),
         )
+        if result.stderr:
+            _LOG.info("uv %s in %s\n%s", arguments[0], root, result.stderr.rstrip())
+        return result
 
-    checked = run("lock", "--check")
+    try:
+        checked = run("lock", "--check")
+    except subprocess.TimeoutExpired:
+        return EnvironmentFailure(EnvironmentFault.SYNC_FAILED, root, "uv lock --check did not finish.")
     if checked.returncode:
         return EnvironmentFailure(EnvironmentFault.LOCK_STALE, root, checked.stderr.strip())
-    synced = run("sync", "--locked", "--output-format", "json")
+    try:
+        synced = run("sync", "--locked", "--output-format", "json")
+    except subprocess.TimeoutExpired:
+        return EnvironmentFailure(EnvironmentFault.SYNC_FAILED, root, "uv sync --locked did not finish.")
     if synced.returncode:
         return EnvironmentFailure(EnvironmentFault.SYNC_FAILED, root, synced.stderr.strip())
     interpreter = Path(json.loads(synced.stdout)["sync"]["environment"]["python"]["path"])
-    probe = subprocess.run(
-        [str(interpreter), "-I", "-c", _FEEDBAX_PROBE], capture_output=True, text=True, check=True,
-    )
-    located = json.loads(probe.stdout)
+    try:
+        probe = subprocess.run(
+            [str(interpreter), "-I", "-B", "-c", _FEEDBAX_PROBE], capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return EnvironmentFailure(EnvironmentFault.NO_FEEDBAX, root, f"Could not run {interpreter}: {error}.")
+    located = json.loads(probe.stdout) if probe.returncode == 0 else None
     if located is None:
         return EnvironmentFailure(
             EnvironmentFault.NO_FEEDBAX, root, f"{interpreter} cannot import feedbax with its web dependencies.",
         )
-    if host_source(Path(located)) != feedbax:
+    package, version = located
+    if host_source(Path(package))["sha256"] != feedbax["sha256"]:
         return EnvironmentFailure(
             EnvironmentFault.FEEDBAX_DIFFERS, root,
-            f"The project's environment uses Feedbax at {located}; this process uses {feedbax['package']}.",
+            f"The project's environment uses Feedbax {version} at {package}. "
+            f"Studio uses Feedbax {feedbax_version()} at {feedbax['package']}.",
         )
-    return UvProject(root, interpreter, Path(located))
+    return UvProject(root, interpreter, Path(package))
 
 
 def running_environment() -> Path | None:

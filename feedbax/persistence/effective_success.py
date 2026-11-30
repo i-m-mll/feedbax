@@ -161,24 +161,23 @@ class SuccessView:
     def read_current_format(self, ref: ContentObjectRef) -> Success:
         """Read the receipt and its format-dependent evidence without opening product tensors."""
         from feedbax.persistence.canonical_train import StoredTrainBinding
-        from feedbax.persistence.evidence import evidence_objects
+        from feedbax.persistence.evidence import receipt_evidence_objects
 
         try:
             receipt = self.read_receipt(ref)
-            bindings = set()
+            bindings = []
             for members in receipt.inputs.values():
                 for member in members:
                     if source := member.checkpoint_model:
-                        bindings.add(source.publication.train_binding)
+                        bindings.append(source.publication.train_binding)
                     if subject := member.evaluation_subject:
-                        bindings.update(item.train_binding for item in subject.checkpoints)
-                        bindings.update(item.checkpoint.train_binding for item in subject.ranked_candidates)
+                        bindings.extend(item.train_binding for item in subject.checkpoints)
+                        bindings.extend(item.checkpoint.train_binding for item in subject.ranked_candidates)
                         if subject.closure is not None:
-                            bindings.add(subject.closure.checkpoint.train_binding)
-            for binding in bindings:
+                            bindings.append(subject.closure.checkpoint.train_binding)
+            for binding in {ref.root: ref for ref in bindings}.values():
                 StoredTrainBinding.model_validate_json(self.store.get_object(binding))
-            if receipt.trace is not None:
-                tuple(evidence_objects(self.store, receipt.trace))
+            tuple(receipt_evidence_objects(self.store, receipt))
             if (manifest := receipt.evaluation_manifest) is not None:
                 from feedbax.contracts.jobs import JobReceipt
                 from feedbax.persistence.canonical_evaluate import decode_evaluation_manifest, evaluation_manifest_id
@@ -544,10 +543,11 @@ class SuccessView:
                     raise ValueError("Published attempt has different request, bindings, or products")
                 verify_execution_replay(published.receipt, execution_evidence)
                 self.ensure_published_run_ref(existing, published.receipt)
+                if execution_evidence is not None:
+                    release_staged_evidence(self.store, attempt)
                 return published
-            evidence = None if execution_evidence is None else read_staged_evidence(
-                self.store, attempt, execution_evidence,
-            )
+            if execution_evidence is not None:
+                read_staged_evidence(self.store, attempt, execution_evidence)
             if bindings is None:
                 effective, inputs = self.bind(request)
             else:
@@ -580,8 +580,7 @@ class SuccessView:
                 recovery=recovery,
                 evaluation_manifest=evaluation_manifest,
                 provider=provider,
-                trace=evidence.trace if evidence is not None else None,
-                provenance=evidence.provenance if evidence is not None else None,
+                evidence=execution_evidence,
             )
             if evaluation_manifest is not None:
                 verify_evaluation_success_evidence(self.store, receipt)
@@ -608,7 +607,7 @@ class SuccessView:
             self._check_run_predecessor(request.id, ref, previous)
             self._commit_index(updated)
             self._publish_run_ref(request.id, StoreClosureRef(roots=(ReceiptRoot(receipt=ref),)), previous=previous)
-            if evidence is not None:
+            if execution_evidence is not None:
                 release_staged_evidence(self.store, attempt)
         return PublishedSuccess(ref, receipt)
 
