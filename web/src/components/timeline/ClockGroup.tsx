@@ -5,7 +5,7 @@ import { SPEED_OPTIONS, usePlaybackTransport } from '@/components/viewer/usePlay
 import { IconButton } from '@/components/ui/Button';
 import { Select } from '@/components/ui/Select';
 import { Slider } from '@/components/ui/Slider';
-import { usePublishedAxis, type TimeAxisStore } from './timeAxis';
+import { useNamesEndWithin, usePublishedAxis, type TimeAxisStore } from './timeAxis';
 import { timeText, useTimeUnit } from './timeText';
 import { TrialPicker, type TrialPickerProps } from './TrialPicker';
 
@@ -50,7 +50,7 @@ const percent = (value: number, total: number) => `${(100 * value / total).toFix
  * The bottom bar's clock, on the bar's one line: the trial picker and how its trials are shown, the replicate picker
  * where the recorded trials have more than one replicate, the scrubber, with the shown trial's epochs as bands, and the
  * readout, the transport, Loop and Speed, and the shelf's switch. The scrubber's track is the extent the shelf's time
- * axis spans.
+ * axis spans, so it starts no earlier than the shelf's names end.
  */
 export function ClockGroup({ timeline, time, onTimeChange, axis, shelfOpen, onShelfChange, replicates, ...picker }: TrialPickerProps & {
   readonly replicates?: ClockReplicates;
@@ -70,10 +70,13 @@ export function ClockGroup({ timeline, time, onTimeChange, axis, shelfOpen, onSh
   });
   const track = useRef<HTMLDivElement>(null);
   usePublishedAxis(axis, track);
+  const lead = useRef<HTMLSpanElement>(null);
+  const namesEnd = useNamesEndWithin(axis, lead);
   const still = !transport.hasTimeline;
   return <div role="group" aria-label={studioName('clock')} className="studio-clock">
     <TrialPicker {...picker} />
     {replicates && <ReplicatePicker {...replicates} />}
+    <span ref={lead} aria-hidden="true" className="-ml-2 min-w-0" style={{ flex: `0 1 ${Math.max(0, namesEnd ?? 0)}px` }} />
     <div ref={track} className="studio-clock__track relative" data-clock-track="">
       {duration > 0 && bands.map((band, index) => <span key={`${band.start}:${band.end}`} aria-hidden="true"
         className={`pointer-events-none absolute inset-y-0.5 rounded-sm bg-shell-foreground ${index % 2 ? 'opacity-[0.04]' : 'opacity-[0.09]'}`}

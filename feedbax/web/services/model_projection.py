@@ -4,6 +4,7 @@ from collections import defaultdict
 from collections.abc import Iterator
 from typing import cast, get_args
 
+from feedbax.contracts.base import diagnostic_detail
 from feedbax.compiler.model_document import inspect_model_signals
 from feedbax.compiler.model_edit import conserving_port_type, model_ungroup_eligibility
 from feedbax.compiler.model_ports import ModelRegistryPorts
@@ -244,7 +245,7 @@ def model_attachment_defaults(folders, project_id, body: ModelAttachmentDefaults
         model, _, _, _, table = _model_signal_selection(folders, project_id, body, bundle, snapshot, authored)
         operands = intervention_operand_defaults(model, table, body.owner, body.operation)
     except ValueError as error:
-        raise ProjectFolderInvalid(str(error)) from error
+        raise ProjectFolderInvalid(diagnostic_detail(error)) from error
     return ModelAttachmentDefaults(operands=operands)
 
 

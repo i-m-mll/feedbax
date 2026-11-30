@@ -3,6 +3,7 @@
 from fastapi import APIRouter, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
+from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.artifact_custody import PortableContentObjectRef
 from feedbax.persistence.model_assets import import_mujoco_asset
 
@@ -22,4 +23,4 @@ async def add_mujoco_asset(request: Request) -> PortableContentObjectRef:
     try:
         return PortableContentObjectRef.from_ref(await run_in_threadpool(import_mujoco_asset, bytes(raw)))
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail=diagnostic_detail(exc)) from exc

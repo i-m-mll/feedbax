@@ -12,7 +12,7 @@ from pydantic import Field, TypeAdapter, ValidationError, model_validator
 
 from feedbax.checkpoint_coordinates import finite_coordinates
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.base import ParentRef, Provenance, StrictModel
+from feedbax.contracts.base import ParentRef, Provenance, StrictModel, validation_failures
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE as STATES_MEDIA_TYPE, REPLICATE_DIM, DatasetProductRef
 from feedbax.contracts.effective_success import TerminalTrainSubject
 from feedbax.contracts.jobs import (
@@ -33,7 +33,7 @@ from feedbax.contracts.model_input import (
     document_input_object, read_document_input,
 )
 from feedbax.contracts.model_origin import ModelProductKey, SynthesizedModelOrigin
-from feedbax.contracts.objective_document import ObjectiveDocument
+from feedbax.contracts.objective_document import ObjectiveDocument, objective_term_labels
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_identity import DecodedRequest, decode_request
 from feedbax.contracts.request_refs import (
@@ -187,9 +187,9 @@ def decode_rollout_request(
     try:
         params = RolloutParameters.model_validate(spec.params)
     except ValidationError as error:
-        first = error.errors()[0]
-        path = pointer(("params", *map(str, first["loc"])))
-        raise CannotRun(path, first["msg"]) from error
+        failure = validation_failures(error, "params")[0]
+        path = pointer(tuple(map(str, failure.loc)))
+        raise CannotRun(path, failure.message) from error
     if params.best_variant_tasks and (
         not isinstance(subject, BestRank)
         or params.best_variant_tasks.keys() - {candidate.key for candidate in subject.candidates}
@@ -831,7 +831,7 @@ def _objective_points(
     coverage_paths = {
         key.removeprefix(coverage_prefix) for key in dataset.descriptor.variables if key.startswith(coverage_prefix + "/")
     }
-    labels = {pointer((term.report_key,)): term.name or term.report_key for term in objective.terms if term.enabled}
+    labels = {pointer((key,)): label for key, label in objective_term_labels(objective).items()}
     if paths != coverage_paths or paths != labels.keys():
         raise ValueError("Evaluate objective terms and coverage differ from the authored Objective.")
     terms: list[list[StudioEvaluationObjectiveTerm]] = [[] for _ in checkpoints]

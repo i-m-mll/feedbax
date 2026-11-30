@@ -13,6 +13,7 @@ from pydantic import (
     WithJsonSchema, WrapValidator, create_model,
 )
 
+from feedbax.contracts.base import validation_failures
 from feedbax.contracts.combinations import DEFAULT_COMBINATION_LIMIT
 from feedbax.contracts.expression_sequence import sequence_definition
 from feedbax.contracts.expression_text import parse_sequence_rule
@@ -53,7 +54,7 @@ def _lower_sequence(value, validate: ValidatorFunctionWrapHandler, info: Validat
     try:
         return validate(expanded)
     except ValidationError as error:
-        raise ValueError(error.errors(include_url=False, include_input=False)[0]["msg"]) from error
+        raise ValueError(validation_failures(error)[0].message) from error
 
 
 def _bare(annotation):

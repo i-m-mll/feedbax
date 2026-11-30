@@ -35,6 +35,7 @@ from seal import (
     PRODUCTION_BUNDLE_ID,
     RELEASE_SCHEMA,
     SOCKET_ADDRESS_LIMIT,
+    allow_owner_write,
     background_identifier,
     fixture_root,
     json_bytes,
@@ -455,6 +456,18 @@ def _rust_standard_library_notice_directory(sysroot: Path) -> Path:
     return sources.pop()
 
 
+def _write_release_archive(
+    app: Path, archive: Path, manifest: dict, signing_identity: str,
+) -> dict:
+    if manifest["bundle_id"].startswith(FIXTURE_PREFIX):
+        for directory, _, _ in os.walk(app, followlinks=False):
+            allow_owner_write(Path(directory))
+    receipt = seal(app, manifest, signing_identity)
+    run("/usr/bin/ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", app, archive)
+    receipt["archive"] = {"name": archive.name, "sha256": sha256(archive), "bytes": archive.stat().st_size}
+    return receipt
+
+
 def package(args: argparse.Namespace) -> None:
     revision = clean_revision()
     manifest_path = args.numerical_manifest.resolve(strict=True)
@@ -511,6 +524,7 @@ def package(args: argparse.Namespace) -> None:
         run(
             contents / PYTHON, "-I", "-B", "-m", "feedbax.desktop.venue_release",
             ROOT, resources / "runpod", revision, args.runpod_uv.resolve(strict=True),
+            args.studio_uv.resolve(strict=True),
         )
         _rust_notices(resources)
         launch_agent = _write_background_activity(contents, identifier, version, args.build_number)
@@ -533,16 +547,15 @@ def package(args: argparse.Namespace) -> None:
                 "runpod_environment": "Resources/runpod/environment.json",
                 "runpod_source": "Resources/runpod/source",
                 "runpod_uv": "Resources/runpod/uv",
+                "uv": "Resources/uv",
             },
         } | fixture
         if clean_revision() != revision:
             raise ValueError("source revision changed during packaging")
         if checked_window_shell() != expected["inputs"][WINDOW_SHELL]:
             raise ValueError("shared window shell pin changed during packaging")
-        receipt = seal(app, manifest, args.signing_identity)
         archive = stage / "Feedbax-Studio-macos-arm64.zip"
-        run("/usr/bin/ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", app, archive)
-        receipt["archive"] = {"name": archive.name, "sha256": sha256(archive), "bytes": archive.stat().st_size}
+        receipt = _write_release_archive(app, archive, manifest, args.signing_identity)
         result = stage / "release"
         result.mkdir()
         archive.rename(result / archive.name)
@@ -565,6 +578,7 @@ def main() -> None:
     bundle.add_argument("--fixture-name")
     bundle.add_argument("--numerical-manifest", type=Path, required=True)
     bundle.add_argument("--runpod-uv", type=Path, required=True)
+    bundle.add_argument("--studio-uv", type=Path, required=True)
     args = parser.parse_args()
     if args.action == "icons":
         ensure_icons()

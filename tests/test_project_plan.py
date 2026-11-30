@@ -564,6 +564,22 @@ def test_axis_clauses_choose_current_rows_and_rank_binding_keeps_exact_keys():
     assert "typo" in problem.detail
 
 
+def test_invalid_named_subset_problem_identifies_the_input_and_the_bad_field():
+    data = _project_data()
+    data["documents"]["picked"] = {
+        "label": "Picked", "schema": "subset", "payload": {"rule": ["the submitted value"]},
+    }
+    data["steps"]["evaluate"]["inputs"]["subject"]["where"] = {"subset": "picked"}
+
+    [problem] = compile_project(Project.model_validate(data)).diagnostics
+
+    assert problem.code == ResolutionCode.INVALID_DOCUMENT
+    assert (problem.step, problem.document, problem.path) == ("evaluate", "picked", "inputs.subject.where")
+    assert problem.detail.startswith("rule:")
+    assert "the submitted value" not in problem.detail
+    assert "https://" not in problem.detail
+
+
 def test_sweep_conversions_preserve_requests_and_editing_keeps_run_identity():
     data = _project_data()
     data["steps"]["fit"]["sweep"] = {

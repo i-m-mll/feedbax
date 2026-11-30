@@ -25,6 +25,7 @@ from feedbax._secure_fs import (
 )
 from feedbax.checkpoint_coordinates import finite_coordinates
 from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
+from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import AttemptProvenance
 from feedbax.contracts.dataset import REPLICATE_DIM, DatasetProductRef
@@ -90,6 +91,7 @@ from feedbax.host.records import DeferredReuse, JobsSnapshot, TerminalReuse
 from feedbax.orchestration.session import SessionError
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.evidence import read_result_provenance
 from feedbax.persistence.store_damage import inspect_without_recording
 from feedbax.application.bundle import ApplicationRegistryBundle
 from feedbax.validity.admission import QUICK_RECEIPT_DURATION, validity_reason
@@ -262,6 +264,8 @@ class PlanJobAttempt:
     provenance: AttemptProvenance | None = None
     metric_names: tuple[str, ...] = ()
     """The numeric summary metrics a successful Train attempt reports, which a lowest or highest term can rank by."""
+    metric_problem: str | None = None
+    """What a Train attempt's method reports and does not declare, which Studio does not chart."""
     request_id: RequestId | None = None
     revision: str | None = None
     trials: tuple[str, ...] = ()
@@ -447,7 +451,7 @@ class PlanJobReader:
                 if ref is not None:
                     try:
                         published = PublishedSuccess(ref, store_success or success_view.read_receipt(ref))
-                        provenance = published.receipt.provenance
+                        provenance = read_result_provenance(success_view.store, published.receipt)
                         validity = observer.inspect(
                             success_view, published, checkpoint_differences=_checkpoint_differences(snapshot, job["id"]),
                         ).decision
@@ -491,6 +495,7 @@ class PlanJobReader:
                 train_request=store_success.request if collected_train and store_success is not None else None,
                 collected_evaluate=collected_evaluate, validity=validity, provenance=provenance,
                 metric_names=metric_names if receipt is not None else (),
+                metric_problem=(job.get("progress") or {}).get("metric_problem"),
                 request_id=request_id, revision=job["data"].get("revision"),
                 trials=result.trials if result is not None else (),
                 loaded_model=result.loaded_model if result is not None else None,
@@ -808,7 +813,7 @@ class JobService(PlanJobReader):
                         store, registries=self.registries,
                     )
                 except (ValueError, KeyError) as error:
-                    items[name] = _rejected(name, str(error))
+                    items[name] = _rejected(name, diagnostic_detail(error))
                     continue
                 catalog = checkpoint_catalog
                 requested = current_catalogs.get(run.request_id)
@@ -985,9 +990,7 @@ class JobService(PlanJobReader):
     ) -> AdmissionItem:
         from feedbax.host.light_jobs import AdmittedDeclaration, LightDelivery, validate_light_request
         from feedbax.contracts.model_input import decode_document_input
-        from feedbax.contracts.request_specs import ReportRequestSpec
         from feedbax.persistence.effective_success import SuccessView, store_document_inputs, store_request
-        from feedbax.planner.figure_names import figure_task_names
 
         if isinstance(row, (PlannedRun, PlannedAnalyzeRun)) and row.requires:
             raise ValueError("/requires: unresolved capabilities.")
@@ -1036,16 +1039,7 @@ class JobService(PlanJobReader):
         if isinstance(node, PlannedElement):
             data["label"] = f"{data['label']} · {node.label or node.key.name}"
         store_document_inputs(store, decoded.inputs, plan.documents.__getitem__)
-        report_figure_names = {}
-        if isinstance(decoded.spec, ReportRequestSpec):
-            elements = plan.elements
-            report_figure_names = {
-                role: figure_task_names(plan, (elements[element],))
-                for role, (binding,) in planned_input_groups(node).items()
-                if (element := binding.element) is not None
-            }
         payload = LightDelivery(
-            report_figure_names=report_figure_names,
             project_id=project, manifest_root=Path(store.root), request=store_request(store, encoded), excluded=excluded,
             retained=retained,
             declaration=AdmittedDeclaration.of(operation) if operation is not None else None,
@@ -1140,6 +1134,7 @@ class JobService(PlanJobReader):
         self, *, store: Path, job_id: str, intervals: int,
     ) -> TrainMetricIntervalHistory:
         """Read the retained metric product of one successful Train attempt."""
+        from feedbax.contracts.effective_success import read_success_request
         from feedbax.persistence.effective_success import SuccessView
         from feedbax.persistence.train_metric_intervals import metric_interval_history
         from feedbax.persistence.train_metrics import read_metric_prefix, train_metrics_ref
@@ -1159,7 +1154,11 @@ class JobService(PlanJobReader):
             history = read_metric_prefix(
                 provider, train_metrics_ref(receipt), completed=clock.completed_updates, origin=clock.segment_start,
             )
-            return metric_interval_history(provider, history, job_id=job_id, intervals=intervals)
+            spec = read_success_request(receipt.request, provider.get_object).spec
+            if not isinstance(spec, DocumentTrainingRequestSpec):
+                raise ValueError("A Train receipt names a request that is not a Train.")
+            labels = self.registries.training_methods.resolve(spec.method).metric_labels(spec.trial_documents.objective)
+            return metric_interval_history(provider, history, job_id=job_id, intervals=intervals, labels=labels)
         except (KeyError, OSError, TypeError, ValueError) as exc:
             raise JobConflict("The completed Train metric history is unreadable.") from exc
 
@@ -1280,7 +1279,7 @@ class JobService(PlanJobReader):
         try:
             _evaluation_replicates(view.store, result.states)
         except (OSError, ValueError) as error:
-            raise JobConflict(str(error)) from error
+            raise JobConflict(diagnostic_detail(error)) from error
         return EvaluationResult(
             view.store.root, job["id"], job["request"], result.receipt, manifest_object=result.manifest_object,
             subject_input=result.subject_input,
@@ -2237,6 +2236,8 @@ class JobService(PlanJobReader):
             retained = view.read_current_format(ref)
             if retained.request.id != candidate.request or view.owned_damage(retained.attempt, ref) is not None:
                 return None
+            if (evaluation := _stored_evaluation(view, retained)) is not None:
+                _evaluation_replicates(view.store, evaluation.states)
         except (OSError, KeyError, ValueError):
             return None
         job = attempts.get(retained.attempt)
@@ -2599,6 +2600,15 @@ def _retained_plan_attempt(
         if (damage := view.owned_damage(attempt, ref)) is not None:
             return PlanJobAttempt(attempt, JobStatus.CORRUPT, None, None, damage, None, request_id=request)
         evaluation = _stored_evaluation(view, success)
+        replicates = None
+        if evaluation is not None:
+            try:
+                replicates = _evaluation_replicates(view.store, evaluation.states)
+            except (OSError, ValueError) as error:
+                return PlanJobAttempt(
+                    attempt, JobStatus.CORRUPT, None, None, f"Cannot read the retained Evaluate state descriptor: {error}",
+                    None, request_id=request,
+                )
         clock = success.continuation.clock if success.continuation is not None else None
         progress = JobProgress(
             completed_updates=clock.completed_updates, total_updates=clock.completed_updates,
@@ -2620,11 +2630,11 @@ def _retained_plan_attempt(
             light_success=success if _is_light_request(request) else None,
             train_request=success.request if clock is not None else None,
             collected_evaluate=evaluation is not None,
-            validity=validity, provenance=success.provenance, request_id=request,
+            validity=validity, provenance=read_result_provenance(view.store, success), request_id=request,
             trials=evaluation.trials if evaluation is not None else (),
             loaded_model=evaluation.loaded_model if evaluation is not None else None,
             model_origin=evaluation.model_origin if evaluation is not None else None,
-            replicates=_evaluation_replicates(view.store, evaluation.states) if evaluation is not None else None,
+            replicates=replicates,
             target=success.target,
         )
     except KnownDamage as error:

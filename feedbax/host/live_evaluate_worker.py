@@ -127,7 +127,7 @@ def live_evaluation_callback(
         bound = replace(
             initial, graph=models[0], slot=slot, member=member, replicas=replicas if len(replicas) > 1 else (),
         )
-        computation = EvaluationComputation(store)
+        computation = EvaluationComputation()
         record_computation(computation.snapshot)
         result = _rollouts(
             bound, params, stopped, update_axis="update", computation=computation, executables=executables,

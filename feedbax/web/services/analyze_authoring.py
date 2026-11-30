@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 
+from feedbax.contracts.base import diagnostic_detail
 from feedbax.application.stored_regions import compose_document
 from feedbax.analysis.operations import OperationRegistry
 from feedbax.builtins.figure_templates import VelocitySummary, VelocitySummarySettings
@@ -48,6 +49,7 @@ from feedbax.contracts.studio_analyze import (
     StudioAnalyzeWire,
     StudioFigureColorScaleValues,
     StudioFigureLayerValues,
+    SourceVerdict,
 )
 from feedbax.contracts.studio_place import path_parts, task_start
 from feedbax.contracts.table_document import table_default_format, table_field_dtype, table_header
@@ -221,7 +223,7 @@ def _resolved_figures(
 def _sources(
     analysis: AnalysisDocument, registry: OperationRegistry, states: DatasetPort | None,
     row: PlannedAnalyzeRun | None, templates: FigureTemplateRegistry,
-) -> dict[str, dict[str, list[DatasetSource]]]:
+) -> dict[str, dict[str, list[SourceVerdict]]]:
     operations = {}
     ports: list[tuple[DatasetSource, DatasetPort]] = []
     if states is not None:
@@ -237,38 +239,50 @@ def _sources(
                 (OperationDataset(element=name, product=product), port)
                 for product, port in row.dataset_outputs.get(name, {}).items()
             )
+    read = {source.input for source, _ in ports if isinstance(source, StepInput)}
+    readers = [(StepInput(input=name), declared.kind) for name, declared in analysis.inputs.items() if name not in read]
 
-    sources: dict[str, dict[str, list[DatasetSource]]] = {name: {} for name in analysis.operations | analysis.views}
+    def verdicts(element: str, fits: Callable[[DatasetPort], None] | None, kind: str = "dataset") -> list[SourceVerdict]:
+        """Each source of ``element``'s role, refused where it is not of ``kind`` or ``fits`` raises."""
+        found = []
+        for source, offered in ports:
+            refused = None
+            if isinstance(source, OperationDataset) and source.element == element:
+                refused = "Its own output"
+            elif fits is None:
+                refused = f"Not a {kind}"
+            else:
+                try:
+                    fits(offered)
+                except ValueError:
+                    refused = "Not the data this input reads"
+            found.append(SourceVerdict(source=source, refused=refused))
+        found.extend(
+            SourceVerdict(source=source, refused=(
+                f"Not a {kind}" if declared != kind else "Its runs are not done" if kind == "dataset" else None
+            ))
+            for source, declared in readers
+        )
+        return found
+
+    sources: dict[str, dict[str, list[SourceVerdict]]] = {name: {} for name in analysis.operations | analysis.views}
     for name, definition in operations.items():
         for role, expected in definition.inputs.items():
-            if not isinstance(expected, DatasetPort):
-                continue
-            choices = sources[name][role] = []
-            for source, offered in ports:
-                if isinstance(source, OperationDataset) and source.element == name:
-                    continue
-                try:
-                    require_dataset_port(offered, expected)
-                except ValueError:
-                    continue
-                choices.append(source)
-
+            sources[name][role] = verdicts(name, None, expected.kind) if isinstance(expected, ModelPort | TaskPort) else verdicts(
+                name, lambda offered, expected=expected: require_dataset_port(offered, expected),
+            )
     for name, view in analysis.views.items():
         if isinstance(view, TableElement):
             (role,) = view.inputs
-            sources[name][role] = [source for source, _ in ports]
+            sources[name][role] = verdicts(name, lambda _: None)
     for name, figure in _resolved_figures(analysis, row, templates).items():
         for role in figure.data:
             use = figure.model_copy(update={
                 "data": (role,), "layers": tuple(layer for layer in figure.layers if layer.role == role),
             })
-            choices = sources[name][role] = []
-            for source, offered in ports:
-                try:
-                    validate_figure_bindings(use, {role: offered})
-                except ValueError:
-                    continue
-                choices.append(source)
+            sources[name][role] = verdicts(
+                name, lambda offered, use=use, role=role: validate_figure_bindings(use, {role: offered}),
+            )
     return sources
 
 
@@ -750,7 +764,7 @@ def analyze_authoring(
         models = _state_models(project, plan, row, service.folders.components) if row is not None and states is not None else []
         task_names = _task_names(plan, row) if row is not None and states is not None else {}
     except (JobConflict, JobNotFound, KeyError, ValueError) as error:
-        raise ProjectFolderInvalid(str(error)) from error
+        raise ProjectFolderInvalid(diagnostic_detail(error)) from error
     return StudioAnalyzeAuthoring(
         revision=snapshot.revision,
         document=saved_document,

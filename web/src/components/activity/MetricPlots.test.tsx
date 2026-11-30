@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
-import type { JsonValue, StudioJobEvent, StudioTrainMetricHistory } from '@/generated/studioContracts';
+import type { StudioJobEvent, StudioTrainMetricHistory } from '@/generated/studioContracts';
 import { MetricPlots, studioRunHistory } from './StudioTrainMetrics';
 
 afterEach(cleanup);
@@ -19,7 +19,7 @@ function draw(job: Attempt, jobs: Attempt[], events: StudioJobEvent[], retained:
 function retainedLoss(jobId: string, start: number, ends: number[]): StudioTrainMetricHistory {
   return {
     job_id: jobId, start_exclusive: start, ends,
-    metrics: [{ path: ['loss'], mean: ends.map((end) => end), min: ends.map((end) => end - 0.5), max: ends.map((end) => end + 0.5), final: ends.at(-1)! }],
+    metrics: [{ path: ['loss'], label: 'Fixture loss', mean: ends.map((end) => end), min: ends.map((end) => end - 0.5), max: ends.map((end) => end + 0.5), final: ends.at(-1)! }],
   };
 }
 
@@ -55,7 +55,8 @@ it('marks a retained attempt and the live attempt it resumes as separate paths, 
     data: {
       completed_updates: end as number, metrics: {},
       ...start !== null && { metric_interval: {
-        start_exclusive: start, end_inclusive: end, metrics: { loss: { count: 2, mean: 9, min: 8, max: 10, last: 8 } },
+        start_exclusive: start, end_inclusive: end,
+        series: [{ path: ['loss'], label: 'Fixture loss', reduction: { count: 2, mean: 9, min: 8, max: 10, last: 8 } }],
       } },
     },
   }));
@@ -71,23 +72,36 @@ it('marks a retained attempt and the live attempt it resumes as separate paths, 
 it('plots metrics whose keys join to the same text as two metrics, retained and live alike', () => {
   const first = { job_id: 'first', continues: null };
   const latest = { job_id: 'latest', continues: first.job_id };
+  const reduced = (value: number) => ({ count: 1, mean: value, min: value, max: value, last: value });
   const events: StudioJobEvent[] = [['first', 0], ['first', 1], ['latest', 1]].map(([jobId, end], index) => ({
     cursor: index + 1, kind: 'progress', project_id: 'project', request_id: 'train', job_id: jobId as string,
     data: {
-      completed_updates: end as number,
-      metrics: (end === 1 && jobId === 'first' ? { diagnostic: { 'signal.with.dot': 1, signal: { with: { dot: 2 } } } } : {}) as JsonValue,
+      completed_updates: end as number, metrics: {},
+      ...end === 1 && jobId === 'first' && { metric_interval: { start_exclusive: 0, end_inclusive: 1, series: [
+        { path: ['diagnostic', 'signal.with.dot'], label: 'Fixture dotted', reduction: reduced(1) },
+        { path: ['diagnostic', 'signal', 'with', 'dot'], label: 'Fixture nested', reduction: reduced(2) },
+      ] } },
     },
   }));
   const reading = (value: number) => ({ mean: [value], min: [value], max: [value], final: value });
   const retained: StudioTrainMetricHistory = {
     job_id: 'latest', start_exclusive: 1, ends: [2],
     metrics: [
-      { path: ['diagnostic', 'signal.with.dot'], ...reading(10) },
-      { path: ['diagnostic', 'signal', 'with', 'dot'], ...reading(20) },
+      { path: ['diagnostic', 'signal.with.dot'], label: 'Fixture dotted', ...reading(10) },
+      { path: ['diagnostic', 'signal', 'with', 'dot'], label: 'Fixture nested', ...reading(20) },
     ],
   };
   const container = draw(latest, [first, latest], events, new Map([['latest', retained]]), 2);
 
   const plots = [...container.querySelectorAll('section')];
   expect(plots.map((plot) => pointEach(plot).map(({ value }) => value))).toEqual([[1, 10], [2, 20]]);
+});
+
+it('writes every value tick of a plot in one notation when its range spans orders of magnitude', () => {
+  const job = { job_id: 'train', continues: null };
+  const plot = draw(job, [job], [], new Map([['train', retainedLoss('train', 0, [2_288, 190_900])]]), 190_900);
+  const ticks = [...plot.querySelectorAll('text[text-anchor="end"][dominant-baseline="middle"]')].map(({ textContent }) => textContent!);
+
+  expect(ticks).toHaveLength(3);
+  expect(new Set(ticks.map((tick) => /E/.test(tick)))).toEqual(new Set([true]));
 });

@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import type { ClickPoint, FullAxis, PlotElement } from 'plotly.js-dist-min';
 import { useQuery } from '@tanstack/react-query';
 import { requestJson, sentBody } from '@/api/request';
-import { StudioRegion, studioRegionIssue, type StudioRegionState } from '@/components/activity/StudioRegion';
+import { RegionSkeleton, StudioRegion, studioRegionIssue, type StudioRegionState } from '@/components/activity/StudioRegion';
 import { useRootAttribute } from '@/appearance/useRootAttribute';
 import { studioAccessibleName, studioName, studioRunStatus } from '@/components/activity/studioVocabulary';
 import { StatusMark } from '@/components/ui/StatusMark';
@@ -96,6 +96,8 @@ function readFigure(source: FigureSource, signal: AbortSignal) {
     body: sentBody('StudioSavedFigureMeanRequest', { revision: source.revision, job_id: source.jobId, mean: source.mean }, path),
   });
 }
+
+const figureSize = 'h-[min(70vh,36rem)] min-h-80';
 
 function SavedPlot({ source, name }: { source: FigureSource; name: string }) {
   const target = useRef<HTMLDivElement>(null);
@@ -208,9 +210,10 @@ function SavedPlot({ source, name }: { source: FigureSource; name: string }) {
       if (figure.error) void figure.refetch();
     } }
     : figure.data ? { kind: 'result', missing: [] } : { kind: 'loading' };
-  return <StudioRegion state={state} skeleton={<div className="h-[min(70vh,36rem)] min-h-80 rounded bg-shell-subtle motion-safe:animate-pulse" />}>
+  return <StudioRegion state={state} skeleton={<RegionSkeleton className={figureSize} />}>
     <div className="relative" onPointerDown={clock && panels.length ? press : undefined}>
-      <div ref={target} role="img" aria-label={studioAccessibleName('figure', name)} className="h-[min(70vh,36rem)] min-h-80 w-full" aria-busy={!drawn || undefined} />
+      <div ref={target} role="img" aria-label={studioAccessibleName('figure', name)} className={`${figureSize} w-full`} aria-busy={!drawn || undefined} />
+      {!drawn && <RegionSkeleton className="absolute inset-0" />}
       {drawn && panels.map((_, index) => <div key={index} ref={(line) => { lines.current[index] = line; }} data-figure-playhead=""
         hidden className="pointer-events-none absolute left-0 w-px bg-[var(--text-primary)]" />)}
     </div>

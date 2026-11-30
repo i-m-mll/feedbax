@@ -152,6 +152,11 @@ class ModelPhysicalConnection(StrictModel):
     b: PhysicalEnd
 
 
+type MemberExposed = Annotated[bool, Field(
+    description="Whether the composite that directly contains this component shows its parameters on its Inspector.",
+)]
+
+
 class LeafComponent(StrictModel):
     kind: Literal["leaf"]
     name: ModelName
@@ -160,6 +165,7 @@ class LeafComponent(StrictModel):
     fields: dict[str, JsonValue] = Field(default_factory=dict)
     port_counts: dict[ModelElementId, ComponentPortCount] = Field(default_factory=dict)
     attachments: ModelPortAttachments = Field(default_factory=ModelPortAttachments)
+    exposed: MemberExposed = False
 
 
 class CompositeComponent(StrictModel):
@@ -169,6 +175,7 @@ class CompositeComponent(StrictModel):
     interior: GraphInterior | PhysicalInterior
     substeps: ModelSubsteps = 1
     attachments: ModelPortAttachments = Field(default_factory=ModelPortAttachments)
+    exposed: MemberExposed = False
 
     @model_validator(mode="after")
     def _physical_interface(self) -> CompositeComponent:
@@ -245,7 +252,7 @@ class ModelDocument(StrictModel):
 
     def scientific_projection(self, *, keyed_root_ports: bool = False) -> dict[str, JsonValue]:
         value = self.model_dump(mode="json")
-        omit_model_display_names(value, keyed_root_ports=keyed_root_ports)
+        omit_model_presentation(value, keyed_root_ports=keyed_root_ports)
         return value
 
 
@@ -260,10 +267,11 @@ def _display_names(value: dict[str, Any], *, keyed_root_ports: bool) -> Iterator
             yield from _display_names(component, keyed_root_ports=True)
 
 
-def omit_model_display_names(value: dict[str, Any], *, keyed_root_ports: bool = False) -> None:
-    """Remove presentation labels from a serialized Model."""
+def omit_model_presentation(value: dict[str, Any], *, keyed_root_ports: bool = False) -> None:
+    """Remove presentation labels and Inspector exposure from a serialized Model."""
     for element, _ in _display_names(value, keyed_root_ports=keyed_root_ports):
         element.pop("name", None)
+        element.pop("exposed", None)
 
 
 def restore_model_display_names(value: dict[str, Any], *, keyed_root_ports: bool = False) -> None:

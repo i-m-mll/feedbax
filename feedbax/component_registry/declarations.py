@@ -13,6 +13,7 @@ from typing import (
 from pydantic import BaseModel, ValidationError
 
 from feedbax.contracts.acausal import AcausalGraphSpec
+from feedbax.contracts.base import validation_failures
 from feedbax.contracts.component import (
     ComponentIdentity,
     ComponentMigrationInfo,
@@ -134,12 +135,8 @@ class ComponentParamContract:
         except ValidationError as exc:
             return ComponentParamValidation(
                 failures=tuple(
-                    ComponentParamFailure(
-                        tuple(item["loc"]),
-                        str(item["type"]),
-                        str(item["msg"]),
-                    )
-                    for item in exc.errors()
+                    ComponentParamFailure(failure.loc, failure.code, failure.message)
+                    for failure in validation_failures(exc)
                 )
             )
 

@@ -19,7 +19,7 @@ from feedbax.contracts.expression_values import TIME, CallValue, Expression, Lit
 from feedbax.contracts.graph import parameter_schema_from_model
 from feedbax.contracts.model_address import FieldElement, ModelAddress, ModelElementId, SignalSource, SignalTarget
 from feedbax.contracts.model_document import (
-    ComponentPortCount, ComponentRevision, CompositeComponent, DelayAttachment, DelayInitialTask,
+    ComponentPortCount, ComponentRevision, MemberExposed, CompositeComponent, DelayAttachment, DelayInitialTask,
     DelayInitialValue, DelayInitialWire, GraphInterior,
     HoldAttachment, InputDefault, InterventionAttachment, LeafComponent, ModelComponent,
     ModelDelay, ModelDocument, ModelName, ModelPhysicalConnection, ModelPortAttachments, ModelPorts,
@@ -364,6 +364,7 @@ class StoredLeafComponent(StrictModel):
     fields: dict[str, JsonValue] = Field(default_factory=dict)
     port_counts: dict[ModelElementId, ComponentPortCount] = Field(default_factory=dict)
     attachments: StoredModelPortAttachments = Field(default_factory=StoredModelPortAttachments)
+    exposed: MemberExposed = False
 
 
 class StoredCompositeComponent(StrictModel):
@@ -373,6 +374,7 @@ class StoredCompositeComponent(StrictModel):
     interior: StoredGraphInterior | StoredPhysicalInterior
     substeps: StoredExpression = Field(default_factory=lambda: LiteralValue(value=1))
     attachments: StoredModelPortAttachments = Field(default_factory=StoredModelPortAttachments)
+    exposed: MemberExposed = False
 
     @model_validator(mode="after")
     def _physical_interface(self) -> StoredCompositeComponent:
