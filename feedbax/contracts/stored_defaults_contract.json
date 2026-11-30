@@ -1670,7 +1670,8 @@
     "attachments": {
       "sources": {},
       "sinks": {}
-    }
+    },
+    "exposed": false
   },
   "feedbax.contracts.stored_model.StoredDelayAttachment": {
     "delay": "1 st",
@@ -1701,7 +1702,8 @@
     "attachments": {
       "sources": {},
       "sinks": {}
-    }
+    },
+    "exposed": false
   },
   "feedbax.contracts.stored_model.StoredModelDocument": {
     "world": null
