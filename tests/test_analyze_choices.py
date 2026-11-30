@@ -1,22 +1,28 @@
 """The settings of an Analyze operation offer the bound dataset's fields and values by their authored names."""
 
+from copy import deepcopy
 from typing import Annotated
 
 import pytest
+from fastapi.testclient import TestClient
 
 from feedbax.analysis.operations import DatasetOutput, OperationDeclaration, OperationRegistry
 from feedbax.contracts.analysis_document import AnalysisDocument
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.dataset import FieldDescriptor
+from feedbax.contracts.model_address import ModelAddress, WireElement
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort
 from feedbax.contracts.project import Project
 from feedbax.dataset import Dataset
 from feedbax.planner.project_plan import RunKey, compile_project
 from feedbax.plugins.declarations import DistributionSource
+from feedbax.web.app import create_app
 from feedbax.web.services.analyze_choices import setting_choices
+from feedbax.web.services.project_folder import ProjectFolderService
+from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_evaluate_condition_coordinates import BEARING, DISTANCE, DRAW, LOAD, _project
 from tests.test_project_analyze_plan import _operations
-from tests.test_trial_gain import _managed_project
+from tests.test_trial_gain import _DRIVE, _MODULATION, _RESPONSE, _managed_project
 
 
 def _choices(raw):
@@ -127,12 +133,51 @@ def test_an_operation_with_an_unlabelled_output_field_is_refused():
         )
 
 
-def test_a_model_signal_setting_offers_the_signals_plan_lists_for_the_element():
+def test_blank_linearizations_offer_authored_signals_and_only_openable_wires(host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     raw = _managed_project()
-    operations = _operations()
-    row = compile_project(Project.model_validate(raw), operations=operations).row(RunKey("default", "analyze", "default"))
-    definitions = {definition.key: definition for definition in operations.definitions()}
-    analysis = AnalysisDocument.model_validate(raw["documents"]["analysis"]["payload"])
-    hold = setting_choices(analysis, definitions, row, [])["gain"]["hold"]
-    assert hold.kind == "model_signals"
-    assert [(choice.value, choice.label) for choice in hold.choices] == list(row.model_selector_choices["gain"]["hold"])
+    analysis = raw["documents"]["analysis"]["payload"]
+    operations = analysis["operations"]
+    complete = deepcopy(operations["gain"]["params"])
+    operations["gain"]["params"] = {}
+    for name, action in (("trajectory", "linearize"), ("roots", "linearize_fixed_points")):
+        operations[name] = deepcopy(operations["gain"]) | {"operation": f"feedbax.{action}", "label": name}
+    key = RunKey("default", "analyze", "default")
+    project = Project.model_validate(raw)
+    assert not compile_project(project).row(key).elements
+    folders = ProjectFolderService(tmp_path)
+    _save_project(folders, "choices", project)
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        response = client.post("/api/projects/choices/authoring/analyze", json={
+            "revision": folders.read("choices").revision,
+            "key": {"variant": "default", "step": "analyze", "row": "default"},
+        })
+    assert response.status_code == 200, response.text
+    choices = response.json()["choices"]
+
+    def labels(operation, setting, address):
+        value = address.model_dump(mode="json") if isinstance(address, ModelAddress) else address
+        return [choice["label"] for choice in choices[operation][setting]["choices"] if choice["value"] == value]
+
+    command = ModelAddress(composites=(), element=WireElement(kind="wire", id="command"))
+    boundary = ModelAddress(composites=(), element=WireElement(kind="wire", id="response"))
+    for operation in ("gain", "trajectory", "roots"):
+        assert labels(operation, "inputs", _DRIVE) == ["Force"]
+        assert labels(operation, "outputs", _RESPONSE) == ["Response"]
+        assert choices[operation]["openings"]["kind"] == "model_wires"
+        assert labels(operation, "openings", command) == ["Inputs · Force → Command · Operand A"]
+        assert not labels(operation, "openings", boundary)
+    for operation in ("gain", "trajectory"):
+        assert labels(operation, "hold", _MODULATION) == ["Signal dependent disturbance · Output"]
+        assert labels(operation, "outputs", "objective") == ["Objective"]
+    assert "hold" not in choices["roots"]
+    assert not labels("roots", "outputs", "objective")
+
+    operations["trajectory"]["params"] = complete | {"openings": [command.model_dump(mode="json")]}
+    operations["gain"]["params"] = complete | {"openings": [boundary.model_dump(mode="json")]}
+    plan = compile_project(Project.model_validate(raw))
+    assert plan.row(key).requests("trajectory")
+    assert not plan.row(key).requests("gain")
+    assert [problem.path for problem in plan.diagnostics if problem.element == "gain"] == [
+        "payload.operations.gain.params.openings.0",
+    ]
