@@ -154,17 +154,15 @@ def _trial_linearizations(
     if isinstance(task.trials, PendingTrial):
         raise ValueError("Linearization needs materialized, model-independent Task members.")
     trials = (jax.tree.map(lambda value: value[index], task.trials) for index in range(len(task.ids)))
-    return map(_require_linearization, linearize_trajectories(
+    results = linearize_trajectories(
         task.prepared, trials, map(trial_model_key, task.keys),
         inputs=params.inputs, outputs=params.outputs, openings=params.openings, about=about,
         noise=params.noise, hold=params.hold,
-    ))
-
-
-def _require_linearization(result):
-    if isinstance(result, tuple):
-        raise ValueError(result[0].reason)
-    return result
+    )
+    for member, result in zip(task.ids, results, strict=True):
+        if isinstance(result, tuple):
+            raise ValueError(f"Task member {member!r} was refused. {result[0].reason}")
+        yield result
 
 
 def _real_signal(leaf: ResolvedSignalLeaf) -> bool:
