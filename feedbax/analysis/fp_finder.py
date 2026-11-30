@@ -56,6 +56,7 @@ class FixedPointFinder(Module):
         n_batches_per_iter: int = 200,
         *,
         key: PRNGKeyArray,
+        free_coordinates: Array | None = None,
     ) -> tuple[int, Float[Array, "n_candidates state"], Float[Array, "n_candidates"]]:  # noqa: F821
         """Optimize trainable candidates to minimize their mean fixed-point MSE.
 
@@ -68,13 +69,14 @@ class FixedPointFinder(Module):
         their losses as infinite. A finite candidate with a nonfinite gradient
         keeps its loss if it is already strictly below the tolerance.
         Return the update count, candidates, and losses in ascending loss order.
+        When supplied, `free_coordinates` are the only variables and residuals in the solve.
         The random key is reserved for future stochastic dynamics.
         """
         if n_batches_per_iter <= 0:
             raise ValueError("n_batches_per_iter must be positive.")
 
         # Differentiate each residual independently so invalid adjoints stay in their own row.
-        candidate_value_and_grad = jax.vmap(jax.value_and_grad(_get_candidate_fp_loss_fn(func)))
+        candidate_value_and_grad = jax.vmap(jax.value_and_grad(_get_candidate_fp_loss_fn(func, free_coordinates)))
         loss_tol = jnp.asarray(loss_tol).reshape(())
 
         def evaluate(params):
@@ -106,7 +108,10 @@ class FixedPointFinder(Module):
                 grads.dtype
             )
             updates, opt_state = self.optimizer.update(grads, opt_state, jnp.where(mask, params, 0))
-            params = jnp.where(mask, optax.apply_updates(params, updates), params)
+            applied = optax.apply_updates(params, updates)
+            if free_coordinates is not None:
+                applied = params.at[:, free_coordinates].set(applied[:, free_coordinates])
+            params = jnp.where(mask, applied, params)
             new_losses, grads, new_trainable = evaluate(params)
             losses = jnp.where(trainable, new_losses, losses)
             return i_batch + 1, params, losses, grads, trainable & new_trainable, opt_state
@@ -134,10 +139,11 @@ class FixedPointFinder(Module):
         verbose: bool = False,
         *,
         key: PRNGKeyArray,  # TODO
+        free_coordinates: Array | None = None,
     ) -> FPFilteredResults:
         """Finds fixed points and filters by loss, and (optionally) duplicates and outliers."""
         n_updates, fps, losses = self._solve(
-            func, candidates, loss_tol, n_batches, n_batches_per_iter, key=key
+            func, candidates, loss_tol, n_batches, n_batches_per_iter, key=key, free_coordinates=free_coordinates,
         )
         if self.enable_log:
             jax.debug.callback(self._log, candidates.shape[0], n_updates)
@@ -255,7 +261,13 @@ def get_fp_loss_fn(func):
     return jax.vmap(_get_candidate_fp_loss_fn(func))
 
 
-def _get_candidate_fp_loss_fn(func):
+def _get_candidate_fp_loss_fn(func, free_coordinates=None):
+    if free_coordinates is not None:
+        def constrained_loss(x):
+            state = jax.lax.stop_gradient(x).at[free_coordinates].set(x[free_coordinates])
+            return jnp.mean((x[free_coordinates] - func(state)[free_coordinates]) ** 2)
+        return constrained_loss
+
     def loss_fn(x):
         return jnp.mean((x - func(x)) ** 2)
 

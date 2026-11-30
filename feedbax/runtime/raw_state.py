@@ -8,6 +8,7 @@ from operator import attrgetter
 
 from equinox.nn import State, StateIndex
 import jax
+import jax.numpy as jnp
 from jax.tree_util import DictKey, GetAttrKey, KeyPath, SequenceKey, keystr
 import numpy as np
 from pydantic import ValidationError
@@ -303,3 +304,78 @@ def bind_raw_state(
     if selected is not None and selected != {value.field.key for value in values}:
         raise StateLayoutError("/params/retention", "selected observations are unavailable")
     return RawStateLayout(values)
+
+
+@dataclass(frozen=True)
+class StateCoordinates:
+    """The flat coordinates belonging to one declared Model state or delay leaf."""
+
+    key: str
+    shape: tuple[int, ...]
+    start: int
+    stop: int
+
+
+def state_component_labels(layout: tuple[StateCoordinates, ...]) -> tuple[str, ...]:
+    return tuple(
+        part.key if part.stop - part.start == 1 else f"{part.key}[{component}]"
+        for part in layout for component in range(part.stop - part.start)
+    )
+
+
+def _state_samples(graph: Graph, state, carry):
+    """State-only reads are aliases of component storage, not independent dynamics."""
+    result = dict(carry)
+    for wire in graph.wires:
+        initializer = wire.recurrent_initializer or {}
+        if initializer.get("model_state_sample") is not True:
+            continue
+        node = graph.nodes[initializer["source_node"]]
+        output = node.initial_outputs(node.state_view(state))[initializer["source_port"]]
+        result[wire.target_node, wire.target_port] = output
+    for name, node in graph.nodes.items():
+        nested = _nested_cycle_key(name)
+        if isinstance(node, Graph) and nested in result:
+            result[nested] = _state_samples(node, state, result[nested])
+    return result
+
+
+def flatten_step_state(graph: Graph, authored: GraphSpec, state, carry, *, excluding=()):
+    """Capture and restore floating-point Model state and independent Delay carry."""
+    raw = bind_raw_state(graph, authored)
+    values = tuple(
+        item for item in raw.values
+        if not item.field.configuration and (not excluding or item.owner[:len(excluding)] != excluding)
+    )
+
+    # Distinct leaf objects identify storage slots without depending on private
+    # Equinox State keys or a second declaration of component/Delay layouts.
+    leaves, structure = jax.tree.flatten((state, carry))
+    tagged = [jnp.array(leaf, copy=True) for leaf in leaves]
+    locations = {id(leaf): index for index, leaf in enumerate(tagged)}
+    tagged_state, tagged_carry = structure.unflatten(tagged)
+    parts, indexes, size = [], [], 0
+    for item in values:
+        value = item.read(tagged_state, tagged_carry)
+        if not jnp.issubdtype(value.dtype, jnp.floating):
+            continue
+        if id(value) not in locations:
+            raise StateLayoutError("/inputs/model", f"State {item.field.key!r} is not a stored coordinate.")
+        width = value.size
+        parts.append(StateCoordinates(item.field.key, value.shape, size, size + width))
+        indexes.append((item, locations[id(value)]))
+        size += width
+
+    def capture(state, carry):
+        if not indexes:
+            return jnp.zeros((0,), dtype=float)
+        return jnp.concatenate([item.read(state, carry).reshape(-1) for item, _ in indexes])
+
+    def replace(state, carry, vector):
+        leaves, structure = jax.tree.flatten((state, carry))
+        for part, (_, index) in zip(parts, indexes, strict=True):
+            leaves[index] = jnp.asarray(vector[part.start:part.stop].reshape(part.shape), dtype=leaves[index].dtype)
+        state, carry = structure.unflatten(leaves)
+        return state, _state_samples(graph, state, carry)
+
+    return tuple(parts), capture, replace, tuple(item for item, _ in indexes)
