@@ -24,6 +24,7 @@ import { SegmentedControl } from '@/components/ui/SegmentedControl';
 import { StudioRegion, StudioRegionBoundary } from '@/components/activity/StudioRegion';
 import { studioName, studioReasonedName } from '@/components/activity/studioVocabulary';
 import { FieldGroups } from '@/components/values/fieldGroups';
+import { TimeUnitContext, type TimeUnit } from '@/components/timeline/timeText';
 import { useElementSize } from '@/hooks/useElementSize';
 import {
   compactMapHeight, fitProjectWindow, projectRailWidth, type PreferredWindowSize, type ProjectWindowSizePreview,
@@ -452,7 +453,9 @@ export function ProjectWindow({
     </div>
   );
 
+  const timeUnit: TimeUnit = state.timeUnit ?? 'second';
   return (
+    <TimeUnitContext.Provider value={timeUnit}>
     <div ref={root} className="shell-frame studio-project-window" style={frameStyle}
       onFocusCapture={(event) => {
         if (!event.target.closest('dialog, [role="dialog"]')) {
@@ -654,6 +657,12 @@ export function ProjectWindow({
             <WindowButton command={drawer} pressed={detailsDrawerVisible} controls={ids.detailsDrawer} />
           </div>
           <div className="studio-window-bottom__clock">{clock}</div>
+          <div className="studio-window-bottom__unit">
+            <SegmentedControl<TimeUnit> aria-label={studioName('timeUnit')} value={timeUnit}
+              items={[{ value: 'second', label: studioName('time') }, { value: 'steps', label: studioName('steps') }]}
+              onValueChange={(unit) => onStateChange(({ timeUnit: _unit, ...current }) =>
+                unit === 'steps' ? { ...current, timeUnit: 'steps' } : current)} />
+          </div>
           <div className="studio-window-bottom__notice">
             <StudioConnectionStatus />
             {failure}
@@ -666,6 +675,7 @@ export function ProjectWindow({
         </StudioRegionBoundary>
       </footer>
     </div>
+    </TimeUnitContext.Provider>
   );
 }
 

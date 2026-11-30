@@ -841,13 +841,13 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const checkpointEditors: readonly SelectionCheckpoint[] | undefined = listedCheckpoints ??
     (unlisted ? [{ rule: unlisted, selections: [0] }] : undefined);
   const canSweepCheckpoint = Boolean(namedRun && subject?.can_sweep_checkpoint);
-  function saveElementPosition(document: string, node: string, position: PresentationPosition) {
+  function saveElementPositions(document: string, positions: Readonly<Record<string, PresentationPosition>>) {
     const { outside, saved } = editor.getSnapshot();
     const current = (outside ?? saved).presentation ?? {};
     const prior = current.documents?.[document];
     return session.savePresentation({
       ...current, documents: { ...current.documents, [document]: {
-        ...prior, positions: { ...prior?.positions, [node]: position },
+        ...prior, positions: { ...prior?.positions, ...positions },
       } },
     });
   }
@@ -926,14 +926,14 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const analyze = useManagedAnalyze({
     editor, key: step?.kind === 'analyze' ? namedRun : undefined, projection: shown, wholeStep,
     chosen: documentScopes.analysis?.lit,
-    focusedView: windowState.mode === 'map' || focusHeld ? null : focusView, reveal: revealed, savePosition: saveElementPosition, selection: elements,
+    focusedView: windowState.mode === 'map' || focusHeld ? null : focusView, reveal: revealed, savePositions: saveElementPositions, selection: elements,
     sections: drawerSections, steps: plan.steps, failures: stepFailures(step?.kind === 'analyze' ? step.id : undefined),
     selectStep: (source) => selection.select(selectStep(state, source)),
     mean: trialClock.mean,
   });
   const pinnedAnalyzeInputs = (slot: ProjectWindowSlot) => ({
     editor, key: held[slot].step?.kind === 'analyze' ? held[slot].namedRun : undefined, projection: shown, wholeStep: false,
-    savePosition: saveElementPosition, selection: elements, sections: drawerSections, steps: plan.steps,
+    savePositions: saveElementPositions, selection: elements, sections: drawerSections, steps: plan.steps,
     failures: stepFailures(undefined), selectStep: (source: string) => selection.select(selectStep(state, source)),
   });
   const pinnedAnalyze = {

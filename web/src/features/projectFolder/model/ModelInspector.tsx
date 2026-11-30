@@ -28,16 +28,35 @@ export function modelFields(model: StoredModelDocument, change?: FieldChange): F
   })];
 }
 
-/** A component's raw fields: a composite's substeps, a leaf's declared parameters that the server does not project. */
+/**
+ * A component's raw fields: a composite's substeps, a leaf's declared parameters that the server does not project. A
+ * leaf's port count that grows with its wires is not a field, nor is a field that only another option of a choice reads.
+ */
 export function componentFields(component: Component, definition: ComponentDefinition | undefined, change?: FieldChange,
-  projected?: ReadonlySet<string>): FieldModel[] {
+  projected?: ReadonlySet<string>, wired?: ReadonlySet<string>): FieldModel[] {
   // A composite's Substeps is the field the Service projects for it.
   if (component.kind === 'composite') return [];
-  const values = { ...definition?.default_params, ...component.fields };
-  return (definition?.param_schema ?? [])
-    .filter(({ name }) => !projected?.has(name))
-    .map((schema) => fromParamSchema(schema, values[schema.name] as JsonValue | undefined,
-      change && ((value) => change(['fields', schema.name], value)), { declaration: definition?.name }));
+  const values = { ...definition?.default_params, ...component.fields } as Record<string, JsonValue | undefined>;
+  const schemas = definition?.param_schema ?? [];
+  const policy = definition?.dynamic_port_policy;
+  const hidden = new Set(policy?.auto_resize_minimum != null && policy.count_param ? [policy.count_param] : []);
+  for (const [field, port] of Object.entries(definition?.replaced_by_input ?? {})) if (wired?.has(port)) hidden.add(field);
+  for (const { name, option_fields: byOption } of schemas) {
+    if (!byOption) continue;
+    const read = byOption[String(values[name])] ?? [];
+    for (const field of Object.values(byOption).flat()) if (!read.includes(field)) hidden.add(field);
+  }
+  return schemas
+    .filter(({ name }) => !projected?.has(name) && !hidden.has(name))
+    .map((schema) => fromParamSchema(schema, values[schema.name], change && ((value) => {
+      const byOption = schema.option_fields;
+      if (!byOption) return change(['fields', schema.name], value);
+      // Another option keeps the fields both read and drops the rest, in one write.
+      const read = byOption[String(value)] ?? [];
+      const others = new Set(Object.values(byOption).flat().filter((field) => !read.includes(field)));
+      const kept = Object.fromEntries(Object.entries(component.fields ?? {}).filter(([field]) => !others.has(field)));
+      return change(['fields'], { ...kept, [schema.name]: value } as JsonValue);
+    }), { declaration: definition?.name }));
 }
 
 /**

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from functools import partial
+from functools import cache, partial
 from typing import Any
 
 from feedbax.contracts.expression_sequence import structural_integer
@@ -1241,3 +1241,32 @@ def register_builtins(registry: FunctionRegistry) -> None:
             result_dimensions=partial(_known_result, stop=1),
             label=label,
         )
+
+
+@cache
+def builtin_functions() -> FunctionRegistry:
+    """The sealed registry of the built-in expression functions."""
+    registry = FunctionRegistry()
+    register_builtins(registry)
+    registry.seal()
+    return registry
+
+
+def scalar_draws(registry: FunctionRegistry) -> tuple[Function, ...]:
+    """The draw families each of whose parameters is one number: those a component can hold as numeric fields."""
+    def scalar(function: Function) -> bool:
+        info = function.info
+        if info.display_class != _DRAW or info.variadic_parameter is not None or not info.parameters:
+            return False
+        args = tuple(ValueType(base=_REAL) for _ in info.parameters)
+        return not isinstance(function.infer(args, {}), SignatureError)
+
+    return tuple(function for key in registry.keys() if scalar(function := registry.resolve(key)))
+
+
+def sample_draw(function: Function, key, shape: tuple[int, ...], *args):
+    """One sample of ``shape`` from the draw ``function`` at its numeric parameters ``args``."""
+    import jax.numpy as jnp
+
+    context = CallContext(axis={}, key=key, state=None, period_seconds=None, defined=(), step=None, discrete_uniform=False)
+    return function.evaluate(context, *(jnp.broadcast_to(jnp.asarray(arg, dtype=float), shape) for arg in args))

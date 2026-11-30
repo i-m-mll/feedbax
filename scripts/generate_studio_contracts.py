@@ -431,7 +431,7 @@ from feedbax.contracts.expression_site import ExpressionPartSite, SiteProjection
 from feedbax.contracts.project_sweep import RangeValues, SampleValues
 from feedbax.contracts.time_units import TimeValue
 from feedbax.contracts.studio_field import (
-    FieldKindEdit, FieldNameEdit, FieldResetEdit, FieldTextEdit, ModelFieldRequest, ModelFieldResponse, ModelFieldView,
+    FieldKindEdit, FieldNameEdit, FieldResetEdit, FieldTextEdit, ModelDensity, ModelFieldRequest, ModelFieldResponse, ModelFieldView,
     StudioFieldView, StudioSweepList, StudioSweepRange, StudioSweepSampler, StudioSweepValue,
     TrainFieldRequest, TrainFieldResponse, TrainFieldView,
 )
@@ -783,6 +783,7 @@ MODEL_TYPES: list[type[BaseModel]] = [
     ModelTaskInput,
     ModelTaskSignal,
     ModelFieldRequest,
+    ModelDensity,
     ModelFieldResponse,
     FieldKindEdit,
     FieldNameEdit,

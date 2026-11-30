@@ -74,6 +74,9 @@ class ParamSchema(BaseModel):
     max: Optional[float] = None
     step: Optional[float] = None
     options: Optional[List[str]] = None
+    option_labels: Optional[Dict[str, str]] = None
+    option_fields: Optional[Dict[str, List[str]]] = None
+    """For a choice among options that each read some of the component's other fields, those fields by option."""
     option_descriptions: Optional[Dict[str, str]] = None
     required: bool = False
     nested_schema: Optional[List["ParamSchema"]] = None
@@ -132,6 +135,8 @@ def parameter_schema_from_model(
                 ),
                 step=extra.get("step"),
                 options=extra.get("options") or (list(text_options) if text_options else None),
+                option_labels=extra.get("option_labels"),
+                option_fields=extra.get("option_fields"),
                 option_descriptions=extra.get("option_descriptions"),
                 nested_schema=extra.get("nested_schema"),
             )

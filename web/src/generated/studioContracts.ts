@@ -652,6 +652,7 @@ export interface WindowArrangement {
   focus?: ProjectWindowRun | null;
   clock?: TrialClock | null;
   sceneAxes?: false | null;
+  timeUnit?: "steps" | null;
 }
 
 export interface ComponentPortEnd {
@@ -1335,10 +1336,16 @@ export interface ModelFieldRequest {
   edit?: FieldTextEdit | FieldKindEdit | FieldNameEdit | FieldResetEdit | null;
 }
 
+export interface ModelDensity {
+  address: ModelAddress;
+  density: StudioDensity;
+}
+
 export interface ModelFieldResponse {
   sites?: Record<string, StudioFieldSite>;
   function_lists?: Record<string, StudioFieldFunction[]>;
   fields?: ModelFieldView[];
+  densities?: ModelDensity[];
   files?: StudioProjectFilePatch[];
   created?: CreateNamedDocument[];
   problems?: Problem[];
@@ -1514,6 +1521,8 @@ export interface ParamSchema {
   max?: number | null;
   step?: number | null;
   options?: string[] | null;
+  option_labels?: Record<string, string> | null;
+  option_fields?: Record<string, string[]> | null;
   option_descriptions?: Record<string, string> | null;
   required?: boolean;
   nested_schema?: ParamSchema[] | null;
@@ -2063,6 +2072,7 @@ export interface DynamicPortPolicy {
   dynamic_port_type: PortType;
   auto_resize_minimum?: number | null;
   concatenate_to_output?: string | null;
+  interchangeable?: boolean;
 }
 
 export interface RepresentationParamPathBinding {
@@ -2347,6 +2357,8 @@ export interface ComponentDefinition {
   input_ports?: string[];
   output_ports?: string[];
   icon?: string;
+  library?: boolean;
+  replaced_by_input?: Record<string, string>;
   default_params?: Record<string, number | string | boolean | null | unknown[] | Record<string, unknown>>;
   port_types?: PortTypeSpec | null;
   dynamic_port_policy?: DynamicPortPolicy | null;
@@ -2483,6 +2495,7 @@ export interface FigurePanelMeta {
   y_axis: string;
   z_axis?: string | null;
   time?: TrialFigureTime | null;
+  time_title?: string | null;
 }
 
 export interface FigureRun {
@@ -4371,6 +4384,11 @@ export type SourcePath = {
   "path": string;
 };
 
+export type SourceVerdict = {
+  "source": StepInput | OperationDataset;
+  "refused"?: string | null;
+};
+
 export type SpanEncodings = {
   "axis": "x" | "y";
   "start": Name | VariableBinding | number;
@@ -4849,7 +4867,7 @@ export type StudioAnalyzeAuthoring = {
   "operations": Array<OperationDefinition>;
   "states": DatasetPort | null;
   "operation_outputs"?: Record<string, Record<string, DatasetOutputPort>>;
-  "sources": Record<string, Record<string, Array<StepInput | OperationDataset>>>;
+  "sources": Record<string, Record<string, Array<SourceVerdict>>>;
   "input_names"?: Record<string, string>;
   "variables": Record<string, Record<string, Array<string>>>;
   "variable_names"?: Record<string, string>;
@@ -7990,6 +8008,7 @@ export const WindowArrangementSchema: z.ZodType<WindowArrangement> = z.lazy(() =
       "focus": ProjectWindowRunSchema.nullable().optional(),
       "clock": TrialClockSchema.nullable().optional(),
       "sceneAxes": z.literal(false).nullable().optional(),
+      "timeUnit": z.literal("steps").nullable().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<WindowArrangement>;
@@ -9205,12 +9224,22 @@ export const ModelFieldRequestSchema: z.ZodType<ModelFieldRequest> = z.lazy(() =
     .strict()
 ) as unknown as z.ZodType<ModelFieldRequest>;
 
+export const ModelDensitySchema: z.ZodType<ModelDensity> = z.lazy(() =>
+  z
+    .object({
+      "address": ModelAddressSchema,
+      "density": StudioDensitySchema,
+    })
+    .strict()
+) as unknown as z.ZodType<ModelDensity>;
+
 export const ModelFieldResponseSchema: z.ZodType<ModelFieldResponse> = z.lazy(() =>
   z
     .object({
       "sites": z.record(z.string(), StudioFieldSiteSchema).optional(),
       "function_lists": z.record(z.string(), z.array(StudioFieldFunctionSchema)).optional(),
       "fields": z.array(ModelFieldViewSchema).optional(),
+      "densities": z.array(ModelDensitySchema).optional(),
       "files": z.array(StudioProjectFilePatchSchema).optional(),
       "created": z.array(CreateNamedDocumentSchema).optional(),
       "problems": z.array(ProblemSchema).optional(),
@@ -9474,6 +9503,8 @@ export const ParamSchemaSchema: z.ZodType<ParamSchema> = z.lazy(() =>
       "max": z.number().finite().nullable().optional(),
       "step": z.number().finite().nullable().optional(),
       "options": z.array(z.string()).nullable().optional(),
+      "option_labels": z.record(z.string(), z.string()).nullable().optional(),
+      "option_fields": z.record(z.string(), z.array(z.string())).nullable().optional(),
       "option_descriptions": z.record(z.string(), z.string()).nullable().optional(),
       "required": z.boolean().optional(),
       "nested_schema": z.array(ParamSchemaSchema).nullable().optional(),
@@ -10460,10 +10491,11 @@ export const DynamicPortPolicySchema: z.ZodType<DynamicPortPolicy> = z.lazy(() =
       "dynamic_port_type": PortTypeSchema,
       "auto_resize_minimum": z.number().int().safe().gte(0).nullable().optional(),
       "concatenate_to_output": z.string().nullable().optional(),
+      "interchangeable": z.boolean().optional(),
     })
     .strict()
     .superRefine((input, ctx) => {
-      const value = { ...{"input_name_params": [], "output_name_params": [], "fixed_input_ports": [], "fixed_output_ports": [], "generated_index_origin": 0, "minimum_count": 1}, ...input };
+      const value = { ...{"input_name_params": [], "output_name_params": [], "fixed_input_ports": [], "fixed_output_ports": [], "generated_index_origin": 0, "minimum_count": 1, "interchangeable": false}, ...input };
       if (value.count_mode === 'names' && (value.count_param != null || value.direction != null || value.generated_name_template != null || !(value.input_name_params?.length || value.output_name_params?.length) || hasDuplicate(value.input_name_params ?? []) || hasDuplicate(value.output_name_params ?? []) || value.input_name_params?.some((name) => !name) || value.output_name_params?.some((name) => !name))) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
@@ -11002,6 +11034,8 @@ export const ComponentDefinitionSchema: z.ZodType<ComponentDefinition> = z.lazy(
       "input_ports": z.array(z.string()).optional(),
       "output_ports": z.array(z.string()).optional(),
       "icon": z.string().optional(),
+      "library": z.boolean().optional(),
+      "replaced_by_input": z.record(z.string(), z.string()).optional(),
       "default_params": z.record(z.string(), z.union([z.number().int().safe(), z.number().finite(), z.string(), z.boolean(), z.null(), z.array(z.unknown()), z.record(z.string(), z.unknown())])).optional(),
       "port_types": PortTypeSpecSchema.nullable().optional(),
       "dynamic_port_policy": DynamicPortPolicySchema.nullable().optional(),
@@ -11214,6 +11248,7 @@ export const FigurePanelMetaSchema: z.ZodType<FigurePanelMeta> = z.lazy(() =>
       "y_axis": z.string(),
       "z_axis": z.string().nullable().optional(),
       "time": TrialFigureTimeSchema.nullable().optional(),
+      "time_title": z.string().nullable().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<FigurePanelMeta>;
@@ -13910,6 +13945,13 @@ export const SourcePathSchema: z.ZodType<SourcePath> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<SourcePath>;
 
+export const SourceVerdictSchema: z.ZodType<SourceVerdict> = z.lazy(() =>
+  z.object({
+    "source": z.union([StepInputSchema, OperationDatasetSchema]),
+    "refused": z.union([z.string().min(1), z.null()]).optional(),
+  }).strict()
+) as unknown as z.ZodType<SourceVerdict>;
+
 export const SpanEncodingsSchema: z.ZodType<SpanEncodings> = z.lazy(() =>
   z.object({
     "axis": z.union([z.literal("x"), z.literal("y")]),
@@ -14577,7 +14619,7 @@ export const StudioAnalyzeAuthoringSchema: z.ZodType<StudioAnalyzeAuthoring> = z
     "operations": z.array(OperationDefinitionSchema),
     "states": z.union([DatasetPortSchema, z.null()]),
     "operation_outputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), DatasetOutputPortSchema)).optional(),
-    "sources": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(z.union([StepInputSchema, OperationDatasetSchema])))),
+    "sources": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(SourceVerdictSchema))),
     "input_names": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.string().min(1)).optional(),
     "variables": z.record(z.string(), z.record(z.string(), z.array(z.string()))),
     "variable_names": z.record(z.string(), z.string()).optional(),

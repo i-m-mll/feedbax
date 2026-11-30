@@ -1,5 +1,5 @@
 import { PanelBottomOpen, Pause, Play, Repeat, RotateCcw, StepBack, StepForward, type LucideIcon } from 'lucide-react';
-import { useRef, useState, type CSSProperties } from 'react';
+import { useRef, useState } from 'react';
 import { studioFormat, studioName, type StudioNameId } from '@/components/activity/studioVocabulary';
 import { SPEED_OPTIONS, usePlaybackTransport } from '@/components/viewer/usePlaybackTransport';
 import { IconButton } from '@/components/ui/Button';
@@ -42,16 +42,16 @@ function ReplicatePicker({ count, selected, onSelect }: ClockReplicates) {
   const items = Array.from({ length: count }, (_, index) =>
     ({ value: String(index), label: studioFormat('replicateOf', { index: index + 1, count }) }));
   return <Select items={items} value={String(selected)} onValueChange={(value) => onSelect(Number(value))}
-    aria-label={studioName('replicate')} />;
+    aria-label={studioName('replicate')} className="min-w-20 !shrink" />;
 }
 
 const percent = (value: number, total: number) => `${(100 * value / total).toFixed(3)}%`;
 
 /**
- * The bottom bar's clock, on two lines. The upper holds the scrubber, with the shown trial's epochs as bands, and the
- * readout; the scrubber's track is the extent the shelf's time axis spans. The lower holds the trial picker and how
- * its trials are shown, the replicate picker where the recorded trials have more than one replicate, the transport,
- * Loop and Speed, and the shelf's switch.
+ * The bottom bar's clock, on the bar's one line: the trial picker and how its trials are shown, the replicate picker
+ * where the recorded trials have more than one replicate, the scrubber, with the shown trial's epochs as bands, and the
+ * readout, the transport, Loop and Speed, and the shelf's switch. The scrubber's track is the extent the shelf's time
+ * axis spans, so it starts no earlier than the shelf's names end.
  */
 export function ClockGroup({ timeline, time, onTimeChange, axis, shelfOpen, onShelfChange, replicates, ...picker }: TrialPickerProps & {
   readonly replicates?: ClockReplicates;
@@ -71,40 +71,36 @@ export function ClockGroup({ timeline, time, onTimeChange, axis, shelfOpen, onSh
   });
   const track = useRef<HTMLDivElement>(null);
   usePublishedAxis(axis, track);
-  const line = useRef<HTMLDivElement>(null);
-  const namesEnd = useNamesEndWithin(axis, line);
+  const lead = useRef<HTMLSpanElement>(null);
+  const namesEnd = useNamesEndWithin(axis, lead);
   const still = !transport.hasTimeline;
   return <div role="group" aria-label={studioName('clock')} className="studio-clock">
-    <div ref={line} className="studio-clock__line"
-      style={namesEnd === undefined ? undefined : { '--studio-clock-names': `${namesEnd}px` } as CSSProperties}>
-      <div ref={track} className="relative min-w-0" data-clock-track="">
-        {duration > 0 && bands.map((band, index) => <span key={`${band.start}:${band.end}`} aria-hidden="true"
-          className={`pointer-events-none absolute inset-y-0.5 rounded-sm bg-shell-foreground ${index % 2 ? 'opacity-[0.04]' : 'opacity-[0.09]'}`}
-          style={{ left: percent(band.start - start, duration), width: percent(band.end - band.start, duration) }} />)}
-        <Slider size="line" min={start} max={start + duration} step={duration / 1000 || 1} value={transport.bounded} disabled={still}
-          aria-label={studioName('playbackPosition')} onValueChange={transport.seek} />
-      </div>
-      <span className="w-[17ch] whitespace-nowrap pl-2 text-right text-xs tabular-nums text-shell-muted">
-        {readout(transport.bounded)} / {readout(start + duration)}
-      </span>
+    <TrialPicker {...picker} />
+    {replicates && <ReplicatePicker {...replicates} />}
+    <span ref={lead} aria-hidden="true" className="-ml-2 min-w-0" style={{ flex: `0 1 ${Math.max(0, namesEnd ?? 0)}px` }} />
+    <div ref={track} className="studio-clock__track relative" data-clock-track="">
+      {duration > 0 && bands.map((band, index) => <span key={`${band.start}:${band.end}`} aria-hidden="true"
+        className={`pointer-events-none absolute inset-y-0.5 rounded-sm bg-shell-foreground ${index % 2 ? 'opacity-[0.04]' : 'opacity-[0.09]'}`}
+        style={{ left: percent(band.start - start, duration), width: percent(band.end - band.start, duration) }} />)}
+      <Slider size="line" min={start} max={start + duration} step={duration / 1000 || 1} value={transport.bounded} disabled={still}
+        aria-label={studioName('playbackPosition')} onValueChange={transport.seek} />
     </div>
-    <div className="studio-clock__controls">
-      <TrialPicker {...picker} />
-      {replicates && <ReplicatePicker {...replicates} />}
-      <div className="flex shrink-0 items-center">
-        <ClockButton name="restart" icon={RotateCcw} disabled={still} onClick={() => transport.seek(start)} />
-        <ClockButton name="previousFrame" icon={StepBack} disabled={still} onClick={() => transport.step(-1)} />
-        <ClockButton name={transport.playing ? 'pause' : 'play'} icon={transport.playing ? Pause : Play} disabled={still}
-          onClick={transport.togglePlay} />
-        <ClockButton name="nextFrame" icon={StepForward} disabled={still} onClick={() => transport.step(1)} />
-      </div>
-      <div className="flex shrink-0 items-center gap-1">
-        <ClockButton name="loop" icon={Repeat} onClick={transport.toggleLoop} pressed={transport.looping} />
-        <Select items={speedItems} value={String(speed)} onValueChange={(value) => setSpeed(Number(value))}
-          aria-label={studioName('playbackSpeed')} className="w-20" />
-        <IconButton {...studioLabel('shelf')} icon={<PanelBottomOpen aria-hidden="true" />} pressed={shelfOpen}
-          className="studio-window-control" onClick={() => onShelfChange(!shelfOpen)} />
-      </div>
+    <span className="studio-clock__readout whitespace-nowrap text-right text-xs tabular-nums text-shell-muted">
+      {readout(transport.bounded)}<span className="studio-clock__total"> / {readout(start + duration)}</span>
+    </span>
+    <div className="flex shrink-0 items-center">
+      <ClockButton name="restart" icon={RotateCcw} disabled={still} onClick={() => transport.seek(start)} />
+      <ClockButton name="previousFrame" icon={StepBack} disabled={still} onClick={() => transport.step(-1)} />
+      <ClockButton name={transport.playing ? 'pause' : 'play'} icon={transport.playing ? Pause : Play} disabled={still}
+        onClick={transport.togglePlay} />
+      <ClockButton name="nextFrame" icon={StepForward} disabled={still} onClick={() => transport.step(1)} />
+    </div>
+    <div className="flex shrink-0 items-center gap-1">
+      <ClockButton name="loop" icon={Repeat} onClick={transport.toggleLoop} pressed={transport.looping} />
+      <Select items={speedItems} value={String(speed)} onValueChange={(value) => setSpeed(Number(value))}
+        aria-label={studioName('playbackSpeed')} className="w-16" />
+      <IconButton {...studioLabel('shelf')} icon={<PanelBottomOpen aria-hidden="true" />} pressed={shelfOpen}
+        className="studio-window-control" onClick={() => onShelfChange(!shelfOpen)} />
     </div>
   </div>;
 }

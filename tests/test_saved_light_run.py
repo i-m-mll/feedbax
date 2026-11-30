@@ -1001,7 +1001,7 @@ def test_saved_light_chain_reuses_exact_receipts_and_retains_a_stale_figure(host
             "revision": rev, "key": {"variant": "default", "step": "analyze", "row": "default"},
         })).json()
         assert catalog["states"] is not None
-        assert {"input": "states"} in catalog["sources"]["align"]["states"]
+        assert {"source": {"input": "states"}} in catalog["sources"]["align"]["states"]
         velocity = "/v1/model/state/plant/effector~1velocity"
         assert velocity in catalog["variables"]["feedbax.aligned_velocity"]["velocity"]
         assert catalog["variable_names"][velocity] == "Point mass · effector velocity"
@@ -1492,8 +1492,8 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(host, tmp_path, m
             assert {field: port["coordinates"][field]["dims"] for field in ("member", "mass", "mass.value")} == {
                 "member": ["mass"], "mass": ["mass"], "mass.value": ["mass"],
             }
-        assert {"input": "states"} in catalog["sources"]["motion"]["states"]
-        assert {"element": "speed", "product": "speed"} in catalog["sources"]["by_trial"]["speed"]
+        assert {"source": {"input": "states"}} in catalog["sources"]["motion"]["states"]
+        assert {"source": {"element": "speed", "product": "speed"}} in catalog["sources"]["by_trial"]["speed"]
         motion, = (element["requests"][0] for element in window["analysis_elements"] if element["name"] == "motion")
         motion_figure = reopened.get(motion["result"]["products"]["figure"])
         assert motion_figure.status_code == 200, motion_figure.text
@@ -1519,7 +1519,7 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(host, tmp_path, m
         product = FigureProduct.model_validate_json(speed.content)
         assert len({trace["line"]["color"] for trace in speed.json()["data"]}) == 2
         assert product.layout.meta.panels["speed"].model_dump(exclude_none=True) == {
-            "time": {}, "x_axis": "x", "y_axis": "y",
+            "time": {}, "time_title": "Time", "x_axis": "x", "y_axis": "y",
         }
         assert [run.model_dump() for run in product.layout.meta.runs["speed"]] == [
             {"job_id": by_request[request]["id"], "request_id": request}

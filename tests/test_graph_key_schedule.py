@@ -33,7 +33,7 @@ from feedbax.runtime._graph_key_schedule import (
     step_key,
     step_keys,
 )
-from feedbax.builtins.runtime.components import Noise
+from feedbax.builtins.runtime.components import RandomSample
 from feedbax.runtime.graph import Graph, init_state_from_component
 from feedbax.runtime.iteration import iterate_component
 from tests.support.hang import HANG_SECONDS
@@ -62,7 +62,7 @@ def test_nested_noise_reset_keys_follow_producers() -> None:
     child = GraphSpec(
         nodes={
             "noise": ComponentSpec(
-                type="feedbax.Noise", params={"std": 1.0, "shape": [4]}, output_ports=["output"]
+                type="feedbax.RandomSample", params={"shape": [4]}, input_ports=["like"], output_ports=["output"]
             ),
             **{
                 name: ComponentSpec(
@@ -123,8 +123,8 @@ def test_nested_noise_reset_keys_follow_producers() -> None:
         assert not jnp.array_equal(scanned[f"{node}_first"][0], scanned[f"{node}_live"][0])
         assert not jnp.array_equal(scanned[f"{node}_live"][0], scanned[f"{node}_live"][1])
 
-    edited_graph = graph.add_node("ahead", Noise(shape=(4,)))
-    edited_child = graph.nodes["left"].add_node("ahead", Noise(shape=(4,)))
+    edited_graph = graph.add_node("ahead", RandomSample(shape=(4,)))
+    edited_child = graph.nodes["left"].add_node("ahead", RandomSample(shape=(4,)))
     edited_graph = eqx.tree_at(lambda g: g.nodes["left"], edited_graph, edited_child)
     replayed = rollout(edited_graph, 3)
 
@@ -148,7 +148,7 @@ def test_reordered_random_nodes_preserve_compiler_evidence_and_seeded_execution(
         spec = GraphSpec(
             nodes={
                 name: ComponentSpec(
-                    type="feedbax.Noise", params={"std": 1.0, "shape": [4]}, output_ports=["output"]
+                    type="feedbax.RandomSample", params={"shape": [4]}, input_ports=["like"], output_ports=["output"]
                 )
                 for name in names
             },
@@ -156,7 +156,7 @@ def test_reordered_random_nodes_preserve_compiler_evidence_and_seeded_execution(
             output_bindings=bindings,
         )
         graph = Graph(
-            nodes={name: Noise(shape=(4,)) for name in names},
+            nodes={name: RandomSample(shape=(4,)) for name in names},
             wires=(),
             output_ports=("a", "z"),
             output_bindings=bindings,
@@ -246,7 +246,7 @@ def test_construction_keys_are_scoped_and_support_explicit_overrides() -> None:
 
 
 def test_leaf_iteration_has_stable_prefix_for_legacy_keys() -> None:
-    noise = Noise(shape=(4,))
+    noise = RandomSample(shape=(4,))
     key = jax.random.PRNGKey(11)
     state = init_state_from_component(noise)
     short, _, _ = iterate_component(noise, {}, state, 2, key)

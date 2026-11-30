@@ -24,7 +24,7 @@ function element(id: string, label: string, value: JsonValue, change: RawChange 
  * declaration that declares it (`declaration`), the field shows the parameter's help.
  */
 export function fromParamSchema(schema: ParamSchema, value: JsonValue | undefined, change?: RawChange,
-  { id = schema.name, options = schema.options?.map((option) => ({ value: option, label: option })), declaration, path = schema.name }:
+  { id = schema.name, options = schema.options?.map((option) => ({ value: option, label: schema.option_labels?.[option] ?? option })), declaration, path = schema.name }:
   { id?: string; options?: readonly FieldOption[]; declaration?: string; path?: string } = {}): FieldModel {
   const field = parameterField(schema, value, change, id, options, declaration, path);
   return declaration ? { ...field, help: declarationHelpId(declaration, { section: 'params', name: path }) } : field;

@@ -239,7 +239,7 @@ export function useTrialClock({
   const pickedKind = recordedPick?.showing.kind;
   /** Under Mean the time is measured from Align's epoch and no single trial is drawn. */
   const figure: FigureClock = {
-    time, setTime, epoch: averaging ? clock.mean.align : null, run: recordedPick && clockRun(evaluation),
+    time, setTime, epoch: averaging ? clock.mean.align : null, step: timeline.step, run: recordedPick && clockRun(evaluation),
     picked: pickedTrial === undefined || !pickedKind || pickedKind === 'mean' ? undefined : { trial: pickedTrial, kind: pickedKind },
     pickTrial: (trial) => {
       const index = recorded.ids.indexOf(trial);

@@ -534,6 +534,8 @@
     "plot": "Plot",
     "presence": "Presence",
     "timeline": "Timeline",
+    "time": "Time",
+    "timeUnit": "Time Unit",
     "shelf": "Shelf",
     "drawn": "Drawn",
     "makePresent": "Make Present",

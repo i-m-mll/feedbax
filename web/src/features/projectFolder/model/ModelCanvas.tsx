@@ -238,7 +238,7 @@ const Card = memo(function Card({ id, data }: NodeProps<ModelCard>) {
             else if (!data.canPick) data.onPort(port);
           }} data-physical={physical} />
         {!data.collapsed && <span className="studio-model-port-line">
-          <span data-port-name {...helpAttributes(port.help)}>{port.name}</span>
+          {!port.unnamed && <span data-port-name {...helpAttributes(port.help)}>{port.name}</span>}
           {(port.mark || added) && <span role="img" aria-label={studioName(port.mark ?? 'objective')}
             className="studio-model-port-mark" data-added={added || undefined}
             onAnimationEnd={added ? data.endTermAdded : undefined}

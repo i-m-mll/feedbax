@@ -31,6 +31,8 @@ export type Port = {
   readonly growing?: boolean;
   /** The help its name shows: a registered port's. */
   readonly help?: HelpId;
+  /** An interchangeable operand, drawn without its name. */
+  readonly unnamed?: boolean;
 };
 export type Registry = ReadonlyMap<string, ComponentDefinition>;
 
@@ -135,7 +137,7 @@ export function libraryEntries(definitions: readonly ComponentDefinition[], doma
         id: `${definition.name}:${equations}`, name: humanizeLabel(equations), group: studioName('equations'), definition, equations,
       }));
     }
-    if (definition.is_composite && !isTemplate(definition)) return [];
+    if (definition.library === false || (definition.is_composite && !isTemplate(definition))) return [];
     const group = isTemplate(definition) ? studioName('templates') : definition.category;
     if (!domain) return definition.domain === 'feedbax.domain.causal' ? [{ ...own, group }] : [];
     if (definition.is_composite) return [];
@@ -207,6 +209,7 @@ function leafPorts(id: string, component: StoredLeafComponent, definition: Compo
       policy.generated_name_template ? generated(policy, ports.length - fixed.length) : undefined;
     const section = `${direction}s` as const;
     const declared = new Set(definition[direction === 'input' ? 'input_ports' : 'output_ports']);
+    const unnamed = direction === 'input' && policy?.direction === 'input' && !!policy.interchangeable;
     return (grow ? [...ports, grow] : ports).map(({ port, type }) => {
       const kind = type.kind === 'conserving' ? 'physical' : direction;
       return {
@@ -214,6 +217,7 @@ function leafPorts(id: string, component: StoredLeafComponent, definition: Compo
         direction: kind, name: grow?.port === port ? studioName('addInput') : type.label, growing: grow?.port === port,
         type: kind === 'physical' ? type.physical_domain ?? '' : signalType(type),
         help: declared.has(port) ? declarationHelpId(definition.name, { section, name: port }) : undefined,
+        ...unnamed && !fixed.includes(port) ? { unnamed: true } : {},
       } satisfies Port;
     });
   }).filter((port, index, all) => port.direction !== 'physical' || all.findIndex((item) =>

@@ -410,7 +410,7 @@ def test_restore_revalidates_both_windows_after_a_service_restart(tmp_path):
         "sections": {"runs.inputs": False}, "sectionShares": {"scene.outline": 0.4}, "pins": {"secondary": {"stepId": "train"}},
         "stepId": "train", "focus": {"stepId": "train", "runId": "run-1"},
         "clock": {"seed": 3, "count": 8, "shelf": {"task": True}, "trails": False, "mean": {"by": None, "align": None}},
-        "sceneAxes": False,
+        "sceneAxes": False, "timeUnit": "steps",
     }
     expected = {}
     for index, issued in enumerate(opened):

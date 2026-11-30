@@ -142,7 +142,7 @@ export function TrialPicker({ offer, clock, shown, recordedNames, recordedOutOfD
       </>;
   const sampled = offer.samples > 0 && (kind === 'one' || shown.trials === 'samples');
   return <Popover open={open} onOpenChange={setOpen}>
-    <PopoverTrigger render={<Button variant="ghost" className="w-44 shrink-0 gap-1 px-1 tabular-nums" />}
+    <PopoverTrigger render={<Button variant="ghost" className="w-44 min-w-24 !shrink gap-1 px-1 tabular-nums" />}
       aria-label={`${studioName('trial')} ${shownText}`} aria-description={outOfDate ? studioRunStatus('stale') : undefined}>
       {outOfDate && <StatusMark status="stale" />}
       <span className="grow truncate text-left">{shownText}</span>

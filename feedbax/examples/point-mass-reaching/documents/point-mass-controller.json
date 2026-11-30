@@ -87,10 +87,9 @@
                 "type": "feedbax.Constant",
                 "fields": {"value": [1]}
               },
-              "reference": {"kind": "leaf", "label": "Reference", "type": "feedbax.Input"},
               "initial": {"kind": "leaf", "label": "Initial estimate", "type": "feedbax.Subtract"},
-              "estimate": {"kind": "leaf", "label": "Estimate", "type": "feedbax.Input"},
-              "prediction": {"kind": "leaf", "label": "Prediction", "type": "feedbax.Sum"},
+              "estimate": {"kind": "leaf", "label": "Estimate", "type": "feedbax.Identity"},
+              "prediction": {"kind": "leaf", "label": "Prediction", "type": "feedbax.Sum", "port_counts": {"n_inputs": 3}},
               "expected-measurement": {
                 "kind": "leaf",
                 "label": "Expected measurement",
@@ -110,11 +109,11 @@
                 "target": {"owner": "component", "component": "x0", "port": "input"}
               },
               "reference-state": {
-                "source": {"owner": "component", "component": "reference", "port": "output"},
+                "source": {"owner": "inputs", "port": "reference"},
                 "target": {"owner": "component", "component": "X", "port": "input"}
               },
               "reference-measurement": {
-                "source": {"owner": "component", "component": "reference", "port": "output"},
+                "source": {"owner": "inputs", "port": "reference"},
                 "target": {"owner": "component", "component": "Y", "port": "input"}
               },
               "initial-bias": {
@@ -147,11 +146,11 @@
               },
               "predicted-measurement": {
                 "source": {"owner": "component", "component": "H", "port": "output"},
-                "target": {"owner": "component", "component": "expected-measurement", "port": "a"}
+                "target": {"owner": "component", "component": "expected-measurement", "port": "in_0"}
               },
               "measurement-shift": {
                 "source": {"owner": "component", "component": "Y", "port": "output"},
-                "target": {"owner": "component", "component": "expected-measurement", "port": "b"}
+                "target": {"owner": "component", "component": "expected-measurement", "port": "in_1"}
               },
               "expected-innovation": {
                 "source": {
@@ -167,15 +166,15 @@
               },
               "prediction-state": {
                 "source": {"owner": "component", "component": "A", "port": "output"},
-                "target": {"owner": "component", "component": "prediction", "port": "a"}
+                "target": {"owner": "component", "component": "prediction", "port": "in_0"}
               },
               "prediction-command": {
                 "source": {"owner": "component", "component": "B", "port": "output"},
-                "target": {"owner": "component", "component": "prediction", "port": "b"}
+                "target": {"owner": "component", "component": "prediction", "port": "in_1"}
               },
               "prediction-observer": {
                 "source": {"owner": "component", "component": "L", "port": "output"},
-                "target": {"owner": "component", "component": "prediction", "port": "c"}
+                "target": {"owner": "component", "component": "prediction", "port": "in_2"}
               },
               "estimate-register": {
                 "source": {"owner": "component", "component": "prediction", "port": "output"},
@@ -193,10 +192,6 @@
               "measure-innovation": {
                 "source": {"owner": "inputs", "port": "measurement"},
                 "target": {"owner": "component", "component": "innovation", "port": "a"}
-              },
-              "read-reference": {
-                "source": {"owner": "inputs", "port": "reference"},
-                "target": {"owner": "component", "component": "reference", "port": "input"}
               },
               "write-command": {
                 "source": {"owner": "component", "component": "command", "port": "output"},

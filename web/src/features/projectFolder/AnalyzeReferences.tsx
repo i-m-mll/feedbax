@@ -6,7 +6,7 @@ import { ReferenceField, type ReferenceChoice, type ReferenceGroup } from '@/com
 import { outputName } from '@/features/pipeline/planView';
 import type { ElementSelectionStore } from '@/features/projectWindow/elementSelection';
 import type {
-  AnalysisDocument, InputBinding, InputRole, OperationDataset, StepInput, StudioAnalyzeDeclare,
+  AnalysisDocument, InputBinding, InputRole, OperationDataset, SourceVerdict, StepInput, StudioAnalyzeDeclare,
 } from '@/generated/studioContracts';
 import type { AuthoredProject } from './authoredEdits';
 import { documentBinding } from './InputEditor';
@@ -91,7 +91,7 @@ export function roleReaders({ roles, self, steps, project, documents, inputs }: 
   };
 }
 
-const sourceId = (source: Source) => JSON.stringify('input' in source ? [source.input] : [source.element, source.product]);
+export const sourceId = (source: Source) => JSON.stringify('input' in source ? [source.input] : [source.element, source.product]);
 
 /**
  * An operation's or figure's input roles. A dataset role is wired to one of the document's inputs or another
@@ -103,8 +103,8 @@ export function AnalyzeElementInputs({ document, element, roles, inputs, declara
   document: string;
   element: string;
   roles: readonly { name: string; label: string; kind: RoleKind }[];
-  /** The sources that fit each dataset role, as the service reviews a wire: a dataset role offers only these. */
-  sources: Readonly<Record<string, readonly Source[]>>;
+  /** Each role's sources with the Service's verdict on each: a dataset role offers only those that fit. */
+  sources: Readonly<Record<string, readonly SourceVerdict[]>>;
   inputs: Readonly<Record<string, Source>>;
   declarations: Readonly<Record<string, Declaration>>;
   /** A declared input's name, by what the step binds it to. */
@@ -125,7 +125,7 @@ export function AnalyzeElementInputs({ document, element, roles, inputs, declara
     return outputName(shown?.name ?? source, shown?.products.find((item) => item.product === product)?.label ?? product);
   };
   return <>{roles.map(({ name, label, kind }) => {
-    const fits = new Set((fitting[name] ?? []).map(sourceId));
+    const fits = new Set((fitting[name] ?? []).filter(({ refused }) => !refused).map(({ source }) => sourceId(source)));
     const offered = (choice: ReferenceChoice) => kind !== 'dataset' || fits.has(choice.id);
     const read = (input: string) => kind === 'dataset' ? undefined : readers?.read(input);
     const documentInputs = Object.entries(declarations).filter(([input, declaration]) => declaration.kind === kind && !read(input))

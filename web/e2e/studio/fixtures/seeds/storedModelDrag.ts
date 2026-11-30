@@ -9,8 +9,8 @@ function chainedSums(cards: number): StoredModelDocument {
   const wires: NonNullable<StoredModelDocument['interior']['wires']> = {};
   for (let index = 0; index < cards; index++) {
     const component = `sum-${index}`;
-    components[component] = { kind: 'leaf', label: `Signal aggregation ${index + 1}`, type: 'feedbax.Sum' };
-    for (const [offset, port] of ['a', 'b', 'c'].entries()) {
+    components[component] = { kind: 'leaf', label: `Signal aggregation ${index + 1}`, type: 'feedbax.Sum', port_counts: { n_inputs: 3 } };
+    for (const [offset, port] of ['in_0', 'in_1', 'in_2'].entries()) {
       const previous = index - offset - 1;
       wires[`wire-${index}-${port}`] = {
         source: previous < 0 ? { owner: 'inputs', port: 'target' }

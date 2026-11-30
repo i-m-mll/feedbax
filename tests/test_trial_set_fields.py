@@ -13,13 +13,13 @@ from feedbax.application.composition import application_python_tasks
 from feedbax.component_registry import ComponentRegistry
 from feedbax.compiler.set_fields import lower_trial_sets
 from feedbax.contracts.model_address import ModelAddress
-from feedbax.contracts.model_document import InterventionAttachment, ModelDocument
+from feedbax.contracts.model_document import GraphInterior, InterventionAttachment, ModelDocument
 from feedbax.contracts.project import Project, RootDocument
 from feedbax.contracts.project_sweep import TrialSetField
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
-from feedbax.contracts.stored_model import stored_model_attachment
-from feedbax.contracts.task_document import TaskDocument
+from feedbax.contracts.stored_model import StoredModelDocument, stored_model_attachment
+from feedbax.contracts.task_document import StoredTaskDocument, TaskDocument
 from feedbax.execution.trial_resolution import (
     PreparedTrialExecution, PreviewTrialSource, compile_trial_execution, preview_trial_source,
 )
@@ -31,6 +31,43 @@ from feedbax.training.methods import TrainingMethodRegistry
 from feedbax.plugins.declarations import DistributionSource, callable_declaration
 from tests.test_document_train_pair import authored_documents, document_project
 
+
+
+def _intervention_fixture(attachments, variables):
+    model = ModelDocument.model_validate({
+        "step_seconds": 0.01,
+        "ports": {
+            "inputs": [{"id": "drive", "name": "drive", "type": {"shape": [2]}}],
+            "outputs": [{"id": "command", "name": "command", "type": {"shape": [2]}}],
+        },
+        "interior": {
+            "components": {"relay": {"kind": "leaf", "name": "Relay", "type": "feedbax.Input"}},
+            "wires": {
+                "in": {"source": {"owner": "inputs", "port": "drive"},
+                       "target": {"owner": "component", "component": "relay", "port": "input"}},
+                "out": {
+                    "source": {"owner": "component", "component": "relay", "port": "output"},
+                    "target": {"owner": "outputs", "port": "command"},
+                    "attachments": attachments,
+                },
+            },
+        },
+    })
+    task = TaskDocument.model_validate({
+        "id": "task", "fixed_steps": 5,
+        "variables": variables,
+        "epochs": [{"id": "move", "name": "Move", "end": {"kind": "length", "length": {
+            "kind": "literal", "value": 5, "unit": "st",
+        }}}],
+        "signals": [{
+            "id": "drive", "name": "drive", "type": {"base": "real", "shape": [2]},
+            "cells": [{"id": "drive", "first_epoch": "move", "last_epoch": "move", "value": {
+                "kind": "call", "function": "vector",
+                "args": [{"kind": "literal", "value": value} for value in (1.0, 2.0)],
+            }}],
+        }],
+    })
+    return model, task
 
 
 @pytest.mark.parametrize("operation, slot, parameter, changed, source", [
@@ -56,41 +93,12 @@ def test_timed_intervention_reads_its_operand_on_its_exact_window(operation, slo
             "end": {"offset": {"value": 2, "unit": "st"}},
         }]},
     }
-    model = ModelDocument.model_validate({
-        "step_seconds": 0.01,
-        "ports": {
-            "inputs": [{"id": "drive", "name": "drive", "type": {"shape": [2]}}],
-            "outputs": [{"id": "command", "name": "command", "type": {"shape": [2]}}],
-        },
-        "interior": {
-            "components": {"relay": {"kind": "leaf", "name": "Relay", "type": "feedbax.Input"}},
-            "wires": {
-                "in": {"source": {"owner": "inputs", "port": "drive"},
-                       "target": {"owner": "component", "component": "relay", "port": "input"}},
-                "out": {
-                    "source": {"owner": "component", "component": "relay", "port": "output"},
-                    "target": {"owner": "outputs", "port": "command"},
-                    "attachments": [] if source == "set" else [{"id": "pulse", **attachment}],
-                },
-            },
-        },
-    })
-    task = TaskDocument.model_validate({
-        "id": "task", "fixed_steps": 5,
-        "variables": [{
+    model, task = _intervention_fixture(
+        [] if source == "set" else [{"id": "pulse", **attachment}],
+        [{
             "id": "gain", "name": "gain", "type": {"base": "real"}, "value": {"kind": "literal", "value": parameter},
         }] if source == "task" else [],
-        "epochs": [{"id": "move", "name": "Move", "end": {"kind": "length", "length": {
-            "kind": "literal", "value": 5, "unit": "st",
-        }}}],
-        "signals": [{
-            "id": "drive", "name": "drive", "type": {"base": "real", "shape": [2]},
-            "cells": [{"id": "drive", "first_epoch": "move", "last_epoch": "move", "value": {
-                "kind": "call", "function": "vector",
-                "args": [{"kind": "literal", "value": value} for value in (1.0, 2.0)],
-            }}],
-        }],
-    })
+    )
     with jax.enable_x64(source != "task" or jax.config.x64_enabled):
         registry = ComponentRegistry()
         if source == "set":
@@ -112,6 +120,96 @@ def test_timed_intervention_reads_its_operand_on_its_exact_window(operation, slo
         after, _ = graph(inputs, reset.state, key=jr.key(3), n_steps=5, cycle_init=reset.cycle_init)
         nominal = [1.0, 2.0]
         np.testing.assert_array_equal(after["command"], [nominal, nominal, changed, changed, nominal])
+
+
+def _windowed_scale_project(depth: int) -> Project:
+    functions, _, _, objective = authored_documents()
+    flat, task = _intervention_fixture([], [])
+    scope = tuple(f"stage-{index}" for index in range(depth))
+    model = flat
+    for name in reversed(scope):
+        model = model.model_copy(update={"interior": GraphInterior.model_validate({
+            "components": {name: {"kind": "composite", "name": name, "ports": model.ports,
+                                  "interior": model.interior}},
+            "wires": {
+                "in": {"source": {"owner": "inputs", "port": "drive"},
+                       "target": {"owner": "component", "component": name, "port": "drive"}},
+                "out": {"source": {"owner": "component", "component": name, "port": "command"},
+                        "target": {"owner": "outputs", "port": "command"}},
+            },
+        })})
+
+    wire_path = "".join(f"/interior/components/{name}" for name in scope) + "/interior/wires/out"
+    raw = document_project((functions, model, task, objective), evaluation=True)
+    raw["documents"]["bank"] = {"label": "Bank", "schema": SET_DOCUMENT_SCHEMA_ID, "payload": {
+        "entries": {"pulse": {"label": "Scale pulse", "differences": {
+            f"{wire_path}/attachments": {"value": {"pulse": {
+                "kind": "intervention", "operation": "scale",
+                "operands": {"factor": {"kind": "value", "value": 3}},
+                "window": {"spans": [{
+                    "kind": "interval",
+                    "start": {"anchor": {"kind": "trial", "edge": "start"}, "offset": "2 st"},
+                    "end": {"offset": "2 st"},
+                }]},
+            }}},
+        }}},
+    }}
+    placement = {"axis": {"set": "bank"}, "sampling": {"kind": "weighted", "none": 0}}
+    train = raw["steps"]["train"]
+    train["base"]["inline"]["trial_documents"]["input_bindings"] = {"drive": "drive"}
+    evaluate = raw["steps"]["baseline"]
+    evaluate["base"]["inline"]["params"]["trial_set"] = {"kind": "sample", "count": 1}
+    evaluate["set_fields"] = {"bank": placement}
+    return Project.model_validate(raw)
+
+
+def test_trial_set_scales_the_same_rollout_at_each_composite_depth():
+    functions, *_ = authored_documents()
+    registry = ComponentRegistry()
+    outputs = []
+    for depth in range(3):
+        project = _windowed_scale_project(depth)
+        plan = compile_project(project)
+        assert not plan.diagnostics, (depth, plan.diagnostics)
+        (evaluate,) = (run for run in plan.runs if run.key.step == "baseline")
+        assert evaluate.admission_problem is None, (depth, evaluate.admission_problem)
+
+        model = StoredModelDocument.model_validate(project.documents["reach-model"].payload).lower(registry)
+        task = StoredTaskDocument.model_validate(project.documents["task"].payload).lower()
+        lowered, paired, _ = lower_trial_sets(
+            model, task, project.steps["baseline"].set_fields,
+            project.documents.get, registry, functions=functions,
+        )
+        compiled = compile_trial_execution(
+            lowered, paired, registry, functions, python_tasks=application_python_tasks(),
+        )
+        assert isinstance(compiled, PreparedTrialExecution), (depth, compiled)
+        trial = compiled.execution.task.ahead(TaskParameters(), jr.key(0), jr.key(1))
+        graph = compiled.executable.graph
+        inputs = {port: trial.inputs[signal] for port, signal in compiled.execution.input_bindings}
+        reset = compiled.execution.reset.prepare(graph, trial.inits, key=jr.key(2), inputs=inputs)
+        after, _ = graph(inputs, reset.state, key=jr.key(3), n_steps=5, cycle_init=reset.cycle_init)
+        outputs.append(after["command"])
+
+    base = [[1.0, 2.0], [1.0, 2.0], [3.0, 6.0], [3.0, 6.0], [1.0, 2.0]]
+    np.testing.assert_array_equal(outputs[0], base)
+    np.testing.assert_array_equal(outputs[1], outputs[0], err_msg="one composite")
+    np.testing.assert_array_equal(outputs[2], outputs[0], err_msg="two composites")
+
+
+def test_trial_set_still_refuses_a_target_change_on_the_inner_wire():
+    project = _windowed_scale_project(2).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    differences = project["documents"]["bank"]["payload"]["entries"]["pulse"]["differences"]
+    (attachment_path,) = differences
+    differences[attachment_path.removesuffix("/attachments") + "/target"] = {"value": {
+        "owner": "component", "component": "relay", "port": "input",
+    }}
+    plan = compile_project(Project.model_validate(project))
+    assert [run.key.step for run in plan.runs] == ["train"]
+    (row,) = (row for row in plan.rows if row.key.step == "baseline")
+    (problem,) = row.problems
+    assert problem.path == "/set_fields/bank/entries/pulse"
+    assert "changes its target" in problem.detail
 
 
 def test_curl_set_entry_uses_its_amplitude_and_onset_draws():
