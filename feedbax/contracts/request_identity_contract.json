@@ -1716,8 +1716,15 @@
       "axis": {},
       "entry": {}
     },
+    "feedbax.contracts.task_document.SetMemberCoordinates": {
+      "entry": {},
+      "family": {}
+    },
     "feedbax.contracts.task_document.SetVariableChoices": {
       "entries": {},
+      "members": {
+        "absent": {}
+      },
       "set": {}
     },
     "feedbax.contracts.task_document.Signal": {
