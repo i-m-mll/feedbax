@@ -351,7 +351,7 @@ def verify_synthesized_rollout(
     verify_rollout_trial_axis(store, manifest, effective)
 
 
-def best_bound_rank(subject: BestRank, binding: dict, *, verify_metrics: bool = False) -> int:
+def best_bound_rank(subject: BestRank, binding: dict, *, root: Path | None = None) -> int:
     evidence = binding["best_rank"]
     if (evidence["key"], evidence["rank"]) != (subject.key, subject.rank):
         raise ValueError("Best binding differs from the requested rank.")
@@ -363,7 +363,7 @@ def best_bound_rank(subject: BestRank, binding: dict, *, verify_metrics: bool = 
         if (
             completion["request_id"] != candidate.reference.request_id
             or type(score) not in (int, float)
-            or (verify_metrics and completion_score(completion, subject.metric) != score)
+            or (root is not None and completion_score(root, completion, subject.metric) != score)
         ):
             raise ValueError("Best binding differs from its authenticated candidate result.")
         scores.append(score)
@@ -374,13 +374,13 @@ def best_bound_rank(subject: BestRank, binding: dict, *, verify_metrics: bool = 
 
 
 def exact_evaluation_subject(
-    subject: ProductRef | BestRank, binding: dict, *, verify_metrics: bool = False,
+    subject: ProductRef | BestRank, binding: dict, *, root: Path | None = None,
 ) -> ProductRef:
     if isinstance(subject, ProductRef):
         if "best_rank" in binding:
             raise ValueError("Fixed Evaluate subject received Best evidence.")
         return subject
-    return subject.candidates[best_bound_rank(subject, binding, verify_metrics=verify_metrics)].reference
+    return subject.candidates[best_bound_rank(subject, binding, root=root)].reference
 
 
 def state_key(owner: str, symbol: str) -> str:
@@ -412,7 +412,7 @@ def evaluation_subject_provenance(binding: dict) -> tuple[list[ParentRef], Prove
             metadata["checkpoint_selection"]["closure"] = {
                 "kind": closure["kind"],
                 "attempt": product["producer_job_id"],
-                "checkpoint": product["checkpoint"]["pointer"]["transaction_root_sha256"],
+                "checkpoint": product["checkpoint"]["transaction_root_sha256"],
             }
             if closure["kind"] == "completion":
                 receipt = JobReceipt.model_validate(product["receipt"])
@@ -445,11 +445,10 @@ def evaluation_subject_provenance(binding: dict) -> tuple[list[ParentRef], Prove
             }
     parents = []
     for member in members:
-        checkpoint = member["checkpoint"]
-        point = checkpoint["pointer"]
+        point = member["checkpoint"]
         attributes = {
             "manifest_sha256": point["manifest_sha256"],
-            "completed_updates": checkpoint["completed_updates"],
+            "completed_updates": point["completed_updates"],
             "producer_job_id": point["run_id"],
         }
         if selection:
@@ -507,7 +506,7 @@ def read_resolved_evaluation(
 
 
 def verify_evaluation_receipt(
-    root: Path, *, attempt: str, request_id: str, project: str, receipt: JobReceipt, binding: dict,
+    root: Path, *, attempt: str, request_id: str, receipt: JobReceipt, binding: dict,
     manifest_object: ContentObjectRef,
 ) -> tuple[EvaluationRunManifest, RolloutParameters, EvaluationSubject]:
     """Authenticate the worker receipt against the exact Host dependency."""
@@ -556,8 +555,6 @@ def verify_evaluation_receipt(
         members = [binding["completion"]]
     if any(
         member["request_id"] != selected_subject.request_id
-        or member["project_id"] != project
-        or member["manifest_root"] != str(root)
         for member in members
     ):
         raise ValueError("Evaluate checkpoint evidence differs from its admitted Train subject.")

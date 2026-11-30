@@ -84,7 +84,7 @@ def test_completed_short_train_metrics_plot_exact_updates(host, tmp_path, monkey
         ))
         assert row["state"] == "succeeded", row["outcome"]
         store = ImmutableArtifactBlobProvider(Path(row["data"]["manifest_root"]))
-        checkpoint = PublishedTrainingCheckpoint.model_validate(row["outcome"]["checkpoint"])
+        checkpoint = PublishedTrainingCheckpoint.model_validate(row["checkpoint"])
         transaction = read_method_checkpoint_manifest(checkpoint.checkpoint_root, checkpoint.pointer)
         success = SuccessView(store).read_attempt(job_id)
         head = train_metrics_ref(success.receipt)
@@ -342,7 +342,7 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
     completion = finished["outcome"]["completion"]
     assert completion["request_id"] == request_id and completion["producer_job_id"] == attempt
     assert completion["checkpoint"]["completed_updates"] == 2
-    verify_bound_training_completion(completion)
+    verify_bound_training_completion(reviewed.store_path, completion)
     receipt = completion["receipt"]
     path = canonical_manifest_path(
         "TrainingRunManifest", receipt["manifest_id"], root=reviewed.store_path
@@ -355,7 +355,7 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
     binding = reviewed.store_path / "checkpoints" / attempt / "binding.json"
     saved = binding.read_bytes()
     assert b'"spec"' not in saved and str(reviewed.store_path).encode() not in saved
-    assert StoredTrainBinding.model_validate_json(saved).launch(store) == launch
+    assert StoredTrainBinding.model_validate_json(saved).launch(store).model_dump() == launch.model_dump(exclude={"project_id"})
     assert sha256(binding.read_bytes()).hexdigest() == completion["binding_sha256"]
 
     (extra,) = [
@@ -367,9 +367,9 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
             temporary = source.with_suffix(".held")
             source.rename(temporary)
             held.callback(temporary.rename, source)
-        product, model = verify_training_model_product(completion)
+        product, model = verify_training_model_product(reviewed.store_path, completion)
         with pytest.raises(CompletionFileError):
-            verify_bound_training_completion(completion)
+            verify_bound_training_completion(reviewed.store_path, completion)
 
     assert product.name == "model" and product.content.tree
     assert (product.content.sha256, product.content.size) == (
@@ -420,7 +420,7 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
     object_path.rename(moved_object)
     try:
         with pytest.raises(CompletionFileError, match="Cannot authenticate canonical Train object"):
-            verify_bound_training_completion(completion)
+            verify_bound_training_completion(reviewed.store_path, completion)
     finally:
         moved_object.rename(object_path)
 
@@ -553,7 +553,7 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(host, tmp_p
     assert attempts[prefix_id].actor == actor
     succeeded = wait_until(lambda: job_row(host, prefix_resume.job_id, "succeeded"))
     producer = succeeded["outcome"]["completion"]
-    verify_bound_training_completion(producer)
+    verify_bound_training_completion(reviewed.store_path, producer)
     assert producer["checkpoint"]["completed_updates"] == _CHAIN_UPDATES
     child_running = wait_until(lambda: job_row(host, child_id, "running"))
     assert child_running["request"] == plan_rows[child].request_id
@@ -572,14 +572,14 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(host, tmp_p
         "TrainingRunManifest", child_outcome["receipt"]["manifest_id"], root=reviewed.store_path,
     ))
     initialization = manifest.provenance.metadata["checkpoint_initialization"]
-    assert initialization["id"] == producer["checkpoint"]["pointer"]["transaction_id"]
-    assert initialization["metadata"]["manifest_sha256"] == producer["checkpoint"]["pointer"]["manifest_sha256"]
+    assert initialization["id"] == producer["checkpoint"]["transaction_id"]
+    assert initialization["metadata"]["manifest_sha256"] == producer["checkpoint"]["manifest_sha256"]
 
     restart(host)
     resumed = jobs.resume(child_id, token=token("resume-child"))
     assert jobs.resume(child_id, token=token("resume-child")).job_id == resumed.job_id
     child_done = wait_until(lambda: job_row(host, resumed.job_id, "succeeded"))
-    verify_bound_training_completion(child_done["outcome"]["completion"])
+    verify_bound_training_completion(reviewed.store_path, child_done["outcome"]["completion"])
     store = SuccessView(ImmutableArtifactBlobProvider(reviewed.store_path))
     parent_success = store.read_attempt(prefix_resume.job_id)
     child_success = store.read_attempt(resumed.job_id)

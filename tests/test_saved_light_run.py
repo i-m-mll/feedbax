@@ -329,7 +329,7 @@ def test_run_uses_the_exact_checkpoint_a_stopped_train_holds(host, tmp_path, mon
     ))
     assert evaluated["state"] == "succeeded", evaluated["outcome"]
     (member,) = evaluated["edges"][0]["binding"]["checkpoint_selection"]["members"]
-    assert member["checkpoint"] == stopped["outcome"]["checkpoint"]
+    assert member["checkpoint"] == stopped["outcome"]["checkpoint"]["pointer"]
 
     training["n_batches"] = 7
     redefined = service.read(project, revision=save().revision)

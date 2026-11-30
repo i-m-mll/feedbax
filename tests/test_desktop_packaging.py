@@ -173,7 +173,7 @@ def test_bundled_cold_cli_preserves_bundle_contents(desktop_package, tmp_path):
             completed = wait_until(terminal)
             assert completed["state"] == "succeeded", completed["outcome"]
             assert completed["outcome"]["completion"]["checkpoint"]["completed_updates"] == 1
-            assert Path(completed["outcome"]["completion"]["checkpoint"]["checkpoint_root"]).is_relative_to(
+            assert Path(completed["checkpoint"]["checkpoint_root"]).is_relative_to(
                 project / "results",
             )
         finally:

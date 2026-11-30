@@ -1247,7 +1247,7 @@ class ProjectPlanService:
             else:
                 series = live_objective_series(
                     store,
-                    project_id=settled.project_id, job_id=body.job_id, request_id=run.request_id,
+                    job_id=body.job_id, request_id=run.request_id,
                     producer_request=subject.request_id, params=params, requested=requested,
                     objective=objective, observation=result,
                 )

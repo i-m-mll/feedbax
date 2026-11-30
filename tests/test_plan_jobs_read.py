@@ -374,7 +374,7 @@ def test_plan_joins_exact_train_attempts_and_receipts_across_reload(host, tmp_pa
             completion = canonical_outcome["completion"]
             assert completion["request_id"] == request_id
             assert completion["producer_job_id"] == attempt_id
-            verify_bound_training_completion(completion)
+            verify_bound_training_completion(store, completion)
             events = host.events(projects=(opened["project_id"],), limit=1000)["events"]
             kinds = {event["kind"] for event in events if event["job_id"] == attempt_id}
             assert {"queued", "accepted", "binding", "progress", "terminal"} <= kinds
@@ -387,7 +387,6 @@ def test_plan_joins_exact_train_attempts_and_receipts_across_reload(host, tmp_pa
             worker_binding = StoredTrainBinding.model_validate_json(
                 (store / "checkpoints" / attempt_id / "binding.json").read_bytes()
             )
-            assert worker_binding.project_id == opened["project_id"]
             assert worker_binding.request_id == request_id
             provider = ImmutableArtifactBlobProvider(store)
             assert provider.get_object(worker_binding.canonical_request.request) == request_bytes

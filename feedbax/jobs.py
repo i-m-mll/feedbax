@@ -453,9 +453,7 @@ class PlanJobReader:
                 completion.get("binding_sha256")
                 if receipt is not None
                 and completion.get("request_id") == request_id
-                and completion.get("project_id") == project
                 and completion.get("producer_job_id") == job["id"]
-                and completion.get("manifest_root") == manifest_root
                 and completion.get("receipt") == receipt.model_dump(mode="json")
                 else None
             )
@@ -2574,7 +2572,7 @@ def _verified_evaluation_result(
 
         binding, = _pinned_dependencies(job)
         manifest, _, subject = verify_evaluation_receipt(
-            view.store.root, attempt=job["id"], request_id=job["request"], project=job["project"],
+            view.store.root, attempt=job["id"], request_id=job["request"],
             receipt=receipt, binding=binding, manifest_object=manifest_object,
         )
         if success.products != {"states": (states_product(manifest),)}:
@@ -2781,7 +2779,7 @@ def _verified_training_receipt(job: dict[str, Any], store: Path) -> tuple[JobRec
 
 
 def _train_checkpoint_source(
-    job: dict[str, Any], by_id: Mapping[str, dict[str, Any]]
+    job: dict[str, Any], by_id: Mapping[str, dict[str, Any]],
 ) -> StudioTrainCheckpointSource | None:
     """Project the producer completion pinned to this attempt, including copied Resume edges."""
     for binding in _pinned_dependencies(job):
@@ -2792,9 +2790,7 @@ def _train_checkpoint_source(
         if (
             producer is not None
             and producer["state"] == "succeeded"
-            and producer["project"] == completion["project_id"] == job["project"]
             and producer["request"] == completion["request_id"]
-            and producer["data"]["manifest_root"] == completion["manifest_root"]
             and producer["outcome"]["completion"] == completion
         ):
             return StudioTrainCheckpointSource(

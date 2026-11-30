@@ -413,8 +413,7 @@ def test_saved_task_replacement_and_scale_use_one_exact_trained_checkpoint(host,
 
     trained = settled(train.job_id)
     assert trained["state"] == "succeeded", trained["outcome"]
-    completion = trained["outcome"]["completion"]
-    checkpoint = PublishedTrainingCheckpoint.model_validate(completion["checkpoint"])
+    checkpoint = PublishedTrainingCheckpoint.model_validate(trained["checkpoint"])
     position = "/v1/model/state/plant/effector~1position"
     velocity = "/v1/model/state/plant/effector~1velocity"
     carry = "/v1/model/carry/wrapper/controller/carry/carry"

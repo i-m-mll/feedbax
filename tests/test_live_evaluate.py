@@ -175,7 +175,7 @@ _Events.append = append
             "request_id": rows["train"].request_id,
             "completed_updates": point["checkpoint"]["completed_updates"],
             "publication_cursor": point["publication_cursor"],
-            "transaction_root_sha256": point["checkpoint"]["pointer"]["transaction_root_sha256"],
+            "transaction_root_sha256": point["checkpoint"]["transaction_root_sha256"],
             "status": "scored",
         }
         for point in prefix

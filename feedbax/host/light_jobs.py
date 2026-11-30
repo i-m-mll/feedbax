@@ -448,7 +448,7 @@ def publish_light_success(
         order = (role, *sorted(expected - {role}))
         ordered = tuple(result[name][0] for name in order)
         with bind_managed_inputs(
-            view, delivery.request, origins=exact_origins, checkpoint_bindings=checkpoint_bindings, project=delivery.project_id,
+            view, delivery.request, origins=exact_origins, checkpoint_bindings=checkpoint_bindings,
         ) as (_, bindings, excluded):
             if view.attempt_ref(job_id) is None:
                 (root,) = read_active_roots(store, (root_id,))
