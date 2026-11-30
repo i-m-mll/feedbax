@@ -24,7 +24,7 @@ from feedbax.compiler.model_document import declared_model_input_prototypes as d
 from feedbax.compiler.model_reset import ModelResetField
 from feedbax.compiler.model_signals import ModelMeasureScope, ResolvedSignalLeaf, boundary_signal_port, model_measure_scope
 from feedbax.compiler.resolution import ParameterResolutionError, ParameterResolutionErrors
-from feedbax.contracts.retained_state import RetainedStateField
+from feedbax.contracts.retained_state import RetainedStateField, RetainedStateLayout
 from feedbax.contracts.graph import GraphSpec
 from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.artifact_custody import ArtifactBlobProvider
@@ -67,6 +67,7 @@ class PreparedTrialExecution:
     task_source: TaskDocument | PythonTaskSelection
     resolution: GraphResolution
     signal_scope: ModelMeasureScope
+    retained_state: RetainedStateLayout
 
 
 @dataclass(frozen=True)
@@ -77,7 +78,11 @@ class ResolvedTrialExecution:
     lowered: LoweredModelDocument
     task_source: TaskDocument | PythonTaskSelection
     signal_scope: ModelMeasureScope
-    retained_state_fields: tuple[RetainedStateField, ...]
+    retained_state: RetainedStateLayout
+
+    @property
+    def retained_state_fields(self) -> tuple[RetainedStateField, ...]:
+        return self.retained_state.fields
 
     def realize(
         self,
@@ -92,7 +97,8 @@ class ResolvedTrialExecution:
         except GraphCompilationError as error:
             return _graph_problems(error)
         return PreparedTrialExecution(
-            executable, self.execution, self.objective, self.lowered, self.task_source, self.graph, self.signal_scope,
+            executable, self.execution, self.objective, self.lowered, self.task_source, self.graph,
+            self.signal_scope, self.retained_state,
         )
 
 
@@ -594,7 +600,7 @@ def resolve_trial_execution(
         pairing.lowered,
         pairing.task_source,
         signal_scope,
-        interface.retained_state_fields,
+        interface.retained_state,
     )
 
 

@@ -15,6 +15,7 @@ from feedbax.contracts.model_input import (
 )
 from feedbax.contracts.operation import DatasetPort, ModelPort, TaskPort
 from feedbax.contracts.objective_document import ObjectiveDocument
+from feedbax.contracts.retained_state import STATE_FIELD, state_field_components
 from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
 from feedbax.dataset import Dataset, Variable
 from feedbax.analysis.operation_inputs import (
@@ -195,6 +196,10 @@ def run_operation(
             if task_port.seed_input is not None:
                 _check_members(task_port.seed_input, inputs[task_port.seed_input], sampled.ids)
             inputs = inputs | {role: sampled}
+        if output.model_state_dimension is not None:
+            assert pair is not None
+            if pair.retained_state.opaque_owners:
+                raise ValueError("The Model has a state without a declared layout.")
         result = operation.defining_object(params=parameters, **inputs)
         if not isinstance(result, Dataset):
             raise TypeError(f"Operation {definition.key!r} returned a value that is not a Dataset")
@@ -215,6 +220,11 @@ def run_operation(
             _check_members(output_role, result, sampled.ids)
         elif output.carries is not None and operation.value.output_resolver is None:
             result = result.inherit_coordinates(inputs[output.carries])
+        if output.model_state_dimension is not None:
+            assert pair is not None
+            expected = state_field_components(pair.retained_state.fields)
+            if tuple(result.data(STATE_FIELD).tolist()) != expected:
+                raise ValueError("The delivered state coordinate differs from the resolved Model layout.")
         verify_dataset(result, fitted)
         if operation.value.output_resolver is not None:
             actual = dataset_port(result)

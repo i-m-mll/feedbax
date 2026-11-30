@@ -298,7 +298,7 @@ def test_fixed_points_coordinate_port_matches_the_task_members_in_the_result(tmp
     bindings = _runtime_bindings(plan, run, store)
     operation = registry.operations.resolve("feedbax.fixed_points")
     params = operation.value.parameter_model(max_updates=1)
-    with jax.enable_x64(False):
+    with jax.enable_x64(True):
         dataset = run_operation(operation, params, bindings, {}, registry=registry, artifacts=store)
     expected = {DISTANCE: [0.25, 0.25, 0.75, 0.75], BEARING: [-1, 1, -1, 1], HELD_OUT: [False, True, False, True]}
     for name in expected:

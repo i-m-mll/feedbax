@@ -28,7 +28,7 @@ from feedbax.contracts.expression_values import Level, Problem, ProblemCode, Sco
 from feedbax.contracts.figure_document import PLOTLY_FIGURE_ROLE, FigureDocument, PlotlyFigurePort
 from feedbax.contracts.intent_diff import first_request_change
 from feedbax.contracts.graph import GraphSpec
-from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE, ImportedModelSource
+from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE, LOADED_MODEL_SCHEMA_ID, ImportedModelSource
 from feedbax.contracts.model_address import AttachmentElement, ComponentElement, FieldElement, ModelAddress
 from feedbax.contracts.model_attachment import MODEL_ATTACHMENTS, MODEL_DIFFERENCE_BATCHES, ModelDifference, SetField
 from feedbax.contracts.matrix_core import apply_stored_patch_in_place, apply_value_patch_in_place
@@ -74,7 +74,6 @@ from feedbax.contracts.project_inputs import (
     NamedSubset,
     OmittedReference,
     ObjectiveDocumentReference,
-    ProjectName,
     Reference,
     RunReference,
     BoundRank,
@@ -613,6 +612,7 @@ class PlannedAnalyzeRun(PlannedRow):
     dataset_outputs: Mapping[str, Mapping[str, DatasetPort]]
     """Each operation's readable dataset products, with the labels of their stacked members."""
     objective_required: bool = False
+    model_selector_choices: Mapping[str, Mapping[str, tuple[tuple[JsonValue, str], ...]]] = field(default_factory=dict)
 
     def requests(self, name: str) -> tuple[PlannedElement, ...]:
         """The requests of the element ``name``, in plan order."""
@@ -5171,14 +5171,10 @@ class _Compiler:
             runs.append(self.lower_analyze_row(template, key, inputs, resolved, objective_bound=objective is not None))
         return tuple(runs)
 
-    def analyze_trial_fields(
-        self, source: PlannedInput, model: PlannedInput, dimension: str, authored: StoredTaskDocument,
-        read: Callable[[str], Document | None],
-    ) -> tuple[dict[str, FieldDescriptor], TrialValueNames]:
-        """Project the scope of the same Model and Task pairing used by a numerical Analyze operation."""
+    def analyze_pair(self, source: PlannedInput, model: PlannedInput) -> tuple[TrialPair, ModelDocument]:
+        """Resolve an Analyze operation's exact Model and Task before authoring its related fields."""
         from feedbax.compiler.model_document import complete_model_fields
         from feedbax.execution.trial_resolution import pair_trial_source
-        from feedbax.trial_dataset_coordinates import planned_trial_variable_fields
 
         reference = source.member.reference
         assert isinstance(reference, ContentRef)
@@ -5210,20 +5206,7 @@ class _Compiler:
         if problems:
             raise ValueError(problems[0].reason)
         assert not isinstance(paired, tuple)
-        variables = paired.task.interface.variables
-        trials = paired.task.condition_ids
-        fields = planned_trial_variable_fields(
-            paired.task, (dimension,), task=task, trials=trials,
-            labels=_task_variable_labels(variables, authored),
-        )
-        members = trials or ("0",)
-        names = trial_coordinate_value_names(
-            authored, task, read, dimension=dimension, ids=members, parts=trial_name_parts(authored, task, read),
-        )
-        return {
-            dimension: FieldDescriptor(dims=(dimension,), dtype="text", inline_values=members),
-            **{trial_variable_key(name): field for name, field in fields.items()},
-        }, names
+        return paired, document
 
     def lower_analyze_row(
         self,
@@ -5234,7 +5217,17 @@ class _Compiler:
         *,
         objective_bound: bool,
     ) -> PlannedAnalyzeRun:
+        from feedbax.planner.model_state import planned_state_field
         from feedbax.planner.project_analyze import DatasetStepSource, lower_analyze
+        from feedbax.trial_dataset_coordinates import planned_trial_variable_fields
+
+        pairs: dict[tuple[int, int], tuple[TrialPair, ModelDocument]] = {}
+
+        def pair(task: PlannedInput, model: PlannedInput) -> tuple[TrialPair, ModelDocument]:
+            identity = id(task), id(model)
+            if identity not in pairs:
+                pairs[identity] = self.analyze_pair(task, model)
+            return pairs[identity]
 
         def trial_fields(
             role: str, task: PlannedInput, model: PlannedInput, dimension: str,
@@ -5242,10 +5235,44 @@ class _Compiler:
             authored = resolved.input_documents[role]
             if authored.schema_id != STORED_TASK_DOCUMENT_SCHEMA_ID:
                 return {}, {}
-            return self.analyze_trial_fields(
-                task, model, dimension, StoredTaskDocument.model_validate(authored.payload),
-                self.variants[key.variant].documents.get,
+            paired, _ = pair(task, model)
+            task_document = paired.task_source
+            assert isinstance(task_document, TaskDocument)
+            authored_task = StoredTaskDocument.model_validate(authored.payload)
+            trials = paired.task.condition_ids
+            fields = planned_trial_variable_fields(
+                paired.task, (dimension,), task=task_document, trials=trials,
+                labels=_task_variable_labels(paired.task.interface.variables, authored_task),
             )
+            members = trials or ("0",)
+            read = self.variants[key.variant].documents.get
+            names = trial_coordinate_value_names(
+                authored_task, task_document, read,
+                dimension=dimension, ids=members, parts=trial_name_parts(authored_task, task_document, read),
+            )
+            return {
+                dimension: FieldDescriptor(dims=(dimension,), dtype="text", inline_values=members),
+                **{trial_variable_key(name): field for name, field in fields.items()},
+            }, names
+
+        def display_model(role: str, display: ModelDocument) -> ModelDocument:
+            authored = resolved.input_documents.get(role)
+            if authored is not None and authored.schema_id == LOADED_MODEL_SCHEMA_ID:
+                reference = LoadedModelDocument.model_validate(authored.payload).model
+                loaded = compose_document(
+                    self.variants[key.variant].documents.get, reference.document, regions=self.regions,
+                )
+                if not isinstance(loaded, ProjectDiagnostic):
+                    authored = loaded
+            if authored is not None and authored.schema_id == STORED_MODEL_DOCUMENT_SCHEMA_ID:
+                display = StoredModelDocument.model_validate(authored.payload).lower(self.components)
+            return display
+
+        def state_field(
+            role: str, task: PlannedInput, model: PlannedInput, dimension: str,
+        ) -> tuple[FieldDescriptor, dict[str, str]]:
+            paired, display = pair(task, model)
+            return planned_state_field(paired.model.retained_state, display_model(role, display), dimension)
 
         datasets: dict[RunKey, DatasetStepSource] = {}
         for sources in inputs.values():
@@ -5266,7 +5293,8 @@ class _Compiler:
                     spec, LabelName(row.key.row, row.label, kind="row"), ports,
                     member_name(self.variants[row.key.variant].steps, row.key.step),
                 )
-        elements, encoded, problems, figures, dataset_inputs, dataset_outputs, objective_required = lower_analyze(
+        (elements, encoded, problems, figures, dataset_inputs, dataset_outputs,
+         objective_required, model_selector_choices) = lower_analyze(
             key,
             resolved.payload,
             resolved.document_ids,
@@ -5284,6 +5312,7 @@ class _Compiler:
             figure_templates=self.figure_templates,
             objective_bound=objective_bound,
             task_trial_fields=trial_fields,
+            model_state_field=state_field,
         )
         self.diagnostics.extend(problems)
         for request in encoded:
@@ -5296,6 +5325,7 @@ class _Compiler:
             MappingProxyType(dataset_inputs),
             MappingProxyType({name: MappingProxyType(ports) for name, ports in dataset_outputs.items()}),
             objective_required=objective_required,
+            model_selector_choices=MappingProxyType(model_selector_choices),
             axis_keys=original.axis_keys,
             input_axes=original.input_axes,
             kept_axes=original.kept_axes,

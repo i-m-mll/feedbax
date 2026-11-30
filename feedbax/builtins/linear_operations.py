@@ -21,7 +21,8 @@ from feedbax.builtins.dynamics_operations import FIXED_POINTS
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.model_address import ModelAddress
-from feedbax.contracts.operation import DatasetInputPort, DatasetPort, JaxOperation, ModelPort, ObjectiveWhen, TaskPort
+from feedbax.contracts.operation import CoordinateValues, DatasetInputPort, DatasetPort, JaxOperation, ModelPort, ObjectiveWhen, TaskPort
+from feedbax.contracts.retained_state import STATE_FIELD, state_component_indices
 from feedbax.dataset import Dataset, Variable
 from feedbax.execution.trial_resolution import PreparedTrialExecution
 from feedbax.linear import (
@@ -34,8 +35,11 @@ from feedbax.tasks.document import PendingTrial
 
 _CPU = JaxOperation(backend="cpu", floating_point_bits=64)
 _LINEARIZATION_INPUT = DatasetInputPort(label="Linearization", takes="one", **LINEARIZATION.model_dump())
+_SPECTRUM_INPUT = _LINEARIZATION_INPUT.model_copy(update={
+    "selectors": {"states": CoordinateValues(coordinate=STATE_FIELD)},
+})
 _ROOTS_INPUT = DatasetInputPort(
-    label="Fixed points", takes="one", **FIXED_POINTS.for_dimensions(("condition", "candidate", "state_component")).model_dump(),
+    label="Fixed points", takes="one", **FIXED_POINTS.model_dump(),
 )
 _BATCH_AXES = tuple(axis for axis in LINEARIZATION_AXES if axis != "step")
 _SPECTRUM = DatasetPort(
@@ -118,7 +122,10 @@ def linearize(
         TaskPort(label="Task", objective=ObjectiveWhen(parameter="outputs", value="objective")),
     ],
     params: LinearizeParameters,
-) -> Annotated[Dataset, DatasetOutput("linearisation", TRAJECTORY_LINEARIZATION, label="Linearization", carries="task", member_dimension="member")]:
+) -> Annotated[Dataset, DatasetOutput(
+    "linearisation", TRAJECTORY_LINEARIZATION, label="Linearization", carries="task",
+    member_dimension="member", model_state_dimension="state",
+)]:
     """Linearize the Model along each Task member. The Objective output measures its quadratic loss change."""
     prepared = task.prepared
     assert prepared.executable.graph is model
@@ -145,7 +152,9 @@ def linearize_fixed_points(
     task: Annotated[SampledTask[PreparedTrialExecution], TaskPort(label="Task", seed_input="roots")],
     roots: Annotated[Dataset, _ROOTS_INPUT],
     params: LinearizeFixedPointsParameters,
-) -> Annotated[Dataset, DatasetOutput("linearisation", ROOT_LINEARIZATION, label="Linearization", carries="roots")]:
+) -> Annotated[Dataset, DatasetOutput(
+    "linearisation", ROOT_LINEARIZATION, label="Linearization", carries="roots", model_state_dimension="state",
+)]:
     """Linearize each candidate at the same inputs held by Fixed points."""
     prepared = task.prepared
     assert prepared.executable.graph is model
@@ -155,7 +164,7 @@ def linearize_fixed_points(
     samples = equilibrium_samples(prepared, transition, task.ids, task.trials, task.keys)
     result = linearize_equilibria(
         prepared, samples, transition, jnp.asarray(roots.data("fixed_points")), jnp.asarray(roots.data("finite")),
-        tuple(roots.data("state_component").tolist()), inputs=params.inputs, outputs=params.outputs, openings=params.openings,
+        tuple(roots.data(STATE_FIELD).tolist()), inputs=params.inputs, outputs=params.outputs, openings=params.openings,
     )
     return equilibrium_linearization_dataset(result)
 
@@ -174,7 +183,7 @@ def _product(port: DatasetPort, source: Dataset, values, *, new_coordinates=None
 
 @operation(settings=SpectrumParameters, label="Spectrum", numerical=_CPU)
 def spectrum(
-    linearisation: Annotated[Dataset, _LINEARIZATION_INPUT], params: SpectrumParameters,
+    linearisation: Annotated[Dataset, _SPECTRUM_INPUT], params: SpectrumParameters,
 ) -> Annotated[Dataset, DatasetOutput("spectrum", _SPECTRUM, label="Spectrum", carries="linearisation")]:
     """Find the discrete transition's eigenvalues in order of decreasing modulus."""
     matrix = np.asarray(linearisation.data("A"))
@@ -184,11 +193,7 @@ def spectrum(
         raise ValueError("Spectrum requires real state transitions.")
     finite = np.isfinite(matrix).all(axis=(-2, -1))
     if params.states:
-        selected = set(params.states)
-        layout = linearisation.descriptor.attrs.get("state_layout", ())
-        if unknown := selected - {part["key"] for part in layout}:
-            raise ValueError(f"Unknown Model states: {', '.join(sorted(unknown))}.")
-        indices = [index for part in layout if part["key"] in selected for index in range(part["start"], part["stop"])]
+        indices = list(state_component_indices(linearisation.data(STATE_FIELD).tolist(), params.states))
         matrix = matrix[..., indices, :][..., indices]
     eigenvalues = np.asarray(eig(
         jnp.asarray(np.where(finite[..., None, None], matrix, 0), dtype=jnp.float64),

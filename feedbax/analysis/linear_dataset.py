@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import asdict
 from typing import TYPE_CHECKING
 
 import numpy as np
 
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.operation import DatasetPort
+from feedbax.contracts.retained_state import STATE_FIELD, state_field_descriptor
 from feedbax.dataset import Dataset, Variable
+from feedbax.runtime.raw_state import step_state_components
 
 if TYPE_CHECKING:
     from feedbax.linear import Linearization
@@ -37,7 +38,7 @@ def _port(axes: tuple[str, ...], *, optional: bool = False) -> DatasetPort:
         schema_ids=("feedbax.analysis.linearization.v1",),
         optional_dimensions=axes if optional else (),
         variables={key: field.model_copy(update={"dims": (*axes, *field.dims)}) for key, field in _MATRICES.items()},
-        coordinates={"input": INPUT, "output": _OUTPUT} | ({"step": STEP} if "step" in axes else {}),
+        coordinates={"input": INPUT, "output": _OUTPUT, STATE_FIELD: state_field_descriptor("state")} | ({"step": STEP} if "step" in axes else {}),
     )
 
 
@@ -50,15 +51,15 @@ def _dataset(result: Linearization, port: DatasetPort, values, coordinates) -> D
     coords = {
         "input": Variable.from_field(np.asarray(result.input_coordinates, dtype=str), INPUT, ("input",)),
         "output": Variable.from_field(np.asarray(result.output_coordinates, dtype=str), _OUTPUT, ("output",)),
+        STATE_FIELD: Variable.from_field(
+            np.asarray(step_state_components(result.layout), dtype=str), state_field_descriptor("state"), ("state",),
+        ),
         **coordinates,
     }
     return Dataset.from_arrays(
         {name: Variable.from_field(values[name], field, field.dims) for name, field in port.variables.items()},
         coords=coords,
-        attrs={
-            "step_seconds": result.dt,
-            "state_layout": [{**asdict(slot), "shape": list(slot.shape)} for slot in result.layout],
-        },
+        attrs={"step_seconds": result.dt},
         schema_id=port.schema_ids[0],
     )
 

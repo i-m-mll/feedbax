@@ -41,7 +41,7 @@ from feedbax.contracts.figure_document import (
 from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, replica_coordinate
 from feedbax.contracts.member_stack import MEMBER, labelled_members, stack_layout
 from feedbax.contracts.operation import (
-    DatasetInputPort, DatasetOutputPort, DatasetPort, ModelPort, WholeDimensions, carried_coordinates,
+    CoordinateValues, DatasetInputPort, DatasetOutputPort, DatasetPort, ModelPort, WholeDimensions, carried_coordinates,
     common_coordinate_value_labels, operation_input_port, require_dataset_fields, require_dataset_port,
     with_coordinate_value_labels,
 )
@@ -67,6 +67,7 @@ from feedbax.contracts.request_specs import (
     SynthesisRequestSpec,
 )
 from feedbax.contracts.rollout import ROLLOUT_TYPE, RolloutParameters, authored_variation
+from feedbax.contracts.retained_state import STATE_FIELD, state_component_indices
 from feedbax.contracts.rollout_dataset import common_rollout_port
 from feedbax.planner.trial_names import TrialValueNames
 from feedbax.contracts.table_document import TABLE_ROLE, TableBindingError, TableDocument, TablePort, validate_table_bindings
@@ -152,6 +153,8 @@ class _ElementIssue(ValueError):
 
 type _Entries = tuple[SweepInputMember, ...]
 type _TaskTrialFields = Callable[[str, PlannedInput, PlannedInput, str], tuple[dict[str, FieldDescriptor], TrialValueNames]]
+type _ModelStateField = Callable[[str, PlannedInput, PlannedInput, str], tuple[FieldDescriptor, dict[str, str]]]
+type ModelSelectorChoices = dict[str, dict[str, tuple[tuple[JsonValue, str], ...]]]
 
 
 def _fields(entries: _Entries, path: str) -> dict[str, FieldDescriptor]:
@@ -249,6 +252,7 @@ class _Lowerer:
         operations: OperationRegistry,
         figure_templates: FigureTemplateRegistry | None,
         task_trial_fields: _TaskTrialFields,
+        model_state_field: _ModelStateField,
         objective_bound: bool,
     ):
         self.key = key
@@ -265,6 +269,8 @@ class _Lowerer:
         self.objective_bound = objective_bound
         self.objective_required = False
         self.task_trial_fields = task_trial_fields
+        self.model_state_field = model_state_field
+        self.model_selector_choices: ModelSelectorChoices = {}
         self.elements: dict[str, list[PlannedElement]] = {}
         self.figures: dict[str, FigureDocument] = {}
         self.encoded: list[EncodedRequest] = []
@@ -636,18 +642,14 @@ class _Lowerer:
         return combinations
 
     def _operation_ports(
-        self, registered: RegisteredOperation, inputs: Mapping[str, tuple[PlannedInput, ...]],
+        self, name: str, registered: RegisteredOperation, inputs: Mapping[str, tuple[PlannedInput, ...]],
         schemas: Mapping[str, DatasetPort], sources: Mapping[str, DatasetSource], params: BaseModel,
         entries: Mapping[str, _Entries],
     ) -> dict[str, DatasetPort]:
         definition = registered.definition
-        model = next((
-            inputs[role][0] for role, expected in definition.inputs.items() if isinstance(expected, ModelPort)
-        ), None)
-        replica = next((
-            replica_coordinate(inputs[role][0].model_replicas)
-            for role, expected in definition.inputs.items() if isinstance(expected, ModelPort)
-        ), None)
+        model_role = next((role for role, port in definition.inputs.items() if isinstance(port, ModelPort)), None)
+        model = inputs[model_role][0] if model_role is not None else None
+        replica = replica_coordinate(model.model_replicas) if model is not None else None
         fitted_inputs = {}
         for role, actual in schemas.items():
             expected = definition.inputs[role]
@@ -704,6 +706,31 @@ class _Lowerer:
                     dimension = coordinates[port.member_dimension]
                     coordinates[port.member_dimension] = dimension.model_copy(update={"inline_values": members.inline_values})
                 fitted = with_coordinate_value_labels(fitted.model_copy(update={"coordinates": coordinates}), names)
+            if port.model_state_dimension is not None:
+                assert model_role is not None and model is not None and registered.prepared_task is not None
+                model_source = sources[model_role]
+                assert isinstance(model_source, StepInput)
+                task_role, _ = registered.prepared_task
+                try:
+                    coordinate, labels = self.model_state_field(
+                        model_source.input, inputs[task_role][0], model, port.model_state_dimension,
+                    )
+                except (KeyError, ValueError) as error:
+                    raise _ElementIssue(f"inputs.{model_role}", str(error)) from error
+                model_port = definition.inputs[model_role]
+                assert isinstance(model_port, ModelPort) and coordinate.inline_values is not None
+                for setting, kind in model_port.selectors.items():
+                    if kind != "model_states":
+                        continue
+                    self.model_selector_choices.setdefault(name, {})[setting] = tuple(labels.items())
+                    try:
+                        state_component_indices(coordinate.inline_values, getattr(params, setting))
+                    except ValueError as error:
+                        raise _ElementIssue(f"params.{setting}", str(error)) from error
+                fitted = with_coordinate_value_labels(
+                    fitted.model_copy(update={"coordinates": fitted.coordinates | {STATE_FIELD: coordinate}}),
+                    {STATE_FIELD: labels},
+                )
             outputs[role] = fitted.with_replicate_axis(replica) if replica is not None else fitted
         return outputs
 
@@ -745,6 +772,16 @@ class _Lowerer:
                             require_dataset_fields(fitted.variables, {getattr(params, parameter): requirement})
                 except ValueError as error:
                     raise _ElementIssue(wire_path, str(error)) from error
+                for setting, selector in expected.selectors.items():
+                    if not isinstance(selector, CoordinateValues) or not (selected := getattr(params, setting)):
+                        continue
+                    field = fitted.coordinates.get(selector.coordinate)
+                    if field is None or field.inline_values is None:
+                        raise _ElementIssue(f"params.{setting}", "The input does not declare these coordinate members.")
+                    try:
+                        state_component_indices(field.inline_values, selected)
+                    except ValueError as error:
+                        raise _ElementIssue(f"params.{setting}", str(error)) from error
             if requires_objective:
                 if objective := self.step_inputs.get("objective"):
                     inputs["objective"] = objective
@@ -757,7 +794,7 @@ class _Lowerer:
                     if not any(problem.path == "inputs.objective" for problem in self.problems):
                         self.problem("inputs.objective", "Choose an Objective document.", code=ResolutionCode.BAD_REFERENCE)
                     return
-            outputs = self._operation_ports(registered.value, inputs, schemas, element.inputs, params, entries)
+            outputs = self._operation_ports(name, registered.value, inputs, schemas, element.inputs, params, entries)
             carries_stack = registered.value.output_resolver is None or any(MEMBER in port.coordinates for port in outputs.values())
             ports = {role: port for role, port in definition.inputs.items() if isinstance(port, DatasetInputPort)}
             groups = {
@@ -911,13 +948,14 @@ def lower_analyze(
     figure_templates: FigureTemplateRegistry | None = None,
     objective_bound: bool = False,
     task_trial_fields: _TaskTrialFields,
+    model_state_field: _ModelStateField,
 ) -> tuple[
     dict[ElementKey, PlannedElement], list[EncodedRequest], list[ProjectDiagnostic], dict[str, FigureDocument],
-    dict[str, DatasetPort], dict[str, dict[str, DatasetPort]], bool,
+    dict[str, DatasetPort], dict[str, dict[str, DatasetPort]], bool, ModelSelectorChoices,
 ]:
     lower = _Lowerer(
         key, document_ids, document_pointers, documents, step_inputs, datasets, upstream, operations,
-        figure_templates, task_trial_fields, objective_bound,
+        figure_templates, task_trial_fields, model_state_field, objective_bound,
     )
     lower.problems.extend(document_problems)
     try:
@@ -932,7 +970,7 @@ def lower_analyze(
                 else None
             )
             lower.problem(failure.path("payload"), failure.message, element)
-        return lower.planned, lower.encoded, lower.problems, lower.figures, {}, {}, False
+        return lower.planned, lower.encoded, lower.problems, lower.figures, {}, {}, False, {}
 
     lower.declarations = document.inputs
     lower.element_names = {
@@ -985,4 +1023,7 @@ def lower_analyze(
         else:
             lower.figure_view(name, element)
     inputs, outputs = lower.dataset_ports()
-    return lower.planned, lower.encoded, lower.problems, lower.figures, inputs, outputs, lower.objective_required
+    return (
+        lower.planned, lower.encoded, lower.problems, lower.figures, inputs, outputs,
+        lower.objective_required, lower.model_selector_choices,
+    )
