@@ -126,9 +126,11 @@ function typedValue(text: string): string | number | boolean {
 function encodingLabel(encoding: Encoding, fields: RoleFields) {
   const variable = variableOf(encoding);
   const base = fields[variable]?.label ?? variable;
-  const select = Object.entries(selectOf(encoding)).map(([dim, value]) =>
-    `${fields[dim]?.label ?? dim} ${value !== null && typeof value === 'object' ? value.index
-      : fields[dim]?.values?.find((offered) => offered.value === value)?.label ?? String(value)}`);
+  const select = Object.entries(selectOf(encoding)).map(([dim, value]) => {
+    const named = fields[dim]?.values?.find((offered) => offered.value === value);
+    return named ? `${fields[dim].label ?? dim} ${named.label}`
+      : `${dim} ${value !== null && typeof value === 'object' ? value.index : String(value)}`;
+  });
   return [base, ...select].join(' · ');
 }
 
@@ -355,13 +357,13 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
     return free.map((dim) => {
       const selected = selectOf(value)[dim];
       const { label, values } = offered[dim];
-      const named = { id: `${id}.${dim}`, label: studioParameterLabel(studioName(id), label ?? dim) };
+      const named = (name: string) => ({ id: `${id}.${dim}`, label: studioParameterLabel(studioName(id), name) });
       if (values) {
-        return field(named, valueChoice(values), selected ?? none(), (entered) =>
+        return field(named(label ?? dim), valueChoice(values), selected ?? none(), (entered) =>
           replaced(set(selecting(value, dim, entered === none() ? undefined : entered as Selection))));
       }
       const shown = selected !== null && typeof selected === 'object' ? selected.index : selected;
-      return field(named,
+      return field(named(dim),
         { kind: 'string' }, shown ?? undefined, (entered) => {
           const typed = String(entered).trim();
           return replaced(set(selecting(value, dim, typed ? typedValue(typed) : undefined)));
