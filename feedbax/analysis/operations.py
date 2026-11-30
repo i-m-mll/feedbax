@@ -15,7 +15,7 @@ from feedbax.contracts.base import ValidationFailure
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.operation import (
     CoordinateValues, DatasetInputPort, DatasetOutputPort, DatasetPort, JaxOperation, ModelPort, ObjectiveWhen, OperationDefinition,
-    OperationInputPort, TaskPort, WholeDimensions,
+    OperationInputPort, TaskPort, WholeDimensions, with_coordinate_value_labels,
 )
 from feedbax.contracts.retained_state import STATE_FIELD
 from feedbax.dataset import Dataset
@@ -152,10 +152,12 @@ class RegisteredOperation:
             _restricted_output(inputs[output.carries], resolved)
         elif resolved.schema_ids != output.schema_ids or resolved.variables.keys() != output.variables.keys():
             raise TypeError("resolved output must keep the operation's declared schema and variable names")
-        return output.model_copy(update={
+        fitted = output.model_copy(update={
             "schema_ids": resolved.schema_ids, "variables": resolved.variables, "coordinates": resolved.coordinates,
             "optional_dimensions": resolved.optional_dimensions, "singleton_dimensions": resolved.singleton_dimensions,
         })
+        source = inputs.get(output.carries)
+        return with_coordinate_value_labels(fitted, source.value_labels) if source is not None else fitted
 
 
 def _port_annotation(annotation: object) -> tuple[object, object]:
