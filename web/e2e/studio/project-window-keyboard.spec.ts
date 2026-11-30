@@ -10,6 +10,7 @@ import { expectVisibleFocus, scanStudio } from './fixtures/studioAccessibility';
 import { outlineRow } from './fixtures/controls';
 import { sharedModelUsers, thirdModel } from './fixtures/seeds/projectWindowKeyboard';
 import { documentKeys, mappedStep, payloadOf, stepDocuments, stepKeys, submittedFor } from './fixtures/stored';
+import { metricPlot } from './fixtures/metricPlot';
 
 /** A Task payload without its links, as a new step seeds it. */
 const unlinked = ({ links: _links, ...rest }: StoredTaskDocument) => rest;
@@ -168,7 +169,7 @@ test('authors, checkpoint-resumes and evaluates a subset from one fresh managed 
   const [initial] = await submit([selected.key], swept.revision);
   await expect(runs.getByRole('button', { name: 'Open Run', exact: true })).toBeEnabled();
   await palette(page, 'openRun', 'Open Run');
-  const loss = results.getByRole('img', { name: 'Metric train_loss', exact: true });
+  const loss = metricPlot(results, 'train_loss').getByRole('img');
   await expect(loss.locator(`path[data-attempt="${initial.job_id}"]`)).toBeAttached({ timeout: jobTimeout });
   const stopping = post(page, '/api/jobs/stop');
   await page.keyboard.press('Meta+Period');
@@ -618,7 +619,7 @@ test('the keyboard authors, runs and stops a strict checkpoint continuation and 
   await palette(page, 'openRun', 'Open Run');
   const results = page.getByRole('tabpanel', { name: 'Results', exact: true });
   await expect(results).toBeFocused();
-  await expect(results.getByRole('img', { name: 'Metric train_loss', exact: true }).locator(`path[data-attempt="${job}"]`)).toBeAttached({ timeout: jobTimeout });
+  await expect(metricPlot(results, 'train_loss').getByRole('img').locator(`path[data-attempt="${job}"]`)).toBeAttached({ timeout: jobTimeout });
   const stopped = post(page, '/api/jobs/stop');
   await page.keyboard.press('Meta+Period');
   const stop = await stopped;
@@ -630,11 +631,11 @@ test('the keyboard authors, runs and stops a strict checkpoint continuation and 
   await expect(table.getByText('Not run', { exact: true })).toBeVisible();
   await page.keyboard.press('Meta+7');
   await expect(results).toBeFocused();
-  await expect(results.getByRole('img', { name: 'Metric train_loss', exact: true })).toBeVisible();
+  await expect(metricPlot(results, 'train_loss').getByRole('img')).toBeVisible();
   await page.keyboard.press('Escape');
-  await expect(results.getByRole('img', { name: 'Metric train_loss', exact: true })).toBeHidden();
+  await expect(metricPlot(results, 'train_loss').getByRole('img')).toBeHidden();
   await page.keyboard.press('Meta+BracketLeft');
-  await expect(results.getByRole('img', { name: 'Metric train_loss', exact: true })).toBeVisible();
+  await expect(metricPlot(results, 'train_loss').getByRole('img')).toBeVisible();
 
   const saved = await (await request.get(projectPath)).json() as StudioProjectDocument['snapshot'];
   const observed = await (await request.get(`${runsPath}?revision=${saved.revision}`)).json() as StudioSavedTrainRuns;

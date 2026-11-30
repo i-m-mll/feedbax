@@ -1,11 +1,14 @@
 import { useState, type CSSProperties, type PointerEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { appTip } from '@window-shell/browser/tooltip';
-import { z } from 'zod';
-import type { StudioActivityJob, StudioJobEvent, StudioTrainMetricHistory, TrainMetricValue } from '@/generated/studioContracts';
+import {
+  StudioTrainMetricIntervalSchema,
+  type StudioActivityJob, type StudioJobEvent, type StudioTrainMetricHistory, type StudioTrainMetricReading,
+  type TrainMetricValue,
+} from '@/generated/studioContracts';
 import { useElementSize } from '@/hooks/useElementSize';
 import type { ObjectiveTrack } from './heldOutObjective';
-import { PlotTrack, formatMetric, trackMarkRadius } from './studioPlot';
+import { PlotTrack, formatMetric, metricTickFormat, trackMarkRadius } from './studioPlot';
 import { studioAccessibleName, studioFormat, studioMetricSample, studioName, studioReason } from './studioVocabulary';
 
 type Attempt = Pick<StudioActivityJob, 'job_id' | 'continues'>;
@@ -28,17 +31,15 @@ export type MetricObservation = {
   elements: (MetricReading | null)[];
 };
 
-/** Everything one metric reported, in the order the run reported it. A metric is its path of keys in the method's metric tree. */
-export type MetricHistory = { path: readonly string[]; vector: boolean; points: MetricObservation[] };
+/**
+ * Everything one metric reported, in the order the run reported it. A metric is its path of keys in the method's metric
+ * tree, shown by the label the Service gives it.
+ */
+export type MetricHistory = { path: readonly string[]; label: string; vector: boolean; points: MetricObservation[] };
 
 /** An injective text for a metric path, to key histories and plots by. */
 export function metricKey(path: readonly string[]) {
   return JSON.stringify(path);
-}
-
-/** A metric path as it is shown. Two paths may show alike; nothing looks a metric up by this text. */
-export function metricName(path: readonly string[]) {
-  return path.join('.');
 }
 
 export type MetricStage = {
@@ -55,30 +56,20 @@ export type MetricSeries = {
   stages: MetricStage[];
 };
 
-const reductionSchema = z.object({
-  count: z.number().int().positive(),
-  mean: z.number().finite(),
-  min: z.number().finite(),
-  max: z.number().finite(),
-  last: z.number().finite(),
-});
-const intervalSchema = z.object({
-  start_exclusive: z.number().int().nonnegative(),
-  end_inclusive: z.number().int().positive(),
-  metrics: z.record(z.unknown()),
-});
+type Reading = { path: readonly string[]; label: string; vector: boolean; elements: (MetricReading | null)[] };
+type Reduction = Extract<StudioTrainMetricReading['reduction'], { mean: number }>;
 
-type Reading = { path: readonly string[]; vector: boolean; elements: (MetricReading | null)[] };
-
-function reducedReading(value: unknown): MetricReading | null {
-  const reduction = reductionSchema.safeParse(value);
-  if (!reduction.success) return null;
-  const { mean, last, count, min, max } = reduction.data;
+function reducedReading(reduction: Reduction | null): MetricReading | null {
+  if (!reduction) return null;
+  const { mean, last, count, min, max } = reduction;
   return { value: mean, last, interval: { count, min, max } };
 }
 
-function rawReading(value: unknown): MetricReading | null {
-  return typeof value === 'number' && Number.isFinite(value) ? { value, last: value } : null;
+/** The readings of a progress event's interval, a vector's per element. */
+function intervalReadings(series: readonly StudioTrainMetricReading[]): Reading[] {
+  return series.map(({ path, label, reduction }) => Array.isArray(reduction)
+    ? { path, label, vector: true, elements: reduction.map(reducedReading) }
+    : { path, label, vector: false, elements: [reducedReading(reduction)] });
 }
 
 /** The leaves of a metric entry in order, a number for a scalar. */
@@ -96,10 +87,10 @@ export function retainedObservations({ start_exclusive, ends, metrics }: StudioT
     const last = index === ends.length - 1;
     return {
       start, end,
-      readings: metrics.map(({ path, mean, min, max, final }): Reading => {
+      readings: metrics.map(({ path, label, mean, min, max, final }): Reading => {
         const [means, mins, maxes, finals] = [mean[index], min[index], max[index], final].map(elementsOf);
         return {
-          path,
+          path, label,
           vector: Array.isArray(final),
           elements: means.map((value, element) => {
             const [low, high, at] = [mins[element], maxes[element], finals[element]];
@@ -112,21 +103,6 @@ export function retainedObservations({ start_exclusive, ends, metrics }: StudioT
         };
       }),
     };
-  });
-}
-
-/** The metrics of one event, a mapping's entries by their path, a list read as a vector of its numbers. */
-function metricReadings(metrics: unknown, leaf: (value: unknown) => MetricReading | null, prefix: readonly string[] = []): Reading[] {
-  if (!metrics || typeof metrics !== 'object' || Array.isArray(metrics)) return [];
-  return Object.entries(metrics).flatMap(([key, value]): Reading[] => {
-    const path = [...prefix, key];
-    const scalar = leaf(value);
-    if (scalar) return [{ path, vector: false, elements: [scalar] }];
-    if (Array.isArray(value)) {
-      const elements = (value as unknown[]).flat(Infinity).map(leaf);
-      return elements.some(Boolean) ? [{ path, vector: true, elements }] : [];
-    }
-    return metricReadings(value, leaf, path);
   });
 }
 
@@ -165,14 +141,14 @@ export function studioRunHistory(
     previous = root.continues;
   }
 
-  const histories = new Map<string, { path: readonly string[]; vector: boolean; points: Map<number, MetricObservation> }>();
+  const histories = new Map<string, Omit<MetricHistory, 'points'> & { points: Map<number, MetricObservation> }>();
   const log: string[] = [];
   let trajectory: StudioJobEvent | undefined;
   const depth = (id: string) => lineageDepth.get(id) ?? Infinity;
   const record = (end: number, jobId: string, start: number | undefined, readings: Reading[]) => {
-    for (const { path, vector, elements } of readings) {
+    for (const { path, label, vector, elements } of readings) {
       const key = metricKey(path);
-      const history = histories.get(key) ?? { path, vector, points: new Map() };
+      const history = histories.get(key) ?? { path, label, vector, points: new Map() };
       histories.set(key, history);
       const existing = history.points.get(end);
       if (!existing || depth(jobId) <= depth(existing.jobId)) history.points.set(end, { end, jobId, start, elements });
@@ -187,11 +163,9 @@ export function studioRunHistory(
       if (typeof completed !== 'number' || completed === startByAttempt.get(event.job_id) || completed > cutoff) {
         continue;
       }
-      const interval = intervalSchema.safeParse(event.data.metric_interval);
+      const interval = StudioTrainMetricIntervalSchema.safeParse(event.data.metric_interval);
       if (interval.success && interval.data.end_inclusive === completed) {
-        record(completed, event.job_id, interval.data.start_exclusive, metricReadings(interval.data.metrics, reducedReading));
-      } else {
-        record(completed, event.job_id, undefined, metricReadings(event.data.metrics, rawReading));
+        record(completed, event.job_id, interval.data.start_exclusive, intervalReadings(interval.data.series));
       }
     } else if (event.kind === 'log' && typeof event.data.line === 'string') {
       log.push(event.data.line);
@@ -208,8 +182,8 @@ export function studioRunHistory(
     }
   }
   return {
-    metrics: [...histories.values()].map(({ path, vector, points }): MetricHistory => ({
-      path, vector, points: [...points.values()].sort((first, second) => first.end - second.end),
+    metrics: [...histories.values()].map(({ points, ...metric }): MetricHistory => ({
+      ...metric, points: [...points.values()].sort((first, second) => first.end - second.end),
     })),
     stageStart: root.continues ? undefined : startByAttempt.get(root.job_id),
     attemptStarts,
@@ -233,14 +207,14 @@ type PlotSample = {
 };
 type PlotLine = { element?: number; samples: PlotSample[] };
 
-/** One plot per metric the series report, in the order they report them, and one of the held-out objectives. */
+/** One plot per metric the series report, in the order the Service gives them, and one of the held-out objectives. */
 export function MetricPlots({ series, objectives = [] }: { series: MetricSeries[]; objectives?: ObjectiveTrack[] }) {
-  const histories = new Map<string, { path: readonly string[]; vector: boolean }>();
+  const histories = new Map<string, { label: string; vector: boolean }>();
   for (const { stages } of series) {
     for (const { metrics } of stages) {
-      for (const { path, vector } of metrics) {
+      for (const { path, label, vector } of metrics) {
         const key = metricKey(path);
-        histories.set(key, { path, vector: histories.get(key)?.vector || vector });
+        histories.set(key, { label, vector: histories.get(key)?.vector || vector });
       }
     }
   }
@@ -255,8 +229,8 @@ export function MetricPlots({ series, objectives = [] }: { series: MetricSeries[
   }));
   return (
     <div className="min-w-0 space-y-3">
-      {plots.map(([key, { path, vector }]) => (
-        <MetricPlot key={key} metric={metricName(path)} vector={vector}
+      {plots.map(([key, { label, vector }]) => (
+        <MetricPlot key={key} metricKey={key} metric={label} vector={vector}
           objectives={[]} series={stagesOf(key)} />
       ))}
       {objectives.length > 0 && <MetricPlot
@@ -303,8 +277,9 @@ function plotLines(samples: (Omit<PlotSample, 'reading' | 'band'> & { elements: 
   }));
 }
 
-function MetricPlot({ metric, vector, series, objectives }: {
-  /** The metric plotted; none for the held-out objectives' plot. */
+function MetricPlot({ metricKey, metric, vector, series, objectives }: {
+  /** The key and label of the metric plotted; none for the held-out objectives' plot. */
+  metricKey?: string;
   metric?: string;
   vector: boolean;
   series: { result?: MetricSeries['result']; stages: { stage: PlotStage; points: MetricObservation[] }[] }[];
@@ -358,6 +333,7 @@ function MetricPlot({ metric, vector, series, objectives }: {
     : (top + bottom) / 2;
   const yTicks = !hasPoints ? [] : span > 0
     ? [minValue, log ? 10 ** (low + span / 2) : minValue + span / 2, maxValue] : [minValue];
+  const yTick = metricTickFormat(yTicks);
   const xTicks = [...new Set([0, Math.round(endUpdate / 3), Math.round(endUpdate * 2 / 3), endUpdate])];
   const color = (element: number | undefined) => element === undefined
     ? { className: 'text-shell-foreground' } : { className: 'studio-hue', style: elementHue(element) };
@@ -371,7 +347,8 @@ function MetricPlot({ metric, vector, series, objectives }: {
     };
   };
   return (
-    <section ref={ref} aria-label={metric === undefined ? studioName('heldOutObjective') : studioAccessibleName('metric', metric)} className="min-w-0 space-y-1">
+    <section ref={ref} data-metric={metricKey}
+      aria-label={metric === undefined ? studioName('heldOutObjective') : studioAccessibleName('metric', metric)} className="min-w-0 space-y-1">
       <div className="flex justify-between gap-2 text-xs font-medium">
         <h4>{metric ?? studioName('heldOutObjective')}</h4>
         {latest?.reading.last !== undefined && !primary?.result && (
@@ -392,7 +369,7 @@ function MetricPlot({ metric, vector, series, objectives }: {
           {yTicks.map((value) => (
             <g key={value}>
               <line x1={left} x2={right} y1={y(value)} y2={y(value)} className="stroke-shell-divider" />
-              <text x={left - 6} y={y(value)} dominantBaseline="middle" textAnchor="end">{formatMetric(value)}</text>
+              <text x={left - 6} y={y(value)} dominantBaseline="middle" textAnchor="end">{yTick(value)}</text>
             </g>
           ))}
           {hasPoints && <line x1={left} x2={right} y1={bottom} y2={bottom} className="stroke-shell-divider" />}

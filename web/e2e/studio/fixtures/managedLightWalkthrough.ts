@@ -8,6 +8,7 @@ import { activate, activateMenuItem, chooseOutlineRow, chooseStepKind, createdFi
 import { applyTo, outlineRow, pick } from './controls';
 import { mapName } from './members';
 import { baseOf, differencesOf, documentKeys, storedStep, submittedFor, trainField } from './stored';
+import { metricPlot } from './metricPlot';
 
 type Walkthrough = {
   page: Page;
@@ -279,7 +280,7 @@ export async function verifyWalkthroughSuccessors(context: Walkthrough, pairedSt
       await openView(page, 'results');
     }
     const results = page.locator('[data-slot="secondary"]').getByRole('region', { name: 'Results', exact: true }).last();
-    await expect(results.getByRole('img', { name: 'Metric train_loss', exact: true }).locator('polyline')).toHaveCount(1);
+    await expect(metricPlot(results, 'train_loss').getByRole('img').locator('polyline')).toHaveCount(1);
     await expect(results.getByRole('list', { name: 'Train steps' }).getByRole('listitem')).toHaveText([
       `${await mapName(page, 'train')} 1–${sourceUpdates}`, `${await mapName(page, child)} ${sourceUpdates + 1}–${childUpdates}`,
     ]);

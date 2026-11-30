@@ -286,7 +286,7 @@ packages = ["remote_method_probe"]
 ''')
     original = '''import jax.numpy as jnp
 from pydantic import BaseModel
-from feedbax.training.methods import TrainingState, training_method
+from feedbax.training.methods import Metric, TrainingState, training_method
 
 class Settings(BaseModel):
     pass
@@ -294,7 +294,7 @@ class Settings(BaseModel):
 def init(settings, model, key):
     return TrainingState(model)
 
-@training_method(settings=Settings, init=init, metrics=("package_value",))
+@training_method(settings=Settings, init=init, metrics=(Metric("package_value", "Package value"),))
 def observe(state, ctx):
     return state, {"package_value": jnp.asarray(27.5)}
 '''

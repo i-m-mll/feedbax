@@ -1,4 +1,9 @@
-import { expect, type Locator } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
+
+/** The plot of the metric at `path` in its method's metric tree, found by the keys the method declares. */
+export function metricPlot(scope: Locator | Page, ...path: string[]) {
+  return scope.locator(`section[data-metric='${JSON.stringify(path)}']`);
+}
 
 /** The interval a metric plot marks under the pointer: its attempt, update, mean and the text the tooltip shows. */
 export type PointedInterval = { attempt: string; update: number; value: number; text: string };

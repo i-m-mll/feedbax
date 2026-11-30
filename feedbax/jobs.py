@@ -262,6 +262,8 @@ class PlanJobAttempt:
     provenance: AttemptProvenance | None = None
     metric_names: tuple[str, ...] = ()
     """The numeric summary metrics a successful Train attempt reports, which a lowest or highest term can rank by."""
+    metric_problem: str | None = None
+    """What a Train attempt's method reports and does not declare, which Studio does not chart."""
     request_id: RequestId | None = None
     revision: str | None = None
     trials: tuple[str, ...] = ()
@@ -488,6 +490,7 @@ class PlanJobReader:
                 train_request=store_success.request if collected_train and store_success is not None else None,
                 collected_evaluate=collected_evaluate, validity=validity, provenance=provenance,
                 metric_names=metric_names if receipt is not None else (),
+                metric_problem=(job.get("progress") or {}).get("metric_problem"),
                 request_id=request_id, revision=job["data"].get("revision"),
                 trials=result.trials if result is not None else (),
                 loaded_model=result.loaded_model if result is not None else None,
@@ -1095,6 +1098,7 @@ class JobService(PlanJobReader):
         self, *, project: str, job_id: str, intervals: int,
     ) -> TrainMetricIntervalHistory:
         """Read the retained metric product of one successful Train attempt."""
+        from feedbax.contracts.effective_success import read_success_request
         from feedbax.persistence.effective_success import SuccessView
         from feedbax.persistence.train_metric_intervals import metric_interval_history
         from feedbax.persistence.train_metrics import read_metric_prefix, train_metrics_ref
@@ -1125,7 +1129,11 @@ class JobService(PlanJobReader):
             history = read_metric_prefix(
                 store, train_metrics_ref(receipt), completed=clock.completed_updates, origin=clock.segment_start,
             )
-            return metric_interval_history(store, history, job_id=job_id, intervals=intervals)
+            spec = read_success_request(receipt.request, store.get_object).spec
+            if not isinstance(spec, DocumentTrainingRequestSpec):
+                raise ValueError("A Train receipt names a request that is not a Train.")
+            labels = self.registries.training_methods.resolve(spec.method).metric_labels(spec.trial_documents.objective)
+            return metric_interval_history(store, history, job_id=job_id, intervals=intervals, labels=labels)
         except (KeyError, OSError, TypeError, ValueError) as exc:
             raise JobConflict("The completed Train metric history is unreadable.") from exc
 

@@ -10,7 +10,7 @@ from pydantic import Field
 from feedbax.compiler.trainability import model_trainability
 from feedbax.contracts.base import StrictModel
 from feedbax.training.method_runtime import TrainingContext
-from feedbax.training.methods import TrainingMetrics, TrainingState, training_method
+from feedbax.training.methods import Metric, TermMetric, TrainingMetrics, TrainingState, training_method
 from feedbax.training.optimizers import DEFAULT_OPTIMIZER, OptimizerSpec, build_step_optimizer, optimizer_configuration
 
 if TYPE_CHECKING:
@@ -44,7 +44,10 @@ def _init_supervised(settings: StandardTrainingSettings, model: Graph, _key: Arr
 
 @training_method(
     settings=StandardTrainingSettings, init=_init_supervised, label="Supervised gradient",
-    metrics=("train_loss", "grad_norm"),
+    metrics=(
+        Metric("train_loss", "Train loss"), TermMetric("loss_terms", "Loss"),
+        Metric("grad_norm", "Gradient norm"), TermMetric("loss_term_coverage", "Coverage"),
+    ),
 )
 def supervised_gradient(
     state: TrainingState, ctx: TrainingContext[StandardTrainingSettings],
