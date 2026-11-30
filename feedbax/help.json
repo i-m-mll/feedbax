@@ -390,7 +390,10 @@
     "help": "Sinusoidal signal."
   },
   "feedbax.SpeedByTrial": {
-    "help": "One speed curve for each recorded trial of the selected checkpoint."
+    "help": "One speed curve for each trial at one checkpoint.",
+    "params": {
+      "checkpoint_index": "Checkpoint plotted, from zero."
+    }
   },
   "feedbax.Split": {
     "help": "Split a vector into multiple outputs by size."
@@ -450,7 +453,10 @@
     "help": "Reads velocity at a connection node."
   },
   "feedbax.VelocitySummary": {
-    "help": "Reach-aligned velocity profiles with a variation band for each condition."
+    "help": "Mean reach-aligned velocity with a spread band, for each condition.",
+    "params": {
+      "checkpoint_index": "Checkpoint plotted, from zero."
+    }
   },
   "feedbax.WorldFrame": {
     "help": "Fixed inertial frame for a planar multibody interior."
@@ -459,75 +465,149 @@
     "help": "Zero-order hold: sample input every N steps, hold between samples."
   },
   "feedbax.aligned_velocity": {
-    "help": "Project world velocity along and across the direction from reset to the selected target.",
+    "help": "Velocity along and across the line from each trial's start to its target.",
+    "inputs": {
+      "states": "An Evaluate's recorded states, with position, velocity and target."
+    },
+    "outputs": {
+      "velocity": "Velocity along and across the reach, in m/s."
+    },
     "params": {
-      "position": "Retained reset-inclusive world position variable.",
-      "target": "World target variable on the transition axis.",
-      "target_transition": "Reference target transition, zero-based. Use -1 for the final target.",
-      "velocity": "Retained reset-inclusive world velocity variable."
+      "position": "Recorded world position, in m.",
+      "target": "Target position on each transition, in m.",
+      "target_transition": "Transition whose target sets the reach direction, from zero; -1 is the last.",
+      "velocity": "Recorded world velocity, in m/s."
+    }
+  },
+  "feedbax.constant_parameters": {
+    "help": "Set every addressed parameter to one constant.",
+    "params": {
+      "value": "Value given to every addressed parameter."
     }
   },
   "feedbax.equinox.Linear": {
     "help": "Linear transformation layer."
   },
   "feedbax.fixed_points": {
-    "help": "Find equilibria of the Model's Step state with Task inputs and randomness held at one transition.",
+    "help": "States the Model's step leaves unchanged, with the Task's inputs held at one transition.",
+    "inputs": {
+      "task": "Task whose conditions give the held inputs and the starting states."
+    },
+    "outputs": {
+      "roots": "Candidate fixed points of each condition, with their residuals and which were accepted."
+    },
     "params": {
-      "loss_tolerance": "Maximum mean-square step residual.",
-      "max_updates": "Maximum optimizer updates per condition.",
-      "merge_tolerance": "Distance for merging duplicate roots.",
-      "seed": "Random seed for the Task conditions.",
-      "transition": "Zero-based Task transition whose inputs are held fixed."
+      "loss_tolerance": "Largest mean-square step residual accepted.",
+      "max_updates": "Most optimizer updates per condition.",
+      "merge_tolerance": "Distance within which two roots count as one.",
+      "seed": "Random seed for drawing the Task's conditions.",
+      "transition": "Transition whose inputs are held, from zero."
     }
   },
   "feedbax.hidden_state_pca": {
-    "help": "Fit one basis on a saved rollout and project every retained trial into the same axes.",
+    "help": "Fit one PCA basis to a recorded Model state and project every trial onto it.",
+    "inputs": {
+      "states": "One Evaluate's recorded states."
+    },
+    "outputs": {
+      "pca": "Basis, explained variance and each sample's component scores."
+    },
     "params": {
-      "n_components": "Number of principal components to retain.",
-      "state": "Address of the vector state field retained by Evaluate."
+      "centering": "Whether each unit's mean is subtracted before fitting.",
+      "n_components": "Number of components kept.",
+      "normalization": "Whether each unit is divided by its standard deviation before fitting.",
+      "state": "Model state vector recorded by Evaluate."
     }
   },
   "feedbax.induced_gain": {
-    "help": "Find the input that maximizes output energy over the selected trial steps from zero initial state.",
+    "help": "Largest ratio of output to input energy over the trial's steps, from zero state.",
+    "inputs": {
+      "linearisation": "One linearization, from Linearize."
+    },
+    "outputs": {
+      "gain": "Gain, worst-case input, iterations, residual and whether it converged."
+    },
     "params": {
-      "tolerance": "Relative normal-operator residual."
+      "max_iterations": "Most power iterations.",
+      "tolerance": "Relative residual at which the iteration stops."
     }
   },
   "feedbax.linearize": {
-    "help": "Linearize the Model along a nominal trial. The Objective output measures its quadratic loss change.",
+    "help": "Linear model of the Model's step along a nominal trial, between chosen signals.",
+    "inputs": {
+      "task": "Task supplying the nominal trial."
+    },
+    "outputs": {
+      "linearisation": "Matrices A, B, C and D at each step, with the nominal state and output."
+    },
     "params": {
-      "about": "Zero-based step to freeze. Omit for the entire trajectory.",
+      "about": "Step to freeze the linearization at, from zero; empty for every step.",
       "inputs": "Model signals to perturb.",
-      "openings": "Model wires whose driving value is set to zero.",
-      "outputs": "Model signals or the Objective to observe."
+      "openings": "Model wires cut, their driving value set to zero.",
+      "outputs": "Model signals to observe, or the Objective for its loss change."
     }
   },
+  "feedbax.lqg": {
+    "help": "Regulator and predictor gains for a linear Model with additive noise, from its Objective."
+  },
   "feedbax.peak_gain": {
-    "help": "Find the gain and input phasor at the peak frequency of a frozen or time-invariant Model.",
+    "help": "Peak frequency-response gain of a time-invariant linearization, and its worst input.",
+    "inputs": {
+      "linearisation": "One time-invariant linearization, from Linearize."
+    },
+    "outputs": {
+      "gain": "Gain and its upper bound, peak frequency in rad/step, worst input phasor and spectral radius."
+    },
     "params": {
-      "tolerance": "Relative width of the gain bracket."
+      "max_iterations": "Most bisection steps.",
+      "tolerance": "Relative width of the gain bracket at which bisection stops."
     }
   },
   "feedbax.summarize_peak_velocity": {
-    "help": "Summarize each trial's maximum velocity and the time of its first occurrence.",
+    "help": "Mean and spread over trials of each trial's peak velocity, and when it occurs.",
+    "inputs": {
+      "velocity": "Each trial's velocity along and across the reach."
+    },
+    "outputs": {
+      "summary": "Peak velocity mean, standard deviation, bounds and trial count, and the mean peak time."
+    },
     "params": {
-      "bounds_scale": "Number of standard deviations from the mean to each bound.",
-      "ddof": "Degrees of freedom deducted from trial count.",
-      "variable": "Reach-aligned velocity component to summarize over trials."
+      "bounds_scale": "Standard deviations from the mean to each bound.",
+      "ddof": "Degrees of freedom subtracted from the trial count in the standard deviation.",
+      "variable": "Velocity component: along or across the reach."
     }
   },
   "feedbax.summarize_velocity": {
-    "help": "Summarize one velocity component over trials at each checkpoint, condition, and sample.",
+    "help": "Mean and spread over trials of one velocity component, at each sample.",
+    "inputs": {
+      "velocity": "Each trial's velocity along and across the reach."
+    },
+    "outputs": {
+      "summary": "Mean, standard deviation, bounds and trial count at each sample."
+    },
     "params": {
-      "bounds_scale": "Number of standard deviations from the mean to each bound.",
-      "ddof": "Degrees of freedom deducted from trial count.",
-      "variable": "Reach-aligned velocity component to summarize over trials."
+      "bounds_scale": "Standard deviations from the mean to each bound.",
+      "ddof": "Degrees of freedom subtracted from the trial count in the standard deviation.",
+      "variable": "Velocity component: along or across the reach."
+    }
+  },
+  "feedbax.supervised_gradient": {
+    "help": "Gradient descent on the Objective's loss over trials drawn from the Task.",
+    "params": {
+      "grad_clip": "Limit on the global gradient norm; empty for none.",
+      "optimizer": "Optimizer and its learning rate schedule."
     }
   },
   "feedbax.trial_speed": {
-    "help": "Take the magnitude of each trial's recorded world velocity at each state sample.",
+    "help": "Each trial's speed at each sample: the magnitude of its world velocity.",
+    "inputs": {
+      "states": "An Evaluate's recorded states, with velocity."
+    },
+    "outputs": {
+      "speed": "Speed of each trial at each sample, in m/s."
+    },
     "params": {
-      "velocity": "Retained reset-inclusive world velocity variable."
+      "velocity": "Recorded world velocity, in m/s."
     }
   }
 }
