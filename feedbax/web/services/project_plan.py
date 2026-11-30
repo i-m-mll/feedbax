@@ -565,6 +565,10 @@ class ProjectPlanRead:
                     rule_metrics=sorted(rule_metrics[variant, step_id]),
                     editors=step_editors(
                         project.steps.get(step_id) if (project := plan.variant_projects.get(variant)) else None,
+                        objective_required=any(
+                            isinstance(row, PlannedAnalyzeRun) and row.objective_required
+                            for row in step_rows.get((variant, step_id), ())
+                        ),
                     ),
                 )
                 for (variant, step_id), step in plan.steps.items() if includes(variant)
@@ -720,8 +724,10 @@ def _own_field_axis(axis: Axis) -> bool:
     return bool(paths) and all(_own_field(path) for path in paths)
 
 
-def step_editors(step: Step | None) -> list[StudioStepEditor]:
-    """The Objective on every Evaluate, plus the editable trial rule and subject run selections."""
+def step_editors(step: Step | None, *, objective_required: bool = False) -> list[StudioStepEditor]:
+    """The editors offered for the authored step and its planned rows."""
+    if step is not None and step.kind == "analyze":
+        return ["objective"] if objective_required or step.inputs.get("objective") is not None else []
     if step is None or step.kind != "evaluate":
         return []
     editors: list[StudioStepEditor] = ["objective"]

@@ -3,7 +3,9 @@
 from collections.abc import Collection, Mapping
 from typing import Annotated, Literal
 
-from pydantic import Field, JsonValue
+from pydantic import BaseModel, Field, JsonValue
+
+from feedbax.contracts._request_codec import same_typed_value
 
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, replicate_axis_index
@@ -105,10 +107,18 @@ class ModelPort(StrictModel):
     kind: Literal["model"] = "model"
 
 
+class ObjectiveWhen(StrictModel):
+    """A validated setting that must equal or contain the given value to read the Objective."""
+
+    parameter: str = Field(min_length=1)
+    value: str | int | float | bool
+
+
 class TaskPort(StrictModel):
     label: str = Field(pattern=r"\S")
     kind: Literal["task"] = "task"
     task_key: str | None = None
+    objective: Literal["always"] | ObjectiveWhen | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 OperationInputPort = Annotated[DatasetInputPort | ModelPort | TaskPort, Field(discriminator="kind")]
@@ -142,6 +152,19 @@ class OperationDefinition(StrictModel):
     inputs: dict[str, OperationInputPort]
     outputs: dict[str, DatasetOutputPort]
     numerical: JaxOperation | None = None
+
+    @property
+    def objective_requirement(self) -> Literal["always"] | ObjectiveWhen | None:
+        return next((port.objective for port in self.inputs.values() if isinstance(port, TaskPort)), None)
+
+    def requires_objective(self, parameters: BaseModel) -> bool:
+        requirement = self.objective_requirement
+        if not isinstance(requirement, ObjectiveWhen):
+            return requirement == "always"
+        value = getattr(parameters, requirement.parameter)
+        values = value if isinstance(value, (list, tuple)) else (value,)
+        return any(same_typed_value(item, requirement.value) for item in values)
+
 
 def operation_input_port(actual: DatasetPort, expected: DatasetPort) -> DatasetPort:
     """The input visible to one invocation after any implicit replica mapping."""
