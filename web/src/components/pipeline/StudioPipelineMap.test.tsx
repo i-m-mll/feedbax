@@ -359,3 +359,25 @@ it('lights the lineage of every selected run, not only the last one clicked', ()
     expect(probes.getByRole('button', { name: mark(`probe ${value}`) }).getAttribute('data-map-focus')).toBe('downstream');
   }
 });
+
+it('selects a wire by the input it fills, draws it selected, and selects a wire no input stores as one', () => {
+  const run = (id: string): PlanRunView => ({ id, label: id, values: {}, status: 'not_run', state: 'not_run', results: [], onRun: 'submit' });
+  const reader: PlanStepView = { ...train, id: 'reader', kind: 'evaluate', sweeps: [], runs: [run('r')], statusCounts: {},
+    inputs: [{ id: 'subject', label: 'Subject', sourceStepId: train.id }] };
+  const after: PlanStepView = { ...reader, id: 'after', kind: 'analyze', runs: [run('a')], inputs: [] };
+  const view = mapWithState({ steps: [train, reader, after], edges: [
+    { from: { stepId: reader.id, runId: 'r' }, to: { stepId: after.id, runId: 'a' } },
+  ] });
+  const hits = [...view.container.querySelectorAll<SVGPathElement>('path[data-map-wire-hit]')];
+  expect(hits).toHaveLength(2);
+  const selectedEdges = () => [...view.container.querySelectorAll('path[data-map-selected]')];
+  expect(selectedEdges()).toHaveLength(0);
+  for (const hit of hits) fireEvent.click(hit);
+  expect(view.selectionChanged.mock.calls.map(([state]) => state)).toEqual(expect.arrayContaining([
+    { selection: null, focus: null, wire: { source: train.id, reader: reader.id, inputId: 'subject' } },
+    { selection: null, focus: null, wire: { source: reader.id, reader: after.id, inputId: null } },
+  ]));
+  expect(selectedEdges()).toHaveLength(1);
+  fireEvent.click(view.container.querySelector(`[data-map-step="${train.id}"] button[data-canvas-focus]`)!);
+  expect(selectedEdges()).toHaveLength(0);
+});

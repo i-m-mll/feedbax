@@ -656,7 +656,8 @@
     "takesField": "{value} takes fields of the data",
     "takesDistinct": "{value} takes distinct values",
     "takesIncreasingPair": "{value} takes a low and a high number",
-    "takesNumberFormat": "{value} takes a format such as .2f or .1%"
+    "takesNumberFormat": "{value} takes a format such as .2f or .1%",
+    "unselectedWire": "No input of {value} selects it"
   },
   "format": {
     "readOnly": "Read-only",
@@ -735,7 +736,8 @@
     "removeRuns": "Remove {count} runs?",
     "runCount": "{count} runs",
     "oneRun": "1 run",
-    "removedResultsRemain": "Existing results remain on disk but disappear from the project."
+    "removedResultsRemain": "Existing results remain on disk but disappear from the project.",
+    "wire": "{source} → {reader}"
   },
   "step": {
     "train": { "glyph": "flask" },
