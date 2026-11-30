@@ -45,6 +45,7 @@ from feedbax.contracts.studio_analyze import (
     StudioAnalyzeWire,
     StudioFigureColorScaleValues,
     StudioFigureLayerValues,
+    StudioFigurePanelValues,
     SourceVerdict,
 )
 from feedbax.contracts.studio_place import path_parts
@@ -151,17 +152,28 @@ def _figure_layer_values(figure: StoredFigureDocument) -> dict[str, StudioFigure
     return values
 
 
+def _figure_authoring_values(figure: StoredFigureDocument) -> StudioAnalyzeFigureValues:
+    scales = {}
+    counts = {"ordinal": 0, "continuous": 0}
+    for key, scale in figure.color_scales.items():
+        counts[scale.kind] += 1
+        name = (scale.title or "").strip() or f"{scale.kind.capitalize()} {counts[scale.kind]}"
+        scales[key] = StudioFigureColorScaleValues(name=name, legend=scale.legend, palette=scale.palette)
+    return StudioAnalyzeFigureValues(
+        layers=_figure_layer_values(figure),
+        color_scales=scales,
+        panels={
+            key: StudioFigurePanelValues(name=(panel.title or "").strip() or f"Row {panel.row}, column {panel.col}")
+            for key, panel in figure.layout.items()
+        },
+    )
+
+
 def _figure_values(analysis: AnalysisDocument | None) -> dict[str, StudioAnalyzeFigureValues]:
     if analysis is None:
         return {}
     return {
-        key: StudioAnalyzeFigureValues(
-            layers=_figure_layer_values(figure),
-            color_scales={
-                name: StudioFigureColorScaleValues(legend=scale.legend, palette=scale.palette)
-                for name, scale in figure.color_scales.items()
-            },
-        )
+        key: _figure_authoring_values(figure)
         for key, view in analysis.views.items()
         if isinstance(view, FigureElement) and isinstance(figure := view.figure, StoredFigureDocument)
     }

@@ -86,13 +86,19 @@ class StudioFigureLayerValues(StrictModel):
 
 
 class StudioFigureColorScaleValues(StrictModel):
+    name: NonemptyText
     legend: bool
     palette: ContinuousPalette | OrdinalPalette
+
+
+class StudioFigurePanelValues(StrictModel):
+    name: NonemptyText
 
 
 class StudioAnalyzeFigureValues(StrictModel):
     layers: dict[StoredMemberKey, StudioFigureLayerValues]
     color_scales: dict[Name, StudioFigureColorScaleValues]
+    panels: dict[StoredMemberKey, StudioFigurePanelValues]
 
 
 class StudioAnalyzeTableColumnValues(StrictModel):

@@ -5024,6 +5024,7 @@ export type StudioAnalyzeEdit = {
 export type StudioAnalyzeFigureValues = {
   "layers": Record<string, StudioFigureLayerValues>;
   "color_scales": Record<string, StudioFigureColorScaleValues>;
+  "panels": Record<string, StudioFigurePanelValues>;
 };
 
 export type StudioAnalyzeRemove = {
@@ -5423,6 +5424,7 @@ export type StudioFigureBindingProblem = {
 };
 
 export type StudioFigureColorScaleValues = {
+  "name": string;
   "legend": boolean;
   "palette": "viridis" | "cividis" | "plasma" | "turbo" | "category10" | "plotly" | "dark24";
 };
@@ -5430,6 +5432,10 @@ export type StudioFigureColorScaleValues = {
 export type StudioFigureLayerValues = {
   "name": string;
   "fill_alpha"?: number | null;
+};
+
+export type StudioFigurePanelValues = {
+  "name": string;
 };
 
 export type StudioFigurePort = {
@@ -15119,6 +15125,7 @@ export const StudioAnalyzeFigureValuesSchema: z.ZodType<StudioAnalyzeFigureValue
   z.object({
     "layers": z.record(StoredMemberKeySchema, StudioFigureLayerValuesSchema),
     "color_scales": z.record(NameSchema, StudioFigureColorScaleValuesSchema),
+    "panels": z.record(StoredMemberKeySchema, StudioFigurePanelValuesSchema),
   }).strict()
 ) as unknown as z.ZodType<StudioAnalyzeFigureValues>;
 
@@ -15646,6 +15653,7 @@ export const StudioFigureBindingProblemSchema: z.ZodType<StudioFigureBindingProb
 
 export const StudioFigureColorScaleValuesSchema: z.ZodType<StudioFigureColorScaleValues> = z.lazy(() =>
   z.object({
+    "name": z.string().min(1),
     "legend": z.boolean(),
     "palette": z.union([z.union([z.literal("viridis"), z.literal("cividis"), z.literal("plasma"), z.literal("turbo")]), z.union([z.literal("category10"), z.literal("plotly"), z.literal("dark24")])]),
   }).strict()
@@ -15657,6 +15665,12 @@ export const StudioFigureLayerValuesSchema: z.ZodType<StudioFigureLayerValues> =
     "fill_alpha": z.union([z.number().finite(), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioFigureLayerValues>;
+
+export const StudioFigurePanelValuesSchema: z.ZodType<StudioFigurePanelValues> = z.lazy(() =>
+  z.object({
+    "name": z.string().min(1),
+  }).strict()
+) as unknown as z.ZodType<StudioFigurePanelValues>;
 
 export const StudioFigurePortSchema: z.ZodType<StudioFigurePort> = z.lazy(() =>
   z.object({
