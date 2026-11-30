@@ -20,7 +20,7 @@ from feedbax.checkpoint_coordinates import MAX_CHECKPOINT_COORDINATE
 from feedbax.plugins.declarations import UnknownDeclaration, missing_declaration
 from feedbax.contracts import request_identity
 from feedbax.contracts._request_codec import same_typed_value
-from feedbax.contracts.analysis_document import AnalyzeDatasetInput, AnalyzeInput, AnalyzeModelInput, AnalyzeTaskInput
+from feedbax.contracts.analysis_document import AnalysisInputs, AnalyzeDatasetInput, AnalyzeInput, AnalyzeModelInput, AnalyzeTaskInput
 from feedbax.contracts.base import sha256_bytes, validation_failures
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import replica_coordinate
@@ -602,6 +602,7 @@ class PlannedAnalyzeRun(PlannedRow):
     """The resolved ports of this row's dataset inputs, including stack coordinates."""
     dataset_outputs: Mapping[str, Mapping[str, DatasetPort]]
     """Each operation's readable dataset products, with the labels of their stacked members."""
+    objective_required: bool = False
 
     def requests(self, name: str) -> tuple[PlannedElement, ...]:
         """The requests of the element ``name``, in plan order."""
@@ -965,7 +966,7 @@ _ROLES = {
     ),
 }
 _ANALYZE_TASK_ROLE = InputRole(required=True, gathers=False, producers=[], documents=["task"], checkpoint_sets=False)
-_EVALUATE_OBJECTIVE_ROLE = InputRole(
+_OBJECTIVE_ROLE = InputRole(
     required=False, gathers=False, producers=[], documents=["objective"], checkpoint_sets=False,
 )
 
@@ -984,7 +985,8 @@ def _analyze_role(name: str, declaration: AnalyzeInput) -> _Role | None:
 def step_input_roles() -> dict[str, dict[str, InputRole]]:
     """Each step kind's inputs by name, as the planner resolves them."""
     roles = {kind: {role.name: role.entry} for kind, role in _ROLES.items()}
-    roles["evaluate"]["objective"] = _EVALUATE_OBJECTIVE_ROLE
+    roles["evaluate"]["objective"] = _OBJECTIVE_ROLE
+    roles["analyze"] = {"objective": _OBJECTIVE_ROLE}
     return roles
 
 
@@ -995,7 +997,7 @@ def analyze_input_roles() -> dict[str, InputRole]:
         role = _analyze_role(kind, _ANALYZE_INPUT.validate_python({"kind": kind}))
         roles[kind] = role.entry if role is not None else _ANALYZE_TASK_ROLE
     return roles
-_ANALYZE_INPUTS = TypeAdapter(dict[ProjectName, AnalyzeInput])
+_ANALYZE_INPUTS = TypeAdapter(AnalysisInputs)
 _ANALYZE_INPUT: TypeAdapter[AnalyzeInput] = TypeAdapter(AnalyzeInput)
 DOCUMENTS: TypeAdapter[dict[str, Document]] = TypeAdapter(dict[str, Document])
 
@@ -4994,13 +4996,23 @@ class _Compiler:
         try:
             authored = template.bind(self.variants[variant]).authored_payload()
             declarations = _ANALYZE_INPUTS.validate_python(authored.get("inputs", {}))
+        except ValidationError as error:
+            for failure in validation_failures(error):
+                location = tuple(part for part in failure.loc if part != "[key]")
+                problem(".".join(map(str, ("payload", "inputs", *location))), failure.message)
+            return ()
         except ValueError as error:
             problem("payload.inputs", str(error))
             return ()
-        for unknown in sorted(template.inputs.keys() - declarations.keys()):
+        for unknown in sorted(template.inputs.keys() - declarations.keys() - {"objective"}):
             problem(f"inputs.{unknown}", "The Analyze document does not declare this role.")
         selected = {}
         document_refs = {}
+        if (objective := template.inputs.get("objective")) is not None:
+            if not isinstance(objective, ObjectiveDocumentReference):
+                problem("inputs.objective", "Declare an Objective document input")
+                return ()
+            document_refs["objective"] = objective
         for name_of_role, declaration in declarations.items():
             reference = template.inputs.get(name_of_role)
             if reference is None or isinstance(reference, OmittedReference):
@@ -5094,7 +5106,7 @@ class _Compiler:
                     problem(f"inputs.{role}", str(error), row.id)
                     continue
                 inputs[role] = (binding,)
-            runs.append(self.lower_analyze_row(template, key, inputs, resolved))
+            runs.append(self.lower_analyze_row(template, key, inputs, resolved, objective_bound=objective is not None))
         return tuple(runs)
 
     def lower_analyze_row(
@@ -5103,6 +5115,8 @@ class _Compiler:
         key: RunKey,
         inputs: Mapping[str, tuple[PlannedInput, ...]],
         resolved: SelectedRunDefinition | ResolvedStep,
+        *,
+        objective_bound: bool,
     ) -> PlannedAnalyzeRun:
         from feedbax.planner.project_analyze import DatasetStepSource, lower_analyze
 
@@ -5125,7 +5139,7 @@ class _Compiler:
                     spec, LabelName(row.key.row, row.label, kind="row"), ports,
                     member_name(self.variants[row.key.variant].steps, row.key.step),
                 )
-        elements, encoded, problems, figures, dataset_inputs, dataset_outputs = lower_analyze(
+        elements, encoded, problems, figures, dataset_inputs, dataset_outputs, objective_required = lower_analyze(
             key,
             resolved.payload,
             resolved.document_ids,
@@ -5141,6 +5155,7 @@ class _Compiler:
             },
             self.operations,
             figure_templates=self.figure_templates,
+            objective_bound=objective_bound,
         )
         self.diagnostics.extend(problems)
         for request in encoded:
@@ -5152,6 +5167,7 @@ class _Compiler:
             MappingProxyType(elements), template.requires, MappingProxyType(dict(inputs)), MappingProxyType(figures),
             MappingProxyType(dataset_inputs),
             MappingProxyType({name: MappingProxyType(ports) for name, ports in dataset_outputs.items()}),
+            objective_required=objective_required,
             axis_keys=original.axis_keys,
             input_axes=original.input_axes,
             kept_axes=original.kept_axes,
