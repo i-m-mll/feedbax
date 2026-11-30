@@ -7,6 +7,8 @@ from the code a job would run. The listening socket belongs to the launcher, so 
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
+from contextlib import suppress
 from importlib.util import find_spec
 import os
 from pathlib import Path
@@ -16,7 +18,7 @@ import socket
 import uvicorn
 from starlette.types import ASGIApp
 from uvicorn.importer import import_from_string
-from uvicorn.supervisors import ChangeReload
+from uvicorn.supervisors.basereload import BaseReload
 
 from feedbax.host.platform import end_with
 from feedbax.plugins.bootstrap import installed_packages
@@ -59,8 +61,41 @@ class _Server(uvicorn.Server):
             raise SystemExit(3)
 
 
-class _Reload(ChangeReload):
-    """Report an unrequested worker exit, including a failed first import, to the backend owner."""
+class _Reload(BaseReload):
+    """Restart on any change to the watched sources since the worker was started.
+
+    It reports an unrequested worker exit, including a failed first import, to the backend owner.
+    """
+
+    def __init__(
+        self, config: uvicorn.Config, target: Callable[[list[socket.socket] | None], None],
+        sockets: list[socket.socket],
+    ) -> None:
+        super().__init__(config, target, sockets)
+        self.reloader_name = "Feedbax"
+        self._started_with: dict[Path, tuple[int, int]] = {}
+
+    def _sources(self) -> dict[Path, tuple[int, int]]:
+        sources = {}
+        for directory in self.config.reload_dirs:
+            for path in directory.rglob("*.py"):
+                with suppress(OSError):
+                    found = path.stat()
+                    sources[path] = (found.st_mtime_ns, found.st_size)
+        return sources
+
+    # The state is read before uvicorn stops one worker and starts the next, so no edit in between is missed.
+    def startup(self) -> None:
+        self._started_with = self._sources()
+        super().startup()
+
+    def restart(self) -> None:
+        self._started_with = self._sources()
+        super().restart()
+
+    def should_restart(self) -> list[Path] | None:
+        self.pause()
+        return sorted({path for path, _ in self._started_with.items() ^ self._sources().items()}) or None
 
     def run(self) -> None:
         self.startup()
