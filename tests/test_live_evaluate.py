@@ -175,7 +175,7 @@ _Events.append = append
             "request_id": rows["train"].request_id,
             "completed_updates": point["checkpoint"]["completed_updates"],
             "publication_cursor": point["publication_cursor"],
-            "transaction_root_sha256": point["checkpoint"]["pointer"]["transaction_root_sha256"],
+            "transaction_root_sha256": point["checkpoint"]["transaction_root_sha256"],
             "status": "scored",
         }
         for point in prefix
@@ -333,3 +333,61 @@ def test_lost_pinned_continuation_does_not_wait_for_a_sibling(tmp_path, monkeypa
         "next_update": 4,
         "recovery_update": 2,
     }
+
+
+def test_native_evaluate_refuses_a_completed_train_with_an_old_binding(tmp_path):
+    from hashlib import sha256
+    import sys
+
+    from feedbax.host.protocol import EVALUATE_ENTRYPOINT, Edge, Job, Launch
+    from feedbax.host.records import AdmissionItem
+    from feedbax.host.store import Store, dump
+
+    store = Store(tmp_path / "host.sqlite")
+    root = tmp_path / "results"
+    project = "folder-handle"
+    train_request = f"train:{'1' * 64}"
+    evaluate_request = f"evaluate:{'2' * 64}"
+    train_label = "Reference network"
+    old_binding = {
+        "project_id": project,
+        "request_id": train_request,
+        "canonical_request": {"request": ["3" * 64, 100], "documents": []},
+    }
+    binding_path = root / "checkpoints" / "train" / "binding.json"
+    binding_path.parent.mkdir(parents=True)
+    raw = json.dumps(old_binding).encode()
+    binding_path.write_bytes(raw)
+    manifest_root = str(root)
+    train = Job("train", project, train_request, Launch(
+        (sys.executable,), warm_entrypoint=TRAINING_ENTRYPOINT,
+        payload={
+            "project_id": project, "request_id": train_request, "manifest_root": manifest_root,
+            "canonical_request": old_binding["canonical_request"],
+        },
+    ), data={"label": train_label, "manifest_root": manifest_root})
+    store.admit("admit-train", [AdmissionItem("train", train).to_payload()], {})
+    with store.db:
+        store.db.execute(
+            "UPDATE jobs SET state='succeeded', outcome=? WHERE id=?",
+            (dump({"completion": {"binding_sha256": sha256(raw).hexdigest()}}), train.id),
+        )
+    evaluate = Job("evaluate", project, evaluate_request, Launch(
+        (sys.executable,), warm_entrypoint=EVALUATE_ENTRYPOINT,
+        payload={
+            "project_id": project, "request_id": evaluate_request, "manifest_root": manifest_root,
+            "canonical_request": {"checkpoint": {
+                "request_id": train_request, "role": "checkpoint", "select": {"kind": "batch", "batch": 1},
+            }},
+        },
+    ), edges=(Edge(train.id, authenticated_completion=True),))
+
+    (result,) = store.admit(
+        "admit-evaluation", [{"run_key": "evaluate", "job": asdict(evaluate)}], {}, allow_completion=True,
+    )["items"]
+
+    assert result["disposition"] == "rejected"
+    path, _, detail = result["reason"].partition(": ")
+    assert path == "/inputs/subject"
+    assert train_label in detail
+    assert store.get(evaluate.id) is None

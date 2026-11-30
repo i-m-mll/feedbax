@@ -25,7 +25,7 @@ from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.host import HostClient, HostError
-from feedbax.persistence.completion import completion_file
+from feedbax.persistence.completion import completion_checkpoint, completion_file
 from feedbax.host.plan_history import plan_ref_key
 from feedbax.host.protocol import LIVE_STATES
 from feedbax.host.records import JobsSnapshot
@@ -157,7 +157,7 @@ def _checkpoint_files(root: Path, checkpoint: PublishedTrainingCheckpoint) -> di
     return sizes
 
 
-def _receipt_objects(completion: Mapping) -> tuple[ContentObjectRef, ...]:
+def _receipt_objects(root: Path, completion: Mapping) -> tuple[ContentObjectRef, ...]:
     files = tuple(
         ContentObjectRef((file["sha256"], file["size_bytes"]))
         for file in completion["files"]
@@ -166,7 +166,7 @@ def _receipt_objects(completion: Mapping) -> tuple[ContentObjectRef, ...]:
     if (metrics := completion.get("metrics")) is None:
         return files
     history = read_metric_prefix(
-        ImmutableArtifactBlobProvider(Path(completion["manifest_root"])),
+        ImmutableArtifactBlobProvider(root),
         ContentObjectRef.model_validate(metrics), completed=completion["checkpoint"]["completed_updates"],
     )
     return (*files, *history.references)
@@ -260,10 +260,8 @@ def _job_roots(
                 else (bound["completion"],)
             )
             for member in members:
-                if member["manifest_root"] != str(root) or member["project_id"] != job["project"]:
-                    raise ValueError("checkpoint input differs from the scoped Store or project")
-                refs.extend(_receipt_objects(member))
-                pointers.append(PublishedTrainingCheckpoint.model_validate(member["checkpoint"]))
+                refs.extend(_receipt_objects(root, member))
+                pointers.append(completion_checkpoint(root, member["checkpoint"]))
 
     if terminal is not None:
         checkpoint = ProductRef.model_validate(payload["canonical_request"]["checkpoint"])
@@ -278,13 +276,11 @@ def _job_roots(
     completion = outcome.get("completion")
     if completion is not None:
         if (
-            completion["manifest_root"],
-            completion["project_id"],
             completion["request_id"],
             completion["producer_job_id"],
-        ) != (str(root), job["project"], request, job["id"]):
+        ) != (request, job["id"]):
             raise ValueError("terminal completion differs from the scoped job")
-        refs.extend(_receipt_objects(completion))
+        refs.extend(_receipt_objects(root, completion))
     elif job["state"] == "succeeded":
         if terminal is not None and outcome.get("store_success") is not None:
             refs.append(ContentObjectRef.model_validate(outcome["store_success"]))

@@ -21,9 +21,11 @@ from feedbax.contracts.manifest import (
 from feedbax.contracts.request_refs import ContentRef
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.persistence.checkpoint_selection import selected_coordinates, verify_dependency_files
-from feedbax.persistence.completion import CompletionFileError, completion_file, read_completion_bindings, verify_completion_files
+from feedbax.persistence.completion import (
+    CompletionFileError, completion_checkpoint, completion_file, read_completion_bindings, verify_completion_files,
+)
 from feedbax.persistence.canonical_train import (
-    BoundStudioTrainingJobInput,
+    ResolvedTrainBinding,
     StoredTrainBinding,
     train_attempt_path,
     verify_training_request_binding,
@@ -56,7 +58,7 @@ def read_stored_training_binding(root: Path, attempt: str, digest: str) -> Store
     )
 
 
-def read_training_binding(root: Path, attempt: str, digest: str) -> BoundStudioTrainingJobInput:
+def read_training_binding(root: Path, attempt: str, digest: str) -> ResolvedTrainBinding:
     return read_stored_training_binding(root, attempt, digest).launch(ImmutableArtifactBlobProvider(root))
 
 
@@ -81,7 +83,7 @@ def _unique_completion_files(files: list[dict]) -> list[dict]:
     return list(by_path.values())
 
 
-def _checkpoint_matches_request(identity: MethodCheckpointIdentity, launch: BoundStudioTrainingJobInput) -> bool:
+def _checkpoint_matches_request(identity: MethodCheckpointIdentity, launch: ResolvedTrainBinding) -> bool:
     return (identity.request_id, identity.method_key) == (launch.request_id, launch.spec.method)
 
 def checkpoint_reference(checkpoint: PublishedTrainingCheckpoint) -> ParentRef:
@@ -107,7 +109,7 @@ def _checkpoint_files(root: Path, checkpoint: PublishedTrainingCheckpoint, scope
 
 def attest_checkpoint_publication(
     *,
-    launch: BoundStudioTrainingJobInput,
+    launch: ResolvedTrainBinding,
     binding_sha256: str,
     checkpoint: PublishedTrainingCheckpoint,
 ) -> dict:
@@ -116,11 +118,9 @@ def attest_checkpoint_publication(
     binding_path = training_binding_path(root, checkpoint.pointer.run_id)
     return {
         "producer_job_id": checkpoint.pointer.run_id,
-        "project_id": launch.project_id,
         "request_id": launch.request_id,
-        "manifest_root": str(root),
         "binding_sha256": binding_sha256,
-        "checkpoint": checkpoint.model_dump(mode="json"),
+        "checkpoint": checkpoint.pointer.model_dump(mode="json"),
         "files": [
             _file(root, binding_path, binding_sha256, binding_path.stat().st_size),
             *_checkpoint_files(root, checkpoint, "full"),
@@ -131,7 +131,7 @@ def attest_checkpoint_publication(
 def verify_training_completion(
     *,
     producer_job_id: str,
-    launch: BoundStudioTrainingJobInput,
+    launch: ResolvedTrainBinding,
     binding_sha256: str,
     receipt: dict,
     checkpoint: PublishedTrainingCheckpoint | None,
@@ -206,17 +206,15 @@ def verify_training_completion(
         provider = _PROVIDER.validate_python(method)
         completion = {
             "producer_job_id": producer_job_id,
-            "project_id": launch.project_id,
             "request_id": launch.request_id,
-            "manifest_root": str(root),
             "binding_sha256": binding_sha256,
             "receipt": receipt,
-            "checkpoint": checkpoint.model_dump(mode="json"),
+            "checkpoint": checkpoint.pointer.model_dump(mode="json"),
             "files": files,
             "metrics": metrics.model_dump(mode="json") if metrics is not None else None,
             "provider": _PROVIDER.dump_python(provider, mode="json"),
         }
-        verify_completion_files(completion, checkpoint_model=scope == "model_only")
+        verify_completion_files(root, completion, checkpoint_model=scope == "model_only")
         return completion
     except (CompletionFileError, CompletionUnavailable):
         raise
@@ -225,13 +223,12 @@ def verify_training_completion(
 
 
 def verify_bound_training_completion(
-    completion: dict, *, scope: CheckpointReadScope = "full",
-) -> BoundStudioTrainingJobInput:
+    root: Path, completion: dict, *, scope: CheckpointReadScope = "full",
+) -> ResolvedTrainBinding:
     """Recheck a pinned producer binding immediately before a consumer uses it."""
     try:
-        root = Path(completion["manifest_root"])
         launch = read_training_binding(root, completion["producer_job_id"], completion["binding_sha256"])
-        checkpoint = PublishedTrainingCheckpoint.model_validate(completion["checkpoint"])
+        checkpoint = completion_checkpoint(root, completion["checkpoint"])
         actual = verify_training_completion(
             producer_job_id=completion["producer_job_id"], launch=launch,
             binding_sha256=completion["binding_sha256"], receipt=completion["receipt"],
@@ -254,16 +251,16 @@ def verify_bound_training_completion(
         raise CompletionFileError(str(error)) from error
 
 
-def verify_training_model_product(completion: dict) -> tuple[Product, SemanticModelSlot]:
+def verify_training_model_product(root: Path, completion: dict) -> tuple[Product, SemanticModelSlot]:
     """Project an exact approved Train completion to its independent model product."""
     from feedbax.application.composition import load_application
     from feedbax.host.method_checkpoint import read_method_checkpoint
 
-    verify_bound_training_completion(completion, scope="model_only")
-    checkpoint = PublishedTrainingCheckpoint.model_validate(completion["checkpoint"])
+    verify_bound_training_completion(root, completion, scope="model_only")
+    checkpoint = completion_checkpoint(root, completion["checkpoint"])
     model = read_method_checkpoint(
         checkpoint.checkpoint_root, checkpoint.pointer, components=load_application().bundle.components,
-        model_store=ImmutableArtifactBlobProvider(Path(completion["manifest_root"])),
+        model_store=ImmutableArtifactBlobProvider(root),
     ).model
     descriptor = model.tree.descriptor
     return Product(
@@ -283,31 +280,24 @@ def read_host_completion_binding() -> dict:
 
 def load_bound_checkpoint_selection(
     binding: dict, *, root: Path, producer_request: str, coordinates: tuple[int, ...],
-    project: str | None = None, allow_gaps: bool = False,
-) -> tuple[tuple[PublishedTrainingCheckpoint, BoundStudioTrainingJobInput], ...]:
+    allow_gaps: bool = False,
+) -> tuple[tuple[PublishedTrainingCheckpoint, ResolvedTrainBinding], ...]:
     """Open exactly the ordered checkpoint publications already bound by the Host."""
     selection = binding["checkpoint_selection"]
     if selection["requested"] != list(coordinates) or ("gaps" in selection and not allow_gaps):
         raise CompletionFileError("Host selection differs from the authored checkpoint coordinates.")
-    verify_dependency_files(binding)
+    verify_dependency_files(root, binding)
     if closure := selection.get("closure"):
         product = closure["product"]
-        if (
-            product["request_id"] != producer_request or product["manifest_root"] != str(root)
-            or (project is not None and product["project_id"] != project)
-        ):
+        if product["request_id"] != producer_request:
             raise CompletionFileError("/inputs: checkpoint coverage closed on a different Train request")
         if closure["kind"] == "completion":
-            verify_bound_training_completion(product, scope="model_only")
+            verify_bound_training_completion(root, product, scope="model_only")
     pinned = []
     for update, member in zip(selected_coordinates(selection), selection["members"], strict=True):
-        if (
-            member["request_id"] != producer_request
-            or member["manifest_root"] != str(root)
-            or (project is not None and member["project_id"] != project)
-        ):
+        if member["request_id"] != producer_request:
             raise CompletionFileError("/inputs: selected member is from a different Train request")
-        checkpoint = PublishedTrainingCheckpoint.model_validate(member["checkpoint"])
+        checkpoint = completion_checkpoint(root, member["checkpoint"])
         attempt = member["producer_job_id"]
         if (
             checkpoint.pointer.run_id != attempt
@@ -319,7 +309,6 @@ def load_bound_checkpoint_selection(
         launch = read_training_binding(root, attempt, member["binding_sha256"])
         if (
             launch.request_id != producer_request
-            or launch.project_id != member["project_id"]
             or launch.manifest_root != root
             or launch.canonical_request is None
         ):

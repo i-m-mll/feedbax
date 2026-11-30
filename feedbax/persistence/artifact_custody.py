@@ -821,21 +821,14 @@ class ImmutableArtifactBlobProvider:
         with self._exclusive_lock():
             return self._ensure_store_id_locked()
 
-    def _ensure_store_id_locked(self) -> str:
+    def read_store_id(self) -> str | None:
+        """Read the persistent identity of an existing Store without creating it."""
         path = self.root / "store.json"
         record = _read_store_document(path)
         if record is None:
             if os.path.lexists(self.root / "refs"):
                 raise ArtifactBlobIntegrityError(f"store identity is missing: {path}")
-            store_id = str(uuid.uuid4())
-            write_store_metadata(
-                self.root,
-                path,
-                _encode_store_document({"id": store_id}),
-                error_factory=ArtifactBlobContainmentError,
-            )
-            return store_id
-
+            return None
         _, document = record
         store_id = document.get("id")
         if len(document) == 1 and isinstance(store_id, str):
@@ -845,6 +838,18 @@ class ImmutableArtifactBlobProvider:
             except ValueError:
                 pass
         raise ArtifactBlobIntegrityError(f"invalid store identity: {path}")
+
+    def _ensure_store_id_locked(self) -> str:
+        if (store_id := self.read_store_id()) is not None:
+            return store_id
+        store_id = str(uuid.uuid4())
+        write_store_metadata(
+            self.root,
+            self.root / "store.json",
+            _encode_store_document({"id": store_id}),
+            error_factory=ArtifactBlobContainmentError,
+        )
+        return store_id
 
     def _ref_path(self, name: str) -> Path:
         parts = name.split("/")
