@@ -33,6 +33,7 @@ from feedbax.contracts.figure_document import (
     TrajectoryLayer,
     VariableBinding,
     color_encoding,
+    figure_group_order,
     ordinal_key,
     position_encodings,
     validate_figure_bindings,
@@ -83,15 +84,23 @@ def _layer_groups(
 ) -> Iterator[Group]:
     member = source.descriptor.coords.get(MEMBER)
     coordinates = tuple(name for name in layer.group if name != MEMBER)
+
+    def groups(positions, fixed):
+        ordered = figure_group_order(
+            coordinates, source.descriptor.coords, source.descriptor.dimensions,
+            fixed_positions(fixed, positions), path=f"layers.{layer.name}.group",
+        )
+        return _groups(source, tuple(name for name, _ in ordered), positions, fixed)
+
     if MEMBER not in layer.group or member is None or not member.dims:
-        for group, positions in _groups(source, coordinates, select_positions(source, layer.select, {}, {}), {}):
+        for group, positions in groups(select_positions(source, layer.select, {}, {}), {}):
             yield group, positions, {}
         return
 
     for indices, value in np.ndenumerate(source.read(MEMBER)):
         fixed = dict(zip(member.dims, indices, strict=True))
         positions = select_positions(source, layer.select, {dim: (index,) for dim, index in fixed.items()}, fixed)
-        for group, positions in _groups(source, coordinates, positions, fixed):
+        for group, positions in groups(positions, fixed):
             yield {MEMBER: str(value)} | group, positions, fixed
 
 
@@ -129,7 +138,8 @@ def _encoded(
                 dimensions.pop(axis)
             else:
                 data = np.take(data, indices, axis=axis)
-        elif data.shape[axis] == 1 and len(dimensions) > 1:
+    for axis, dimension in reversed(tuple(enumerate(dimensions))):
+        if data.shape[axis] == 1 and len(dimensions) > 1:
             data = np.take(data, 0, axis=axis)
             dimensions.pop(axis)
     if len(dimensions) > 1 or not data.size:

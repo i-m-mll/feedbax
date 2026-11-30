@@ -14,10 +14,13 @@ class FigureTraceMeta(StrictModel):
     group: dict[str, FigureGroupValue]
 
 
-class FigureTaskNames(StrictModel):
-    axes: dict[str, str]
-    variables: dict[str, str]
+class FigureNames(StrictModel):
+    axes: dict[str, str] = Field(default_factory=dict, exclude_if=lambda value: not value)
     coordinates: dict[str, dict[str, str]] = Field(default_factory=dict, exclude_if=lambda value: not value)
+
+
+class FigureTaskNames(FigureNames):
+    variables: dict[str, str]
 
 
 class FigurePanelMeta(StrictModel):

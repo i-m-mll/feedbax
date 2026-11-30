@@ -1542,6 +1542,9 @@
     },
     "feedbax.contracts.request_specs.ReportRequestSpec": {
       "document": {},
+      "figure_names": {
+        "absent": {}
+      },
       "numerical_settings": {
         "absent": {}
       }
@@ -1590,6 +1593,14 @@
           "preserve",
           "reset"
         ]
+      }
+    },
+    "feedbax.contracts.studio_figure.FigureNames": {
+      "axes": {
+        "absent": {}
+      },
+      "coordinates": {
+        "absent": {}
       }
     },
     "feedbax.contracts.table_document.TableColumn": {

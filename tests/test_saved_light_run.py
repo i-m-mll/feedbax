@@ -21,13 +21,16 @@ from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.code_validity import SourcePath
 from feedbax.contracts.figure_document import StoredFigureDocument
 from feedbax.contracts.project import Project
-from feedbax.contracts.receipt_validity import CheckConditions, EnvironmentDifference, FileDifference, ReceiptValidity
+from feedbax.contracts.receipt_validity import (
+    CheckConditions, EnvironmentDifference, FileDifference, ReceiptValidity, ValidityCheckDelivery,
+)
 from feedbax.planner.project_plan import ElementKey, RunKey, compile_project
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.studio_figure import FigureProduct
 from feedbax.jobs import JobService, plan_attempt_key
 from feedbax.examples import load_shipped_projects
 from feedbax.host import AdmissionItem
+from feedbax.host.check_worker import _check_light
 from feedbax.host.light_jobs import dataset_member
 from feedbax.host.store import Store
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -44,6 +47,7 @@ from tests.support.managed_train_fixture import managed_train_project
 from tests.test_project_analyze_plan import _operations
 from tests.test_project_history_replay import _replay_body
 from tests.test_project_report_plan import _report_project
+from web.e2e.studio.fixtures.report_task_names import report_task_names_project
 
 _TRIALS = ["0", "1"]
 
@@ -52,59 +56,9 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_p
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    raw = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
-    task = raw["documents"]["simple-reaches-task"]["payload"]
-    task["signals"]["target_pos"]["label"] = "Requested target"
-    task["validation_trials"] = {key: task["validation_trials"][key] for key in ("trial-1", "trial-2")}
-    raw["steps"] = {
-        "rollout": {
-            "label": "Rollout",
-            "kind": "evaluate",
-            "base": {"inline": {"evaluation_type": "feedbax.rollout", "params": {
-                "seed": 17, "trial_policy": "paired",
-                "trial_set": {"kind": "every_condition"},
-                "input_bindings": {"target_pos": "target_pos"},
-            }}},
-            "inputs": {
-                "subject": {"kind": "initial_model", "source": {"document": "point-mass"}},
-                "task": {"kind": "task", "source": {"document": "simple-reaches-task"}},
-            },
-        },
-        "plot": {
-            "label": "Plot",
-            "kind": "analyze",
-            "base": {"inline": {
-                "inputs": {"states": {"kind": "dataset"}},
-                "views": {"target": {
-                    "label": "Target",
-                    "inputs": {"states": {"input": "states"}},
-                    "figure": {
-                        "data": ["states"],
-                        "layout": {"position": {"row": 1, "col": 1}},
-                        "layers": {"target-x": {
-                            "role": "states", "panel": "position", "mark": "line", "group": ["trial"],
-                            "encode": {
-                                "x": "transition_start",
-                                "y": {"variable": "/v1/task/output/target_pos", "select": {"xy": "x"}},
-                            },
-                        }},
-                    },
-                }},
-            }},
-            "inputs": {"states": {"step": "rollout"}},
-        },
-    }
-    raw["documents"]["targets-report"] = {
-        "label": "Targets", "schema": "feedbax.report_document.v1",
-        "payload": {"title": "Targets", "blocks": [{"figure": "target"}]},
-    }
-    raw["steps"]["report"] = {
-        "kind": "report", "label": "Report", "base": {"document": "targets-report"},
-        "inputs": {"target": {"step": "plot", "element": "target", "product": "figure"}},
-    }
     project = "signal-rename"
     url = f"/api/projects/{project}"
-    _save_project(ProjectFolderService(tmp_path), project, Project.model_validate(raw))
+    _save_project(ProjectFolderService(tmp_path), project, report_task_names_project())
     rollout = {"variant": "default", "step": "rollout", "row": "default"}
     plot = rollout | {"step": "plot"}
 
@@ -128,7 +82,7 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_p
 
         def report_result():
             row = next(row for row in window()["rows"] if row["key"]["step"] == "report")
-            return row["light"] | {"status": row["status"]}
+            return row["light"] | {"status": row["status"], "on_run": row["on_run"]}
 
         def wait_for_jobs(job_ids):
             for job_id in job_ids:
@@ -185,18 +139,28 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_p
             )
             legacy = publish_dataset(store, legacy_data)
 
-        changed = json_object(client.post(f"{url}/authoring/trials", json={
-            "revision": revision, "run": rollout,
-            "change": {"kind": "structure", "changes": [{
-                "op": "rename", "member": "signal", "id": "target_pos", "name": "Renamed target",
-            }, {
-                "op": "rename", "member": "variable", "id": "target", "name": "Reach goal",
-            }, {
-                "op": "rename", "member": "epoch", "id": "move", "name": "Reach interval",
-            }]},
-        }))
-        saved = json_object(client.patch(url, json={"revision": revision, "files": changed["files"]}))
-        revision = saved["revision"]
+        def rename_task_members(*members):
+            nonlocal revision
+            changed = json_object(client.post(f"{url}/authoring/trials", json={
+                "revision": revision, "run": rollout,
+                "change": {"kind": "structure", "changes": [
+                    {"op": "rename", "member": kind, "id": key, "name": name}
+                    for kind, key, name in members
+                ]},
+            }))
+            revision = json_object(client.patch(url, json={"revision": revision, "files": changed["files"]}))["revision"]
+
+        rename_task_members(
+            ("signal", "target_vel", "Requested velocity"),
+            ("variable", "target", "Reach goal"),
+            ("epoch", "move", "Reach interval"),
+        )
+        same_report = report_result()
+        assert same_report["status"] == "succeeded"
+        assert same_report["result"]["request_id"] == original_report["result"]["request_id"]
+        assert same_report["result"]["receipt"] == original_report["result"]["receipt"]
+
+        rename_task_members(("signal", "target_pos", "Renamed target"))
         current = element()
         assert current["status"] == "succeeded"
         assert current["request_id"] == original["request_id"]
@@ -214,23 +178,31 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_p
             "Reach goal=[0.4, -0.05]", "Reach goal=[0.212, 0.341]",
         ]
         renamed_report = report_result()
-        assert renamed_report["status"] == "succeeded"
-        assert renamed_report["result"]["job_id"] == original_report["result"]["job_id"]
-        assert renamed_report["result"]["request_id"] == original_report["result"]["request_id"]
-        assert exported_figure(renamed_report)["layout"]["yaxis"]["title"]["text"] == "Requested target (m)"
-        plans = client.app.state.project_plan
-        submitted = admit_run_selection(
-            plans.read(project, revision=revision), (RunKey("default", "report", "default"),),
-            plans.folders, plans.jobs, token=token("renamed-target-report"), rerun_targets=True,
-        )
-        wait_for_jobs(item.job_id for item in submitted.items)
+        assert renamed_report["status"] == "stale"
+        assert renamed_report["on_run"] == "submit"
+        assert renamed_report["result"] is None
+        assert renamed_report["previous"]["receipt"] == original_report["result"]["receipt"]
+        assert renamed_report["changed"] == {"path": "inputs.target", "place": {"part": "input", "role": "target"}}
+        retained = exported_figure({"result": renamed_report["previous"]})
+        assert retained["layout"]["yaxis"]["title"]["text"] == "Requested target (m)"
+        run("renamed-target-report", [report])
         regenerated = report_result()
         assert regenerated["result"]["job_id"] != original_report["result"]["job_id"]
-        assert regenerated["result"]["request_id"] == original_report["result"]["request_id"]
+        assert regenerated["result"]["request_id"] != original_report["result"]["request_id"]
         assert exported_figure(regenerated)["layout"]["yaxis"]["title"]["text"] == "Renamed target (m)"
         assert [(trace["x"], trace["y"]) for trace in after["data"]] == [
             (trace["x"], trace["y"]) for trace in before["data"]
         ]
+
+        published = SuccessView(store).read_attempt(regenerated["result"]["job_id"])
+        assert published is not None
+        monkeypatch.setenv("FEEDBAX_HOST_JOB_ID", "report-quick-replay")
+        replay = _check_light(ValidityCheckDelivery(
+            project_root=tmp_path / project, store_root=store.root,
+            request_id=published.receipt.request.id, receipt=published.ref,
+            checks=("environment",), conditions=CheckConditions(code=(), environment=()),
+        ))
+        assert replay.environment.outcome == "equal", replay
 
         # Supply an authentic old dataset header after the usual receipt check.
         # The Plan can diagnose that record without decoding it or reusing it.

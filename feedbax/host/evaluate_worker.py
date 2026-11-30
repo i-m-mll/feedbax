@@ -491,7 +491,9 @@ def rollout_dataset(
         assert isinstance(prepared.member, ResolvedRolloutMember)
         coordinate_values[update_axis] = np.asarray([prepared.member.coordinate])
     coordinates = {
-        name: Variable.from_field(coordinate_values[name], descriptor, descriptor.dims)
+        name: Variable.from_field(
+            coordinate_values[name], descriptor.model_copy(update={"dtype": None}), descriptor.dims,
+        )
         for name, descriptor in rollout_coordinates(update_axis).items()
     }
     return Dataset.from_arrays(
