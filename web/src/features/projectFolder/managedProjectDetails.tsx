@@ -237,14 +237,17 @@ export function useRecordedTerms(projectId: string, revision: string, evaluation
   return query.data?.drawn.kind === 'aggregate' ? query.data.drawn.terms ?? {} : undefined;
 }
 
-/** The Scene's part of the window's selection: the key of the selected element the Scene draws, a field as its element. */
+/**
+ * The Scene's part of the window's selection: the key of the selected element the Scene draws, or, for a field the Scene
+ * does not draw, of its element.
+ */
 function useSceneSelection(elements: ElementSelectionStore, scene: Scene | null) {
   const first = useStore(elements, (current) => current.selection[0]);
   const named = first && !isModelAddress(first) ? first.element.id : undefined;
-  const key = first && elementKey(isModelAddress(first) ? { ...first, address: selectedElement(first.address) } : first);
-  const drawn = scene && (sceneElements(scene).some((element) => element.key === key) || scene.groups.some((group) => group.key === key));
+  const keys = first ? [elementKey(first), ...isModelAddress(first) ? [elementKey({ ...first, address: selectedElement(first.address) })] : []] : [];
+  const drawn = scene ? new Set([...sceneElements(scene), ...scene.groups].map((item) => item.key)) : new Set<string>();
   return {
-    selected: drawn ? key! : null,
+    selected: keys.find((key) => drawn.has(key)) ?? null,
     onSelect: (address: ElementAddress | null) => elements.setState({ selection: address ? [address] : [] }),
     selectedTerm: named,
   };
