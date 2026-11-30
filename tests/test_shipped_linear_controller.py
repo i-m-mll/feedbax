@@ -152,7 +152,7 @@ def test_shipped_synthesize_then_evaluate_attains_the_riccati_cost(host, tmp_pat
 
     synthesis, = _run(folders, jobs, host, plan, _SYNTHESIS)
     evaluate, = _run(folders, jobs, host, plan, _EVALUATE)
-    result = jobs.read_evaluation_result(project=plan.project_id, store=plan.store_path, job_id=evaluate)
+    result = jobs.read_evaluation_result(store=plan.store_path, job_id=evaluate)
     origin = result._manifest().model_origin
     assert isinstance(origin, SynthesizedModelOrigin) and origin.job_id == synthesis
     assert origin.key.step == _SYNTHESIS.step
@@ -277,10 +277,27 @@ def test_trained_matrix_gains_publish_checkpoints_and_replay_exact_best(host, tm
     assert receipts[0].receipt.request == receipts[-1].receipt.request
     attempts = _run(folders, jobs, host, plan, *evaluate_keys)
     for key, evaluate in zip(evaluate_keys, attempts, strict=True):
-        result = jobs.read_evaluation_result(project=plan.project_id, store=plan.store_path, job_id=evaluate)
+        result = jobs.read_evaluation_result(store=plan.store_path, job_id=evaluate)
         with result.open_states() as data:
             expected = np.asarray(data.data("/v1/model/state/plant/vector", (0, 0)))[..., 1:3]
         bound = result._subject_input
         assert bound is not None and bound.evaluation_subject is not None
         assert len(bound.evaluation_subject.ranked_candidates) == (2 if key.step == "ranked" else 0)
         _assert_position_replay(result, bundle.components, expected, bound.evaluation_subject.producer.object, monkeypatch)
+
+
+def test_an_evaluate_plans_over_a_model_holding_an_identity():
+    bundle = load_application().bundle
+    project = load_shipped_projects()["point-mass-reaching"]
+    interior = project.documents["point-mass-controller"].payload["interior"]["components"]["controller"]["interior"]
+    interior["components"]["relay"] = {"kind": "leaf", "label": "Relay", "type": "feedbax.Identity"}
+    write = interior["wires"]["write-command"]
+    interior["wires"]["relay-command"] = {
+        "source": {"owner": "component", "component": "relay", "port": "output"}, "target": write["target"],
+    }
+    write["target"] = {"owner": "component", "component": "relay", "port": "input"}
+    plan = compile_project(
+        project, source_runs=(_EVALUATE,), components=bundle.components, functions=bundle.expression_functions,
+        python_tasks=bundle.python_tasks, synthesis_methods=bundle.synthesis_methods,
+    )
+    assert not plan.diagnostics, plan.diagnostics

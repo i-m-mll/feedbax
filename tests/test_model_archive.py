@@ -234,15 +234,15 @@ def test_archive_fits_changed_noise_without_changing_learned_weights(tmp_path):
     project = load_shipped_projects()["point-mass-reaching"]
     raw = project.documents["point-mass"].payload
     raw["interior"]["components"]["motor-noise"] = {
-        "kind": "leaf", "label": "Motor noise", "type": "feedbax.Noise",
-        "fields": {"std": 0.5, "shape": [2]},
+        "kind": "leaf", "label": "Motor noise", "type": "feedbax.RandomSample",
+        "fields": {"sd": 0.5, "shape": [2]},
     }
     task = StoredTaskDocument.model_validate(project.documents["simple-reaches-task"].payload).lower()
     registry = new_application_registry_bundle()
     trained = StoredModelDocument.model_validate(raw).lower()
     first, second, archive, checkpoint = _publish_archive(trained, task, registry, tmp_path / "trained")
     noise = raw["interior"]["components"]["motor-noise"]["fields"]
-    noise["std"] = 0.0
+    noise["sd"] = 0.0
     selected = StoredModelDocument.model_validate(raw).lower()
 
     store = ImmutableArtifactBlobProvider(tmp_path / "loaded")
@@ -258,7 +258,7 @@ def test_archive_fits_changed_noise_without_changing_learned_weights(tmp_path):
         )
         assert isinstance(model, ReconstructedModel), model
         for original, restored in zip((first, second), model.graphs, strict=True):
-            assert restored.nodes["motor-noise"].std == 0.0
+            assert restored.nodes["motor-noise"].sd == 0.0
             np.testing.assert_array_equal(restored.nodes["readout"].layer.weight, original.nodes["readout"].layer.weight)
         assert export_model_archive(store, imported.weights, imported.encoding) == archive
 

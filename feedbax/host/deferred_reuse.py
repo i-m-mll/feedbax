@@ -248,7 +248,7 @@ class DeferredAdmissions:
                 from feedbax.persistence.canonical_evaluate import best_bound_rank
 
                 rank = BestRank.model_validate(launch["payload"]["canonical_request"]["checkpoint"])
-                best_bound_rank(rank, binding, verify_metrics=True)
+                best_bound_rank(rank, binding, root=view.store.root)
             elif "terminal" in binding:
                 pin = TerminalTrainSubject.model_validate(binding["terminal"])
                 predecessor = launch["payload"]["canonical_request"]["checkpoint"]["request_id"]
@@ -270,7 +270,7 @@ class DeferredAdmissions:
             from feedbax.host.current_checkpoints import compare_pinned_checkpoint
 
             (binding,) = bindings
-            if compare_pinned_checkpoint(published.receipt, binding) is not None:
+            if compare_pinned_checkpoint(view.store.root, published.receipt, binding) is not None:
                 return False
         return not current_input_differences(
             view, published.receipt, origins=origins, authenticate_origins=True,

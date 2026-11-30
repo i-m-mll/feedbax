@@ -202,7 +202,7 @@ def model_wire_paths(
             target = _display_port_label(owner, wire.target, "input", authority)
             if source is None or target is None:
                 continue
-            label = f"{_wire_end_label(owner, wire.source, source)} → {_wire_end_label(owner, wire.target, target)}"
+            label = wire_label(owner, key, (source, target))
             yield address, " · ".join((*names, label))
         for key, component in owner.interior.components.items():
             if isinstance(component, CompositeComponent):
@@ -481,9 +481,31 @@ def _display_port_label(
     return next((port.name for port in ports if port.id == end.port), None)
 
 
-def _wire_end_label(owner: ModelDocument | CompositeComponent, end: SignalSource | SignalTarget, port: str) -> str:
-    card = owner.interior.components[end.component].name if isinstance(end, ComponentPortEnd) else end.owner.title()
-    return f"{card} · {port}"
+def _wire_end_label(
+    owner: ModelDocument | CompositeComponent, end: SignalSource | SignalTarget, port: str | None,
+) -> str:
+    if isinstance(end, ComponentPortEnd):
+        component = owner.interior.components[end.component]
+        if port is None:
+            if isinstance(component, CompositeComponent):
+                declarations = (*component.ports.inputs, *component.ports.outputs)
+                port = next(item.name for item in declarations if item.id == end.port)
+            else:
+                port = end.port
+        return f"{component.name} · {port}"
+    if port is None:
+        declarations = owner.ports.inputs if end.owner == "inputs" else owner.ports.outputs
+        port = next(item.name for item in declarations if item.id == end.port)
+    return f"{end.owner.title()} · {port}"
+
+
+def wire_label(
+    owner: ModelDocument | CompositeComponent, wire_id: str, ports: tuple[str, str] | None = None,
+) -> str:
+    """Label a wire using resolved port names when the compiler has them."""
+    wire = owner.interior.wires[wire_id]
+    source, target = ports if ports is not None else (None, None)
+    return f"{_wire_end_label(owner, wire.source, source)} → {_wire_end_label(owner, wire.target, target)}"
 
 
 @dataclass(frozen=True)
@@ -648,7 +670,7 @@ class _Resolve:
             if source is None or target is None:
                 continue
             address = ModelAddress(composites=scope, element=WireElement(kind="wire", id=name))
-            label = f"{_wire_end_label(owner, wire.source, source.name)} → {_wire_end_label(owner, wire.target, target.name)}"
+            label = wire_label(owner, name, (source.name, target.name))
             self.routes.append(_Route(source, target, address, bool(wire.attachments), label))
 
     def authored_node(self, component) -> ComponentSpec | None:

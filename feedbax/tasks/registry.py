@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from pydantic import BaseModel, ValidationError
 
+from feedbax.contracts.base import validation_failures
 from feedbax.contracts.expression_values import Problem, ProblemCode, Site, ValueType
 from feedbax.contracts.task_document import PythonTaskSelection
 from feedbax.plugins.declarations import (
@@ -116,8 +117,8 @@ def resolve_python_task_instance(
         parameters = definition.parameters.model_validate(selection.params)
     except ValidationError as error:
         return tuple(Problem(code=ProblemCode.TYPE_MISMATCH,
-                             path=("python_task", "params", *item["loc"]), reason=item["msg"])
-                     for item in error.errors(include_url=False))
+                             path=failure.loc, reason=failure.message)
+                     for failure in validation_failures(error, "python_task", "params"))
     return PythonTaskInstance(definition, parameters)
 
 

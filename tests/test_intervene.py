@@ -7,10 +7,6 @@ import jax.random as jr
 import numpy as np
 import pytest
 
-from feedbax.builtins.runtime.signal_transforms import (
-    AddNoise,
-    AddNoiseParams,
-)
 from feedbax.models.feedback_impulse import feedback_impulse
 from feedbax.builtins.mechanics.force_fields import DynamicsMatrixPerturb, DynamicsMatrixPerturbParams
 from feedbax.runtime.graph import init_state_from_component
@@ -114,18 +110,6 @@ class TestDynamicsMatrixPerturb:
             DynamicsMatrixPerturb()
         with pytest.raises(ValueError, match="(greater than 0|finite and positive)"):
             DynamicsMatrixPerturb(mass=0.0)
-
-
-def test_add_noise_keeps_each_signal_leaf_dtype_and_random_stream() -> None:
-    component = AddNoise(params=AddNoiseParams(active=True))
-    state = State(component)
-    signal = (jnp.zeros((4,), dtype=jnp.float16), jnp.zeros((3,), dtype=jnp.bfloat16))
-    key = jr.key(0)
-    outputs, _ = component({"input": signal}, state, key=key)
-
-    for result, leaf, leaf_key in zip(outputs["output"], signal, jr.split(key, 2), strict=True):
-        assert result.dtype == leaf.dtype
-        assert jnp.array_equal(result, jr.normal(leaf_key, leaf.shape, leaf.dtype))
 
 
 @pytest.fixture

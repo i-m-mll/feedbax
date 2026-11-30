@@ -8,7 +8,7 @@ import type {
 } from '@/generated/studioContracts';
 import { useStudioJobActions, useStudioJobHistory, useTrainMetricHistories } from '@/hooks/useStudioJobs';
 import { heldOutTracks, type ObjectiveStage } from './heldOutObjective';
-import { StudioRegion, StudioRegionBoundary, studioRegionIssue } from './StudioRegion';
+import { RegionSkeleton, StudioRegion, StudioRegionBoundary, studioRegionIssue } from './StudioRegion';
 import { MetricPlots, studioRunHistory, type MetricResultName, type MetricSeries, type MetricStage } from './StudioTrainMetrics';
 import { studioName, studioReason } from './studioVocabulary';
 
@@ -198,7 +198,7 @@ function TrainMetrics({ project, revision, evaluations, mapRows, rows, row, sele
         : { kind: 'result' as const, missing: [] };
   return (
     <section aria-label={studioName('results')} className="mt-3 rounded border border-shell-divider p-3">
-      <StudioRegion state={state} skeleton={<div className="h-28 motion-safe:animate-pulse rounded bg-shell-divider" />} empty={null}>
+      <StudioRegion state={state} skeleton={<RegionSkeleton className="h-28" />} empty={null}>
         <MetricPlots series={series} objectives={tracks} />
         {metricHistories.error && <StudioRegion state={{
           kind: 'failed', issue: studioRegionIssue('metric', metricHistories.error), retry: metricHistories.retry,

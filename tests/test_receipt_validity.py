@@ -6,7 +6,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.computation_validity import StepCountChanged
 from feedbax.contracts.code_validity import AttemptProvenance, CodeTrace, ReceiptEvidence, RegistryBinding, SourcePath, SourceSnapshot
 from feedbax.contracts.receipt_validity import (
@@ -233,6 +232,8 @@ def test_quick_replay_tolerates_float_rounding_but_preserves_labels_and_zero(tmp
 
 
 def test_an_expensive_prefix_cannot_make_a_short_resume_eligible_for_automatic_run(tmp_path):
+    from feedbax.persistence.evidence import store_execution_evidence
+
     store = ImmutableArtifactBlobProvider(tmp_path / "store")
     case = prepare(store, b'{"kind":"test","id":"producer"}', b'{"kind":"test","id":"analysis"}')
     started = datetime(2026, 1, 1, tzinfo=UTC)
@@ -246,9 +247,12 @@ def test_an_expensive_prefix_cannot_make_a_short_resume_eligible_for_automatic_r
             "started_at": started, "ended_at": started + timedelta(seconds=3),
         }),
     )
-    initial = case.original.receipt.model_copy(update={"trace": trace, "provenance": suffix})
+    attempt = case.original.receipt.attempt
+    evidence = ReceiptEvidence(attempt=attempt, trace=trace, provenance=suffix)
+    initial = case.original.receipt.model_copy(update={"evidence": store_execution_evidence(store, evidence)})
     assert is_quick(initial, timedelta(seconds=2), store)
-    prefix = store.store_object(canonical_json_v2_bytes(before.model_dump(mode="json")))
-    resumed = initial.model_copy(update={"trace": trace.model_copy(update={"prefixes": (prefix,)})})
+    prefix = store_execution_evidence(store, before)
+    resumed_evidence = evidence.model_copy(update={"trace": trace.model_copy(update={"prefixes": (prefix,)})})
+    resumed = initial.model_copy(update={"evidence": store_execution_evidence(store, resumed_evidence)})
     assert not is_quick(resumed, timedelta(seconds=2), store)
     assert is_quick(resumed, timedelta(seconds=4), store)

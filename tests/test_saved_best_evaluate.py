@@ -186,7 +186,7 @@ def test_saved_best_binds_and_freezes_ordered_ranks(host, tmp_path, monkeypatch)
         changed_rule = decoded.spec.model_copy(update={"params": decoded.spec.params | {"trial_set": {"kind": "every_condition"}}})
         with pytest.raises(ValueError, match="authored selection"):
             evaluation_subject_objects(view.store, replace(decoded, spec=changed_rule), decoded.inputs["subject"][0], bound)
-        with jobs.read_evaluation_result(project=saved.project_id, store=saved.store_path, job_id=job_id).open_states() as states:
+        with jobs.read_evaluation_result(store=saved.store_path, job_id=job_id).open_states() as states:
             assert states.data("trial").tolist() == selected
             assert states.data("trial").tolist() == list(run.evaluation_trials)
         successes.append(success)

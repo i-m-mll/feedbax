@@ -19,6 +19,7 @@ from feedbax.host import HostClient
 from feedbax.jobs import JobConflict, JobService
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.evidence import read_result_evidence
 from feedbax.persistence.store_sync import collect_success
 from feedbax.persistence.train_job import collect_train_job, read_train_job
 from feedbax.application.bundle import new_application_registry_bundle
@@ -223,7 +224,7 @@ def test_collect_train_and_resume_a_stopped_successor_after_venue_removal(host, 
         assert resumed.job_id != stopped_id and resumed.continues == stopped_id
         assert resumed.request_id == exact.request.id
         result = observed_success(terminal(host, resumed.job_id, "succeeded"), destination).receipt
-        assert result.trace is not None and result.provenance is not None
+        assert read_result_evidence(destination, result) is not None
         assert result.request == exact.request and result.inputs == exact.inputs
         recovered = exact.recovery.pointer
         assert result.recovery == CheckpointOccurrenceRef(

@@ -21,7 +21,7 @@ from feedbax.plugins.declarations import UnknownDeclaration, missing_declaration
 from feedbax.contracts import request_identity
 from feedbax.contracts._request_codec import same_typed_value
 from feedbax.contracts.analysis_document import AnalysisInputs, AnalyzeDatasetInput, AnalyzeInput, AnalyzeModelInput, AnalyzeTaskInput
-from feedbax.contracts.base import sha256_bytes, validation_failures
+from feedbax.contracts.base import diagnostic_detail, sha256_bytes, validation_failures
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import FieldDescriptor, replica_coordinate
 from feedbax.contracts.expression_values import Level, Problem, ProblemCode, ScopedValue, TextSpan, UnresolvedValue, ValueBase
@@ -743,7 +743,7 @@ class PlanSourceIndex:
                 return self._model_field_source(template, run, row, parts)
             return template.source_leaf(row, parts[1:])
         except (KeyError, ValueError) as error:
-            raise ValueError(f"Invalid saved source for {run.variant}/{run.step}/{run.row}: {error}") from error
+            raise ValueError(f"Invalid saved source for {run.variant}/{run.step}/{run.row}: {diagnostic_detail(error)}") from error
 
     def expanded_step(self, variant: str, step: str) -> tuple[StepTemplate, Mapping[str, ExpandedRow]]:
         """The authored template and expanded rows used to resolve the step's sources."""
@@ -808,7 +808,7 @@ def resolve_authored_evaluation_task(
             else:
                 raise ValueError("expected an addressed Task edit")
         except (ValueError, KeyError, OverflowError) as error:
-            raise CannotRun(origin, str(error)) from error
+            raise CannotRun(origin, diagnostic_detail(error)) from error
     return task
 
 
@@ -2018,7 +2018,7 @@ def _encode_row(
             ), lowering_stamp)
         except ValueError as error:
             return _LoweredRow(None, (ProjectDiagnostic(
-                ResolutionCode.INVALID_PAYLOAD, "payload.trial_documents", str(error), key.step,
+                ResolutionCode.INVALID_PAYLOAD, "payload.trial_documents", diagnostic_detail(error), key.step,
                 row=key.row, variant=key.variant,
             ),), lowering_stamp)
     missing_key = None
@@ -2106,17 +2106,17 @@ def _encode_row(
                 raise _PayloadProblems.unknown("method", error) from error
             try:
                 spec, method, settings = normalize_train_method(spec, training_methods)
-                metric_names = method.metric_names(spec)
+                metric_names = method.metric_names
             except ValidationError as error:
                 model = training_methods.resolve(spec.method).settings_model
                 raise _PayloadProblems(tuple(
-                    (".".join(("settings", *settings_error_path(model, failure["loc"]))), failure["msg"])
-                    for failure in error.errors(include_url=False, include_input=False)
+                    (".".join(("settings", *settings_error_path(model, failure.loc))), failure.message)
+                    for failure in validation_failures(error)
                 )) from error
             try:
                 input_driver = method.input_driver(settings)
             except ValueError as error:
-                raise _PayloadProblems((("method", str(error)),)) from error
+                raise _PayloadProblems((("method", diagnostic_detail(error)),)) from error
             if prepared_train is None or prepared_train.input_driver != input_driver:
                 assert model_source is not None and isinstance(stored_trial, dict)
                 documents = spec.trial_documents
@@ -2647,7 +2647,7 @@ class _Compiler:
                     address = error.address
                 self.diagnostics.append(
                     ProjectDiagnostic(
-                        ResolutionCode.INVALID_SWEEP, path, str(error), step=step_name, variant=row.id,
+                        ResolutionCode.INVALID_SWEEP, path, diagnostic_detail(error), step=step_name, variant=row.id,
                         document=document, model_address=address,
                     )
                 )
@@ -3156,7 +3156,7 @@ class _Compiler:
             ).model_dump(mode="json", exclude_unset=True)
         except ValueError as error:
             return ProjectDiagnostic(
-                ResolutionCode.INVALID_PAYLOAD, path, str(error), key.step, row=key.row, variant=key.variant,
+                ResolutionCode.INVALID_PAYLOAD, path, diagnostic_detail(error), key.step, row=key.row, variant=key.variant,
             )
         if explicit is not None:
             return replace(resolved, input_documents=resolved.input_documents | {
@@ -3370,7 +3370,7 @@ class _Compiler:
                     ),), document_ids=document_ids, document_uses=document_uses)
                 except ValueError as error:
                     return _LoweredRow(None, (ProjectDiagnostic(
-                        ResolutionCode.INVALID_PAYLOAD, slot, str(error), key.step,
+                        ResolutionCode.INVALID_PAYLOAD, slot, diagnostic_detail(error), key.step,
                         row=key.row, variant=key.variant, document=document_ids.get(slot),
                     ),), document_ids=document_ids, document_uses=document_uses)
             bound_inputs = {**inputs, **document_inputs}
@@ -3656,7 +3656,7 @@ class _Compiler:
         except (KeyError, ValueError) as error:
             if not has_differences:
                 return payload, None  # The ordinary Train validator reports invalid model documents.
-            detail = str(error)
+            detail = diagnostic_detail(error)
         return _model_difference_problem(key, document, address, detail), None
 
     def lower_evaluate_payload(
@@ -3780,7 +3780,7 @@ class _Compiler:
         except StoredTaskDraftError as error:
             return _task_draft_problem(key, error, EVALUATION_TASK, document_ids)
         except ValueError as error:
-            return problem(EVALUATION_TASK if has_task_slot else "payload.params.variation", str(error))
+            return problem(EVALUATION_TASK if has_task_slot else "payload.params.variation", diagnostic_detail(error))
         return payload | {"params": lowered}, model, has_task_slot, task_origins, authored_task
 
     def _lower_evaluate_payload(
@@ -4109,7 +4109,7 @@ class _Compiler:
             return _LoweredRow(None, (ProjectDiagnostic(
                 ResolutionCode.INVALID_PAYLOAD,
                 error.path if isinstance(error, CannotRun) else path,
-                error.reason if isinstance(error, CannotRun) else str(error),
+                error.reason if isinstance(error, CannotRun) else diagnostic_detail(error),
                 key.step, row=key.row, variant=key.variant, document=resolved.document_ids.get(path),
             ),), document_ids=document_ids, document_uses=document_uses, pinned_model=pinned), {}
 
@@ -4179,7 +4179,7 @@ class _Compiler:
             try:
                 parameters = RolloutParameters.model_validate(lowered["params"])
             except (KeyError, ValueError) as error:
-                return problem(f"Best candidate {name}: {error}")
+                return problem(f"Best candidate {name}: {diagnostic_detail(error)}")
             remaining = []
             for _, edit in authored_variation(parameters.variation):
                 if edit.path == "task" and edit.op == "replace":
@@ -4359,7 +4359,7 @@ class _Compiler:
             return ProjectDiagnostic(
                 ResolutionCode.INVALID_PAYLOAD,
                 error.path if isinstance(error, CannotRun) else f"payload.params.{location}",
-                error.reason if isinstance(error, CannotRun) else str(error), key.step,
+                error.reason if isinstance(error, CannotRun) else diagnostic_detail(error), key.step,
                 row=key.row, variant=key.variant,
             )
 
@@ -4460,7 +4460,7 @@ class _Compiler:
                         key, model.document, None, str(error), path=f"{EVALUATION_MODEL}{error.path.replace('/', '.')}",
                     )
                 except ValueError as error:
-                    return _model_difference_problem(key, model.document, None, str(error), path=EVALUATION_MODEL)
+                    return _model_difference_problem(key, model.document, None, diagnostic_detail(error), path=EVALUATION_MODEL)
             params = authored_rollout_settings(payload.get("params"))
             source_task = documents.task_source
             try:
@@ -4505,7 +4505,7 @@ class _Compiler:
         except CannotRun as error:
             return _model_difference_problem(key, document, address, error.reason, path=error.path)
         except ValueError as error:
-            detail = str(error)
+            detail = diagnostic_detail(error)
         path = pointer(address.stored_path()) if address else EVALUATION_MODEL if not differences else None
         return _model_difference_problem(key, document, address, detail, path=path)
 
@@ -4796,7 +4796,7 @@ class _Compiler:
                 horizon = facts.target_total if facts is not None else None
             selector = _checkpoint(rule, horizon=horizon)
         except (OSError, ValueError) as error:
-            return problem(str(error))
+            return problem(diagnostic_detail(error))
         facts = self.rows[chosen.producer].train if chosen.producer is not None else None
         if facts is not None and facts.origin is not None and facts.target_total is not None and (
             outside := _update_outside_run(rule, facts.origin, facts.target_total)
@@ -4972,10 +4972,10 @@ class _Compiler:
         except ValidationError as error:
             self.diagnostics.extend(
                 ProjectDiagnostic(
-                    ResolutionCode.INVALID_PAYLOAD, ".".join(map(str, ("payload", *item["loc"]))),
-                    item["msg"], name, variant=variant, document=document_id,
+                    ResolutionCode.INVALID_PAYLOAD, failure.path("payload"),
+                    failure.message, name, variant=variant, document=document_id,
                 )
-                for item in error.errors(include_url=False, include_input=False)
+                for failure in validation_failures(error)
             )
             return ()
         roles = report.product_roles
@@ -5061,7 +5061,7 @@ class _Compiler:
                 problem(".".join(map(str, ("payload", "inputs", *location))), failure.message)
             return ()
         except ValueError as error:
-            problem("payload.inputs", str(error))
+            problem("payload.inputs", diagnostic_detail(error))
             return ()
         for unknown in sorted(template.inputs.keys() - declarations.keys() - {"objective"}):
             problem(f"inputs.{unknown}", "The Analyze document does not declare this role.")
@@ -5165,7 +5165,7 @@ class _Compiler:
                         model_document=model_document,
                     )
                 except (OSError, ValueError) as error:
-                    problem(f"inputs.{role}", str(error), row.id)
+                    problem(f"inputs.{role}", diagnostic_detail(error), row.id)
                     continue
                 inputs[role] = (binding,)
             runs.append(self.lower_analyze_row(template, key, inputs, resolved, objective_bound=objective is not None))
@@ -5672,7 +5672,7 @@ class _Compiler:
                     reference=ProductRef(request_id=terminal.request_id, role=role.product_role, select=LastMember()),
                 )
             except (OSError, ValueError) as error:
-                return ProjectDiagnostic(ResolutionCode.BAD_REFERENCE, path, str(error), name)
+                return ProjectDiagnostic(ResolutionCode.BAD_REFERENCE, path, diagnostic_detail(error), name)
             return ((PlannedInput(None, member, terminal=terminal.subject), None),), {}, None
         if isinstance(reference, LoadedModelReference) and role.name == "checkpoint" and role.producer_kind == "train":
             if reference.source.unresolved or reference.source.pointer:
@@ -5688,7 +5688,7 @@ class _Compiler:
                 assert isinstance(source, ImportedModelSource)
                 self.read_imported_model(reference, document, source)
             except (OSError, ValueError) as error:
-                return ProjectDiagnostic(ResolutionCode.BAD_REFERENCE, path, str(error), name)
+                return ProjectDiagnostic(ResolutionCode.BAD_REFERENCE, path, diagnostic_detail(error), name)
             return ((_plan_document_content(source, self.documents), None),), {}, None
         if not isinstance(reference, StepReference):
             return ProjectDiagnostic(
@@ -5751,7 +5751,7 @@ class _Compiler:
                 return ProjectDiagnostic(
                     ResolutionCode.INVALID_DOCUMENT,
                     f"{path}.where",
-                    str(error),
+                    diagnostic_detail(error),
                     name,
                     document=subset_document,
                 )
@@ -5876,7 +5876,7 @@ class _Compiler:
                 selector = _checkpoint(rule)
             except ValueError as error:
                 return ProjectDiagnostic(
-                    ResolutionCode.BAD_REFERENCE, f"{path}.checkpoint", str(error), name,
+                    ResolutionCode.BAD_REFERENCE, f"{path}.checkpoint", diagnostic_detail(error), name,
                 )
             requests: tuple[tuple[RequestId, PlannedElement | None], ...] = ()
             if isinstance(run, PlannedAnalyzeRun) and (elements := run.requests(reference.element or "")):
@@ -5902,7 +5902,7 @@ class _Compiler:
                 elif role.producer_kind != "evaluate" and not synthesis_dataset:
                     labels = {}
             except ValueError as error:
-                return ProjectDiagnostic(ResolutionCode.BAD_REFERENCE, path, str(error), name)
+                return ProjectDiagnostic(ResolutionCode.BAD_REFERENCE, path, diagnostic_detail(error), name)
             if not requests:
                 members.append((
                     PlannedInput(

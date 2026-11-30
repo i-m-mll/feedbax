@@ -455,6 +455,17 @@ def test_a_drawn_structure_change_is_the_task_the_read_shows_once_it_is_stored(t
 
 
 
+def test_the_rules_process_locates_invalid_change_without_echoing_the_input():
+    invalid_value = "the submitted value"
+    response = _RULES.post("/structure", headers={"Origin": _STUDIO}, json={"changes": invalid_value})
+
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert {line.split(": ", 1)[0] for line in detail.splitlines()} == {"structure", "changes"}
+    assert invalid_value not in detail
+    assert "https://" not in detail
+
+
 def test_the_rules_process_refuses_a_page_of_another_site():
     """Catches a rules process that answers, or lets a browser read, a draw another site's page asked for."""
     body = {"structure": {"task": {}, "stored": {}}, "changes": []}

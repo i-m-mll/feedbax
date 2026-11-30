@@ -68,7 +68,6 @@ class _StoredTrainPredecessor(_PinnedTrainProducer):
 
 
 class _TrainBinding(StrictModel):
-    project_id: str
     request_id: str
     canonical_request: CanonicalTrainRequestBinding
     checkpoint_catalog: tuple[int, ...] = Field(default=(), exclude_if=lambda value: not value)
@@ -86,8 +85,8 @@ class _TrainBinding(StrictModel):
         )
 
 
-class BoundStudioTrainingJobInput(_TrainBinding):
-    """A Train's admitted Host delivery in its execution environment."""
+class ResolvedTrainBinding(_TrainBinding):
+    """A Train's request and checkpoint inputs resolved in the current Store."""
 
     spec: DocumentTrainingRequestSpec
     manifest_root: Path
@@ -95,10 +94,16 @@ class BoundStudioTrainingJobInput(_TrainBinding):
     checkpoint_input: PinnedTrainCheckpoint | None = None
 
     @model_validator(mode="after")
-    def _one_resume_authority(self) -> BoundStudioTrainingJobInput:
+    def _one_resume_authority(self) -> ResolvedTrainBinding:
         if self.collected_resume is not None and (self.resume is not None or self.checkpoint_input is not None):
             raise ValueError("Collected Train Resume requires the Store job entry as its recovery authority.")
         return self
+
+
+class BoundStudioTrainingJobInput(ResolvedTrainBinding):
+    """A Train's admitted Host delivery in its execution environment."""
+
+    project_id: str
 
 
 class StoredTrainBinding(_TrainBinding):
@@ -108,7 +113,7 @@ class StoredTrainBinding(_TrainBinding):
     checkpoint_input: _StoredTrainPredecessor | None = None
 
     @classmethod
-    def from_launch(cls, launch: BoundStudioTrainingJobInput) -> StoredTrainBinding:
+    def from_launch(cls, launch: ResolvedTrainBinding) -> StoredTrainBinding:
         def pointer(source: PublishedTrainingCheckpoint) -> CheckpointLatestPointer:
             pointer = source.pointer
             if (
@@ -120,7 +125,7 @@ class StoredTrainBinding(_TrainBinding):
 
         checkpoint_input = launch.checkpoint_input
         return cls(
-            project_id=launch.project_id, request_id=launch.request_id, canonical_request=launch.canonical_request,
+            request_id=launch.request_id, canonical_request=launch.canonical_request,
             checkpoint_catalog=launch.checkpoint_catalog, collected_resume=launch.collected_resume,
             resume=pointer(launch.resume) if launch.resume is not None else None,
             checkpoint_input=_StoredTrainPredecessor(
@@ -129,7 +134,7 @@ class StoredTrainBinding(_TrainBinding):
             ) if checkpoint_input is not None else None,
         )
 
-    def launch(self, store: ImmutableArtifactBlobProvider) -> BoundStudioTrainingJobInput:
+    def launch(self, store: ImmutableArtifactBlobProvider) -> ResolvedTrainBinding:
         spec = _verify_train_request(self.canonical_request, self.request_id, store)
 
         def published(pointer: CheckpointLatestPointer) -> PublishedTrainingCheckpoint:
@@ -139,8 +144,8 @@ class StoredTrainBinding(_TrainBinding):
             )
 
         checkpoint_input = self.checkpoint_input
-        return BoundStudioTrainingJobInput(
-            project_id=self.project_id, request_id=self.request_id, canonical_request=self.canonical_request,
+        return ResolvedTrainBinding(
+            request_id=self.request_id, canonical_request=self.canonical_request,
             checkpoint_catalog=self.checkpoint_catalog, collected_resume=self.collected_resume,
             spec=spec, manifest_root=store.root, resume=published(self.resume) if self.resume is not None else None,
             checkpoint_input=PinnedTrainCheckpoint(
@@ -156,7 +161,7 @@ def train_attempt_path(root: Path, run_id: str) -> Path:
     return root / "checkpoints" / run_id
 
 
-def read_collected_train_job(launch: BoundStudioTrainingJobInput) -> TrainJobEntry:
+def read_collected_train_job(launch: ResolvedTrainBinding) -> TrainJobEntry:
     """Resolve the authenticated recovery entry for this canonical Train launch."""
     from feedbax.persistence.train_job import read_train_job
 
@@ -332,7 +337,7 @@ def _verify_train_request(
 
 
 def verify_training_request_binding(
-    launch: BoundStudioTrainingJobInput,
+    launch: ResolvedTrainBinding,
 ) -> tuple[tuple[Path, ContentObjectRef], ...]:
     """Verify the exact request and document closure independently of numerical code."""
     binding = launch.canonical_request
@@ -359,7 +364,7 @@ def verify_training_request_binding(
 
 
 def resolve_training_request_binding(
-    launch: BoundStudioTrainingJobInput, *, registries: ApplicationRegistryBundle,
+    launch: ResolvedTrainBinding, *, registries: ApplicationRegistryBundle,
 ) -> VerifiedTrainBinding:
     files = verify_training_request_binding(launch)
     expected, method, settings = normalize_train_method(launch.spec, registries.training_methods)

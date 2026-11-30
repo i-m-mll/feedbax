@@ -19,6 +19,7 @@ import numpy as np
 from pydantic import JsonValue
 from pydantic_core import to_json
 
+from feedbax.contracts.base import diagnostic_detail
 from feedbax.analysis.report_document import PLOTLY_SCRIPT_NAME, REPORT_HTML_NAME, report_content_security_policy
 from feedbax.execution.trial_resolution import evaluation_conditions
 from feedbax.contracts._request_codec import same_typed_value
@@ -539,6 +540,12 @@ class ProjectPlanRead:
             ) for problem in plan.diagnostics if includes(problem.variant)),
             *row_problems(plan, variants),
             *(problem for problem in self.evaluation_problems if includes(problem.variant)),
+            *(StudioProjectWindowMapProblem(
+                code="undeclared_metric", path="method", detail=attempts[-1].metric_problem,
+                variant=row.key.variant, step=row.key.step, row=row.key.row,
+                place=definition_place(("method",), row.document_ids.get),
+            ) for row in plan.rows if includes(row.key.variant)
+                if (attempts := self.attempts_by_run.get(row.key)) and attempts[-1].metric_problem is not None),
         ]
         return StudioProjectWindowMap(
             variants=[
@@ -921,13 +928,59 @@ def _analysis_status(
     return PlanStatusRow(key, label, JobStatus.SUCCEEDED, None, element_action=action)
 
 
-def _saved_figure_names(view: ProjectPlanRead, receipt: Success) -> dict[str, FigureTaskNames]:
-    plan = view.settled.plan
-    return figure_task_names(plan.row, (
-        element for key, element in plan.elements.items()
-        if element.request_id == receipt.request.id and (history := view.light.get(key)) is not None
+def _receipt_elements(view: ProjectPlanRead, receipt: Success) -> Iterator[PlannedElement]:
+    """The planned elements whose current or previous result is ``receipt``'s attempt."""
+    return (
+        element for key, element in view.settled.plan.elements.items()
+        if (history := view.light.get(key)) is not None
         and any(result is not None and result.job_id == receipt.attempt for result in (history.result, history.previous))
-    ))
+    )
+
+
+def _saved_figure_names(view: ProjectPlanRead, receipt: Success) -> dict[str, FigureTaskNames]:
+    return figure_task_names(view.settled.plan.row, _receipt_elements(view, receipt))
+
+
+def _source_trial_names(plan: ProjectPlan, key: RunKey | ElementKey | None) -> dict[str, tuple[str, ...]]:
+    """The authored trial labels of the rows an element's or row's inputs come from."""
+    if isinstance(key, ElementKey):
+        return {
+            id: parts
+            for bindings in plan.elements[key].inputs.values() for binding in bindings
+            for id, parts in _source_trial_names(plan, binding.element or binding.producer).items()
+        }
+    row = plan.row(key) if key is not None else None
+    return dict(row.trial_names) if isinstance(row, PlannedRun) and row.trial_names is not None else {}
+
+
+def _labelled_operation_descriptor(
+    view: ProjectPlanRead, receipt: Success, descriptor: DatasetDescriptor,
+) -> DatasetDescriptor:
+    """The descriptor with each coordinate value the Plan names read as its name, and trials as their labels."""
+    plan = view.settled.plan
+    elements = tuple(_receipt_elements(view, receipt))
+    names: dict[str, dict[str, str]] = {}
+    for element in elements:
+        for axis, values in element.names.items():
+            for value_id, name in values.items():
+                names.setdefault(axis, {}).setdefault(value_id, name.printed)
+    if (trial := descriptor.coords.get("trial")) is not None and trial.inline_values is not None:
+        trials = tuple(dict.fromkeys(value for value in trial.inline_values if isinstance(value, str)))
+        parts = {
+            id: label for element in elements for bindings in element.inputs.values() for binding in bindings
+            for id, label in _source_trial_names(plan, binding.element or binding.producer).items()
+        }
+        names["trial"] = {
+            named.id: named.name for named in _named_trials(trials, parts or numbered_trial_parts(trials))
+            if named.name is not None
+        }
+    coords = {
+        name: field.model_copy(update={"inline_values": tuple(
+            names[name].get(value, value) if isinstance(value, str) else value for value in field.inline_values
+        )}) if name in names and field.inline_values is not None else field
+        for name, field in descriptor.coords.items()
+    }
+    return descriptor.model_copy(update={"coords": coords})
 
 
 class ProjectPlanService:
@@ -1022,27 +1075,28 @@ class ProjectPlanService:
 
 
     @contextmanager
-    def _operation_dataset(self, project: str, revision: str, job_id: str, role: str) -> Iterator[Dataset]:
-        _, store, receipt = self._saved_light_receipt(project, revision, job_id, role)
+    def _operation_dataset(
+        self, project: str, revision: str, job_id: str, role: str,
+    ) -> Iterator[tuple[Dataset, DatasetDescriptor]]:
+        view, store, receipt = self._saved_light_receipt(project, revision, job_id, role)
         if not receipt.request.id.startswith(("analyze:", "synthesize:")):
             raise JobNotFound(job_id)
         try:
             product, = receipt.products[role]
             with open_stored_dataset(store, dataset_member(product)) as dataset:
-                yield dataset
+                yield dataset, _labelled_operation_descriptor(view, receipt, dataset.descriptor)
         except (OSError, TypeError, ValueError, KeyError) as error:
             raise JobConflict("The saved operation product could not be authenticated.") from error
 
     def operation_dataset(self, project: str, revision: str, job_id: str, role: str) -> DatasetDescriptor:
-        """Read the labelled descriptor of a visible Analyze product."""
-        with self._operation_dataset(project, revision, job_id, role) as dataset:
-            return dataset.descriptor
+        """Read the descriptor of a visible Analyze product, its coordinates read by name."""
+        with self._operation_dataset(project, revision, job_id, role) as (_, descriptor):
+            return descriptor
 
     def operation_dataset_page(
         self, project: str, revision: str, job_id: str, role: str, *, field: str, offset: int, limit: int,
     ) -> StudioOperationDatasetPage:
-        with self._operation_dataset(project, revision, job_id, role) as dataset:
-            descriptor = dataset.descriptor
+        with self._operation_dataset(project, revision, job_id, role) as (dataset, descriptor):
             if field not in descriptor.variables and field not in descriptor.coords:
                 raise JobNotFound(field)
             shape = descriptor.shape(field)
@@ -1070,7 +1124,7 @@ class ProjectPlanService:
         except CannotRun as error:
             raise ProjectFolderInvalid(str(error)) from error
         except (OSError, TypeError, ValueError, KeyError) as error:
-            raise JobConflict(f"The saved figure could not be drawn on this clock. {error}") from error
+            raise JobConflict(f"The saved figure could not be drawn on this clock. {diagnostic_detail(error)}") from error
 
     def check_run_rule(self, project_id: str, body: StudioRunRuleRequest) -> StudioRunRuleCheck:
         """What ``body.rule`` chooses among the producer's planned rows, as the plan would choose them."""
@@ -1256,7 +1310,7 @@ class ProjectPlanService:
             else:
                 series = live_objective_series(
                     store,
-                    project_id=settled.project_id, job_id=body.job_id, request_id=run.request_id,
+                    job_id=body.job_id, request_id=run.request_id,
                     producer_request=subject.request_id, params=params, requested=requested,
                     objective=objective, observation=result,
                 )
@@ -1421,7 +1475,7 @@ def read_settled_project_plan(
                 if check_metric(binding.producer, reference.request_id, reference.conditions) is False:
                     decisions[key] = JobStatus.NOT_CHOSEN, METRIC_CONDITION_FALSE
             except (OSError, ValueError, KeyError) as error:
-                decisions[key] = JobStatus.CANNOT_RUN, str(error)
+                decisions[key] = JobStatus.CANNOT_RUN, diagnostic_detail(error)
         for key in history.keys() & decisions.keys():
             status, reason = decisions[key]
             history[key] = replace(history[key], status=status, reason=reason)
@@ -1649,7 +1703,11 @@ def _evaluation_row(
         _, subject = reader.evaluation_parameters(settled.plan, run)
         match subject:
             case ProductRef(request_id=request) if planned is None or planned.terminal is None:
-                producers = (request,)
+                has_terminal = isinstance(subject.select, LastMember) and (
+                    planned is not None and (train := history.get(planned.producer)) is not None
+                    and train.result is not None
+                )
+                producers = () if has_terminal else (request,)
             case BestRank(candidates=candidates):
                 producers = tuple(candidate.reference.request_id for candidate in candidates)
             case _:
@@ -1838,7 +1896,7 @@ def _history_rows(settled: SettledProjectPlan, jobs: PlanJobAttempts) -> Mapping
         if plan["requests"] != {key: row["request_id"] for key, row in rows.items()}:
             raise ValueError("Authored Train Plan request map differs from its ref")
     except (KeyError, OSError, TypeError, ValueError) as error:
-        raise ProjectFolderInvalid(f"Saved Train Plan history is unavailable: {error}") from error
+        raise ProjectFolderInvalid(f"Saved Train Plan history is unavailable: {diagnostic_detail(error)}") from error
     return rows
 
 
@@ -1875,7 +1933,7 @@ def _definition_change(
             if attempt.binding_sha256 is None:
                 raise ValueError("Previous Train lacks a binding digest")
             binding = read_stored_training_binding(root, attempt.job_id, attempt.binding_sha256)
-            if (binding.project_id, binding.request_id) != (settled.project_id, previous.request_id):
+            if binding.request_id != previous.request_id:
                 raise ValueError("Previous Train binding differs from its saved request")
             request = binding.request
         store = ImmutableArtifactBlobProvider(root)

@@ -28,6 +28,8 @@ class FigurePanelMeta(StrictModel):
     y_axis: str
     z_axis: str | None = Field(default=None, exclude_if=lambda value: value is None)
     time: TrialFigureTime | None = None
+    time_title: StrictStr | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The time axis's inferred title without its unit, which the Interface completes with the unit it shows."""
 
 
 class FigureRun(StrictModel):

@@ -10,7 +10,7 @@ import json
 import os
 import time
 import traceback
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -85,11 +85,22 @@ def _accumulate_metric(reduction: Any, value: Any) -> Any:
 
 
 def _serialize_reduction(reduction: Any) -> Any:
-    if isinstance(reduction, _MetricReduction):
-        return asdict(reduction)
+    """A scalar's reduction, or a vector's per element in row-major order; none where no value was finite."""
     if isinstance(reduction, list):
-        return [_serialize_reduction(item) for item in reduction]
-    return None
+        return [_scalar_reduction(item) for item in _elements(reduction)]
+    return _scalar_reduction(reduction)
+
+
+def _elements(reduction: list[Any]) -> Iterator[Any]:
+    for item in reduction:
+        if isinstance(item, list):
+            yield from _elements(item)
+        else:
+            yield item
+
+
+def _scalar_reduction(reduction: Any) -> dict[str, Any] | None:
+    return asdict(reduction) if isinstance(reduction, _MetricReduction) else None
 
 
 class _Events:
@@ -121,7 +132,7 @@ class _Events:
             "completed_updates": self.completed_updates,
             "elapsed_seconds": self.elapsed(),
         }
-        if self.checkpoint is not None:
+        if self.checkpoint is not None and result.completion is None:
             data["checkpoint"] = self.checkpoint.model_dump(mode="json")
         if result.receipt is not None:
             data["receipt"] = result.receipt
@@ -425,6 +436,7 @@ def _run(
     from feedbax.contracts.strict_json import strict_json_loads
     from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
     from feedbax.persistence.completion import CompletionFileError, read_completion_bindings
+    from feedbax.persistence.completion import completion_checkpoint
     from feedbax.host.job_completion import (
         attest_checkpoint_publication, checkpoint_reference, training_binding_path,
         verify_bound_training_completion, verify_training_completion, verify_training_model_product,
@@ -434,9 +446,10 @@ def _run(
         bind_method_checkpoint_content, materialize_checkpoint_content,
     )
     from feedbax.persistence.train_metrics import (
-        MetricDelta, metric_segments, metric_tree, read_metric_prefix, summary_metrics, train_metric_artifact,
+        MetricDelta, metric_segments, read_metric_prefix, summary_metrics, train_metric_artifact,
     )
     from feedbax.runtime._graph_key_schedule import derive_key
+    from feedbax.training.methods import labelled_metrics, undeclared_metrics
     from feedbax.persistence.canonical_train import (
         BoundStudioTrainingJobInput, PinnedTrainCheckpoint, StoredTrainBinding, read_collected_train_job,
         resolve_training_request_binding, train_attempt_path,
@@ -500,19 +513,15 @@ def _run(
         if len(dependencies) != 1:
             raise CompletionFileError("Train requires one bound predecessor checkpoint.")
         product = dependencies[0]["completion"]
-        if (
-            product["project_id"] != launch.project_id
-            or product["request_id"] != checkpoint_ref.request_id
-            or product["manifest_root"] != str(manifest_root)
-        ):
+        if product["request_id"] != checkpoint_ref.request_id:
             raise CompletionFileError("Bound Train checkpoint differs from its canonical input.")
         if resume is None:
             scope = "full" if policy is not None and policy.state == "preserve" else "model_only"
-            source_launch = verify_bound_training_completion(product, scope=scope)
+            source_launch = verify_bound_training_completion(manifest_root, product, scope=scope)
         launch = launch.model_copy(update={"checkpoint_input": PinnedTrainCheckpoint(
             producer_job_id=product["producer_job_id"],
             receipt=product["receipt"],
-            checkpoint=PublishedTrainingCheckpoint.model_validate(product["checkpoint"]),
+            checkpoint=completion_checkpoint(manifest_root, product["checkpoint"]),
         )})
     elif dependencies:
         raise CompletionFileError("Train delivery has an undeclared predecessor.")
@@ -648,9 +657,11 @@ def _run(
         pending: list[MetricArrays] = []
         last_progress = float("-inf")
         last_frame = -1
+        labels = method.metric_labels(spec.trial_documents.objective)
+        metric_problem: str | None = None
 
         def publish_progress() -> None:
-            nonlocal last_progress, reduction_start
+            nonlocal last_progress, reduction_start, metric_problem
             if pending:
                 last_progress = events.elapsed()
                 reductions = {}
@@ -660,13 +671,22 @@ def _run(
                         for value in array.tolist():
                             reduction = _accumulate_metric(reduction, value)
                         reductions[path] = reduction
+                if reduction_start == start_boundary and (undeclared := undeclared_metrics(labels, reductions)):
+                    metric_problem = (
+                        f"{method.label or method.key} reports {', '.join('.'.join(path) for path in undeclared)}, "
+                        "which it does not declare."
+                    )
                 events.append("progress", {
                     "completed_updates": completed, "total_updates": target,
                     "elapsed_seconds": last_progress, "metrics": summary_metrics(latest_metric_arrays),
                     "metric_interval": {
                         "start_exclusive": reduction_start, "end_inclusive": completed,
-                        "metrics": metric_tree({path: _serialize_reduction(value) for path, value in reductions.items()}),
+                        "series": [
+                            {"path": list(path), "label": label, "reduction": _serialize_reduction(value)}
+                            for path, label, value in labelled_metrics(labels, reductions)
+                        ],
                     },
+                    **({"metric_problem": metric_problem} if metric_problem is not None else {}),
                 })
                 pending.clear()
                 reduction_start = completed
@@ -692,7 +712,7 @@ def _run(
                 checkpoint_root=write.root, completed_updates=completed, pointer=write.latest_pointer,
             )
             publication = {
-                "key": f"checkpoint:{completed}", "checkpoint": checkpoint.model_dump(mode="json"),
+                "key": f"checkpoint:{completed}",
                 "elapsed_seconds": events.elapsed(),
                 "checkpoint_product": attest_checkpoint_publication(
                     launch=launch, binding_sha256=binding_sha256, checkpoint=checkpoint,
@@ -771,7 +791,7 @@ def _run(
             producer_job_id=job_id, launch=launch, binding_sha256=binding_sha256,
             receipt=receipt, checkpoint=events.checkpoint,
         )
-        product, _ = verify_training_model_product(completion)
+        product, _ = verify_training_model_product(manifest_root, completion)
         return _Result("succeeded", receipt=receipt, completion=completion, model_product=product.model_dump(mode="json"))
     except Exception as exc:
         traceback.print_exc()

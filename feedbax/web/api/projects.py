@@ -7,6 +7,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Query, Request, Response
 
+from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.authored_arrays import AuthoredArrayBudgetError
 from feedbax.contracts.canonical_json import CanonicalJsonError
 from feedbax.contracts.expression_site import ExpressionPartSite
@@ -160,7 +161,7 @@ def read_train_authoring(
                 class_sweep=body.class_sweep, reset=body.reset,
             )
         except ValueError as error:
-            raise ProjectFolderInvalid(str(error)) from error
+            raise ProjectFolderInvalid(diagnostic_detail(error)) from error
         stored = train_edit_store(folders, project_id, snapshot.project, step_id, body, projection.stored)
         settled = folders.read_plan(project_id, revision=snapshot.revision)
         plan = settled.plan
@@ -218,7 +219,7 @@ def project_train_numeric_fields(
                 lambda keys: folders.read_plan(project_id, revision=body.revision, source_runs=keys).plan,
             )
         except ValueError as error:
-            raise ProjectFolderInvalid(str(error)) from error
+            raise ProjectFolderInvalid(diagnostic_detail(error)) from error
         stored = train_edit_store(
             folders, project_id, snapshot.project, step_id, body, StoredEdit(projection.files, tuple(projection.created)),
             new_rows_for_selection=selection.values is not None,
@@ -487,7 +488,7 @@ def read_evaluate_model(
             ).state,
         )
     except (KeyError, ValueError) as error:
-        raise HTTPException(422, detail=str(error), headers=_NO_STORE) from error
+        raise HTTPException(422, detail=diagnostic_detail(error), headers=_NO_STORE) from error
 
 
 @router.put("/{project_id}/presentation", response_model_exclude_unset=True)

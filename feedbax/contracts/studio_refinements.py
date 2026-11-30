@@ -64,6 +64,13 @@ _ROOT_SIGNAL_INTERFACE = CrossFieldRefinement(
     "Object.keys(value.ports.physical ?? {}).length > 0",
 )
 
+_ROOT_MEMBERS_UNEXPOSED = CrossFieldRefinement(
+    "model-root.unexposed-members",
+    "a component at the model root is in no composite to show its parameters",
+    lambda value: any(component.exposed for component in value.interior.components.values()),
+    "Object.values(value.interior.components ?? {}).some((component) => component.exposed === true)",
+)
+
 
 _ONE_TRIAL_SOURCE = CrossFieldRefinement(
     "trial-source.exclusive",
@@ -140,8 +147,8 @@ CROSS_FIELD_REFINEMENTS: dict[str, tuple[CrossFieldRefinement, ...]] = {
     "StoredPhysicalInterior": (_INTERIOR_IDS,),
     "CompositeComponent": (_COMPOSITE_PHYSICAL_INTERFACE,),
     "StoredCompositeComponent": (_COMPOSITE_PHYSICAL_INTERFACE,),
-    "ModelDocument": (_ROOT_SIGNAL_INTERFACE,),
-    "StoredModelDocument": (_ROOT_SIGNAL_INTERFACE,),
+    "ModelDocument": (_ROOT_SIGNAL_INTERFACE, _ROOT_MEMBERS_UNEXPOSED),
+    "StoredModelDocument": (_ROOT_SIGNAL_INTERFACE, _ROOT_MEMBERS_UNEXPOSED),
     "AdditiveGraphChannelTargetSpec": (
         CrossFieldRefinement(
             "additive-target.edge-source",

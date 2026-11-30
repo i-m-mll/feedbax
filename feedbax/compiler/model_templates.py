@@ -65,7 +65,45 @@ def _template_component(
     is_graph_template = owner is not None and issubclass(owner, GraphTemplate)
     defaults = owner.model_input_defaults if is_graph_template else {}
     name = (owner.model_name if is_graph_template else None) or declaration.name.rsplit(".", 1)[-1]
-    return _composite(name, graph, registry, period, input_defaults=defaults, port_types=declaration.port_types)
+    composite = _composite(name, graph, registry, period, input_defaults=defaults, port_types=declaration.port_types)
+    if not is_graph_template:
+        return composite
+    members = dict(composite.interior.components)
+    for key, label in owner.member_labels.items():
+        members[key] = members[key].model_copy(update={"name": label})
+    for key in owner.exposed_members:
+        members[key] = members[key].model_copy(update={"exposed": True})
+    bindings = {
+        **{_binding_key("$inputs", port, *end): wire_id for port, end in graph.input_bindings.items()
+           if (wire_id := owner.boundary_wire_ids.get(port))},
+        **{_binding_key(*end, "$outputs", port): wire_id for port, end in graph.output_bindings.items()
+           if (wire_id := owner.boundary_wire_ids.get(port))},
+    }
+    wires = {bindings.get(key, key): wire for key, wire in composite.interior.wires.items()}
+    return composite.model_copy(update={"interior": composite.interior.model_copy(update={
+        "components": members, "wires": wires,
+    })})
+
+
+def _binding_key(source_node: str, source_port: str, target_node: str, target_port: str) -> str:
+    return WireSpec(
+        source_node=source_node, source_port=source_port, target_node=target_node, target_port=target_port,
+    ).authored_id()
+
+
+def _bypass_boundary_relays(components: dict, wires: dict[str, ModelWire]) -> None:
+    """A template's Input that only fans out one of its inputs becomes that input's own wires."""
+    for node_id, component in tuple(components.items()):
+        if not (isinstance(component, LeafComponent) and component.type == "feedbax.Input"):
+            continue
+        feeding = [(key, wire) for key, wire in wires.items() if getattr(wire.target, "component", None) == node_id]
+        if len(feeding) != 1 or not isinstance(feeding[0][1].source, InputBoundaryEnd) or feeding[0][1].attachments:
+            continue
+        key, inlet = feeding[0]
+        del wires[key], components[node_id]
+        for other, wire in tuple(wires.items()):
+            if getattr(wire.source, "component", None) == node_id:
+                wires[other] = wire.model_copy(update={"source": inlet.source})
 
 
 def _component_end(node: str, port: str) -> ComponentPortEnd:
@@ -113,8 +151,14 @@ def _composite(
                 step_length = fields.pop(key)
                 if period is not None and step_length != period:
                     raise ValueError(f"The template {name} component {node_id} requires its own step length")
+        policy = declaration.dynamic_port_policy if (declaration := registry.get(node.type)) else None
+        port_counts = {}
+        if policy is not None and policy.auto_resize_minimum is not None and policy.count_param in fields:
+            count = fields.pop(policy.count_param)
+            if count != declaration.params.default_params.get(policy.count_param):
+                port_counts[policy.count_param] = count
         components[node_id] = LeafComponent(
-            kind="leaf", name=node_id, type=node.type, revision=node.revision, fields=fields,
+            kind="leaf", name=node_id, type=node.type, revision=node.revision, fields=fields, port_counts=port_counts,
         )
 
     wires = {}
@@ -155,13 +199,14 @@ def _composite(
             attachments=attachments,
         )
     for port, (node, target) in graph.input_bindings.items():
-        key = WireSpec(source_node="$inputs", source_port=port, target_node=node, target_port=target).authored_id()
+        key = _binding_key("$inputs", port, node, target)
         wires[key] = ModelWire(source=InputBoundaryEnd(owner="inputs", port=port), target=_component_end(node, target))
     for port, (node, source) in graph.output_bindings.items():
-        key = WireSpec(source_node=node, source_port=source, target_node="$outputs", target_port=port).authored_id()
+        key = _binding_key(node, source, "$outputs", port)
         wires[key] = ModelWire(source=_component_end(node, source), target=OutputBoundaryEnd(owner="outputs", port=port))
     if len(wires) != len(graph.wires) + len(graph.input_bindings) + len(graph.output_bindings):
         raise ValueError(f"The template {name} repeats a wire")
+    _bypass_boundary_relays(components, wires)
     if port_types is None:
         port_types = graph_port_contract(graph, registry=registry).types
     component = CompositeComponent(

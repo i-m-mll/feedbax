@@ -185,14 +185,16 @@ def write_project(home: str, project_id: str, project: Project) -> str:
     return ProjectFolderService(root.parent).open(project_id).snapshot.project_id
 
 
-def last_train_interval(events, attempt: str):
-    return next(
+def last_train_loss(events, attempt: str):
+    """The train loss reduction of an attempt's last progress interval."""
+    interval = next(
         event["data"]["metric_interval"]
         for event in reversed(events)
         if event["job_id"] == attempt
         and event["kind"] == "progress"
         and "metric_interval" in event["data"]
     )
+    return next(series["reduction"] for series in interval["series"] if series["path"] == ["train_loss"])
 
 
 def train_success(job, store):
@@ -286,7 +288,7 @@ def observe(
             plan_run_key(key.variant, key.step, key.row): row.request_id for key, row in rows.items()
         },
     }
-    terminal_loss = last_train_interval(
+    terminal_loss = last_train_loss(
         host.events(projects=(project,), limit=1024)["events"], successor_attempt,
     )
     return {
@@ -346,7 +348,7 @@ def observe_swept(home: Path, project: str, successors: list[str]):
         checkpoint = PublishedTrainingCheckpoint.model_validate(completion["checkpoint"])
         manifest = read_method_checkpoint_manifest(checkpoint.checkpoint_root, checkpoint.pointer)
         assert manifest.clock.segment_start == predecessor.completed_updates
-        interval = last_train_interval(events, attempt)
+        loss = last_train_loss(events, attempt)
         result[attempt] = {
             "producer": producer,
             "receipt": completion["receipt"],
@@ -358,7 +360,7 @@ def observe_swept(home: Path, project: str, successors: list[str]):
             },
             "schedule_origin": manifest.clock.schedule_origin,
             "initialization": policy.model_dump(mode="json"),
-            "last_loss": interval["metrics"]["train_loss"]["last"],
+            "last_loss": loss["last"],
         }
     return result
 

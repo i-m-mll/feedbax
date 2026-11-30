@@ -10,6 +10,7 @@ import signal
 import pytest
 
 from feedbax.host.protocol import TRAINING_ENTRYPOINT
+from feedbax.contracts.computation_validity import EvaluatePrefix
 from feedbax.contracts.jobs import StudioSavedEvaluationRead
 from feedbax.contracts.live_evaluate import LiveEvaluationObservation, ScoredEvaluationPoint
 from feedbax.contracts.project import Project
@@ -17,6 +18,7 @@ from feedbax.jobs import JobConflict, JobNotFound, JobService
 from feedbax.persistence.array_container import ArrayContainerReader
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.evidence import read_result_evidence
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.training.validation_placement import ValidationBudget, ValidationQualification, validation_runtime
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -175,7 +177,7 @@ _Events.append = append
             "request_id": rows["train"].request_id,
             "completed_updates": point["checkpoint"]["completed_updates"],
             "publication_cursor": point["publication_cursor"],
-            "transaction_root_sha256": point["checkpoint"]["pointer"]["transaction_root_sha256"],
+            "transaction_root_sha256": point["checkpoint"]["transaction_root_sha256"],
             "status": "scored",
         }
         for point in prefix
@@ -230,7 +232,7 @@ _Events.append = append
     ]
     assert [entry["producer_job_id"] for entry in delegated] == [producer, resumed.job_id]
 
-    live = jobs.read_evaluation_result(project=plan.project_id, store=plan.store_path, job_id=evaluation)
+    live = jobs.read_evaluation_result(store=plan.store_path, job_id=evaluation)
     assert live._manifest().metadata["placement"] == "live"
     retained_curve = service.evaluation_objective(project, read)
     assert retained_curve.receipt == live.receipt
@@ -241,7 +243,7 @@ _Events.append = append
         assert dataset.data("update").tolist() == [2, 4, 6, 8]
     (late,) = jobs.admit_plan(folders, plan, run_keys=(rows["baseline"].key,), token=token("late")).items
     wait_until(lambda: job_row(host, late.job_id, "succeeded"))
-    ordinary_result = jobs.read_evaluation_result(project=plan.project_id, store=plan.store_path, job_id=late.job_id)
+    ordinary_result = jobs.read_evaluation_result(store=plan.store_path, job_id=late.job_id)
     assert job_row(host, late.job_id)["data"]["placement_detail"]["reason"] == "late"
     assert ordinary_result._manifest().metadata["placement"] == "ordinary"
     assert ordinary_result._manifest().artifacts[0].sha256 == live._manifest().artifacts[0].sha256
@@ -252,12 +254,18 @@ _Events.append = append
     assert first.receipt.products == second.receipt.products
     assert first.receipt.evaluation_manifest != second.receipt.evaluation_manifest
     assert second.receipt.supersedes == first.ref
-    assert first.receipt.trace is not None and second.receipt.trace is not None
+    first_evidence = read_result_evidence(store, first.receipt)
+    second_evidence = read_result_evidence(store, second.receipt)
+    assert first_evidence is not None and second_evidence is not None
+    prefix = first_evidence.trace.computation.prefix
+    assert isinstance(prefix, EvaluatePrefix)
+    assert [output.slot for output in prefix.outputs] == ["/2/0", "/4/0", "/6/0", "/8/0"]
+    assert second_evidence.trace.computation.prefix == prefix
     accepted_points = points(evaluation)
-    assert [ref.model_dump(mode="json") for ref in first.receipt.trace.prefixes] == [
+    assert [ref.model_dump(mode="json") for ref in first_evidence.trace.prefixes] == [
         point["result"]["evidence"] for point in accepted_points
     ]
-    assert second.receipt.trace.prefixes == ()
+    assert second_evidence.trace.prefixes == ()
     from feedbax.contracts.live_evaluate import BoundLiveEvaluationPoint
     from feedbax.contracts.receipt_validity import CheckConditions, ValidityCheckDelivery
     from feedbax.persistence.content_retention import require_active_root
@@ -333,3 +341,61 @@ def test_lost_pinned_continuation_does_not_wait_for_a_sibling(tmp_path, monkeypa
         "next_update": 4,
         "recovery_update": 2,
     }
+
+
+def test_native_evaluate_refuses_a_completed_train_with_an_old_binding(tmp_path):
+    from hashlib import sha256
+    import sys
+
+    from feedbax.host.protocol import EVALUATE_ENTRYPOINT, Edge, Job, Launch
+    from feedbax.host.records import AdmissionItem
+    from feedbax.host.store import Store, dump
+
+    store = Store(tmp_path / "host.sqlite")
+    root = tmp_path / "results"
+    project = "folder-handle"
+    train_request = f"train:{'1' * 64}"
+    evaluate_request = f"evaluate:{'2' * 64}"
+    train_label = "Reference network"
+    old_binding = {
+        "project_id": project,
+        "request_id": train_request,
+        "canonical_request": {"request": ["3" * 64, 100], "documents": []},
+    }
+    binding_path = root / "checkpoints" / "train" / "binding.json"
+    binding_path.parent.mkdir(parents=True)
+    raw = json.dumps(old_binding).encode()
+    binding_path.write_bytes(raw)
+    manifest_root = str(root)
+    train = Job("train", project, train_request, Launch(
+        (sys.executable,), warm_entrypoint=TRAINING_ENTRYPOINT,
+        payload={
+            "project_id": project, "request_id": train_request, "manifest_root": manifest_root,
+            "canonical_request": old_binding["canonical_request"],
+        },
+    ), data={"label": train_label, "manifest_root": manifest_root})
+    store.admit("admit-train", [AdmissionItem("train", train).to_payload()], {})
+    with store.db:
+        store.db.execute(
+            "UPDATE jobs SET state='succeeded', outcome=? WHERE id=?",
+            (dump({"completion": {"binding_sha256": sha256(raw).hexdigest()}}), train.id),
+        )
+    evaluate = Job("evaluate", project, evaluate_request, Launch(
+        (sys.executable,), warm_entrypoint=EVALUATE_ENTRYPOINT,
+        payload={
+            "project_id": project, "request_id": evaluate_request, "manifest_root": manifest_root,
+            "canonical_request": {"checkpoint": {
+                "request_id": train_request, "role": "checkpoint", "select": {"kind": "batch", "batch": 1},
+            }},
+        },
+    ), edges=(Edge(train.id, authenticated_completion=True),))
+
+    (result,) = store.admit(
+        "admit-evaluation", [{"run_key": "evaluate", "job": asdict(evaluate)}], {}, allow_completion=True,
+    )["items"]
+
+    assert result["disposition"] == "rejected"
+    path, _, detail = result["reason"].partition(": ")
+    assert path == "/inputs/subject"
+    assert train_label in detail
+    assert store.get(evaluate.id) is None

@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from hashlib import sha256
 from typing import TYPE_CHECKING
+
+from pydantic import TypeAdapter
 
 from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import (
-    CheckpointComputation, CheckpointEvidence, CheckpointEvidenceRoot, CodeTrace, ComputationUnavailable,
-    ExecutionEvidenceRef, ObservationGeneration, ReceiptEvidence,
+    AttemptProvenance, CheckpointComputation, CheckpointEvidence, CheckpointEvidenceRoot, CodeTrace, ComputationUnavailable,
+    ExecutionEvidenceRef, ObservationGeneration, ReceiptEvidence, SourceSnapshot, StoredCodeTrace, StoredReceiptEvidence,
 )
 from feedbax.contracts.computation_validity import ComputationPrograms, ComputationTrace
 from feedbax.contracts.store_closure import StoreClosureRef, read_store_closure_ref
@@ -25,11 +26,63 @@ class StagedEvidenceMissing(ValueError):
 
 
 _OBSERVED_FIELDS = ("registry", "files", "environment", "indeterminate", "indeterminate_files")
+_SOURCES = TypeAdapter(tuple[SourceSnapshot, ...])
+
+
+def store_source_roster(
+    store: ImmutableArtifactBlobProvider, sources: tuple[SourceSnapshot, ...],
+) -> ContentObjectRef | None:
+    if not sources:
+        return None
+    ordered = sorted(sources, key=lambda item: (item.path.scope, item.path.path))
+    return store.store_object(canonical_json_v2_bytes([source.model_dump(mode="json") for source in ordered]))
+
+
+def _read_sources(
+    store: ImmutableArtifactBlobProvider, roster: ContentObjectRef | None,
+) -> tuple[SourceSnapshot, ...]:
+    if roster is None:
+        return ()
+    sources = _SOURCES.validate_json(store.get_object(roster))
+    paths = tuple((source.path.scope, source.path.path) for source in sources)
+    if paths != tuple(sorted(set(paths))):
+        raise ValueError("A source roster must state each path once in order.")
+    return sources
+
+
+def _stored_evidence(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef) -> StoredReceiptEvidence:
+    return StoredReceiptEvidence.model_validate_json(store.get_object(ref))
+
+
+def _materialize_evidence(store: ImmutableArtifactBlobProvider, record: StoredReceiptEvidence) -> ReceiptEvidence:
+    return ReceiptEvidence(
+        attempt=record.attempt, provenance=record.provenance,
+        trace=CodeTrace(**(dict(record.trace) | {"sources": _read_sources(store, record.trace.sources)})),
+    )
+
+
+def _result_record(store: ImmutableArtifactBlobProvider, receipt: Success) -> StoredReceiptEvidence | None:
+    if receipt.evidence is None:
+        return None
+    evidence = _stored_evidence(store, receipt.evidence)
+    if evidence.attempt != receipt.attempt:
+        raise ValueError("Receipt evidence belongs to a different attempt.")
+    return evidence
+
+
+def read_result_evidence(store: ImmutableArtifactBlobProvider, receipt: Success) -> ReceiptEvidence | None:
+    record = _result_record(store, receipt)
+    return None if record is None else _materialize_evidence(store, record)
+
+
+def read_result_provenance(store: ImmutableArtifactBlobProvider, receipt: Success) -> AttemptProvenance | None:
+    record = _result_record(store, receipt)
+    return record.provenance if record is not None else None
 
 
 def execution_evidence_identity(ref: ExecutionEvidenceRef) -> tuple:
     if isinstance(ref, CheckpointEvidenceRoot):
-        return ref.evidence.sha256, ref.store_id, ref.attempt, ref.completed_updates
+        return ref.evidence.sha256, ref.attempt, ref.completed_updates
     return (ref.sha256,)
 
 
@@ -37,18 +90,14 @@ def _resolve_checkpoint(
     store: ImmutableArtifactBlobProvider, root: CheckpointEvidenceRoot,
 ) -> tuple[CheckpointEvidence, list[tuple[ContentObjectRef, ObservationGeneration]], ComputationTrace | None]:
     endpoint = CheckpointEvidence.model_validate_json(store.get_object(root.evidence))
-    if (endpoint.store_id, endpoint.attempt, endpoint.completed_updates) != (
-        root.store_id, root.attempt, root.completed_updates,
-    ):
-        raise ValueError("Checkpoint evidence differs from the exact Store, attempt or coordinate")
+    if (endpoint.attempt, endpoint.completed_updates) != (root.attempt, root.completed_updates):
+        raise ValueError("Checkpoint evidence differs from the exact attempt or coordinate")
     generations = []
     index = None
     ref = endpoint.generation
     while ref is not None:
         generation = ObservationGeneration.model_validate_json(store.get_object(ref))
-        if (generation.store_id, generation.attempt) != (root.store_id, root.attempt) or (
-            index is not None and generation.index != index
-        ):
+        if generation.attempt != root.attempt or (index is not None and generation.index != index):
             raise ValueError("Observation generation differs from its checkpoint ancestry")
         generations.append((ref, generation))
         index = generation.index - 1
@@ -65,12 +114,12 @@ def _resolve_checkpoint(
 
 def read_execution_evidence(store: ImmutableArtifactBlobProvider, ref: ExecutionEvidenceRef) -> ReceiptEvidence:
     if isinstance(ref, ContentObjectRef):
-        return ReceiptEvidence.model_validate_json(store.get_object(ref))
+        return _materialize_evidence(store, _stored_evidence(store, ref))
     endpoint, generations, computation = _resolve_checkpoint(store, ref)
     sources = {}
     observations = {}
     for _, generation in reversed(generations):
-        sources.update((item.path, item) for item in generation.sources)
+        sources.update((item.path, item) for item in _read_sources(store, generation.sources))
         observations.update((key, value) for key in _OBSERVED_FIELDS if (value := getattr(generation, key)) is not None)
     return ReceiptEvidence(attempt=endpoint.attempt, provenance=endpoint.provenance, trace=CodeTrace(
         sources=tuple(sorted(sources.values(), key=lambda item: (item.path.scope, item.path.path))),
@@ -81,16 +130,16 @@ def read_execution_evidence(store: ImmutableArtifactBlobProvider, ref: Execution
     ))
 
 
-def evidence_objects(store: ImmutableArtifactBlobProvider, trace: CodeTrace) -> Iterator[ContentObjectRef]:
-    yield from (source.content for source in trace.sources)
-    yield from _computation_objects(store, trace.computation)
-    yield from _prefix_objects(store, trace.prefixes)
-
-
-def checkpoint_evidence_objects(
-    store: ImmutableArtifactBlobProvider, root: CheckpointEvidenceRoot,
+def execution_evidence_objects(
+    store: ImmutableArtifactBlobProvider, root: ExecutionEvidenceRef,
 ) -> Iterator[ContentObjectRef]:
     yield from _prefix_objects(store, (root,))
+
+
+def receipt_evidence_objects(store: ImmutableArtifactBlobProvider, receipt: Success) -> Iterator[ContentObjectRef]:
+    if receipt.evidence is not None:
+        record = _result_record(store, receipt)
+        yield from _prefix_objects(store, (receipt.evidence,), record=record)
 
 
 def _computation_objects(
@@ -108,6 +157,7 @@ def _computation_objects(
 
 def _prefix_objects(
     store: ImmutableArtifactBlobProvider, prefixes: tuple[ExecutionEvidenceRef, ...],
+    *, record: StoredReceiptEvidence | None = None,
 ) -> Iterator[ContentObjectRef]:
     pending = list(prefixes)
     seen_prefixes = set()
@@ -122,15 +172,20 @@ def _prefix_objects(
             endpoint, generations, computation = _resolve_checkpoint(store, ref)
             for generation_ref, generation in generations:
                 yield generation_ref
-                yield from (source.content for source in generation.sources)
+                if generation.sources is not None:
+                    yield generation.sources
+                    yield from (source.content for source in _read_sources(store, generation.sources))
             if isinstance(endpoint.computation, CheckpointComputation):
                 yield endpoint.computation.programs
             yield from _computation_objects(store, computation)
             pending.extend(endpoint.prefixes)
         else:
             yield ref
-            segment = read_execution_evidence(store, ref).trace
-            yield from (source.content for source in segment.sources)
+            segment = (record if record is not None else _stored_evidence(store, ref)).trace
+            record = None
+            if segment.sources is not None:
+                yield segment.sources
+                yield from (source.content for source in _read_sources(store, segment.sources))
             yield from _computation_objects(store, segment.computation)
             pending.extend(segment.prefixes)
 
@@ -140,17 +195,26 @@ def _staged_ref(attempt: str) -> str:
 
 
 def _references(
-    store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, evidence: ReceiptEvidence,
+    store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, evidence: StoredReceiptEvidence,
 ) -> tuple[ContentObjectRef, ...]:
     unique: dict[str, ContentObjectRef] = {}
-    for item in (ref, *evidence_objects(store, evidence.trace)):
+    for item in _prefix_objects(store, (ref,), record=evidence):
         if unique.setdefault(item.sha256, item) != item:
             raise ValueError("Conflicting execution evidence content identities")
     return tuple(unique.values())
 
 
-def _staged_value(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, evidence: ReceiptEvidence) -> dict:
+def _staged_value(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, evidence: StoredReceiptEvidence) -> dict:
     return StoreClosureRef(roots=_references(store, ref, evidence)).model_dump(mode="json")
+
+
+def store_execution_evidence(store: ImmutableArtifactBlobProvider, evidence: ReceiptEvidence) -> ContentObjectRef:
+    roster = store_source_roster(store, evidence.trace.sources)
+    record = StoredReceiptEvidence(
+        attempt=evidence.attempt, provenance=evidence.provenance,
+        trace=StoredCodeTrace(**(dict(evidence.trace) | {"sources": roster})),
+    )
+    return store.store_object(canonical_json_v2_bytes(record.model_dump(mode="json")))
 
 
 def stage_evidence(
@@ -160,9 +224,10 @@ def stage_evidence(
     with store._exclusive_lock():
         if callable(evidence):
             evidence = evidence()
-        ref = store.store_object(canonical_json_v2_bytes(evidence.model_dump(mode="json")))
+        ref = store_execution_evidence(store, evidence)
+        record = _stored_evidence(store, ref)
         if not store.compare_and_swap_ref(_staged_ref(scope or evidence.attempt), expected=None,
-                                          replacement=_staged_value(store, ref, evidence)):
+                                          replacement=_staged_value(store, ref, record)):
             raise ValueError("This execution already has staged evidence")
     return ref
 
@@ -174,10 +239,10 @@ def read_staged_evidence(
         staged = store.read_ref(_staged_ref(scope or attempt))
         if staged is None:
             raise StagedEvidenceMissing("The execution has no staged evidence")
-        evidence = read_execution_evidence(store, ref)
+        evidence = _stored_evidence(store, ref)
         if evidence.attempt != attempt or staged != _staged_value(store, ref, evidence):
             raise ValueError("Execution evidence differs from the recorded attempt and its Store root")
-    return evidence
+    return _materialize_evidence(store, evidence)
 
 
 def release_staged_evidence(
@@ -214,12 +279,5 @@ def _release_ref(store: ImmutableArtifactBlobProvider, name: str) -> None:
 
 
 def verify_execution_replay(receipt: Success, expected: ContentObjectRef | None) -> None:
-    if receipt.trace is None or receipt.provenance is None:
-        if expected is None:
-            return
-    elif expected is not None:
-        saved = ReceiptEvidence(attempt=receipt.attempt, trace=receipt.trace, provenance=receipt.provenance)
-        data = canonical_json_v2_bytes(saved.model_dump(mode="json"))
-        if (sha256(data).hexdigest(), len(data)) == (expected.sha256, expected.size_bytes):
-            return
-    raise ValueError("Published attempt has different execution evidence")
+    if receipt.evidence != expected:
+        raise ValueError("Published attempt has different execution evidence")

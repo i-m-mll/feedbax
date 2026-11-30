@@ -1,6 +1,6 @@
 import { expect, test } from './fixtures/studio';
 import { mapStep, seedManagedProject } from './fixtures/canonicalTrain';
-import { shelfTermsFour } from './fixtures/seeds/shelfTerms';
+import { shelfTermLongLabel, shelfTermsFour } from './fixtures/seeds/shelfTerms';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -39,4 +39,35 @@ test('each term that is on has a row on the shelf, barred where it applies, and 
   const terms = page.locator('[data-slot="primary"]').getByRole('table', { name: 'Objective Terms', exact: true });
   await expect(terms.locator('tbody tr[aria-selected="true"]')).toHaveCount(1);
   await expect(terms.locator('tbody tr[aria-selected="true"] th input')).toHaveValue('reach');
+});
+
+// Catches a shelf row name cut off at the default window width, and a shelf whose time axis no longer starts and ends
+// with the scrubber's track once its names push the axis right, and a scrubber that moves back when the shelf closes.
+test("a long row name is shown whole, and the scrubber's track moves to span the shelf's axis", async ({ page, request }) => {
+  const { snapshot } = await seedManagedProject(request, await shelfTermLongLabel());
+  const label = 'stationary hand velocity';
+  const clock = page.locator('footer.studio-window-bottom').getByRole('group', { name: 'Clock', exact: true });
+  const shelf = page.getByRole('region', { name: 'Shelf', exact: true });
+  const row = shelf.getByRole('group', { name: label, exact: true });
+
+  await page.goto(`/?project=${snapshot.project_id}`);
+  await mapStep(page, 'train').click();
+  await page.getByRole('tab', { name: 'Task', exact: true }).click();
+  const name = row.getByText(label, { exact: true });
+  await expect(name).toBeVisible();
+  await expect.poll(() => name.evaluate((text) => text.scrollWidth - text.clientWidth)).toBe(0);
+
+  const track = clock.locator('[data-clock-track]');
+  const axis = row.locator(':scope > div');
+  await expect.poll(async () => {
+    const [a, b] = [(await track.boundingBox())!, (await axis.boundingBox())!];
+    return [Math.round(a.x - b.x), Math.round(a.width - b.width)];
+  }).toEqual([0, 0]);
+  const nameBox = (await name.boundingBox())!;
+  const span = (await axis.boundingBox())!;
+  expect(nameBox.x + nameBox.width).toBeLessThanOrEqual(span.x);
+
+  await clock.getByRole('button', { name: 'Shelf', exact: true }).click();
+  await expect(shelf).toBeHidden();
+  expect((await track.boundingBox())!.x).toBeCloseTo(span.x, 0);
 });

@@ -1,5 +1,6 @@
 """Report the planned runs an authored edit takes out of the saved Plan."""
 
+from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.jobs import StudioSavedTrainKey
 from feedbax.web.services.authored_scope import preview_plan
 from feedbax.contracts.studio_removed_runs import StudioRemovedRuns, StudioRemovedRunsRequest
@@ -12,7 +13,7 @@ def removed_runs(folders: ProjectFolderService, project_id: str, body: StudioRem
     try:
         candidate = preview_plan(folders, settled, preview_authored_files(project, body.files))
     except ValueError as error:
-        raise ProjectFolderInvalid(str(error)) from error
+        raise ProjectFolderInvalid(diagnostic_detail(error)) from error
     after = {run.key: run.request_id for run in candidate.runs}
     return StudioRemovedRuns(revision=body.revision, runs=[
         StudioSavedTrainKey(variant=run.key.variant, step=run.key.step, row=run.key.row)

@@ -44,6 +44,11 @@ export function StudioCollectionProgress({ progress }: { progress?: StoreTransfe
   </div>;
 }
 
+/** A finished run's progress: the updates it completed. */
+export function StudioRunCompleted({ progress }: { progress: NonNullable<StudioActivityJob['progress']> }) {
+  return <span className="text-xs tabular-nums text-shell-muted">{integer.format(progress.completed_updates)}</span>;
+}
+
 export function StudioRunProgress({
   progress,
   etaSeconds,

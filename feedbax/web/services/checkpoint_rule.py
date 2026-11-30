@@ -5,6 +5,7 @@ from typing import Literal
 
 from pydantic import JsonValue
 
+from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.jobs import StudioProjectWindowMapProblem
 from feedbax.contracts.model_edit import AxisValueRuns, ListedRuns
@@ -273,7 +274,7 @@ def prepare_checkpoint_rule_edit(
     try:
         candidate = preview_plan(folders, settled, preview_authored_files(project, [file]))
     except ValueError as error:
-        raise ProjectFolderInvalid(str(error)) from error
+        raise ProjectFolderInvalid(diagnostic_detail(error)) from error
     problems = []
     declaration = project_declaration_name(settled.configuration.project)
     for problem in candidate.diagnostics:

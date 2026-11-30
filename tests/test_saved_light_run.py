@@ -8,6 +8,7 @@ from datetime import timedelta
 from hashlib import sha256
 import json
 import re
+import shutil
 import sys
 
 import numpy as np
@@ -29,9 +30,10 @@ from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.studio_figure import FigureProduct
 from feedbax.jobs import JobService, plan_attempt_key
 from feedbax.examples import load_shipped_projects
-from feedbax.host import AdmissionItem
+from feedbax.host import AdmissionItem, HostError
 from feedbax.host.check_worker import _check_light
 from feedbax.host.light_jobs import dataset_member
+from feedbax.host.plan_history import plan_ref_key
 from feedbax.host.store import Store
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset
@@ -208,13 +210,13 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_p
         # The Plan can diagnose that record without decoding it or reusing it.
         from feedbax import jobs as jobs_module
 
-        authenticate = jobs_module._verified_evaluation_result
+        authenticate = jobs_module._verify_stored_evaluation
 
-        def with_legacy_states(job, view, **kwargs):
-            result = authenticate(job, view, **kwargs)
-            return replace(result, states=legacy) if result is not None and job["id"] == source["job_id"] else result
+        def with_legacy_states(store, success, receipt, manifest):
+            result = authenticate(store, success, receipt, manifest)
+            return replace(result, states=legacy) if success.attempt == source["job_id"] else result
 
-        monkeypatch.setattr(jobs_module, "_verified_evaluation_result", with_legacy_states)
+        monkeypatch.setattr(jobs_module, "_verify_stored_evaluation", with_legacy_states)
         (unreadable,) = window()["evaluations"]
         assert unreadable["status"] == "corrupt"
         assert unreadable["result"] is None and unreadable["can_run"]
@@ -301,7 +303,7 @@ def test_run_uses_the_exact_checkpoint_a_stopped_train_holds(host, tmp_path, mon
     ))
     assert evaluated["state"] == "succeeded", evaluated["outcome"]
     (member,) = evaluated["edges"][0]["binding"]["checkpoint_selection"]["members"]
-    assert member["checkpoint"] == stopped["outcome"]["checkpoint"]
+    assert member["checkpoint"] == stopped["outcome"]["checkpoint"]["pointer"]
 
     training["n_batches"] = 7
     redefined = service.read(project, revision=save().revision)
@@ -310,7 +312,7 @@ def test_run_uses_the_exact_checkpoint_a_stopped_train_holds(host, tmp_path, mon
     assert not new_edge.settled
 
 
-def test_run_on_a_report_starts_the_confirmed_chain_once(host, tmp_path, monkeypatch):
+def test_run_on_a_report_starts_the_confirmed_chain_once(host, private_hosts, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
@@ -392,6 +394,72 @@ def test_run_on_a_report_starts_the_confirmed_chain_once(host, tmp_path, monkeyp
             job = wait_until(lambda: job_row(host, item["job_id"], "succeeded") or job_row(host, item["job_id"], "failed"))
             assert job["state"] == "succeeded", job["outcome"]
 
+    shared = projects / "reaching" / "results"
+    project_a = folders.open("reaching").snapshot.project_id
+    forbidden = (str(shared).encode(), project_a.encode())
+    store_id = ImmutableArtifactBlobProvider(shared).store_id.encode()
+    leaks = []
+    for file in shared.rglob("*"):
+        if file.is_file():
+            data = file.read_bytes()
+            disallowed = forbidden if file == shared / "store.json" else (*forbidden, store_id)
+            if any(value in data for value in disallowed):
+                leaks.append(file.relative_to(shared))
+    assert not leaks, leaks
+    for job in host.jobs(project=project_a):
+        if completion := (job.get("outcome") or {}).get("completion"):
+            assert all(value not in json.dumps(completion).encode() for value in forbidden), job["id"]
+
+    copy = tmp_path / "other-folders" / "reaching"
+    shutil.copytree(projects / "reaching", copy, ignore=shutil.ignore_patterns("results"))
+    moved = copy / "results"
+    shared.rename(moved)
+    host_b = private_hosts / "reader"
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host_b))
+    with TestClient(create_app(projects_dir=copy.parent, automatic_run="off")) as client:
+        plan_response = client.get(path, params={"revision": revision, "window_map": True})
+        assert plan_response.status_code == 200, plan_response.text
+        window = plan_response.json()["window_map"]
+        assert {row["key"]["step"]: row["status"] for row in window["rows"]} == {
+            "train": "succeeded", "baseline": "succeeded", "analyze": "succeeded", "report": "succeeded",
+        }
+        assert not host_b.exists()
+        response = client.post(path, json={**body, "revision": revision, "token": token("shared-store")})
+        assert response.status_code == 202, response.text
+        assert [item["disposition"] for item in response.json()["items"]] == ["reused"] * 6
+        new_host = client.app.state.job_service.host
+        assert new_host.jobs() == []
+
+        definition["steps"]["baseline"]["base"]["inline"]["params"]["seed"] += 1
+        moved_folders = client.app.state.project_folders
+        _save_project(moved_folders, "reaching", Project.model_validate(definition))
+        new_revision = moved_folders.open("reaching").snapshot.revision
+        response = client.post(path, json={
+            "revision": new_revision, "token": token("evaluate-moved-store"), "run_keys": [key("baseline")],
+        })
+        assert response.status_code == 202, response.text
+        new_evaluate = next(item for item in response.json()["items"] if item["run_key"] == plan_attempt_key(
+            RunKey("default", "baseline", "default"),
+        ))
+        assert new_evaluate["disposition"] == "admitted"
+        evaluated = wait_until(lambda: (
+            job_row(new_host, new_evaluate["job_id"], "succeeded") or job_row(new_host, new_evaluate["job_id"], "failed")
+        ))
+        assert evaluated["state"] == "succeeded", evaluated["outcome"]
+        assert {job["request"].partition(":")[0] for job in new_host.jobs()} == {"evaluate"}
+        view = SuccessView(ImmutableArtifactBlobProvider(moved))
+        (bound,) = view.read_attempt(evaluated["id"]).receipt.inputs["subject"]
+        assert bound.evaluation_subject.terminal_receipt == view.authored_ref(request_ids[0])
+
+    original_train = next(job for job in host.jobs(project=project_a) if job["request"] == request_ids[0])
+    assert ImmutableArtifactBlobProvider(shared).store_id.encode() != store_id
+    with pytest.raises(HostError) as error:
+        host.checkpoint_for_export(
+            job_id=original_train["id"], project=project_a, manifest_root=str(shared),
+            update=original_train["progress"]["completed_updates"],
+        )
+    assert error.value.code == "checkpoint_unavailable"
+
 
 
 def test_an_invalid_upstream_refuses_only_its_own_branch(host, tmp_path, monkeypatch):
@@ -443,6 +511,58 @@ def test_an_invalid_upstream_refuses_only_its_own_branch(host, tmp_path, monkeyp
         ]
         assert [item["disposition"] for item in mixed[2:]] == ["admitted", "admitted"]
         assert {job["id"] for job in host.jobs(project=snapshot.project_id)} == {item["job_id"] for item in mixed[2:]}
+
+
+def test_authored_train_from_another_folder_joins_the_shared_store_attempt(host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    host.policy(compute=1)
+    folders = ProjectFolderService(tmp_path)
+    project = Project.model_validate(_saved_light_definition())
+    _save_project(folders, "first", project)
+    _save_project(folders, "second", project)
+    store = tmp_path / "first" / "results"
+    store.mkdir()
+    (tmp_path / "second" / "results").symlink_to(store, target_is_directory=True)
+    first = folders.open("first").snapshot
+    second = folders.open("second").snapshot
+    assert first.project_id != second.project_id
+    first_ref = plan_ref_key(first.project_id, str(store.resolve()))
+    second_ref = plan_ref_key(second.project_id, str(store.resolve()))
+
+    release = tmp_path / "release-gate"
+    gate = run_job("gate", held_until_released(release))
+    admit(host, token("shared-store-gate"), gate)
+    wait_until(lambda: job_row(host, gate.id, "running"))
+    jobs = [gate.id]
+    try:
+        with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+            def run(name, snapshot):
+                response = client.post(f"/api/projects/{name}/train-runs", json={
+                    "revision": snapshot.revision,
+                    "token": token(name),
+                    "run_keys": [{"variant": "default", "step": "train", "row": "default"}],
+                })
+                assert response.status_code == 202, response.text
+                (item,) = response.json()["items"]
+                return item
+
+            admitted = run("first", first)
+            assert admitted["disposition"] == "admitted"
+            jobs.insert(0, admitted["job_id"])
+            assert job_row(host, admitted["job_id"], "queued")
+            original_plan = host.record_get(first_ref)
+            assert original_plan is not None and host.record_get(second_ref) is None
+
+            attached = run("second", second)
+            assert (attached["disposition"], attached["job_id"]) == ("attached", admitted["job_id"])
+            assert host.record_get(first_ref) == original_plan
+            assert host.record_get(second_ref) is not None
+            assert [row["id"] for row in host.jobs(request=job_row(host, admitted["job_id"])["request"])] == [
+                admitted["job_id"],
+            ]
+    finally:
+        host.stop(jobs, "force")
+        release.touch()
 
 
 def test_running_train_is_joined_and_a_failed_chain_can_be_retried(host, tmp_path, monkeypatch):
@@ -574,7 +694,7 @@ def test_a_late_host_refusal_prunes_only_descendants(host, tmp_path, monkeypatch
                 if job is by_name[name(cut)]:
                     launch = seeded["launch"]
                     if cut == "train":
-                        launch["payload"]["manifest_root"] = str(tmp_path / "different-store")
+                        launch["payload"]["checkpoint_catalog"] = [1]
                     else:
                         launch["env"]["TEST_LATE_BINDING"] = edge
                 seeds.append(asdict(AdmissionItem(seeded["id"])) | {"job": seeded})
@@ -719,7 +839,10 @@ def test_saved_operation_products_can_be_read_without_a_figure(host, tmp_path, m
     definition = _report_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     shipped = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
     task = shipped["documents"]["simple-reaches-task"]
-    del task["payload"]["validation_trials"]
+    authored = task["payload"]["validation_trials"]
+    task["payload"]["validation_trials"] = {
+        "left": authored["trial-1"] | {"label": "Left reach"}, "right": authored["trial-2"] | {"label": "Right reach"},
+    }
     task["payload"]["fixed_steps"] = 8
     task["payload"]["epochs"]["move"]["end"]["length"] = "8 st"
     definition["documents"] = {
@@ -733,7 +856,7 @@ def test_saved_operation_products_can_be_read_without_a_figure(host, tmp_path, m
             "kind": "evaluate",
             "base": {"inline": {"evaluation_type": "feedbax.rollout", "params": {
                 "seed": 17, "trial_policy": "paired", "variation": [],
-                "trial_set": {"kind": "sample", "count": 2}, "input_bindings": {"target_pos": "target_pos"},
+                "trial_set": {"kind": "every_condition"}, "input_bindings": {"target_pos": "target_pos"},
             }}},
             "inputs": {
                 "subject": {"kind": "initial_model", "source": {"document": "point-mass"}},
@@ -779,13 +902,15 @@ def test_saved_operation_products_can_be_read_without_a_figure(host, tmp_path, m
         descriptor = expect(client.get(url))
         assert descriptor["variables"]["mean"]["units"] == "m/s"
         assert descriptor["variables"]["mean"]["dims"] == ["condition", "state_time"]
+        assert descriptor["coords"]["condition"]["inline_values"] == ["Baseline"]
         total = descriptor["dimensions"]["state_time"]
         assert expect(client.get(f"{url}/values", params={"field": "count", "offset": total - 2, "limit": 3})) == {
             "field": "count", "offset": total - 2, "total": total, "values": [2, 2],
         }
         aligned = elements["align"]["result"]
         velocity = aligned["products"]["velocity"]
-        assert expect(client.get(f"{velocity}/values", params={"field": "trial"}))["values"] == _TRIALS
+        assert expect(client.get(velocity))["coords"]["trial"]["inline_values"] == ["Left reach", "Right reach"]
+        assert expect(client.get(f"{velocity}/values", params={"field": "trial"}))["values"] == ["Left reach", "Right reach"]
         sample = expect(client.get(f"{velocity}/values", params={
             "field": "parallel_velocity", "offset": total - 2, "limit": 4,
         }))
@@ -876,7 +1001,7 @@ def test_saved_light_chain_reuses_exact_receipts_and_retains_a_stale_figure(host
             "revision": rev, "key": {"variant": "default", "step": "analyze", "row": "default"},
         })).json()
         assert catalog["states"] is not None
-        assert {"input": "states"} in catalog["sources"]["align"]["states"]
+        assert {"source": {"input": "states"}} in catalog["sources"]["align"]["states"]
         velocity = "/v1/model/state/plant/effector~1velocity"
         assert {"value": velocity, "label": "Point mass · effector velocity"} in catalog["choices"]["align"]["velocity"]["choices"]
         root = projects / project / "results"
@@ -1369,8 +1494,8 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(host, tmp_path, m
             assert {field: port["coordinates"][field]["dims"] for field in ("member", "mass", "mass.value")} == {
                 "member": ["mass"], "mass": ["mass"], "mass.value": ["mass"],
             }
-        assert {"input": "states"} in catalog["sources"]["motion"]["states"]
-        assert {"element": "speed", "product": "speed"} in catalog["sources"]["by_trial"]["speed"]
+        assert {"source": {"input": "states"}} in catalog["sources"]["motion"]["states"]
+        assert {"source": {"element": "speed", "product": "speed"}} in catalog["sources"]["by_trial"]["speed"]
         motion, = (element["requests"][0] for element in window["analysis_elements"] if element["name"] == "motion")
         motion_figure = reopened.get(motion["result"]["products"]["figure"])
         assert motion_figure.status_code == 200, motion_figure.text
@@ -1396,7 +1521,7 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(host, tmp_path, m
         product = FigureProduct.model_validate_json(speed.content)
         assert len({trace["line"]["color"] for trace in speed.json()["data"]}) == 2
         assert product.layout.meta.panels["speed"].model_dump(exclude_none=True) == {
-            "time": {}, "x_axis": "x", "y_axis": "y",
+            "time": {}, "time_title": "Time", "x_axis": "x", "y_axis": "y",
         }
         assert [run.model_dump() for run in product.layout.meta.runs["speed"]] == [
             {"job_id": by_request[request]["id"], "request_id": request}

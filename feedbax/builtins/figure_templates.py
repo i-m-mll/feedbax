@@ -27,7 +27,7 @@ def VelocitySummary(settings: VelocitySummarySettings) -> FigureDocument:
             "row": 1,
             "col": 1,
             "title": "Reach-aligned velocity by condition",
-            "axes_labels": {"x": "Time (s)", "y": "Velocity (m/s)"},
+            "axes_labels": {"y": "Velocity (m/s)"},
         }],
         "layers": [{
             "name": "trial-summary",
@@ -57,7 +57,7 @@ def SpeedByTrial(settings: SpeedByTrialSettings) -> FigureDocument:
             "row": 1,
             "col": 1,
             "title": "Speed by trial",
-            "axes_labels": {"x": "Time (s)", "y": "Speed (m/s)"},
+            "axes_labels": {"y": "Speed (m/s)"},
         }],
         "layers": [{
             "name": "trial-speed",

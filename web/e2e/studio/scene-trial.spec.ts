@@ -9,6 +9,7 @@ import { fixture, mapStep, runProjectFixture, seedManagedProject } from './fixtu
 import { sceneTrialBatch } from './fixtures/seeds/sceneTrial';
 import { alignMean, pick, showTrials, trialPicker, trialPopup } from './fixtures/controls';
 import { submittedFor, taskMemberLabels } from './fixtures/stored';
+import { elementKey } from '../../src/features/projectWindow/elementSelection';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -73,6 +74,28 @@ test('selecting and deselecting leave the drawing where it is', async ({ page, r
   await expect.poll(async () => (await scene(page).getByRole('group', { name: 'Scene', exact: true }).boundingBox())!.width)
     .toBe(slot.width);
   expect(await box()).toEqual(before);
+});
+
+// Catches an element under another that no click on the canvas can select, a second click that does not go down the
+// stack, and a cycle that does not return to the top element.
+test('clicking the selected element where another lies under it selects that one, then the top again', async ({ page, request }) => {
+  const { snapshot } = await seedManagedProject(request, await sceneTrialBatch(2));
+  await openScene(page, snapshot.project_id, 'train');
+  const start = element(page, 'start');
+  await expect(start.locator('[data-scene-shown]')).toHaveCount(1);
+  const mark = (await start.locator('[data-scene-shown]').boundingBox())!;
+  const pressed = () => scene(page).locator('[data-scene-element][aria-pressed="true"]').getAttribute('data-scene-element');
+  const click = () => page.mouse.click(mark.x + mark.width / 2, mark.y + mark.height / 2);
+  const startKey = elementKey({ document: 'simple-reaches-task', element: { kind: 'named', id: 'variable:start' } });
+  const plantKey = elementKey({ document: 'point-mass', address: { composites: [], element: {
+    kind: 'field', parent: { kind: 'component', id: 'plant' }, path: ['geometry', 'point'] } } });
+
+  await click();
+  await expect.poll(pressed).toBe(startKey);
+  await click();
+  await expect.poll(pressed).toBe(plantKey);
+  await click();
+  await expect.poll(pressed).toBe(startKey);
 });
 
 // Catches a Scene without axes by default, a rail toggle that does not hide them, and a choice the window forgets.

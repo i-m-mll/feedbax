@@ -26,13 +26,13 @@ import {
   type StudioSavedTrainKey, type StudioSavedTrainRuns, type SubsetTerms, type TrialMeanSelection,
 } from '@/generated/studioContracts';
 import { authoredPointer } from './authoredEdits';
-import { ManagedDocumentCanvas, type CanvasNode } from './ManagedDocumentCanvas';
+import { ManagedDocumentCanvas, type CanvasNode, type PortEnd, type Verdict } from './ManagedDocumentCanvas';
 import {
   choosePick, useNamedSelection, usePick, type ElementSelectionStore,
 } from '@/features/projectWindow/elementSelection';
 import { outputName, type PlanStepView } from '@/features/pipeline/planView';
 import { labelOf, shownDocuments } from './memberLabels';
-import { AnalyzeElementInputs, roleReaders } from './AnalyzeReferences';
+import { AnalyzeElementInputs, roleReaders, sourceId } from './AnalyzeReferences';
 import { SelectionRule } from './SelectionRule';
 import { changedSelections, selectionProblems, stepSelections, withSubsetTerms } from './selectionEdits';
 import { documentBinding, InputEditor } from './InputEditor';
@@ -91,7 +91,7 @@ const tablePlace = '/table';
 const summaryTemplate = 'feedbax.VelocitySummary';
 
 export function useManagedAnalyze({
-  editor, key, projection, wholeStep, chosen, focusedView, reveal, savePosition, selection, sections, steps, failures, selectStep, mean,
+  editor, key, projection, wholeStep, chosen, focusedView, reveal, savePositions, selection, sections, steps, failures, selectStep, mean,
 }: {
   /** The clock's Mean, which every figure draws while it is picked. */
   mean?: TrialMeanSelection;
@@ -111,7 +111,8 @@ export function useManagedAnalyze({
   reveal?: Reveal;
   /** Selects a step, which a blocked input links to. */
   selectStep(step: string): void;
-  savePosition(document: string, node: string, position: PresentationPosition): Promise<unknown>;
+  /** Stores where the cards of `document` are placed. */
+  savePositions(document: string, positions: Readonly<Record<string, PresentationPosition>>): Promise<unknown>;
 }) {
   const { saved, draft, outside } = useSyncExternalStore(editor.subscribe, editor.getSnapshot);
   const step = key ? draft.steps?.[key.step] : undefined;
@@ -328,7 +329,7 @@ export function useManagedAnalyze({
       }
       // A narrowed edit leaves the step reading the document it created.
       const now = key && editor.getSnapshot().draft.steps?.[key.step]?.base;
-      if (point) await savePosition(now && 'document' in now ? now.document : document!, name, point);
+      if (point) await savePositions(now && 'document' in now ? now.document : document!, { [name]: point });
       stored = !!point;
     }, canEdit, opened ? 'dialog' : undefined).finally(() => setPlacing((now) => now?.made !== adding.made ? now
       : stored ? { ...now, stored } : undefined));
@@ -421,40 +422,74 @@ export function useManagedAnalyze({
     splitCommand(chosenElements.includes(name) ? chosenElements : [name]),
   ];
   const problemOf = (name: string) => diagnostics.find((item) => placeElement(item.place) === name)?.detail;
+  /** The rows of an operation's or figure's card: the roles it reads, then the products it gives. */
+  function elementPorts(name: string): CanvasNode['ports'] {
+    const reader = operations[name];
+    const roles = reader ? Object.entries(definitions.get(reader.operation)?.inputs ?? {}).map(([role, port]) => [role, port.label] as const)
+      : Object.entries(figureRoles(name));
+    return [
+      ...roles.map(([id, label]) => ({ id, name: label, direction: 'input' as const })),
+      ...reader ? products(reader.operation).map(({ product, label }) => ({ id: product, name: label, direction: 'output' as const })) : [],
+    ];
+  }
   const items: CanvasNode[] = [
-    ...Object.keys(declarations).map((name) => ({ id: name, selectionId: name, name: inputName(name), glyph: <Database /> })),
+    ...Object.keys(declarations).map((name) => ({ id: name, selectionId: name, name: inputName(name), glyph: <Database />, source: true })),
     ...[...Object.keys(operations).map((name) => [name, <Sigma />] as const),
       ...Object.entries(views).map(([name, view]) => [name, isTable(view) ? <Table2 /> : <ChartLine />] as const)].map(([name, glyph]): CanvasNode => ({
-      id: name, selectionId: name, name: shown(name), glyph, problem: problemOf(name), status: planned.get(name)?.status,
+      id: name, selectionId: name, name: shown(name), glyph, ports: elementPorts(name), problem: problemOf(name), status: planned.get(name)?.status,
       menu: () => elementCommands(name),
       naming: namingNow?.element === name ? {
         commit: (text) => renameElement(name, text), end: () => setNaming(undefined),
       } : undefined,
     })),
   ];
+  /** The source a wire dragged from `from` reads: a declared input, or an operation's product. */
+  const draggedSource = ({ node, handle }: PortEnd): Source | undefined => node in declarations ? { input: node }
+    : operations[node] && handle !== null ? { element: node, product: handle } : undefined;
+  const connect = canEdit && catalog?.document === document ? {
+    verdict: (from: PortEnd, to: PortEnd): Verdict => {
+      const source = draggedSource(from);
+      const found = source && to.handle !== null
+        ? catalog.sources[to.node]?.[to.handle]?.find((verdict) => sourceId(verdict.source) === sourceId(source)) : undefined;
+      return found && !found.refused ? { fits: true } : { fits: false, reason: found?.refused ?? undefined };
+    },
+    make: (from: PortEnd, to: PortEnd) => {
+      const source = draggedSource(from);
+      const wired = (operations[to.node] ?? views[to.node])?.inputs[to.handle ?? ''];
+      if (source && to.handle !== null && !(wired && sourceId(wired) === sourceId(source))) wire(to.node, to.handle, source);
+    },
+  } : undefined;
+  /** Cards dropped where they were dragged, drawn there until the presentation holds them. */
+  const [moved, setMoved] = useState<{ scope: string; positions: Readonly<Record<string, PresentationPosition>> }>();
+  const move = canEdit && document ? (positions: Readonly<Record<string, PresentationPosition>>) => {
+    setMoved({ scope, positions });
+    savePositions(document, positions).catch((cause: unknown) => {
+      setMoved((now) => now?.positions === positions ? undefined : now);
+      failures.fail(cause);
+    });
+  } : undefined;
   const canvas = useRef<CanvasViewport>(null);
   /** A based document is laid out as its base is, where it does not place an element itself. */
   const storedPositions: Record<string, PresentationPosition> | undefined = document ? Object.assign({}, ...[...baseChain(draft.documents, document)].reverse()
     .map((name) => saved.presentation?.documents?.[name]?.positions)) : undefined;
   const placedAt = placed?.point && !storedPositions?.[placed.id] ? placed.point : undefined;
-  const positions = placedAt ? { ...storedPositions, [placed!.id]: placedAt } : storedPositions;
+  const movedNow = moved?.scope === scope ? moved.positions : undefined;
+  const positions = placedAt || movedNow ? { ...storedPositions, ...placedAt && { [placed!.id]: placedAt }, ...movedNow } : storedPositions;
+  useEffect(() => {
+    if (movedNow && Object.entries(movedNow).every(([id, at]) => storedPositions?.[id]?.x === at.x && storedPositions[id].y === at.y)) {
+      setMoved(undefined);
+    }
+  }, [movedNow, storedPositions]);
   // An added element's place is drawn from the presentation once the presentation holds it.
   useEffect(() => {
     if (placing?.stored && !placedAt) setPlacing(undefined);
   }, [placing, placedAt]);
   const viewport = canvasViewportCommands(() => canvas.current, !!document);
   const connections = [...Object.entries(operations), ...Object.entries(views)].flatMap(([target, value]) =>
-    Object.entries(value.inputs).map(([role, source]) => {
-      const from = 'input' in source ? source.input : source.element;
-      const roleName = roleLabel(target, role);
-      const sourceOperation = 'input' in source ? undefined : operations[source.element];
-      const productLabel = 'input' in source ? inputName(source.input)
-        : sourceOperation && definitions.get(sourceOperation.operation)?.outputs[source.product]?.label;
-      const label = !roleName || !productLabel ? undefined
-        : 'input' in source ? roleName === productLabel ? undefined : `${productLabel} → ${roleName}`
-        : productLabel === roleName ? roleName : `${productLabel} → ${roleName}`;
-      return { id: JSON.stringify([target, role]), source: from, target, label };
-    }));
+    Object.entries(value.inputs).map(([role, source]) => ({
+      id: JSON.stringify([target, role]), target, targetHandle: role,
+      ...'input' in source ? { source: source.input } : { source: source.element, sourceHandle: source.product },
+    })));
   /** The fields the data bound to the selected view's `role` offers. */
   function roleFields(role: string, view: View | undefined = figure): RoleFields {
     const source = view?.inputs[role];
@@ -665,7 +700,7 @@ export function useManagedAnalyze({
     analysis: {
       body: <CanvasStrip viewport={viewport}><div className="min-h-0 flex-1">
         <ManagedDocumentCanvas key={scope} selectedIds={element.selectedIds} onSelect={selectElement} items={items} connections={connections} viewportRef={canvas}
-          positions={positions} pick={canvasPick}
+          positions={positions} pick={canvasPick} move={move} connect={connect}
           openAt={canEdit ? (point) => open('add', point) : undefined} placing={!!opened?.point}
           drop={canEdit ? { kind: operationCarry, place } : undefined}
           rememberPoint={(point) => { cursor.current = point ? { scope, point } : undefined; }} />

@@ -11,7 +11,7 @@ import {
 } from '@/features/scenario/liveTraining';
 import { workspaceReplayPolyline } from '@/features/scenario/workspaceReplay';
 import { useStudioJobActions, useStudioJobHistory, useStudioJobs, useTrainMetricHistories } from '@/hooks/useStudioJobs';
-import { StudioRegion, StudioRegionBoundary, studioRegionIssue, type StudioRegionState } from './StudioRegion';
+import { RegionSkeleton, StudioRegion, StudioRegionBoundary, studioRegionIssue, type StudioRegionState } from './StudioRegion';
 import { StudioCollectionProgress, StudioRunProgress, StudioRunReason, StudioRunStatus } from './StudioRunStatus';
 import { studioName, studioReason } from './studioVocabulary';
 import { MetricPlots, studioRunHistory } from './StudioTrainMetrics';
@@ -112,7 +112,7 @@ function RunInspector({ job }: { job: StudioActivityJob }) {
       {job.status === 'collecting' && <StudioCollectionProgress progress={job.collection_progress} />}
       <StudioRegion
         state={state}
-        skeleton={<div className="h-36 motion-safe:animate-pulse rounded bg-shell-divider" />}
+        skeleton={<RegionSkeleton className="h-36" />}
         empty={fields}
       >
         {fields}

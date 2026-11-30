@@ -67,6 +67,7 @@ class ValidationFailure(NamedTuple):
 
     loc: tuple[int | str, ...]
     message: str
+    code: str
 
     def path(self, *prefix: int | str) -> str:
         """The failure's dotted path below ``prefix``."""
@@ -79,8 +80,18 @@ def validation_failures(error: ValidationError, *prefix: int | str) -> tuple[Val
     ``str(error)`` is a dump for developers; a Problem or refusal is made from these instead.
     """
     return tuple(
-        ValidationFailure((*prefix, *failure["loc"]), failure["msg"])
+        ValidationFailure((*prefix, *failure["loc"]), failure["msg"], failure["type"])
         for failure in error.errors(include_url=False, include_input=False)
+    )
+
+
+def diagnostic_detail(error: Exception) -> str:
+    """Format validation failures for a diagnostic or refusal with one text field."""
+    if not isinstance(error, ValidationError):
+        return str(error)
+    return "\n".join(
+        f"{path}: {failure.message}" if (path := failure.path()) else failure.message
+        for failure in validation_failures(error)
     )
 
 

@@ -117,53 +117,87 @@ export function directRoute(ends: WireEnds, wiring: Wiring) {
 /** A routed wire: `net` names the signal it carries, and wires of one net may share a channel. */
 export type RoutedWire = { net: string; points: readonly Point[] };
 
-type Run = { wire: string; net: string; index: number; at: number; low: number; high: number; lowTurn: number; highTurn: number };
+type Run = {
+  wire: string; net: string; index: number; at: number; low: number; high: number; lowTurn: number; highTurn: number;
+  floor: number; ceiling: number;
+};
 
 /**
- * The wires with the runs that share a channel spread `gap` apart, ordered so the spreading adds no crossing where the
- * turns at the runs' ends allow it, and shifted at most `reach` from where they were. A wire's first and last runs, at
- * its ports, stay.
+ * The wires with parallel runs of different nets that share a corridor spread at least `gap` apart, and `gap` from the
+ * cards on either side, or spaced evenly across the corridor where it is narrower. Runs move as little as that allows, keep
+ * their order across the corridor, and runs on one coordinate are ordered so the spreading adds no crossing where the
+ * turns at their ends allow it. Runs of one net move together, and a wire's first and last runs, at its ports, stay.
  */
-export function spread(wires: ReadonlyMap<string, RoutedWire>, gap: number, reach: number): Map<string, Point[]> {
+export function spread(wires: ReadonlyMap<string, RoutedWire>, cards: readonly Box[], gap: number): Map<string, Point[]> {
   const result = new Map([...wires].map(([id, wire]) => [id, wire.points.map((point) => ({ ...point }))]));
   for (const across of [true, false]) {
-    const channels = new Map<number, Run[]>();
+    const [along, off] = across ? ['x', 'y'] as const : ['y', 'x'] as const;
+    const [length, depth] = across ? ['width', 'height'] as const : ['height', 'width'] as const;
+    const runs: Run[] = [];
     for (const [wire, { net, points }] of wires) {
       for (let index = 1; index < points.length - 2; index += 1) {
         const a = points[index], b = points[index + 1];
         if (across !== (a.y === b.y)) continue;
-        const [along, off] = across ? ['x', 'y'] as const : ['y', 'x'] as const;
         const before = points[index - 1][off] - a[off], after = points[index + 2][off] - b[off];
         const forward = a[along] < b[along];
-        const run: Run = {
-          wire, net, index, at: a[off], low: Math.min(a[along], b[along]), high: Math.max(a[along], b[along]),
+        const at = a[off], low = Math.min(a[along], b[along]), high = Math.max(a[along], b[along]);
+        let floor = -Infinity, ceiling = Infinity;
+        for (const card of cards) {
+          if (card[along] >= high || card[along] + card[length] <= low) continue;
+          if (card[off] + card[depth] <= at) floor = Math.max(floor, card[off] + card[depth]);
+          else if (card[off] >= at) ceiling = Math.min(ceiling, card[off]);
+        }
+        runs.push({
+          wire, net, index, at, low, high, floor, ceiling,
           lowTurn: Math.sign(forward ? before : after), highTurn: Math.sign(forward ? after : before),
-        };
-        channels.set(run.at, [...channels.get(run.at) ?? [], run]);
+        });
       }
     }
-    for (const runs of channels.values()) {
-      runs.sort((a, b) => a.low - b.low);
-      for (let first = 0; first < runs.length;) {
-        let last = first + 1, high = runs[first].high;
-        while (last < runs.length && runs[last].low < high) high = Math.max(high, runs[last++].high);
-        shift(runs.slice(first, last));
-        first = last;
-      }
-    }
-    function shift(cluster: Run[]) {
-      const nets = [...new Map(cluster.map((run) => [run.net, run])).values()];
-      if (nets.length < 2) return;
-      nets.sort(order);
-      const step = Math.min(gap, (2 * reach) / (nets.length - 1));
-      const offset = new Map(nets.map((run, rank) => [run.net, (rank - (nets.length - 1) / 2) * step]));
-      for (const run of cluster) {
-        const points = result.get(run.wire)!, by = offset.get(run.net)!;
-        for (const point of [points[run.index], points[run.index + 1]]) point[across ? 'y' : 'x'] += by;
-      }
+    const crowd = (a: Run, b: Run) => a.low < b.high && b.low < a.high && Math.abs(a.at - b.at) < gap
+      && b.at > a.floor && b.at < a.ceiling && a.at > b.floor && a.at < b.ceiling;
+    const group = runs.map((_, index) => index);
+    const root = (index: number): number => group[index] === index ? index : group[index] = root(group[index]);
+    runs.forEach((a, i) => runs.slice(i + 1).forEach((b, k) => { if (crowd(a, b)) group[root(i + 1 + k)] = root(i); }));
+    const crowds = new Map<number, Run[]>();
+    runs.forEach((run, index) => crowds.set(root(index), [...crowds.get(root(index)) ?? [], run]));
+    for (const crowd of crowds.values()) shift(crowd);
+    function shift(crowd: Run[]) {
+      const byNet = new Map<string, Run[]>();
+      for (const run of crowd) byNet.set(run.net, [...byNet.get(run.net) ?? [], run]);
+      if (byNet.size < 2) return;
+      const nets = [...byNet.values()].map((members) => ({ members, at: members.reduce((sum, run) => sum + run.at, 0) / members.length }));
+      nets.sort((a, b) => a.at - b.at || order(a.members[0], b.members[0]));
+      const walls = [Math.max(...crowd.map((run) => run.floor)), Math.min(...crowd.map((run) => run.ceiling))];
+      const [floor, ceiling] = walls[0] <= walls[1] ? walls : Array<number>(2).fill((walls[0] + walls[1]) / 2);
+      const step = Math.min(gap, (ceiling - floor) / (nets.length + 1));
+      const top = ceiling - nets.length * step;
+      const placed = nearestOrdered(nets.map((net, rank) => net.at - rank * step))
+        .map((value, rank) => Math.min(Math.max(value, floor + step), top) + rank * step);
+      nets.forEach(({ members, at }, rank) => {
+        for (const run of members) {
+          const points = result.get(run.wire)!;
+          for (const point of [points[run.index], points[run.index + 1]]) point[off] += placed[rank] - at;
+        }
+      });
     }
   }
   return result;
+}
+
+/** The non-decreasing sequence nearest `values` in least squares (pool adjacent violators). */
+function nearestOrdered(values: readonly number[]): number[] {
+  const blocks: { sum: number; count: number }[] = [];
+  for (const value of values) {
+    blocks.push({ sum: value, count: 1 });
+    while (blocks.length > 1) {
+      const last = blocks.at(-1)!, prior = blocks.at(-2)!;
+      if (prior.sum / prior.count <= last.sum / last.count) break;
+      blocks.pop();
+      prior.sum += last.sum;
+      prior.count += last.count;
+    }
+  }
+  return blocks.flatMap(({ sum, count }) => Array<number>(count).fill(sum / count));
 }
 
 /**

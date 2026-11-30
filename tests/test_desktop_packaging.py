@@ -111,6 +111,25 @@ def test_bundle_clears_readonly_payload_attributes_without_following_links(
         source.chmod(0o755)
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Studio archive")
+def test_unpacked_fixture_can_be_removed_with_rm(desktop_package, tmp_path, monkeypatch):
+    app = tmp_path / desktop_package.APP_NAME
+    snapshot = app / "Contents" / "Resources" / "runpod" / "source"
+    snapshot.mkdir(parents=True)
+    (snapshot / "pyproject.toml").touch()
+    snapshot.chmod(0o555)
+    monkeypatch.setattr(desktop_package, "seal", lambda *args: {})
+    archive = tmp_path / "fixture.zip"
+    manifest = {"bundle_id": f"{desktop_package.FIXTURE_PREFIX}example"}
+    desktop_package._write_release_archive(app, archive, manifest, "-")
+
+    unpack = tmp_path / "unpack"
+    subprocess.run(["/usr/bin/ditto", "-x", "-k", archive, unpack], check=True, timeout=HANG_SECONDS)
+    assert (unpack / snapshot.relative_to(tmp_path) / "pyproject.toml").is_file()
+    subprocess.run(["/bin/rm", "-rf", unpack], check=True, timeout=HANG_SECONDS)
+    assert not unpack.exists()
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS bundled Python")
 def test_bundled_cold_cli_preserves_bundle_contents(desktop_package, tmp_path):
     bundle = os.environ.get("FEEDBAX_TEST_STUDIO_APP")
@@ -173,7 +192,7 @@ def test_bundled_cold_cli_preserves_bundle_contents(desktop_package, tmp_path):
             completed = wait_until(terminal)
             assert completed["state"] == "succeeded", completed["outcome"]
             assert completed["outcome"]["completion"]["checkpoint"]["completed_updates"] == 1
-            assert Path(completed["outcome"]["completion"]["checkpoint"]["checkpoint_root"]).is_relative_to(
+            assert Path(completed["checkpoint"]["checkpoint_root"]).is_relative_to(
                 project / "results",
             )
         finally:

@@ -27,6 +27,7 @@ def _store_history(store, segments, *, origin=0):
 
 
 def test_shared_fixture_matches_the_route_bytes_and_roundtrips_float32(tmp_path):
+    """The reply holds the declared metrics alone, in declaration order, each with its label."""
     fixture = json.loads((Path(__file__).parent / "fixtures" / "train_metric_intervals.json").read_text())
     store = ImmutableArtifactBlobProvider(tmp_path)
     segments = fixture["segments"]
@@ -35,21 +36,25 @@ def test_shared_fixture_matches_the_route_bytes_and_roundtrips_float32(tmp_path)
             "count": np.asarray(values["count"], dtype=np.int32)[:, None],
             "diagnostic": {"signal.with.dot": np.asarray(values["diagnostic"]["signal.with.dot"], dtype=np.float32)[:, None]},
             "loss": np.asarray(values["loss"], dtype=np.float32)[:, None],
+            "undeclared": np.asarray(values["undeclared"], dtype=np.int32)[:, None],
         })
         for segment in segments
         for values in [segment["metrics"]]
     ], origin=segments[0]["start_exclusive"])
+    labels = tuple((tuple(path), label) for path, label in fixture["labels"])
     arrays = None
 
-    def read(*, project, job_id, intervals):
+    def read(*, store, job_id, intervals):
         nonlocal arrays
-        assert project == "projection"
-        arrays = metric_interval_history(store, history, job_id=job_id, intervals=intervals)
+        arrays = metric_interval_history(ImmutableArtifactBlobProvider(store), history, job_id=job_id, intervals=intervals, labels=labels)
         return arrays
 
     app = FastAPI()
     app.include_router(router)
     app.state.job_service = SimpleNamespace(read_train_metric_history=read)
+    app.state.project_folders = SimpleNamespace(
+        read_authored_snapshot=lambda _project, **_scope: SimpleNamespace(store_path=tmp_path),
+    )
     client = TestClient(app)
     endpoint = f"/api/jobs/{fixture['reply']['job_id']}/training-metrics"
     response = client.get(endpoint, params={"project": "projection", "intervals": fixture["intervals"]})
@@ -76,7 +81,7 @@ def test_shared_fixture_matches_the_route_bytes_and_roundtrips_float32(tmp_path)
 def test_interval_count_is_independent_of_saved_update_count(tmp_path, updates):
     store = ImmutableArtifactBlobProvider(tmp_path)
     history = _store_history(store, [(updates, {"loss": np.zeros((updates, 1), dtype=np.float32)})])
-    reply = metric_interval_history(store, history, job_id="train", intervals=10)
+    reply = metric_interval_history(store, history, job_id="train", intervals=10, labels=((("loss",), "Loss"),))
     assert len(reply["ends"]) == 10 and reply["ends"][-1] == updates
 
 
@@ -88,7 +93,9 @@ def test_checkpoint_cuts_are_exact_at_every_resolution(tmp_path):
         (9, {"ordinary": np.ones((1, 1), dtype=np.bool_)}),
     ])
     for intervals, ends in [(1, [4, 8, 9]), (3, [4, 8, 9]), (7, [2, 4, 6, 8, 9])]:
-        history_view = metric_interval_history(store, history, job_id="cut", intervals=intervals)
+        history_view = metric_interval_history(
+            store, history, job_id="cut", intervals=intervals, labels=((("ordinary",), "Ordinary"),),
+        )
         assert history_view["ends"] == ends
         (metric,) = history_view["metrics"]
         assert metric["final"] == 1

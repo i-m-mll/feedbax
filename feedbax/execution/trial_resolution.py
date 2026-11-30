@@ -22,7 +22,9 @@ from feedbax.compiler.model_document import (
 )
 from feedbax.compiler.model_document import declared_model_input_prototypes as declared_model_input_prototypes
 from feedbax.compiler.model_reset import ModelResetField
-from feedbax.compiler.model_signals import ModelMeasureScope, ResolvedSignalLeaf, boundary_signal_port, model_measure_scope
+from feedbax.compiler.model_signals import (
+    ModelMeasureScope, ResolvedSignalLeaf, boundary_signal_port, model_measure_scope, wire_label,
+)
 from feedbax.compiler.resolution import ParameterResolutionError, ParameterResolutionErrors
 from feedbax.contracts.retained_state import RetainedStateField, RetainedStateLayout
 from feedbax.contracts.graph import GraphSpec
@@ -42,7 +44,7 @@ from feedbax.contracts.task_document import PythonTaskSelection
 from feedbax.contracts.trial_bindings import TrainingInputDriver, selected_signal_id
 from feedbax.contracts.expression_registry import FunctionRegistry
 from feedbax.objectives.document import ObjectiveDocument, ObjectiveExecutor, ObjectiveUse, compile_objective
-from feedbax.runtime.graph import GraphTraceRequest
+from feedbax.runtime.graph import GraphTraceRequest, InitialOrderError
 from feedbax.execution.trial_execution import TrialExecution, TrialModelOutput
 from feedbax.tasks.document import TaskDocument, TrialSource, bind_task_inputs, compile_task, delay_initial_problems
 from feedbax.tasks.registry import (
@@ -79,6 +81,7 @@ class ResolvedTrialExecution:
     task_source: TaskDocument | PythonTaskSelection
     signal_scope: ModelMeasureScope
     retained_state: RetainedStateLayout
+    model: ModelDocument
 
     @property
     def retained_state_fields(self) -> tuple[RetainedStateField, ...]:
@@ -95,7 +98,7 @@ class ResolvedTrialExecution:
                 self.graph, initialization_key=initialization_key, artifact_provider=artifact_provider,
             )
         except GraphCompilationError as error:
-            return _graph_problems(error)
+            return _graph_problems(error, self.model)
         return PreparedTrialExecution(
             executable, self.execution, self.objective, self.lowered, self.task_source, self.graph,
             self.signal_scope, self.retained_state,
@@ -584,7 +587,7 @@ def resolve_trial_execution(
     except ModelCompilationProblem as error:
         return model_compilation_problems(error)
     except GraphCompilationError as error:
-        return _graph_problems(error)
+        return _graph_problems(error, model)
     task_reads = tuple(
         TrialModelOutput(name.id, leaf.name, leaf.path, name.type)
         for name in compiled_task.interface.model_outputs
@@ -601,6 +604,7 @@ def resolve_trial_execution(
         pairing.task_source,
         signal_scope,
         interface.retained_state,
+        model,
     )
 
 
@@ -616,7 +620,21 @@ def model_compilation_problems(error: ModelCompilationProblem) -> tuple[Problem,
     )
 
 
-def _graph_problems(error: GraphCompilationError) -> tuple[Problem, ...]:
+def _graph_problems(error: GraphCompilationError, model: ModelDocument) -> tuple[Problem, ...]:
+    if isinstance(error.__cause__, InitialOrderError) and error.__cause__.delays:
+        delays = error.__cause__.delays
+        labels = " and ".join(f"the Delay on {_wire_label(model, scope, wire)}" for scope, wire, _ in delays)
+        scope, wire, delay = delays[0]
+        address = ModelAddress.model_validate({
+            "composites": list(scope),
+            "element": {"kind": "field", "path": ["initial_source"], "parent": {
+                "kind": "attachment", "parent": {"kind": "wire", "id": wire}, "id": delay,
+            }},
+        })
+        return (Problem(
+            code=ProblemCode.STRUCTURE, reason=f"The Initials of {labels} read each other's first values.",
+            path=("model", *address.stored_path()), model_address=address,
+        ),)
     return tuple(
         Problem(
             code=ProblemCode.STRUCTURE,
@@ -625,3 +643,10 @@ def _graph_problems(error: GraphCompilationError) -> tuple[Problem, ...]:
         )
         for item in error.record.diagnostics
     )
+
+
+def _wire_label(model: ModelDocument, scope: tuple[str, ...], wire: str) -> str:
+    owner = model
+    for composite in scope:
+        owner = owner.interior.components[composite]
+    return wire_label(owner, wire)

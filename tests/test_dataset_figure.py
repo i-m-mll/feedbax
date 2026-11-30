@@ -114,7 +114,8 @@ def test_published_speed_figure_keeps_trial_order_and_checkpoint_samples(tmp_pat
     assert product == figure.to_json().encode()
     parsed = FigureProduct.model_validate_json(product)
     panel = parsed.layout.meta.panels["speed"]
-    assert panel.model_dump(exclude_none=True) == {"x_axis": "x", "y_axis": "y", "time": {}}
+    assert panel.model_dump(exclude_none=True) == {"x_axis": "x", "y_axis": "y", "time": {}, "time_title": "Time"}
+    assert parsed.layout.model_extra["xaxis"]["title"]["text"] == "Time (s)"
     assert [trace.meta.model_dump() for trace in parsed.data] == [
         {"layer": "trial-speed", "group": {"condition": condition, "trial": trial}}
         for trial in trials

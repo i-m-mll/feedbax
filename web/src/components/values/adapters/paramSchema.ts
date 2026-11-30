@@ -23,7 +23,7 @@ function element(id: string, label: string, value: JsonValue, change: RawChange 
  */
 export function fromParamSchema(schema: ParamSchema, value: JsonValue | undefined, change?: RawChange,
   { id = schema.name }: { id?: string } = {}): FieldModel {
-  const options = schema.options?.map((option): FieldOption => ({ value: option, label: option }));
+  const options = schema.options?.map((option): FieldOption => ({ value: option, label: schema.option_labels?.[option] ?? option }));
   const label = humanizeLabel(schema.name);
   const current = value ?? null;
   if (options?.length) return rawField({ id, label, value: current, change, type: { kind: 'choice', options } });

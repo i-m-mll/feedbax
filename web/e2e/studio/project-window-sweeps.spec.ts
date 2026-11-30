@@ -6,6 +6,7 @@ import {
 import { trainSettings } from './fixtures/serviceViews';
 import { mappedStep } from './fixtures/stored';
 import { readSaved } from './fixtures/studioKeyboard';
+import { metricPlot } from './fixtures/metricPlot';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -291,7 +292,7 @@ test('a press on a run\'s row shows that run\'s Results, and a reload keeps it',
   await openResultsSlot(page);
   const results = page.locator('[data-slot="secondary"]').getByRole('region', { name: 'Results', exact: true }).last();
   const shown = async () => {
-    const history = results.getByRole('img', { name: 'Metric train_loss', exact: true }).locator('[data-result-attempt]');
+    const history = metricPlot(results, 'train_loss').getByRole('img').locator('[data-result-attempt]');
     await expect(history.locator('polyline')).toBeAttached({ timeout: jobTimeout });
     return await history.getAttribute('data-result-attempt');
   };

@@ -24,14 +24,14 @@ import {
 import { modelDocumentId, ownDefinition } from './authoredEdits';
 import { placeMember, type Reveal } from './projectWindowProblems';
 import type { ProjectEditController } from './projectEditController';
-import { useStoredModelView } from './model/ModelView';
+import { useStoredModelView, type ModelReadOnly } from './model/ModelView';
 import type { DrawerSections } from '@/features/projectWindow/DrawerForms';
 import type { ConfirmRunRemoval } from './runRemoval';
 import type { AskStore } from './storeChoice';
 import { modelDocumentSchemaId } from '@/generated/studioContracts';
 import { elementKey, isModelAddress, selectedElement, type ElementAddress, type ElementSelectionStore } from '@/features/projectWindow/elementSelection';
 import { useStore } from 'zustand';
-import { shownReplicate, usePlayhead, type PlayheadStore, type TrialShowing } from '@/components/timeline/trialClock';
+import { shownReplicate, usePlayhead, type PlayheadStore, type TrialClock, type TrialShowing } from '@/components/timeline/trialClock';
 
 type DetailName = 'model' | 'scene';
 /** A step kind whose product is a model it determines from its authored Model. */
@@ -62,6 +62,12 @@ interface DetailInputs {
   readonly editor: ProjectEditController;
   readonly stepId: string | null;
   readonly selection: PipelineSelection | null;
+  /** Whether the selection holds the step whole, which its structure edits need. */
+  readonly wholeStep: boolean;
+  /** Selects step `id`, where a refused edit can be made. */
+  readonly selectStep: (id: string) => void;
+  /** Puts every step taken out of document scope `key` back into it. */
+  readonly restoreScope: (key: string) => void;
   readonly variantId: string | null;
   readonly focus: RunAddress | null;
   readonly activeView?: string;
@@ -151,7 +157,7 @@ function recordsShown(showing: TrialShowing, trials: readonly StudioTrialName[])
  * Mean.
  */
 export function useSavedEvaluationScene(projectId: string, revision: string, evaluation: StudioSavedEvaluationRow | undefined,
-  showing: TrialShowing | undefined, mean: TrialMeanSelection, playhead: PlayheadStore, pickedReplicate: number | undefined) {
+  showing: TrialShowing | undefined, mean: TrialMeanSelection, playhead: PlayheadStore, pickedReplicate: TrialClock['replicate']) {
   const drawn = drawnEvaluation(evaluation);
   const result = drawn?.result;
   const jobId = result?.job_id;
@@ -225,7 +231,7 @@ function replayReader(projectId: string, revision: string, evaluation: StudioSav
  * trials it covers and the share it covers, when `enabled` and the evaluation has a result.
  */
 export function useRecordedTerms(projectId: string, revision: string, evaluation: StudioSavedEvaluationRow | undefined,
-  checkpoint: number | undefined, pickedReplicate: number | undefined, enabled: boolean) {
+  checkpoint: number | undefined, pickedReplicate: TrialClock['replicate'], enabled: boolean) {
   const result = drawnEvaluation(evaluation)?.result;
   const jobId = result?.job_id;
   const replicate = shownReplicate(pickedReplicate, result?.replicates);
@@ -237,14 +243,17 @@ export function useRecordedTerms(projectId: string, revision: string, evaluation
   return query.data?.drawn.kind === 'aggregate' ? query.data.drawn.terms ?? {} : undefined;
 }
 
-/** The Scene's part of the window's selection: the key of the selected element the Scene draws, a field as its element. */
+/**
+ * The Scene's part of the window's selection: the key of the selected element the Scene draws, or, for a field the Scene
+ * does not draw, of its element.
+ */
 function useSceneSelection(elements: ElementSelectionStore, scene: Scene | null) {
   const first = useStore(elements, (current) => current.selection[0]);
   const named = first && !isModelAddress(first) ? first.element.id : undefined;
-  const key = first && elementKey(isModelAddress(first) ? { ...first, address: selectedElement(first.address) } : first);
-  const drawn = scene && (sceneElements(scene).some((element) => element.key === key) || scene.groups.some((group) => group.key === key));
+  const keys = first ? [elementKey(first), ...isModelAddress(first) ? [elementKey({ ...first, address: selectedElement(first.address) })] : []] : [];
+  const drawn = scene ? new Set([...sceneElements(scene), ...scene.groups].map((item) => item.key)) : new Set<string>();
   return {
-    selected: drawn ? key! : null,
+    selected: keys.find((key) => drawn.has(key)) ?? null,
     onSelect: (address: ElementAddress | null) => elements.setState({ selection: address ? [address] : [] }),
     selectedTerm: named,
   };
@@ -338,15 +347,24 @@ export function useManagedProjectDetails(input: DetailInputs): Record<DetailName
   const storedId = stored?.id;
   const reveal = input.problemReveal;
   const revealedMember = placeMember(reveal?.place);
-  const canEdit = selection?.kind === 'steps' && selection.stepIds.length === 1 && selection.stepIds[0] === stepId && !outside;
+  const canEdit = input.wholeStep && !outside;
   const graphScope = input.documentScopes.graph;
   /** Whether the Model's topology commands apply; a gesture made while the workspace is unsettled waits for it. */
   const topologyApplies = !!saved.presentation && !outside && (input.valueEditing ||
     canEdit && producesModel(input.step?.kind) &&
     !!graphScope && !graphScope.localVariant && graphScope.lit.size === graphScope.users.size);
   const editors = stored ? input.planSteps.filter((item) => producesModel(item.kind) && modelDocumentId(item.documentIds) === stored.id) : [];
+  const editedIn = editors.find((item) => item.id === stepId) ?? editors[0];
+  const settled = !!saved.presentation && !outside;
+  const left = canEdit && graphScope && !graphScope.localVariant
+    ? input.planSteps.filter(({ id }) => graphScope.users.has(id) && !graphScope.lit.has(id)) : [];
+  const readOnly: ModelReadOnly | undefined = editedIn?.id !== stepId
+    ? { kind: 'editedIn', step: editedIn && { label: editedIn.label, select: () => input.selectStep(editedIn.id) } }
+    : topologyApplies || !settled ? undefined
+      : left.length && graphScope ? { kind: 'leavesOut', left: left.map(({ label }) => label), restore: () => input.restoreScope(graphScope.key) }
+        : { kind: 'editedIn', step: { label: editedIn.label, select: () => input.selectStep(editedIn.id) } };
   const storedView = useStoredModelView({
-    readOnly: editors.some((item) => item.id === stepId) ? undefined : { editedIn: editors[0]?.label },
+    readOnly,
     model: activeView === 'model' ? stored : undefined, editor, saved, elements: input.elements,
     active: activeView === 'model',
     selectedSweepValues: input.selectedSweepValues,

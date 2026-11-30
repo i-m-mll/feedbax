@@ -154,7 +154,7 @@ def test_accepted_saved_evaluate_recovers_committed_store_attempt(private_host, 
         return
     assert result["outcome"]["error"]["code"] == "publication_failed"
     assert "store_success" not in result["outcome"]
-    prior_result = jobs.read_evaluation_result(project=plan.project_id, store=plan.store_path, job_id=prior["id"])
+    prior_result = jobs.read_evaluation_result(store=plan.store_path, job_id=prior["id"])
     with prior_result.open_states() as dataset:
         assert dataset.data("checkpoint").tolist() == [4]
 
@@ -178,7 +178,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(host, tmp_pa
     assert committed.receipt.supersedes.model_dump(mode="json") == prior["outcome"]["store_success"]
     subject = committed.receipt.inputs["subject"][0].evaluation_subject
     assert subject.terminal_checkpoint.run_id == train.job_id
-    original = jobs.read_evaluation_result(project=plan.project_id, store=plan.store_path, job_id=attempt)
+    original = jobs.read_evaluation_result(store=plan.store_path, job_id=attempt)
     (states,) = committed.receipt.products["states"]
     assert states.content.sha256 == original._manifest().artifacts[0].sha256
     manifest = original._manifest()
@@ -338,7 +338,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(host, tmp_pa
         saved = next(row for row in attempts.by_request[runs["evaluate"].request_id] if row.job_id == attempt)
         assert saved.status == "corrupt" and states.content.sha256 in saved.reason
         with pytest.raises(JobConflict, match=states.content.sha256):
-            jobs.read_evaluation_result(project=plan.project_id, store=plan.store_path, job_id=attempt)
+            jobs.read_evaluation_result(store=plan.store_path, job_id=attempt)
         with pytest.raises(ArtifactBlobIntegrityError):
             sync_store(store, destination, closure, destination_ref="proof/evaluate-closure")
         assert destination.read_ref("proof/evaluate-closure") is None

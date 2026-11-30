@@ -171,7 +171,7 @@ def test_speed_template_plans_in_studio_and_labels_evaluate_conditions(host, tmp
         "base": {"document": "point-mass"},
         "differences": {"/interior/components/plant/fields/mass": {"value": 2}},
     })
-    evaluate = managed_evaluation_step("train")
+    evaluate = managed_evaluation_step("train") | {"label": "Heavy check"}
     evaluate["base"]["inline"]["trial_documents"] = {"model": {"document": "heavy-model"}}
     project.steps["baseline"] = Step.model_validate(evaluate)
     analysis = project.documents["velocity-analysis"].payload
@@ -200,7 +200,7 @@ def test_speed_template_plans_in_studio_and_labels_evaluate_conditions(host, tmp
     spec = decode_request(plan.requests[rollout.request_id], plan.documents.__getitem__).spec
     condition = RolloutParameters.model_validate(spec.params).condition_id()
     figure = _decode(plan, "profile")
-    assert figure.spec.names["condition"] == {condition: "plant.mass=2"}
+    assert figure.spec.names["condition"] == {condition: "Heavy check"}
     assert figure.inputs["speed"][0].reference == ProductRef(request_id=_decode(plan, "speed").id, role="speed")
     project.documents["velocity-analysis"].label = "Movement analysis"
     root = tmp_path / "reach"
@@ -283,6 +283,10 @@ def test_snapshot_names_follow_authored_edits_and_variant_overrides(tmp_path):
     assert after.variant_names["compare"].documents["velocity-analysis"] == "Comparison analysis"
 
 
+def fitting(catalog: dict, element: str, role: str) -> list:
+    return [verdict["source"] for verdict in catalog["sources"][element][role] if "refused" not in verdict]
+
+
 def test_analyze_authoring_returns_the_sources_and_changes_of_a_narrowed_edit(host, tmp_path, monkeypatch):
     project = _project()
     analysis = project.documents["velocity-analysis"].payload
@@ -315,9 +319,15 @@ def test_analyze_authoring_returns_the_sources_and_changes_of_a_narrowed_edit(ho
         assert {role: port["label"] for role, port in roots["inputs"].items()} == {"model": "Model", "task": "Task"}
         assert before["operation_outputs"]["align"]["velocity"]["label"] == "Aligned velocity"
         assert before["states"] is None
-        assert before["sources"]["profile"]["speed"] == []
-        assert {"element": "align", "product": "velocity"} in before["sources"]["summarize"]["dataset"]
-        assert before["sources"]["summary"]["summary"] == []
+        assert fitting(before, "profile", "speed") == []
+        assert {"element": "align", "product": "velocity"} in fitting(before, "summarize", "dataset")
+        assert fitting(before, "summary", "summary") == []
+        assert [
+            (verdict["source"], verdict["refused"]) for verdict in before["sources"]["profile"]["speed"] if verdict.get("refused")
+        ] == [
+            ({"element": "align", "product": "velocity"}, "Not the data this input reads"),
+            ({"input": "states"}, "Its runs are not done"),
+        ]
         assert {problem["path"]: problem["place"]["field"] for problem in before["problems"]} == {
             "payload.operations.summarize.params.ddof": "/params/ddof",
             "payload.views.profile.inputs.speed": "/inputs/speed",
@@ -338,8 +348,8 @@ def test_analyze_authoring_returns_the_sources_and_changes_of_a_narrowed_edit(ho
         assert after["document"] == after["created"][0]["id"] != before["document"]
         assert "/operations/trial_speed" in after["changed"]
         assert after["created"][0]["document"]["differences"]["/operations/summarize/params/ddof"] == {"value": 0}
-        assert after["sources"]["profile"]["speed"] == [{"element": "trial_speed", "product": "speed"}]
-        assert after["sources"]["summary"]["summary"] == [{"element": "summarize", "product": "summary"}]
+        assert fitting(after, "profile", "speed") == [{"element": "trial_speed", "product": "speed"}]
+        assert fitting(after, "summary", "summary") == [{"element": "summarize", "product": "summary"}]
         assert {problem["place"]["field"] for problem in after["problems"]} == {"/inputs/speed", "/inputs/summary"}
         assert client.get(url).json()["revision"] == revision
 

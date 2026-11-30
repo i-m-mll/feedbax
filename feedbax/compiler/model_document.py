@@ -728,11 +728,11 @@ class _Lower:
                                 raise self.problem(path, "attachment", "clamp bounds are reversed", parent=at, id=attachment.id)
                             type_id, params = "feedbax.Saturation", {"min_val": parameters["low"], "max_val": parameters["high"]}
                         case "add":
-                            type_id, params, input_port = "feedbax.Sum", {}, "a"
-                            operands = {"value": "b"}
+                            type_id, params, input_port = "feedbax.Sum", {}, "in_0"
+                            operands = {"value": "in_1"}
                         case "scale":
-                            type_id, params, input_port = "feedbax.Multiply", {}, "a"
-                            operands = {"factor": "b"}
+                            type_id, params, input_port = "feedbax.Multiply", {}, "in_0"
+                            operands = {"factor": "in_1"}
                         case "clamp":
                             type_id, params = "feedbax.Clamp", {}
                             operands = {"low": "low", "high": "high"}

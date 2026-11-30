@@ -16,7 +16,7 @@ from jax.flatten_util import ravel_pytree
 from jax.tree_util import DictKey, GetAttrKey, SequenceKey
 
 from feedbax.builtins.runtime.channel import toggle_channel_noise
-from feedbax.builtins.runtime.components import Noise
+from feedbax.builtins.runtime.components import RandomSample
 from feedbax.compiler.model_reset import ModelResetError
 from feedbax.compiler.model_signals import opening_target
 from feedbax.contracts.expression_values import Level, Problem, ProblemCode
@@ -415,7 +415,7 @@ def _port_trace(signal: _Signal, selector: str) -> GraphTraceRequest:
 
 
 def _noise_free_output(graph: Graph, schedule: SignalSchedule) -> dict[ScopedPort, float]:
-    return {ScopedPort(path, "output"): 0.0 for path in schedule.order if isinstance(graph.get_node(path), Noise)}
+    return {ScopedPort(path, "output"): 0.0 for path in schedule.order if isinstance(graph.get_node(path), RandomSample)}
 
 
 def _graph_transition(
@@ -850,10 +850,14 @@ def _cut_controller(model: PreparedTrialExecution, controller: ModelAddress, gra
             continue
         component = graph.get_node(node_path)
         address = _owner_address(model, node_path)
-        if isinstance(component, Noise):
+        if isinstance(component, RandomSample):
+            if component.family != "normal":
+                raise _Refused("A linearized random sample must be normal.", address)
             endpoint = ScopedPort(node_path, "output")
             means[endpoint] = component.mean
-            excitations.append(_Excitation(_port_address(node_path, "output", "output"), _Signal(endpoint, "output"), component.std))
+            excitations.append(_Excitation(
+                _port_address(node_path, "output", "output"), _Signal(endpoint, "output"), component.sd,
+            ))
         for port in component.output_ports:
             signal = _Signal(ScopedPort(node_path, port), "output")
             trace = _port_trace(signal, f"\0probe{len(probes)}")
@@ -874,17 +878,26 @@ def _external(model: PreparedTrialExecution, trial: Trial) -> dict:
     return {port: trial.inputs[signal] for port, signal in model.execution.input_bindings}
 
 
-def _agree(actual, expected) -> bool:
+def _magnitude(*values) -> float:
+    return max(float(np.max(np.abs(np.asarray(value)), initial=0)) for value in values)
+
+
+def _agree(actual, expected, *, scale: float | None = None) -> bool:
     actual, expected = np.asarray(actual), np.asarray(expected)
     epsilons = [np.finfo(dtype).eps for dtype in (actual.dtype, expected.dtype) if np.issubdtype(dtype, np.inexact)]
     if not epsilons:
         return np.array_equal(actual, expected)
     tolerance = 256 * max(epsilons)
+    if scale is not None:
+        return np.isfinite(scale) and np.allclose(actual, expected, atol=tolerance * scale, rtol=0)
     return np.allclose(actual, expected, atol=tolerance, rtol=tolerance)
 
 
-def _tree_agree(actual, expected) -> bool:
-    return all(_agree(left, right) for left, right in zip(jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True))
+def _tree_agree(actual, expected, *, scale: float | None = None) -> bool:
+    return all(
+        _agree(left, right, scale=scale)
+        for left, right in zip(jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True)
+    )
 
 
 def _state_holder(model: PreparedTrialExecution, value: BoundStateValue) -> ModelAddress:
@@ -1025,7 +1038,7 @@ def _lower(model: PreparedTrialExecution, controller: ModelAddress):
         other_x, other = evaluate(x, u, jax.random.key(11))
         for trace, owner in cut.probes:
             if not _tree_agree(samples[trace.selector], other[trace.selector]):
-                raise _Refused("This component produces random values without a declared Noise injection.", owner)
+                raise _Refused("This component produces random values without a declared random sample.", owner)
         if not _agree(next_x, other_x):
             raise _Refused("The plant state transition uses undeclared randomness.", controller)
 
@@ -1037,11 +1050,25 @@ def _lower(model: PreparedTrialExecution, controller: ModelAddress):
     ref = signals[_REFERENCE].reshape((steps, -1))
     if not _agree(ref, ref[0]):
         raise _Refused("Linear synthesis needs a reference fixed within each trial.", cut.reference_address)
+    observed_ports = {trace.selector for trace in execution.observations if trace.kind != "state_path"}
+    direct_operands = tuple(
+        (operand, source) for operand, source in execution.observation_origins if source in observed_ports
+    )
     for index in range(3):
         px, pu = jax.random.split(jax.random.fold_in(key, index))
         x_delta = jax.random.normal(px, xs.shape, dtype=xs.dtype)
-        u_delta = jax.random.normal(pu, values.shape, dtype=values.dtype).at[:, m:].set(0)
+        perturbed = jax.random.normal(pu, values.shape, dtype=values.dtype)
+        u_delta = perturbed.at[:, m:].set(0)
         plus_f, plus = evaluate(x_delta, u_delta)
+        if width > m and direct_operands:
+            _, disturbed = evaluate(x_delta, perturbed)
+            for operand, source in direct_operands:
+                if not _tree_agree(disturbed[source], plus[source]):
+                    signal = ".".join(model.signal_scope.paths[operand])
+                    raise _Refused(
+                        f"Objective signal {signal!r} depends on a disturbance or noise in its own step.",
+                        model.signal_scope.leaves[operand].port,
+                    )
         verify_randomness(x_delta, u_delta, plus_f, plus)
         _, minus = evaluate(-x_delta, -u_delta)
         _, twice = evaluate(2 * x_delta, 2 * u_delta)
@@ -1140,10 +1167,14 @@ def _reference_maps(
     ref, output, rhs = at_trial(origin)
     if not _agree(output, 0):
         raise _Refused("The measurement has an offset outside the reference equilibrium.", cut.reference_address)
-    constraints = jnp.concatenate((
+    gradient_scale = _magnitude(cost.Q, cost.Qf, cost.N, cost.R)
+    constraints = np.asarray(jnp.concatenate((
         _centre_constraints(cost),
         jnp.tile(jnp.eye(A.shape[0], dtype=A.dtype) - A, (len(time), 1)),
-    ))
+    )))
+    norms = np.hypot.reduce(constraints, axis=1, initial=0)
+    nonzero = norms != 0
+    equilibrated = constraints[nonzero] / norms[nonzero, None]
     q, n = ref.shape[-1], A.shape[0]
     X = jnp.zeros((n, q), dtype=A.dtype)
     basis = jnp.zeros((q, 0), dtype=A.dtype)
@@ -1163,11 +1194,15 @@ def _reference_maps(
             new_ref, new_output, new_rhs, _ = pinned(g + delta)
             if not _agree(new_ref, ref + ref_jacobian @ delta) or not _agree(new_output, 0):
                 raise _Refused("The reference is not affine in the Task variables.", cut.reference_address)
-            if not _agree(new_rhs, rhs + mixed @ delta):
+            if not _agree(new_rhs, rhs + mixed @ delta, scale=gradient_scale):
                 raise _Refused("The Objective or equilibrium centre is not affine in the Task variables.", path=("objective",))
         G = np.asarray(ref_jacobian[0])
-        C, *_ = np.linalg.lstsq(np.asarray(constraints), np.asarray(mixed), rcond=None)
-        if not _agree(constraints @ C, mixed):
+        mixed = np.asarray(mixed)
+        right_hand_side = mixed[nonzero] / norms[nonzero, None]
+        C, *_ = np.linalg.lstsq(equilibrated, right_hand_side, rcond=None)
+        if not _agree(mixed[~nonzero], 0, scale=gradient_scale) or not _agree(
+            equilibrated @ C, right_hand_side,
+        ):
             raise _Refused("The Task variables move the Objective centre outside the plant equilibrium.", path=("objective",))
         orthogonal, singular, right = np.linalg.svd(G, full_matrices=False)
         rank = int(np.sum(singular > singular[0] * max(G.shape) * np.finfo(G.dtype).eps))
@@ -1184,7 +1219,10 @@ def _reference_maps(
             raise _Refused(f"The reference does not carry the Objective centre's Task variable {name!r}.", cut.reference_address)
         basis = jnp.asarray(identified, dtype=A.dtype)
     centre = X @ ref[0]
-    if not _agree(constraints @ centre, rhs):
+    rhs = np.asarray(rhs)
+    if not _agree(rhs[~nonzero], 0, scale=gradient_scale) or not _agree(
+        equilibrated @ np.asarray(centre), rhs[nonzero] / norms[nonzero],
+    ):
         raise _Refused("The reference is not an equilibrium the Objective is centred on.", cut.reference_address)
     shifted = replace(
         cost,
@@ -1214,6 +1252,8 @@ def _verify_synthesis_trials(
         return objective.trial_loss(observe(trial, baseline, key, states, commands), trial, key, key)
 
     value_and_gradient = jax.jit(jax.value_and_grad(score, argnums=(3, 4)))
+    gradient_scale = _magnitude(cost.Q, cost.R, cost.N, cost.Qf)
+    value_scale = max(gradient_scale, _magnitude(cost.constant))
     m = us.shape[1]
     px, pu = jax.random.split(jax.random.key(524))
     test_states = jax.random.normal(px, (len(time) + 1, len(x0)), dtype=xs.dtype)
@@ -1243,7 +1283,9 @@ def _verify_synthesis_trials(
         for x, u in ((jnp.zeros_like(test_states), us), (test_states, test_commands)):
             value, gradient = value_and_gradient(trial, baseline, trial_key, x + centre, u)
             expected, prediction = jax.value_and_grad(cost.evaluate, argnums=(0, 1))(x, u)
-            if not _agree(value, expected) or not _tree_agree(gradient, prediction):
+            if not _agree(value, expected, scale=value_scale) or not _tree_agree(
+                gradient, prediction, scale=gradient_scale,
+            ):
                 raise _Refused("The shifted Objective changes between trials or has a linear term.", path=("objective",))
 
 
@@ -1284,5 +1326,5 @@ def _linear_inputs(cut, dynamics, baseline, external, time, key, xs, values, As,
         channels[name] = LinearInput("noise", b, d, covariance, *map(_zero_or_tensor, mixed_terms))
     actual = evaluations(*baseline, external, time, key, x_delta, u_delta)
     if not _tree_agree(actual, (state_prediction, measurement_prediction)):
-        raise _Refused("Disturbances must be additive, and Noise may only scale with state or command.", cut.reference_address)
+        raise _Refused("Disturbances must be additive, and a random sample may only scale with state or command.", cut.reference_address)
     return channels

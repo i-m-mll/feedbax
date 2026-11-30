@@ -17,7 +17,7 @@ from feedbax.contracts.component_history import Change, History
 from feedbax.contracts.component import PortType
 from feedbax.contracts.model_values import ModelFacts, StateReset, StateValue, TrialParameter
 from feedbax.runtime.graph import Component
-from feedbax.contracts.portable import Ports, ConfigBinding, ComponentOptions
+from feedbax.contracts.portable import Ports, ConfigBinding, ComponentOptions, StateSignal
 from pydantic import Field
 from feedbax.runtime.state import CartesianState
 from feedbax.contracts.array_values import (
@@ -164,7 +164,9 @@ _DEFAULT_DISCRETE_A = (
     (0.0, 0.0, 0.0, 1.0),
 )
 _DEFAULT_DISCRETE_B = ((0.0, 0.0), (0.0, 0.0), (0.01, 0.0), (0.0, 0.01))
-_PLANT_STATE = StateValue("vector", ("vector",), "1", "unit", ("state",), reset=StateReset())
+_PLANT_STATE = StateValue(
+    "vector", ("vector",), "1", "unit", ("state",), output_leaves=(("state",),), reset=StateReset(),
+)
 
 
 def _drop_label(params):
@@ -181,6 +183,7 @@ class LinearStateSpacePlant(Component):
     ports = Ports(
         inputs={"force": PortType(label="Force", dtype="vector"), "epsilon": PortType(label="Disturbance", dtype="vector")},
         outputs={"effector": PortType(label="Effector", dtype="state"), "state": PortType(label="State", dtype="vector")},
+        output_leaves={("state",): StateSignal("vector")},
     )
     config_bindings = (ConfigBinding(path="state_index.init.vector", name="initial_state"),)
     component_options = ComponentOptions(

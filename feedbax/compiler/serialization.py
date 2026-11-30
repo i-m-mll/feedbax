@@ -19,6 +19,7 @@ from feedbax.runtime.graph import (
     ComponentBinding,
     Graph,
     GraphNode,
+    InitialOrderError,
     Wire,
     _InterleavedGraph,
 )
@@ -330,6 +331,21 @@ def _instantiate_graph(
     metadata_registry = component_registry
     spec, authored_array_values = _materialize_graph_component_params(spec)
 
+    def nested(node_name: str, subgraph: GraphSpec, node_keys: dict[tuple[str, ...], PRNGKeyArray]) -> Graph:
+        try:
+            return _instantiate_graph(
+                subgraph,
+                metadata_registry,
+                resolution.subgraphs[node_name],
+                construction_key=derive_key(construction_key, "construction", node_name),
+                initialization_keys=_subgraph_leaf_keys(node_name, node_keys),
+                artifact_provider=artifact_provider,
+                inherited_period=period,
+                capture_authored_arrays=capture_authored_arrays,
+            )
+        except InitialOrderError as error:
+            raise error.within(node_name) from error
+
     nodes: dict[str, GraphNode] = {}
     component_bindings: dict[str, ComponentBinding] = {}
     for node_name, node_spec in spec.nodes.items():
@@ -435,16 +451,7 @@ def _instantiate_graph(
                 node_type=node_type,
                 consumer="compile_graph",
             )
-            nodes[node_name] = _instantiate_graph(
-                causal_subgraph,
-                metadata_registry,
-                resolution.subgraphs[node_name],
-                construction_key=derive_key(construction_key, "construction", node_name),
-                initialization_keys=_subgraph_leaf_keys(node_name, node_keys),
-                artifact_provider=artifact_provider,
-                inherited_period=period,
-                capture_authored_arrays=capture_authored_arrays,
-            )
+            nodes[node_name] = nested(node_name, causal_subgraph, node_keys)
             continue
         if spec.subgraphs and node_name in spec.subgraphs:
             causal_subgraph = require_causal_subgraph(
@@ -453,16 +460,7 @@ def _instantiate_graph(
                 node_type=node_type,
                 consumer="compile_graph",
             )
-            nodes[node_name] = _instantiate_graph(
-                causal_subgraph,
-                metadata_registry,
-                resolution.subgraphs[node_name],
-                construction_key=derive_key(construction_key, "construction", node_name),
-                initialization_keys=_subgraph_leaf_keys(node_name, node_keys),
-                artifact_provider=artifact_provider,
-                inherited_period=period,
-                capture_authored_arrays=capture_authored_arrays,
-            )
+            nodes[node_name] = nested(node_name, causal_subgraph, node_keys)
             continue
         meta = metadata_registry.get(node_type)
         if meta is not None and meta.compiler.build_output_prototypes:

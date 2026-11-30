@@ -1,4 +1,6 @@
 import { createContext } from 'react';
+import { studioUnit } from '@/components/activity/studioVocabulary';
+import type { TimeUnit } from '@/components/timeline/timeText';
 import type {
   FigureLayoutMeta, FigureProduct, FigureRun, StudioSavedEvaluationRow, StudioSavedTrainRuns,
 } from '@/generated/studioContracts';
@@ -10,13 +12,14 @@ export interface ClockRun {
 
 /**
  * What a figure draws from the window's clock: the time and its setter; the epoch the time is measured from (null: the
- * trial's start); the recorded run the clock shows trials of; the trial picked among them and whether it is shown
- * alone or among all; and how a trial is picked.
+ * trial's start); the Step the shown trial is on; the recorded run the clock shows trials of; the trial picked among
+ * them and whether it is shown alone or among all; and how a trial is picked.
  */
 export interface FigureClock {
   readonly time: number;
   readonly setTime: (time: number) => void;
   readonly epoch: string | null;
+  readonly step: number | undefined;
   readonly run: ClockRun | undefined;
   readonly picked: { readonly trial: string; readonly kind: 'one' | 'all' } | undefined;
   readonly pickTrial: (trial: string) => void;
@@ -67,6 +70,59 @@ export function timePanels(figure: FigureProduct, epoch: string | null): TimePan
 
 /** Plotly's layout attribute for an axis a trace names: `x` is `xaxis`, `y2` is `yaxis2`. */
 export const axisAttribute = (axis: string) => `${axis[0]}axis${axis.slice(1)}`;
+
+type Fields = Record<string, unknown>;
+
+const typedArrays = {
+  f8: Float64Array, f4: Float32Array, i4: Int32Array, u4: Uint32Array, i2: Int16Array, u2: Uint16Array, i1: Int8Array, u1: Uint8Array,
+} as const;
+
+/** Values Plotly reads: a list, or a typed array written as its dtype and base64 bytes. */
+function numbers(values: unknown): ArrayLike<unknown> | undefined {
+  if (Array.isArray(values)) return values;
+  if (!values || typeof values !== 'object' || !('bdata' in values) || !('dtype' in values)) return undefined;
+  const { dtype, bdata } = values as { dtype: keyof typeof typedArrays; bdata: string };
+  const bytes = Uint8Array.from(atob(bdata), (char) => char.charCodeAt(0));
+  return new typedArrays[dtype](bytes.buffer);
+}
+
+const scaled = (values: unknown, per: number) => {
+  const read = numbers(values);
+  return read ? Array.from(read, (value) => typeof value === 'number' ? value / per : value) : values;
+};
+
+/**
+ * `figure` with its time axes read in `unit` under the Step `step`: in steps, every value on a time axis (its traces'
+ * x, its rules and spans, its range) is divided by the Step, and the axis's inferred title names steps. Without a Step,
+ * or in seconds, it is the figure as the Service rendered it.
+ */
+export function figureInUnit(figure: FigureProduct, unit: TimeUnit, step: number | undefined): FigureProduct {
+  if (unit !== 'steps' || !step) return figure;
+  const panels = Object.values(figure.layout.meta.panels).filter(({ time, z_axis }) => time && !z_axis);
+  if (!panels.length) return figure;
+  const axes = new Set(panels.map(({ x_axis }) => x_axis));
+  const layout: Fields = { ...figure.layout };
+  for (const { x_axis, time_title } of panels) {
+    const attribute = axisAttribute(x_axis);
+    const axis = layout[attribute] as Fields | undefined;
+    const title = axis?.title as Fields | undefined;
+    layout[attribute] = {
+      ...axis,
+      ...axis?.range !== undefined && { range: scaled(axis.range, step) },
+      ...time_title && { title: { ...title, text: `${time_title} (${studioUnit('steps')})` } },
+    };
+  }
+  const shapes = layout.shapes as Fields[] | undefined;
+  if (shapes) {
+    layout.shapes = shapes.map((shape) => axes.has(shape.xref as string)
+      ? { ...shape, x0: (shape.x0 as number) / step, x1: (shape.x1 as number) / step } : shape);
+  }
+  return {
+    ...figure,
+    data: figure.data.map((trace) => axes.has(String(trace.xaxis ?? 'x')) ? { ...trace, x: scaled(trace.x, step) } : trace),
+    layout: layout as FigureProduct['layout'],
+  };
+}
 
 /** The trial a trace draws, when it is one trial's trace. */
 export function traceTrial(figure: FigureProduct, index: number): string | undefined {

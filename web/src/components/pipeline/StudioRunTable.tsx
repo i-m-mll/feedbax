@@ -1,7 +1,7 @@
 import { appTip } from "@window-shell/browser/tooltip";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { StudioCollectionProgress, StudioRunProgress, StudioRunStatus } from "@/components/activity/StudioRunStatus";
+import { StudioCollectionProgress, StudioRunCompleted, StudioRunProgress, StudioRunStatus } from "@/components/activity/StudioRunStatus";
 import { studioBytes, studioDateTime, studioDuration, studioName, studioRunReason, studioRunStatus } from "@/components/activity/studioVocabulary";
 import { StatusMark, statusCounted, uncountedRun } from "@/components/ui/StatusMark";
 import type { PlanEvaluationRecord, PlanRunView, PlanStepView, PlanSweepView } from "@/features/pipeline/planView";
@@ -260,6 +260,7 @@ export function StudioRunTable({ step, state, onSelectionChange, rows, related, 
                 )) : <TableCell tabIndex={-1} className={cellFocus}>
                   {(run.status === "running" || run.status === "stopped") && run.progress &&
                     <StudioRunProgress progress={run.progress} etaSeconds={run.status === "running" ? run.etaSeconds : undefined} />}
+                  {run.status === "succeeded" && run.progress && <StudioRunCompleted progress={run.progress} />}
                   {run.status === "collecting" && <StudioCollectionProgress progress={run.collectionProgress} />}
                 </TableCell>}
               </TableRow>} />

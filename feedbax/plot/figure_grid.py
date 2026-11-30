@@ -22,6 +22,18 @@ type AxisDimension = Literal["x", "y", "z"]
 
 
 @dataclass(frozen=True)
+class AxisTitle:
+    """An axis's inferred title: what it measures, and the unit its values are in."""
+
+    title: str
+    units: str | None = None
+
+    @property
+    def text(self) -> str:
+        return f"{self.title} ({self.units})" if self.units else self.title
+
+
+@dataclass(frozen=True)
 class AxisReference:
     """A rule (``start == end``) or a span of one axis, drawn across the other axis of its panel."""
 
@@ -180,7 +192,7 @@ def assemble_figure_grid(
     panels: Sequence[FigurePanel],
     view: FigureDocumentView,
     traces: Mapping[str, Sequence[FigureTrace]],
-    inferred_labels: Mapping[str, Mapping[str, str]],
+    inferred_labels: Mapping[str, Mapping[str, AxisTitle]],
     *,
     references: Mapping[str, Sequence[AxisReference]] = MappingProxyType({}),
     panel_times: Mapping[str, TrialFigureTime | None] = MappingProxyType({}),
@@ -219,13 +231,19 @@ def assemble_figure_grid(
         labels = inferred_labels.get(panel.name, {})
         for axis in (x, y, z) if z is not None else (x, y):
             label = getattr(panel.axes_labels, axis.dimension, None)
-            axis.layout.title.text = label if label is not None else labels.get(axis.dimension)
+            inferred = labels.get(axis.dimension)
+            axis.layout.title.text = label if label is not None else inferred.text if inferred is not None else None
             if axis.settings is not None:
                 axis.layout.update(**axis.settings.model_dump(include={"type", "range"}, exclude_none=True))
             axes.append(axis)
         panel_meta[panel.name] = FigurePanelMeta(
             x_axis=x.reference, y_axis=y.reference, z_axis=z.reference if z is not None else None,
-            time=panel_times.get(panel.name),
+            time=(time := panel_times.get(panel.name)),
+            time_title=(
+                labels["x"].title
+                if time is not None and z is None and getattr(panel.axes_labels, "x", None) is None and "x" in labels
+                else None
+            ),
         )
     _set_derived_ranges(axes, traces, references)
     _set_view(figure, view)

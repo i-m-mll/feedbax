@@ -11,7 +11,7 @@ from pydantic import TypeAdapter, ValidationError
 from pydantic_core import to_json
 
 from feedbax.application.stored_regions import compose_document
-from feedbax.contracts.base import sha256_bytes, validation_failures
+from feedbax.contracts.base import diagnostic_detail, sha256_bytes, validation_failures
 from feedbax.execution.trial_resolution import TrialPair, compile_unpaired_task, pair_trial_source
 from feedbax.contracts.expression_storage import (
     StoredExpression, StoredTime, lower_expression, rename_expression_references, stored_expression_value, stored_reference, stored_set_reference,
@@ -930,7 +930,7 @@ def _evaluate_documents(plan, key, definition, bundle, *, first: bool, objective
         return documents, _Projection(
             projection.pair, projection.variables, projection.signals, projection.epochs,
             projection.fields, (*projection.problems, Problem(
-                code=ProblemCode.STRUCTURE, path=("variation",), reason=str(error),
+                code=ProblemCode.STRUCTURE, path=("variation",), reason=diagnostic_detail(error),
             )),
         ), None
     documents = _with_task(
@@ -1346,7 +1346,7 @@ def read_run_trial_sample(
         if isinstance(documents.task_source, StoredTaskDocument):
             documents.task_source.lower()
     except (ValueError, TypeError, KeyError) as error:
-        raise ProjectFolderInvalid(str(error)) from error
+        raise ProjectFolderInvalid(diagnostic_detail(error)) from error
     return documents, graph
 
 
@@ -2183,7 +2183,7 @@ def document_choice(
             users=lambda name: plan.document_users(key.variant, name), view=view,
         ) if writes else StoredEdit([])
     except (ValueError, TypeError, KeyError) as error:
-        raise ProjectFolderInvalid(str(error)) from error
+        raise ProjectFolderInvalid(diagnostic_detail(error)) from error
     return StudioDocumentChoice(revision=snapshot.revision, files=stored.files)
 
 
@@ -2256,7 +2256,7 @@ def trial_authoring(
                     projected = replace(projected, problems=problems)
                 sweep_source = cache(partial(_sweep_source, project, plan, key, definition))
     except (ValueError, TypeError, KeyError) as error:
-        raise ProjectFolderInvalid(str(error)) from error
+        raise ProjectFolderInvalid(diagnostic_detail(error)) from error
     paired = projected.pair
     compiled = paired.task if paired is not None else projected.partial_task
     task = documents.task_source

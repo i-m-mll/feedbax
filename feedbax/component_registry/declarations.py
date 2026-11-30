@@ -13,6 +13,7 @@ from typing import (
 from pydantic import BaseModel, ValidationError
 
 from feedbax.contracts.acausal import AcausalGraphSpec
+from feedbax.contracts.base import validation_failures
 from feedbax.contracts.component import (
     ComponentIdentity,
     ComponentMigrationInfo,
@@ -134,12 +135,8 @@ class ComponentParamContract:
         except ValidationError as exc:
             return ComponentParamValidation(
                 failures=tuple(
-                    ComponentParamFailure(
-                        tuple(item["loc"]),
-                        str(item["type"]),
-                        str(item["msg"]),
-                    )
-                    for item in exc.errors()
+                    ComponentParamFailure(failure.loc, failure.code, failure.message)
+                    for failure in validation_failures(exc)
                 )
             )
 
@@ -216,6 +213,7 @@ class ComponentCompilerFacet:
     output_prototype_fn: OutputPrototypeFn | None = None
     prototype_depends_on_connected_inputs: bool = False
     input_prototype_parameter: InputPrototypeParameter | None = None
+    replaced_by_input: Mapping[str, str] = field(default_factory=dict)
     # Bind runtime-only constructor parameters to resolved output ports.
     build_output_prototypes: Mapping[str, str] = field(default_factory=dict)
 
@@ -244,6 +242,7 @@ class ComponentStudioFacet:
     template_ui_state: GraphUIState | None = None
     representation: RepresentationSpec | None = None
     headline_field: str | None = None
+    library: bool = True
     source: Path | None = field(default=None, compare=False)
 
     def __post_init__(self):
@@ -303,6 +302,10 @@ class DeclaredComponent:
     @property
     def icon(self) -> str:
         return self.studio.icon if self.studio is not None else "box"
+
+    @property
+    def library(self) -> bool:
+        return self.studio.library if self.studio is not None else True
 
     @property
     def headline_field(self) -> str | None:

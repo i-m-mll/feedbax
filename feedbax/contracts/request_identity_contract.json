@@ -871,6 +871,9 @@
       "attachments": {
         "absent": {}
       },
+      "exposed": {
+        "absent": false
+      },
       "interior": {
         "families": [
           "feedbax.contracts.model_document.GraphInterior",
@@ -991,6 +994,9 @@
     "feedbax.contracts.model_document.LeafComponent": {
       "attachments": {
         "absent": {}
+      },
+      "exposed": {
+        "absent": false
       },
       "fields": {
         "absent": {}

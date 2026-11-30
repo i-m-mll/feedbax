@@ -99,7 +99,7 @@ def _materialize_edge_adapter(
                 source_node=wire.source_node,
                 source_port=wire.source_port,
                 target_node=node_name,
-                target_port="a",
+                target_port="in_0",
                 recurrent_initializer=wire.recurrent_initializer,
             ),
             WireSpec(
@@ -110,7 +110,7 @@ def _materialize_edge_adapter(
             ),
         ]
     )
-    input_bindings[adapter.input_key] = (node_name, "b")
+    input_bindings[adapter.input_key] = (node_name, "in_1")
 
 
 def _materialize_input_adapter(
@@ -145,8 +145,8 @@ def _materialize_input_adapter(
     base_key = base_bindings[0]
     node_name = _adapter_node_name(adapter, nodes)
     nodes[node_name] = _sum_node_spec(adapter)
-    input_bindings[base_key] = (node_name, "a")
-    input_bindings[adapter.input_key] = (node_name, "b")
+    input_bindings[base_key] = (node_name, "in_0")
+    input_bindings[adapter.input_key] = (node_name, "in_1")
     wires.append(
         WireSpec(
             source_node=node_name,
@@ -188,6 +188,6 @@ def _sum_node_spec(adapter: AdditiveGraphChannelAdapterSpec) -> ComponentSpec:
     return ComponentSpec(
         type=f"feedbax.{Sum.__name__}",
         params=params,
-        input_ports=["a", "b"],
+        input_ports=["in_0", "in_1"],
         output_ports=["output"],
     )

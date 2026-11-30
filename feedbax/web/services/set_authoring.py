@@ -6,6 +6,7 @@ import re
 from itertools import count
 from typing import Any
 
+from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.expression_storage import lower_expression
 from feedbax.contracts.jobs import StudioProjectWindowMapProblem
 from feedbax.contracts.project import Project, RootDocument, RunBase, StepBase, member_name
@@ -418,7 +419,7 @@ def _save_set(project: Project, command: SaveSet) -> StoredEdit:
     try:
         document = set_from_axis(axis, model[0])
     except ValueError as error:
-        raise ProjectFolderInvalid(f"Only Model differences are saved as a set: {error}") from error
+        raise ProjectFolderInvalid(f"Only Model differences are saved as a set: {diagnostic_detail(error)}") from error
     name = new_document_name(project.documents, SET_DOCUMENT_SCHEMA_ID)
     created = CreateNamedDocument(kind="document", id=name.id, document=RootDocument(
         schema=SET_DOCUMENT_SCHEMA_ID, label=name.label, payload=document.model_dump(mode="json", exclude_unset=True),
@@ -446,7 +447,7 @@ def _inline_set(project: Project, command: InlineSet) -> tuple[StoredEdit, list[
         inline = axis_from_set(document, *model, axis.where)
         inline.optional = axis.optional
     except ValueError as error:
-        raise ProjectFolderInvalid(str(error)) from error
+        raise ProjectFolderInvalid(diagnostic_detail(error)) from error
     address, raw = _step_raw(project, command.step)
     file = file_value(address, raw, ("sweep", "axes", command.axis), inline.model_dump(mode="json", exclude_unset=True))
     problems = []

@@ -7,6 +7,7 @@ import { Section } from '@/components/ui/Section';
 import type { ModelOrigin, StudioSavedTrainRuns } from '@/generated/studioContracts';
 import { savedRunId, type SavedTrainRow as SavedRow } from './projectWindowPlan';
 import { StudioEvaluationResults } from './StudioEvaluationResults';
+import { ChangeRow } from '@/features/projectWindow/StudioProblems';
 
 function ResultDetail({ name, result }: { name: 'currentResult' | 'previousResult'; result: NonNullable<SavedRow['result']> }) {
   const [copyError, setCopyError] = useState(false);
@@ -57,12 +58,7 @@ function TrainResults({ row, attempt, ...plot }: Omit<Parameters<typeof StudioTr
       {selection && <StudioTrainResults {...plot} row={row} selection={selection} />}
       {results.length > 0 && <Section level="group" className="mt-3" bodyClassName="text-sm" open={comparing}
         onOpenChange={setComparing} name={studioName(results.length === 2 ? 'compareResults' : results[0].name)}>
-        {row.change && (
-          <p className="mt-2 break-all">
-            <code>{row.change.path}</code>{' '}
-            <code>{JSON.stringify(row.change.before)}</code> → <code>{JSON.stringify(row.change.after)}</code>
-          </p>
-        )}
+        {row.change && <ChangeRow change={row.change} />}
         <div className="mt-2 grid gap-3 sm:grid-cols-2">
           {results.map(({ name, result }) => <ResultDetail key={name} name={name} result={result} />)}
         </div>

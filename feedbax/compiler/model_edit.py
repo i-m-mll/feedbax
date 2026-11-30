@@ -5,14 +5,16 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable, Iterator, MutableMapping
 from dataclasses import dataclass
-from functools import cache
 from typing import TYPE_CHECKING, Any, Literal, get_args
 from uuid import uuid4
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import TypeAdapter
 
 from feedbax.contracts import model_edit as edits
+from feedbax.contracts.component import derive_dynamic_port_layout
+from feedbax.expression_builtins import builtin_functions
 from feedbax.contracts.acausal import EquationsDomain
+from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.expression_values import ValueType
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.model_attachment import AddModelAttachment, ChangeModelAttachment, ModelAttachmentDifference
@@ -308,7 +310,7 @@ class ModelEditDraft:
             key = _id(graph)
             attachments = []
             for displaced in verdict.replaced:
-                self.remove(displaced.address)
+                self.remove(displaced.address, release=False)
                 for layout in self.layout().values():
                     for at in (displaced.address, *displaced.attachments):
                         layout.pop(at.to_text(), None)
@@ -430,7 +432,8 @@ class ModelEditDraft:
         graph["connections"][key] = connection
         self.changed.append(_address(address.composites, "physical_connection", id=key))
 
-    def remove(self, address: ModelAddress) -> None:
+    def remove(self, address: ModelAddress, *, release: bool = True) -> None:
+        """Delete ``address``; a growing input left without its wire is released unless ``release`` is false."""
         _, graph = self.context(address)
         element = address.element
         collections = {"component": "components", "wire": "wires", "physical_connection": "connections"}
@@ -444,9 +447,11 @@ class ModelEditDraft:
             self.change_port(address, remove=True)
             return
         elif element.kind in collections and element.id in graph.get(collections[element.kind], {}):
-            del graph[collections[element.kind]][element.id]
+            removed = graph[collections[element.kind]].pop(element.id)
             if element.kind == "component":
-                self.remove_endpoints(graph, lambda end: end.get("component") == element.id)
+                self.release_inputs(graph, self.remove_endpoints(graph, lambda end: end.get("component") == element.id))
+            elif element.kind == "wire" and release:
+                self.release_inputs(graph, [removed["target"]])
         else:
             raise _Refusal(address, "element does not exist or cannot be deleted")
         self.changed.append(address)
@@ -526,11 +531,49 @@ class ModelEditDraft:
         graph[collection] = dict(ordered)
 
     @staticmethod
-    def remove_endpoints(graph: Record, matches: Callable[[Record], bool]) -> None:
+    def remove_endpoints(graph: Record, matches: Callable[[Record], bool]) -> list[Record]:
+        """Delete every edge with an end that ``matches``, and return the targets of the deleted wires."""
+        targets = []
         for collection, ends in (("wires", ("source", "target")), ("connections", ("a", "b"))):
             for key, edge in tuple(graph.get(collection, {}).items()):
                 if any(matches(edge[end]) for end in ends):
                     del graph[collection][key]
+                    if collection == "wires":
+                        targets.append(edge["target"])
+        return targets
+
+    def release_inputs(self, graph: Record, targets: list[Record]) -> None:
+        """Remove each growing input that lost its wire and renumber the later ones, down to the policy's minimum."""
+        released = []
+        for end in targets:
+            component = graph["components"].get(end.get("component"))
+            declaration = self.components.get(component["type"]) if self.components and component and component["kind"] == "leaf" else None
+            policy = declaration.dynamic_port_policy if declaration else None
+            if policy is None or policy.auto_resize_minimum is None:
+                continue
+            names = derive_dynamic_port_layout(policy, {policy.count_param: self.port_count(component, declaration)}).input_ports
+            if end["port"] in names:
+                released.append((names.index(end["port"]), end["component"], component, declaration))
+        for index, key, component, declaration in sorted(released, key=lambda item: -item[0]):
+            policy = declaration.dynamic_port_policy
+            count = self.port_count(component, declaration)
+            if count <= policy.auto_resize_minimum:
+                continue
+            names = derive_dynamic_port_layout(policy, {policy.count_param: count}).input_ports
+            for wire in graph["wires"].values():
+                target = wire["target"]
+                if target.get("component") == key and target["port"] in names[index + 1:]:
+                    wire["target"] = target | {"port": names[names.index(target["port"]) - 1]}
+            stated = component["fields"].get(policy.count_param, declaration.params.default_params.get(policy.count_param))
+            if count - 1 == stated:
+                component["port_counts"].pop(policy.count_param, None)
+            else:
+                component["port_counts"][policy.count_param] = count - 1
+
+    @staticmethod
+    def port_count(component: Record, declaration) -> int:
+        name = declaration.dynamic_port_policy.count_param
+        return component["port_counts"].get(name, component["fields"].get(name, declaration.params.default_params.get(name)))
 
     def port_owner(self, address: ModelAddress) -> tuple[Record, Record, Direction, str]:
         owner, graph = self.context(address)
@@ -564,13 +607,16 @@ class ModelEditDraft:
             ports.remove(port)
             end = address.element.end
             boundary = {"input": "inputs", "output": "outputs", "physical": "boundary"}[direction]
-            self.remove_endpoints(owner["interior"], lambda item: item == _card(boundary, port_id))
+            inner = owner["interior"]
+            self.release_inputs(inner, self.remove_endpoints(inner, lambda item: item == _card(boundary, port_id)))
             if end.owner == "component":
-                self.remove_endpoints(graph, lambda item: item == _component(end.component, port_id))
+                self.release_inputs(graph, self.remove_endpoints(graph, lambda item: item == _component(end.component, port_id)))
             elif address.composites:
                 parent = _address(address.composites[:-1], "graph")
                 _, parent_graph = self.graph(parent)
-                self.remove_endpoints(parent_graph, lambda item: item == _component(address.composites[-1], port_id))
+                self.release_inputs(parent_graph, self.remove_endpoints(
+                    parent_graph, lambda item: item == _component(address.composites[-1], port_id),
+                ))
             for placement in (owner.get("attachments", {}), owner["interior"]["attachments"]):
                 for chain in placement.values():
                     chain.pop(port_id, None)
@@ -734,6 +780,8 @@ class ModelEditDraft:
         if parent.kind == "component":
             item = graph["components"].get(parent.id)
             allowed = {"fields"} if item and item["kind"] == "leaf" else {"substeps"}
+            if address.composites:
+                allowed.add("exposed")
         elif parent.kind == "attachment":
             if attachment is None:
                 chain = self.attachment_chain(address, parent.parent.model_dump(mode="json"))
@@ -1229,6 +1277,17 @@ class ModelEditDraft:
         for key, reason in unavailable.items():
             yield problem(_address(scope, "component", id=key), reason)
 
+        wired = {(wire["target"].get("component"), wire["target"]["port"]) for wire in graph["wires"].values()}
+        for key, component in graph["components"].items():
+            declaration = self.components.get(component["type"]) if self.components and component["kind"] == "leaf" else None
+            for field, signal in (declaration.compiler.replaced_by_input if declaration else {}).items():
+                if field in component["fields"] and (key, signal) in wired:
+                    parent = {"kind": "component", "id": key}
+                    yield problem(
+                        _address(scope, "field", parent=parent, path=("fields", field)),
+                        f"{declaration.params.field_title(field)} follows the signal on {declaration.port_types.inputs[signal].label}",
+                    )
+
         for direction, boundary in (("input", "inputs"), ("output", "outputs"), ("physical", "boundary")):
             ports = _port_list(owner, direction)
             counts = Counter(item["name"] for item in ports)
@@ -1309,17 +1368,6 @@ def model_graph_problems(
     return ModelEditDraft(edits.ModelEditState(document=document), ports, component_problem).graph_problems()
 
 
-@cache
-def _builtin_functions():
-    from feedbax.expression_builtins import register_builtins
-    from feedbax.contracts.expression_registry import FunctionRegistry
-
-    functions = FunctionRegistry()
-    register_builtins(functions)
-    functions.seal()
-    return functions
-
-
 def _field_slot(item, path, functions):
     for segment in path[:-1]:
         item, key = _field_part(item, segment, functions)
@@ -1329,7 +1377,7 @@ def _field_slot(item, path, functions):
 
 def _field_part(item, segment, functions):
     if isinstance(item, dict) and item.get("kind") == "draw" and "family" in item:
-        function = (functions or _builtin_functions()).resolve(item["family"])
+        function = (functions or builtin_functions()).resolve(item["family"])
         if function is None or segment not in function.positional_names:
             raise KeyError(segment)
         item, segment = item["args"], function.positional_names.index(segment)
@@ -1494,6 +1542,9 @@ def apply_model_edit(
                     definition = instantiate_template(component.definition)
                 else:
                     definition = lower_model_component(component, components)
+                    declaration = components.get(definition.type) if components and definition.kind == "leaf" else None
+                    if declaration is not None and not declaration.library:
+                        raise _Refusal(primary, "This component is not in the Library")
                 if isinstance(operation, edits.AddComponent):
                     edit.add_component(operation, definition)
                 else:
@@ -1616,6 +1667,9 @@ def apply_model_edit(
                 edit.reset_difference(primary, restored)
         if not isinstance(operation, (edits.ConnectSignal, edits.ConnectTaskSignal)):
             edit.prune_layout()
+        # A member ungrouped or pasted into the root leaves the composite it was exposed on.
+        for component in edit.document["interior"]["components"].values():
+            component.pop("exposed", None)
         result = ModelDocument.model_validate(edit.document)
         return edits.ModelEditResult(
             state=edits.ModelEditState(document=result, **edit.layout()),
@@ -1624,5 +1678,5 @@ def apply_model_edit(
         )
     except _Refusal as error:
         return edits.ModelEditProblem(address=error.address, detail=str(error))
-    except (ValidationError, ValueError) as error:
-        return edits.ModelEditProblem(address=primary, detail=str(error))
+    except ValueError as error:
+        return edits.ModelEditProblem(address=primary, detail=diagnostic_detail(error))

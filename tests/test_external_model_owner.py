@@ -95,7 +95,7 @@ def test_external_owner_trains_checkpoints_and_records_an_evaluate_difference(ho
         return row
 
     trained = run_to_success(train.key)
-    published = PublishedTrainingCheckpoint.model_validate(trained["outcome"]["completion"]["checkpoint"])
+    published = PublishedTrainingCheckpoint.model_validate(trained["checkpoint"])
     assert published.completed_updates == request.target_total
     slot = read_method_checkpoint(
         published.checkpoint_root, published.pointer, components=registry.components,
@@ -133,7 +133,7 @@ def test_external_owner_trains_checkpoints_and_records_an_evaluate_difference(ho
     (edge,) = evaluated["edges"]
     assert edge["binding"]["terminal"]["receipt"] == trained["outcome"]["store_success"]
     result = jobs.read_evaluation_result(
-        project=reviewed.project_id, store=reviewed.store_path, job_id=evaluated["id"],
+        store=reviewed.store_path, job_id=evaluated["id"],
     )
     with result.open_states() as states:
         probe = states.data("/v1/model/state/probe/last", (0, 0, 0))

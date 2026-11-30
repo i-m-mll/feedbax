@@ -36,15 +36,21 @@ def test_native_ticket_rebinds_arrangements_only_for_the_same_folder(tmp_path, h
         recent = binding if history == "recent" else {**binding, "identity": [0, 0]}
         write_private_json(tmp_path / "studio-recents.json", [{"id": "legacy", "folder": recent}])
 
-    def open_folder(selected, expected_identity):
+    def select_folder(selected, expected_identity):
         assert selected == folder and expected_identity is None
+        return location
+
+    def open_folder(selected, *, declaration):
+        assert selected == location and declaration is None
         return SimpleNamespace(
             snapshot=SimpleNamespace(project_id=canonical),
             configuration=SimpleNamespace(project="Reaching"),
-        ), location
+        )
 
     app = FastAPI()
-    app.state.project_folders = SimpleNamespace(root=managed, open_native_folder=open_folder)
+    app.state.project_folders = SimpleNamespace(
+        root=managed, select_native_folder=select_folder, open_native_selection=open_folder,
+    )
     transport = DesktopTransport(app, Endpoint.create(41234))
     transport.register_ticket_route(lambda: False, rebind_arrangement=register_preferences(app, path))
 

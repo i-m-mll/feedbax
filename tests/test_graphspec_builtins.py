@@ -167,9 +167,8 @@ def _force_field_cases():
             {"mass": 1.5, "delta_A": [[1.0, 0.0, 1.0, 0.0], [0.0, 1.0, -1.0, 0.0]]},
             [6.0, -9.0],
         ),
-        ("feedbax.AddNoise", {}, None),
     ],
-    ids=["fixed", "curl", "dynamics", "noise"],
+    ids=["fixed", "curl", "dynamics"],
 )
 @pytest.mark.parametrize("dtype", [jnp.float16, jnp.bfloat16, jnp.float32])
 @pytest.mark.parametrize("active", [False, True], ids=["inactive", "active"])
@@ -179,9 +178,7 @@ def test_registered_intervention_rollout_preserves_signal_dtype_and_gradients(
     with jax.enable_x64(dtype == jnp.float32):
         registry = _components()
         metadata = registry.get(component_type)
-        input_port, output_port = (
-            ("input", "output") if component_type == "feedbax.AddNoise" else ("force", "force")
-        )
+        input_port, output_port = "force", "force"
         signal = jnp.array([[-1.0, 1.0], [0.0, 0.0]], dtype=dtype)
         inputs = {input_port: signal}
         if "effector" in metadata.input_ports:
@@ -1203,15 +1200,15 @@ def _registered_outputs(
         },
         {
             "type": "feedbax.Sum",
-            "inputs": {"a": jnp.zeros((2,))},
-            "input_ports": ["a", "b"],
+            "inputs": {"in_0": jnp.zeros((2,))},
+            "input_ports": ["in_0", "in_1"],
             "output_ports": ["output"],
             "shapes": {"output": ((2,),)},
         },
         {
             "type": "feedbax.Multiply",
-            "inputs": {"b": jnp.zeros((4,))},
-            "input_ports": ["a", "b"],
+            "inputs": {"in_1": jnp.zeros((4,))},
+            "input_ports": ["in_0", "in_1"],
             "output_ports": ["output"],
             "shapes": {"output": ((4,),)},
         },
@@ -1252,9 +1249,9 @@ def _registered_outputs(
             "shapes": {"output": ((),)},
         },
         {
-            "type": "feedbax.Noise",
+            "type": "feedbax.RandomSample",
             "params": {"shape": [2, 3]},
-            "input_ports": [],
+            "input_ports": ["like"],
             "output_ports": ["output"],
             "shapes": {"output": ((2, 3),)},
         },
@@ -1331,13 +1328,6 @@ def _registered_outputs(
         },
         {
             "type": "feedbax.FirstOrderFilter",
-            "inputs": {"input": jnp.zeros((4,))},
-            "input_ports": ["input"],
-            "output_ports": ["output"],
-            "shapes": {"output": ((4,),)},
-        },
-        {
-            "type": "feedbax.AddNoise",
             "inputs": {"input": jnp.zeros((4,))},
             "input_ports": ["input"],
             "output_ports": ["output"],
@@ -2193,7 +2183,7 @@ def test_connected_sum_and_reshape_preserve_input_prototype(use_registry: bool) 
     spec = GraphSpec(
         nodes={
             "sum": ComponentSpec(
-                type="feedbax.Sum", input_ports=["a", "b", "c", "d"], output_ports=["output"]
+                type="feedbax.Sum", params={"n_inputs": 4}, input_ports=["in_0", "in_1", "in_2", "in_3"], output_ports=["output"]
             ),
             "reshape": ComponentSpec(
                 type="feedbax.Reshape",
@@ -2220,7 +2210,7 @@ def test_connected_sum_and_reshape_preserve_input_prototype(use_registry: bool) 
             ),
         ],
         input_ports=["input"],
-        input_bindings={"input": ("sum", "c")},
+        input_bindings={"input": ("sum", "in_2")},
         output_ports=["output"],
         output_bindings={"output": ("delay", "output")},
     )
@@ -2248,16 +2238,16 @@ def test_parameter_resolution_reuses_declarations_across_propagation():
     graph = GraphSpec(
         nodes={
             name: ComponentSpec(
-                type="feedbax.Sum", input_ports=["a", "b", "c", "d"], output_ports=["output"],
+                type="feedbax.Sum", params={"n_inputs": 4}, input_ports=["in_0", "in_1", "in_2", "in_3"], output_ports=["output"],
             )
             for name in ("first", "second", "third")
         },
         wires=[
-            WireSpec(source_node=source, source_port="output", target_node=target, target_port="a")
+            WireSpec(source_node=source, source_port="output", target_node=target, target_port="in_0")
             for source, target in (("first", "second"), ("second", "third"))
         ],
         input_ports=["target"],
-        input_bindings={"target": ("first", "a")},
+        input_bindings={"target": ("first", "in_0")},
         output_ports=["result"],
         output_bindings={"result": ("third", "output")},
     )
@@ -2271,12 +2261,12 @@ def test_parameter_resolution_reuses_declarations_across_propagation():
         graph, {("__graph__", "target"): prototype}, declarations,
     ).graph_outputs == resolved.graph_outputs
     conflict = {
-        ("first", "a"): prototype,
+        ("first", "in_0"): prototype,
         ("__graph__", "target"): jax.ShapeDtypeStruct((3,), jnp.float32),
     }
     expected = resolve_graph_parameters(graph, conflict, registry, allow_incomplete=True)
     assert expected.errors[0].authored_path == "/graph/nodes/first"
-    assert "Graph wiring shape mismatch at first.a" in str(expected.errors[0])
+    assert "Graph wiring shape mismatch at first.in_0" in str(expected.errors[0])
     mapped = resolve_graph_parameters(graph, conflict, declarations, allow_incomplete=True)
     assert [(error.authored_path, str(error)) for error in mapped.errors] == [
         (error.authored_path, str(error)) for error in expected.errors

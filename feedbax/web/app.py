@@ -67,6 +67,8 @@ def create_app(
     quick_duration: timedelta = QUICK_RECEIPT_DURATION,
     launcher: StudioLauncher | None = None,
     rules: str | None = None,
+    host: HostClient | None = None,
+    opened_folders: tuple[tuple[Path, tuple[int, int] | None], ...] = (),
 ) -> FastAPI:
     """Serve Studio; ``launcher`` holds the project folders opened in place, wherever they lie, and opens more, and
     ``rules`` is the origin of the rules process the Interface asks for structure draws."""
@@ -89,14 +91,16 @@ def create_app(
                 running_environment(),
             ),
         )
+        openings = opened_folders
         if launcher is not None:
-            for folder in launcher.folders().folders:
-                try:
-                    app.state.project_folders.open_native_folder(folder)
-                except (OSError, ValueError):
-                    service_log.warning("Could not open %s in place.", folder, exc_info=True)
+            openings += tuple((folder, None) for folder in launcher.folders().folders)
+        for folder, identity in openings:
+            try:
+                app.state.project_folders.open_native_folder(folder, identity)
+            except (OSError, ValueError):
+                service_log.warning("Could not open %s in place.", folder, exc_info=True)
         app.state.job_service = JobService(
-            HostClient(interpreter=Path(sys.executable)), app.state.bootstrap_state.bundle,
+            host if host is not None else HostClient(interpreter=Path(sys.executable)), app.state.bootstrap_state.bundle,
             targets=targets, submit_session=submit_session,
             automatic_run=automatic_run, quick_duration=quick_duration,
         )
@@ -182,10 +186,15 @@ def create_studio_app(
     remote_runs: StudioRemoteRuns | None = None,
     launcher: StudioLauncher | None = None,
     rules: str | None = None,
+    host: HostClient | None = None,
+    opened_folders: tuple[tuple[Path, tuple[int, int] | None], ...] = (),
 ) -> FastAPI:
     """Start a Studio Service on the same JAX cache as the workers it submits to."""
     jax_cache.install(jax_cache.directory_for_host(private_directory(default_root())))
-    return create_app(desktop_release=desktop_release, remote_runs=remote_runs, launcher=launcher, rules=rules)
+    return create_app(
+        desktop_release=desktop_release, remote_runs=remote_runs, launcher=launcher,
+        rules=rules, host=host, opened_folders=opened_folders,
+    )
 
 
 app = create_app()

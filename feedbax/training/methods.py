@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from inspect import Parameter, signature
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from feedbax.contracts.objective_document import objective_term_labels
 from feedbax.contracts.trial_bindings import TrainingInputDriver
 from feedbax.plugins.declarations import (
     CallableDeclaration,
@@ -21,7 +22,7 @@ if TYPE_CHECKING:
     from jaxtyping import PyTree
     from pydantic import BaseModel
 
-    from feedbax.contracts.training import DocumentTrainingRequestSpec
+    from feedbax.contracts.objective_document import ObjectiveDocument
     from feedbax.runtime.graph import Graph
     from feedbax.training.method_runtime import TrainingContext
 
@@ -34,7 +35,41 @@ class TrainingState(NamedTuple):
 
 
 type TrainingMetrics = Mapping[str, Array | TrainingMetrics]
-type MethodMetricNames = Sequence[str] | Callable[[DocumentTrainingRequestSpec], Sequence[str]]
+
+
+@dataclass(frozen=True)
+class Metric:
+    """A metric a method reports under ``key``. Run rules rank by the final value of a ``ranked`` one, which must be a
+    scalar."""
+
+    key: str
+    label: str
+    ranked: bool = True
+
+
+@dataclass(frozen=True)
+class TermMetric:
+    """A mapping metric a method reports under ``key``, one child per Objective term, keyed by its report key."""
+
+    key: str
+    label: str
+
+
+type MethodMetric = Metric | TermMetric
+type MetricPath = tuple[str, ...]
+type MetricLabels = tuple[tuple[MetricPath, str], ...]
+"""Each metric path a method reports, with its label, in the order Studio shows them."""
+
+
+def labelled_metrics[T](labels: MetricLabels, values: Mapping[MetricPath, T]) -> list[tuple[MetricPath, str, T]]:
+    """The declared ones of ``values`` with their labels, in declaration order."""
+    return [(path, label, values[path]) for path, label in labels if path in values]
+
+
+def undeclared_metrics(labels: MetricLabels, paths: Iterable[MetricPath]) -> tuple[MetricPath, ...]:
+    """The reported paths a method did not declare, in the order it reports them."""
+    declared = {path for path, _ in labels}
+    return tuple(path for path in paths if path not in declared)
 type MethodDrivenInputs[S: BaseModel] = Sequence[str] | Callable[[S], Sequence[str]]
 type MethodInit[S: BaseModel] = Callable[[S, Graph, Array], TrainingState]
 type MethodUpdate[S: BaseModel] = Callable[
@@ -45,23 +80,27 @@ type MethodUpdate[S: BaseModel] = Callable[
 @dataclass(frozen=True, kw_only=True)
 class TrainingMethodDeclaration(CallableDeclaration):
     init: MethodInit[Any]
-    metrics: MethodMetricNames = ()
+    metrics: tuple[MethodMetric, ...] = ()
     driven_inputs: MethodDrivenInputs[Any] = ()
 
 
 def training_method[S: BaseModel](
     *, settings: type[S], init: MethodInit[S], key: str | None = None,
-    label: str | None = None, renamed_from: tuple[str, ...] = (), metrics: MethodMetricNames = (),
+    label: str | None = None, renamed_from: tuple[str, ...] = (), metrics: Sequence[MethodMetric] = (),
     driven_inputs: MethodDrivenInputs[S] = (),
 ) -> Callable[[MethodUpdate[S]], MethodUpdate[S]]:
     """Mark a scalar update for package discovery.
 
-    Declare scalar final metric names directly, or derive them from the normalized request.
-    Declare driven Model input keys directly, or derive them from the validated method settings.
+    Declare the top-level metrics the update reports, in the order Studio shows them; a metric the update reports and
+    does not declare is not shown. Declare driven Model input keys directly, or derive them from the validated method
+    settings.
     """
+    keys = [metric.key for metric in metrics]
+    if len(set(keys)) != len(keys):
+        raise TypeError("Training metrics must declare distinct keys")
     declaration = TrainingMethodDeclaration(
         settings_model=settings, init=init, key=key, label=label,
-        renamed_from=renamed_from, metrics=metrics, driven_inputs=driven_inputs,
+        renamed_from=renamed_from, metrics=tuple(metrics), driven_inputs=driven_inputs,
     )
     arguments = signature(init).parameters.values()
     parameter = next(iter(arguments), None)
@@ -88,12 +127,24 @@ class RegisteredTrainingMethod:
     renamed_from: tuple[str, ...]
     init: MethodInit[Any]
     update: MethodUpdate[Any]
-    metrics: MethodMetricNames
+    metrics: tuple[MethodMetric, ...]
     driven_inputs: MethodDrivenInputs[Any] = ()
 
-    def metric_names(self, request: DocumentTrainingRequestSpec) -> frozenset[str]:
-        names = self.metrics(request) if callable(self.metrics) else self.metrics
-        return frozenset(names)
+    @property
+    def metric_names(self) -> frozenset[str]:
+        """The scalar metrics run rules rank by."""
+        return frozenset(metric.key for metric in self.metrics if isinstance(metric, Metric) and metric.ranked)
+
+    def metric_labels(self, objective: ObjectiveDocument) -> MetricLabels:
+        """The labelled metric paths of the update under ``objective``; a term metric has one per Objective term."""
+        terms = objective_term_labels(objective)
+        return tuple(
+            entry for metric in self.metrics for entry in (
+                (((metric.key,), metric.label),) if isinstance(metric, Metric) else tuple(
+                    ((metric.key, key), f"{metric.label} · {label}") for key, label in terms.items()
+                )
+            )
+        )
 
     def input_driver(self, settings: BaseModel) -> TrainingInputDriver | None:
         keys = self.driven_inputs(settings) if callable(self.driven_inputs) else self.driven_inputs

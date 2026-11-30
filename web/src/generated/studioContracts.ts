@@ -206,8 +206,29 @@ export interface StudioJobEventHistory {
   events: StudioJobEvent[];
 }
 
+export interface StudioTrainMetricReduction {
+  count: number;
+  mean: number;
+  min: number;
+  max: number;
+  last: number;
+}
+
+export interface StudioTrainMetricReading {
+  path: string[];
+  label: string;
+  reduction: StudioTrainMetricReduction | Array<StudioTrainMetricReduction | null> | null;
+}
+
+export interface StudioTrainMetricInterval {
+  start_exclusive: number;
+  end_inclusive: number;
+  series: StudioTrainMetricReading[];
+}
+
 export interface StudioTrainMetricSeries {
   path: string[];
+  label: string;
   mean: Array<TrainMetricValue>;
   min: Array<TrainMetricValue>;
   max: Array<TrainMetricValue>;
@@ -571,6 +592,69 @@ export interface StudioSubmissionItem {
   reason?: string | null;
 }
 
+export interface ProjectWindowModelPath {
+  document: string;
+  path: string[];
+}
+
+export interface SlotPin {
+  stepId: string;
+  runId?: string | null;
+}
+
+export interface ProjectWindowRun {
+  stepId: string;
+  runId: string;
+}
+
+export interface TrialShowing {
+  kind: "one" | "all" | "mean";
+  index: number;
+}
+
+export interface TrialPick {
+  trials: "nominal" | "samples" | "recorded";
+  showing: TrialShowing;
+}
+
+export interface TrialClockMean {
+  by: string[] | null;
+  align: string | null;
+}
+
+export interface TrialClock {
+  picked?: TrialPick | null;
+  replicate?: number | null;
+  seed: number;
+  count: number;
+  shelf: Record<string, boolean>;
+  trails: boolean;
+  mean: TrialClockMean;
+}
+
+export interface WindowArrangement {
+  mode: "map" | "both" | "details";
+  primaryView: "runs" | "model" | "task" | "objective" | "training" | "scene" | "results" | "analysis" | "figures" | "document";
+  secondaryView: "runs" | "model" | "task" | "objective" | "training" | "scene" | "results" | "analysis" | "figures" | "document" | null;
+  mapDrawerOpen: boolean;
+  detailsDrawerOpen: boolean;
+  inspectorOpen: boolean;
+  mapHeight: number;
+  mapDrawerWidth: number;
+  detailsDrawerWidth: number;
+  inspectorWidth: number;
+  secondaryWidth: number;
+  modelPaths?: Record<string, ProjectWindowModelPath>;
+  sections?: Record<string, boolean>;
+  sectionShares?: Record<string, number>;
+  pins?: Record<string, SlotPin>;
+  stepId?: string | null;
+  focus?: ProjectWindowRun | null;
+  clock?: TrialClock | null;
+  sceneAxes?: false | null;
+  timeUnit?: "steps" | null;
+}
+
 export interface ComponentPortEnd {
   owner: "component";
   component: string;
@@ -754,6 +838,7 @@ export interface LeafComponent {
   fields?: Record<string, JsonValue>;
   port_counts?: Record<string, number>;
   attachments?: ModelPortAttachments;
+  exposed?: boolean;
 }
 
 export interface CompositeComponent {
@@ -763,6 +848,7 @@ export interface CompositeComponent {
   interior: GraphInterior | PhysicalInterior;
   substeps?: number | UnresolvedValue;
   attachments?: ModelPortAttachments;
+  exposed?: boolean;
 }
 
 export interface GraphInterior {
@@ -1250,10 +1336,16 @@ export interface ModelFieldRequest {
   edit?: FieldTextEdit | FieldKindEdit | FieldNameEdit | FieldResetEdit | null;
 }
 
+export interface ModelDensity {
+  address: ModelAddress;
+  density: StudioDensity;
+}
+
 export interface ModelFieldResponse {
   sites?: Record<string, StudioFieldSite>;
   function_lists?: Record<string, StudioFieldFunction[]>;
   fields?: ModelFieldView[];
+  densities?: ModelDensity[];
   files?: StudioProjectFilePatch[];
   created?: CreateNamedDocument[];
   problems?: Problem[];
@@ -1429,6 +1521,8 @@ export interface ParamSchema {
   max?: number | null;
   step?: number | null;
   options?: string[] | null;
+  option_labels?: Record<string, string> | null;
+  option_fields?: Record<string, string[]> | null;
   option_descriptions?: Record<string, string> | null;
   description?: string | null;
   required?: boolean;
@@ -1979,6 +2073,7 @@ export interface DynamicPortPolicy {
   dynamic_port_type: PortType;
   auto_resize_minimum?: number | null;
   concatenate_to_output?: string | null;
+  interchangeable?: boolean;
 }
 
 export interface RepresentationParamPathBinding {
@@ -2253,6 +2348,8 @@ export interface ComponentDefinition {
   input_ports?: string[];
   output_ports?: string[];
   icon?: string;
+  library?: boolean;
+  replaced_by_input?: Record<string, string>;
   default_params?: Record<string, number | string | boolean | null | unknown[] | Record<string, unknown>>;
   port_types?: PortTypeSpec | null;
   dynamic_port_policy?: DynamicPortPolicy | null;
@@ -2389,6 +2486,7 @@ export interface FigurePanelMeta {
   y_axis: string;
   z_axis?: string | null;
   time?: TrialFigureTime | null;
+  time_title?: string | null;
 }
 
 export interface FigureRun {
@@ -3629,6 +3727,8 @@ export type MatrixCompositionDelta = {
 
 export type Member = "variable" | "epoch" | "signal";
 
+export type MemberExposed = boolean;
+
 export type MemberFamily = "documents" | "steps";
 
 export type MergeCards = {
@@ -4309,6 +4409,11 @@ export type SourcePath = {
   "path": string;
 };
 
+export type SourceVerdict = {
+  "source": StepInput | OperationDataset;
+  "refused"?: string | null;
+};
+
 export type SpanEncodings = {
   "axis": "x" | "y";
   "start": Name | VariableBinding | number;
@@ -4436,6 +4541,7 @@ export type StoredCompositeComponent = {
   "interior": StoredGraphInterior | StoredPhysicalInterior;
   "substeps"?: StoredExpression;
   "attachments"?: StoredModelPortAttachments;
+  "exposed"?: MemberExposed;
 };
 
 export type StoredDelayAttachment = {
@@ -4506,6 +4612,7 @@ export type StoredLeafComponent = {
   "fields"?: Record<string, JsonValue>;
   "port_counts"?: Record<string, number>;
   "attachments"?: StoredModelPortAttachments;
+  "exposed"?: MemberExposed;
 };
 
 export type StoredLength = {
@@ -4785,7 +4892,7 @@ export type StudioAnalyzeAuthoring = {
   "operations": Array<OperationDefinition>;
   "states": DatasetPort | null;
   "operation_outputs"?: Record<string, Record<string, DatasetOutputPort>>;
-  "sources": Record<string, Record<string, Array<StepInput | OperationDataset>>>;
+  "sources": Record<string, Record<string, Array<SourceVerdict>>>;
   "input_names"?: Record<string, string>;
   "choices"?: Record<string, Record<string, StudioSettingChoices>>;
   "figure": StoredFigureDocument;
@@ -6613,6 +6720,8 @@ export const analysisDocumentSchemaId = "feedbax.analysis_document.v2";
 export const figureDocumentSchemaId = "feedbax.figure_document.v2";
 export const loadedModelDocumentSchemaId = "feedbax.spec.loaded_model.v2";
 
+export const projectWindowViews = ["runs", "model", "task", "objective", "training", "scene", "results", "analysis", "figures", "document"] as const;
+
 export const firstTrainTask: Document = {
   "schema": "feedbax.spec.task_document.v2",
   "label": "Simple reaches",
@@ -7278,10 +7387,43 @@ export const StudioJobEventHistorySchema: z.ZodType<StudioJobEventHistory> = z.l
     .strict()
 ) as unknown as z.ZodType<StudioJobEventHistory>;
 
+export const StudioTrainMetricReductionSchema: z.ZodType<StudioTrainMetricReduction> = z.lazy(() =>
+  z
+    .object({
+      "count": z.number().int().safe().gt(0),
+      "mean": z.number().finite(),
+      "min": z.number().finite(),
+      "max": z.number().finite(),
+      "last": z.number().finite(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioTrainMetricReduction>;
+
+export const StudioTrainMetricReadingSchema: z.ZodType<StudioTrainMetricReading> = z.lazy(() =>
+  z
+    .object({
+      "path": z.array(z.string()).min(1),
+      "label": z.string(),
+      "reduction": z.union([StudioTrainMetricReductionSchema, z.array(StudioTrainMetricReductionSchema.nullable()), z.null()]),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioTrainMetricReading>;
+
+export const StudioTrainMetricIntervalSchema: z.ZodType<StudioTrainMetricInterval> = z.lazy(() =>
+  z
+    .object({
+      "start_exclusive": z.number().int().safe().gte(0),
+      "end_inclusive": z.number().int().safe().gt(0),
+      "series": z.array(StudioTrainMetricReadingSchema),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioTrainMetricInterval>;
+
 export const StudioTrainMetricSeriesSchema: z.ZodType<StudioTrainMetricSeries> = z.lazy(() =>
   z
     .object({
       "path": z.array(z.string()).min(1),
+      "label": z.string(),
       "mean": z.array(trainMetricValueSchema),
       "min": z.array(trainMetricValueSchema),
       "max": z.array(trainMetricValueSchema),
@@ -7841,6 +7983,101 @@ export const StudioSubmissionItemSchema: z.ZodType<StudioSubmissionItem> = z.laz
     .strict()
 ) as unknown as z.ZodType<StudioSubmissionItem>;
 
+export const ProjectWindowModelPathSchema: z.ZodType<ProjectWindowModelPath> = z.lazy(() =>
+  z
+    .object({
+      "document": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+      "path": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_-]+$"))),
+    })
+    .strict()
+) as unknown as z.ZodType<ProjectWindowModelPath>;
+
+export const SlotPinSchema: z.ZodType<SlotPin> = z.lazy(() =>
+  z
+    .object({
+      "stepId": z.string(),
+      "runId": z.string().nullable().optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<SlotPin>;
+
+export const ProjectWindowRunSchema: z.ZodType<ProjectWindowRun> = z.lazy(() =>
+  z
+    .object({
+      "stepId": z.string(),
+      "runId": z.string(),
+    })
+    .strict()
+) as unknown as z.ZodType<ProjectWindowRun>;
+
+export const TrialShowingSchema: z.ZodType<TrialShowing> = z.lazy(() =>
+  z
+    .object({
+      "kind": z.union([z.literal("one"), z.literal("all"), z.literal("mean")]),
+      "index": z.number().int().safe().gte(0),
+    })
+    .strict()
+) as unknown as z.ZodType<TrialShowing>;
+
+export const TrialPickSchema: z.ZodType<TrialPick> = z.lazy(() =>
+  z
+    .object({
+      "trials": z.union([z.literal("nominal"), z.literal("samples"), z.literal("recorded")]),
+      "showing": TrialShowingSchema,
+    })
+    .strict()
+) as unknown as z.ZodType<TrialPick>;
+
+export const TrialClockMeanSchema: z.ZodType<TrialClockMean> = z.lazy(() =>
+  z
+    .object({
+      "by": z.array(z.string()).nullable(),
+      "align": z.string().nullable(),
+    })
+    .strict()
+) as unknown as z.ZodType<TrialClockMean>;
+
+export const TrialClockSchema: z.ZodType<TrialClock> = z.lazy(() =>
+  z
+    .object({
+      "picked": TrialPickSchema.nullable().optional(),
+      "replicate": z.number().int().safe().gte(0).nullable().optional(),
+      "seed": z.number().int().safe(),
+      "count": z.number().int().safe().gte(1),
+      "shelf": z.record(z.string(), z.boolean()),
+      "trails": z.boolean(),
+      "mean": TrialClockMeanSchema,
+    })
+    .strict()
+) as unknown as z.ZodType<TrialClock>;
+
+export const WindowArrangementSchema: z.ZodType<WindowArrangement> = z.lazy(() =>
+  z
+    .object({
+      "mode": z.union([z.literal("map"), z.literal("both"), z.literal("details")]),
+      "primaryView": z.union([z.literal("runs"), z.literal("model"), z.literal("task"), z.literal("objective"), z.literal("training"), z.literal("scene"), z.literal("results"), z.literal("analysis"), z.literal("figures"), z.literal("document")]),
+      "secondaryView": z.union([z.literal("runs"), z.literal("model"), z.literal("task"), z.literal("objective"), z.literal("training"), z.literal("scene"), z.literal("results"), z.literal("analysis"), z.literal("figures"), z.literal("document")]).nullable(),
+      "mapDrawerOpen": z.boolean(),
+      "detailsDrawerOpen": z.boolean(),
+      "inspectorOpen": z.boolean(),
+      "mapHeight": z.number().finite().gt(0),
+      "mapDrawerWidth": z.number().finite().gt(0),
+      "detailsDrawerWidth": z.number().finite().gt(0),
+      "inspectorWidth": z.number().finite().gt(0),
+      "secondaryWidth": z.number().finite().gt(0),
+      "modelPaths": z.record(z.union([z.literal("primary"), z.literal("secondary")]), ProjectWindowModelPathSchema).optional(),
+      "sections": z.record(z.string().regex(new RegExp("^(runs|model|task|objective|training|scene|results|analysis|figures|document)\\..+$")), z.boolean()).optional(),
+      "sectionShares": z.record(z.string().regex(new RegExp("^(runs|model|task|objective|training|scene|results|analysis|figures|document)\\..+$")), z.number().finite().gt(0).lte(1)).optional(),
+      "pins": z.record(z.union([z.literal("primary"), z.literal("secondary")]), SlotPinSchema).optional(),
+      "stepId": z.string().nullable().optional(),
+      "focus": ProjectWindowRunSchema.nullable().optional(),
+      "clock": TrialClockSchema.nullable().optional(),
+      "sceneAxes": z.literal(false).nullable().optional(),
+      "timeUnit": z.literal("steps").nullable().optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<WindowArrangement>;
+
 export const ComponentPortEndSchema: z.ZodType<ComponentPortEnd> = z.lazy(() =>
   z
     .object({
@@ -8167,6 +8404,7 @@ export const LeafComponentSchema: z.ZodType<LeafComponent> = z.lazy(() =>
       "fields": z.record(z.string(), jsonValueSchema).optional(),
       "port_counts": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")), z.number().int().safe().gte(0)).optional(),
       "attachments": ModelPortAttachmentsSchema.optional(),
+      "exposed": z.boolean().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<LeafComponent>;
@@ -8180,10 +8418,11 @@ export const CompositeComponentSchema: z.ZodType<CompositeComponent> = z.lazy(()
       "interior": z.union([GraphInteriorSchema, PhysicalInteriorSchema]),
       "substeps": z.union([z.number().int().safe().gte(1), UnresolvedValueSchema]).optional(),
       "attachments": ModelPortAttachmentsSchema.optional(),
+      "exposed": z.boolean().optional(),
     })
     .strict()
     .superRefine((input, ctx) => {
-      const value = { ...{"substeps": 1, "attachments": {"sources": {}, "sinks": {}}}, ...input };
+      const value = { ...{"substeps": 1, "attachments": {"sources": {}, "sinks": {}}, "exposed": false}, ...input };
       if (value.interior.physical_domain == null && Object.keys(value.ports.physical ?? {}).length > 0) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
@@ -8266,6 +8505,12 @@ export const ModelDocumentSchema: z.ZodType<ModelDocument> = z.lazy(() =>
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           message: "the model root has signal ports only",
+        });
+      }
+      if (Object.values(value.interior.components ?? {}).some((component) => component.exposed === true)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "a component at the model root is in no composite to show its parameters",
         });
       }
     })
@@ -9044,12 +9289,22 @@ export const ModelFieldRequestSchema: z.ZodType<ModelFieldRequest> = z.lazy(() =
     .strict()
 ) as unknown as z.ZodType<ModelFieldRequest>;
 
+export const ModelDensitySchema: z.ZodType<ModelDensity> = z.lazy(() =>
+  z
+    .object({
+      "address": ModelAddressSchema,
+      "density": StudioDensitySchema,
+    })
+    .strict()
+) as unknown as z.ZodType<ModelDensity>;
+
 export const ModelFieldResponseSchema: z.ZodType<ModelFieldResponse> = z.lazy(() =>
   z
     .object({
       "sites": z.record(z.string(), StudioFieldSiteSchema).optional(),
       "function_lists": z.record(z.string(), z.array(StudioFieldFunctionSchema)).optional(),
       "fields": z.array(ModelFieldViewSchema).optional(),
+      "densities": z.array(ModelDensitySchema).optional(),
       "files": z.array(StudioProjectFilePatchSchema).optional(),
       "created": z.array(CreateNamedDocumentSchema).optional(),
       "problems": z.array(ProblemSchema).optional(),
@@ -9313,6 +9568,8 @@ export const ParamSchemaSchema: z.ZodType<ParamSchema> = z.lazy(() =>
       "max": z.number().finite().nullable().optional(),
       "step": z.number().finite().nullable().optional(),
       "options": z.array(z.string()).nullable().optional(),
+      "option_labels": z.record(z.string(), z.string()).nullable().optional(),
+      "option_fields": z.record(z.string(), z.array(z.string())).nullable().optional(),
       "option_descriptions": z.record(z.string(), z.string()).nullable().optional(),
       "description": z.string().nullable().optional(),
       "required": z.boolean().optional(),
@@ -10300,10 +10557,11 @@ export const DynamicPortPolicySchema: z.ZodType<DynamicPortPolicy> = z.lazy(() =
       "dynamic_port_type": PortTypeSchema,
       "auto_resize_minimum": z.number().int().safe().gte(0).nullable().optional(),
       "concatenate_to_output": z.string().nullable().optional(),
+      "interchangeable": z.boolean().optional(),
     })
     .strict()
     .superRefine((input, ctx) => {
-      const value = { ...{"input_name_params": [], "output_name_params": [], "fixed_input_ports": [], "fixed_output_ports": [], "generated_index_origin": 0, "minimum_count": 1}, ...input };
+      const value = { ...{"input_name_params": [], "output_name_params": [], "fixed_input_ports": [], "fixed_output_ports": [], "generated_index_origin": 0, "minimum_count": 1, "interchangeable": false}, ...input };
       if (value.count_mode === 'names' && (value.count_param != null || value.direction != null || value.generated_name_template != null || !(value.input_name_params?.length || value.output_name_params?.length) || hasDuplicate(value.input_name_params ?? []) || hasDuplicate(value.output_name_params ?? []) || value.input_name_params?.some((name) => !name) || value.output_name_params?.some((name) => !name))) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
@@ -10824,6 +11082,8 @@ export const ComponentDefinitionSchema: z.ZodType<ComponentDefinition> = z.lazy(
       "input_ports": z.array(z.string()).optional(),
       "output_ports": z.array(z.string()).optional(),
       "icon": z.string().optional(),
+      "library": z.boolean().optional(),
+      "replaced_by_input": z.record(z.string(), z.string()).optional(),
       "default_params": z.record(z.string(), z.union([z.number().int().safe(), z.number().finite(), z.string(), z.boolean(), z.null(), z.array(z.unknown()), z.record(z.string(), z.unknown())])).optional(),
       "port_types": PortTypeSpecSchema.nullable().optional(),
       "dynamic_port_policy": DynamicPortPolicySchema.nullable().optional(),
@@ -11036,6 +11296,7 @@ export const FigurePanelMetaSchema: z.ZodType<FigurePanelMeta> = z.lazy(() =>
       "y_axis": z.string(),
       "z_axis": z.string().nullable().optional(),
       "time": TrialFigureTimeSchema.nullable().optional(),
+      "time_title": z.string().nullable().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<FigurePanelMeta>;
@@ -12852,6 +13113,10 @@ export const MemberSchema: z.ZodType<Member> = z.lazy(() =>
   z.union([z.literal("variable"), z.literal("epoch"), z.literal("signal")])
 ) as unknown as z.ZodType<Member>;
 
+export const MemberExposedSchema: z.ZodType<MemberExposed> = z.lazy(() =>
+  z.boolean()
+) as unknown as z.ZodType<MemberExposed>;
+
 export const MemberFamilySchema: z.ZodType<MemberFamily> = z.lazy(() =>
   z.union([z.literal("documents"), z.literal("steps")])
 ) as unknown as z.ZodType<MemberFamily>;
@@ -13774,6 +14039,13 @@ export const SourcePathSchema: z.ZodType<SourcePath> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<SourcePath>;
 
+export const SourceVerdictSchema: z.ZodType<SourceVerdict> = z.lazy(() =>
+  z.object({
+    "source": z.union([StepInputSchema, OperationDatasetSchema]),
+    "refused": z.union([z.string().min(1), z.null()]).optional(),
+  }).strict()
+) as unknown as z.ZodType<SourceVerdict>;
+
 export const SpanEncodingsSchema: z.ZodType<SpanEncodings> = z.lazy(() =>
   z.object({
     "axis": z.union([z.literal("x"), z.literal("y")]),
@@ -13942,6 +14214,7 @@ export const StoredCompositeComponentSchema: z.ZodType<StoredCompositeComponent>
     "interior": z.union([StoredGraphInteriorSchema, StoredPhysicalInteriorSchema]),
     "substeps": StoredExpressionSchema.optional(),
     "attachments": StoredModelPortAttachmentsSchema.optional(),
+    "exposed": MemberExposedSchema.optional(),
   }).strict().superRefine((value, ctx) => { if (value.interior.physical_domain == null && Object.keys(value.ports.physical ?? {}).length > 0) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "physical ports require an Equations or Mechanics interior" }); })
 ) as unknown as z.ZodType<StoredCompositeComponent>;
 
@@ -14040,6 +14313,7 @@ export const StoredLeafComponentSchema: z.ZodType<StoredLeafComponent> = z.lazy(
     "fields": z.record(z.string(), jsonValueSchema).optional(),
     "port_counts": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")), z.number().int().safe().min(0)).optional(),
     "attachments": StoredModelPortAttachmentsSchema.optional(),
+    "exposed": MemberExposedSchema.optional(),
   }).strict()
 ) as unknown as z.ZodType<StoredLeafComponent>;
 
@@ -14153,7 +14427,7 @@ export const StoredModelDocumentSchema: z.ZodType<StoredModelDocument> = z.lazy(
     "ports": StoredModelPortsSchema,
     "interior": StoredGraphInteriorSchema,
     "world": z.union([ModelWorldSchema, z.null()]).optional(),
-  }).strict().superRefine((value, ctx) => { if (Object.keys(value.ports.physical ?? {}).length > 0) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "the model root has signal ports only" }); })
+  }).strict().superRefine((value, ctx) => { if (Object.keys(value.ports.physical ?? {}).length > 0) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "the model root has signal ports only" }); }).superRefine((value, ctx) => { if (Object.values(value.interior.components ?? {}).some((component) => component.exposed === true)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "a component at the model root is in no composite to show its parameters" }); })
 ) as unknown as z.ZodType<StoredModelDocument>;
 
 export const StoredModelPortAttachmentsSchema: z.ZodType<StoredModelPortAttachments> = z.lazy(() =>
@@ -14439,7 +14713,7 @@ export const StudioAnalyzeAuthoringSchema: z.ZodType<StudioAnalyzeAuthoring> = z
     "operations": z.array(OperationDefinitionSchema),
     "states": z.union([DatasetPortSchema, z.null()]),
     "operation_outputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), DatasetOutputPortSchema)).optional(),
-    "sources": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(z.union([StepInputSchema, OperationDatasetSchema])))),
+    "sources": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(SourceVerdictSchema))),
     "input_names": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.string().min(1)).optional(),
     "choices": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(NameSchema, StudioSettingChoicesSchema)).optional(),
     "figure": StoredFigureDocumentSchema,
@@ -16680,6 +16954,9 @@ export const contractSchemas = {
   StudioEventWatermark: StudioEventWatermarkSchema,
   StudioJobEvent: StudioJobEventSchema,
   StudioJobEventHistory: StudioJobEventHistorySchema,
+  StudioTrainMetricReduction: StudioTrainMetricReductionSchema,
+  StudioTrainMetricReading: StudioTrainMetricReadingSchema,
+  StudioTrainMetricInterval: StudioTrainMetricIntervalSchema,
   StudioTrainMetricSeries: StudioTrainMetricSeriesSchema,
   StudioTrainMetricHistory: StudioTrainMetricHistorySchema,
   StudioJobResumeRequest: StudioJobResumeRequestSchema,
@@ -16726,6 +17003,7 @@ export const contractSchemas = {
   StudioVenueStream: StudioVenueStreamSchema,
   StoreTransferProgress: StoreTransferProgressSchema,
   StudioSubmissionItem: StudioSubmissionItemSchema,
+  WindowArrangement: WindowArrangementSchema,
   ModelAddress: ModelAddressSchema,
   ModelDocument: ModelDocumentSchema,
   ModelEditRequest: ModelEditRequestSchema,
@@ -16900,6 +17178,9 @@ export interface ContractTypeMap {
   StudioEventWatermark: StudioEventWatermark;
   StudioJobEvent: StudioJobEvent;
   StudioJobEventHistory: StudioJobEventHistory;
+  StudioTrainMetricReduction: StudioTrainMetricReduction;
+  StudioTrainMetricReading: StudioTrainMetricReading;
+  StudioTrainMetricInterval: StudioTrainMetricInterval;
   StudioTrainMetricSeries: StudioTrainMetricSeries;
   StudioTrainMetricHistory: StudioTrainMetricHistory;
   StudioJobResumeRequest: StudioJobResumeRequest;
@@ -16946,6 +17227,7 @@ export interface ContractTypeMap {
   StudioVenueStream: StudioVenueStream;
   StoreTransferProgress: StoreTransferProgress;
   StudioSubmissionItem: StudioSubmissionItem;
+  WindowArrangement: WindowArrangement;
   ModelAddress: ModelAddress;
   ModelDocument: ModelDocument;
   ModelEditRequest: ModelEditRequest;

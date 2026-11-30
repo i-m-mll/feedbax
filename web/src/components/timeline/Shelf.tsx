@@ -6,7 +6,7 @@ import { studioName } from '@/components/activity/studioVocabulary';
 import { Button } from '@/components/ui/Button';
 import { StatusMark } from '@/components/ui/StatusMark';
 import { elementKey, isModelAddress, type ElementAddress } from '@/features/projectWindow/elementSelection';
-import { useAxisWithin, type TimeAxisStore } from './timeAxis';
+import { useAxisWithin, usePublishedNamesEnd, type TimeAxisStore } from './timeAxis';
 import { timeText, useTimeUnit } from './timeText';
 
 /**
@@ -139,9 +139,17 @@ function Segment({ segment, origin, duration, step, chosen }: {
  * segments or bars. The rows scroll inside the shelf's height; the axis stays below them. A row, or a segment, selects what it stands for; dragging along the axis moves the playhead,
  * which runs through every row. The shelf knows what its rows select, not what they are.
  */
+/** Makes a row name its own tip while it is cut, which it is only when the window is too narrow for the whole name. */
+function tipWhenCut({ currentTarget: name }: PointerEvent<HTMLElement>) {
+  if (name.scrollWidth > name.clientWidth + 0.5) name.dataset.appTip = name.textContent ?? '';
+  else delete name.dataset.appTip;
+}
+
 export function Shelf({ rows, start = 0, duration, stepSeconds, time, onTimeChange, selected, onSelect, trailing, axis, unavailable }: ShelfProps) {
   const section = useRef<HTMLElement>(null);
   const span = useAxisWithin(axis, section);
+  const names = useRef<HTMLDivElement>(null);
+  usePublishedNamesEnd(axis, names);
   const chosen = new Set(selected.map(elementOf));
   const isChosen = (address?: ElementAddress) => !!address && chosen.has(elementOf(address));
   const selects = new Map(rows.flatMap((row) => row.kind === 'segments'
@@ -182,15 +190,16 @@ export function Shelf({ rows, start = 0, duration, stepSeconds, time, onTimeChan
     ? { gridTemplateColumns: `${Math.max(0, span.left)}px ${span.width}px minmax(0,1fr)` }
     : { gridTemplateColumns: '7rem minmax(0,1fr) auto' };
   const nameCell = span ? 'pl-3 pr-2' : 'pl-3';
+  const nameOf = (row: ShelfRow) => <>{row.glyph}<span className="truncate font-mono" onPointerOverCapture={tipWhenCut}><Shown text={row.name} /></span>
+    {row.problem && <StatusMark status="cannot_run" label={row.problem} className="ml-auto" />}</>;
   return <section ref={section} aria-label={studioName('shelf')} aria-disabled={unavailable ? true : undefined}
-    className={clsx('grid max-h-[40vh] min-w-0 grid-rows-[minmax(0,1fr)_auto] items-start gap-y-1 py-2', !span && 'gap-x-2')}
+    className={clsx('relative grid max-h-[40vh] min-w-0 grid-rows-[minmax(0,1fr)_auto] items-start gap-y-1 py-2', !span && 'gap-x-2')}
     style={columns}>
     <div data-shelf-rows="" className={clsx('col-span-2 col-start-1 row-start-1 grid max-h-full min-h-0 grid-cols-subgrid content-start gap-y-1 overflow-y-auto',
       !span && 'gap-x-2')}>
     {rows.map((row, index) => {
       const rowChosen = row.kind === 'bars' && isChosen(row.selects);
-      const name = <>{row.glyph}<span className="truncate font-mono"><Shown text={row.name} /></span>
-        {row.problem && <StatusMark status="cannot_run" label={row.problem} className="ml-auto" />}</>;
+      const name = nameOf(row);
       return <div key={row.key} role="group" aria-label={plainText(row.name)} aria-invalid={holdsMissing(row.name) || undefined}
         className={clsx('col-span-2 col-start-1 grid grid-cols-subgrid items-center', unavailable && 'opacity-40')}
         style={{ gridRow: index + 1 }}>
@@ -215,6 +224,9 @@ export function Shelf({ rows, start = 0, duration, stepSeconds, time, onTimeChan
     })}
     {unavailable && <div className="col-start-2 text-xs text-shell-muted" style={{ gridRow: rows.length + 1 }}>{unavailable}</div>}
     </div>
+    {span && <div ref={names} aria-hidden="true" className="invisible absolute left-0 top-0 grid h-0 w-max overflow-hidden">
+      {rows.map((row) => <span key={row.key} className={clsx(nameCell, 'flex max-w-80 items-center gap-1 text-xs')}>{nameOf(row)}</span>)}
+    </div>}
     <div className="col-start-2 row-start-2">
       <Ticks start={start} duration={duration} stepSeconds={stepSeconds} />
     </div>

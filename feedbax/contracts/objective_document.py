@@ -95,6 +95,15 @@ class ObjectiveDocument(ValueRecord):
         )})
 
 
+def objective_term_labels(objective: ObjectiveDocument) -> dict[str, str]:
+    """The label of each report key of an Objective's enabled terms, in term order; a family reports under one key."""
+    labels: dict[str, str] = {}
+    for term in objective.terms:
+        if term.enabled:
+            labels.setdefault(term.report_key, term.name or term.report_key)
+    return labels
+
+
 class StoredObjectiveDocument(ValueRecord):
     """An ordered map of Objective terms addressed by stable key."""
 

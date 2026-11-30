@@ -21,7 +21,7 @@ from feedbax.persistence.receipt_validity import read_validity_records
 from feedbax.validity.admission import QUICK_RECEIPT_DURATION, decide_validity, observe_differences
 from feedbax.validity.admission_projection import AdmissionProjection
 from feedbax.validity.environment import InstalledInventory, read_environment
-from feedbax.persistence.evidence import execution_evidence_identity, read_execution_evidence
+from feedbax.persistence.evidence import execution_evidence_identity, read_execution_evidence, read_result_evidence
 from feedbax.validity.registry import snapshot_registry
 from feedbax.validity.source import SourceCatalog, admission_source_catalog
 
@@ -115,7 +115,7 @@ class ProjectValidity:
     ) -> ObservedReceiptValidity:
         receipt = published.receipt
         inputs = (*checkpoint_differences, *current_input_differences(view, receipt, origins=origins))
-        if receipt.trace is None:
+        if receipt.evidence is None:
             conditions = CheckConditions(code=(), environment=())
             return ObservedReceiptValidity(decide_validity(
                 published.ref, conditions=conditions, has_trace=False, input_differences=inputs,
@@ -164,9 +164,10 @@ def _unavailable_computation(computations: tuple[ComputationTrace | None, ...]) 
 
 
 def receipt_traces(store: ImmutableArtifactBlobProvider, receipt: Success) -> tuple[CodeTrace, ...]:
-    if receipt.trace is None:
+    evidence = read_result_evidence(store, receipt)
+    if evidence is None:
         return ()
-    return (receipt.trace, *(evidence.trace for evidence in _prefixes(store, receipt.trace)))
+    return (evidence.trace, *(prefix.trace for prefix in _prefixes(store, evidence.trace)))
 
 
 def _prefixes(store: ImmutableArtifactBlobProvider, trace: CodeTrace) -> Iterator[ReceiptEvidence]:
@@ -184,12 +185,13 @@ def _prefixes(store: ImmutableArtifactBlobProvider, trace: CodeTrace) -> Iterato
 
 
 def is_quick(receipt: Success, duration: timedelta, store: ImmutableArtifactBlobProvider) -> bool:
-    if receipt.provenance is None or receipt.trace is None:
+    evidence = read_result_evidence(store, receipt)
+    if evidence is None:
         return False
-    elapsed = receipt.provenance.ended_at - receipt.provenance.started_at
+    elapsed = evidence.provenance.ended_at - evidence.provenance.started_at
     if elapsed > duration:
         return False
-    for prefix in _prefixes(store, receipt.trace):
+    for prefix in _prefixes(store, evidence.trace):
         elapsed += prefix.provenance.ended_at - prefix.provenance.started_at
         if elapsed > duration:
             return False

@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type SVGProps } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent, type SVGProps } from 'react';
 import { AudioWaveform, Axis3d, Boxes, Circle, Layers, MousePointer2, RectangleHorizontal, Spline, Variable, Waypoints } from 'lucide-react';
 import { commandAttributes, type StudioCommand } from '@/features/projectWindow/studioCommands';
 import { IconButton } from '@/components/ui/Button';
@@ -13,7 +13,7 @@ import { isModelAddress, type ElementAddress } from '@/features/projectWindow/el
 import type { Marker, StudioRelatePort } from '@/generated/studioContracts';
 import { Menu, MenuCheckboxItem, MenuContent, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger } from '@/components/ui/Menu';
 import { Select } from '@/components/ui/Select';
-import { StudioRegion, StudioRegionBoundary } from '@/components/activity/StudioRegion';
+import { RegionSkeleton, StudioRegion, StudioRegionBoundary } from '@/components/activity/StudioRegion';
 import { studioAccessibleName, studioName, studioUnit } from '@/components/activity/studioVocabulary';
 import { useElementSize } from '@/hooks/useElementSize';
 import { WORKSPACE_SVG_HEIGHT, WORKSPACE_SVG_WIDTH, fitScale, niceScaleLength, sceneBounds, shapePoints, type SceneBounds, type ScenePoint } from './planarProjection';
@@ -29,15 +29,34 @@ interface SceneSelection {
   onSelect: (address: ElementAddress | null) => void;
 }
 
-function selectionHandlers(element: SceneElement, selected: string | null, onSelect: SceneSelection['onSelect']): SVGProps<SVGGElement> {
+/**
+ * The Scene element a click at the pointer chooses: the top one, or, on the element already selected, the next one
+ * drawn under the pointer, wrapping to the top.
+ */
+function clickedElement(event: MouseEvent<SVGGElement>, element: SceneElement, selected: string | null) {
+  if (element.key !== selected) return element.key;
+  const canvas = event.currentTarget.ownerSVGElement!;
+  const stack = [...new Set(document.elementsFromPoint(event.clientX, event.clientY)
+    .filter((node) => canvas.contains(node))
+    .map((node) => node.closest('[data-scene-element]')?.getAttribute('data-scene-element'))
+    .filter((key) => key != null))];
+  return stack[(stack.indexOf(element.key) + 1) % stack.length];
+}
+
+function selectionHandlers(element: SceneElement, selected: string | null, onSelect: SceneSelection['onSelect'],
+  addresses: ReadonlyMap<string, ElementAddress>): SVGProps<SVGGElement> & { 'data-scene-element': string } {
   return {
     role: 'button',
     tabIndex: 0,
     'aria-label': studioAccessibleName('select', element.name),
     'aria-pressed': element.key === selected,
+    'data-scene-element': element.key,
     className: 'cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-shell-accent',
     onPointerDown: (event) => event.stopPropagation(),
-    onClick: (event) => { event.stopPropagation(); onSelect(element.address); },
+    onClick: (event) => {
+      event.stopPropagation();
+      onSelect(addresses.get(clickedElement(event, element, selected))!);
+    },
     onKeyDown: (event) => {
       if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault();
@@ -222,6 +241,7 @@ function SceneDrawingCanvas({
   const drawn = sceneElements(scene)
     .filter((element) => elementPoints(element).length > 0 && !hiddenLayers.has(element.layer))
     .sort((left, right) => drawOrder[left.layer] - drawOrder[right.layer]);
+  const addresses = new Map(drawn.map((element) => [element.key, element.address]));
 
   const beginPan = (event: PointerEvent<SVGSVGElement>) => {
     if (event.button !== 0 || drag) return;
@@ -322,7 +342,7 @@ function SceneDrawingCanvas({
         const mark = element.problem && project(elementPoints(element)[0]);
         return (
           <g key={element.key} data-scene-layer={element.layer}>
-            <g {...selectionHandlers(element, selected, onSelect)}>
+            <g {...selectionHandlers(element, selected, onSelect, addresses)}>
               <ElementDrawing element={element} active={element.key === selected} project={project} />
             </g>
             {mark && <circle cx={mark[0]} cy={mark[1]} r={9} fill="none" stroke="var(--studio-status-failure)" strokeWidth={2} pointerEvents="none" />}
@@ -442,7 +462,7 @@ export function SceneCanvas({ view, ...drawing }: SceneDrawingProps & { view: Sc
     case 'empty':
     case 'failed':
       return (
-        <StudioRegion state={view} skeleton={<div className="h-full min-h-16 motion-safe:animate-pulse bg-shell-subtle" />}
+        <StudioRegion state={view} skeleton={<RegionSkeleton className="h-full min-h-16" />}
           empty={<div className="h-full min-h-16 bg-shell-subtle" />}>
           {null}
         </StudioRegion>

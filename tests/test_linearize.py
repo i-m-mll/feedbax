@@ -60,11 +60,11 @@ def _pair(delayed, *, grouped=False, objective=None):
     if delayed:
         parts |= {"split": component("Split", sizes=[2, 2]), "sum": component("Sum")}
         wires |= {
-            "drive": wire("inputs.command", "sum.a"),
+            "drive": wire("inputs.command", "sum.in_0"),
             "sense": wire("plant.state", "split.input", [
                 {"kind": "delay", "id": "tap", "delay": {"value": 3, "unit": "st"}},
             ]),
-            "feedback": wire("split.out_0", "sum.b"),
+            "feedback": wire("split.out_0", "sum.in_1"),
             "actuate": wire("sum.output", "plant.force"),
         }
     model = ModelDocument.model_validate({

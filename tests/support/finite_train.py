@@ -78,7 +78,7 @@ def published(self, kind, data, *, sync=False):
     source = json.loads(Path(os.environ["FEEDBAX_HOST_INPUT"]).read_bytes())
     if (
         kind == "publication" and source.get("resume") is not None
-        and data["checkpoint"]["completed_updates"] == int(os.environ["FINITE_RESUME_AT"])
+        and data["checkpoint_product"]["checkpoint"]["completed_updates"] == int(os.environ["FINITE_RESUME_AT"])
     ):
         root = Path(os.environ["FINITE_PROOF_ROOT"])
         (root / "resumed-interior").touch()
