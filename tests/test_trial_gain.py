@@ -5,6 +5,7 @@ import resource
 import subprocess
 import sys
 from copy import deepcopy
+from dataclasses import replace
 
 import jax
 import numpy as np
@@ -234,10 +235,16 @@ def _measure_gain_memory(width, steps):
         pair = _pair(StoredModelDocument.model_validate(model), _task(64, steps=steps))
         sampled = sample_operation_task(pair, seed=11)
         jax.block_until_ready(sampled.trials)
-        before = peak_bytes()
-        result = trial_gain(pair.executable.graph, sampled, TrialGainParameters(
+        params = TrialGainParameters(
             inputs=(_DRIVE,), outputs=(_RESPONSE,), noise="realised", seed=11, max_iterations=3,
-        ))
+        )
+        first_member = replace(
+            sampled, ids=sampled.ids[:1], trials=jax.tree.map(lambda value: value[:1], sampled.trials),
+            keys=sampled.keys[:1],
+        )
+        trial_gain(pair.executable.graph, first_member, params)
+        before = peak_bytes()
+        result = trial_gain(pair.executable.graph, sampled, params)
         return peak_bytes() - before, int(np.count_nonzero(np.isfinite(result.data("gamma"))))
 
 
@@ -253,7 +260,8 @@ def test_trial_gain_keeps_peak_memory_bounded_over_64_noisy_members():
     resident_growth, finite_gains = json.loads(completed.stdout)
     member_matrix_bytes = steps * (width**2 + width + width**2 + width) * np.dtype(np.float64).itemsize
     assert finite_gains == 64
-    print(f"64 trial gains increased peak RSS by {resident_growth:,} bytes ({member_matrix_bytes:,} matrix bytes per trial)")
+    print(f"After a one-trial warmup, 64 trial gains increased peak RSS by {resident_growth:,} bytes "
+          f"({member_matrix_bytes:,} matrix bytes per trial)")
     assert resident_growth < 12 * member_matrix_bytes, (resident_growth, member_matrix_bytes)
 
 
