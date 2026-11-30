@@ -1,8 +1,7 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type SVGProps } from 'react';
-import { AudioWaveform, Boxes, Circle, Layers, MousePointer2, RectangleHorizontal, Spline, Variable, Waypoints } from 'lucide-react';
+import { AudioWaveform, Axis3d, Boxes, Circle, Layers, MousePointer2, RectangleHorizontal, Spline, Variable, Waypoints } from 'lucide-react';
 import { commandAttributes, type StudioCommand } from '@/features/projectWindow/studioCommands';
 import { IconButton } from '@/components/ui/Button';
-import { Checkbox } from '@/components/ui/Checkbox';
 import { FieldRow } from '@/components/ui/FieldRow';
 import { Inspector } from '@/components/ui/Inspector';
 import { StatusMark } from '@/components/ui/StatusMark';
@@ -379,8 +378,8 @@ function SceneGrid({ project, unproject, width, height, unit, axes }: {
     <path data-scene-grid d={[...columns.map((x) => `M${x},0V${height}`), ...rows.map((y) => `M0,${y}H${width}`)].join('')}
       fill="none" stroke="var(--studio-scene-grid)" strokeWidth={1} />
     {axes && <>
-      <line data-scene-axis="y" x1={x0} y1={0} x2={x0} y2={height} stroke="var(--studio-scene-faint)" strokeWidth={1.5} />
-      <line data-scene-axis="x" x1={0} y1={y0} x2={width} y2={y0} stroke="var(--studio-scene-faint)" strokeWidth={1.5} />
+      <line data-scene-axis="y" x1={x0} y1={0} x2={x0} y2={height} stroke="var(--studio-scene-outline)" strokeWidth={1.5} />
+      <line data-scene-axis="x" x1={0} y1={y0} x2={width} y2={y0} stroke="var(--studio-scene-outline)" strokeWidth={1.5} />
     </>}
   </g>;
 }
@@ -467,6 +466,12 @@ export function SceneTools({ tool, commands }: { tool: SceneTool; commands: Read
   const icons = { select: <MousePointer2 />, relate: <Spline /> } satisfies Record<SceneTool, unknown>;
   return <>{(['select', 'relate'] as const).map((id) => <IconButton key={id} label={commands[id].label} icon={icons[id]}
     {...commandAttributes(commands[id], 'right')} pressed={tool === id} disabled={!commands[id].enabled} onClick={commands[id].run} />)}</>;
+}
+
+/** The strip's toggle of the Scene's axes, pressed while they are drawn. */
+export function SceneAxesToggle({ axes }: { axes: SceneAxes }) {
+  return <IconButton label={studioName('axes')} icon={<Axis3d />} tipPlacement="right" pressed={axes.shown}
+    onClick={() => axes.show(!axes.shown)} />;
 }
 
 export function SceneLayers({ layers, hidden, onToggle }: {
@@ -581,10 +586,9 @@ export interface SceneAxes {
   show(shown: boolean): void;
 }
 
-export function SceneDrawer({ sections, scene, selected, onSelect, checkpoints, marking, axes }: SceneSelection & {
+export function SceneDrawer({ sections, scene, selected, onSelect, checkpoints, marking }: SceneSelection & {
   sections: DrawerSections;
   scene: Scene;
-  axes: SceneAxes;
   checkpoints?: {
     choices: readonly number[];
     selected: number;
@@ -609,9 +613,6 @@ export function SceneDrawer({ sections, scene, selected, onSelect, checkpoints, 
           </FieldRow>
         </DrawerSection>
       )}
-      <DrawerSection sections={sections} id="scene.display" name={studioName('display')} bodyClassName="grid gap-1 p-1">
-        <Checkbox label={studioName('axes')} checked={axes.shown} onCheckedChange={axes.show} />
-      </DrawerSection>
       {outline.nodes.length > 0 && (
         <DrawerSection sections={sections} id="scene.outline" name={studioName('outline')}>
           <Tree key={outline.nodes.map(({ id }) => id).join(' ')} aria-label={studioName('outline')} nodes={outline.nodes}
