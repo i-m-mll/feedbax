@@ -1,6 +1,7 @@
 import type { JsonValue, OperationDefinition, StudioSettingChoices } from '@/generated/studioContracts';
 import { studioName } from '@/components/activity/studioVocabulary';
 import type { FieldModel, FieldOption } from '../fieldModel';
+import { setPartDraft, type PartDraft } from '../partDrafts';
 import { isRecord, rawField, type RawChange } from './raw';
 
 /** How a setting names what its bound dataset or Model offers: the kind the operation declares for it. */
@@ -31,23 +32,31 @@ export function settingChoiceField({ id, label, kind, choices, value, change }: 
   return rawField({ id, label, value, change, type: { kind: several.has(kind) ? 'choices' : 'choice', options: offered } });
 }
 
+/**
+ * A coordinate and one of its values. A newly chosen coordinate is held as a draft until its value is chosen, since
+ * the setting holds both or neither.
+ */
 function coordinateValueField(id: string, label: string, choices: Extract<StudioSettingChoices, { kind: 'coordinate_value' }> | undefined,
   value: JsonValue | undefined, change: RawChange | undefined): FieldModel {
   const current = isRecord(value) ? value : {};
-  const chosen = choices?.coordinates.find((coordinate) => coordinate.value === current.coordinate);
-  const coordinate = rawField({
-    id: `${id}.coordinate`, label: studioName('field'), value: current.coordinate,
-    type: { kind: 'choice', options: options(choices?.coordinates ?? []) },
-    change: change && ((next) => change({ coordinate: next })),
-  });
-  const writeValue: RawChange | undefined = change && ((next) => change({ ...current, value: next }));
-  const values = chosen?.values;
-  const member = rawField({
-    id: `${id}.value`, label: studioName('value'), value: current.value, change: values && writeValue,
-    type: values?.kind === 'listed' ? { kind: 'choice', options: options(values.values) }
-      : values?.numeric ? { kind: 'number' } : { kind: 'choice', options: [] },
-  });
-  return rawField({ id, label, value, change, type: { kind: 'group' }, parts: [coordinate, member] });
+  const parts = (draft: PartDraft | undefined): FieldModel[] => {
+    const drafted = draft?.kind === 'member';
+    const shown = drafted ? draft.coordinate : current.coordinate;
+    const coordinate = rawField({
+      id: `${id}.coordinate`, label: studioName('field'), value: shown,
+      type: { kind: 'choice', options: options(choices?.coordinates ?? []) },
+      change: change && ((next) => setPartDraft(id, next === current.coordinate ? undefined : { kind: 'member', coordinate: next })),
+    });
+    const values = choices?.coordinates.find((choice) => choice.value === shown)?.values;
+    const member = rawField({
+      id: `${id}.value`, label: studioName('value'), value: drafted ? undefined : current.value,
+      change: values && change && ((next) => { setPartDraft(id, undefined); return change({ coordinate: shown, value: next }); }),
+      type: values?.kind === 'listed' ? { kind: 'choice', options: options(values.values) }
+        : values?.numeric ? { kind: 'number' } : { kind: 'choice', options: [] },
+    });
+    return [coordinate, member];
+  };
+  return { ...rawField({ id, label, value, change, type: { kind: 'group' }, parts: parts(undefined) }), draftParts: parts };
 }
 
 /** The kind of each setting an operation's inputs declare as naming what the bound dataset or Model offers. */

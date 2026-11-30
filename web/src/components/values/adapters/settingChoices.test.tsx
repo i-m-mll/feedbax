@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, expect, test } from 'vitest';
 import type { JsonValue, StudioSettingChoices } from '@/generated/studioContracts';
 import { ValueField } from '../ValueField';
+import { partDraft } from '../partDrafts';
 import { settingChoiceField } from './settingChoices';
 
 afterEach(cleanup);
@@ -24,13 +25,17 @@ function baselineField(value: JsonValue) {
   return { model, written };
 }
 
-// Catches a value picker that offers another coordinate's members, or keeps a value the new coordinate does not have.
-test('a coordinate value offers the chosen coordinate\'s members and a new coordinate drops the old value', () => {
-  const { model, written } = baselineField({ coordinate: 'load', value: 'quiet' });
-  const [coordinate, member] = model.parts!;
+// Catches a value picker that offers another coordinate's members, or a coordinate written without the value the
+// setting requires with it.
+test('a coordinate value offers the chosen coordinate\'s members and writes a new coordinate only with its value', async () => {
+  const { model, written } = baselineField({ coordinate: 'draw', value: 3 });
+  expect(model.parts![1].type.kind).toBe('number');
+  await model.parts![0].commit!({ kind: 'set', value: 'load' });
+  const member = model.draftParts!(partDraft('baseline')!)[1];
+  expect(written).toEqual([]);
   expect(member.type).toMatchObject({ kind: 'choice', options: [{ label: 'Quiet' }, { label: 'Shifted' }] });
-  void coordinate.commit!({ kind: 'set', value: 'draw' });
-  expect(written).toEqual([{ coordinate: 'draw' }]);
+  await member.commit!({ kind: 'set', value: 'shift' });
+  expect(written).toEqual([{ coordinate: 'load', value: 'shift' }]);
 });
 
 // Catches a coordinate known only at run that either refuses every value or invites a typed id.

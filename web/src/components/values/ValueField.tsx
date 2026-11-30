@@ -244,7 +244,7 @@ function Field({ model, form }: { model: FieldModel; form: ValueFieldForm }) {
   const parts = (indented: boolean) => (indented || model.members || model.canList || valueParts) && <div className="value-field-parts grid gap-1">
     {valueParts}
     {model.members && <Members model={model} />}
-    {indented && model.parts!.map((part) => <ValueField key={part.id} model={part} />)}
+    {indented && (drafted && model.draftParts ? model.draftParts(drafted) : model.parts!).map((part) => <ValueField key={part.id} model={part} />)}
     {model.canList && <Button variant="ghost" className="justify-self-start" disabled={readOnly}
       onClick={() => void submit({ kind: 'to_list' })}>{studioName('toList')}</Button>}
   </div>;
