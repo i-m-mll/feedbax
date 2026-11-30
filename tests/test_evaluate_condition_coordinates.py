@@ -20,6 +20,7 @@ from feedbax.contracts.operation import DatasetInputPort, DatasetPort, JaxOperat
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputMember
 from feedbax.contracts.receipt_validity import CheckConditions, ValidityCheckDelivery
+from feedbax.contracts.rollout_dataset import listed_set_entry_key, listed_set_family_key
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
 from feedbax.dataset import Dataset, Variable
 from feedbax.dataset_sweep import stack_dataset_members
@@ -147,10 +148,94 @@ def test_analyze_can_plan_a_figure_grouped_by_an_authored_trial_variable():
         assert {name: port.coordinates[name].inline_values for name in _COHORT_VALUES} == _COHORT_VALUES
         assert port.value_labels[BEARING] == {"-1": "Leftward", "1": "Rightward"}
         assert port.value_labels[LOAD] == {"quiet": "Quiet", "shift": "Shifted"}
-        assert port.value_labels.keys() == {BEARING, LOAD, "trial"}
+        assert port.value_labels.keys() == {BEARING, LOAD, listed_set_entry_key("load"), "trial"}
         assert port.value_labels["trial"]["reach-0-left--load=quiet"] == "Reach 0.25 m Leftward · Quiet"
     element = plan.elements[ElementKey(analysis.key, "speeds")]
     assert figure_binding_labels(plan.row, element)["speed"][BEARING] == "Bearing"
+
+
+def test_listed_set_family_coordinates_keep_ids_and_current_names(host, tmp_path, monkeypatch):
+    """Read the generated family selections in the same order as the Evaluate trials."""
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv("JAX_ENABLE_X64", "0")
+    host.policy(compute=1, light=1)
+    raw = _project()
+    entries = raw["documents"]["loads"]["payload"]["entries"]
+    entries["shift"]["over"] = {
+        "axis": {"x": {"value": "[1, 0]", "label": "Horizontal"}, "y": {"value": "[0, 1]", "label": "Vertical"}},
+        "sign": "-1..1",
+    }
+    entry = listed_set_entry_key("load")
+    axis = listed_set_family_key("load", "axis")
+    sign = listed_set_family_key("load", "sign")
+    want = {
+        entry: ("quiet", *("shift",) * 6) * 4,
+        axis: (None, *("x",) * 3, *("y",) * 3) * 4,
+        sign: (None, -1, 0, 1, -1, 0, 1) * 4,
+    }
+    analysis = raw["documents"]["speed-analysis"]["payload"]
+    analysis["operations"]["loads-summary"] = {
+        "label": "Speed by load entry", "operation": "feedbax.summarize",
+        "inputs": {"dataset": {"element": "speed", "product": "speed"}},
+        "params": {"variable": "speed", "over": ["trial"], "by": [entry], "ddof": 0},
+    }
+    analysis["views"] = {}
+    operations = _operations()
+    project = Project.model_validate(raw)
+
+    def plan(*, name="Shifted", by=entry):
+        entries["shift"]["label"] = name
+        analysis["operations"]["loads-summary"]["params"]["by"] = [by]
+        return compile_project(Project.model_validate(raw), operations=operations)
+
+    before = plan()
+    after = plan(name="Disturbed")
+    assert not before.diagnostics and not after.diagnostics
+    key = RunKey("default", "analyze", "default")
+
+    for planned, label in ((before, "Shifted"), (after, "Disturbed")):
+        row = planned.row(key)
+        speed = row.dataset_outputs["speed"]["speed"]
+        summary = row.dataset_outputs["loads-summary"]["summary"]
+        assert {name: speed.coordinates[name].inline_values for name in want} == want
+        assert summary.coordinates[entry].inline_values == ("quiet", "shift")
+        assert summary.coordinates[entry].dims == (entry,)
+        assert speed.value_labels[entry] == summary.value_labels[entry] == {"quiet": "Quiet", "shift": label}
+        assert speed.value_labels[axis] == {"x": "Horizontal", "y": "Vertical"}
+    assert tuple(item.request_id for item in before.elements.values()) == tuple(item.request_id for item in after.elements.values())
+    problems = plan(by=axis).diagnostics
+    (problem,) = problems
+    assert problem.path == "payload.operations.loads-summary.params.by" and "no value for Axis" in problem.detail
+
+    folders = ProjectFolderService(tmp_path)
+    _save_project(folders, "listed-set", project)
+    url = "/api/projects/listed-set"
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        revision = client.get(url).raise_for_status().json()["revision"]
+        response = client.post(f"{url}/train-runs", json={
+            "revision": revision, "token": token("listed-family"),
+            "run_keys": [{"variant": "default", "step": step, "row": "default"} for step in ("rollout", "analyze")],
+        })
+        assert response.status_code == 202, response.text
+        items = response.json()["items"]
+        assert len(items) == 3, items
+        for item in items:
+            job = wait_until(lambda: (
+                row if (row := job_row(host, item["job_id"])) and row["outcome"] is not None else None
+            ))
+            assert job["state"] == "succeeded", job["outcome"]
+
+    store = ImmutableArtifactBlobProvider(tmp_path / "listed-set" / "results")
+    success = SuccessView(store)
+    for item, product in zip(items, ("states", "speed", "summary"), strict=True):
+        receipt = success.read_attempt(item["job_id"]).receipt
+        with open_stored_dataset(store, dataset_member(receipt.products[product][0])) as data:
+            assert "value_labels" not in data.descriptor.json_value()
+            if product == "summary":
+                assert data.data(entry).tolist() == ["quiet", "shift"]
+            else:
+                assert {name: tuple(data.data(name, (0,)).tolist()) for name in want} == want
 
 
 def test_saved_trial_coordinates_feed_analyze_and_use_current_authored_group_names(host, tmp_path, monkeypatch):

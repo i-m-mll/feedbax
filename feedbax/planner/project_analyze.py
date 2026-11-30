@@ -537,6 +537,7 @@ class _Lowerer:
         member: str | None = None,
         mapped: Mapping[str, MemberLabel] = MappingProxyType({}),
         entries: _Entries = (),
+        table_dataset: DatasetPort | None = None,
     ) -> None:
         if isinstance(spec, RenderRequestSpec):
             printed = _printed_labels(spec.document)
@@ -558,6 +559,8 @@ class _Lowerer:
             MappingProxyType(dict(mapped)),
             entries,
             label,
+            view_document=spec.document if isinstance(spec, RenderRequestSpec) else None,
+            table_dataset=table_dataset,
         ))
         self.encoded.append(encoded)
 
@@ -885,7 +888,7 @@ class _Lowerer:
             return
         self._record(
             name, RenderRequestSpec(document=table), inputs, {TABLE_ROLE: TablePort()}, element.label,
-            self._names(inputs),
+            self._names(inputs), table_dataset=schema,
         )
 
     def figure_view(self, name: str, element: FigureElement[JsonValue]) -> None:

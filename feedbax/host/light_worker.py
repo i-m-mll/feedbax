@@ -15,7 +15,7 @@ import numpy as np
 
 from feedbax.host.operation_runtime import run_operation
 from feedbax.analysis.operation_inputs import OperationParametersInvalid
-from feedbax.analysis.table_document import render_table
+from feedbax.analysis.table_document import evaluate_table
 from feedbax.contracts.artifact_custody import ContentRootRecord
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetProductRef
@@ -281,7 +281,7 @@ def _compute(
         if isinstance(spec.document, TableDocument):
             with ExitStack() as stack:
                 datasets = _dataset_inputs(store, request, bindings, stack)
-                table = render_table(spec.document, datasets[spec.document.dataset], names=spec.names)
+                table = evaluate_table(spec.document, datasets[spec.document.dataset], names=spec.names)
             raw = canonical_json_v2_bytes(table.model_dump(mode="json"))
             media_type = TABLE_MEDIA_TYPE
         else:

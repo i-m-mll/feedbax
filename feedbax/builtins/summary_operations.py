@@ -12,6 +12,7 @@ from feedbax.analysis.operations import DatasetOutput, OutputResolver, operation
 from feedbax.contracts.base import StrictModel, ValidationFailure
 from feedbax.contracts.dataset import CoordinateScalar, FieldDescriptor, Name
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort, carried_coordinates
+from feedbax.contracts.rollout_dataset import is_listed_set_family_key
 from feedbax.dataset import Dataset, Variable
 
 
@@ -116,6 +117,8 @@ def _summary_port(inputs: Mapping[str, DatasetPort], parameters: BaseModel) -> D
             return _problem("by", f"{coordinate.label or name} must have scalar labels.")
         known = coordinate.inline_values
         if known is not None:
+            if is_listed_set_family_key(name) and None in known:
+                return _problem("by", _missing(field=coordinate, name=name))
             values = np.asarray(known, dtype={"float": np.float64, "int": None, "bool": np.bool_}.get(coordinate.dtype, object))
             distinct, _ = _distinct_labels(values)
             known = tuple(distinct.tolist())
@@ -211,11 +214,17 @@ def _labels(dataset: Dataset, name: str, setting: str) -> np.ndarray:
     raise OperationParametersInvalid(_problem(setting, f"{field.label or name} must have scalar labels."))
 
 
+def _missing(field: FieldDescriptor, name: str) -> str:
+    return f"Some members have no value for {field.label or name}."
+
+
 def _group_labels(
     dataset: Dataset, name: str, over: tuple[str, ...], shape: tuple[int, ...],
 ) -> tuple[np.ndarray, np.ndarray]:
     field = dataset.descriptor.coords[name]
     labels = _labels(dataset, name, "by")
+    if is_listed_set_family_key(name) and any(value is None for value in labels.flat):
+        raise OperationParametersInvalid(_problem("by", _missing(field, name)))
     dims = list(field.dims)
     for axis, dim in reversed(tuple(enumerate(field.dims))):
         if dim not in over:

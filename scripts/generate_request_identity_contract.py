@@ -25,6 +25,7 @@ _RETIREMENTS = frozenset({
     "typed-delay-initial",
     "typed-intervention-operands",
     "p4-keyed-validation-trials",
+    "report-printed-names",
 })
 
 
