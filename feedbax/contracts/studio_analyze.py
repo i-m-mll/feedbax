@@ -6,7 +6,7 @@ from pydantic import Field, JsonValue
 
 from feedbax.contracts.analysis_document import DatasetSource
 from feedbax.contracts.base import StrictModel
-from feedbax.contracts.dataset import DimensionSize, Name
+from feedbax.contracts.dataset import DimensionSize, FieldDescriptor, Name
 from feedbax.contracts.figure_document import ContinuousPalette, OrdinalPalette, StoredFigureDocument, StoredFigureLayer
 from feedbax.contracts.jobs import StudioProjectWindowMapProblem, StudioSavedTrainKey
 from feedbax.contracts.operation import DatasetOutputPort, DatasetPort, OperationDefinition, SelectorSetting
@@ -138,6 +138,20 @@ class StudioCoordinateChoice(StrictModel):
     values: Annotated[StudioListedValues | StudioRunValues, Field(discriminator="kind")]
 
 
+class StudioFigurePort(StrictModel):
+    """The fields and binding choices a figure can author on one planned dataset source."""
+
+    fields: dict[Name, FieldDescriptor]
+    dimensions: dict[Name, Name]
+    """The coordinate that names each selectable dimension."""
+    position: list[StudioChoice]
+    continuous_color: list[StudioChoice]
+    ordinal_color: list[StudioChoice]
+    line_dash: list[StudioChoice]
+    group: list[StudioChoice]
+    selection: list[StudioCoordinateChoice]
+
+
 class StudioValueChoices(StrictModel):
     """The coordinates of the bound dataset a setting may take a value of, with each one's values."""
 
@@ -199,6 +213,10 @@ class StudioAnalyzeAuthoring(StrictModel):
     """Each table's default column headings and formats, in authored column order."""
     figure_roles: dict[ProjectName, dict[Name, NonemptyText]] = Field(default_factory=dict)
     """Each view's data roles, in the figure's order, with the name Studio shows for each."""
+    figure_inputs: dict[ProjectName, StudioFigurePort] = Field(default_factory=dict)
+    """Figure authoring projections of the Analyze step's bound dataset inputs."""
+    figure_outputs: dict[ProjectName, dict[ProjectName, StudioFigurePort]] = Field(default_factory=dict)
+    """Figure authoring projections of the Analyze step's operation outputs, by element and product."""
     created_layer: StoredMemberKey | None = Field(default=None, exclude_if=lambda key: key is None)
     changed: list[Pointer] = Field(default_factory=list)
     """The pointers at which the document's composed content differs from its base's."""

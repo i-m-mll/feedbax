@@ -3509,6 +3509,7 @@ export type FieldDescriptor = {
   "space"?: SignalSpace | null;
   "trial_time"?: TrialFigureTime | null;
   "inline_values"?: Array<JsonValue> | null;
+  "stack_kind"?: StackCoordinateKind | null;
 };
 
 export type FieldKind = "value" | "sweep" | "draw" | "formula" | "shape" | "link";
@@ -4541,6 +4542,8 @@ export type SplitCard = {
   "elements": Array<string>;
 };
 
+export type StackCoordinateKind = "member" | "axis" | "axis_value" | "step_identity";
+
 export type StartsChanged = {
   "kind"?: "arguments";
   "slots": Array<string>;
@@ -4994,6 +4997,8 @@ export type StudioAnalyzeAuthoring = {
   "figure_values": Record<string, StudioAnalyzeFigureValues>;
   "table_values": Record<string, StudioAnalyzeTableValues>;
   "figure_roles"?: Record<string, Record<string, string>>;
+  "figure_inputs"?: Record<string, StudioFigurePort>;
+  "figure_outputs"?: Record<string, Record<string, StudioFigurePort>>;
   "created_layer"?: StoredMemberKey | null;
   "changed"?: Array<Pointer>;
   "files"?: Array<StudioProjectFilePatch>;
@@ -5408,6 +5413,17 @@ export type StudioFigureColorScaleValues = {
 export type StudioFigureLayerValues = {
   "name": string;
   "fill_alpha"?: number | null;
+};
+
+export type StudioFigurePort = {
+  "fields": Record<string, FieldDescriptor>;
+  "dimensions": Record<string, Name>;
+  "position": Array<StudioChoice>;
+  "continuous_color": Array<StudioChoice>;
+  "ordinal_color": Array<StudioChoice>;
+  "line_dash": Array<StudioChoice>;
+  "group": Array<StudioChoice>;
+  "selection": Array<StudioCoordinateChoice>;
 };
 
 export type StudioFigureRole = {
@@ -13018,6 +13034,7 @@ export const FieldDescriptorSchema: z.ZodType<FieldDescriptor> = z.lazy(() =>
     "space": z.union([SignalSpaceSchema, z.null()]).optional(),
     "trial_time": z.union([TrialFigureTimeSchema, z.null()]).optional(),
     "inline_values": z.union([z.array(jsonValueSchema), z.null()]).optional(),
+    "stack_kind": z.union([StackCoordinateKindSchema, z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<FieldDescriptor>;
 
@@ -14411,6 +14428,10 @@ export const SplitCardSchema: z.ZodType<SplitCard> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<SplitCard>;
 
+export const StackCoordinateKindSchema: z.ZodType<StackCoordinateKind> = z.lazy(() =>
+  z.union([z.literal("member"), z.literal("axis"), z.literal("axis_value"), z.literal("step_identity")])
+) as unknown as z.ZodType<StackCoordinateKind>;
+
 export const StartsChangedSchema: z.ZodType<StartsChanged> = z.lazy(() =>
   z.object({
     "kind": z.literal("arguments").optional(),
@@ -15045,6 +15066,8 @@ export const StudioAnalyzeAuthoringSchema: z.ZodType<StudioAnalyzeAuthoring> = z
     "figure_values": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioAnalyzeFigureValuesSchema),
     "table_values": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioAnalyzeTableValuesSchema),
     "figure_roles": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(NameSchema, z.string().min(1))).optional(),
+    "figure_inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioFigurePortSchema).optional(),
+    "figure_outputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioFigurePortSchema)).optional(),
     "created_layer": z.union([StoredMemberKeySchema, z.null()]).optional(),
     "changed": z.array(PointerSchema).optional(),
     "files": z.array(StudioProjectFilePatchSchema).optional(),
@@ -15591,6 +15614,19 @@ export const StudioFigureLayerValuesSchema: z.ZodType<StudioFigureLayerValues> =
     "fill_alpha": z.union([z.number().finite(), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioFigureLayerValues>;
+
+export const StudioFigurePortSchema: z.ZodType<StudioFigurePort> = z.lazy(() =>
+  z.object({
+    "fields": z.record(NameSchema, FieldDescriptorSchema),
+    "dimensions": z.record(NameSchema, NameSchema),
+    "position": z.array(StudioChoiceSchema),
+    "continuous_color": z.array(StudioChoiceSchema),
+    "ordinal_color": z.array(StudioChoiceSchema),
+    "line_dash": z.array(StudioChoiceSchema),
+    "group": z.array(StudioChoiceSchema),
+    "selection": z.array(StudioCoordinateChoiceSchema),
+  }).strict()
+) as unknown as z.ZodType<StudioFigurePort>;
 
 export const StudioFigureRoleSchema: z.ZodType<StudioFigureRole> = z.lazy(() =>
   z.object({
