@@ -501,7 +501,7 @@ def test_prefix_digests_use_canonical_leaf_bytes_and_change_independently():
     ] == [".retained['matrix']"]
 
 
-def test_saved_evaluate_of_256_trials_keeps_only_its_states_payload(host, tmp_path, monkeypatch, record_property):
+def test_saved_evaluate_of_256_trials_does_not_duplicate_states_in_prefix(host, tmp_path, monkeypatch, record_property):
     from feedbax.application.bundle import new_application_registry_bundle
     from feedbax.examples import load_shipped_projects
     from feedbax.jobs import JobService
@@ -537,17 +537,22 @@ def test_saved_evaluate_of_256_trials_keeps_only_its_states_payload(host, tmp_pa
     assert terminal["state"] == "succeeded", terminal["outcome"]
     store = ImmutableArtifactBlobProvider(reviewed.store_path)
     published = SuccessView(store).read_attempt(submitted.job_id)
-    assert isinstance(published.receipt.trace.computation.prefix, EvaluatePrefix)
-    result = jobs.read_evaluation_result(project=reviewed.project_id, store=store.root, job_id=submitted.job_id)
+    trace = published.receipt.trace
+    assert isinstance(trace.computation.prefix, EvaluatePrefix)
+    result = jobs.read_evaluation_result(store=store.root, job_id=submitted.job_id)
     with result.open_states() as dataset:
         assert len(dataset.data("trial")) == 256
     state_path = store.object_path(states_ref(result._manifest()).object_ref)
+    shared_sources = {store.object_path(source.content) for source in trace.sources}
     non_states_bytes = sum(
         path.stat().st_size for path in store.root.rglob("*") if path.is_file() and path != state_path
     )
-    record_property("non_states_bytes", non_states_bytes)
+    source_bytes = sum(path.stat().st_size for path in shared_sources)
+    evaluate_bytes = non_states_bytes - source_bytes
+    record_property("evaluate_non_states_bytes", evaluate_bytes)
+    record_property("shared_source_bytes", source_bytes)
     record_property("states_bytes", state_path.stat().st_size)
-    assert non_states_bytes < 1_000_000, non_states_bytes
+    assert evaluate_bytes < 1_000_000, evaluate_bytes
 
 
 def test_equal_rollout_check_preserves_protected_wrapper_staleness(tmp_path, initial_rollout, monkeypatch):

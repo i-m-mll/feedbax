@@ -10,6 +10,7 @@ import signal
 import pytest
 
 from feedbax.host.protocol import TRAINING_ENTRYPOINT
+from feedbax.contracts.computation_validity import EvaluatePrefix
 from feedbax.contracts.jobs import StudioSavedEvaluationRead
 from feedbax.contracts.live_evaluate import LiveEvaluationObservation, ScoredEvaluationPoint
 from feedbax.contracts.project import Project
@@ -230,7 +231,7 @@ _Events.append = append
     ]
     assert [entry["producer_job_id"] for entry in delegated] == [producer, resumed.job_id]
 
-    live = jobs.read_evaluation_result(project=plan.project_id, store=plan.store_path, job_id=evaluation)
+    live = jobs.read_evaluation_result(store=plan.store_path, job_id=evaluation)
     assert live._manifest().metadata["placement"] == "live"
     retained_curve = service.evaluation_objective(project, read)
     assert retained_curve.receipt == live.receipt
@@ -241,7 +242,7 @@ _Events.append = append
         assert dataset.data("update").tolist() == [2, 4, 6, 8]
     (late,) = jobs.admit_plan(folders, plan, run_keys=(rows["baseline"].key,), token=token("late")).items
     wait_until(lambda: job_row(host, late.job_id, "succeeded"))
-    ordinary_result = jobs.read_evaluation_result(project=plan.project_id, store=plan.store_path, job_id=late.job_id)
+    ordinary_result = jobs.read_evaluation_result(store=plan.store_path, job_id=late.job_id)
     assert job_row(host, late.job_id)["data"]["placement_detail"]["reason"] == "late"
     assert ordinary_result._manifest().metadata["placement"] == "ordinary"
     assert ordinary_result._manifest().artifacts[0].sha256 == live._manifest().artifacts[0].sha256
@@ -253,6 +254,10 @@ _Events.append = append
     assert first.receipt.evaluation_manifest != second.receipt.evaluation_manifest
     assert second.receipt.supersedes == first.ref
     assert first.receipt.trace is not None and second.receipt.trace is not None
+    prefix = first.receipt.trace.computation.prefix
+    assert isinstance(prefix, EvaluatePrefix)
+    assert [output.slot for output in prefix.outputs] == ["/2/0", "/4/0", "/6/0", "/8/0"]
+    assert second.receipt.trace.computation.prefix == prefix
     accepted_points = points(evaluation)
     assert [ref.model_dump(mode="json") for ref in first.receipt.trace.prefixes] == [
         point["result"]["evidence"] for point in accepted_points
