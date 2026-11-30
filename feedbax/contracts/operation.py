@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field, JsonValue
 from feedbax.contracts._request_codec import same_typed_value
 
 from feedbax.contracts.base import StrictModel
-from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, replicate_axis_index
+from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, Name, replicate_axis_index
 from feedbax.contracts.graph import ParamSchema
 
 
@@ -138,7 +138,18 @@ class CoordinateValues(StrictModel):
     coordinate: str = Field(min_length=1)
 
 
-type DatasetSelector = Literal["dimension", "dimensions", "coordinates", "coordinate_value"] | CoordinateValues
+type DirectDatasetSelector = Literal["dimension", "dimensions", "coordinate", "coordinates", "coordinate_value"]
+
+
+class DependentDatasetSelector(StrictModel):
+    """A selector whose choices depend on another named setting of the operation."""
+
+    kind: Literal["by_setting"] = "by_setting"
+    setting: Name
+    selector: DirectDatasetSelector
+
+
+type DatasetSelector = DirectDatasetSelector | CoordinateValues | DependentDatasetSelector
 """What a setting of a dataset port names: one dimension, several dimensions, several coordinates, a coordinate and
 one of its values, or values of one fixed coordinate."""
 

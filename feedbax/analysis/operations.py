@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Annotated, Literal, get_args, get_origin, get_
 from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
 
 from feedbax.analysis.operation_inputs import VariableRefusal, selected_variable_failures
+from feedbax.analysis.selector_settings import ChoicePredicate, SettingPath, dependent_choice_failures, register_choices
 from feedbax.contracts.base import ValidationFailure
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.operation import (
@@ -58,6 +59,7 @@ class OperationDeclaration(CallableDeclaration):
     numerical: JaxOperation | None = None
     signal_predicates: Mapping[str, ModelSignalPredicate] = field(default_factory=dict)
     variable_refusals: Mapping[str, VariableRefusal] = field(default_factory=dict)
+    choice_predicates: Mapping[str, ChoicePredicate] = field(default_factory=dict)
 
 
 def operation(
@@ -69,12 +71,14 @@ def operation(
     numerical: JaxOperation | None = None,
     signal_predicates: Mapping[str, ModelSignalPredicate] | None = None,
     variable_refusals: Mapping[str, VariableRefusal] | None = None,
+    choice_predicates: Mapping[str, ChoicePredicate] | None = None,
 ):
     """Declare a dataset-producing function for discovery by the package scanner."""
     declaration = OperationDeclaration(
         key=key, label=label, settings_model=settings,
         renamed_from=renamed_from, numerical=numerical, signal_predicates=dict(signal_predicates or {}),
         variable_refusals=dict(variable_refusals or {}),
+        choice_predicates=dict(choice_predicates or {}),
     )
     return lambda function: mark_callable(function, declaration)
 
@@ -88,6 +92,9 @@ class RegisteredOperation:
     output_resolver: OutputResolver | None = None
     signal_predicates: Mapping[str, ModelSignalPredicate] = field(default_factory=dict)
     variable_refusals: Mapping[str, VariableRefusal] = field(default_factory=dict)
+    choice_predicates: Mapping[str, ChoicePredicate] = field(default_factory=dict)
+    named_settings: Mapping[str, tuple[str, str]] = field(default_factory=dict)
+    setting_paths: Mapping[str, SettingPath] = field(default_factory=dict)
 
     def variable_problem(self, setting: str, name: str, field: FieldDescriptor | None) -> str | None:
         predicate = self.variable_refusals.get(setting)
@@ -115,6 +122,12 @@ class RegisteredOperation:
             if isinstance(port := self.definition.inputs[role], DatasetInputPort)
             for failure in selected_variable_failures(port, actual, params, self.variable_refusals)
         )
+        if self.choice_predicates:
+            failures += dependent_choice_failures(
+                {role: port for role, port in self.definition.inputs.items() if isinstance(port, DatasetInputPort)},
+                inputs, params.model_dump(mode="json", by_alias=True), self.named_settings, self.setting_paths,
+                self.choice_predicates,
+            )
         if failures:
             return failures
         if self.output_resolver is None:
@@ -255,7 +268,7 @@ class OperationRegistry:
                     output.port is None and output.carries == name
                 ):
                     raise TypeError("an any-schema dataset input must declare a selected variable")
-                if missing := (port.selected_variables.keys() | port.selectors.keys()) - model.model_fields.keys():
+                if missing := port.selected_variables.keys() - model.model_fields.keys():
                     raise TypeError(f"dataset selectors are missing from params: {sorted(missing)}")
                 if isinstance(port.takes, WholeDimensions) and port.takes.parameter not in model.model_fields:
                     raise TypeError(f"dimensions parameter {port.takes.parameter!r} is missing from params")
@@ -308,6 +321,10 @@ class OperationRegistry:
             if prepared_task is None or not any(isinstance(port, ModelPort) for port in inputs.values()):
                 raise TypeError("a Model state coordinate requires a Model and a sampled Task")
         schema = settings_schema(model)
+        named_settings, setting_paths = register_choices(
+            {role: port for role, port in inputs.items() if isinstance(port, DatasetInputPort)},
+            schema.parameter_json_schema, declaration.choice_predicates,
+        )
         definition = OperationDefinition(
             key=key,
             owner=source.distribution,
@@ -331,6 +348,7 @@ class OperationRegistry:
             key, source, function, RegisteredOperation(
                 model, definition, task_parameters, prepared_task, output.resolve,
                 declaration.signal_predicates, declaration.variable_refusals,
+                declaration.choice_predicates, named_settings, setting_paths,
             ),
             renamed_from=declaration.renamed_from,
         )
