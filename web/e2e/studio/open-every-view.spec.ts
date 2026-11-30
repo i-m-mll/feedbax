@@ -102,6 +102,22 @@ test('every view of every step of a hold-campaign project renders, with only Ser
   expect(setViews, 'Both Evaluates\' Task views were checked').toEqual(new Set(['loaded-check', 'kick-check']));
 });
 
+// Catches a Set entry's row that opens an empty Inspector, or that loses its selection.
+test('a Set entry row is selected with no Inspector of its own, as with nothing selected', { tag: '@round' }, async ({ page, request }) => {
+  const { snapshot } = await holdCampaign(request);
+  const { pulse, kick } = setLabels(snapshot);
+  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
+  await mapStep(page, 'loaded-check').click();
+  await page.getByRole('tab', { name: 'Task', exact: true }).click();
+  await variableRow(page, kick).getByRole('rowheader').click();
+  await expect(inspector).toContainText(kick);
+  const entry = variables(page).getByRole('row').filter({ has: page.getByRole('rowheader', { name: new RegExp(`^${pulse}`) }) });
+  await entry.getByRole('rowheader').click();
+  await expect(entry).toHaveAttribute('aria-selected', 'true');
+  await expect(inspector).toBeHidden();
+});
+
 // Catches an Evaluate of a Loaded Model, which sweeps no subject, drawn without its Trials field or saving a choice elsewhere.
 test('a Loaded Model Evaluate chooses its trials', { tag: '@round' }, async ({ page, request }) => {
   const { snapshot, projectPath } = await holdCampaign(request);
