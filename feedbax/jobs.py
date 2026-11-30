@@ -25,6 +25,7 @@ from feedbax._secure_fs import (
 )
 from feedbax.checkpoint_coordinates import finite_coordinates
 from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
+from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import AttemptProvenance
 from feedbax.contracts.dataset import REPLICATE_DIM, DatasetProductRef
@@ -775,7 +776,7 @@ class JobService(PlanJobReader):
                         store, registries=self.registries,
                     )
                 except (ValueError, KeyError) as error:
-                    items[name] = _rejected(name, str(error))
+                    items[name] = _rejected(name, diagnostic_detail(error))
                     continue
                 catalog = checkpoint_catalog
                 requested = current_catalogs.get(run.request_id)
@@ -1226,7 +1227,7 @@ class JobService(PlanJobReader):
         try:
             _evaluation_replicates(view.store, result.states)
         except (OSError, ValueError) as error:
-            raise JobConflict(str(error)) from error
+            raise JobConflict(diagnostic_detail(error)) from error
         return EvaluationResult(
             view.store.root, job["id"], job["request"], result.receipt, manifest_object=result.manifest_object,
             subject_input=result.subject_input,

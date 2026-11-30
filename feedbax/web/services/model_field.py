@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 
 from pydantic import JsonValue
 
+from feedbax.contracts.base import diagnostic_detail
 from feedbax.application.stored_regions import compose_document
 from feedbax.component_registry import ComponentRegistry
 from feedbax.compiler.model_attachment import resolve_effective_model
@@ -685,7 +686,7 @@ def model_fields(
             try:
                 changed = resolve_effective_model(model, components, (difference,), functions=functions)
             except ValueError as error:
-                raise ProjectFolderInvalid(str(error)) from error
+                raise ProjectFolderInvalid(diagnostic_detail(error)) from error
             edits = model_content_edits(document.payload, authored_model_payload(changed, components))
             narrowed = evaluation_document_write(project, plan, owner_name, edits, chosen_steps, "model", variant)
             alternatives.append(("selected_readers", "Selected Readers", variant, narrowed))

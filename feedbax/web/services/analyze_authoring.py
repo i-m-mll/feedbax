@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 
+from feedbax.contracts.base import diagnostic_detail
 from feedbax.application.stored_regions import compose_document
 from feedbax.analysis.operations import OperationRegistry
 from feedbax.builtins.figure_templates import VelocitySummary, VelocitySummarySettings
@@ -752,7 +753,7 @@ def analyze_authoring(
         models = _state_models(project, plan, row, service.folders.components) if row is not None and states is not None else []
         task_names = _task_names(plan, row) if row is not None and states is not None else {}
     except (JobConflict, JobNotFound, KeyError, ValueError) as error:
-        raise ProjectFolderInvalid(str(error)) from error
+        raise ProjectFolderInvalid(diagnostic_detail(error)) from error
     return StudioAnalyzeAuthoring(
         revision=snapshot.revision,
         document=saved_document,

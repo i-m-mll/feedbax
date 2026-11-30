@@ -36,7 +36,7 @@ from feedbax.tasks.registry import PythonTaskRegistry
 from feedbax.training.methods import TrainingMethodRegistry
 from feedbax.synthesis.methods import SynthesisMethodRegistry
 from feedbax.contracts.authored_arrays import AuthoredArrayBudgetError, check_authored_array_budget
-from feedbax.contracts.base import StrictModel, sha256_bytes
+from feedbax.contracts.base import StrictModel, diagnostic_detail, sha256_bytes
 from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID, is_figure_document_pin
 from feedbax.contracts.matrix_core import apply_value_patch_in_place
 from feedbax.contracts.jobs import StudioProjectWindowMapProblem
@@ -180,7 +180,9 @@ def _validate_model_presentation(presentation: PresentationDocument, project: Pr
                 ModelAddress.from_authored_text(key)
             except ValueError as error:
                 at = pointer((*path, key))
-                raise ProjectFolderInvalid(f"{STUDIO_PRESENTATION_FILENAME} at {at}: {error}") from error
+                raise ProjectFolderInvalid(
+                    f"{STUDIO_PRESENTATION_FILENAME} at {at}: {diagnostic_detail(error)}"
+                ) from error
 
     for name in models & presentation.documents.keys():
         entry = presentation.documents[name]
@@ -1572,7 +1574,7 @@ class ProjectFolder:
         try:
             encoded = dump_text_project(project, text.configuration, registries=self._stored_regions, only=additions)
         except ValueError as error:
-            raise ProjectFolderInvalid(str(error)) from error
+            raise ProjectFolderInvalid(diagnostic_detail(error)) from error
         _check_file_spellings(root, text.files.keys() | encoded.keys())
 
         def guard() -> None:
@@ -1700,7 +1702,7 @@ class ProjectFolder:
             except (ValueError, RecursionError) as error:
                 if isinstance(error, ProjectFolderInvalid):
                     raise
-                raise ProjectFolderInvalid(str(error)) from error
+                raise ProjectFolderInvalid(diagnostic_detail(error)) from error
 
             def guard() -> None:
                 check_revision("project", text.revision, self._load(root).revision)
@@ -1805,13 +1807,13 @@ class ProjectFolder:
                     source = preserve_dangling_member(source, "documents", document.id)
                     project, shown = split_card(source, shown, member, set(command.elements), document, card)
                 except ValueError as error:
-                    raise ProjectFolderInvalid(str(error)) from error
+                    raise ProjectFolderInvalid(diagnostic_detail(error)) from error
             elif command.kind == "merge":
                 name = member
                 try:
                     project, shown = merge_cards(source, shown, member, command.others)
                 except ValueError as error:
-                    raise ProjectFolderInvalid(str(error)) from error
+                    raise ProjectFolderInvalid(diagnostic_detail(error)) from error
             elif command.kind == "detach":
                 name = member
                 if not isinstance(text.project.documents[member], BasedDocument):
@@ -1853,7 +1855,7 @@ class ProjectFolder:
                 _validate_model_presentation(presentation, validated)
                 changes = text_project_changes(text, validated, registries=self._stored_regions)
             except ValueError as error:
-                raise ProjectFolderInvalid(str(error)) from error
+                raise ProjectFolderInvalid(diagnostic_detail(error)) from error
             pending = []
             for relative, data in sorted(changes.items()):
                 path = Path(relative)
@@ -2125,7 +2127,7 @@ class ProjectFolder:
                     if before != after:
                         changes[STUDIO_PRESENTATION_FILENAME] = after
             except (ValueError, TypeError, RecursionError) as error:
-                raise ProjectFolderInvalid(str(error)) from error
+                raise ProjectFolderInvalid(diagnostic_detail(error)) from error
 
             def guard() -> None:
                 check_revision("project", text.revision, self._load(root).revision)

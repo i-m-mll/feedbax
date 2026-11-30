@@ -16,6 +16,7 @@ from pydantic.fields import FieldInfo
 
 from feedbax.application.stored_regions import StoredRegionRegistries, compose_document
 from feedbax.compiler.model_templates import with_model_placement_reason
+from feedbax.contracts.base import validation_failures
 from feedbax.contracts.train_settings import (
     authored_train_settings_model, is_train_sequence_schema, setting_schema_node, settings_error_path,
     validate_train_settings,
@@ -1025,10 +1026,10 @@ def _train_edit_errors(
         try:
             validate(value)
         except ValidationError as error:
-            for item in error.errors(include_url=False, include_input=False):
-                if item["type"] != "missing":
-                    message = str(item.get("ctx", {}).get("error", item["msg"]))
-                    yield (root, *settings_error_path(model, item["loc"])), item["type"], message
+            for failure in validation_failures(error):
+                if failure.code != "missing":
+                    message = failure.message.removeprefix("Value error, ").removeprefix("Assertion failed, ")
+                    yield (root, *settings_error_path(model, failure.loc)), failure.code, message
 
     if (config := payload.get("training_config")) is not None:
         yield from errors("training_config", DocumentTrainingConfig, DocumentTrainingConfig.model_validate, config)

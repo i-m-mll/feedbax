@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException
 
+from feedbax.contracts.base import diagnostic_detail
 from feedbax.compiler.penzai_compiler import (
     compile_penzai_authoring_report,
     inspect_penzai_model,
@@ -50,5 +51,5 @@ async def inspect_node(payload: PenzaiNodeRequest) -> PenzaiInspectorResponse:
     except ImportError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=diagnostic_detail(exc)) from exc
     return PenzaiInspectorResponse(data=PenzaiInspectorPayload(html=html, report=report))
