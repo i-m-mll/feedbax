@@ -51,6 +51,30 @@ test('with nothing run, the Scene draws the nominal trial\'s start and goal and 
   await expect(target).toHaveAttribute('aria-pressed', 'true');
 });
 
+// Catches a Scene that refits to its slot when the Inspector opens or closes on a selection, so that what is drawn moves.
+test('selecting and deselecting leave the drawing where it is', async ({ page, request }) => {
+  const { snapshot } = await seedManagedProject(request, await sceneTrialBatch(2));
+  await openScene(page, snapshot.project_id, 'train');
+  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  const box = () => element(page, 'target').locator('[data-scene-shown]').boundingBox();
+  await expect(element(page, 'target').locator('[data-scene-shown]')).toHaveCount(1);
+  await expect(inspector).toHaveCount(0);
+  const before = await box();
+  const slot = (await scene(page).getByRole('group', { name: 'Scene', exact: true }).boundingBox())!;
+
+  await element(page, 'start').locator('[data-scene-shown]').click();
+  await expect(inspector).toBeVisible();
+  await expect.poll(async () => (await scene(page).getByRole('group', { name: 'Scene', exact: true }).boundingBox())!.width)
+    .toBeLessThan(slot.width);
+  expect(await box()).toEqual(before);
+
+  await page.mouse.click(slot.x + 4, slot.y + 4);
+  await expect(inspector).toHaveCount(0);
+  await expect.poll(async () => (await scene(page).getByRole('group', { name: 'Scene', exact: true }).boundingBox())!.width)
+    .toBe(slot.width);
+  expect(await box()).toEqual(before);
+});
+
 // Catches a signal drawn whether or not it is present at the playhead, and a Scene that does not follow the clock.
 test('a Point signal appears in the Scene once the playhead passes its start', async ({ page, request }) => {
   const { snapshot } = await seedManagedProject(request, await fixture('delayed-reaches-files'));

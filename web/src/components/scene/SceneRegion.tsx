@@ -16,10 +16,10 @@ import { Select } from '@/components/ui/Select';
 import { StudioRegion, StudioRegionBoundary } from '@/components/activity/StudioRegion';
 import { studioAccessibleName, studioName, studioUnit } from '@/components/activity/studioVocabulary';
 import { useElementSize } from '@/hooks/useElementSize';
-import { WORKSPACE_SVG_HEIGHT, WORKSPACE_SVG_WIDTH, fitScale, niceScaleLength, sceneBounds, shapePoints, type ScenePoint } from './planarProjection';
+import { WORKSPACE_SVG_HEIGHT, WORKSPACE_SVG_WIDTH, fitScale, niceScaleLength, sceneBounds, shapePoints, type SceneBounds, type ScenePoint } from './planarProjection';
 import {
   fittedCamera, markMarkers, sceneElements, sceneLayers, zoomScene,
-  type Scene, type SceneCamera, type SceneElement, type SceneEnd, type SceneEndPlace, type SceneLayer, type SceneMark, type SceneShape,
+  type Scene, type SceneCamera, type SceneElement, type SceneFit, type SceneEnd, type SceneEndPlace, type SceneLayer, type SceneMark, type SceneShape,
   type SceneTool, type SceneView,
 } from './sceneView';
 
@@ -155,6 +155,9 @@ interface RelateDrag {
 /** How near, in canvas units, the pointer must be to a place for a drag to end at it. */
 const endReach = 12;
 
+const sameBounds = (left: SceneBounds, right: SceneBounds) =>
+  [...left.min, ...left.max].every((value, index) => value === [...right.min, ...right.max][index]);
+
 function SceneDrawingCanvas({
   scene, camera, onCameraChange, hiddenLayers, selected, onSelect, fitToSlot = false, tool = 'select', onRelate, selectedTerm,
 }: SceneDrawingProps & { scene: Scene }) {
@@ -169,22 +172,26 @@ function SceneDrawingCanvas({
     ...scene.tracks.flatMap((track) => track.points),
     ...scene.means.flatMap((path) => [...path.lower, ...path.upper]),
   ]), [scene]);
-  const fit = fitScale(bounds, viewportWidth, viewportHeight);
-  const autoFit = !fitToSlot || camera === fittedCamera;
-  const navigatedFit = useRef<number>(undefined);
+  const measured = !fitToSlot || (width > 0 && height > 0);
+  const unmoved = camera.zoom === fittedCamera.zoom && camera.pan.x === 0 && camera.pan.y === 0;
+  const refit = !camera.fit || unmoved && !sameBounds(camera.fit.bounds, bounds);
+  const fit: SceneFit = !refit && camera.fit ? camera.fit : {
+    scale: fitScale(bounds, viewportWidth, viewportHeight),
+    at: [(bounds.min[0] + bounds.max[0]) / 2, (bounds.min[1] + bounds.max[1]) / 2],
+    to: [viewportWidth / 2, viewportHeight / 2],
+    bounds,
+  };
   useLayoutEffect(() => {
-    if (autoFit) navigatedFit.current = undefined;
-    else navigatedFit.current ??= fit;
-  }, [autoFit, fit]);
-  const scale = (autoFit ? fit : navigatedFit.current ?? fit) * camera.zoom;
-  const center: ScenePoint = [(bounds.min[0] + bounds.max[0]) / 2, (bounds.min[1] + bounds.max[1]) / 2];
+    if (refit && measured) onCameraChange({ ...camera, fit });
+  });
+  const scale = fit.scale * camera.zoom;
   const project = ([x, y]: ScenePoint): ScenePoint => [
-    viewportWidth / 2 + (x - center[0]) * scale + camera.pan.x,
-    viewportHeight / 2 - (y - center[1]) * scale + camera.pan.y,
+    fit.to[0] + (x - fit.at[0]) * scale + camera.pan.x,
+    fit.to[1] - (y - fit.at[1]) * scale + camera.pan.y,
   ];
   const unproject = ([x, y]: ScenePoint): ScenePoint => [
-    center[0] + (x - viewportWidth / 2 - camera.pan.x) / scale,
-    center[1] - (y - viewportHeight / 2 - camera.pan.y) / scale,
+    fit.at[0] + (x - fit.to[0] - camera.pan.x) / scale,
+    fit.at[1] - (y - fit.to[1] - camera.pan.y) / scale,
   ];
   const relating = tool === 'relate' && onRelate !== undefined;
   const [drag, setDrag] = useState<RelateDrag>();
@@ -193,10 +200,7 @@ function SceneDrawingCanvas({
   const canvasPoint = (event: PointerEvent<Element>, svg: SVGSVGElement): ScenePoint => {
     const rect = svg.getBoundingClientRect();
     const ratio = Math.min(rect.width / viewportWidth, rect.height / viewportHeight);
-    return [
-      (event.clientX - rect.left - (rect.width - viewportWidth * ratio) / 2) / ratio,
-      (event.clientY - rect.top - (rect.height - viewportHeight * ratio) / 2) / ratio,
-    ];
+    return [(event.clientX - rect.left) / ratio, (event.clientY - rect.top) / ratio];
   };
   const endAt = (pointer: ScenePoint) => scene.ends.find((end) => {
     const [x, y] = project(end.point);
@@ -250,6 +254,7 @@ function SceneDrawingCanvas({
     <svg
       ref={canvas}
       viewBox={`0 0 ${viewportWidth} ${viewportHeight}`}
+      preserveAspectRatio="xMinYMin meet"
       className="h-full min-h-0 w-full touch-none bg-shell-surface"
       role="group"
       aria-label={studioName('scene')}
