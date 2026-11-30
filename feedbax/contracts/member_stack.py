@@ -3,15 +3,81 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import product
 from math import prod
 
 from feedbax.contracts.dataset import FieldDescriptor
+from feedbax.contracts.operation import DatasetPort
 from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputMember, sweep_value_identity_bytes
 from feedbax.contracts.request_refs import InputMember
 
 MEMBER = "member"
+
+
+@dataclass(frozen=True)
+class MemberFields:
+    variables: Mapping[str, FieldDescriptor]
+    coordinates: Mapping[str, FieldDescriptor]
+    sizes: Mapping[str, int] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class OmittedField:
+    label: str | None
+    missing: tuple[int, ...]
+    groups: tuple[tuple[int, ...], ...]
+
+
+@dataclass(frozen=True)
+class SharedFields:
+    variables: dict[str, FieldDescriptor]
+    coordinates: dict[str, FieldDescriptor]
+    omitted: dict[str, OmittedField]
+
+
+def shared_member_fields(members: Sequence[MemberFields]) -> SharedFields:
+    """Match fields on scientific metadata and dimensions whose sizes are available."""
+    variables: dict[str, FieldDescriptor] = {}
+    coordinates: dict[str, FieldDescriptor] = {}
+    omitted = {}
+    names = dict.fromkeys(name for member in members for name in (*member.variables, *member.coordinates))
+    for name in names:
+        groups: dict[tuple[bool, FieldDescriptor, tuple[int | None, ...]], list[int]] = {}
+        labels: set[str | None] = set()
+        label = None
+        missing = []
+        for index, member in enumerate(members):
+            is_coordinate = name in member.coordinates
+            fields = member.coordinates if is_coordinate else member.variables
+            if (descriptor := fields.get(name)) is None:
+                missing.append(index)
+                continue
+            labels.add(descriptor.label)
+            label = label or descriptor.label
+            metadata = descriptor.model_copy(update={"label": None, "inline_values": None})
+            shape = tuple(member.sizes.get(dim) for dim in descriptor.dims)
+            groups.setdefault((is_coordinate, metadata, shape), []).append(index)
+        if missing or len(groups) != 1:
+            omitted[name] = OmittedField(label, tuple(missing), tuple(tuple(group) for group in groups.values()))
+            continue
+        (is_coordinate, _, _), = groups
+        destination = coordinates if is_coordinate else variables
+        first = members[0].coordinates if is_coordinate else members[0].variables
+        destination[name] = first[name].model_copy(update={"label": label if len(labels) == 1 else None})
+    return SharedFields(variables, coordinates, omitted)
+
+
+def shared_dataset_port(ports: Sequence[DatasetPort]) -> tuple[DatasetPort, dict[str, OmittedField]]:
+    """The published fields Plan knows across the selected ports."""
+    if len(ports) == 1:
+        return ports[0], {}
+    common = shared_member_fields([MemberFields(port.variables, port.coordinates) for port in ports])
+    return DatasetPort(
+        schema_ids=tuple(dict.fromkeys(schema for port in ports for schema in port.schema_ids)),
+        variables=common.variables,
+        coordinates=common.coordinates,
+    ), common.omitted
 
 
 def _same(left: SweepCoordinate, right: SweepCoordinate) -> bool:

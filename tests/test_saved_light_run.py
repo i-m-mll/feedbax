@@ -1207,6 +1207,53 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(host, tm
             assert replay(restored_revision, evaluate["job_id"], row["key"]["step"]) == replayed
 
 
+@pytest.mark.round("One Train and five distinct rollout requests exercise real Store-backed Analyze and Report jobs.")
+def test_kicks_with_different_set_signals_finish_one_analysis_and_report(host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv("JAX_ENABLE_X64", "0")
+    host.policy(compute=1, light=1)
+    project = load_shipped_projects()["point-mass-set-campaign"].model_dump(mode="json", by_alias=True, exclude_unset=True)
+    del project["steps"]["kick-analysis"]["inputs"]["states"]["where"]
+    _save_project(ProjectFolderService(tmp_path), "campaign", Project.model_validate(project))
+
+    path = "/api/projects/campaign"
+    with TestClient(create_app(projects_dir=tmp_path)) as client:
+        revision = client.get(path).json()["revision"]
+        review = client.app.state.project_folders.read_plan("campaign", revision=revision)
+        plan = review.plan
+        assert not plan.diagnostics, plan.diagnostics
+        kicks = [run.key for run in plan.runs if run.key.step == "kick-check"]
+        analyze = RunKey("default", "kick-analysis", "default")
+        response = client.post(f"{path}/train-runs", json={
+            "revision": revision,
+            "token": token("all-kicks"),
+            "run_keys": [asdict(key) for key in (
+                RunKey("default", "train", "default"), *kicks, analyze, RunKey("default", "kick-report", "default"),
+            )],
+        })
+        assert response.status_code == 202, response.text
+        assert [item["disposition"] for item in response.json()["items"]] == ["admitted"] * 10, response.text
+
+        def terminal():
+            rows = host.jobs(project=review.project_id)
+            return rows if len(rows) == 10 and all(row["outcome"] is not None for row in rows) else None
+
+        jobs = wait_until(terminal)
+        assert all(job["state"] == "succeeded" for job in jobs), [
+            job["outcome"] for job in jobs if job["state"] != "succeeded"
+        ]
+
+    aligned = plan.elements[ElementKey(analyze, "aligned")]
+    (job,) = (job for job in jobs if job["request"] == aligned.request_id)
+    store = ImmutableArtifactBlobProvider(tmp_path / "campaign" / "results")
+    receipt = SuccessView(store).read_success(ContentObjectRef.model_validate(job["outcome"]["store_success"])).receipt
+    with open_stored_dataset(store, dataset_member(receipt.products["velocity"][0])) as data:
+        assert data.data("kick").tolist() == [
+            "drift", "pulse-x-minus", "pulse-x-plus", "pulse-y-minus", "pulse-y-plus",
+        ]
+
+
 def test_saved_paired_evaluate_rows_make_one_figure_and_report(host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")

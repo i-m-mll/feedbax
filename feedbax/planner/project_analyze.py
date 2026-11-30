@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from graphlib import CycleError, TopologicalSorter
 from types import MappingProxyType
@@ -38,7 +38,7 @@ from feedbax.contracts.figure_document import (
     VariableBinding,
 )
 from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, replica_coordinate
-from feedbax.contracts.member_stack import MEMBER, labelled_members, stack_layout
+from feedbax.contracts.member_stack import MEMBER, labelled_members, shared_dataset_port, stack_layout
 from feedbax.contracts.operation import (
     DatasetInputPort, DatasetOutputPort, DatasetPort, ModelPort, OperationDefinition, WholeDimensions,
     operation_input_port, require_dataset_fields, require_dataset_port,
@@ -65,7 +65,6 @@ from feedbax.contracts.request_specs import (
     SynthesisRequestSpec,
 )
 from feedbax.contracts.rollout import ROLLOUT_TYPE, RolloutParameters, authored_variation
-from feedbax.contracts.rollout_dataset import common_rollout_port
 from feedbax.contracts.table_document import TABLE_ROLE, TableBindingError, TableDocument, TablePort, validate_table_bindings
 from feedbax.plugins.declarations import UnknownDeclaration, missing_declaration
 
@@ -372,7 +371,12 @@ class _Lowerer:
             except ValidationError as error:
                 raise _ElementIssue(path, f"Invalid saved Evaluate parameters: {error}") from error
             ports.append(producer.ports.get(reference.role) or DatasetPort(schema_ids=(schema,)))
-        port = common_rollout_port(ports)
+        return self._stacked_input(inputs, ports, path)
+
+    def _stacked_input(
+        self, inputs: tuple[PlannedInput, ...], ports: Sequence[DatasetPort], path: str,
+    ) -> tuple[tuple[PlannedInput, ...], DatasetPort, _Entries]:
+        port, _ = shared_dataset_port(ports)
         if len(port.schema_ids) != 1:
             raise _ElementIssue(path, "Selected datasets must use the same dataset schema.")
         entries = self._entries(inputs, path)
@@ -410,8 +414,7 @@ class _Lowerer:
     def _operation_outputs(
         self, inputs: tuple[PlannedInput, ...], path: str,
     ) -> tuple[tuple[PlannedInput, ...], DatasetPort, _Entries]:
-        """Operation outputs read by a wire or by a role: one output is the dataset the operation made, and several
-        are stacked flat by their labels, which requires them to have one port."""
+        """Operation outputs read by a wire or by a role, stacked flat by their labels."""
         ports = []
         for binding in inputs:
             producer = self._producer(binding)
@@ -424,12 +427,7 @@ class _Lowerer:
                     path, f"Operation {binding.producer_element!r} has no dataset product {reference.role!r}."
                 )
             ports.append(output)
-        schema = ports[0].model_dump(exclude={"label"})
-        if any(port.model_dump(exclude={"label"}) != schema for port in ports[1:]):
-            raise _ElementIssue(path, "Stacked operation outputs must have one dataset port.")
-        entries = self._entries(inputs, path)
-        labels = _fields(entries, path)
-        return inputs, ports[0].model_copy(update={"coordinates": {**labels, **ports[0].coordinates}}), entries
+        return self._stacked_input(inputs, ports, path)
 
     def _step_input(
         self, source: DatasetSource, kind: str, path: str,

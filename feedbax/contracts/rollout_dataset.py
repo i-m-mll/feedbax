@@ -72,30 +72,3 @@ def rollout_dataset_port(
         coordinates["xy"] = XY
     port = DatasetPort(schema_ids=(schema,), variables=fields, coordinates=coordinates)
     return port.with_replicate_axis(replicate, after=update_axis) if replicate is not None else port
-
-
-def common_rollout_port(ports: Sequence[DatasetPort]) -> DatasetPort:
-    """Fields a Figure can read regardless of which rollout supplies it."""
-    first = ports[0]
-    if len(ports) == 1:
-        return first
-
-    def common(fields: Sequence[Mapping[str, FieldDescriptor]]) -> dict[str, FieldDescriptor]:
-        shared = {}
-        for key, descriptor in fields[0].items():
-            label = descriptor.label
-            for other in fields[1:]:
-                candidate = other.get(key)
-                if candidate is None or candidate.model_copy(update={"label": descriptor.label}) != descriptor:
-                    break
-                if label != candidate.label:
-                    label = None
-            else:
-                shared[key] = descriptor.model_copy(update={"label": label})
-        return shared
-
-    return DatasetPort(
-        schema_ids=tuple(dict.fromkeys(schema for port in ports for schema in port.schema_ids)),
-        variables=common([port.variables for port in ports]),
-        coordinates=common([port.coordinates for port in ports]),
-    )

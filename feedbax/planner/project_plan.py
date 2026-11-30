@@ -110,7 +110,8 @@ from feedbax.contracts.rollout import (
     authored_rollout_settings, authored_variation, resolve_trial_ids,
 )
 from feedbax.contracts.retained_state import RetainedStateField
-from feedbax.contracts.rollout_dataset import common_rollout_port, rollout_dataset_port, rollout_update_axis
+from feedbax.contracts.member_stack import shared_dataset_port
+from feedbax.contracts.rollout_dataset import rollout_dataset_port, rollout_update_axis
 from feedbax.contracts.project_sweep import (
     CHECKPOINT_RULE_TARGET,
     CheckpointRuleAxis,
@@ -4160,7 +4161,7 @@ class _Compiler:
                 params["best_variant_tasks"] = candidate_tasks
         return _EvaluatePayload(
             common, unpaired.problems if unpaired is not None else (),
-            common_rollout_port(ports) if len(ports) == len(subject.candidates) else None,
+            shared_dataset_port(ports)[0] if len(ports) == len(subject.candidates) else None,
             trial_names,
             dict(variable_labels or ()),
             evaluation_trials or (),
