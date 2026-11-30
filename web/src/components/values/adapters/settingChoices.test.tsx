@@ -18,11 +18,38 @@ const baseline: StudioSettingChoices = {
   ],
 };
 
+const pair = { property: { type: 'object', properties: { coordinate: { type: 'string' }, value: {} } }, root: {} };
+
 function baselineField(value: JsonValue) {
   const written: JsonValue[] = [];
   const model = settingChoiceField({ id: 'baseline', label: 'Baseline', kind: 'coordinate_value', several: false, choices: baseline, value,
-    change: (next) => { written.push(next); } });
+    schema: pair, change: (next) => { written.push(next); } });
   return { model, written };
+}
+
+const selection = {
+  property: { $ref: '#/$defs/Selection' },
+  root: { $defs: {
+    Selection: { oneOf: [{ $ref: '#/$defs/Position' }, { $ref: '#/$defs/Range' }, { $ref: '#/$defs/Values' }],
+      discriminator: { propertyName: 'kind', mapping: {} } },
+    Position: { title: 'Position', type: 'object', properties: {
+      kind: { const: 'position' }, from: { anyOf: [{ type: 'integer' }, { type: 'null' }] }, to: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
+    } },
+    Range: { title: 'Range', type: 'object', properties: {
+      kind: { const: 'range' }, coordinate: { type: 'string' }, minimum: { anyOf: [{ type: 'number' }, { type: 'null' }] },
+      maximum: { anyOf: [{ type: 'number' }, { type: 'null' }] },
+    } },
+    Values: { title: 'Values', type: 'object', properties: {
+      kind: { const: 'values' }, coordinate: { type: 'string' }, values: { type: 'array', minItems: 1, items: {} },
+    } },
+  } },
+};
+
+function selectionField(value: JsonValue) {
+  const written: JsonValue[] = [];
+  const model = settingChoiceField({ id: 'selection', label: 'Selection', kind: 'coordinate_value', several: false, choices: baseline,
+    value, schema: selection, change: (next) => { written.push(next); } });
+  return { model, written, part: (id: string) => model.parts!.find((part) => part.id === `selection.${id}`)! };
 }
 
 // Catches a value picker that offers another coordinate's members, or a coordinate written without the value the
@@ -49,7 +76,7 @@ test('a coordinate known only at run takes a typed number when numeric and offer
 test('a new choice is appended after those held, which are shown in their order', async () => {
   const written: JsonValue[] = [];
   render(<ValueField model={settingChoiceField({
-    id: 'outputs', label: 'Outputs', kind: 'model_signals', several: true, value: ['b', 'a'],
+    id: 'outputs', label: 'Outputs', kind: 'model_signals', several: true, value: ['b', 'a'], schema: { property: {}, root: {} },
     change: (next) => { written.push(next); },
     choices: { kind: 'model_signals', choices: [{ value: 'a', label: 'Alpha' }, { value: 'b', label: 'Beta' }, { value: 'c', label: 'Gamma' }] },
   })} />);
@@ -57,4 +84,29 @@ test('a new choice is appended after those held, which are shown in their order'
   await userEvent.click(screen.getByRole('combobox', { name: 'Add Outputs' }));
   await userEvent.click(await screen.findByRole('option', { name: 'Gamma' }));
   await waitFor(() => expect(written).toEqual([['b', 'a', 'c']]));
+});
+
+// Catches a several-valued selection that keeps one value, loses its class, or writes a new coordinate with the old
+// coordinate's values.
+test('a values selection holds one coordinate and several of its values, a new coordinate only with its values', async () => {
+  const { model, written, part } = selectionField({ kind: 'values', coordinate: 'load', values: ['quiet'] });
+  await part('values').commit!({ kind: 'set', value: ['quiet', 'shift'] });
+  expect(written).toEqual([{ kind: 'values', coordinate: 'load', values: ['quiet', 'shift'] }]);
+  await part('coordinate').commit!({ kind: 'set', value: 'draw' });
+  expect(written).toHaveLength(1);
+  const values = model.draftParts!(partDraft('selection')!).find((field) => field.id === 'selection.values')!;
+  expect(values.value).toBeUndefined();
+});
+
+// Catches a class switch that writes a selection the Service refuses (a range or values without their coordinate,
+// values without any value), or a range bound typed in that drops the range's coordinate.
+test('a selection switched to another class is complete, and a range bound keeps its coordinate', async () => {
+  const position = selectionField({ kind: 'position', from: 1 });
+  await position.model.commit!({ kind: 'set', value: 'values' });
+  await position.model.commit!({ kind: 'set', value: 'range' });
+  expect(position.written).toEqual([{ kind: 'values', coordinate: 'load', values: ['quiet'] }, { kind: 'range', coordinate: 'load' }]);
+  const range = selectionField({ kind: 'range', coordinate: 'draw' });
+  await range.part('minimum').commit!({ kind: 'text', text: '0.5' });
+  await range.model.commit!({ kind: 'set', value: 'position' });
+  expect(range.written).toEqual([{ kind: 'range', coordinate: 'draw', minimum: 0.5 }, { kind: 'position' }]);
 });

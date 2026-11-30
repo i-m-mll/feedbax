@@ -16,6 +16,7 @@ import { humanizeLabel } from '@/components/values/humanizeLabel';
 import { SettingsForm } from '@/components/values/SettingsForm';
 import { setIn } from '@/components/values/adapters/jsonSchema';
 import { fromParamSchema } from '@/components/values/adapters/paramSchema';
+import { isRecord } from '@/components/values/adapters/raw';
 import { declaredSettingKinds, settingChoiceField } from '@/components/values/adapters/settingChoices';
 import { Drawer, DrawerSection, type DrawerSections } from '@/features/projectWindow/DrawerForms';
 import { LibraryList, type LibraryItem } from '@/features/projectWindow/LibraryList';
@@ -620,9 +621,11 @@ export function useManagedAnalyze({
           const value = operation.params?.[schema.name];
           const change = canEdit ? (next: JsonValue) => writeParameter(path, next) : undefined;
           const kind = declaredSettingKinds(definition.inputs)[schema.name];
+          const root = definition.parameter_json_schema;
+          const declared = isRecord(root.properties) ? root.properties[schema.name] ?? null : null;
           return kind ? settingChoiceField({
             id: schema.name, label: humanizeLabel(schema.name), kind, several: schema.type === 'array', value, change,
-            choices: catalog?.choices?.[selected]?.[schema.name],
+            choices: catalog?.choices?.[selected]?.[schema.name], schema: { property: declared, root },
           }) : fromParamSchema(schema, value, change);
         }}
         changed={(path) => changedAt(['operations', selected, 'params', ...path])}
