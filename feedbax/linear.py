@@ -502,8 +502,53 @@ def _channel_coordinates(name: str, shape: tuple[int, ...]) -> tuple[str, ...]:
     return tuple(f"{name}[{','.join(map(str, index))}]" for index in np.ndindex(shape))
 
 
+def _objective_variables(
+    schedule: SignalSchedule,
+    observations: tuple[GraphTraceRequest, ...],
+    drives: tuple[_Drive, ...],
+    state_owners: frozenset[tuple[str, ...]],
+) -> frozenset[str]:
+    """Follow structural dependence on transition state and selected perturbations."""
+    input_aliases = dict(schedule.input_aliases)
+    output_aliases = dict(schedule.output_aliases)
+    driven_outputs = {
+        output_aliases.get(drive.signal.port, drive.signal.port)
+        for drive in drives if drive.signal.direction == "output"
+    }
+    dependent = set(state_owners)
+    dependent.update(
+        input_aliases.get(drive.signal.port, drive.signal.port).node
+        for drive in drives if drive.signal.direction == "input"
+    )
+    dependent.update(route.target.node for route in schedule.routes if route.temporality == "recurrent")
+    upstream: dict[tuple[str, ...], list[ScopedPort]] = {}
+    for route in schedule.routes:
+        if route.temporality == "instant":
+            upstream.setdefault(route.target.node, []).append(route.source)
+    for node in schedule.order:
+        if any(source in driven_outputs or source.node in dependent for source in upstream.get(node, ())):
+            dependent.add(node)
+
+    outputs = dict(schedule.outputs)
+
+    def varies(trace: GraphTraceRequest) -> bool:
+        if trace.kind == "state_path":
+            return True
+        assert trace.port is not None
+        if trace.kind == "graph_output":
+            port = outputs[trace.port]
+        else:
+            assert trace.kind == "port" and trace.node is not None
+            scoped = ScopedPort((*trace.scope, trace.node), trace.port)
+            port = output_aliases.get(scoped, scoped)
+        return port in driven_outputs or port.node in dependent
+
+    return frozenset(trace.selector for trace in observations if varies(trace))
+
+
 def _objective_root(
     model: PreparedTrialExecution, trial: Trial, observations: dict[str, jax.Array], key: jax.Array,
+    variables: frozenset[str],
 ) -> tuple[jax.Array, tuple[str, ...]] | Problem:
     objective = model.objective
     assert objective is not None
@@ -516,7 +561,8 @@ def _objective_root(
         )
 
     real = {
-        name: value for name, value in observations.items() if value.size and jnp.issubdtype(value.dtype, jnp.floating)
+        name: value for name, value in observations.items()
+        if name in variables and value.size and jnp.issubdtype(value.dtype, jnp.floating)
     }
     if not real:
         return jnp.zeros((objective.n_steps, 0, 0), dtype=float), ()
@@ -524,15 +570,24 @@ def _objective_root(
     base = jnp.concatenate([value.reshape(objective.n_steps, -1) for value in real.values()], axis=1)
     boundaries = tuple(map(int, np.cumsum([prod(value.shape[1:]) for value in real.values()])[:-1]))
 
-    def score(flat):
+    def readings_at(flat):
         readings = observations | {
             name: value.reshape(real[name].shape)
             for name, value in zip(fields, jnp.split(flat, boundaries, axis=1), strict=True)
         }
-        return objective.trial_loss({operand: readings[source] for operand, source in origins}, trial, key, key)
+        return {operand: readings[source] for operand, source in origins}
 
-    quadratic = _step_quadratic(score, base)
+    quadratic = _step_quadratic(lambda flat: objective.trial_loss(readings_at(flat), trial, key, key), base)
     if isinstance(quadratic, Problem):
+        for term in objective.evaluate_trial(retained, trial, key, key):
+            problem = _step_quadratic(
+                lambda flat: objective.evaluate_trial(readings_at(flat), trial, key, key)[term].value, base,
+            )
+            if isinstance(problem, Problem):
+                return problem.model_copy(update={
+                    "path": ("objective", "terms", term),
+                    "reason": f"Objective term {term!r}: {problem.reason}",
+                })
         return quadratic
     eigenvalues, eigenvectors = np.linalg.eigh(quadratic.blocks)
     tolerance = 128 * np.finfo(eigenvalues.dtype).eps * np.max(np.abs(eigenvalues), axis=1)
@@ -550,7 +605,9 @@ def _objective_root(
     return jnp.asarray(roots), names
 
 
-def _linear_transition(model, graph, inputs, outputs, openings, capture, restore, *, mute_noise, hold=()):
+def _linear_transition(
+    model, graph, inputs, outputs, openings, capture, restore, *, mute_noise, hold=(), state_owners=frozenset(),
+):
     schedule = resolve_signal_schedule(model.resolution.graph)
     opened = frozenset(_actual(graph, schedule, _Signal(_opened_port(model, item), "input")).port for item in openings)
     drives = _drive_bindings(model, graph, schedule, tuple((item, _signal(model, item)) for item in inputs))
@@ -568,6 +625,7 @@ def _linear_transition(model, graph, inputs, outputs, openings, capture, restore
         traces.append(_port_trace(signal, str(index)))
     objective_at = outputs.index("objective") if "objective" in outputs else None
     observations = model.execution.observations if objective_at is not None else ()
+    variables = _objective_variables(schedule, observations, drives, state_owners) if observations else frozenset()
     zero = jnp.zeros((drives[-1].stop if drives else 0,), dtype=float)
     held = []
     for index, address in enumerate(hold):
@@ -588,7 +646,10 @@ def _linear_transition(model, graph, inputs, outputs, openings, capture, restore
         parts = []
         for index in range(len(outputs)):
             if index == objective_at:
-                parts.extend(value.reshape(-1) for value in retained if jnp.issubdtype(value.dtype, jnp.floating))
+                parts.extend(
+                    value.reshape(-1) for trace, value in zip(observations, retained, strict=True)
+                    if trace.selector in variables and jnp.issubdtype(value.dtype, jnp.floating)
+                )
             else:
                 parts.append(sampled[str(index)].reshape(-1))
         y = jnp.concatenate(parts) if parts else jnp.zeros((0,), dtype=zero.dtype)
@@ -600,7 +661,7 @@ def _linear_transition(model, graph, inputs, outputs, openings, capture, restore
 
         return jax.jacrev(step, argnums=(0, 1))(x, u)
 
-    return differentiate, transition, zero, observations, input_names, output_names
+    return differentiate, transition, zero, observations, variables, input_names, output_names
 
 
 def linearize_trajectories(
@@ -642,21 +703,23 @@ def linearize_trajectories(
 
     prepared = (prepare(trial, key) for trial, key in zip(trials, keys, strict=True))
     first = next(prepared)
-    layout, capture, restore, _ = flatten_step_state(graph, model.executable.resolved.graph, first[3], first[4])
-    differentiate, advance, zero, observations, input_names, output_names = _linear_transition(
+    layout, capture, restore, states = flatten_step_state(graph, model.executable.resolved.graph, first[3], first[4])
+    state_owners = frozenset(state.owner for state in states if state.model_delay is None)
+    differentiate, advance, zero, observations, variables, input_names, output_names = _linear_transition(
         model, graph, inputs, outputs, openings, capture, restore, mute_noise=mute_noise, hold=hold,
+        state_owners=state_owners,
     )
     differentiate, advance = jax.jit(differentiate), jax.jit(advance)
     for trial, key, external, state, carry in chain((first,), prepared):
         yield _trajectory_linearization(
             model, trial, key, active, state, carry, external, layout, capture,
-            differentiate, advance, zero, observations, input_names, output_names, objective_at, len(outputs),
+            differentiate, advance, zero, observations, variables, input_names, output_names, objective_at, len(outputs),
         )
 
 
 def _trajectory_linearization(
     model, task, key, active, state, carry, external, layout, capture,
-    differentiate, advance, zero, observations, input_names, output_names, objective_at, output_count,
+    differentiate, advance, zero, observations, variables, input_names, output_names, objective_at, output_count,
 ):
     As, Bs, Cs, Ds, xs, ys, retained_steps = [], [], [], [], [], [], []
     output_names = dict(output_names)
@@ -681,7 +744,7 @@ def _trajectory_linearization(
             trace.selector: jnp.stack(values)
             for trace, values in zip(observations, zip(*retained_steps, strict=True), strict=True)
         }
-        factors = _objective_root(model, task, time_series, key)
+        factors = _objective_root(model, task, time_series, key, variables)
         if isinstance(factors, Problem):
             return (factors,)
         roots, output_names[objective_at] = factors
@@ -757,7 +820,7 @@ def linearize_equilibria(
     layout, capture, restore, _ = flatten_step_state(graph, model.executable.resolved.graph, first.state, first.carry)
     if state_components != step_state_components(layout):
         raise ValueError("Fixed-point state coordinates differ from the Model's Step state.")
-    differentiate, advance, zero, _, input_names, output_names = _linear_transition(
+    differentiate, advance, zero, _, _, input_names, output_names = _linear_transition(
         model, graph, inputs, outputs, openings, capture, restore, mute_noise=False,
     )
 

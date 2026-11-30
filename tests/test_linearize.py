@@ -37,7 +37,7 @@ def _port(owner, port, direction):
     })
 
 
-def _pair(delayed, *, grouped=False, objective=None):
+def _pair(delayed, *, grouped=False, objective=None, passthrough=False):
     def wire(a, b, attachments=()):
         def end(value):
             owner, name = value.split(".")
@@ -67,10 +67,17 @@ def _pair(delayed, *, grouped=False, objective=None):
             "feedback": wire("split.out_0", "sum.in_1"),
             "actuate": wire("sum.output", "plant.force"),
         }
+    input_ports = [{"id": "command", "name": "command", "type": {"shape": [2]}}]
+    output_ports = [{"id": "position", "name": "state view", "type": {"shape": [4]}}]
+    if passthrough:
+        input_ports.append({
+            "id": "target", "name": "target", "type": {"shape": [4]}, "default": {"value": [.3, .2, .1, .8]},
+        })
+        output_ports.append({"id": "aim", "name": "aim", "type": {"shape": [4]}})
+        wires["aim"] = wire("inputs.target", "outputs.aim")
     model = ModelDocument.model_validate({
         "step_seconds": .1, "ports": {
-            "inputs": [{"id": "command", "name": "command", "type": {"shape": [2]}}],
-            "outputs": [{"id": "position", "name": "state view", "type": {"shape": [4]}}],
+            "inputs": input_ports, "outputs": output_ports,
         },
         "interior": {"components": parts, "wires": wires},
     })
@@ -237,3 +244,32 @@ def test_linearization_refuses_an_indefinite_objective_at_its_step():
     (problem,) = refused
     assert problem.path == ("objective",)
     assert "not positive semidefinite at step 5" in problem.reason
+
+
+def test_objective_conditions_on_an_unperturbed_passthrough_target():
+    objective = StoredObjectiveDocument.model_validate({
+        "id": "tracking",
+        "terms": {
+            "error": {
+                "measure": "sqnorm(lag(outputs.position, 1) - outputs.aim)", "weight": 4, "reduction": "sum",
+            },
+        },
+    }).lower()
+    drive = _port("inputs", "command", "input")
+    target = _port("inputs", "target", "input")
+    with jax.enable_x64(True):
+        pairing = _pair(False, objective=objective, passthrough=True)
+        assert isinstance(pairing, PreparedTrialExecution), pairing
+        trial = _trial(pairing)
+        result = linearize(pairing, trial, inputs=(drive,), outputs=("objective",))
+        refused = linearize(pairing, trial, inputs=(drive, target), outputs=("objective",))
+
+    assert isinstance(result, Linearization), result
+    _, _, c, d = result.trajectory_matrices()
+    np.testing.assert_allclose(c[:-1], np.broadcast_to(2 * A, c[:-1].shape), atol=1e-15, rtol=0)
+    np.testing.assert_allclose(d[:-1], np.broadcast_to(2 * B, d[:-1].shape), atol=1e-15, rtol=0)
+    np.testing.assert_array_equal(c[-1], np.zeros_like(c[-1]))
+    np.testing.assert_array_equal(d[-1], np.zeros_like(d[-1]))
+    (problem,) = refused
+    assert problem.path == ("objective", "terms", "error")
+    assert "Objective term 'error'" in problem.reason and "couples steps" in problem.reason
