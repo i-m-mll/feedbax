@@ -641,7 +641,7 @@ def test_a_late_host_refusal_prunes_only_descendants(host, tmp_path, monkeypatch
                 if job is by_name[name(cut)]:
                     launch = seeded["launch"]
                     if cut == "train":
-                        launch["payload"]["manifest_root"] = str(tmp_path / "different-store")
+                        launch["payload"]["checkpoint_catalog"] = [1]
                     else:
                         launch["env"]["TEST_LATE_BINDING"] = edge
                 seeds.append(asdict(AdmissionItem(seeded["id"])) | {"job": seeded})
