@@ -151,7 +151,7 @@ def _two_cards():
     steps["pair"] = {"label": "Pair", "kind": "analyze", "base": {"document": "pair-analysis"}, "inputs": {
         "left": {"step": "conditions"}, "right": {"step": "conditions_b"},
     }}
-    analysis["operations"]["summarize"]["inputs"]["velocity"] = {"input": "states"}
+    analysis["operations"]["summarize"]["inputs"]["dataset"] = {"input": "states"}
     steps["analyze"]["inputs"]["states"] = [
         {"step": "pair", "element": f"align_{side}", "product": "velocity"} for side in ("a", "b")
     ]
@@ -216,7 +216,7 @@ def test_mapped_and_listed_outputs_stack_by_their_labels_when_run(request, probe
     pair["align_over"]["params"]["whole"] = ["model"]
     pair["align_each"] = deepcopy(pair["align_b"]) | {"operation": "map_probe.align_each"}
     for name in ("over", "each"):
-        pair[f"summarize_{name}"] = deepcopy(summarize) | {"inputs": {"velocity": {
+        pair[f"summarize_{name}"] = deepcopy(summarize) | {"inputs": {"dataset": {
             "element": f"align_{name}", "product": "velocity",
         }}}
     del definition["steps"]["report"]

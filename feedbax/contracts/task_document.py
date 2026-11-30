@@ -59,11 +59,19 @@ class SetInterventionKey(StrictModel):
         return canonical_json_v2_bytes(self.model_dump(mode="json")).decode("utf-8")
 
 
+class SetMemberCoordinates(ValueRecord):
+    """Stable entry and index values of a generated listed member."""
+
+    entry: str
+    family: dict[str, str | LiteralValue]
+
+
 class SetVariableChoices(ValueRecord):
     """Entry identities indexed by the variable's recorded integer or Boolean value."""
 
     set: str
     entries: tuple[str | None, ...]
+    members: dict[str, SetMemberCoordinates] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
 
 class Marker(ValueRecord):
@@ -500,6 +508,12 @@ def _lower_validation_trial(member: ExpandedFamilyMember[StoredValidationTrial])
     }, id=member.key, over=())
 
 
+class ValidationTrialKeys(ValueRecord):
+    identity: Literal["base_id"]
+    entry_variables: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
+    """Set entry variables still use the full trial ID."""
+
+
 class TaskDocument(ValueRecord):
     id: str
     variables: tuple[Variable, ...]
@@ -512,11 +526,18 @@ class TaskDocument(ValueRecord):
         default=(ValidationTrial(),), min_length=1
     )
     validation_set_axes: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
+    validation_trial_keys: ValidationTrialKeys | None = Field(default=None, exclude_if=lambda value: value is None)
+    """A lowered Evaluate override. By default trial keys derive from the full trial ID."""
 
     @model_validator(mode="after")
     def _validation_trial_ids(self) -> "TaskDocument":
         if len(set(self.validation_set_axes)) != len(self.validation_set_axes):
             raise ValueError("A listed Set axis may occur once in the validation rule.")
+        if self.validation_trial_keys is not None:
+            if not self.validation_set_axes:
+                raise ValueError("Pairing listed trials needs a listed Set axis.")
+            if set(self.validation_trial_keys.entry_variables).difference(variable.id for variable in self.variables):
+                raise ValueError("A paired listed Set names an unknown entry variable.")
         if self.validation_trials == (ValidationTrial(),):
             return self
         ids = tuple(rule.id for rule in self.validation_trials if rule.id is not None)

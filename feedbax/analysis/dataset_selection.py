@@ -2,11 +2,12 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+import re
 
 import numpy as np
 
 from feedbax.contracts.dataset import REPLICATE_DIM, DatasetDescriptor
-from feedbax.contracts.figure_document import IndexSelection, Selection, coordinate_dimension
+from feedbax.contracts.figure_document import IndexSelection, Selection, coordinate_dimension, matches_coordinate_value
 from feedbax.contracts.member_stack import MEMBER
 from feedbax.dataset import Dataset
 from feedbax.dataset_replicates import replicate_ids
@@ -32,13 +33,10 @@ class DatasetViewSource:
     def coordinate(self, name: str, member: Mapping[str, int]) -> tuple[str, list[Label]]:
         field = self.descriptor.coords[name]
         data = self.read(name)
-        inner = tuple(dim for dim in field.dims if dim not in member)
-        if len(field.dims) > 1 and inner != field.dims and inner:
-            data = data[tuple(member.get(dim, slice(None)) for dim in field.dims)]
-            field = field.model_copy(update={"dims": inner})
-        dimension = coordinate_dimension(field, self.descriptor.dimensions)
+        dimension = coordinate_dimension(field, self.descriptor.dimensions, fixed=member)
         if dimension is None:
             raise ValueError(f"Coordinate {name!r} labels more than one dimension.")
+        data = data[tuple(slice(None) if dim == dimension else member.get(dim, 0) for dim in field.dims)]
         labels = data.reshape(-1).tolist()
         if any(
             value is not None and not isinstance(value, (str, int, float, bool)) for value in labels
@@ -47,8 +45,12 @@ class DatasetViewSource:
         return dimension, labels
 
     def printed(self, name: str, value: Label) -> Label:
-        names = self.names.get(name)
-        return names.get(value, value) if names is not None and isinstance(value, str) else value
+        if isinstance(value, str):
+            if (label := self.names.get(name, {}).get(value)) is not None:
+                return label
+            if re.fullmatch(r"members-[0-9a-f]{64}(?:-\d+)?", value):
+                return None
+        return value
 
     def group_names(self, group: Mapping[str, Label]) -> dict[str, Label]:
         labels = {name: self.printed(name, value) for name, value in group.items()}
@@ -68,7 +70,7 @@ def select_positions(
 ) -> Positions:
     result = positions.copy()
     for name, selection in selections.items():
-        dimension, labels = source.coordinate(name, member)
+        dimension, labels = source.coordinate(name, fixed_positions(member, result))
         candidates = result.get(dimension, range(len(labels)))
         if isinstance(selection, IndexSelection):
             matched = tuple(index for index in candidates if index == selection.index)
@@ -76,13 +78,17 @@ def select_positions(
             matched = tuple(
                 index
                 for index in candidates
-                if source.printed(name, labels[index]) == selection
-                and isinstance(labels[index], bool) == isinstance(selection, bool)
+                if matches_coordinate_value(labels[index], selection)
             )
         if not matched:
             raise ValueError(f"Selection {name!r}={selection!r} matches no coordinate values.")
         result[dimension] = matched
     return result
+
+
+def fixed_positions(member: Mapping[str, int], positions: Positions) -> dict[str, int]:
+    """Indices already fixed by a stack member, group or selection."""
+    return dict(member) | {dim: indices[0] for dim, indices in positions.items() if len(indices) == 1}
 
 
 def replicate_names(dataset: Dataset) -> dict[str, Mapping[str, str]]:

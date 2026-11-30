@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import Annotated, Generic, Literal, TypeVar
+from collections.abc import Collection, Mapping
+from typing import Annotated, Generic, Literal, TypeVar, get_args
 
 from pydantic import AfterValidator, Field, JsonValue, StrictBool, StrictFloat, StrictInt, StrictStr, model_validator
 
 from feedbax.contracts.base import StrictModel
-from feedbax.contracts.dataset import DatasetDescriptor, FieldDescriptor, Name
+from feedbax.contracts.dataset import CoordinateScalar, DatasetDescriptor, FieldDescriptor, Name
 from feedbax.contracts.figure_layout import AxisLabels, ComparisonGridParams, FigureView, PanelAxis
 from feedbax.contracts.member_stack import MEMBER
 from feedbax.contracts.operation import DatasetPort
@@ -31,7 +31,11 @@ class IndexSelection(StrictModel):
     index: Annotated[StrictInt, Field(ge=0)]
 
 
-Selection = StrictStr | StrictInt | StrictFloat | StrictBool | None | IndexSelection
+Selection = CoordinateScalar | IndexSelection
+
+
+def matches_coordinate_value(value: JsonValue, choice: CoordinateScalar) -> bool:
+    return value == choice and isinstance(value, bool) == isinstance(choice, bool)
 
 
 class VariableBinding(StrictModel):
@@ -89,17 +93,21 @@ def ordinal_key(value: PaletteValue) -> tuple[bool, PaletteValue]:
     return isinstance(value, bool), value
 
 
-class LineEncodings(StrictModel):
+class PositionEncodings(StrictModel):
     x: Encoding
     y: Encoding
     color: ColorEncoding | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class LineEncodings(PositionEncodings):
+    line_dash: Encoding | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class TrajectoryEncodings(LineEncodings):
     z: Encoding | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
-class BandEncodings(LineEncodings):
+class BandEncodings(PositionEncodings):
     lower: Encoding
     upper: Encoding
 
@@ -111,7 +119,7 @@ class ErrorBounds(StrictModel):
     upper: Encoding
 
 
-class PointsEncodings(LineEncodings):
+class PointsEncodings(PositionEncodings):
     error_y: ErrorBounds | None = None
 
 
@@ -129,10 +137,14 @@ class SpanEncodings(StrictModel):
     end: ReferenceValue
 
 
+LineDash = Literal["solid", "dash", "dot", "dashdot", "longdash", "longdashdot"]
+LINE_DASH_STYLES: tuple[LineDash, ...] = get_args(LineDash)
+
+
 class LineStyle(StrictModel):
     label: str | None = None
     color: str | None = None
-    line_dash: Literal["solid", "dot", "dash", "longdash", "dashdot", "longdashdot"] | None = None
+    line_dash: LineDash | None = None
     line_width: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     showlegend: bool | None = None
 
@@ -243,7 +255,16 @@ def is_spatial_layer(layer: FigureLayer) -> bool:
 
 
 def color_encoding(layer: FigureLayer) -> ColorEncoding | None:
-    return layer.encode.color if isinstance(layer.encode, LineEncodings) else None
+    return layer.encode.color if isinstance(layer.encode, PositionEncodings) else None
+
+
+def dash_encoding(layer: FigureLayer) -> Encoding | None:
+    return layer.encode.line_dash if isinstance(layer.encode, LineEncodings) else None
+
+
+def dash_coordinate(layer: FigureLayer) -> Name | None:
+    encoding = dash_encoding(layer)
+    return encoding.variable if isinstance(encoding, VariableBinding) else encoding
 
 
 class StoredFigurePanel(StrictModel):
@@ -417,7 +438,11 @@ def position_encodings(layer: FigureLayer) -> tuple[tuple[str, ReferenceValue], 
 def layer_encodings(layer: FigureLayer) -> tuple[tuple[str, ReferenceValue], ...]:
     channels = position_encodings(layer)
     color = color_encoding(layer)
-    return (*channels, ("color.field", color.field)) if color is not None else channels
+    if color is not None:
+        channels = (*channels, ("color.field", color.field))
+    if (dash := dash_encoding(layer)) is not None:
+        channels = (*channels, ("line_dash", dash))
+    return channels
 
 
 class FigureBindingError(ValueError):
@@ -426,9 +451,15 @@ class FigureBindingError(ValueError):
         self.path = path
 
 
+def dash_binding_error(path: str, count: int) -> FigureBindingError:
+    return FigureBindingError(path, f"Line dash supports {len(LINE_DASH_STYLES)} distinct values; this binding has {count}.")
+
+
 def validate_figure_bindings(
     figure: FigureDocument,
     schemas: Mapping[str, DatasetDescriptor | DatasetPort],
+    *,
+    binding_labels: Mapping[str, Mapping[str, str]] | None = None,
 ) -> None:
     """Check the declared fields without opening any numerical tensors."""
     missing = set(figure.data) - schemas.keys()
@@ -436,11 +467,32 @@ def validate_figure_bindings(
         raise FigureBindingError("data", f"Missing figure data roles: {sorted(missing)}")
     for layer in figure.layers:
         path = f"layers.{layer.name}"
+        if dash_encoding(layer) is not None and layer.style.line_dash is not None:
+            raise FigureBindingError(path + ".style.line_dash", "Choose either a fixed line dash or a line dash encoding.")
         schema = schemas[layer.role]
         coords = schema.coords if isinstance(schema, DatasetDescriptor) else schema.coordinates
-        sizes = schema.dimensions if isinstance(schema, DatasetDescriptor) else {}
+        if binding_labels is not None and (labels := binding_labels.get(layer.role)):
+            coords = {name: field.model_copy(update={"label": labels[name]}) if name in labels else field
+                      for name, field in coords.items()}
+        sizes = schema.dimensions if isinstance(schema, DatasetDescriptor) else dict.fromkeys(schema.singleton_dimensions, 1)
         fields = schema.variables | coords
-        if MEMBER in layer.group and (member := coords.get(MEMBER)) is not None:
+        stack, remaining = stack_coordinate_selections(layer.select, coords)
+        if MEMBER in layer.group or stack:
+            member = coords.get(MEMBER)
+        else:
+            member = None
+        if member is not None:
+            for name, choice in stack.items():
+                field = coords[name]
+                selection_path = path + f".select.{name}"
+                if isinstance(choice, IndexSelection):
+                    dimension = _coordinate_axis(name, coords, sizes, (), selection_path)
+                    if dimension in sizes and choice.index >= sizes[dimension]:
+                        raise empty_coordinate_selection(selection_path, name, field)
+                elif field.inline_values is not None and not any(
+                    matches_coordinate_value(value, choice) for value in field.inline_values
+                ):
+                    raise empty_coordinate_selection(selection_path, name, field)
             axes = set(member.dims)
             coords = {
                 name: field.model_copy(update={"dims": kept})
@@ -448,6 +500,12 @@ def validate_figure_bindings(
                 else field
                 for name, field in coords.items()
             }
+        fixed = _validate_coordinates(remaining, coords, sizes, path + ".select", member.dims if member else ())
+        grouped = {
+            dimension for _, dimension in figure_group_order(
+                tuple(name for name in layer.group if name != MEMBER), coords, sizes, fixed, path=path + ".group",
+            )
+        }
         for channel, encoding in layer_encodings(layer):
             if isinstance(encoding, float):
                 continue
@@ -457,30 +515,59 @@ def validate_figure_bindings(
                     f"{path}.encode.{channel}",
                     f"Layer {layer.name!r} channel {channel!r} names unknown field {variable!r}.",
                 )
+            selected = fixed | grouped
             if isinstance(encoding, VariableBinding):
-                _validate_coordinates(
+                selected |= _validate_coordinates(
                     encoding.select,
                     coords,
                     sizes,
                     f"{path}.encode.{channel}.select",
-                    f"channel {channel!r} of {layer.name!r}",
+                    selected,
                 )
-        _validate_coordinates(
-            layer.select, coords, sizes, path + ".select", f"selection of {layer.name!r}"
-        )
-        _validate_coordinates(
-            tuple(name for name in layer.group if name != MEMBER), coords, sizes, path + ".group", f"group of {layer.name!r}",
-        )
+            if variable in coords:
+                _validate_coordinates((variable,), coords, sizes, f"{path}.encode.{channel}", selected)
+            if channel == "line_dash":
+                binding = f"{path}.encode.{channel}"
+                if variable not in coords:
+                    raise FigureBindingError(binding, "Line dash requires a coordinate.")
+                values = coords[variable].inline_values
+                if values is not None and not layer.select and not getattr(encoding, "select", None):
+                    count = len({ordinal_key(value) for value in values if value is not None})
+                    if count > len(LINE_DASH_STYLES):
+                        raise dash_binding_error(binding, count)
 
 
-def coordinate_dimension(field: FieldDescriptor, sizes: Mapping[str, int]) -> str | None:
+def coordinate_dimension(
+    field: FieldDescriptor, sizes: Mapping[str, int], *, fixed: Collection[str] = (),
+) -> str | None:
     """The one dimension a coordinate labels: its only dimension, or its only one longer than one."""
     if len(field.dims) == 1:
         return field.dims[0]
-    longer = [dim for dim in field.dims if sizes.get(dim, 2) != 1]
+    longer = [dim for dim in field.dims if sizes.get(dim, 2) != 1 and dim not in fixed]
     if len(longer) == 1:
         return longer[0]
     return field.dims[-1] if field.dims and not longer else None
+
+
+def stack_coordinate_selections(
+    selections: Mapping[str, Selection], coords: Mapping[str, FieldDescriptor],
+) -> tuple[dict[str, Selection], dict[str, Selection]]:
+    """Separate layer selections that choose members from those that act inside each member."""
+    stack, remaining = {}, {}
+    member = coords.get(MEMBER)
+    dims = set(member.dims) if member is not None else set()
+    for name, choice in selections.items():
+        field = coords.get(name)
+        if member is not None and (name == MEMBER or field is not None and field.dims and dims.issuperset(field.dims)):
+            stack[name] = choice
+        else:
+            remaining[name] = choice
+    return stack, remaining
+
+
+def empty_coordinate_selection(path: str, name: str, field: FieldDescriptor) -> FigureBindingError:
+    label = field.label or ("Member" if name == MEMBER else name)
+    return FigureBindingError(path, f"No values of {label!r} match the selection.")
 
 
 def _validate_coordinates(
@@ -488,10 +575,50 @@ def _validate_coordinates(
     coords: Mapping[str, FieldDescriptor],
     sizes: Mapping[str, int],
     path: str,
-    context: str,
-) -> None:
+    fixed: Collection[str] = (),
+) -> set[str]:
+    resolved = set(fixed)
     for name in names:
-        if name not in coords or coordinate_dimension(coords[name], sizes) is None:
-            raise FigureBindingError(
-                path, f"Figure {context} requires a one-dimensional coordinate {name!r}."
-            )
+        dimension = _coordinate_axis(name, coords, sizes, resolved, path)
+        if isinstance(names, tuple) or isinstance(names[name], IndexSelection) or name == dimension:
+            resolved.add(dimension)
+    return resolved
+
+
+def _coordinate_axis(
+    name: str, coords: Mapping[str, FieldDescriptor], sizes: Mapping[str, int], fixed: Collection[str], path: str,
+) -> str:
+    if name not in coords:
+        raise FigureBindingError(path, f"Unknown coordinate {name!r}.")
+    field = coords[name]
+    dimension = coordinate_dimension(field, sizes, fixed=fixed)
+    if dimension is None:
+        remaining = [dim for dim in field.dims if dim not in fixed and sizes.get(dim, 2) != 1]
+        axes = ", ".join((coords[dim].label or dim) if dim in coords else dim for dim in remaining)
+        raise FigureBindingError(
+            path, f"Coordinate {field.label or name!r} still varies along {axes}. Select a member or group by an axis.",
+        )
+    return dimension
+
+
+def figure_group_order(
+    names: tuple[str, ...], coords: Mapping[str, FieldDescriptor], sizes: Mapping[str, int],
+    fixed: Collection[str], *, path: str,
+) -> tuple[tuple[str, str], ...]:
+    """Group by independent axes before coordinates that depend on those axes."""
+    pending = list(names)
+    resolved = set(fixed)
+    groups = []
+    while pending:
+        for name in pending:
+            if (field := coords.get(name)) is not None and (
+                dimension := coordinate_dimension(field, sizes, fixed=resolved)
+            ) is not None:
+                pending.remove(name)
+                resolved.add(dimension)
+                groups.append((name, dimension))
+                break
+        else:
+            _coordinate_axis(pending[0], coords, sizes, resolved, path)
+            raise AssertionError("Figure group did not resolve")
+    return tuple(groups)

@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from pydantic import Field, StringConstraints, model_validator
 
 from feedbax.contracts.base import StrictModel
-from feedbax.contracts.dataset import DatasetDescriptor, FieldDType, FieldDescriptor, Name
+from feedbax.contracts.dataset import CoordinateScalar, DatasetDescriptor, FieldDType, FieldDescriptor, Name
 from feedbax.contracts.figure_document import Encoding, Selection, VariableBinding, coordinate_dimension
 from feedbax.contracts.operation import DatasetPort
 from feedbax.contracts.project_inputs import NonemptyText
@@ -38,6 +38,25 @@ class TableDocument(StoredTable):
 
 class TablePort(StrictModel):
     kind: Literal["table"] = "table"
+
+
+class StoredTableContentColumn(StrictModel):
+    field: Name
+    dtype: FieldDType | None = Field(default=None, exclude_if=lambda value: value is None)
+    units: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class StoredTableContent(StrictModel):
+    """The values selected by a Table request, before applying display names or formats."""
+
+    columns: tuple[StoredTableContentColumn, ...]
+    rows: tuple[tuple[CoordinateScalar, ...], ...]
+
+    @model_validator(mode="after")
+    def _column_count(self) -> StoredTableContent:
+        if any(len(row) != len(self.columns) for row in self.rows):
+            raise ValueError("Every row requires one cell per table column.")
+        return self
 
 
 class TableContentColumn(StrictModel):

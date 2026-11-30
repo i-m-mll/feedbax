@@ -1,5 +1,7 @@
 """The project route serves Model-addressed geometry for one revision."""
 
+from types import SimpleNamespace
+
 from fastapi.testclient import TestClient
 import jax
 import jax.numpy as jnp
@@ -38,7 +40,7 @@ def _source(client, document):
     return {
         "revision": snapshot.json()["revision"],
         "document_id": document,
-        "poses": [{}],
+        "draw": {"kind": "rest"},
     }
 
 
@@ -65,6 +67,11 @@ def _edit(client, document, component, path, value):
     assert response.json()["result"]["status"] == "applied", response.text
 
 
+def _recorded_fixture(client, monkeypatch, *addresses):
+    result = SimpleNamespace(recorded_pose_addresses=lambda _: frozenset(addresses))
+    monkeypatch.setattr(client.app.state.job_service, "read_evaluation_result", lambda **_: result)
+
+
 def test_scene_batches_native_poses_at_one_revision(project, monkeypatch):
     import mujoco
 
@@ -75,7 +82,7 @@ def test_scene_batches_native_poses_at_one_revision(project, monkeypatch):
     compiled = compile_planar_model(topology)
     data = mujoco.MjData(compiled.model)
     effector = compiled.site_ids[compiled.effector_site]
-    joint_coordinates = ([0.43, -0.67, 0.26], compiled.model.qpos0, [-0.31, 0.58, -0.48])
+    joint_coordinates = ([0.43, -0.67, 0.26], compiled.model.qpos0.tolist(), [-0.31, 0.58, -0.48])
     tips = []
     for qpos in joint_coordinates:
         data.qpos[:] = qpos
@@ -92,29 +99,33 @@ def test_scene_batches_native_poses_at_one_revision(project, monkeypatch):
     monkeypatch.setattr(scene_geometry, "compile_planar_model", count_compiles)
     source = _source(client, "chain")
     configuration = ModelAddress.at_state((), "mechanics", "skeleton/qpos").to_text()
-    request = {**source, "poses": [
-        {configuration: joint_coordinates[0]}, {configuration: [0.1]},
-        {}, {configuration: joint_coordinates[2]},
-    ]}
-    frames = _read(client, request)["frames"]
+    _recorded_fixture(client, monkeypatch, configuration)
+    request = {**source, "draw": {
+        "kind": "recorded", "result": "trial", "poses": [{configuration: coordinates} for coordinates in joint_coordinates],
+    }}
+    drawn = _read(client, request)["drawn"]
     assert compile_count == 1
-    assert len(frames) == 4
-    assert frames[1]["mechanisms"] == []
-    assert "3 finite joint coordinates" in frames[1]["diagnostics"][0]["message"]
-    for index, expected in zip((0, 2, 3), tips, strict=True):
-        frame = frames[index]
-        assert frame["diagnostics"] == []
-        mechanism, = frame["mechanisms"]
+    assert len(drawn["frames"]) == 3
+    (element,) = drawn["elements"]
+    assert "diagnostic" not in element
+    for frame, expected in zip(drawn["frames"], tips, strict=True):
+        mechanism, = frame["geometry"].values()
         assert mechanism["links"][-1]["end"] == pytest.approx(expected)
         assert [link["joint"]["element"]["id"] for link in mechanism["links"]] == [
             "shoulder", "elbow", "wrist",
         ]
 
+    malformed = request | {"draw": request["draw"] | {"poses": [{configuration: [0.1]}]}}
+    rejected_geometry = _read(client, malformed)["drawn"]
+    assert rejected_geometry["frames"][0]["geometry"] == {}
+    cause = rejected_geometry["elements"][0]["diagnostic"]["cause"]
+    assert cause["kind"] == "message" and "3 finite joint coordinates" in cause["message"]
+
     _edit(client, "chain", "forearm", ["length"], 0.37)
     _edit(client, "chain", "cross_chain", ["path_points", 1, "offset"], [0.05, -0.07])
     assert client.post(_SCENE, json=request).status_code == 409
-    updated, = _read(client, _source(client, "chain"))["frames"]
-    mechanism, = updated["mechanisms"]
+    updated = _read(client, _source(client, "chain"))["drawn"]["frame"]
+    mechanism, = updated["geometry"].values()
     link = mechanism["links"][1]
     assert np.linalg.norm(np.subtract(link["end"], link["start"])) == pytest.approx(0.37)
     muscle, = mechanism["muscles"]
@@ -126,15 +137,15 @@ def test_scene_batches_native_poses_at_one_revision(project, monkeypatch):
 def test_scene_reports_missing_frames(project):
     _, client = project
     _edit(client, "chain", "cross_chain", ["path_points", 1, "frame"], "missing.distal")
-    invalid, = _read(client, _source(client, "chain"))["frames"]
-    assert invalid["mechanisms"] == []
-    assert [(entry["code"], entry["node_ids"]) for entry in invalid["diagnostics"]] == [
-        ("mechanics.muscle_path_missing_frame", ["cross_chain"]),
-    ]
-    assert "missing.distal" in invalid["diagnostics"][0]["message"]
+    invalid = _read(client, _source(client, "chain"))["drawn"]
+    assert invalid["kind"] == "rest" and invalid["frame"]["geometry"] == {}
+    (mechanism,) = invalid["elements"]
+    cause = mechanism["diagnostic"]["cause"]
+    assert mechanism["diagnostic"]["kind"] == "geometry_cannot_be_built"
+    assert cause == {"kind": "model_problem", "address": {"composites": ["mechanics"], "element": {"kind": "graph"}}}
 
 
-def test_project_geometry_matches_the_recorded_arm_tip_and_poses_every_mechanism(tmp_path):
+def test_project_geometry_matches_the_recorded_arm_tip_and_poses_every_mechanism(tmp_path, monkeypatch):
     pytest.importorskip("mujoco")
     files = scene_files()
     components = files[0]["document"]["payload"]["interior"]["components"]
@@ -166,29 +177,44 @@ def test_project_geometry_matches_the_recorded_arm_tip_and_poses_every_mechanism
     mass_skeleton = ModelAddress.at_state(("plants",), "mass", "skeleton/position").to_text()
 
     with TestClient(create_app(projects_dir=tmp_path)) as client:
+        _recorded_fixture(client, monkeypatch, arm_angles, arm_position, mass_position, mass_skeleton)
         source = {"revision": client.get(_PROJECT).json()["revision"], "document_id": "single"}
         route = f"{_PROJECT}/scene/geometry"
         response = client.post(route, json={
-            **source, "poses": [{arm_angles: angles, mass_position: [0.2, -0.1]}],
+            **source, "draw": {"kind": "recorded", "result": "trial", "poses": [{
+                arm_angles: angles, mass_position: [0.2, -0.1],
+            }]},
         })
         assert response.is_success, response.text
         assert response.headers["Cache-Control"] == "no-store"
-        result = response.json()["frames"][0]
-        assert result["diagnostics"] == []
-        geometries = {item["address"]["element"]["id"]: item for item in result["mechanisms"]}
-        assert geometries.keys() == {"mechanics", "arm", "mass"}
+        result = response.json()["drawn"]
+        (frame,) = result["frames"]
+        elements = {item["address"]["element"]["id"]: item for item in result["elements"]}
+        geometries = {
+            name: frame["geometry"][key] for name, item in elements.items()
+            if (key := ModelAddress.model_validate(item["address"]).to_text()) in frame["geometry"]
+        }
+        assert geometries.keys() == {"arm", "mass"}
+        assert "skeleton qpos was not retained" in elements["mechanics"]["diagnostic"]["message"]
         assert geometries["arm"]["links"][-1]["end"] == pytest.approx(effector)
         assert geometries["arm"]["links"][-1]["joint"]["element"]["path"] == ["geometry", "joint", 1]
-        assert geometries["mass"]["name"] == "Mass"
+        assert elements["mass"]["name"] == "Mass"
         assert geometries["mass"]["position"] == pytest.approx([0.2, -0.1])
         assert geometries["mass"]["point"]["element"]["path"] == ["geometry", "point"]
-        assert geometries["mechanics"]["links"][0]["body"]["composites"] == ["mechanics"]
-        assert geometries["mechanics"]["links"][0]["body_name"] == "Upper arm"
+        preview = _read(client, source | {"draw": {"kind": "rest"}})["drawn"]
+        address = ModelAddress.model_validate(elements["mechanics"]["address"]).to_text()
+        link = preview["frame"]["geometry"][address]["links"][0]
+        assert link["body"]["composites"] == ["mechanics"] and link["body_name"] == "Upper arm"
 
         preview = client.post(route, json={
-            **source, "poses": [{arm_position: [0.3, 0.2], mass_skeleton: 0.25}],
+            **source, "draw": {"kind": "recorded", "result": "trial", "poses": [{
+                arm_position: [0.3, 0.2], mass_skeleton: 0.25,
+            }]},
         })
         assert preview.is_success, preview.text
-        sampled = {item["address"]["element"]["id"]: item for item in preview.json()["frames"][0]["mechanisms"]}
-        assert sampled["arm"]["links"][-1]["end"] == pytest.approx([0.3, 0.2])
-        assert sampled["mass"]["position"] == pytest.approx([0.25, 0.25])
+        sampled = preview.json()["drawn"]
+        arm, = (item for item in sampled["elements"] if item["name"] == "Arm")
+        assert arm["address"]["composites"] == ["plants"]
+        assert "skeleton angle was not retained" in arm["diagnostic"]["message"]
+        mass = ModelAddress.model_validate(elements["mass"]["address"]).to_text()
+        assert sampled["frames"][0]["geometry"][mass]["position"] == pytest.approx([0.25, 0.25])

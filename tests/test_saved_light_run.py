@@ -1003,8 +1003,7 @@ def test_saved_light_chain_reuses_exact_receipts_and_retains_a_stale_figure(host
         assert catalog["states"] is not None
         assert {"source": {"input": "states"}} in catalog["sources"]["align"]["states"]
         velocity = "/v1/model/state/plant/effector~1velocity"
-        assert velocity in catalog["variables"]["feedbax.aligned_velocity"]["velocity"]
-        assert catalog["variable_names"][velocity] == "Point mass · effector velocity"
+        assert {"value": velocity, "label": "Point mass · effector velocity"} in catalog["choices"]["align"]["velocity"]["choices"]
         root = projects / project / "results"
         store = SuccessView(ImmutableArtifactBlobProvider(root))
         for job in light:
@@ -1224,7 +1223,10 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(host, tm
         assert renamed["rows"][0]["result"]["job_id"] == train["job_id"]
         assert all(row["can_run"] for row in renamed["window_map"]["evaluations"])
         catalog = expect(client.post(f"{path}/authoring/analyze", json={"revision": revision, "key": key("analyze")}))
-        assert catalog["variable_names"]["/v1/task/output/target_pos"] == "Aim"
+        assert {"value": "/v1/task/output/target_pos", "label": "Aim"} in [
+            choice for settings in catalog["choices"].values() for setting in settings.values()
+            for choice in setting.get("choices", ())
+        ]
         projection = expect(client.post(f"{path}/model/projection", json={
             "revision": revision, "document": "point-mass", "run": key("train"),
         }))
@@ -1529,7 +1531,7 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(host, tmp_path, m
     assert varied
     summary = plan.elements[ElementKey(analyze, "summarize")]
     summary_ref, summarized = proof(summary.request_id)
-    assert summarized.inputs["velocity"][0].selection.receipt == align_ref
+    assert summarized.inputs["dataset"][0].selection.receipt == align_ref
     for product, element in ((aligned, "velocity"), (summarized, "summary")):
         with open_stored_dataset(store, dataset_member(product.products[element][0])) as data:
             assert data.data("mass").tolist() == list(order)

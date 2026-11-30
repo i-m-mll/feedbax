@@ -9,23 +9,26 @@ import pytest
 from pydantic import ValidationError
 
 from feedbax.builtins.figure_templates import VelocitySummary, VelocitySummarySettings
+from feedbax.builtins.summary_operations import SummaryParameters
 from feedbax.application.composition import load_application
 from feedbax.analysis.report_document import render as render_report
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, TrialFigureTime
 from feedbax.contracts.effective_success import BoundMember, success_content_ref
 from feedbax.contracts.figure_document import (
+    FigureBindingError,
     FigureDocument,
     FigureLayerOmission,
     PlotlyFigureProduct,
     validate_figure_bindings,
 )
+from feedbax.contracts.operation import DatasetPort
 from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputMember
 from feedbax.contracts.report_document import ReportDocument
 from feedbax.contracts.request_identity import decode_request, encode_request
 from feedbax.contracts.request_refs import ContentRef, InputMember, ProductRef
 from feedbax.contracts.request_specs import RenderRequestSpec
 from feedbax.contracts.rollout import RAW_STATES_SCHEMA
-from feedbax.contracts.studio_figure import FigureProduct
+from feedbax.contracts.studio_figure import FigureNames, FigureProduct
 from feedbax.dataset import Dataset, Variable
 from feedbax.dataset_replicates import stack_replicates
 from feedbax.dataset_sweep import stack_dataset_members
@@ -34,6 +37,66 @@ from feedbax.host.light_jobs import validate_light_request
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_dataset, publish_dataset
 from feedbax.plot.dataset_figure import render
+from feedbax.plot.figure_labels import project_figure_task_labels
+
+
+def _dashed_paths(targets):
+    return Dataset.from_arrays(
+        {"y": Variable(np.arange(3 * len(targets)).reshape(len(targets), 3), ("entry", "sample"))},
+        coords={
+            "target": Variable(np.asarray(targets), ("entry",), label="Target"),
+            "time": Variable(np.array([0, 1, 2]), ("sample",)),
+            "level": Variable(np.arange(len(targets)) % 2, ("entry",), label="Level"),
+        },
+    )
+
+
+def _dashed_figure(*, color=False, style=None):
+    encode = {"x": "time", "y": "y", "line_dash": "target"}
+    group = ["target"]
+    scales = {}
+    if color:
+        encode["color"] = {"field": "level", "scale": "level"}
+        group = ["level", *group]
+        scales = {"level": {"kind": "ordinal"}}
+    return FigureDocument.model_validate({
+        "data": ["paths"],
+        "layout": [{"name": "reach", "row": 1, "col": 1}],
+        "layers": [{"name": "reach", "panel": "reach", "role": "paths", "mark": "trajectory",
+                    "group": group, "encode": encode, "style": style or {}}],
+        "color_scales": scales,
+    })
+
+
+def test_one_trajectory_layer_dashes_targets_in_order_and_projects_current_legend_names():
+    data = _dashed_paths(["far", "left", "near"])
+    document = _dashed_figure()
+    drawn = render(document, {"paths": data})
+    assert [trace.line.dash for trace in drawn.data] == ["solid", "dash", "dot"]
+    names = {"paths": FigureNames(coordinates={"target": {"far": "Far reach", "left": "Left turn", "near": "Near reach"}})}
+    named = pio.from_json(project_figure_task_labels(drawn.to_json().encode(), document, names).decode())
+    assert [trace.name for trace in named.data] == ["Far reach", "Left turn", "Near reach"]
+
+
+def test_line_dash_and_color_keep_separate_legends():
+    targets = ["far", "left", "near", "far", "left", "near"]
+    result = render(_dashed_figure(color=True), {"paths": _dashed_paths(targets)})
+    traces = [trace for trace in result.data if trace.mode == "lines"]
+    mapping = {trace.name: trace.line.dash for trace in traces}
+    assert mapping == {"far": "solid", "left": "dash", "near": "dot"}
+    assert len({trace.line.color for trace in traces if trace.name == "near"}) == 2
+    assert sorted(trace.name for trace in traces if trace.showlegend is not False) == sorted(mapping)
+    assert result.layout.coloraxis.colorbar.title.text == "Level"
+
+
+@pytest.mark.parametrize(("n", "style", "path"), [
+    (7, None, "layers.reach.encode.line_dash"),
+    (3, {"line_dash": "dot"}, "layers.reach.style.line_dash"),
+])
+def test_invalid_line_dash_has_a_binding_problem(n, style, path):
+    with pytest.raises(FigureBindingError) as error:
+        render(_dashed_figure(style=style), {"paths": _dashed_paths([str(number) for number in range(n)])})
+    assert error.value.path == path
 
 
 def test_published_speed_figure_keeps_trial_order_and_checkpoint_samples(tmp_path):
@@ -120,13 +183,24 @@ def test_published_speed_figure_keeps_trial_order_and_checkpoint_samples(tmp_pat
     ]
 
 
+def _velocity_summary_port():
+    registry = load_application().bundle.operations
+    velocity = registry.resolve("feedbax.aligned_velocity").value.definition.outputs["velocity"]
+    port = registry.resolve("feedbax.summarize").value.resolve_output(
+        {"dataset": velocity}, SummaryParameters(variable="parallel_velocity", over=("trial",), ddof=1),
+    )
+    assert isinstance(port, DatasetPort)
+    return port.model_copy(update={"coordinates": {
+        name: field for name, field in velocity.coordinates.items() if set(field.dims) <= port.dimensions
+    }})
+
+
 def test_velocity_report_references_the_saved_band_with_condition_order_and_physical_time(
     tmp_path,
     monkeypatch,
 ):
     document = VelocitySummary(VelocitySummarySettings())
-    registry = load_application().bundle.operations
-    port = registry.resolve("feedbax.summarize_velocity").value.definition.outputs["summary"]
+    port = _velocity_summary_port()
     validate_figure_bindings(document, {"summary": port})
 
     time = np.array([0.0, 0.031, 0.11], dtype=np.float64)
@@ -259,8 +333,7 @@ def test_report_shares_repeated_figure_content_and_checks_omissions_before_rende
 def test_unknown_band_channel_is_refused_against_the_operation_declaration():
     document = VelocitySummary(VelocitySummarySettings()).model_dump(mode="json")
     document["layers"][0]["encode"]["upper"] = "missing_upper"
-    registry = load_application().bundle.operations
-    port = registry.resolve("feedbax.summarize_velocity").value.definition.outputs["summary"]
+    port = _velocity_summary_port()
     with pytest.raises(ValueError, match="trial-summary.*upper.*missing_upper"):
         validate_figure_bindings(FigureDocument.model_validate(document), {"summary": port})
 
@@ -435,6 +508,54 @@ def test_error_bounds_that_exclude_their_point_are_refused():
     })
     with pytest.raises(ValueError, match="enclose their point"):
         render(document, {"summary": values})
+
+
+def test_two_layers_select_distinct_stack_members_by_key_through_a_rename():
+    data = stack_dataset_members([
+        (
+            SweepInputMember(key, {"method": SweepCoordinate(key)}),
+            Dataset.from_arrays({"y": Variable(np.array(values), ("sample",))}, coords={
+                "x": Variable(np.array([0, 1]), ("sample",)),
+            }),
+        )
+        for key, values in (("discrete/default", [2, 3]), ("continuous/default", [7, 9]))
+    ])
+    document = FigureDocument.model_validate({
+        "data": ["paths"], "layout": [{"name": "profile", "row": 1, "col": 1}],
+        "layers": [
+            {"name": name, "role": "paths", "panel": "profile", "mark": "line", "group": ["member"],
+             "select": {"member": key}, "encode": {"x": "x", "y": "y"}, "style": {"label": "{member}"}}
+            for name, key in (("continuous", "continuous/default"), ("discrete", "discrete/default"))
+        ],
+    })
+    names = {"member": {"discrete/default": "Discrete", "continuous/default": "Continuous"}}
+    drawn = render(document, {"paths": data}, names=names)
+    assert [(trace.name, list(trace.y)) for trace in drawn.data] == [("Continuous", [7, 9]), ("Discrete", [2, 3])]
+
+    names["member"]["discrete/default"] = "Pulse"
+    renamed = render(document, {"paths": data}, names=names)
+    assert [(trace.name, list(trace.y)) for trace in renamed.data] == [("Continuous", [7, 9]), ("Pulse", [2, 3])]
+
+
+def test_stack_identity_axis_and_hover_print_labels_without_merging_values():
+    source_keys = ["members-" + digit * 64 for digit in ("a", "b", "c")]
+    data = stack_dataset_members([
+        (
+            SweepInputMember(f"run-{index}", {"source": SweepCoordinate(key)}),
+            Dataset.from_arrays({"y": Variable(np.array(index), ())}),
+        )
+        for index, key in enumerate(source_keys)
+    ])
+    figure = FigureDocument.model_validate({
+        "data": ["values"], "layout": [{"name": "plot", "row": 1, "col": 1}],
+        "layers": [{"name": "points", "role": "values", "panel": "plot", "mark": "points",
+                    "encode": {"x": "source", "y": "y"}}],
+    })
+    drawn = render(figure, {"values": data}, names={"source": dict.fromkeys(source_keys[:2], "Replicated")})
+    assert list(drawn.data[0].x) == source_keys
+    assert list(drawn.layout.xaxis.ticktext) == ["Replicated", "Replicated", ""]
+    assert [sample[0] for sample in drawn.data[0].customdata] == list(drawn.layout.xaxis.ticktext)
+    assert "%{customdata[0]}" in drawn.data[0].hovertemplate
 
 
 def test_trajectory_scales_preserve_spatial_samples_and_group_values():

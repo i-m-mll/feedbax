@@ -8,7 +8,7 @@ from itertools import product
 from math import prod
 
 from feedbax.contracts.dataset import FieldDescriptor
-from feedbax.contracts.operation import DatasetPort
+from feedbax.contracts.operation import DatasetPort, common_coordinate_value_labels, with_coordinate_value_labels
 from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputMember, sweep_value_identity_bytes
 from feedbax.contracts.request_refs import InputMember
 
@@ -64,7 +64,15 @@ def shared_member_fields(members: Sequence[MemberFields]) -> SharedFields:
         (is_coordinate, _, _), = groups
         destination = coordinates if is_coordinate else variables
         first = members[0].coordinates if is_coordinate else members[0].variables
-        destination[name] = first[name].model_copy(update={"label": label if len(labels) == 1 else None})
+        values = first[name].inline_values
+        if any(
+            (member.coordinates if is_coordinate else member.variables)[name].inline_values != values
+            for member in members[1:]
+        ):
+            values = None
+        destination[name] = first[name].model_copy(update={
+            "label": label if len(labels) == 1 else None, "inline_values": values,
+        })
     return SharedFields(variables, coordinates, omitted)
 
 
@@ -73,11 +81,17 @@ def shared_dataset_port(ports: Sequence[DatasetPort]) -> tuple[DatasetPort, dict
     if len(ports) == 1:
         return ports[0], {}
     common = shared_member_fields([MemberFields(port.variables, port.coordinates) for port in ports])
-    return DatasetPort(
+    port = DatasetPort(
         schema_ids=tuple(dict.fromkeys(schema for port in ports for schema in port.schema_ids)),
         variables=common.variables,
         coordinates=common.coordinates,
-    ), common.omitted
+    )
+    port = port.model_copy(update={"singleton_dimensions": tuple(
+        dim for dim in ports[0].singleton_dimensions
+        if dim in port.dimensions and all(dim in other.singleton_dimensions for other in ports[1:])
+    )})
+    labels = common_coordinate_value_labels(source.value_labels for source in ports)
+    return with_coordinate_value_labels(port, labels), common.omitted
 
 
 def _same(left: SweepCoordinate, right: SweepCoordinate) -> bool:
@@ -111,8 +125,11 @@ class StackLayout:
         return (label,) if self.values else (MEMBER,)
 
     def fields(self) -> dict[str, FieldDescriptor]:
-        """The coordinates the stack adds, by name, without their values."""
-        fields = {MEMBER: FieldDescriptor(dims=self.dims(MEMBER))}
+        """The coordinates the stack adds, including its known ordered member IDs."""
+        fields = {MEMBER: FieldDescriptor(
+            dims=self.dims(MEMBER), dtype="text", label="Member",
+            inline_values=tuple(member.key for member in self.members),
+        )}
         for label in (*self.varying, *self.constant):
             fields[label] = FieldDescriptor(dims=self.dims(label))
             if any(label in member.coordinates and member.coordinates[label].value is not None for member in self.members):

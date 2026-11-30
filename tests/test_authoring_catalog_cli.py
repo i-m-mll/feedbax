@@ -9,7 +9,7 @@ from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID
 def test_describe_selects_current_registry_and_document_family(capsys):
     assert main(["describe", "registry:operations"]) == 0
     operations = json.loads(capsys.readouterr().out)
-    assert {"feedbax.aligned_velocity", "feedbax.summarize_velocity"} <= {
+    assert {"feedbax.aligned_velocity", "feedbax.summarize"} <= {
         item["key"] for item in operations["entries"]
     }
     assert main(["describe", STORED_FIGURE_DOCUMENT_SCHEMA_ID]) == 0

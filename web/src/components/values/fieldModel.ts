@@ -1,3 +1,4 @@
+import type { PartDraft } from './partDrafts';
 import type {
   DrawCadence, ExpressionPartSite, FieldKind, FieldKindEdit, FieldNameEdit, FieldTextEdit, FieldValue, StudioFieldFunction, JsonValue, Level, NodePath, StudioFieldName,
   StudioAddClassMember, StudioRemoveClassMember, StudioValueStructure, TextSpan, ValueType,
@@ -6,12 +7,12 @@ import type { EvaluateOrigin } from '@/components/activity/studioVocabulary';
 import type { HelpId } from '@/help/studioHelp';
 
 /**
- * What a field holds, which decides its widget. A vector, list or group is drawn through its parts. A class is a group
+ * What a field holds, which decides its widget. A `choices` field holds several of its options, in their order. A vector, list or group is drawn through its parts. A class is a group
  * whose value is one of several classes: `value` is the chosen class's option value and the parts are its parameters.
  */
 export type FieldType =
   | { readonly kind: 'number' | 'integer' | 'string' | 'readOnly' | 'vector' | 'list' | 'group' }
-  | { readonly kind: 'choice' | 'class'; readonly options: readonly FieldOption[] }
+  | { readonly kind: 'choice' | 'choices' | 'class'; readonly options: readonly FieldOption[] }
   | { readonly kind: 'boolean' };
 
 export interface FieldOption {
@@ -124,6 +125,8 @@ export interface FieldModel {
   readonly parameter?: string;
   /** The value's parts: a vector's components side by side; otherwise indented rows under the field (a group's members, a rule's first, last and count). */
   readonly parts?: readonly FieldModel[];
+  /** The field while it holds a part draft, for a field whose value or parts follow its draft. */
+  readonly asDrafted?: (draft: PartDraft) => FieldModel;
   /** The sweep may be turned into its listed values. */
   readonly canList?: boolean;
   /** The value in the other time unit under the Model's Step, as `30 st` beside `0.3 s`. */

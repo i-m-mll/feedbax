@@ -99,7 +99,7 @@ def test_a_key_held_by_two_unrelated_documents_is_a_diagnostic(studio):
     copy = _command(client, {"kind": "duplicate", "family": "documents", "member": "velocity-analysis"})["member"]
     payload = folders.read_plan(PROJECT, revision=None).plan.variant_projects["default"].documents[copy].payload
     assert set(payload["operations"]) == {"align-2", "summarize-2"}
-    assert payload["operations"]["summarize-2"]["inputs"]["velocity"]["element"] == "align-2"
+    assert payload["operations"]["summarize-2"]["inputs"]["dataset"]["element"] == "align-2"
     assert set(payload["views"]) == {"profile-2"}
     _plan(folders)
 

@@ -6,11 +6,20 @@ from pydantic import Field
 
 from feedbax.analysis.operations import DatasetOutput, operation
 from feedbax.builtins.operations import (
-    _STATES, _SUMMARY, _VELOCITY, AlignedVelocityParameters, VelocitySummaryParameters, aligned_velocity,
-    summarize_velocity,
+    _STATES, _VELOCITY, AlignedVelocityParameters, aligned_velocity,
 )
-from feedbax.contracts.operation import DatasetInputPort, WholeDimensions
+from feedbax.builtins.summary_operations import SummaryParameters, _summary_port, summarize
+from feedbax.contracts.operation import DatasetInputPort, DatasetPort, WholeDimensions
 from feedbax.dataset import Dataset
+
+
+class TrialSummaryParameters(SummaryParameters):
+    variable: str = "parallel_velocity"
+    over: tuple[str, ...] = ("trial",)
+
+
+_SUMMARY = _summary_port({"dataset": _VELOCITY}, TrialSummaryParameters(ddof=0))
+assert isinstance(_SUMMARY, DatasetPort)
 
 
 class WholeParameters(AlignedVelocityParameters):
@@ -36,27 +45,27 @@ def align_over(
     return aligned_velocity(states, AlignedVelocityParameters.model_validate(params.model_dump(exclude={"whole"})))
 
 
-@operation(settings=VelocitySummaryParameters, label="Summarize each")
+@operation(settings=TrialSummaryParameters, label="Summarize each")
 def summarize_each(
-    velocity: Annotated[Dataset, DatasetInputPort(label="Velocity", **_VELOCITY.model_dump(), takes="one")],
-    params: VelocitySummaryParameters,
+    dataset: Annotated[Dataset, DatasetInputPort(label="Velocity", **_VELOCITY.model_dump(), takes="one")],
+    params: TrialSummaryParameters,
 ) -> Annotated[Dataset, DatasetOutput("summary", _SUMMARY, label="Velocity summary")]:
-    return summarize_velocity(velocity, params)
+    return summarize(dataset, params)
 
 
-@operation(settings=VelocitySummaryParameters, label="Pair")
+@operation(settings=TrialSummaryParameters, label="Pair")
 def pair(
     left: Annotated[Dataset, _STATES.model_copy(update={"label": "Left", "selected_variables": {}})],
     right: Annotated[Dataset, DatasetInputPort(label="Right", **_VELOCITY.model_dump())],
-    params: VelocitySummaryParameters,
+    params: TrialSummaryParameters,
 ) -> Annotated[Dataset, DatasetOutput("summary", _SUMMARY, label="Velocity summary")]:
-    return summarize_velocity(right, params)
+    return summarize(right, params)
 
 
-@operation(settings=VelocitySummaryParameters, label="Pair by left")
+@operation(settings=TrialSummaryParameters, label="Pair by left")
 def pair_left(
     left: Annotated[Dataset, _STATES.model_copy(update={"label": "Left", "selected_variables": {}})],
     right: Annotated[Dataset, DatasetInputPort(label="Right", **_VELOCITY.model_dump())],
-    params: VelocitySummaryParameters,
+    params: TrialSummaryParameters,
 ) -> Annotated[Dataset, DatasetOutput("summary", _SUMMARY, label="Velocity summary", carries="left")]:
-    return summarize_velocity(right, params)
+    return summarize(right, params)

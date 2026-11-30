@@ -72,15 +72,16 @@ def test_rewritten_evaluate_defaults_keep_its_request_identity(tmp_path):
 @pytest.mark.usefixtures("reaching_python_task")
 def test_analysis_operation_and_python_task_use_the_installed_models():
     operation = {
-        "operation": "feedbax.summarize_velocity",
+        "operation": "feedbax.summarize",
         "label": "Velocity",
-        "inputs": {"states": {"input": "states"}},
+        "inputs": {"dataset": {"input": "states"}},
     }
-    default_params = {"variable": "parallel_velocity", "bounds_scale": 1, "ddof": 0}
+    parameters = {"variable": "parallel_velocity", "over": ["trial"], "ddof": 0}
+    default_params = parameters | {"bounds_scale": 1, "by": []}
     explicit = _document(ANALYSIS_SCHEMA, {"operations": {"summary": operation | {"params": default_params}}})
-    implicit = _document(ANALYSIS_SCHEMA, {"operations": {"summary": operation | {"params": {"ddof": 0}}}})
+    implicit = _document(ANALYSIS_SCHEMA, {"operations": {"summary": operation | {"params": parameters}}})
     assert write_project_file(explicit) == write_project_file(implicit)
-    assert json.loads(write_project_file(explicit))["payload"]["operations"]["summary"]["params"] == {"ddof": 0}
+    assert json.loads(write_project_file(explicit))["payload"]["operations"]["summary"]["params"] == parameters
 
     incomplete = _document(ANALYSIS_SCHEMA, {
         "operations": {"summary": operation | {"params": {"bounds_scale": 1}}},

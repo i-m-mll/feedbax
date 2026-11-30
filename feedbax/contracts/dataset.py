@@ -11,12 +11,16 @@ from pydantic import (
     ConfigDict,
     Field,
     JsonValue,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
     StrictStr,
     field_validator,
     model_validator,
 )
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
+from feedbax.contracts.expression_values import SignalSpace
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes, validate_canonical_json_v2
 from feedbax.contracts.request_refs import ContentRef, ReferenceValue, Sha256
@@ -25,6 +29,9 @@ from feedbax.contracts.strict_json import strict_json_loads
 
 DATASET_MEDIA_TYPE = "application/vnd.safetensors"
 REPLICATE_DIM = "replicate"
+
+type CoordinateScalar = StrictStr | StrictInt | StrictFloat | StrictBool | None
+"""A scalar member of a dataset coordinate."""
 
 
 def _valid_name(value: str) -> str:
@@ -57,6 +64,7 @@ class FieldDescriptor(StrictModel):
     quantity: StrictStr | None = None
     label: StrictStr | None = None
     frame: StrictStr | None = None
+    space: SignalSpace | None = Field(default=None, exclude_if=lambda value: value is None)
     trial_time: TrialFigureTime | None = None
     inline_values: tuple[JsonValue, ...] | None = None
 
@@ -80,7 +88,7 @@ def replicate_axis_index(dims: tuple[str, ...], after: str | None) -> int:
 
 
 def replica_coordinate(ids: tuple[str, ...] | None = None) -> FieldDescriptor:
-    return FieldDescriptor(dims=(REPLICATE_DIM,), inline_values=ids)
+    return FieldDescriptor(dims=(REPLICATE_DIM,), dtype="text", label="Replicate", inline_values=ids)
 
 
 class DatasetDescriptor(StrictModel):

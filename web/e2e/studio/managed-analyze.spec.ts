@@ -6,7 +6,7 @@ import {
 } from '../../src/generated/studioContracts';
 import { appendManagedFiles, enter, mapStep, runProjectFixture, mapCard } from './fixtures/canonicalTrain';
 import { pick, popupListbox } from './fixtures/controls';
-import { chooseStepKind } from './fixtures/studioKeyboard';
+import { chooseStepKind, tabTo } from './fixtures/studioKeyboard';
 import { managedAnalyzeSpeedLibrary } from './fixtures/seeds/managedAnalyze';
 import { payloadOf } from './fixtures/stored';
 
@@ -178,61 +178,62 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@rou
   await edit(() => page.keyboard.press('Enter'));
   await expect(search).toHaveValue('velocity');
   await expect(item('Aligned velocity')).toBeFocused();
-  await page.keyboard.press('ArrowDown');
-  await expect(item('Peak velocity summary')).toBeFocused();
-  await page.keyboard.press('ArrowDown');
-  await expect(item('Trial summary')).toBeFocused();
+  await search.fill('summarize');
+  await tabTo(page, item('Summarize'));
   await edit(() => page.keyboard.press('Enter'));
-  await expect(item('Trial summary')).toBeFocused();
+  await expect(item('Summarize')).toBeFocused();
   await analysis.getByRole('group', { name: 'Select Aligned velocity', exact: true }).click();
   // A new operation's unset choice reads empty, not as a mixed selection.
   await expect(inspector.getByRole('combobox', { name: 'Position', exact: true })).toHaveText('');
   page.off('request', countReview);
   expect(reviews).toEqual(['edit', 'edit']);
+  const role = (name: string) => inspector.getByRole('combobox', { name, exact: true });
+  // The settings offer the variables of the states the element reads, so the states come first.
+  await edit(() => pick(role('States'), 'Baseline'));
   for (const [field, label] of [
     ['Position', / · effector position$/], ['Velocity', / · effector velocity$/], ['Target', /^target.pos$/i],
   ] as const) {
-    const select = inspector.getByRole('combobox', { name: field, exact: true });
-    await edit(() => pick(select, label));
+    await edit(() => pick(role(field), label));
   }
-  const role = (name: string) => inspector.getByRole('combobox', { name, exact: true });
-  await edit(() => pick(role('States'), 'Baseline'));
 
-  await analysis.getByRole('group', { name: 'Select Trial summary', exact: true }).click();
+  await analysis.getByRole('group', { name: 'Select Summarize', exact: true }).click();
+  await edit(() => pick(role('Dataset'), 'Aligned velocity · Aligned velocity'));
+  await edit(() => pick(role('Variable'), 'Parallel velocity'));
+  await edit(() => pick(role('Add Over'), 'Trial'));
   await edit(() => enter(inspector.getByRole('textbox', { name: 'Bounds Scale', exact: true }), '1.5'));
   await edit(() => enter(inspector.getByRole('textbox', { name: 'Ddof', exact: true }), '0'));
-  // A role offers only the sources that fit it: the saved states are no velocity a summary reads.
-  await role('Aligned velocity').click();
-  await expect(popupListbox(page).getByRole('option', { name: 'Aligned velocity · Aligned velocity', exact: true })).toBeVisible();
-  await expect(popupListbox(page).getByRole('option', { name: 'Baseline', exact: true })).toHaveCount(0);
-  await page.keyboard.press('Escape');
-  await edit(() => pick(role('Aligned velocity'), 'Aligned velocity · Aligned velocity'));
 
+  await search.fill('velocity');
   const pane = analysis.locator('.react-flow__pane');
   await analysis.getByRole('button', { name: 'Zoom Out', exact: true }).click();
   const [paneBox, summaryBox] = await Promise.all([
-    pane.boundingBox(), analysis.getByRole('group', { name: 'Select Trial summary', exact: true }).boundingBox(),
+    pane.boundingBox(), analysis.getByRole('group', { name: 'Select Summarize', exact: true }).boundingBox(),
   ]);
   await edit(() => item('Velocity Summary').dragTo(pane, { targetPosition: {
     x: summaryBox!.x - paneBox!.x + summaryBox!.width + 100, y: summaryBox!.y - paneBox!.y,
   } }));
   await analysis.getByRole('group', { name: 'Select Velocity Summary', exact: true }).click();
-  const wired = await edit(() => pick(role('Data'), 'Trial summary · Velocity summary'));
+  // A role offers only the sources that fit it: the saved states are no summary the figure draws.
+  await role('Data').click();
+  await expect(popupListbox(page).getByRole('option', { name: 'Summarize · Summary', exact: true })).toBeVisible();
+  await expect(popupListbox(page).getByRole('option', { name: 'Baseline', exact: true })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  const wired = await edit(() => pick(role('Data'), 'Summarize · Summary'));
   await expect(analysis.locator('.react-flow__edge')).toHaveCount(3);
   const original = await plan(wired.revision);
   const requests = (projection: typeof original) => Object.fromEntries(
     projection.analysis_elements!.filter(({ key }) => key.step === 'analyze')
       .map(({ name, requests: [{ request_id }] }) => [name, request_id]),
   );
-  expect(Object.keys(requests(original)).sort()).toEqual(['aligned-velocity', 'trial-summary', 'velocity-summary']);
+  expect(Object.keys(requests(original)).sort()).toEqual(['aligned-velocity', 'summarize', 'velocity-summary']);
   expect(original.problems.filter(({ step }) => step === 'analyze')).toEqual([]);
   expect(original.edges).toContainEqual(expect.objectContaining({ from_key: upstream.key, to_key: expect.objectContaining({ step: 'analyze' }) }));
 
-  await analysis.getByRole('group', { name: 'Select Trial summary', exact: true }).click();
+  await analysis.getByRole('group', { name: 'Select Summarize', exact: true }).click();
   const revised = await edit(() => enter(inspector.getByRole('textbox', { name: 'Bounds Scale', exact: true }), '2'));
   const changed = requests(await plan(revised.revision));
   expect(changed['aligned-velocity']).toBe(requests(original)['aligned-velocity']);
-  expect(changed['trial-summary']).not.toBe(requests(original)['trial-summary']);
+  expect(changed.summarize).not.toBe(requests(original).summarize);
   expect(changed['velocity-summary']).not.toBe(requests(original)['velocity-summary']);
   await analysis.focus();
   const undone = await edit(() => page.keyboard.press('Meta+Z'));
@@ -251,11 +252,12 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@rou
   // Catches marks that are added in the inspector but not saved, drawn, or redrawn after a reopen.
   await tab(page, 'Analysis').click();
   await search.fill('peak');
-  await item('Peak velocity summary').click();
+  await item('Peak').click();
   await edit(() => page.keyboard.press('Enter'));
-  await analysis.getByRole('group', { name: 'Select Peak velocity summary', exact: true }).click();
-  await edit(() => enter(inspector.getByRole('textbox', { name: 'Ddof', exact: true }), '0'));
-  await edit(() => pick(role('Aligned velocity'), 'Aligned velocity · Aligned velocity'));
+  await analysis.getByRole('group', { name: 'Select Peak', exact: true }).click();
+  await edit(() => pick(role('Dataset'), 'Aligned velocity · Aligned velocity'));
+  await edit(() => pick(role('Variable'), 'Parallel velocity'));
+  await edit(() => pick(role('Over'), 'Time'));
   await tab(page, 'Figures').click();
   await figures.getByRole('button', { name: 'Velocity Summary', exact: true }).click();
   const addMark = async (name: string) => {
@@ -263,14 +265,14 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@rou
     await edit(() => page.getByRole('menuitem', { name, exact: true }).click());
   };
   await addMark('Data');
-  await edit(() => pick(role('Data 2'), 'Peak velocity summary · Peak velocity summary'));
+  await edit(() => pick(role('Data 2'), 'Peak · Peak'));
   await addMark('Points');
   await edit(() => pick(inspector.getByRole('region', { name: 'Data field', exact: true }).getByRole('combobox'), 'Data 2'));
-  await edit(() => pick(role('X'), 'peak_time'));
-  // A new points layer reads what the figure's band reads; the peak summary names its fields the same.
-  for (const [field, value] of [['Y', 'mean'], ['Lower', 'lower'], ['Upper', 'upper']] as const) {
-    await expect(role(field)).toHaveText(value);
-  }
+  await edit(() => pick(role('X'), 'peak_at'));
+  await edit(() => pick(role('Y'), 'peak'));
+  // A new points layer takes the band's bounds, which a peak has none of.
+  await expect(role('Lower')).toHaveText('lower');
+  await edit(() => pick(role('Lower'), 'None'));
   await addMark('Rule');
   await edit(() => enter(inspector.getByRole('textbox', { name: 'At', exact: true }), '0.05'));
   await addMark('Span');
@@ -278,7 +280,7 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@rou
   const marked = await edit(() => enter(inspector.getByRole('textbox', { name: 'End', exact: true }), '0.3'));
   expect(Object.values(summary(marked).layers)).toMatchObject([
     { mark: 'band' },
-    { mark: 'points', encode: { x: 'peak_time', y: 'mean' } },
+    { mark: 'points', encode: { x: 'peak_at', y: 'peak' } },
     { mark: 'rule', encode: { at: 0.05 } },
     { mark: 'span', encode: { start: 0.1, end: 0.3 } },
   ]);

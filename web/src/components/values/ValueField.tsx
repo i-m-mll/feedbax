@@ -1,7 +1,8 @@
 import clsx from 'clsx';
-import { ArrowRightToLine, Dices, Hourglass, Layers, Link, Sigma, Spline } from 'lucide-react';
+import { ArrowRightToLine, Dices, Hourglass, Layers, Link, Sigma, Spline, X } from 'lucide-react';
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
+import type { JsonValue } from '@/generated/studioContracts';
 import { appTip } from '@window-shell/browser/tooltip';
 import {
   studioAccessibleName, studioFieldKindLabel, studioFieldLabel, studioFormat, studioName,
@@ -159,7 +160,9 @@ export function ValueField({ model, form = 'row' }: { model: FieldModel; form?: 
   return model.anchor ? <div data-field={model.anchor} className="contents">{field}</div> : field;
 }
 
-function Field({ model, form }: { model: FieldModel; form: ValueFieldForm }) {
+function Field({ model: stored, form }: { model: FieldModel; form: ValueFieldForm }) {
+  const drafted = usePartDraft(stored.id);
+  const model = drafted && stored.asDrafted ? { ...stored.asDrafted(drafted), help: stored.help } : stored;
   const { label, type } = model;
   const id = useId();
   const labelId = useId();
@@ -206,6 +209,29 @@ function Field({ model, form }: { model: FieldModel; form: ValueFieldForm }) {
           items={type.options.map((option, position) => ({ value: String(position), label: option.label, help: option.help }))}
           onValueChange={(position) => void submit({ kind: 'set', value: type.options[Number(position)].value })} />;
       }
+      case 'choices': {
+        // Held in the order they were chosen, which the setting keeps; a new choice is appended.
+        const held = Array.isArray(value) ? value : [];
+        const key = (item: JsonValue | undefined) => JSON.stringify(item);
+        const heldKeys = new Set(held.map(key));
+        const labelOf = (item: JsonValue) => type.options.find((option) => key(option.value) === key(item))?.label ?? studioName('absent');
+        const offered = type.options.filter((option) => !heldKeys.has(key(option.value)));
+        return <div role="group" aria-labelledby={labelId} aria-describedby={describedBy} className="value-field-choices grid min-w-0 gap-0.5">
+          {held.length > 0 && <ol className="grid min-w-0 gap-0.5">
+            {held.map((item, index) => <li key={key(item)} className="flex min-w-0 items-center gap-1.5">
+              <span className="w-4 shrink-0 text-right tabular-nums text-shell-muted">{index + 1}</span>
+              <span className="min-w-0 flex-1 truncate">{labelOf(item)}</span>
+              {!readOnly && <IconButton variant="ghost" size="mark" label={studioAccessibleName('remove', labelOf(item))}
+                icon={<X aria-hidden="true" />}
+                onClick={() => void submit({ kind: 'set', value: held.filter((other) => key(other) !== key(item)) })} />}
+            </li>)}
+          </ol>}
+          {!readOnly && offered.length > 0 && <Select aria-label={studioAccessibleName('add', label)} className="w-full"
+            value={null} placeholder={studioName('add')} trailing={marks}
+            items={offered.map((option, position) => ({ value: String(position), label: option.label, help: option.help }))}
+            onValueChange={(position) => void submit({ kind: 'set', value: [...held, offered[Number(position)].value] })} />}
+        </div>;
+      }
       case 'class':
         return <ClassPicker model={model} labelId={labelId} inline={boxed} readOnly={readOnly} submit={submit}
           chooseKind={chooseKind} mark={boxed ? undefined : marks} describedBy={describedBy} />;
@@ -223,7 +249,6 @@ function Field({ model, form }: { model: FieldModel; form: ValueFieldForm }) {
   })();
 
   const textual = textualKind(type.kind);
-  const drafted = usePartDraft(model.id);
   const valueParts = textual && model.kind !== 'sweep' ? partsOf(model, drafted) : undefined;
   if (form === 'cell') {
     return <div className="value-field value-field-cell grid min-w-0 gap-0.5 tabular-nums" role="group"
@@ -270,7 +295,7 @@ const optionIndex = (options: readonly FieldOption[], value: unknown) =>
   options.findIndex((option) => JSON.stringify(option.value) === JSON.stringify(value));
 
 const textualKind = (kind: FieldModel['type']['kind']) =>
-  !['boolean', 'choice', 'class', 'vector', 'group', 'list'].includes(kind);
+  !['boolean', 'choice', 'choices', 'class', 'vector', 'group', 'list'].includes(kind);
 
 /**
  * The parts of the field's value, or of its unfilled draft: a Draw's, a list item's (a root that reads a list), a
@@ -428,7 +453,8 @@ function ValueText({ model, id, readOnly, describedBy, invalid, term, submit, cl
   const untilDraft = drafted?.kind === 'until' ? drafted.text : undefined;
   const drafting = draft ?? untilDraft;
   const text = drafting ?? model.text ?? '';
-  const shownKind = pending ?? drafted?.kind ?? model.kind;
+  // A coordinate value's held coordinate is a group's draft, not a kind of this text.
+  const shownKind = pending ?? (drafted?.kind === 'member' ? undefined : drafted?.kind) ?? model.kind;
   function edit(next: string) {
     if (untilDraft !== undefined) setPartDraft(model.id, { kind: 'until', text: next });
     else setDraft(next);

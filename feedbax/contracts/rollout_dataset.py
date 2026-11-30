@@ -2,14 +2,18 @@
 
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Literal
+from dataclasses import dataclass
 
 from feedbax.contracts.dataset import FieldDType, FieldDescriptor, TrialFigureTime
-from feedbax.contracts.expression_values import LENGTH, ScopedValue, ValueBase, ValueType
-from feedbax.contracts.operation import DatasetPort
+from feedbax.contracts.expression_units import canonical_unit
+from feedbax.contracts.expression_values import LENGTH, Level, ScopedValue, ValueBase, ValueType
+from feedbax.contracts.operation import DatasetPort, with_coordinate_value_labels
+from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_refs import BestRank, ContentRef, ProductRef, UpdateSeriesMember, is_synthesized_model_product
-from feedbax.contracts.retained_state import RetainedStateField
+from feedbax.contracts.model_values import SignalLeafPath
+from feedbax.contracts.retained_state import RetainedStateField, sampled_quantity
 from feedbax.contracts.semantic_values import semantic_key
-from feedbax.contracts.task_document import Signal
+from feedbax.contracts.task_document import Signal, TaskDocument
 
 
 type UpdateAxis = Literal["checkpoint", "update"]
@@ -40,23 +44,102 @@ def rollout_signal_field(
     return key, FieldDescriptor(dims=(*axes, *components), dtype=_SIGNAL_DTYPES[type_.base])
 
 
+@dataclass(frozen=True)
+class RolloutModelOutput:
+    """The resolved root output leaf that Evaluate may sample and publish."""
+
+    address: str
+    port: str
+    path: SignalLeafPath
+    type: ValueType
+    units: str | None
+    reset_readable: bool
+    projected: bool
+
+    @property
+    def key(self) -> str:
+        return semantic_key("model", "output", (), self.address)
+
+    def descriptor(self, leading: tuple[str, ...], *, label: str | None = None) -> FieldDescriptor:
+        spatial = self.type.space is not None
+        axes = ("xy",) if spatial and self.type.shape == (2,) else tuple(
+            f"{self.key}:axis{index}" for index in range(len(self.type.shape))
+        )
+        return FieldDescriptor(
+            dims=(*leading, "trial", "state_time" if self.reset_readable else "transition", *axes),
+            dtype=_SIGNAL_DTYPES[self.type.base], units=self.units, label=label,
+            quantity=sampled_quantity(self.units, self.type.space), space=self.type.space,
+            frame="world" if spatial else None,
+        )
+
+
 def rollout_coordinates(update_axis: UpdateAxis | None) -> dict[str, FieldDescriptor]:
     time = TrialFigureTime()
-    coordinates = {} if update_axis is None else {update_axis: FieldDescriptor(dims=(update_axis,), dtype="int")}
+    coordinates = {} if update_axis is None else {
+        update_axis: FieldDescriptor(dims=(update_axis,), dtype="int", label=update_axis.capitalize()),
+    }
     return {
         **coordinates,
-        "condition": FieldDescriptor(dims=("condition",), dtype="text"),
-        "trial": FieldDescriptor(dims=("trial",), dtype="text"),
-        "state_time": FieldDescriptor(dims=("state_time",), dtype="float", units="s", trial_time=time),
-        "transition_start": FieldDescriptor(dims=("transition",), dtype="float", units="s", trial_time=time),
-        "transition_end": FieldDescriptor(dims=("transition",), dtype="float", units="s", trial_time=time),
+        "condition": FieldDescriptor(dims=("condition",), dtype="text", label="Condition"),
+        "trial": FieldDescriptor(dims=("trial",), dtype="text", label="Trial"),
+        "state_time": FieldDescriptor(dims=("state_time",), dtype="float", units="s", label="Time", trial_time=time),
+        "transition_start": FieldDescriptor(
+            dims=("transition",), dtype="float", units="s", label="Transition start", trial_time=time,
+        ),
+        "transition_end": FieldDescriptor(
+            dims=("transition",), dtype="float", units="s", label="Transition end", trial_time=time,
+        ),
     }
+
+
+def trial_variable_fields(
+    variables: Iterable[ScopedValue], dims: tuple[str, ...], *,
+    task: TaskDocument | None = None, labels: Mapping[str, str] | None = None,
+) -> dict[str, FieldDescriptor]:
+    """Describe scalar variables that a Task chooses separately for each trial."""
+    listed = task.validation_set_axes if task is not None else ()
+    assigned = task.validation_trials[0].variables if task is not None else {}
+    return {
+        variable.id: FieldDescriptor(
+            dims=dims,
+            dtype="text" if variable.id in listed else _SIGNAL_DTYPES[variable.type.base],
+            units=None if variable.id in listed else canonical_unit(variable.type.dimensions),
+            label=labels.get(variable.id, variable.name) if labels is not None else None,
+        )
+        for variable in variables
+        if variable.level < Level.STEP and not variable.type.shape and variable.list_count is None
+        and (variable.level == Level.TRIAL or variable.id in assigned or variable.id in listed)
+    }
+
+
+def trial_variable_key(variable_id: str) -> str:
+    return pointer(("v1", "task", "variable", variable_id))
+
+
+def listed_set_entry_key(axis: str) -> str:
+    return pointer(("v1", "task", "variable", axis, "entry"))
+
+
+def listed_set_family_key(axis: str, variable: str) -> str:
+    return pointer(("v1", "task", "variable", axis, "family", variable))
+
+
+def is_listed_set_family_key(key: str) -> bool:
+    from feedbax.contracts.studio_place import path_parts
+
+    parts = path_parts(key)
+    return len(parts) == 6 and parts[:3] == ("v1", "task", "variable") and parts[4] == "family"
 
 
 def rollout_dataset_port(
     signals: Iterable[ScopedValue | Signal], schema: str, update_axis: UpdateAxis | None,
     *, model_states: Sequence[RetainedStateField] = (), replicate: FieldDescriptor | None = None,
     signal_labels: Mapping[str, str | None] | None = None,
+    model_outputs: Sequence[RolloutModelOutput] = (),
+    output_labels: Mapping[str, str] | None = None,
+    trial_variables: Mapping[str, FieldDescriptor] | None = None,
+    trial_ids: tuple[str, ...] | None = None,
+    value_labels: Mapping[str, Mapping[str, str]] | None = None,
 ) -> DatasetPort:
     leading = rollout_leading(update_axis)
     fields = {}
@@ -64,11 +147,30 @@ def rollout_dataset_port(
         key, descriptor = rollout_signal_field(signal.id, signal.type, leading)
         label = signal_labels.get(signal.id, signal.name) if signal_labels is not None else signal.name
         fields[key] = descriptor.model_copy(update={"label": label})
-    fields.update({state.key: state.descriptor((*leading, "trial")) for state in model_states})
+    fields.update({
+        state.key: state.descriptor((*leading, "trial")).model_copy(update={"dtype": state.dtype})
+        for state in model_states
+    })
+    if model_outputs:
+        assert output_labels is not None
+        fields.update({
+            output.key: output.descriptor(
+                leading, label=".".join((output_labels.get(output.port, output.port), *map(str, output.path))),
+            )
+            for output in model_outputs
+        })
     coordinates = rollout_coordinates(update_axis) | {
-        axis: FieldDescriptor(dims=(axis,)) for state in model_states for axis in state.axes
+        axis: FieldDescriptor(dims=(axis,), dtype="int") for state in model_states for axis in state.axes if axis != "xy"
     }
     if any("xy" in field.dims for field in fields.values()):
         coordinates["xy"] = XY
-    port = DatasetPort(schema_ids=(schema,), variables=fields, coordinates=coordinates)
+    if trial_ids is not None:
+        coordinates["trial"] = coordinates["trial"].model_copy(update={"inline_values": trial_ids})
+    if trial_variables:
+        coordinates.update(trial_variables)
+    port = DatasetPort(
+        schema_ids=(schema,), variables=fields, coordinates=coordinates, singleton_dimensions=("condition",),
+    )
+    if value_labels:
+        port = with_coordinate_value_labels(port, value_labels)
     return port.with_replicate_axis(replicate, after=update_axis) if replicate is not None else port

@@ -56,7 +56,7 @@ test('moves Analysis cards and draws wires by dragging', { tag: '@slow' }, async
 
   const wired = page.waitForResponse((response) => response.request().method() === 'PATCH' && new URL(response.url()).pathname === path);
   const from = await centre(analysis.locator('.react-flow__handle.source[data-nodeid="align"][data-handleid="velocity"]'));
-  const to = role('again', 'velocity');
+  const to = role('again', 'dataset');
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();
   await page.mouse.move(from.x + 30, from.y + 10, { steps: 5 });

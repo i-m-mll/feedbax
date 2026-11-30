@@ -79,8 +79,8 @@ def test_a_narrowed_parameter_edit_makes_a_based_document_for_the_lit_step():
     assert reports["other-report"].inputs["velocity_summary"].element == ElementKey(_TWO, "profile")
     assert reports["report"].request_id != reports["other-report"].request_id
 
-    added = {"label": "Operation", "operation": "feedbax.summarize_velocity", "params": {"ddof": 0, "bounds_scale": 1.0},
-             "inputs": {"velocity": {"element": "align", "product": "velocity"}}}
+    added = {"label": "Operation", "operation": "feedbax.summarize", "params": {"variable": "parallel_velocity", "over": ["trial"], "ddof": 0},
+             "inputs": {"dataset": {"element": "align", "product": "velocity"}}}
     grown, stored = _store(
         edited, _TWO, "velocity-analysis", _edit("/operations/extra", added), {"analyze", "other"}, operations,
     )
@@ -115,6 +115,7 @@ def test_removing_an_operation_unbinds_its_readers_and_a_foreign_step_is_refused
 def test_a_swept_analyze_step_takes_an_edit_of_its_document():
     operations = _operations()
     project = _shared()
+    project.documents["velocity-analysis"].payload["operations"]["summarize"]["params"]["bounds_scale"] = 0.5
     project.steps["analyze"] = Step.model_validate(
         project.steps["analyze"].model_dump(mode="json", exclude_unset=True) | {"sweep": {"axes": {"scale": {"values": {
             name: {"patches": {"operations.summarize.params.bounds_scale": {"value": value}}}

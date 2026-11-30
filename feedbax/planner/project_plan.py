@@ -23,14 +23,14 @@ from feedbax.contracts._request_codec import same_typed_value
 from feedbax.contracts.analysis_document import AnalysisInputs, AnalyzeDatasetInput, AnalyzeInput, AnalyzeModelInput, AnalyzeTaskInput
 from feedbax.contracts.base import diagnostic_detail, sha256_bytes, validation_failures
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.dataset import replica_coordinate
+from feedbax.contracts.dataset import FieldDescriptor, replica_coordinate
 from feedbax.contracts.expression_values import (
     Level, NameValue, Problem, ProblemCode, ScopedValue, TextSpan, UnresolvedValue, ValueBase,
 )
 from feedbax.contracts.figure_document import PLOTLY_FIGURE_ROLE, FigureDocument, PlotlyFigurePort
 from feedbax.contracts.intent_diff import first_request_change
 from feedbax.contracts.graph import GraphSpec
-from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE, ImportedModelSource
+from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE, LOADED_MODEL_SCHEMA_ID, ImportedModelSource
 from feedbax.contracts.model_address import AttachmentElement, ComponentElement, FieldElement, ModelAddress
 from feedbax.contracts.model_attachment import MODEL_ATTACHMENTS, MODEL_DIFFERENCE_BATCHES, ModelDifference, SetField
 from feedbax.contracts.matrix_core import apply_stored_patch_in_place, apply_value_patch_in_place
@@ -38,7 +38,9 @@ from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
 from feedbax.contracts.stored_regions import StoredRegionResolver
-from feedbax.contracts.model_input import DocumentInput, InitialModelSource, authored_document_input, encode_document_input
+from feedbax.contracts.model_input import (
+    DocumentInput, InitialModelSource, authored_document_input, decode_document_input, encode_document_input,
+)
 from feedbax.contracts.member_family import (
     FamilyProblem, StoredFamilyMember, family_coordinate_names, family_reason, member_selections,
 )
@@ -46,7 +48,7 @@ from feedbax.contracts.objective_document import (
     STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID, ObjectiveDocument, StoredObjectiveDocument, objective_weight_title,
 )
 from feedbax.contracts.model_values import model_owner_problem
-from feedbax.contracts.operation import DatasetPort
+from feedbax.contracts.operation import DatasetPort, ModelSelector
 from feedbax.contracts.studio_authoring import InputProducer, InputRole
 from feedbax.contracts.studio_place import StudioTaskStart, authored_task_link_path, path_parts, task_start, variation_targets
 from feedbax.contracts.project import (
@@ -112,7 +114,7 @@ from feedbax.contracts.rollout import (
 )
 from feedbax.contracts.retained_state import RetainedStateField
 from feedbax.contracts.member_stack import shared_dataset_port
-from feedbax.contracts.rollout_dataset import rollout_dataset_port, rollout_update_axis
+from feedbax.contracts.rollout_dataset import rollout_dataset_port, rollout_leading, rollout_update_axis
 from feedbax.contracts.project_sweep import (
     CHECKPOINT_RULE_TARGET,
     CheckpointRuleAxis,
@@ -173,7 +175,7 @@ from feedbax.contracts.request_specs import (
     RenderRequestSpec,
     SynthesisRequestSpec,
     TrainContinuation,
-    ReportFigureAxisNames,
+    ReportPrintedNames,
     ReportRequestSpec,
     TrialDocuments,
 )
@@ -185,15 +187,19 @@ from feedbax.contracts.task_document import (
 )
 from feedbax.contracts.training import TrialSlotsInvalid, UnplacedTrialDocuments, lower_stored_trial_documents
 from feedbax.contracts.train_settings import normalize_train_method, setting_field_title, settings_error_path
-from feedbax.planner.trial_names import TrialNameParts, numbered_trial_parts, trial_name_parts
+from feedbax.planner.trial_names import (
+    TrialNameParts, TrialValueNames, listed_set_axis_labels, numbered_trial_parts, trial_coordinate_value_names,
+    trial_name_parts,
+)
 
 if TYPE_CHECKING:
     from feedbax.contracts.dataset_readers import DatasetInputNames
     from feedbax.execution.trial_resolution import TrialPair
     from feedbax.compiler.model_attachment import LoweredEvaluateAttachments
     from feedbax.compiler.set_fields import SetFieldProblem
+    from feedbax.tasks.document import TrialSource
     from feedbax.execution.trial_resolution import ResolvedTrialExecution
-    from feedbax.analysis.operations import OperationRegistry
+    from feedbax.analysis.operations import OperationRegistry, RegisteredOperation
     from feedbax.contracts.effective_success import TerminalTrainSubject
     from feedbax.contracts.request_specs import RequestSpec, TrialDocuments
     from feedbax.contracts.trial_bindings import TrainingInputDriver
@@ -340,6 +346,7 @@ class PlannedInput:
     """What the member's step-valued labels name. The request identifies each by content (`_identified`)."""
     model_replicas: tuple[str, ...] | None = None
     """Replica IDs of a document-bound Model available before executing the operation."""
+    model_document: ModelDocument | None = field(default=None, repr=False, compare=False)
     best_path: str = field(default="inputs.subject.where.rule", compare=False)
     """Where a ranked member's Best is authored: its role's, or its list item's."""
 
@@ -565,6 +572,8 @@ class PlannedElement:
     """The operation's or figure's display label, which ``element`` prints for an output another card lists."""
     input_names: Mapping[str, DatasetInputNames] = field(default_factory=dict, kw_only=True)
     """Current labels by role, available to the worker outside the request's identity."""
+    view_document: FigureDocument | TableDocument | None = None
+    table_dataset: DatasetPort | None = None
 
     @property
     def stack_key(self) -> str:
@@ -609,6 +618,7 @@ class PlannedAnalyzeRun(PlannedRow):
     dataset_outputs: Mapping[str, Mapping[str, DatasetPort]]
     """Each operation's readable dataset products, with the labels of their stacked members."""
     objective_required: bool = False
+    model_selector_choices: Mapping[str, Mapping[str, tuple[tuple[JsonValue, str], ...]]] = field(default_factory=dict)
 
     def requests(self, name: str) -> tuple[PlannedElement, ...]:
         """The requests of the element ``name``, in plan order."""
@@ -1207,6 +1217,7 @@ class _ModelSource:
     evaluation_problem: ProjectDiagnostic | None = None
     evaluation_graph: GraphSpec | None = None
     evaluation_states: tuple[RetainedStateField, ...] = ()
+    evaluation_task: TrialSource | None = field(default=None, compare=False, repr=False)
     trained: _TrainedSource | None = None
     unpaired: bool = False
     """The Train's Model, Task and Objective do not pair, so nothing evaluates what it would train."""
@@ -1645,6 +1656,7 @@ class _TrainPreparation:
     graph: GraphSpec
     lowered: LoweredModelDocument
     evaluation_states: tuple[RetainedStateField, ...]
+    evaluation_task: TrialSource = field(compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -1957,7 +1969,7 @@ def _encode_row(
     components: ComponentRegistry | None = None,
     synthesis_methods: SynthesisMethodRegistry | None = None,
     placed: tuple[ModelDocument, TaskDocument] | None = None,
-    figure_axis_names: ReportFigureAxisNames | None = None,
+    printed_names: ReportPrintedNames | None = None,
 ) -> _LoweredRow:
     if components is not None and kind in ("train", "synthesize") and (
         unregistered := _unregistered_component(payload, components)
@@ -2062,7 +2074,7 @@ def _encode_row(
                     ) for code, path, detail in invalid),
                     lowering_stamp,
                 )
-            spec = ReportRequestSpec(document=document, figure_axis_names=figure_axis_names or {})
+            spec = ReportRequestSpec(document=document, printed_names=printed_names or {})
         elif kind == "synthesize":
             assert synthesis_methods is not None
             spec = _synthesis_request(
@@ -2081,6 +2093,7 @@ def _encode_row(
                 evaluation_problem=evaluation if isinstance(evaluation, ProjectDiagnostic) else None,
                 evaluation_graph=evaluation if isinstance(evaluation, GraphSpec) else None,
                 evaluation_states=prepared.evaluation_states if isinstance(prepared, _TrainPreparation) else (),
+                evaluation_task=prepared.evaluation_task if isinstance(prepared, _TrainPreparation) else None,
                 unpaired=isinstance(prepared, tuple),
                 stored_task=(StoredTaskDocument.model_validate(payload["task"]) if documents.task is not None else None),
             )
@@ -2146,6 +2159,7 @@ def _encode_row(
                         model_source,
                         evaluation_graph=evaluation if isinstance(evaluation, GraphSpec) else None,
                         evaluation_states=prepared.evaluation_states,
+                        evaluation_task=prepared.evaluation_task,
                         evaluation_problem=replace(evaluation, document=model_source.document)
                         if isinstance(evaluation, ProjectDiagnostic) else None,
                     )
@@ -3313,6 +3327,7 @@ class _Compiler:
                 None, documents.model, terminal.request_id,
                 evaluation_graph=evaluation if isinstance(evaluation, GraphSpec) else None,
                 evaluation_states=preparation.evaluation_states,
+                evaluation_task=preparation.evaluation_task,
                 evaluation_problem=evaluation if isinstance(evaluation, ProjectDiagnostic) else None,
             )
         source_models = (
@@ -3325,11 +3340,11 @@ class _Compiler:
         checkpoint = inputs.get("checkpoint") if kind == "train" else None
         trained = self.model_sources.get(checkpoint.producer) if checkpoint is not None and checkpoint.producer else None
         checkpoint_source = trained.trained if trained is not None else None
-        figure_axis_names = None
+        printed_names = None
         if kind == "report":
-            from feedbax.planner.figure_names import report_figure_axis_names
+            from feedbax.planner.figure_names import report_printed_names
 
-            figure_axis_names = report_figure_axis_names(self.rows.get, inputs)
+            printed_names = report_printed_names(self.rows.get, inputs)
 
         def lower(reader=None, previous=None):
             if definition is None:
@@ -3398,7 +3413,7 @@ class _Compiler:
                     payload, tuple(sorted(document_ids.items())), tuple(sorted(document_pointers.items())),
                     source_stamp, model_lineage, tuple(entry.model_dump(mode="json") for entry in row.task_additions),
                     objective.authored.model_dump(mode="json") if objective is not None else None,
-                    figure_axis_names,
+                    printed_names,
                 ))), bound_members)
                 if basis is not None and not fields else None
             )
@@ -3522,7 +3537,7 @@ class _Compiler:
                 prepared_train=prepared_train, remember_train=remember_train,
                 previous=previous,
                 checkpoint_source=checkpoint_source, components=self.components or _builtin_model_registry(),
-                synthesis_methods=self.synthesis_methods, placed=placed, figure_axis_names=figure_axis_names,
+                synthesis_methods=self.synthesis_methods, placed=placed, printed_names=printed_names,
             )
             if kind == "synthesize" and trial_names is None and isinstance(lowered.encoded_spec, SynthesisRequestSpec):
                 task = lowered.encoded_spec.trial_documents.task
@@ -3551,7 +3566,7 @@ class _Compiler:
             self.work.rows,
             key,
             (kind, basis, to_json(tuple(row.patches.items())), tuple(sorted(inputs.items())), source_stamp,
-             figure_axis_names, to_json(dict(sorted(composition.inputs.items()))),
+             printed_names, to_json(dict(sorted(composition.inputs.items()))),
              to_json(tuple(entry.model_dump(mode="json") for entry in row.task_additions)),
              to_json({name: value.model_dump(mode="json") for name, value in fields.items()})),
             self.authored_inputs[key.variant],
@@ -3621,7 +3636,10 @@ class _Compiler:
                 ResolutionCode.INVALID_PAYLOAD, pointer(("inputs", "subject", *problem.path)), problem.reason,
                 model_address=address,
             )
-        return _TrainPreparation(checkpoint_problem, evaluation, graph, product.lowered, product.retained_state_fields)
+        return _TrainPreparation(
+            checkpoint_problem, evaluation, graph, product.lowered, product.retained_state_fields,
+            product.execution.task,
+        )
 
     def lower_producer_model(
         self, key: RunKey, payload: Payload, document_ids: Mapping[str, str], document_pointers: Mapping[str, str],
@@ -3880,6 +3898,7 @@ class _Compiler:
         from feedbax.contracts.rollout import CannotRun
         from feedbax.tasks.registry import resolve_python_task_instance
         from feedbax.tasks.document import DocumentTask
+        from feedbax.trial_dataset_coordinates import planned_trial_variable_fields
         from feedbax.training.evaluation_variant import resolve_evaluation_variant
 
         resolved = self.resolve_row(template, key, row, documents.get)
@@ -4049,27 +4068,43 @@ class _Compiler:
                 self.prepare_train_trial, document_ids, self.python_tasks, self.training_methods,
             )
             problems = (*refusals, *narrowed.problems) if narrowed.request is not None else narrowed.problems
+            labels = {}
+            if not isinstance(paired, tuple) and not paired.problems:
+                labels = _task_variable_labels(paired.task.interface.variables, authored_task)
+                if isinstance(effective_task, TaskDocument):
+                    labels.update(listed_set_axis_labels(effective_task, documents.get, fields))
+            task_document = effective_task if isinstance(effective_task, TaskDocument) else None
+            trial_names = (
+                trial_name_parts(authored_task, task_document, documents.get)
+                if task_document is not None else numbered_trial_parts(conditions)
+            )
             return replace(
                 narrowed, document_ids=document_ids, document_uses=document_uses,
                 problems=self.locate_sweep_run_problems(problems, template, key, row),
                 pinned_model=pinned,
                 followed_documents=followed,
                 evaluation_trials=trials,
-                trial_names=(
-                    trial_name_parts(authored_task, effective_task, documents.get)
-                    if isinstance(effective_task, TaskDocument) else numbered_trial_parts(conditions)
-                ),
+                trial_names=trial_names,
                 dataset_port=(
                     rollout_dataset_port(
                         paired.task.interface.signals, settings.states_schema, None,
-                        model_states=paired.model.retained_state_fields,
+                        model_states=paired.model.retained_state_fields if settings.retention == "raw_states" else (),
+                        model_outputs=paired.model.rollout_outputs if settings.retention == "observations" else (),
+                        output_labels={port.id: port.name for port in effective_model.ports.outputs},
                         replicate=replica_coordinate(replica_ids) if len(replica_ids) > 1 else None,
                         signal_labels=_task_signal_labels(effective_task, authored_task),
+                        trial_variables=planned_trial_variable_fields(
+                            paired.task, ("condition", "trial"),
+                            task=task_document,
+                            trials=trials, labels=labels,
+                        ),
+                        trial_ids=trials,
+                        value_labels=trial_coordinate_value_names(
+                            authored_task, task_document, documents.get, dimension="trial", ids=trials, parts=trial_names,
+                        ),
                     ) if not isinstance(paired, tuple) and not paired.problems else None
                 ),
-                task_variable_labels=_task_variable_labels(
-                    paired.task.interface.variables, authored_task,
-                ) if not isinstance(paired, tuple) and not paired.problems else {},
+                task_variable_labels=labels,
             ), inputs
         except SetFieldProblem as error:
             problem = _evaluate_set_problem(key, error)
@@ -4204,6 +4239,7 @@ class _Compiler:
     ) -> Payload | ProjectDiagnostic | _EvaluatePayload:
         from feedbax.execution.trial_resolution import pair_trial_source, resolve_python_task
         from feedbax.tasks.document import DocumentTask
+        from feedbax.trial_dataset_coordinates import planned_trial_variable_fields
         from feedbax.contracts.rollout import CannotRun
         from feedbax.training.evaluation_variant import resolve_evaluation_task, resolve_evaluation_variant
 
@@ -4236,9 +4272,10 @@ class _Compiler:
                 variant = _restore_evaluation_task_origins(variant, task_origins)
             refusals = ()
             paired_task = None
-            state_fields = model_source.evaluation_states
+            state_fields = model_source.evaluation_states if settings.retention == "raw_states" else ()
+            model_outputs = ()
             if (
-                objective is not None or settings.input_bindings
+                settings.retention == "observations" or objective is not None or settings.input_bindings
                 or variant.task != documents.task_source or variant.graph != model_source.evaluation_graph
             ):
                 functions = self.functions or _builtin_expression_registry()
@@ -4264,18 +4301,20 @@ class _Compiler:
                 else:
                     assert not isinstance(pairing, tuple)
                     paired_task = pairing.task
-                    state_fields = pairing.model.retained_state_fields
+                    if settings.retention == "observations":
+                        model_outputs = pairing.model.rollout_outputs
+                    else:
+                        state_fields = pairing.model.retained_state_fields
                     if objective is not None:
                         refusals = tuple(ProjectDiagnostic(
                             ResolutionCode.INVALID_PAYLOAD, problem.path, problem.detail, key.step,
                             row=key.row, variant=key.variant, model_address=problem.model_address,
                         ) for problem in objective.problems(documents.model, pairing, functions))
-            variables: Iterable[Variable | ScopedValue] = ()
+            compiled_task = paired_task if paired_task is not None else model_source.evaluation_task
+            variables = compiled_task.interface.variables if compiled_task is not None else ()
             if paired_task is not None:
-                variables = paired_task.interface.variables
                 conditions, signals = paired_task.condition_ids, paired_task.interface.signals
             elif isinstance(variant.task, TaskDocument):
-                variables = variant.task.variables
                 conditions, signals = variant.task.condition_ids, variant.task.signals
             else:
                 template = resolve_python_task(variant.task, self.python_tasks)
@@ -4311,16 +4350,36 @@ class _Compiler:
                 replica_coordinate()
                 if isinstance(source, DocumentTrainingRequestSpec) and source.training_config.replicates > 1 else None
             )
+            update_axis = rollout_update_axis(reference)
+            labels = _task_variable_labels(variables, authored_task)
+            task_document = variant.task if isinstance(variant.task, TaskDocument) else None
+            if task_document is not None:
+                labels.update(listed_set_axis_labels(
+                    task_document, read, self.variants[key.variant].steps[key.step].set_fields,
+                ))
+            trial_names = (
+                trial_name_parts(authored_task, task_document, read)
+                if task_document is not None else numbered_trial_parts(conditions)
+            )
             return _EvaluatePayload(
                 lowered, refusals,
                 rollout_dataset_port(
-                    signals, settings.states_schema, rollout_update_axis(reference),
-                    model_states=state_fields, replicate=replicate,
+                    signals, settings.states_schema, update_axis,
+                    model_states=state_fields, model_outputs=model_outputs, replicate=replicate,
+                    output_labels={port.id: port.name for port in model_source.model.ports.outputs},
                     signal_labels=_task_signal_labels(variant.task, authored_task),
+                    trial_variables=planned_trial_variable_fields(
+                        compiled_task, (*rollout_leading(update_axis), "trial"),
+                        task=task_document,
+                        trials=trials, labels=labels,
+                    ) if compiled_task is not None else None,
+                    trial_ids=trials,
+                    value_labels=trial_coordinate_value_names(
+                        authored_task, task_document, read, dimension="trial", ids=trials, parts=trial_names,
+                    ),
                 ) if not refusals else None,
-                trial_name_parts(authored_task, variant.task, read)
-                if isinstance(variant.task, TaskDocument) else numbered_trial_parts(conditions),
-                _task_variable_labels(variables, authored_task),
+                trial_names,
+                labels,
                 trials,
             )
         except ValueError as error:
@@ -5121,13 +5180,16 @@ class _Compiler:
                         reference, resolved.input_documents[role], python_tasks=self.python_tasks, components=self.components,
                     )
                     ids = None
+                    model_document = None
                     if isinstance(reference, LoadedModelReference):
                         assert isinstance(source, ImportedModelSource)
-                        ids = self.read_imported_model(reference, resolved.input_documents[role], source).replica_ids
+                        imported = self.read_imported_model(reference, resolved.input_documents[role], source)
+                        ids, model_document = imported.replica_ids, imported.model
                     elif isinstance(reference, InitialModelReference):
                         ids = ("0",)
                     binding = replace(
                         _plan_document_content(source, self.documents, components=self.components), model_replicas=ids,
+                        model_document=model_document,
                     )
                 except (OSError, ValueError) as error:
                     problem(f"inputs.{role}", diagnostic_detail(error), row.id)
@@ -5135,6 +5197,46 @@ class _Compiler:
                 inputs[role] = (binding,)
             runs.append(self.lower_analyze_row(template, key, inputs, resolved, objective_bound=objective is not None))
         return tuple(runs)
+
+    def analyze_model_document(self, model: PlannedInput) -> ModelDocument:
+        if model.producer is not None:
+            if (producer := self.model_sources.get(model.producer)) is None:
+                raise ValueError("The Model producer has no paired Task scope.")
+            return producer.model
+        if model.model_document is not None:
+            return model.model_document
+        bound = model.member.reference
+        assert isinstance(bound, ContentRef)
+        initial = decode_document_input(bound, self.documents[bound.sha256])
+        assert isinstance(initial, InitialModelSource)
+        return initial.document
+
+    def analyze_pair(self, source: PlannedInput, model: PlannedInput) -> tuple[TrialPair, ModelDocument]:
+        """Resolve an Analyze operation's exact Model and Task before authoring its related fields."""
+        from feedbax.compiler.model_document import complete_model_fields
+        from feedbax.execution.trial_resolution import pair_trial_source
+
+        reference = source.member.reference
+        assert isinstance(reference, ContentRef)
+        task = decode_document_input(reference, self.documents[reference.sha256])
+        assert isinstance(task, TaskDocument)
+        components = self.components or _builtin_model_registry()
+        document = self.analyze_model_document(model)
+        input_bindings = {}
+        if model.producer is not None:
+            bound = model.member.reference
+            if isinstance(bound, ProductRef) and (spec := self.evaluation_source_spec(bound)) is not None:
+                input_bindings = spec.trial_documents.product_documents().bindings_for_same_task(task)
+        paired = pair_trial_source(
+            complete_model_fields(document, components), task, components,
+            self.functions or _builtin_expression_registry(), python_tasks=self.python_tasks,
+            input_bindings=input_bindings, keyed_root_ports=True,
+        )
+        problems = paired if isinstance(paired, tuple) else paired.problems
+        if problems:
+            raise ValueError(problems[0].reason)
+        assert not isinstance(paired, tuple)
+        return paired, document
 
     def lower_analyze_row(
         self,
@@ -5145,7 +5247,87 @@ class _Compiler:
         *,
         objective_bound: bool,
     ) -> PlannedAnalyzeRun:
+        from feedbax.compiler.model_document import inspect_model_signals, lower_model_document
+        from feedbax.compiler.model_ports import ModelRegistryPorts
+        from feedbax.compiler.model_signals import model_wire_paths
+        from feedbax.planner.model_state import planned_state_field
         from feedbax.planner.project_analyze import DatasetStepSource, lower_analyze
+        from feedbax.trial_dataset_coordinates import planned_trial_variable_fields
+
+        pairs: dict[tuple[int, int], tuple[TrialPair, ModelDocument]] = {}
+        authority = ModelRegistryPorts(self.components or _builtin_model_registry())
+
+        def pair(task: PlannedInput, model: PlannedInput) -> tuple[TrialPair, ModelDocument]:
+            identity = id(task), id(model)
+            if identity not in pairs:
+                pairs[identity] = self.analyze_pair(task, model)
+            return pairs[identity]
+
+        def trial_fields(
+            role: str, task: PlannedInput, model: PlannedInput, dimension: str,
+        ) -> tuple[dict[str, FieldDescriptor], TrialValueNames]:
+            authored = resolved.input_documents[role]
+            if authored.schema_id != STORED_TASK_DOCUMENT_SCHEMA_ID:
+                return {}, {}
+            paired, _ = pair(task, model)
+            task_document = paired.task_source
+            assert isinstance(task_document, TaskDocument)
+            authored_task = StoredTaskDocument.model_validate(authored.payload)
+            trials = paired.task.condition_ids
+            fields = planned_trial_variable_fields(
+                paired.task, (dimension,), task=task_document, trials=trials,
+                labels=_task_variable_labels(paired.task.interface.variables, authored_task),
+            )
+            members = trials or ("0",)
+            read = self.variants[key.variant].documents.get
+            names = trial_coordinate_value_names(
+                authored_task, task_document, read,
+                dimension=dimension, ids=members, parts=trial_name_parts(authored_task, task_document, read),
+            )
+            return {
+                dimension: FieldDescriptor(dims=(dimension,), dtype="text", inline_values=members),
+                **fields,
+            }, names
+
+        def display_model(role: str, display: ModelDocument) -> ModelDocument:
+            authored = resolved.input_documents.get(role)
+            if authored is not None and authored.schema_id == LOADED_MODEL_SCHEMA_ID:
+                reference = LoadedModelDocument.model_validate(authored.payload).model
+                loaded = compose_document(
+                    self.variants[key.variant].documents.get, reference.document, regions=self.regions,
+                )
+                if not isinstance(loaded, ProjectDiagnostic):
+                    authored = loaded
+            if authored is not None and authored.schema_id == STORED_MODEL_DOCUMENT_SCHEMA_ID:
+                display = StoredModelDocument.model_validate(authored.payload).lower(self.components)
+            return display
+
+        def state_field(
+            role: str, task: PlannedInput, model: PlannedInput, dimension: str,
+        ) -> tuple[FieldDescriptor, dict[str, str]]:
+            paired, display = pair(task, model)
+            return planned_state_field(paired.model.retained_state, display_model(role, display), dimension)
+
+        def address_choices(
+            role: str, task: PlannedInput | None, model: PlannedInput, operation: RegisteredOperation, setting: str,
+            selector: ModelSelector,
+        ) -> tuple[tuple[JsonValue, str], ...]:
+            if task is None:
+                paired, resolved_model = None, self.analyze_model_document(model)
+            else:
+                paired, resolved_model = pair(task, model)
+            display = display_model(role, resolved_model)
+            if selector == "model_wires":
+                lowered = paired.lowered if paired is not None else lower_model_document(
+                    resolved_model, authority.registry,
+                    supplied_inputs=frozenset(port.name for port in resolved_model.ports.inputs),
+                )
+                return tuple(
+                    (address.model_dump(mode="json"), label)
+                    for address, label in model_wire_paths(display, lowered.graph, authority)
+                )
+            table = paired.model.signals if paired is not None else inspect_model_signals(resolved_model, authority.registry)
+            return operation.signal_choices(setting, display, table, authority)
 
         datasets: dict[RunKey, DatasetStepSource] = {}
         for sources in inputs.values():
@@ -5167,7 +5349,8 @@ class _Compiler:
                     member_name(self.variants[row.key.variant].steps, row.key.step),
                     {pointer(("v1", "task", "variable", key)): label for key, label in row.task_variable_labels.items()},
                 )
-        elements, encoded, problems, figures, dataset_inputs, dataset_outputs, objective_required = lower_analyze(
+        (elements, encoded, problems, figures, dataset_inputs, dataset_outputs,
+         objective_required, model_selector_choices) = lower_analyze(
             key,
             resolved.payload,
             resolved.document_ids,
@@ -5184,6 +5367,9 @@ class _Compiler:
             self.operations,
             figure_templates=self.figure_templates,
             objective_bound=objective_bound,
+            task_trial_fields=trial_fields,
+            model_state_field=state_field,
+            model_address_choices=address_choices,
         )
         self.diagnostics.extend(problems)
         for request in encoded:
@@ -5196,6 +5382,7 @@ class _Compiler:
             MappingProxyType(dataset_inputs),
             MappingProxyType({name: MappingProxyType(ports) for name, ports in dataset_outputs.items()}),
             objective_required=objective_required,
+            model_selector_choices=MappingProxyType(model_selector_choices),
             axis_keys=original.axis_keys,
             input_axes=original.input_axes,
             kept_axes=original.kept_axes,
@@ -6079,7 +6266,7 @@ def _authored_request_change(
             # Two different names at one index are a change to the collection's order or membership.
             relative = (*relative[:2], names.pop(), *relative[3:]) if len(names) == 1 else relative[:2]
     elif new.kind == "report":
-        if relative[:1] == ("figure_axis_names",):
+        if len(relative) > 1 and relative[0] == "printed_names":
             role = relative[1]
             return f"inputs.{role}", ("inputs", role)
         if relative[:1] == ("document",):

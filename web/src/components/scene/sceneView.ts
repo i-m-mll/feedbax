@@ -53,6 +53,7 @@ export interface SceneGroup {
   readonly address: ElementAddress;
   readonly name: string;
   readonly elements: readonly SceneElement[];
+  /** Why a mechanism with no elements is not drawn. */
   readonly problem?: string;
 }
 

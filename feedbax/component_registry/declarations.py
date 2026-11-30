@@ -14,6 +14,7 @@ from pydantic import BaseModel, ValidationError
 
 from feedbax.contracts.acausal import AcausalGraphSpec
 from feedbax.contracts.base import validation_failures
+from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.component import (
     ComponentIdentity,
     ComponentMigrationInfo,
@@ -408,14 +409,27 @@ class SettingsSchema:
     static_parameters: tuple[str, ...]
 
 
+def _order_any_of(value: Any) -> None:
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key not in {"default", "const", "enum", "examples"}:
+                _order_any_of(item)
+        if isinstance(alternatives := value.get("anyOf"), list):
+            alternatives.sort(key=canonical_json_v2_bytes)
+    elif isinstance(value, list):
+        for item in value:
+            _order_any_of(item)
+
+
 def settings_schema(model: type[BaseModel]) -> SettingsSchema:
-    field_schema = model.model_json_schema(by_alias=False)
-    fields = field_schema.get("properties", {})
-    schema = (
-        model.model_json_schema()
+    schema = model.model_json_schema(by_alias=True)
+    field_schema = (
+        model.model_json_schema(by_alias=False)
         if any(field.validation_alias is not None for field in model.model_fields.values())
-        else field_schema
+        else schema
     )
+    fields = field_schema.get("properties", {})
+    _order_any_of(schema)
     return SettingsSchema(
         param_schema=parameter_schema_from_model(model, properties=fields),
         parameter_json_schema=schema,

@@ -4,15 +4,18 @@ from operator import attrgetter
 
 from feedbax.compiler.resolution import GraphParameterResolution
 from feedbax.component_registry import ComponentRegistry
+from feedbax.contracts.model_delay import ModelDelayCarry
 from feedbax.contracts.model_values import component_model_facts
-from feedbax.contracts.retained_state import RetainedStateField, owner_state_field
+from feedbax.contracts.retained_state import RetainedStateField, RetainedStateLayout, delay_state_field, owner_state_field
+from feedbax.dataset import semantic_dtype
 
 
 def resolve_retained_state_fields(
     resolution: GraphParameterResolution, components: ComponentRegistry,
-) -> tuple[RetainedStateField, ...]:
+) -> RetainedStateLayout:
     """Read fields with declared array prototypes at every qualified Model occurrence."""
-    fields = []
+    fields: list[RetainedStateField] = []
+    opaque_owners: list[tuple[str, ...]] = []
 
     def visit(current: GraphParameterResolution, scope: tuple[str, ...]) -> None:
         for name, node in current.graph.nodes.items():
@@ -26,11 +29,23 @@ def resolve_retained_state_fields(
             for declaration in facts.states or ():
                 # An opaque storage subtree declares its leaves only when the owner is realized.
                 if declaration.subtree:
+                    if owner not in opaque_owners:
+                        opaque_owners.append(owner)
                     continue
                 port, *path = declaration.prototype
                 prototype = current.node_outputs.get((name, port))
                 sample = attrgetter(".".join(path))(prototype) if path else prototype
-                fields.append(owner_state_field(owner, declaration, sample.shape))
+                fields.append(owner_state_field(
+                    owner, declaration, sample.shape, dtype=semantic_dtype(sample.dtype),
+                ))
+        for wire in current.graph.wires:
+            if (layout := current.delay_layouts.get((wire.target_node, wire.target_port))) is None:
+                continue
+            delay = ModelDelayCarry.model_validate(wire.recurrent_initializer)
+            fields.extend(
+                delay_state_field(scope, delay, leaf.path, leaf.shape, semantic_dtype(leaf.dtype))
+                for leaf in layout.leaves
+            )
 
     visit(resolution, ())
-    return tuple(fields)
+    return RetainedStateLayout(tuple(fields), tuple(opaque_owners))

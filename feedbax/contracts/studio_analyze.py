@@ -9,7 +9,7 @@ from feedbax.contracts.base import StrictModel
 from feedbax.contracts.dataset import DimensionSize, Name
 from feedbax.contracts.figure_document import ContinuousPalette, OrdinalPalette, StoredFigureDocument, StoredFigureLayer
 from feedbax.contracts.jobs import StudioProjectWindowMapProblem, StudioSavedTrainKey
-from feedbax.contracts.operation import DatasetOutputPort, DatasetPort, OperationDefinition
+from feedbax.contracts.operation import DatasetOutputPort, DatasetPort, OperationDefinition, SelectorSetting
 from feedbax.contracts.project import DocumentEdit, Pointer, Sha256
 from feedbax.contracts.project_inputs import DocumentInputReference, NonemptyText, ProjectName, StepReference
 from feedbax.contracts.stored_members import StoredMemberKey
@@ -104,6 +104,72 @@ class StudioAnalyzeTableValues(StrictModel):
     columns: list[StudioAnalyzeTableColumnValues]
 
 
+class StudioChoice(StrictModel):
+    value: JsonValue
+    label: NonemptyText
+
+
+class StudioNameChoices(StrictModel):
+    """The variables, dimensions or coordinates of the bound dataset, or the states of the bound Model, a setting may
+    name."""
+
+    kind: Literal[
+        "variable", "dimension", "dimensions", "coordinate", "coordinates", "model_states", "model_signals", "model_wires",
+    ]
+    choices: list[StudioChoice]
+
+
+class StudioListedValues(StrictModel):
+    kind: Literal["listed"]
+    values: list[StudioChoice]
+
+
+class StudioRunValues(StrictModel):
+    """Values whose membership can be checked only after the request runs."""
+
+    kind: Literal["at_run"]
+    dtype: Literal["integer", "real", "boolean", "id"]
+    units: str | None = Field(default=None, exclude_if=lambda unit: unit is None)
+
+
+class StudioCoordinateChoice(StrictModel):
+    value: Name
+    label: NonemptyText
+    values: Annotated[StudioListedValues | StudioRunValues, Field(discriminator="kind")]
+
+
+class StudioValueChoices(StrictModel):
+    """The coordinates of the bound dataset a setting may take a value of, with each one's values."""
+
+    kind: Literal["coordinate_value"]
+    coordinates: list[StudioCoordinateChoice]
+
+
+class StudioMemberChoices(StrictModel):
+    """The values of the one coordinate a setting takes several of."""
+
+    kind: Literal["coordinate_values"]
+    values: Annotated[StudioListedValues | StudioRunValues, Field(discriminator="kind")]
+
+
+type StudioDirectSettingChoices = Annotated[
+    StudioNameChoices | StudioValueChoices | StudioMemberChoices, Field(discriminator="kind"),
+]
+
+
+class StudioDependentChoices(StrictModel):
+    """The choices available for each name accepted by another setting."""
+
+    kind: Literal["by_setting"]
+    setting: SelectorSetting
+    by_value: dict[Name, StudioDirectSettingChoices]
+
+
+type StudioSettingChoices = Annotated[
+    StudioNameChoices | StudioValueChoices | StudioMemberChoices | StudioDependentChoices, Field(discriminator="kind"),
+]
+
+
 class SourceVerdict(StrictModel):
     """An input or output a role could read, and why it does not fit when it does not."""
 
@@ -124,11 +190,8 @@ class StudioAnalyzeAuthoring(StrictModel):
     by receiving element and role."""
     input_names: dict[ProjectName, NonemptyText] = Field(default_factory=dict)
     """Each declared input's name: what the step binds it to, or its kind while it is unbound."""
-    variables: dict[str, dict[str, list[str]]]
-    """Each operation's parameter choices: the matching variables of a dataset selector, and the bound label
-    dimensions of a parameter that lists the dimensions a port takes whole."""
-    variable_names: dict[str, str] = Field(default_factory=dict)
-    """Display names for the dataset field IDs offered in ``variables``."""
+    choices: dict[ProjectName, dict[SelectorSetting, StudioSettingChoices]] = Field(default_factory=dict)
+    """Each operation element's choices for the settings its dataset inputs declare, from its planned input ports."""
     figure: StoredFigureDocument
     figure_values: dict[ProjectName, StudioAnalyzeFigureValues]
     """Layer names, span styles, and color scales of the Analysis document's inline views."""

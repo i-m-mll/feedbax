@@ -18,20 +18,20 @@ function element(id: string, label: string, value: JsonValue, change: RawChange 
 }
 
 /**
- * A parameter declared by a `ParamSchema` with its raw value: a component's parameter, or an Analyze operation's,
- * whose choices may be the operation's variables (`options`). An unset value is drawn unset; the schema's default is
- * declaration metadata, which a caller whose unset values take it supplies as the value. With the key of the
- * declaration that declares it (`declaration`), the field shows the parameter's help.
+ * A parameter declared by a `ParamSchema` with its raw value: a component's parameter, or an Analyze operation's.
+ * An unset value is drawn unset; the schema's default is declaration metadata, which a caller whose unset values take
+ * it supplies as the value. With the key of the declaration that declares it (`declaration`), the field shows the
+ * parameter's help.
  */
 export function fromParamSchema(schema: ParamSchema, value: JsonValue | undefined, change?: RawChange,
-  { id = schema.name, options = schema.options?.map((option) => ({ value: option, label: schema.option_labels?.[option] ?? option })), declaration, path = schema.name }:
-  { id?: string; options?: readonly FieldOption[]; declaration?: string; path?: string } = {}): FieldModel {
-  const field = parameterField(schema, value, change, id, options, declaration, path);
+  { id = schema.name, declaration, path = schema.name }: { id?: string; declaration?: string; path?: string } = {}): FieldModel {
+  const field = parameterField(schema, value, change, id, declaration, path);
   return declaration ? { ...field, help: declarationHelpId(declaration, { section: 'params', name: path }) } : field;
 }
 
 function parameterField(schema: ParamSchema, value: JsonValue | undefined, change: RawChange | undefined, id: string,
-  options: readonly FieldOption[] | undefined, declaration: string | undefined, path: string): FieldModel {
+  declaration: string | undefined, path: string): FieldModel {
+  const options = schema.options?.map((option): FieldOption => ({ value: option, label: schema.option_labels?.[option] ?? option }));
   const label = humanizeLabel(schema.name);
   const current = value ?? null;
   if (options?.length) return rawField({ id, label, value: current, change, type: { kind: 'choice', options } });

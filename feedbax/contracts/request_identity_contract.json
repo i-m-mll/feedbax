@@ -398,6 +398,9 @@
       "color": {
         "absent": null
       },
+      "line_dash": {
+        "absent": null
+      },
       "x": {},
       "y": {}
     },
@@ -617,6 +620,9 @@
     },
     "feedbax.contracts.figure_document.TrajectoryEncodings": {
       "color": {
+        "absent": null
+      },
+      "line_dash": {
         "absent": null
       },
       "x": {},
@@ -871,6 +877,9 @@
       "attachments": {
         "absent": {}
       },
+      "exposed": {
+        "absent": false
+      },
       "interior": {
         "families": [
           "feedbax.contracts.model_document.GraphInterior",
@@ -991,6 +1000,9 @@
     "feedbax.contracts.model_document.LeafComponent": {
       "attachments": {
         "absent": {}
+      },
+      "exposed": {
+        "absent": false
       },
       "fields": {
         "absent": {}
@@ -1542,10 +1554,10 @@
     },
     "feedbax.contracts.request_specs.ReportRequestSpec": {
       "document": {},
-      "figure_axis_names": {
+      "numerical_settings": {
         "absent": {}
       },
-      "numerical_settings": {
+      "printed_names": {
         "absent": {}
       }
     },
@@ -1593,6 +1605,14 @@
           "preserve",
           "reset"
         ]
+      }
+    },
+    "feedbax.contracts.studio_figure.FigureNames": {
+      "axes": {
+        "absent": {}
+      },
+      "coordinates": {
+        "absent": {}
       }
     },
     "feedbax.contracts.table_document.TableColumn": {
@@ -1696,8 +1716,15 @@
       "axis": {},
       "entry": {}
     },
+    "feedbax.contracts.task_document.SetMemberCoordinates": {
+      "entry": {},
+      "family": {}
+    },
     "feedbax.contracts.task_document.SetVariableChoices": {
       "entries": {},
+      "members": {
+        "absent": {}
+      },
       "set": {}
     },
     "feedbax.contracts.task_document.Signal": {
@@ -1742,6 +1769,9 @@
       "validation_set_axes": {
         "absent": []
       },
+      "validation_trial_keys": {
+        "absent": null
+      },
       "validation_trials": {
         "absent": [
           {}
@@ -1767,6 +1797,16 @@
         ]
       },
       "limit": {}
+    },
+    "feedbax.contracts.task_document.ValidationTrialKeys": {
+      "entry_variables": {
+        "absent": []
+      },
+      "identity": {
+        "values": [
+          "base_id"
+        ]
+      }
     },
     "feedbax.contracts.task_document.ValidationTrialV2": {
       "combination": {
@@ -4445,6 +4485,16 @@
         "field": "variables",
         "migration": "p4-keyed-validation-trials",
         "model": "feedbax.contracts.task_document.ValidationTrial"
+      },
+      {
+        "field": "figure_axis_names",
+        "migration": "report-printed-names",
+        "model": "feedbax.contracts.request_specs.ReportRequestSpec"
+      },
+      {
+        "field": "figure_names",
+        "migration": "report-printed-names",
+        "model": "feedbax.contracts.request_specs.ReportRequestSpec"
       }
     ],
     "values": [

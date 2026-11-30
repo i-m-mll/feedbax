@@ -50,9 +50,15 @@ def seed(home: str, project_id: str):
             },
             "peak": {
                 "label": "Peak",
-                "operation": "feedbax.summarize_peak_velocity",
-                "params": {"ddof": 0},
-                "inputs": {"velocity": {"element": "align", "product": "velocity"}},
+                "operation": "feedbax.peak",
+                "params": {"variable": "parallel_velocity", "over": "state_time"},
+                "inputs": {"dataset": {"element": "align", "product": "velocity"}},
+            },
+            "summary": {
+                "label": "Peak summary",
+                "operation": "feedbax.summarize",
+                "params": {"variable": "peak", "over": ["trial"], "ddof": 0},
+                "inputs": {"dataset": {"element": "peak", "product": "peak"}},
             },
         },
     }}}

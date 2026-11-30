@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from functools import cached_property
 from typing import NamedTuple
 
 import jax
@@ -24,6 +25,8 @@ from feedbax.compiler.model_reset import ModelResetPlan
 from feedbax.contracts.expression_registry import Evaluation
 from feedbax.contracts.expression_values import NodePath, ValueBase, ValueType
 from feedbax.contracts.model_values import SignalLeafPath
+from feedbax.contracts.rollout import trial_indices
+from feedbax.contracts.rollout_dataset import RolloutModelOutput
 from feedbax.tasks.document import DocumentTask, PendingTrial, TaskParameters, Trial, TrialSource
 
 
@@ -47,12 +50,23 @@ def sample_evaluation_trials(
     """Prepare the same trials for a preview or a rollout of the given Evaluate rows."""
     if not trial_ids:
         raise ValueError("Evaluate needs at least one trial")
-    keys = derive_named_keys(key, ("evaluate-trial",), trial_ids)
+    scope = ("evaluate-trial",)
+    keys = derive_named_keys(key, scope, trial_ids)
+    if isinstance(task, DocumentTask) and task.paired_trial_ids is not None:
+        trial_indices(trial_ids, task.condition_ids)
+        paired_keys = derive_named_keys(key, scope, tuple(task.paired_trial_ids[id] for id in trial_ids))
+        trials = task.evaluation(parameters, key, trial_ids, paired_keys, entry_keys=keys)
+        return trials, paired_keys
     if task.condition_ids:
         trials = task.evaluation(parameters, key, trial_ids, keys)
     else:
         trials = map_trial_samples(lambda trial_key: sample_trial(task, parameters, key, trial_key), keys, keys)
     return trials, keys
+
+
+def trial_model_key(trial_key: jax.Array) -> jax.Array:
+    """Derive the key for a trial's Model execution."""
+    return derive_key(trial_key, "trial-model")
 
 
 _DTYPES = {ValueBase.BOOLEAN: bool, ValueBase.INTEGER: int, ValueBase.REAL: float}
@@ -85,6 +99,28 @@ class TrialExecution:
     observation_origins: tuple[tuple[str, str], ...]
     task_reads: tuple[TrialModelOutput, ...] = ()
     driven_defaults: tuple[tuple[str, np.ndarray], ...] = ()
+    model_outputs: tuple[RolloutModelOutput, ...] = ()
+
+    @cached_property
+    def traces(self) -> tuple[GraphTraceRequest, ...]:
+        requests = {request.selector: request for request in self.observations}
+        for output in self.model_outputs:
+            requests[output.address] = GraphTraceRequest(
+                "graph_output", output.address, port=output.port, leaf=output.path,
+            )
+        return tuple(requests.values())
+
+    def _retained(self, retained, history, reset, trial):
+        if self.model_outputs:
+            samples = {}
+            for output in self.model_outputs:
+                steps = retained[output.address]
+                if output.reset_readable:
+                    first = signal_leaf_value(reset.outputs[output.port], output.path)
+                    steps = jnp.concatenate((jnp.expand_dims(first, axis=0), steps), axis=0)
+                samples[output.key] = steps
+            history = (history or {}) | samples
+        return {operand: retained[origin] for operand, origin in self.observation_origins}, history, trial
 
     def _drive(self, graph, pending, key, capture_state, input_overrides):
         task = self.task
@@ -112,7 +148,7 @@ class TrialExecution:
             cycle, state, previous = carry
             state, model_inputs, samples = task_step(state, k, previous, overrides)
             outputs, model_state, cycle, retained = graph.step_with_trace(
-                model_inputs, model_state, cycle, key=key, trace=self.observations, t=k,
+                model_inputs, model_state, cycle, key=key, trace=self.traces, t=k,
             )
             return (retained, samples), model_state, (cycle, state, reads(outputs))
 
@@ -129,7 +165,7 @@ class TrialExecution:
             init_step_carry=(reset.cycle_init, task_state, reads(reset.outputs)),
             state_view_fn=view, finish_outputs=finish, checkpoint=graph.checkpoint, save_history=capture_state is not None,
         )
-        return {operand: retained[origin] for operand, origin in self.observation_origins}, history, trial
+        return self._retained(retained, history, reset, trial)
 
     def _run(
         self, graph, trial, key, *, capture_state=None, input_overrides=None,
@@ -154,10 +190,10 @@ class TrialExecution:
             key=key,
             n_steps=self.task.n_steps,
             cycle_init=reset.cycle_init,
-            trace=self.observations,
+            trace=self.traces,
             capture_state=capture_state,
         )
-        return {operand: retained[origin] for operand, origin in self.observation_origins}, history, trial
+        return self._retained(retained, history, reset, trial)
 
     def rollout(
         self, graph: Graph, trial: Trial | PendingTrial, key: jax.Array, *,
@@ -197,7 +233,7 @@ class TrialExecution:
         capture_state: Callable | None = None,
         input_overrides: Mapping[str, jax.Array] | None = None,
     ) -> tuple[Mapping[str, jax.Array], Mapping[str, jax.Array] | None, Trial]:
-        keys = map_trial_samples(lambda key: derive_key(key, "trial-model"), trial_keys, trial_keys)
+        keys = map_trial_samples(trial_model_key, trial_keys, trial_keys)
 
         def rollout(item):
             trial, key, overrides = item

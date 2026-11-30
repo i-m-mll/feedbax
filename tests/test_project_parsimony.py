@@ -90,9 +90,9 @@ _TRAIN_SETTINGS = {
 _ANALYSIS = {
     "inputs": {"states": {"kind": "dataset", "cardinality": "many"}},
     "operations": {"summary": {
-        "label": "Velocity", "operation": "feedbax.summarize_velocity",
-        "params": {"ddof": 0, "bounds_scale": 1.0, "variable": "parallel_velocity"},
-        "inputs": {"states": {"input": "states"}},
+        "label": "Velocity", "operation": "feedbax.summarize",
+        "params": {"ddof": 0, "bounds_scale": 1.0, "variable": "parallel_velocity", "over": ["trial"]},
+        "inputs": {"dataset": {"input": "states"}},
     }},
     "views": {
         "profile": {"label": "Profile", "figure": _FIGURE, "inputs": {"summary": {"input": "states"}}},

@@ -37,6 +37,7 @@ from feedbax.runtime._graph_key_schedule import (
 )
 from feedbax.runtime._rollout import scan_rollout, select_step_inputs
 from feedbax.runtime._signal_schedule import ScopedPort, SignalSchedule
+from feedbax.runtime._state_outputs import StateOutputProjection
 from feedbax.runtime.delay import DelayLayout
 from feedbax.runtime.selectors import Selection, select
 
@@ -423,6 +424,7 @@ class Graph(GraphNode):
     step_seconds: float | None = field(default=None, static=True)
     inherited_period: float | None = field(default=None, static=True, repr=False)
     parameter_constraints: tuple[object, ...] = field(default_factory=tuple, static=True)
+    state_output_projection: StateOutputProjection | None = field(default=None, static=True)
     component_bindings: dict[str, ComponentBinding] = field(default_factory=dict, static=True)
     input_arrays: dict[str, tuple[tuple[int, ...], str]] = field(default_factory=dict, static=True, repr=False)
     """Resolved single-sample shapes and dtypes of array-valued external inputs."""
@@ -1105,6 +1107,8 @@ class Graph(GraphNode):
             for port in self.output_ports
             if port in self.output_bindings
         }
+        if not scope and self.state_output_projection is not None:
+            outputs.update(self.state_output_projection.read(self, new_state, key))
         if trace:
             if missing := {request.selector for request in scoped_traces} - trace_values.keys():
                 raise ValueError(f"Trace scope did not produce {sorted(missing)!r}")

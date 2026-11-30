@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from graphlib import CycleError, TopologicalSorter
 from types import MappingProxyType
@@ -10,7 +10,9 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, JsonValue, ValidationError
 
+from feedbax.analysis.operation_inputs import OperationParametersInvalid
 from feedbax.application.stored_regions import compose_document
+from feedbax.contracts._request_codec import same_typed_value
 from feedbax.contracts.analysis_document import (
     AnalysisDocument,
     AnalyzeDatasetInput,
@@ -41,9 +43,11 @@ from feedbax.contracts.figure_document import (
 )
 from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, replica_coordinate
 from feedbax.contracts.member_stack import MEMBER, OmittedField, labelled_members, shared_dataset_port, stack_layout
+from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.operation import (
-    DatasetInputPort, DatasetOutputPort, DatasetPort, ModelPort, OperationDefinition, WholeDimensions,
+    CoordinateValues, DatasetInputPort, DatasetOutputPort, DatasetPort, ModelPort, ModelSelector, WholeDimensions, carried_coordinates,
     operation_input_port, require_dataset_fields, require_dataset_port,
+    with_coordinate_value_labels,
 )
 from feedbax.contracts.project import Document, Payload, json_pointer_parts
 from feedbax.planner.project_plan import (
@@ -67,11 +71,13 @@ from feedbax.contracts.request_specs import (
     SynthesisRequestSpec,
 )
 from feedbax.contracts.rollout import ROLLOUT_TYPE, RolloutParameters
+from feedbax.contracts.retained_state import STATE_FIELD, state_component_indices
+from feedbax.planner.trial_names import TrialValueNames
 from feedbax.contracts.table_document import TABLE_ROLE, TableBindingError, TableDocument, TablePort, validate_table_bindings
 from feedbax.plugins.declarations import UnknownDeclaration, missing_declaration
 
 if TYPE_CHECKING:
-    from feedbax.analysis.operations import OperationRegistry
+    from feedbax.analysis.operations import OperationRegistry, RegisteredOperation
     from feedbax.plot.templates import FigureTemplateRegistry
 
 
@@ -95,22 +101,20 @@ def _merged(*tables: LabelNames) -> dict[str, dict[str, LabelName]]:
 
 
 def _printed_labels(document: FigureDocument | TableDocument) -> set[str]:
-    """The coordinates the rendered view prints or matches by their display names."""
+    """The coordinates the rendered view prints by their display names."""
     if isinstance(document, TableDocument):
-        labels = set(document.select)
+        labels = set()
         for column in document.columns:
             if isinstance(value := column.value, VariableBinding):
-                labels.update(value.select)
                 labels.add(value.variable)
             else:
                 labels.add(value)
         return labels
     used = set()
     for layer in document.layers:
-        used.update(layer.group, layer.select)
+        used.update(layer.group)
         for channel, encoding in layer_encodings(layer):
-            used.update(getattr(encoding, "select", {}))
-            if channel == "color":
+            if channel in {"x", "y", "z", "color.field", "line_dash"} and not isinstance(encoding, float):
                 used.add(encoding if isinstance(encoding, str) else encoding.variable)
     return used
 
@@ -122,6 +126,12 @@ class _ElementIssue(ValueError):
 
 
 type _Entries = tuple[SweepInputMember, ...]
+type _TaskTrialFields = Callable[[str, PlannedInput, PlannedInput, str], tuple[dict[str, FieldDescriptor], TrialValueNames]]
+type _ModelStateField = Callable[[str, PlannedInput, PlannedInput, str], tuple[FieldDescriptor, dict[str, str]]]
+type _ModelAddressChoices = Callable[
+    [str, PlannedInput | None, PlannedInput, RegisteredOperation, str, ModelSelector], tuple[tuple[JsonValue, str], ...]
+]
+type ModelSelectorChoices = dict[str, dict[str, tuple[tuple[JsonValue, str], ...]]]
 
 
 @dataclass(frozen=True)
@@ -129,7 +139,6 @@ class _DatasetInput:
     bindings: tuple[PlannedInput, ...]
     port: DatasetPort
     entries: _Entries
-    sources: Mapping[str, DatasetPort]
     omitted: Mapping[str, OmittedField]
 
 
@@ -138,6 +147,16 @@ def _fields(entries: _Entries, path: str) -> dict[str, FieldDescriptor]:
         return stack_layout(entries).fields() if entries else {}
     except ValueError as error:
         raise _ElementIssue(path, diagnostic_detail(error)) from error
+
+
+def _with_stack(port: DatasetPort, fields: Mapping[str, FieldDescriptor]) -> DatasetPort:
+    return port.model_copy(update={
+        "coordinates": dict(fields) | port.coordinates,
+        "singleton_dimensions": tuple(
+            dimension for dimension in port.singleton_dimensions
+            if all(dimension not in field.dims for field in fields.values())
+        ),
+    })
 
 
 def _function_of(label: str, whole: set[str], bindings: tuple[PlannedInput, ...]) -> bool:
@@ -179,7 +198,7 @@ def _carried(entries: Mapping[str, _Entries], outputs: Mapping[str, DatasetPort 
             distinct.append(found)
     if len(distinct) <= 1:
         return distinct[0] if distinct else ()
-    named = {port.carries for port in outputs.values() if isinstance(port, DatasetOutputPort) and port.carries}
+    named = {port.carries for port in outputs.values() if isinstance(port, DatasetOutputPort) and port.carries in entries}
     if len(named) != 1 or (role := named.pop()) not in entries:
         roles = sorted(role for role, found in entries.items() if found)
         raise _ElementIssue("", f"Inputs {roles!r} carry different labels; its output names none of them to carry.")
@@ -218,6 +237,9 @@ class _Lowerer:
         upstream: Mapping[ElementKey, PlannedElement],
         operations: OperationRegistry,
         figure_templates: FigureTemplateRegistry | None,
+        task_trial_fields: _TaskTrialFields,
+        model_state_field: _ModelStateField,
+        model_address_choices: _ModelAddressChoices,
         objective_bound: bool,
     ):
         self.key = key
@@ -233,6 +255,10 @@ class _Lowerer:
         self.figure_templates = figure_templates
         self.objective_bound = objective_bound
         self.objective_required = False
+        self.task_trial_fields = task_trial_fields
+        self.model_state_field = model_state_field
+        self.model_address_choices = model_address_choices
+        self.model_selector_choices: ModelSelectorChoices = {}
         self.elements: dict[str, list[PlannedElement]] = {}
         self.figures: dict[str, FigureDocument] = {}
         self.encoded: list[EncodedRequest] = []
@@ -334,8 +360,10 @@ class _Lowerer:
                 )
                 for producer in requests
             )
-            return self._operation_outputs(bindings, path)
-        inputs = self._step_input(source, "dataset", path)
+            return self._bound_dataset(bindings, path)
+        return self._bound_dataset(self._step_input(source, "dataset", path), path)
+
+    def _bound_dataset(self, inputs: tuple[PlannedInput, ...], path: str) -> _DatasetInput:
         if any(binding.producer_element is not None for binding in inputs):
             return self._operation_outputs(inputs, path)
         ports = []
@@ -370,10 +398,17 @@ class _Lowerer:
         if len(port.schema_ids) != 1:
             raise _ElementIssue(path, "Selected datasets must use the same dataset schema.")
         entries = self._entries(inputs, path)
-        return _DatasetInput(
-            inputs, port.model_copy(update={"coordinates": _fields(entries, path) | port.coordinates}), entries,
-            {binding.member.key: source for binding, source in zip(inputs, ports, strict=True)}, omitted,
-        )
+        return _DatasetInput(inputs, self._stack_port(port, inputs, entries, path), entries, omitted)
+
+    def _stack_port(
+        self, port: DatasetPort, inputs: tuple[PlannedInput, ...], entries: _Entries, path: str,
+    ) -> DatasetPort:
+        port = _with_stack(port, _fields(entries, path))
+        current = self._names({"input": inputs}).get(MEMBER, {})
+        if current:
+            labels = {**port.value_labels.get(MEMBER, {}), **{key: name.printed for key, name in current.items()}}
+            port = with_coordinate_value_labels(port, {MEMBER: labels})
+        return port
 
     def _entries(self, inputs: tuple[PlannedInput, ...], path: str) -> _Entries:
         """The labelled entries of a stack of bindings, as ``stack_dataset_members`` lays them out at run time.
@@ -409,6 +444,7 @@ class _Lowerer:
     ) -> _DatasetInput:
         """Operation outputs read by a wire or by a role, stacked flat by their labels."""
         ports = []
+        flatten = len(inputs) != 1 or bool(inputs[0].member.labels)
         for binding in inputs:
             producer = self._producer(binding)
             reference = binding.member.reference
@@ -419,6 +455,13 @@ class _Lowerer:
                 raise _ElementIssue(
                     path, f"Operation {binding.producer_element!r} has no dataset product {reference.role!r}."
                 )
+            if flatten and producer.entries:
+                inner = stack_layout(producer.entries)
+                labels = inner.fields()
+                output = output._without_dimensions(set(inner.dimensions))
+                output = with_coordinate_value_labels(output.model_copy(update={"coordinates": {
+                    name: field for name, field in output.coordinates.items() if name not in labels
+                }}), {})
             ports.append(output)
         return self._stacked_input(inputs, ports, path)
 
@@ -508,17 +551,29 @@ class _Lowerer:
         fields = {}
         for binding in bindings:
             key = binding.member.key
-            if binding.producer is not None and (source := self.datasets.get(binding.producer)) is not None:
+            element = self._producer(binding)
+            port = None
+            reference = binding.member.reference
+            if element is not None:
+                port = element.datasets.get(reference.role) if isinstance(reference, ProductRef) else None
+            elif binding.producer is not None and (source := self.datasets.get(binding.producer)) is not None:
                 for field, label in source.field_labels.items():
                     fields.setdefault(field, label)
-                reference = binding.member.reference
-                if isinstance(reference, ProductRef) and (port := source.ports.get(reference.role)) is not None:
-                    for name, descriptor in (*port.variables.items(), *port.coordinates.items()):
-                        if descriptor.label is not None:
-                            fields.setdefault(name, descriptor.label)
+                port = source.ports.get(reference.role) if isinstance(reference, ProductRef) else None
+            if port is not None:
+                for name, descriptor in (*port.variables.items(), *port.coordinates.items()):
+                    if descriptor.label is not None:
+                        fields.setdefault(name, descriptor.label)
+            for name, coordinate in binding.coordinates.items():
+                if coordinate.axis_label is not None:
+                    fields.setdefault(name, coordinate.axis_label)
+            if element is not None:
+                for upstream in element.input_names.values():
+                    for field, label in upstream.fields.items():
+                        fields.setdefault(field, label)
             if key in members:
                 shown[key] = members[key].printed
-            elif (element := self._producer(binding)) is not None:
+            elif element is not None:
                 mapped = [
                     named.printed for label, value in element.mapped.items()
                     if (named := names.get(label, {}).get(value.value_id)) is not None
@@ -540,6 +595,7 @@ class _Lowerer:
         member: str | None = None,
         mapped: Mapping[str, MemberLabel] = MappingProxyType({}),
         entries: _Entries = (),
+        table_dataset: DatasetPort | None = None,
     ) -> None:
         if isinstance(spec, RenderRequestSpec):
             printed = _printed_labels(spec.document)
@@ -565,6 +621,8 @@ class _Lowerer:
                 role: self._dataset_input_names(role, bindings, names if len(inputs) == 1 else None)
                 for role, bindings in inputs.items()
             }),
+            view_document=spec.document if isinstance(spec, RenderRequestSpec) else None,
+            table_dataset=table_dataset,
         ))
         self.encoded.append(encoded)
 
@@ -638,18 +696,26 @@ class _Lowerer:
         return combinations
 
     def _operation_ports(
-        self, definition: OperationDefinition, inputs: Mapping[str, tuple[PlannedInput, ...]],
-        schemas: Mapping[str, DatasetPort],
+        self, registered: RegisteredOperation, inputs: Mapping[str, tuple[PlannedInput, ...]],
+        schemas: Mapping[str, DatasetPort], sources: Mapping[str, DatasetSource], params: BaseModel,
+        entries: Mapping[str, _Entries],
     ) -> dict[str, DatasetPort]:
-        replica = next((
-            replica_coordinate(inputs[role][0].model_replicas)
-            for role, expected in definition.inputs.items() if isinstance(expected, ModelPort)
-        ), None)
-        dimensions = set()
+        definition = registered.definition
+        model_role = next((role for role, port in definition.inputs.items() if isinstance(port, ModelPort)), None)
+        model = inputs[model_role][0] if model_role is not None else None
+        replica = replica_coordinate(model.model_replicas) if model is not None else None
+        fitted_inputs = {}
         for role, actual in schemas.items():
             expected = definition.inputs[role]
             assert isinstance(expected, DatasetPort)
-            dimensions.update(operation_input_port(actual, expected).dimensions)
+            fitted = operation_input_port(actual, expected)
+            if registered.output_resolver is not None and entries[role]:
+                axes = tuple(stack_layout(entries[role]).dimensions)
+                fitted = fitted.model_copy(update={"variables": {
+                    name: field.model_copy(update={"dims": (*tuple(dim for dim in axes if dim not in field.dims), *field.dims)})
+                    for name, field in fitted.variables.items()
+                }})
+            fitted_inputs[role] = fitted
             if expected.uses_replicate_axis or REPLICATE_DIM not in actual.dimensions:
                 continue
             coordinate = actual.coordinates.get(REPLICATE_DIM)
@@ -664,15 +730,61 @@ class _Lowerer:
 
         outputs = {}
         for role, port in definition.outputs.items():
-            fitted = port.for_dimensions(dimensions) if schemas or replica is not None else port
+            fitted = registered.resolve_output(fitted_inputs, params)
+            if isinstance(fitted, tuple):
+                raise OperationParametersInvalid(fitted)
+            if (source := schemas.get(port.carries)) is not None:
+                if registered.output_resolver is None:
+                    inherited = carried_coordinates(source.coordinates, fitted.dimensions)
+                    fitted = fitted.model_copy(update={
+                        "coordinates": inherited | fitted.coordinates,
+                        "singleton_dimensions": tuple(dict.fromkeys((
+                            *fitted.singleton_dimensions,
+                            *(dim for dim in source.singleton_dimensions if dim in fitted.dimensions),
+                        ))),
+                    })
+                fitted = with_coordinate_value_labels(fitted, source.value_labels)
+            if port.member_dimension is not None:
+                assert port.carries is not None and model is not None
+                task_source = sources[port.carries]
+                assert isinstance(task_source, StepInput)
+                try:
+                    fields, names = self.task_trial_fields(
+                        task_source.input, inputs[port.carries][0], model, port.member_dimension,
+                    )
+                except (KeyError, ValueError) as error:
+                    raise _ElementIssue(f"inputs.{port.carries}", str(error)) from error
+                inherited = carried_coordinates(fields, fitted.dimensions)
+                coordinates = inherited | fitted.coordinates
+                if (members := fields.get(port.member_dimension)) is not None:
+                    dimension = coordinates[port.member_dimension]
+                    coordinates[port.member_dimension] = dimension.model_copy(update={"inline_values": members.inline_values})
+                fitted = with_coordinate_value_labels(fitted.model_copy(update={"coordinates": coordinates}), names)
+            if port.model_state_dimension is not None:
+                assert model_role is not None and model is not None and registered.prepared_task is not None
+                model_source = sources[model_role]
+                assert isinstance(model_source, StepInput)
+                task_role, _ = registered.prepared_task
+                try:
+                    coordinate, labels = self.model_state_field(
+                        model_source.input, inputs[task_role][0], model, port.model_state_dimension,
+                    )
+                except (KeyError, ValueError) as error:
+                    raise _ElementIssue(f"inputs.{model_role}", str(error)) from error
+                fitted = with_coordinate_value_labels(
+                    fitted.model_copy(update={"coordinates": fitted.coordinates | {STATE_FIELD: coordinate}}),
+                    {STATE_FIELD: labels},
+                )
             outputs[role] = fitted.with_replicate_axis(replica) if replica is not None else fitted
         return outputs
 
     def _operation_shape(
-        self, definition: OperationDefinition, params: BaseModel,
+        self, registered: RegisteredOperation, params: BaseModel,
         inputs: Mapping[str, tuple[PlannedInput, ...]], datasets: Mapping[str, _DatasetInput],
+        sources: Mapping[str, DatasetSource],
     ) -> tuple[dict[str, DatasetPort], _Entries]:
         """Check one invocation's actual inputs and derive its output port and carried entries."""
+        definition = registered.definition
         schemas = {}
         entries = {}
         for role, source in datasets.items():
@@ -681,20 +793,74 @@ class _Lowerer:
             assert isinstance(expected, DatasetInputPort)
             bindings = inputs[role]
             if bindings != source.bindings:
-                source = self._stacked_input(bindings, [source.sources[item.member.key] for item in bindings], path)
+                source = self._bound_dataset(bindings, path)
             self._check_reads(OperationReads(expected, params), role, source)
             schemas[role] = source.port
             entries[role] = source.entries
             operation_output = any(binding.producer_element is not None for binding in bindings)
             try:
                 fitted = require_dataset_port(source.port, expected, fields=operation_output)
-                if operation_output:
+                if operation_output and expected.schema_ids != "any":
                     for parameter, requirement in expected.for_dimensions(fitted.dimensions).selected_variables.items():
-                        require_dataset_fields(fitted.variables, {getattr(params, parameter): requirement})
+                        if parameter not in registered.variable_refusals:
+                            require_dataset_fields(fitted.variables, {getattr(params, parameter): requirement})
             except ValueError as error:
                 raise _ElementIssue(path, diagnostic_detail(error)) from error
-        outputs = self._operation_ports(definition, inputs, schemas)
-        return outputs, _carried(entries, outputs)
+            for setting, selector in expected.selectors.items():
+                if not isinstance(selector, CoordinateValues) or not (selected := getattr(params, setting)):
+                    continue
+                field = fitted.coordinates.get(selector.coordinate)
+                if field is None or field.inline_values is None:
+                    raise _ElementIssue(f"params.{setting}", "The input does not declare these coordinate members.")
+                try:
+                    state_component_indices(field.inline_values, selected)
+                except ValueError as error:
+                    raise _ElementIssue(f"params.{setting}", str(error)) from error
+        outputs = self._operation_ports(registered, inputs, schemas, sources, params, entries)
+        carries_stack = registered.output_resolver is None or any(MEMBER in port.coordinates for port in outputs.values())
+        return outputs, _carried(entries, outputs) if carries_stack else ()
+
+    def _collect_model_choices(
+        self, name: str, element: OperationElement, registered: RegisteredOperation,
+        inputs: Mapping[str, tuple[PlannedInput, ...]],
+    ) -> None:
+        definition = registered.definition
+        task = None
+        if registered.prepared_task is not None:
+            if not (tasks := inputs.get(registered.prepared_task[0])):
+                return
+            task = tasks[0]
+        for role, port in definition.inputs.items():
+            if not isinstance(port, ModelPort) or not (models := inputs.get(role)):
+                continue
+            source = element.inputs[role]
+            assert isinstance(source, StepInput)
+            for setting, kind in port.selectors.items():
+                try:
+                    if kind == "model_states":
+                        (output,) = definition.outputs.values()
+                        assert task is not None and output.model_state_dimension is not None
+                        _, labels = self.model_state_field(source.input, task, models[0], output.model_state_dimension)
+                        choices = tuple(labels.items())
+                    else:
+                        choices = self.model_address_choices(source.input, task, models[0], registered, setting, kind)
+                except (KeyError, ValueError) as error:
+                    raise _ElementIssue(f"inputs.{role}", str(error)) from error
+                literals = tuple((choice.value, choice.label) for choice in port.literal_choices.get(setting, ()))
+                self.model_selector_choices.setdefault(name, {})[setting] = (*choices, *literals)
+
+    def _check_model_choices(self, name: str, params: BaseModel) -> None:
+        for setting, choices in self.model_selector_choices.get(name, {}).items():
+            selected = getattr(params, setting)
+            many = isinstance(selected, (tuple, list))
+            for index, item in enumerate(selected if many else (selected,)):
+                value = item.model_dump(mode="json") if isinstance(item, ModelAddress) else item
+                if any(same_typed_value(value, choice) for choice, _ in choices):
+                    continue
+                suffix = f".{index}" if many else ""
+                raise _ElementIssue(
+                    f"params.{setting}{suffix}", "Choose a member of the bound Model accepted by this setting.",
+                )
 
     def operation(self, name: str, element: OperationElement) -> None:
         path = f"payload.operations.{name}"
@@ -704,23 +870,23 @@ class _Lowerer:
             self.problem(path + ".operation", str(error.args[0]), name, missing_key=error.key)
             return
         try:
-            params = registered.value.parameter_model.model_validate(element.params)
-        except ValidationError as error:
-            for failure in validation_failures(error):
-                self.problem(failure.path(path, "params"), failure.message, name)
-            return
-        try:
             definition = registered.value.definition
+            inputs = {
+                role: self._step_input(element.inputs[role], port.kind, f"inputs.{role}")
+                for role, port in definition.inputs.items()
+                if not isinstance(port, DatasetPort) and role in element.inputs
+            }
+            self._collect_model_choices(name, element, registered.value, inputs)
+            params = registered.value.parameter_model.model_validate(element.params)
+            self._check_model_choices(name, params)
             requires_objective = definition.requires_objective(params)
             self.objective_required |= requires_objective
             self._check_roles(element.inputs, set(definition.inputs))
-            inputs = {}
             datasets = {}
             for role, expected in definition.inputs.items():
                 source = element.inputs[role]
                 wire_path = f"inputs.{role}"
                 if not isinstance(expected, DatasetPort):
-                    inputs[role] = self._step_input(source, expected.kind, wire_path)
                     continue
                 datasets[role] = self._input(source, wire_path)
                 inputs[role] = datasets[role].bindings
@@ -744,7 +910,7 @@ class _Lowerer:
             names = self._names(inputs)
             spec = AnalysisRequestSpec(analysis_type=registered.key, params=params.model_dump(mode="json"))
             if not groups:
-                outputs, entries = self._operation_shape(definition, params, inputs, datasets)
+                outputs, entries = self._operation_shape(registered.value, params, inputs, datasets, element.inputs)
                 self._record(name, spec, inputs, outputs, element.label, names, entries=entries)
                 return
             requests = []
@@ -759,7 +925,7 @@ class _Lowerer:
                     if role in combination else bindings
                     for role, bindings in inputs.items()
                 }
-                outputs, inner = self._operation_shape(definition, params, request, datasets)
+                outputs, inner = self._operation_shape(registered.value, params, request, datasets, element.inputs)
                 requests.append((mapped, request, outputs, inner))
             members = _member_ids([mapped for mapped, *_ in requests], names)
             if len(set(members)) != len(requests):
@@ -769,6 +935,12 @@ class _Lowerer:
                     name, spec, request, outputs, element.label, names,
                     member=member, mapped=mapped, entries=inner,
                 )
+        except ValidationError as error:
+            for failure in validation_failures(error):
+                self.problem(f"{path}.{failure.path('params')}", failure.message, name)
+        except OperationParametersInvalid as error:
+            for failure in error.failures:
+                self.problem(f"{path}.{failure.path('params')}", failure.message, name)
         except _ElementIssue as error:
             self.problem(
                 f"{path}.{error.path}" if error.path else path, str(error), name, code=ResolutionCode.BAD_REFERENCE
@@ -798,7 +970,7 @@ class _Lowerer:
             return
         self._record(
             name, RenderRequestSpec(document=table), inputs, {TABLE_ROLE: TablePort()}, element.label,
-            self._names(inputs),
+            self._names(inputs), table_dataset=dataset.port,
         )
 
     def figure_view(self, name: str, element: FigureElement[JsonValue]) -> None:
@@ -888,13 +1060,16 @@ def lower_analyze(
     *,
     figure_templates: FigureTemplateRegistry | None = None,
     objective_bound: bool = False,
+    task_trial_fields: _TaskTrialFields,
+    model_state_field: _ModelStateField,
+    model_address_choices: _ModelAddressChoices,
 ) -> tuple[
     dict[ElementKey, PlannedElement], list[EncodedRequest], list[ProjectDiagnostic], dict[str, FigureDocument],
-    dict[str, DatasetPort], dict[str, dict[str, DatasetPort]], bool,
+    dict[str, DatasetPort], dict[str, dict[str, DatasetPort]], bool, ModelSelectorChoices,
 ]:
     lower = _Lowerer(
         key, document_ids, document_pointers, documents, step_inputs, datasets, upstream, operations,
-        figure_templates, objective_bound,
+        figure_templates, task_trial_fields, model_state_field, model_address_choices, objective_bound,
     )
     lower.problems.extend(document_problems)
     try:
@@ -909,7 +1084,7 @@ def lower_analyze(
                 else None
             )
             lower.problem(failure.path("payload"), failure.message, element)
-        return lower.planned, lower.encoded, lower.problems, lower.figures, {}, {}, False
+        return lower.planned, lower.encoded, lower.problems, lower.figures, {}, {}, False, {}
 
     lower.declarations = document.inputs
     lower.element_names = {
@@ -962,4 +1137,7 @@ def lower_analyze(
         else:
             lower.figure_view(name, element)
     inputs, outputs = lower.dataset_ports()
-    return lower.planned, lower.encoded, lower.problems, lower.figures, inputs, outputs, lower.objective_required
+    return (
+        lower.planned, lower.encoded, lower.problems, lower.figures, inputs, outputs,
+        lower.objective_required, lower.model_selector_choices,
+    )

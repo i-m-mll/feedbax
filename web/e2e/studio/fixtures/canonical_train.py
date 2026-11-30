@@ -100,34 +100,19 @@ def hold_campaign_archive() -> str:
     import base64
     import tempfile
 
-    from feedbax.compiler.model_document import complete_model_fields
     from feedbax.contracts.stored_model import StoredModelDocument
     from feedbax.contracts.task_document import StoredTaskDocument
-    from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
-    from feedbax.host.model_archive import export_model_archive
-    from feedbax.host.model_checkpoint import SemanticModelWriter
-    from feedbax.persistence.model_tree import MODEL_CHECKPOINT_STORE
+    from tests.support.native_model_archive import publish_model_archive
 
     documents = {file["id"]: file["document"] for file in hold_campaign_files() if file["kind"] == "document"}
     registry = new_application_registry_bundle()
-    # Lowered as Load lowers the Model it fits an archive to, so that its root ports are its keys.
-    model = complete_model_fields(StoredModelDocument.model_validate(documents[HOLD_CAMPAIGN_MODEL]["payload"]).lower(
-        registry.components).with_keyed_root_ports(), registry.components)
+    model = StoredModelDocument.model_validate(documents[HOLD_CAMPAIGN_MODEL]["payload"]).lower(registry.components)
     task = StoredTaskDocument.model_validate(documents[HOLD_CAMPAIGN_TASK]["payload"]).lower()
-    trial = compile_trial_execution(
-        model, task, registry.components, registry.expression_functions, python_tasks=registry.python_tasks,
-        input_bindings={"target_pos": "target_pos"},
-    )
-    assert isinstance(trial, PreparedTrialExecution), trial
-    graph = trial.executable.graph
-    writer = SemanticModelWriter.for_graph(trial.executable.resolved.graph, None, registry.components)
-    assert writer is not None
     with tempfile.TemporaryDirectory() as transaction:
-        checkpoint = writer.publish(Path(transaction), (graph, graph), templates=(graph, graph), replica_ids=("a", "b"))
-        archive = export_model_archive(
-            ImmutableArtifactBlobProvider(Path(transaction) / MODEL_CHECKPOINT_STORE), checkpoint.tree, checkpoint.encoding,
+        _, _, archive, _ = publish_model_archive(
+            model, task, registry, Path(transaction),
+            input_bindings={"target_pos": "target_pos"}, second_replica=lambda graph: graph,
         )
-    assert isinstance(archive, bytes), archive
     return base64.b64encode(archive).decode()
 
 

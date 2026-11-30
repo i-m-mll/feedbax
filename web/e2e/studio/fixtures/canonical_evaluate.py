@@ -202,6 +202,24 @@ def seed_mean_conditions(home: str, project_id: str):
 
 def seed_mean_figure(home: str, project_id: str):
     """The two-condition project with an Analyze of the baseline that draws Speed by trial."""
+    return _seed(home, project_id, _mean_figure_project())
+
+
+def seed_selected_figure(home: str, project_id: str):
+    """The Speed by trial Analyze reading the first four trials of the baseline through a Select."""
+    raw = _mean_figure_project()
+    analysis = raw["documents"]["analysis"]["payload"]
+    analysis["operations"] = {"select": {
+        "label": "Select",
+        "operation": "feedbax.select",
+        "params": {"dimension": "trial", "selection": {"kind": "position", "to": 4}},
+        "inputs": {"dataset": {"input": "states"}},
+    }} | analysis["operations"]
+    analysis["operations"]["speed"]["inputs"] = {"states": {"element": "select", "product": "dataset"}}
+    return _seed(home, project_id, raw)
+
+
+def _mean_figure_project():
     raw = _mean_conditions_project()
     raw["documents"]["analysis"] = {"schema": ANALYSIS_SCHEMA, "label": "Analysis", "payload": {
         "inputs": {"states": {"kind": "dataset"}},
@@ -221,7 +239,7 @@ def seed_mean_figure(home: str, project_id: str):
         "kind": "analyze", "label": "Analyze", "base": {"document": "analysis"},
         "inputs": {"states": {"step": "baseline"}},
     }
-    return _seed(home, project_id, raw)
+    return raw
 
 
 def seed_step_rename(home: str, project_id: str):
@@ -460,6 +478,7 @@ ACTIONS = {
     "seed-two-replicates": HomeSeed(seed_two_replicates),
     "seed-mean-conditions": HomeSeed(seed_mean_conditions),
     "seed-mean-figure": HomeSeed(seed_mean_figure),
+    "seed-selected-figure": HomeSeed(seed_selected_figure),
     "seed-step-rename": HomeSeed(seed_step_rename),
     "observe": NonSeed(observe, "reads evaluated trial results from the Host"),
     "walkthrough-files": FileSeed(walkthrough_files, cases=((), ("2",))),

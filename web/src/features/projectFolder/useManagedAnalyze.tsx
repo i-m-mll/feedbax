@@ -18,13 +18,15 @@ import { humanizeLabel } from '@/components/values/humanizeLabel';
 import { SettingsForm } from '@/components/values/SettingsForm';
 import { setIn } from '@/components/values/adapters/jsonSchema';
 import { fromParamSchema } from '@/components/values/adapters/paramSchema';
+import { isRecord } from '@/components/values/adapters/raw';
+import { declaredSettingKinds, settingChoiceField } from '@/components/values/adapters/settingChoices';
 import { Drawer, DrawerSection, type DrawerSections } from '@/features/projectWindow/DrawerForms';
 import { LibraryList, type LibraryItem } from '@/features/projectWindow/LibraryList';
 import { bindStudioCommand } from '@/features/projectWindow/studioCommands';
 import {
   AnalysisDocumentSchema, type AnalysisDocument, type InputBinding, type JsonPrimitive, type JsonValue, type OperationElement,
   type ParamSchema, type PresentationPosition, type StudioAnalyzeAuthoring, type StudioAnalyzeChange, type StudioAnalyzeDeclare, type StudioProjectSnapshot,
-  type StudioSavedTrainKey, type StudioSavedTrainRuns, type SubsetTerms, type TrialMeanSelection,
+  type StudioDirectSettingChoices, type StudioSavedTrainKey, type StudioSavedTrainRuns, type SubsetTerms, type TrialMeanSelection,
 } from '@/generated/studioContracts';
 import { authoredPointer } from './authoredEdits';
 import { ManagedDocumentCanvas, type CanvasNode, type PortEnd, type Verdict } from './ManagedDocumentCanvas';
@@ -492,11 +494,15 @@ export function useManagedAnalyze({
       id: JSON.stringify([target, role]), target, targetHandle: role,
       ...'input' in source ? { source: source.input } : { source: source.element, sourceHandle: source.product },
     })));
+  /** The port of the data bound to the selected view's `role`. */
+  function rolePort(role: string, view: View | undefined = figure) {
+    const source = view?.inputs[role];
+    return !source ? undefined : 'input' in source ? source.input === 'states' ? catalog?.states ?? undefined : undefined
+      : source.product ? catalog?.operation_outputs?.[source.element]?.[source.product] : undefined;
+  }
   /** The fields the data bound to the selected view's `role` offers. */
   function roleFields(role: string, view: View | undefined = figure): RoleFields {
-    const source = view?.inputs[role];
-    const port = !source ? undefined : 'input' in source ? source.input === 'states' ? catalog?.states ?? undefined : undefined
-      : source.product ? catalog?.operation_outputs?.[source.element]?.[source.product] : undefined;
+    const port = rolePort(role, view);
     return port ? offeredFields(port) : {};
   }
   /** The fields a table reads from its one input. */
@@ -516,8 +522,11 @@ export function useManagedAnalyze({
       : element === selected ? fieldProblem(authoredPointer(['inputs', role])) : undefined;
   const selectedCommands = selected && (operation || figure || table) ? elementCommands(selected)
     : chosenElements.length ? [splitCommand(chosenElements)] : [];
+  /** A field the inspector draws, or a part of a parameter, which the parameter's field draws on that part. */
+  const drawn = (field: string) => drawnFields.has(field) ||
+    (definition?.param_schema ?? []).some(({ name }) => field.startsWith(authoredPointer(['params', name]) + '/'));
   /** The selected element's Problems that are not drawn on one of its fields. */
-  const selectedProblems = elementProblems.filter((item) => !drawnFields.has(placedField(item) ?? ''));
+  const selectedProblems = elementProblems.filter((item) => !drawn(placedField(item) ?? ''));
   const selectedElement = selected ? planned.get(selected) : undefined;
   const mapped = selectedElement && selectedElement.requests.length > 1;
   const chosenMember = chosenRequest?.scope === scope && chosenRequest.element === selected ? chosenRequest.member : undefined;
@@ -539,6 +548,16 @@ export function useManagedAnalyze({
     const history = planOf(name, name === selected ? chosenMember : undefined) ?? planned.get(name)?.requests.find(holdsProducts);
     return history && holdsProducts(history) ? [{ name, label: shown(name), history }] : [];
   });
+  /**
+   * The choices the Service offers the selected operation's setting: those under the value of the setting they depend
+   * on, and none while it is unset.
+   */
+  function settingChoices(setting: string): StudioDirectSettingChoices | undefined {
+    const choices = selected ? catalog?.choices?.[selected]?.[setting] : undefined;
+    if (choices?.kind !== 'by_setting') return choices;
+    const chosen = operation?.params?.[choices.setting];
+    return typeof chosen === 'string' ? choices.by_value[chosen] : undefined;
+  }
   function writeParameter(path: readonly string[], value: JsonValue) {
     if (!operation || !selected) return;
     const [name, ...rest] = path;
@@ -548,7 +567,8 @@ export function useManagedAnalyze({
   const authoredFigure = figure && 'data' in figure.figure ? figure.figure : undefined;
   const figureValues = selected ? catalog?.figure_values[selected] : undefined;
   const layers = selected && authoredFigure && figureValues && <FigureLayers key={JSON.stringify([scope, selected])}
-    figure={authoredFigure} values={figureValues} roles={figureRoles(selected)} fields={roleFields} refusal={roleRefusal(selected, layersPlace)}
+    figure={authoredFigure} values={figureValues} roles={figureRoles(selected)} fields={roleFields}
+    coordinates={(role) => Object.keys(rolePort(role)?.coordinates ?? {})} refusal={roleRefusal(selected, layersPlace)}
     edit={canEdit ? (label, edits) => void perform(
       (current) => save(current, label, atFigure(['views', selected, 'figure'], edits)), canEdit, [selected, layersPlace],
     ) : undefined}
@@ -620,9 +640,20 @@ export function useManagedAnalyze({
           // A parameter reads as authored: an unset one is drawn unset, not as its declared default.
           const schema = path.length === 1 && definition.param_schema.find(({ name }) => name === path[0]);
           if (!schema) return undefined;
-          const variables = catalog?.variables[definition.key]?.[schema.name];
-          return fromParamSchema(schema, operation.params?.[schema.name], canEdit ? (value) => writeParameter(path, value) : undefined,
-            { declaration: definition.key, ...variables && { options: variables.map((option) => ({ value: option, label: catalog?.variable_names?.[option] ?? option })) } });
+          const value = operation.params?.[schema.name];
+          const change = canEdit ? (next: JsonValue) => writeParameter(path, next) : undefined;
+          const kinds = declaredSettingKinds(definition.inputs);
+          const kind = kinds[schema.name];
+          const within = Object.keys(kinds).some((setting) => setting.startsWith(schema.name + '.'));
+          const root = definition.parameter_json_schema;
+          const declared = isRecord(root.properties) ? root.properties[schema.name] ?? null : null;
+          return kind || within ? settingChoiceField({
+            // A draft is held by field id, so it stays with this element.
+            id: JSON.stringify([scope, selected, schema.name]), label: humanizeLabel(schema.name), kind, several: schema.type === 'array', value, change,
+            choices: settingChoices(schema.name), nested: (part) => settingChoices([schema.name, ...part].join('.')),
+            schema: { property: declared, root },
+            reason: (part) => fieldProblem(authoredPointer(['params', schema.name, ...part])),
+          }) : fromParamSchema(schema, value, change, { declaration: definition.key });
         }}
         changed={(path) => changedAt(['operations', selected, 'params', ...path])}
         reason={(path) => fieldProblem(authoredPointer(['params', ...path]))}

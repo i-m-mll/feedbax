@@ -11,8 +11,8 @@ const align = {
 };
 
 const summarize = {
-  label: 'Summarize', operation: 'feedbax.summarize_velocity', params: { ddof: 1, bounds_scale: 1.0 },
-  inputs: { velocity: { element: 'align', product: 'velocity' } },
+  label: 'Summarize', operation: 'feedbax.summarize', params: { variable: 'parallel_velocity', over: ['trial'], ddof: 1 },
+  inputs: { dataset: { element: 'align', product: 'velocity' } },
 };
 
 /** An Analysis `analysis` that aligns the states' velocity then summarizes it, with `more` operations, and an Analyze step reading `baseline`. */
@@ -30,7 +30,7 @@ const alignAndSummarize = (more: Record<string, unknown> = {}) => [
 
 export const analysisCanvasLayoutAnalyze = seed('analysis-canvas-layout-analyze', { files: () => alignAndSummarize() });
 
-/** The same, with a second summary `again` whose velocity is not wired. */
+/** The same, with a second summary `again` whose dataset is unwired. */
 export const analysisGesturesAnalyze = seed('analysis-gestures-analyze', {
   files: () => alignAndSummarize({ again: { ...summarize, label: 'Again', inputs: {} } }),
 });

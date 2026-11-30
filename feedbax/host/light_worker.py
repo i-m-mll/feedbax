@@ -14,15 +14,17 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from feedbax.host.operation_runtime import run_operation
-from feedbax.analysis.table_document import render_table
+from feedbax.analysis.operation_inputs import OperationParametersInvalid
+from feedbax.analysis.table_document import evaluate_table
 from feedbax.contracts.artifact_custody import ContentRootRecord
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetProductRef
 from feedbax.contracts.dataset_readers import DatasetInputNames, DatasetReader, OmittedDatasetField, OperationReads
 from feedbax.contracts.effective_success import Bindings, BoundMember, Product, Products, success_content_ref
-from feedbax.contracts.figure_document import PLOTLY_MEDIA_TYPE, FigureDocument
+from feedbax.contracts.figure_document import PLOTLY_MEDIA_TYPE, FigureBindingError, FigureDocument
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE
 from feedbax.contracts.operation import DatasetInputPort
+from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_identity import DecodedRequest
 from feedbax.contracts.model_input import read_document_input
 from feedbax.contracts.request_refs import ContentRef
@@ -34,6 +36,7 @@ from feedbax.contracts.request_specs import (
 )
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.studio_figure import FigureRun, FigureTaskNames
+from feedbax.contracts.studio_place import path_parts
 from feedbax.contracts.trial_clock import TrialMeanOptions, TrialMeanSelection
 from feedbax.contracts.table_document import TABLE_MEDIA_TYPE, TableDocument
 from feedbax.dataset import Dataset
@@ -93,8 +96,8 @@ def _dataset_inputs(
     request: DecodedRequest,
     bindings: Bindings,
     stack: ExitStack,
-    readers: Mapping[str, DatasetReader],
-    input_names: Mapping[str, DatasetInputNames],
+    readers: Mapping[str, DatasetReader] = MappingProxyType({}),
+    input_names: Mapping[str, DatasetInputNames] = MappingProxyType({}),
 ) -> dict[str, Dataset]:
     """Each role's dataset: its labelled members, and the labelled entries of those that are stacks, stacked by their
     labels; or its one unlabelled member."""
@@ -124,9 +127,10 @@ def _dataset_inputs(
                 if (name := names.members.get(member.key)) is not None:
                     for entry, _ in expanded:
                         printed.setdefault(entry.key, name)
+            reader = readers.get(role)
             datasets[role] = stack_dataset_members(entries, read=(
-                readers[role], role, names.model_copy(update={"members": printed}),
-            ))
+                reader, role, names.model_copy(update={"members": printed}),
+            ) if reader is not None else None)
     return datasets
 
 
@@ -200,12 +204,11 @@ def render_saved_figure(
         figure = render_figure(
             spec.document, datasets, names=spec.names, mean=mean, recorded_trials=recorded,
             runs=figure_source_runs(success, bindings), task_names=task_names,
+            binding_labels={role: names.fields for role, names in input_names.items()},
         )
         document = figure.to_json()
         assert document is not None
-        return project_figure_task_labels(
-            document.encode(), spec.document, {role: source.axes for role, source in task_names.items()},
-        )
+        return project_figure_task_labels(document.encode(), spec.document, task_names, base_names=spec.names)
 
 
 def _retain_staged_object(
@@ -295,7 +298,7 @@ def _compute(
                 datasets = _dataset_inputs(
                     store, request, bindings, stack, {spec.document.dataset: spec.document}, input_names,
                 )
-                table = render_table(spec.document, datasets[spec.document.dataset], names=spec.names)
+                table = evaluate_table(spec.document, datasets[spec.document.dataset], names=spec.names)
             raw = canonical_json_v2_bytes(table.model_dump(mode="json"))
             media_type = TABLE_MEDIA_TYPE
         else:
@@ -404,10 +407,19 @@ def main(_argv: list[str]) -> int:
         ) as (_, bindings, _):
             products = _compute_products(store, request, bindings, attempt, role, operation, delivery.input_names)
     except OmittedDatasetField as error:
-        append(log, "result", {
-            "outcome": "failed",
-            "error": {"code": "omitted_dataset_field", "path": error.path, "message": str(error)},
-        }, sync=True)
+        append(log, "result", {"outcome": "failed", "error": {
+            "code": "omitted_dataset_field", "path": error.path, "message": str(error),
+        }}, sync=True)
+        return 1
+    except FigureBindingError as error:
+        append(log, "result", {"outcome": "failed", "error": {
+            "code": "cannot_run", "path": pointer(path_parts(error.path)), "message": str(error),
+        }}, sync=True)
+        return 1
+    except OperationParametersInvalid as error:
+        append(log, "result", {"outcome": "failed", "error": {
+            "code": "operation_parameters_invalid", "message": str(error),
+        }}, sync=True)
         return 1
     result = {"outcome": "succeeded", "products": {
         name: [product.model_dump(mode="json") for product in items] for name, items in products.items()

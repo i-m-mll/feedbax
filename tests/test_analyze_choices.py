@@ -1,0 +1,252 @@
+"""The settings of an Analyze operation offer the bound dataset's fields and values by their authored names."""
+
+from copy import deepcopy
+from typing import Annotated
+
+import pytest
+from fastapi.testclient import TestClient
+
+from feedbax.analysis.operations import DatasetOutput, OperationDeclaration, OperationRegistry
+from feedbax.contracts.analysis_document import AnalysisDocument
+from feedbax.contracts.base import StrictModel
+from feedbax.contracts.dataset import FieldDescriptor
+from feedbax.contracts.model_address import ModelAddress, WireElement
+from feedbax.contracts.operation import DatasetInputPort, DatasetPort
+from feedbax.contracts.project import Project
+from feedbax.dataset import Dataset
+from feedbax.planner.project_plan import RunKey, compile_project
+from feedbax.plugins.declarations import DistributionSource
+from feedbax.web.app import create_app
+from feedbax.web.services.analyze_choices import setting_choices
+from feedbax.web.services.project_folder import ProjectFolderService
+from tests.test_canonical_evaluate_admission import _save_project
+from tests.test_evaluate_condition_coordinates import BEARING, DISTANCE, DRAW, LOAD, _project
+from tests.test_project_analyze_plan import _operations
+from tests.test_trial_gain import _DRIVE, _MODULATION, _RESPONSE, _managed_project
+
+
+def _choices(raw):
+    analysis = raw["documents"]["speed-analysis"]["payload"]
+    speed = {"dataset": {"element": "speed", "product": "speed"}}
+    analysis["operations"] |= {
+        "summary": {"label": "Summary", "operation": "feedbax.summarize", "params": {}, "inputs": speed},
+        "change": {"label": "Change", "operation": "feedbax.difference", "params": {}, "inputs": speed},
+    }
+    operations = _operations()
+    plan = compile_project(Project.model_validate(raw), operations=operations)
+    row = plan.row(RunKey("default", "analyze", "default"))
+    return setting_choices(AnalysisDocument.model_validate(analysis), operations, row, [])
+
+
+def _named(setting):
+    return {choice.value: choice.label for choice in setting.choices}
+
+
+def _values(setting, coordinate):
+    (found,) = (choice for choice in setting.coordinates if choice.value == coordinate)
+    return found.values
+
+
+def test_choices_follow_the_wired_element_and_name_trial_coordinates_before_a_run():
+    raw = _project()
+    choices = _choices(raw)
+    assert _named(choices["summary"]["variable"]) == {"speed": "Speed"}
+    assert {DISTANCE: "Reach distance", BEARING: "Bearing", LOAD: "Load bank"}.items() <= _named(choices["summary"]["by"]).items()
+    assert {"trial": "Trial", "state_time": "Time"}.items() <= _named(choices["summary"]["over"]).items()
+    baseline = choices["change"]["baseline"]
+    assert [(value.value, value.label) for value in _values(baseline, LOAD).values] == [("quiet", "Quiet"), ("shift", "Shifted")]
+    assert [(value.value, value.label) for value in _values(baseline, BEARING).values] == [(-1, "Leftward"), (1, "Rightward")]
+    assert [value.value for value in _values(baseline, DISTANCE).values] == [0.25, 0.75]
+    assert all("m" in value.label for value in _values(baseline, DISTANCE).values)
+    trials = _values(baseline, "trial").values
+    assert len(trials) == 8 and all(value.label != value.value for value in trials)
+
+    raw = _project()
+    raw["documents"]["loads"]["payload"]["entries"]["quiet"]["label"] = "Calm"
+    assert [value.label for value in _values(_choices(raw)["change"]["baseline"], LOAD).values] == ["Calm", "Shifted"]
+
+
+def test_a_drawn_coordinate_offers_its_values_only_at_run():
+    raw = _project()
+    raw["steps"]["rollout"].pop("set_fields")
+    raw["steps"]["rollout"]["base"]["inline"]["params"]["trial_set"] = {"kind": "sample", "count": 1}
+    task = raw["documents"]["simple-reaches-task"]["payload"]
+    task["validation_trials"] = {}
+    task["variables"]["draw"] = {"label": "Draw", "type": {"base": "real"}, "value": "U(1, 10)"}
+    values = _values(_choices(raw)["change"]["baseline"], DRAW)
+    assert (values.kind, values.dtype) == ("at_run", "real")
+
+
+def test_select_offers_distinct_coordinate_choices_for_each_arm_and_dimension(tmp_path):
+    raw = _project()
+    analysis = raw["documents"]["speed-analysis"]["payload"]
+    analysis["operations"]["restrict"] = {
+        "label": "Choose samples", "operation": "feedbax.select", "inputs": {"dataset": {"input": "states"}},
+        "params": {"dimension": "trial", "selection": {"kind": "position", "from": 1}},
+    }
+    operations = _operations()
+    key = RunKey("default", "analyze", "default")
+    project = Project.model_validate(raw)
+    folders = ProjectFolderService(tmp_path)
+    _save_project(folders, "choices", project)
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        response = client.post("/api/projects/choices/authoring/analyze", json={
+            "revision": folders.read("choices").revision,
+            "key": {"variant": "default", "step": "analyze", "row": "default"},
+        })
+    assert response.status_code == 200, response.text
+    offered = response.json()["choices"]["restrict"]
+
+    ranges = offered["selection.range.coordinate"]
+    assert ranges["setting"] == "dimension"
+    assert {"state_time", "trial"} <= ranges["by_value"].keys()
+    trial_names = {choice["value"] for choice in ranges["by_value"]["trial"]["choices"]}
+    assert DISTANCE not in trial_names  # This field also has a condition dimension.
+    assert "trial" not in trial_names
+    assert ranges["by_value"]["state_time"]["choices"] == [{"value": "state_time", "label": "Time"}]
+
+    choices = offered["selection.values.coordinate"]["by_value"]
+    (trials,) = (choice for choice in choices["trial"]["coordinates"] if choice["value"] == "trial")
+    assert len(trials["values"]["values"]) == 8
+    assert {choice["value"] for choice in choices["state_time"]["coordinates"]} == {"state_time"}
+
+    selection = {"kind": "range", "coordinate": "state_time", "minimum": 0.0}
+    analysis["operations"]["restrict"]["params"]["selection"] = selection
+    analysis["operations"]["restrict"]["params"]["dimension"] = "state_time"
+    valid = compile_project(Project.model_validate(raw), operations=operations)
+    assert valid.row(key).requests("restrict")
+    analysis["operations"]["restrict"]["params"]["dimension"] = "trial"
+    invalid = compile_project(Project.model_validate(raw), operations=operations)
+    assert [p.path for p in invalid.diagnostics if p.element == "restrict"] == [
+        "payload.operations.restrict.params.selection.range.coordinate",
+    ]
+    analysis["operations"]["restrict"]["params"]["dimension"] = "missing dimension"
+    absent = compile_project(Project.model_validate(raw), operations=operations)
+    assert [p.path for p in absent.diagnostics if p.element == "restrict"] == ["payload.operations.restrict.params.dimension"]
+
+
+def test_stacked_operation_outputs_offer_trials_in_cohort_order():
+    raw = _project()
+    documents, steps = raw["documents"], raw["steps"]
+    reach = documents["simple-reaches-task"]["payload"]["validation_trials"]["reach"]
+    reach["over"]["length"] = "linspace(0.25 m, 0.75 m, 12)"
+    steps["rollout-copy"] = steps["rollout"] | {"label": "Second rollout"}
+    steps["analyze-copy"] = steps["analyze"] | {
+        "label": "Second analysis", "inputs": {"states": {"step": "rollout-copy"}},
+    }
+    analysis = {
+        "inputs": {"speeds": {"kind": "dataset"}},
+        "operations": {"change": {
+            "label": "Change", "operation": "feedbax.difference",
+            "params": {"variable": "speed", "baseline": {"coordinate": "trial", "value": "reach-0-left--load=quiet"}},
+            "inputs": {"dataset": {"input": "speeds"}},
+        }},
+    }
+    steps["comparison"] = {
+        "label": "Comparison", "kind": "analyze", "base": {"inline": analysis},
+        "inputs": {"speeds": [
+            {"step": source, "element": "speed", "product": "speed"}
+            for source in ("analyze", "analyze-copy")
+        ]},
+    }
+    operations = _operations()
+    plan = compile_project(Project.model_validate(raw), operations=operations)
+    assert not plan.diagnostics, plan.diagnostics
+    row = plan.row(RunKey("default", "comparison", "default"))
+    baseline = setting_choices(AnalysisDocument.model_validate(analysis), operations, row, [])["change"]["baseline"]
+    assert [choice.value for choice in _values(baseline, "trial").values] == [
+        f"reach-{member}-{bearing}--load={load}"
+        for member in range(12) for bearing in ("left", "right") for load in ("quiet", "shift")
+    ]
+
+
+class _Settings(StrictModel):
+    pass
+
+
+def test_an_operation_with_an_unlabelled_output_field_is_refused():
+    def unnamed(
+        data: Annotated[Dataset, DatasetInputPort(label="Data", schema_ids=("tests.data",))], params: _Settings,
+    ) -> Annotated[Dataset, DatasetOutput("result", DatasetPort(
+        schema_ids=("tests.result",), variables={"value": FieldDescriptor(dims=(), dtype="float")},
+    ), label="Result")]:
+        return data
+
+    with pytest.raises(TypeError, match="labels"):
+        OperationRegistry().register_declaration(
+            unnamed, OperationDeclaration(settings_model=_Settings), key="tests.unnamed",
+            source=DistributionSource("tests", "tests", "0"),
+        )
+
+
+@pytest.mark.parametrize(("dtype", "resolved_dtypes", "reason"), [
+    (None, frozenset(), "output fields need dtypes"),
+    ("int", frozenset({"position"}), "resolved dtypes need untyped declared output fields"),
+])
+def test_registration_refuses_missing_or_conflicting_output_dtypes(dtype, resolved_dtypes, reason):
+    port = DatasetPort(schema_ids=("tests.result",), coordinates={
+        "position": FieldDescriptor(dims=("position",), dtype=dtype, label="Position"),
+    })
+
+    def declare(
+        data: Annotated[Dataset, DatasetInputPort(label="Data", schema_ids=("tests.data",))], params: _Settings,
+    ) -> Annotated[Dataset, DatasetOutput(
+        "result", port, label="Result", resolve=lambda _inputs, _params: port, resolved_dtypes=resolved_dtypes,
+    )]:
+        return data
+
+    with pytest.raises(TypeError, match=rf"{reason}.*position"):
+        OperationRegistry().register_declaration(
+            declare, OperationDeclaration(settings_model=_Settings), key="tests.position",
+            source=DistributionSource("tests", "tests", "0"),
+        )
+
+
+def test_blank_linearizations_offer_authored_signals_and_only_openable_wires(host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    raw = _managed_project()
+    analysis = raw["documents"]["analysis"]["payload"]
+    operations = analysis["operations"]
+    complete = deepcopy(operations["gain"]["params"])
+    operations["gain"]["params"] = {}
+    for name, action in (("trajectory", "linearize"), ("roots", "linearize_fixed_points")):
+        operations[name] = deepcopy(operations["gain"]) | {"operation": f"feedbax.{action}", "label": name}
+    key = RunKey("default", "analyze", "default")
+    project = Project.model_validate(raw)
+    assert not compile_project(project).row(key).elements
+    folders = ProjectFolderService(tmp_path)
+    _save_project(folders, "choices", project)
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        response = client.post("/api/projects/choices/authoring/analyze", json={
+            "revision": folders.read("choices").revision,
+            "key": {"variant": "default", "step": "analyze", "row": "default"},
+        })
+    assert response.status_code == 200, response.text
+    choices = response.json()["choices"]
+
+    def labels(operation, setting, address):
+        value = address.model_dump(mode="json") if isinstance(address, ModelAddress) else address
+        return [choice["label"] for choice in choices[operation][setting]["choices"] if choice["value"] == value]
+
+    command = ModelAddress(composites=(), element=WireElement(kind="wire", id="command"))
+    boundary = ModelAddress(composites=(), element=WireElement(kind="wire", id="response"))
+    for operation in ("gain", "trajectory", "roots"):
+        assert labels(operation, "inputs", _DRIVE) == ["Force"]
+        assert labels(operation, "outputs", _RESPONSE) == ["Response"]
+        assert choices[operation]["openings"]["kind"] == "model_wires"
+        assert labels(operation, "openings", command) == ["Inputs · Force → Command · Operand 1"]
+        assert not labels(operation, "openings", boundary)
+    for operation in ("gain", "trajectory"):
+        assert labels(operation, "hold", _MODULATION) == ["Signal dependent disturbance · Output"]
+        assert labels(operation, "outputs", "objective") == ["Objective"]
+    assert "hold" not in choices["roots"]
+    assert not labels("roots", "outputs", "objective")
+
+    operations["trajectory"]["params"] = complete | {"openings": [command.model_dump(mode="json")]}
+    operations["gain"]["params"] = complete | {"openings": [boundary.model_dump(mode="json")]}
+    plan = compile_project(Project.model_validate(raw))
+    assert plan.row(key).requests("trajectory")
+    assert not plan.row(key).requests("gain")
+    assert [problem.path for problem in plan.diagnostics if problem.element == "gain"] == [
+        "payload.operations.gain.params.openings.0",
+    ]

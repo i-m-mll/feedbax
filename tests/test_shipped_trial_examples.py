@@ -240,12 +240,13 @@ def test_shipped_kick_report_binds_one_table_to_the_four_command_pulses():
     assert request.spec.document.rows == ("kick", "condition")
     pulse_ids = kick_ids[1:]
     assert list(request.spec.names["kick"]) == pulse_ids
-    operations = [plan.elements[ElementKey(analysis, name)] for name in ("aligned", "peaks")]
+    operations = [plan.elements[ElementKey(analysis, name)] for name in ("aligned", "peaks", "summary")]
     assert [binding.member.reference.request_id for binding in operations[0].inputs["states"]] == [
         run.request_id for run in kicks if run.axis_keys["kick"] in pulse_ids
     ]
-    assert operations[1].inputs["velocity"][0].member.reference.request_id == operations[0].request_id
-    assert table.inputs["summary"][0].member.reference.request_id == operations[1].request_id
+    assert operations[1].inputs["dataset"][0].member.reference.request_id == operations[0].request_id
+    assert operations[2].inputs["dataset"][0].member.reference.request_id == operations[1].request_id
+    assert table.inputs["summary"][0].member.reference.request_id == operations[2].request_id
     (report,) = (run for run in plan.runs if run.key.step == "kick-report")
     assert report.inputs["peaks"].member.reference.request_id == table.request_id
     assert report.inputs["peaks"].member.reference.role == "table"

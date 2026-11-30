@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from collections import defaultdict
+from functools import cached_property
 from typing import Literal
 
 from feedbax.contracts.acausal import AcausalGraphSpec
@@ -53,6 +55,13 @@ class SignalSchedule:
     input_aliases: tuple[tuple[ScopedPort, ScopedPort], ...]
     outputs: tuple[tuple[str, ScopedPort], ...]
     output_aliases: tuple[tuple[ScopedPort, ScopedPort], ...]
+
+    @cached_property
+    def incoming_by_node(self) -> dict[Scope, tuple[SignalRoute, ...]]:
+        incoming: dict[Scope, list[SignalRoute]] = defaultdict(list)
+        for route in self.routes:
+            incoming[route.target.node].append(route)
+        return {node: tuple(routes) for node, routes in incoming.items()}
 
 
 class SignalScheduleError(ValueError):

@@ -1822,34 +1822,6 @@
       "retention": "Choose whether a rollout saves Model state or only its declared outputs."
     }
   },
-  "feedbax.summarize_peak_velocity": {
-    "help": "Mean and spread over trials of each trial's peak velocity, and when it occurs.",
-    "inputs": {
-      "velocity": "Each trial's velocity along and across the reach."
-    },
-    "outputs": {
-      "summary": "Peak velocity mean, standard deviation, bounds and trial count, and the mean peak time."
-    },
-    "params": {
-      "bounds_scale": "Standard deviations from the mean to each bound.",
-      "ddof": "Degrees of freedom subtracted from the trial count in the standard deviation.",
-      "variable": "Velocity component: along or across the reach."
-    }
-  },
-  "feedbax.summarize_velocity": {
-    "help": "Mean and spread over trials of one velocity component, at each sample.",
-    "inputs": {
-      "velocity": "Each trial's velocity along and across the reach."
-    },
-    "outputs": {
-      "summary": "Mean, standard deviation, bounds and trial count at each sample."
-    },
-    "params": {
-      "bounds_scale": "Standard deviations from the mean to each bound.",
-      "ddof": "Degrees of freedom subtracted from the trial count in the standard deviation.",
-      "variable": "Velocity component: along or across the reach."
-    }
-  },
   "feedbax.supervised_gradient": {
     "help": "Gradient descent on the Objective's loss over trials drawn from the Task.",
     "params": {

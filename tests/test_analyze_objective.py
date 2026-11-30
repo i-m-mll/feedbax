@@ -8,6 +8,7 @@ import numpy as np
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
+from feedbax.analysis.operation_inputs import SampledTask
 from feedbax.analysis.operations import DatasetOutput, OperationDeclaration
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.contracts.artifact_custody import ContentObjectRef
@@ -36,17 +37,18 @@ class _ProbeParameters(BaseModel):
 
 
 _PROBE = DatasetPort(
-    schema_ids=("test.objective-probe.v1",), variables={"has_objective": FieldDescriptor(dims=())},
+    schema_ids=("test.objective-probe.v1",),
+    variables={"has_objective": FieldDescriptor(dims=(), dtype="bool", label="Has Objective")},
 )
 
 
 def _objective_probe(
     model: Annotated[Graph, ModelPort(label="Model")],
-    task: Annotated[PreparedTrialExecution, TaskPort(label="Task")],
+    task: Annotated[SampledTask[PreparedTrialExecution], TaskPort(label="Task")],
     params: _ProbeParameters,
 ) -> Annotated[Dataset, DatasetOutput("probe", _PROBE, label="Probe")]:
     return Dataset.from_arrays(
-        {"has_objective": Variable(np.asarray(task.objective is not None), ())}, schema_id=_PROBE.schema_ids[0],
+        {"has_objective": Variable(np.asarray(task.prepared.objective is not None), ())}, schema_id=_PROBE.schema_ids[0],
     )
 
 

@@ -13,7 +13,7 @@ export interface SettingsFormProps extends Omit<SchemaContext, 'root'> {
 }
 
 function withHelp(model: FieldModel, declaration: string): FieldModel {
-  const help = model.path?.length ? declarationHelpId(declaration, { section: 'params', name: model.path.join('.') }) : undefined;
+  const help = model.path?.length ? declarationHelpId(declaration, { section: 'params', name: model.path.join('.') }) : model.help;
   const parts = model.type.kind === 'group' ? model.parts?.map((part) => withHelp(part, declaration)) : model.parts;
   return { ...model, help, parts };
 }
