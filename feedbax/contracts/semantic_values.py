@@ -25,6 +25,14 @@ def semantic_key(
     return pointer(("v1", root, facet, *owner, symbol))
 
 
+def model_state_key_parts(key: str) -> tuple[str, ...]:
+    """Recognize the keys emitted for a retained component state or Delay carry."""
+    parts = path_parts(key)
+    if len(parts) >= 5 and parts[:2] == ("v1", "model") and parts[2] in ("state", "carry"):
+        return parts[2:]
+    return ()
+
+
 def model_state_address(key: str) -> ModelAddress:
     """Resolve a versioned model state key to its authored field address."""
     version, root, facet, *scope, component, symbol = path_parts(key)

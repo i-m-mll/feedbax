@@ -3312,7 +3312,7 @@ export type DatasetInputPort = {
 };
 
 export type DatasetOutputPort = {
-  "schema_ids": Array<string>;
+  "schema_ids": Array<string> | "input";
   "variables"?: Record<string, FieldDescriptor>;
   "selected_variables"?: Record<string, FieldDescriptor>;
   "coordinates"?: Record<string, FieldDescriptor>;
@@ -12718,7 +12718,7 @@ export const DatasetInputPortSchema: z.ZodType<DatasetInputPort> = z.lazy(() =>
 
 export const DatasetOutputPortSchema: z.ZodType<DatasetOutputPort> = z.lazy(() =>
   z.object({
-    "schema_ids": z.array(z.string()).min(1),
+    "schema_ids": z.union([z.array(z.string()).min(1), z.literal("input")]),
     "variables": z.record(z.string(), FieldDescriptorSchema).optional(),
     "selected_variables": z.record(z.string(), FieldDescriptorSchema).optional(),
     "coordinates": z.record(z.string(), FieldDescriptorSchema).optional(),

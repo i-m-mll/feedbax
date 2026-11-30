@@ -180,7 +180,8 @@ def run_operation(
             if isinstance(value, Dataset):
                 port = definition.inputs[name]
                 assert isinstance(port, DatasetPort)
-                selected = (getattr(parameters, setting) for setting in port.selected_variables) if port.schema_ids == "any" else ()
+                selected = (getattr(parameters, setting) for setting in port.selected_variables
+                            if port.schema_ids == "any" or setting in operation.value.variable_refusals)
                 ports[name] = dataset_port(value, selected=selected)
         fitted = operation.value.resolve_output(ports, parameters)
         if isinstance(fitted, tuple):
@@ -229,9 +230,15 @@ def run_operation(
         if operation.value.output_resolver is not None:
             actual = dataset_port(result)
             for provided, expected in ((actual.variables, fitted.variables), (actual.coordinates, fitted.coordinates)):
+                if output.schema_ids == "input" and provided.keys() != expected.keys():
+                    raise ValueError("The operation's restricted output must preserve its input fields.")
                 for name, field in expected.items():
                     if provided[name].model_dump(exclude={"inline_values"}) != field.model_dump(exclude={"inline_values"}):
                         raise ValueError(f"Operation output field {name!r} does not match its resolved port")
+                    if output.schema_ids == "input" and field.inline_values is not None and (
+                        provided[name].inline_values != field.inline_values
+                    ):
+                        raise ValueError(f"Operation output field {name!r} does not match its resolved values")
         return result
 
     if ids is None:

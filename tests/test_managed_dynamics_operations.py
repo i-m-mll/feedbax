@@ -6,11 +6,19 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+from feedbax.builtins.dynamics_operations import HiddenStatePCAParameters, hidden_state_pca
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
+from feedbax.contracts.artifact_custody import ContentObjectRef
+from feedbax.contracts.rollout import RAW_STATES_SCHEMA
+from feedbax.dataset import Dataset, Variable
 from feedbax.contracts.project import Project
 from feedbax.contracts.semantic_values import semantic_key
 from feedbax.examples import load_shipped_projects
+from feedbax.host.light_jobs import dataset_member
 from feedbax.jobs import plan_attempt_key
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.dataset import open_stored_dataset
+from feedbax.persistence.effective_success import SuccessView
 from feedbax.planner.project_plan import RunKey
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -173,3 +181,111 @@ def test_analyze_saved_activity_and_fixed_points_of_trained_example(host, tmp_pa
             for axis, projected in zip(("x", "y"), points[:, :2].T, strict=True):
                 encoded = trace[axis]
                 np.testing.assert_allclose(np.frombuffer(b64decode(encoded["bdata"]), dtype=encoded["dtype"]), projected)
+
+
+_DELAY_STATE = semantic_key("model", "carry", (), "hidden-tap", wire="delayed-hidden")
+_LONG_DELAY_STATE = semantic_key("model", "carry", (), "hidden-history", wire="slow-hidden")
+_COMPONENT_STATE = semantic_key("model", "state", ("cell",), "hidden")
+_TARGET_SIGNAL = semantic_key("task", "output", (), "target_pos")
+
+
+def _delay_pca_project():
+    project = _dynamics_project()
+    del project["steps"]["train"]
+    model = project["documents"]["point-mass"]["payload"]
+    model["interior"]["components"]["cell"]["label"] = "Controller"
+    for wire, tap, steps in (("delayed-hidden", "hidden-tap", 1), ("slow-hidden", "hidden-history", 5)):
+        model["ports"]["outputs"][wire] = {"label": "Memory", "type": {"shape": [4]}}
+        model["interior"]["wires"][wire] = {
+            "source": {"owner": "component", "component": "cell", "port": "hidden"},
+            "target": {"owner": "outputs", "port": wire},
+            "attachments": {tap: {"kind": "delay", "delay": f"{steps} st"}},
+        }
+    project["steps"]["rollout"]["inputs"] = {
+        "subject": {"kind": "initial_model", "source": {"document": "point-mass"}},
+        "task": {"kind": "task", "source": {"document": "simple-reaches-task"}},
+    }
+    analysis = project["documents"]["dynamics-analysis"]["payload"]
+    analysis["inputs"] = {"states": {"kind": "dataset"}}
+    analysis["views"] = {}
+    pca = analysis["operations"]["pca"]
+    analysis["operations"] = {
+        key: pca | {"label": label, "params": {"state": field, "n_components": 4}}
+        for key, label, field in (
+            ("pca", "Delayed memory", _DELAY_STATE),
+            ("history", "Multi-step memory", _LONG_DELAY_STATE),
+            ("target", "Task signal", _TARGET_SIGNAL),
+        )
+    }
+    project["steps"]["analyze"]["inputs"] = {"states": {"step": "rollout"}}
+    return project
+
+
+def test_pca_accepts_a_delayed_state_and_offers_only_vector_states(host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv("JAX_ENABLE_X64", "0")
+    host.policy(compute=1, light=1)
+    folders = ProjectFolderService(tmp_path / "projects")
+    name = "delayed-pca"
+    _save_project(folders, name, Project.model_validate(_delay_pca_project()))
+    url = f"/api/projects/{name}"
+
+    def expect(response, status=200):
+        assert response.status_code == status, response.text
+        return response.json()
+
+    def key(step):
+        return {"variant": "default", "step": step, "row": "default"}
+
+    with TestClient(create_app(projects_dir=folders.root, automatic_run="off")) as client:
+        revision = expect(client.get(url))["revision"]
+        catalog = expect(client.post(f"{url}/authoring/analyze", json={"revision": revision, "key": key("analyze")}))
+        choices = {item["value"]: item["label"] for item in catalog["choices"]["pca"]["state"]["choices"]}
+        assert _COMPONENT_STATE in choices
+        assert "Controller" in choices[_DELAY_STATE] and "Delay" in choices[_DELAY_STATE]
+        assert _LONG_DELAY_STATE not in choices and _TARGET_SIGNAL not in choices
+        problems = expect(client.get(f"{url}/train-runs", params={"revision": revision, "window_map": True}))["window_map"]["problems"]
+        assert [(problem["place"]["element"], problem["place"]["field"]) for problem in problems] == [
+            ("history", "/params/state"), ("target", "/params/state"),
+        ]
+
+        revision = expect(client.patch(url, json={
+            "revision": revision, "address": {"kind": "document", "id": "dynamics-analysis"},
+            "patches": [{"op": "remove", "path": f"/payload/operations/{key}"} for key in ("history", "target")],
+        }))["revision"]
+        items = expect(client.post(f"{url}/train-runs", json={
+            "revision": revision, "token": token("delay-pca"), "run_keys": [key("rollout"), key("analyze")],
+        }), 202)["items"]
+        for item in items:
+            job = wait_until(lambda: (
+                row if (row := job_row(host, item["job_id"])) and row["outcome"] is not None else None
+            ))
+            assert job["state"] == "succeeded", job["outcome"]
+        window = expect(client.get(f"{url}/train-runs", params={"revision": revision, "window_map": True}))["window_map"]
+        pca, = [entry for entry in window["analysis_elements"] if entry["name"] == "pca"]
+        request, = pca["requests"]
+        product = request["result"]["products"]["pca"]
+        receipt = next(item for item in items if "/elements/" not in item["run_key"])
+        store = ImmutableArtifactBlobProvider(folders.root / name / "results")
+        rollout = job_row(host, receipt["job_id"])["outcome"]["store_success"]
+        published = SuccessView(store).read_success(ContentObjectRef.model_validate(rollout)).receipt
+        with open_stored_dataset(store, dataset_member(published.products["states"][0])) as states:
+            samples = np.asarray(states.data(_DELAY_STATE))
+            sample_field = states.descriptor.variables[_DELAY_STATE]
+            unit = sample_field.dims[-1]
+            component = Dataset.from_arrays(
+                {_COMPONENT_STATE: Variable.from_field(samples, sample_field, sample_field.dims)},
+                coords={name: Variable.from_field(states.data(name), field, field.dims)
+                        for name, field in states.descriptor.coords.items()
+                        if set(field.dims) <= set(sample_field.dims) and (name == unit or unit not in field.dims)},
+                schema_id=RAW_STATES_SCHEMA,
+            )
+        component_fit = hidden_state_pca(component, HiddenStatePCAParameters(state=_COMPONENT_STATE, n_components=4))
+
+        def values(field):
+            return np.asarray(expect(client.get(f"{product}/values", params={"field": field}))["values"])
+
+        bases, scores = values("basis").reshape(4, 4), values("scores").reshape(*samples.shape[:-1], 4)
+        np.testing.assert_allclose(scores @ bases + values("mean"), samples, rtol=0, atol=1e-5)
+        np.testing.assert_allclose(values("explained_variance"), component_fit.data("explained_variance"), rtol=0, atol=1e-6)
