@@ -97,10 +97,7 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
     app.state.project_folders = ProjectFolderService(tmp_path / "projects")
     endpoint = Endpoint.create(32111)
     transport = DesktopTransport(app, endpoint)
-    transport.register_ticket_route(
-        lambda: False, route_project=supervisor.ticket, routed_location=supervisor.location,
-        route_represented=supervisor.represented,
-    )
+    transport.register_ticket_route(lambda: False, backends=supervisor)
 
     async def unix(scope, receive, send):
         await transport({**scope, "server": None}, receive, send)

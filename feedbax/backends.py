@@ -6,6 +6,7 @@ import logging
 import os
 import signal
 import subprocess
+import time
 from collections.abc import Callable
 from contextlib import suppress
 from threading import Lock
@@ -28,6 +29,12 @@ def end_group(process: subprocess.Popen) -> None:
     stop_process(process)
     with suppress(ProcessLookupError):
         os.killpg(process.pid, signal.SIGKILL)
+        deadline = time.monotonic() + 5
+        while True:
+            os.killpg(process.pid, 0)
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"The processes of Studio backend {process.pid} did not exit")
+            time.sleep(0.05)
 
 
 class BackendProcess:

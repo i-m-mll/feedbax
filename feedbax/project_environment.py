@@ -15,8 +15,8 @@ import sys
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
-from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.base import feedbax_version
+from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.host.source import HostSource, host_source
 from feedbax.plugins.bootstrap import PackageLoadFailure
 from feedbax.plugins.declarations import DistributionSource, declaration_package
@@ -102,25 +102,35 @@ def project_environment(folder: Path, *, uv: str | None, feedbax: HostSource) ->
     environment = {key: value for key, value in os.environ.items() if key != "VIRTUAL_ENV"}
     environment.setdefault("HOME", str(Path.home()))
 
-    def run(*arguments: str) -> subprocess.CompletedProcess[str]:
+    def run(*arguments: str, timeout: int) -> subprocess.CompletedProcess[str]:
         result = subprocess.run(
-            [uv, *arguments, "--project", str(root)], env=environment, capture_output=True, text=True, check=False,
+            [uv, *arguments, "--project", str(root)], env=environment, capture_output=True, text=True,
+            check=False, timeout=timeout,
         )
         if result.stderr:
             _LOG.info("uv %s in %s\n%s", arguments[0], root, result.stderr.rstrip())
         return result
 
-    checked = run("lock", "--check")
+    try:
+        checked = run("lock", "--check", timeout=15)
+    except subprocess.TimeoutExpired:
+        return EnvironmentFailure(EnvironmentFault.SYNC_FAILED, root, "uv lock --check did not finish.")
     if checked.returncode:
         return EnvironmentFailure(EnvironmentFault.LOCK_STALE, root, checked.stderr.strip())
-    synced = run("sync", "--locked", "--output-format", "json")
+    try:
+        synced = run("sync", "--locked", "--output-format", "json", timeout=500)
+    except subprocess.TimeoutExpired:
+        return EnvironmentFailure(EnvironmentFault.SYNC_FAILED, root, "uv sync --locked did not finish.")
     if synced.returncode:
         return EnvironmentFailure(EnvironmentFault.SYNC_FAILED, root, synced.stderr.strip())
     interpreter = Path(json.loads(synced.stdout)["sync"]["environment"]["python"]["path"])
-    probe = subprocess.run(
-        [str(interpreter), "-I", "-B", "-c", _FEEDBAX_PROBE], capture_output=True, text=True, check=True,
-    )
-    located = json.loads(probe.stdout)
+    try:
+        probe = subprocess.run(
+            [str(interpreter), "-I", "-B", "-c", _FEEDBAX_PROBE], capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return EnvironmentFailure(EnvironmentFault.NO_FEEDBAX, root, f"Could not run {interpreter}: {error}.")
+    located = json.loads(probe.stdout) if probe.returncode == 0 else None
     if located is None:
         return EnvironmentFailure(
             EnvironmentFault.NO_FEEDBAX, root, f"{interpreter} cannot import feedbax with its web dependencies.",

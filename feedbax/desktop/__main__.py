@@ -183,9 +183,7 @@ async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket
     transport.register_ticket_route(
         lambda: server.should_exit,
         rebind_arrangement=register_preferences(app, paths.settings / "studio.json"),
-        route_project=backends.ticket,
-        routed_location=backends.location,
-        route_represented=backends.represented,
+        backends=backends,
     )
     register_activity(app, release.digest)
 

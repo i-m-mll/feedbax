@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from fastapi import HTTPException
 from starlette.concurrency import run_in_threadpool
@@ -21,6 +22,9 @@ from feedbax.contracts.project_io import project_declaration_name
 from feedbax.desktop.control import CONTROL_ROUTE, Endpoint
 from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web.services.project_folder import ProjectFolderNotFound
+
+if TYPE_CHECKING:
+    from feedbax.desktop.backends import Backends
 
 _CONNECT = CONTROL_ROUTE + "/connect"
 _EXCHANGE = CONTROL_ROUTE + "/exchange"
@@ -99,9 +103,7 @@ class DesktopTransport:
     def register_ticket_route(
         self, is_stopping: Callable[[], bool],
         *, rebind_arrangement: Callable[[str, ProjectFolderLocation], None] | None = None,
-        route_project: Callable[[ProjectFolderLocation, str | None], dict | None] | None = None,
-        routed_location: Callable[[str], ProjectFolderLocation | None] | None = None,
-        route_represented: Callable[[str, dict], dict] | None = None,
+        backends: Backends | None = None,
     ) -> None:
         endpoint = {"origin": self.endpoint.origin, "generation": self.endpoint.generation}
 
@@ -131,15 +133,15 @@ class DesktopTransport:
                     )
                     declaration = request.project_file.name
                 elif request.project_id is not None:
-                    routed = routed_location(request.project_id) if routed_location is not None else None
+                    routed = backends.location(request.project_id) if backends is not None else None
                     if routed is None:
                         location = await run_in_threadpool(folders.select_native_id, request.project_id)
                     else:
                         location = await run_in_threadpool(folders.select_native_folder, routed.path, routed.identity)
                 else:
                     return endpoint | {"ticket": self.issue_ticket(_SpecialWindow.START)}
-                if route_project is not None:
-                    routed = await run_in_threadpool(route_project, location, declaration)
+                if backends is not None:
+                    routed = await run_in_threadpool(backends.ticket, location, declaration)
                     if routed is not None:
                         return routed
                 document = await run_in_threadpool(folders.open_native_selection, location, declaration=declaration)
@@ -164,9 +166,9 @@ class DesktopTransport:
             if is_stopping():
                 raise HTTPException(409, "The project window needs to reconnect.")
             if request.generation != self.endpoint.generation:
-                if route_represented is None:
+                if backends is None:
                     raise HTTPException(409, "The project window needs to reconnect.")
-                return await run_in_threadpool(route_represented, request.generation, request.model_dump(mode="json"))
+                return await run_in_threadpool(backends.represented, request.generation, request.model_dump(mode="json"))
             try:
                 path = await run_in_threadpool(
                     self.app.state.project_folders.represented_declaration,
