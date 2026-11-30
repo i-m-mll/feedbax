@@ -644,7 +644,8 @@ export function useManagedAnalyze({
           const root = definition.parameter_json_schema;
           const declared = isRecord(root.properties) ? root.properties[schema.name] ?? null : null;
           return kind || within ? settingChoiceField({
-            id: schema.name, label: humanizeLabel(schema.name), kind, several: schema.type === 'array', value, change,
+            // A draft is held by field id, so it stays with this element.
+            id: JSON.stringify([scope, selected, schema.name]), label: humanizeLabel(schema.name), kind, several: schema.type === 'array', value, change,
             choices: settingChoices(schema.name), nested: (part) => settingChoices([schema.name, ...part].join('.')),
             schema: { property: declared, root },
             reason: (part) => fieldProblem(authoredPointer(['params', schema.name, ...part])),

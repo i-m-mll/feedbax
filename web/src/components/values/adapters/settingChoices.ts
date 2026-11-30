@@ -1,7 +1,7 @@
 import type {
   JsonValue, OperationDefinition, StudioDirectSettingChoices, StudioListedValues, StudioRunValues, StudioSettingChoices,
 } from '@/generated/studioContracts';
-import { studioName, studioReason } from '@/components/activity/studioVocabulary';
+import { studioFormat, studioName, studioReason } from '@/components/activity/studioVocabulary';
 import type { FieldModel, FieldOption } from '../fieldModel';
 import { setPartDraft, type PartDraft } from '../partDrafts';
 import { constOf, fromJsonSchema, resolve, unionOf, type Schema } from './jsonSchema';
@@ -31,7 +31,7 @@ export function settingChoiceField({ id, label, kind, several, choices, nested, 
   /** The choices of a setting declared at a path within this one, such as one class's coordinate. */
   nested?: (path: readonly string[]) => StudioDirectSettingChoices | undefined;
   schema: SettingSchema; value: JsonValue | undefined; change?: RawChange;
-  /** The Problem of a part of the setting's value, at its path within the value. */
+  /** The Problem of a part of the setting's value, at its path within it: its class, where it has one, then its name. */
   reason?: (part: readonly string[]) => string | undefined;
 }): FieldModel {
   if (kind === undefined || kind === 'coordinate_value') {
@@ -76,10 +76,10 @@ function valuesField(id: string, label: string, several: boolean, values: Coordi
   }
   const typed = values?.dtype === 'integer' ? 'integer' : values?.dtype === 'real' ? 'number' : undefined;
   if (!typed) return rawField({ id, label, value: held, type: { kind: several ? 'choices' : 'choice', options: [] } });
-  const unit = values?.units ?? undefined;
-  if (!several) return rawField({ id, label, value: held, unit, change: put, type: { kind: typed } });
+  const named = values?.units ? studioFormat('withUnit', { name: label, unit: values.units }) : label;
+  if (!several) return rawField({ id, label: named, value: held, change: put, type: { kind: typed } });
   const field = rawField({
-    id, label, value: held, unit, type: { kind: 'string' },
+    id, label: named, value: held, type: { kind: 'string' },
     change: put && ((text) => {
       const numbers = typedNumbers(String(text));
       if (!numbers) return studioReason('takesNumber', label);
@@ -95,7 +95,7 @@ function valuesField(id: string, label: string, several: boolean, values: Coordi
  * or, for a setting that is one of several tagged classes, a choice of class whose parts are the chosen class's, each
  * class's coordinate offering its own choices. A newly chosen coordinate is held as a draft until its values are
  * chosen, since the setting holds both or neither. A newly chosen class starts from the held coordinate and values
- * where its choices offer them, else from the first offered.
+ * where its choices offer them, else from the first offered, and is held as a draft while that leaves it incomplete.
  */
 function coordinateValueField(id: string, label: string, choices: StudioDirectSettingChoices | undefined,
   nested: (path: readonly string[]) => StudioDirectSettingChoices | undefined, schema: SettingSchema,
@@ -104,19 +104,23 @@ function coordinateValueField(id: string, label: string, choices: StudioDirectSe
   const declared = resolve(schema.property, schema.root);
   const union = unionOf(declared, schema.root);
   const current: Held = isRecord(value) ? value : {};
-  /** The coordinates of the class whose tag is `key`, or of the setting when it has no classes. */
-  const offeredIn = (key: JsonValue | undefined) =>
-    coordinatesOf((union?.name ? nested([String(key), 'coordinate']) : nested(['coordinate'])) ?? choices);
+  /** A part's path within the setting: the class whose tag is `key`, where the setting has classes, then its name. */
+  const pathOf = (key: JsonValue | undefined, part: string) => union?.name ? [String(key), part] : [part];
+  const offeredIn = (key: JsonValue | undefined) => coordinatesOf(nested(pathOf(key, 'coordinate')) ?? choices);
 
-  const parts = (member: Schema, draft: PartDraft | undefined): FieldModel[] => {
-    const coordinates = offeredIn(union?.name ? constOf(member, union.name) : undefined);
+  /** The parts of `member`, written into `base`: the held value, or a class held as a draft. */
+  const parts = (member: Schema, draft: PartDraft | undefined, base: Held = current): FieldModel[] => {
+    const classOf = union?.name ? constOf(member, union.name) : undefined;
+    const coordinates = offeredIn(classOf);
     const drafted = draft?.kind === 'member';
-    const shown = drafted ? draft.coordinate : current.coordinate;
+    const shown = drafted ? draft.coordinate : base.coordinate;
     const values = coordinates.find((choice) => choice.value === shown)?.values;
     const paired = Object.keys(propertiesOf(member)).some((key) => key === 'value' || key === 'values');
-    const write = (next: Held) => { setPartDraft(id, undefined); return change!({ ...current, ...next }); };
+    const write = (next: Held) => { setPartDraft(id, undefined); return change!({ ...base, ...next }); };
+    /** A class is stored only with its coordinate, so its other parts wait for one. */
+    const complete = !union?.name || !('coordinate' in propertiesOf(member)) || base.coordinate !== undefined;
     return Object.entries(propertiesOf(member)).flatMap(([key, nested]): FieldModel[] =>
-      partFor(key, nested).map((field) => ({ ...field, reason: reason?.([key]) ?? field.reason })));
+      partFor(key, nested).map((field) => ({ ...field, reason: reason?.(pathOf(classOf, key)) ?? field.reason })));
     function partFor(key: string, nested: JsonValue): FieldModel[] {
       if (union?.name === key) return [];
       if (key === 'coordinate') {
@@ -124,57 +128,65 @@ function coordinateValueField(id: string, label: string, choices: StudioDirectSe
           id: `${id}.coordinate`, label: studioName('field'), value: shown,
           type: { kind: 'choice', options: options(coordinates) },
           change: change && ((next) => paired
-            ? setPartDraft(id, next === current.coordinate ? undefined : { kind: 'member', coordinate: next })
+            ? setPartDraft(id, next === base.coordinate ? undefined
+              : { kind: 'member', class: drafted ? draft.class : undefined, coordinate: next })
             : write({ coordinate: next })),
         })];
       }
       if (key === 'value' || key === 'values') {
         const put = values && change && ((next: JsonValue) => write({ coordinate: shown ?? null, [key]: next }));
-        return [valuesField(`${id}.${key}`, studioName(key === 'values' ? 'values' : 'value'), key === 'values', values, drafted ? undefined : current[key], put)];
+        return [valuesField(`${id}.${key}`, studioName(key === 'values' ? 'values' : 'value'), key === 'values', values, drafted ? undefined : base[key], put)];
       }
-      const field = fromJsonSchema(key, nested, current[key], {
-        root: schema.root, write: change && ((_, next) => write({ [key]: next })),
+      const field = fromJsonSchema(key, nested, base[key], {
+        root: schema.root, write: complete && change ? ((_, next) => write({ [key]: next })) : undefined,
       });
       return [{ ...field, id: `${id}.${key}` }];
     }
   };
 
   if (!union?.name) {
-    return { ...rawField({ id, label, value, change, type: { kind: 'group' }, parts: parts(declared, undefined) }),
-      draftParts: (draft) => parts(declared, draft) };
+    const group = (draft?: PartDraft) => rawField({ id, label, value, change, type: { kind: 'group' }, parts: parts(declared, draft) });
+    return { ...group(), asDrafted: group };
   }
   const tag = union.name;
-  const chosen = union.members.find((member) => constOf(member, tag) === current[tag]);
-  /** The class `key` holding the held coordinate and values where it offers them, else the first offered. */
-  const started = (key: JsonValue): JsonValue => {
-    const named = propertiesOf(union.members.find((candidate) => constOf(candidate, tag) === key) ?? {});
-    if (!('coordinate' in named)) return { [tag]: key };
-    const paired = 'value' in named || 'values' in named;
+  const memberOf = (key: JsonValue | undefined) => union.members.find((member) => constOf(member, tag) === key);
+  /**
+   * Choose the class `key`, holding the held coordinate and values where it offers them, else the first offered;
+   * drafted when it offers no coordinate, or no listed value to start from.
+   */
+  const choose = (key: JsonValue) => {
+    setPartDraft(id, undefined);
+    if (key === current[tag]) return undefined;
+    const named = propertiesOf(memberOf(key) ?? {});
+    if (!('coordinate' in named)) return change!({ [tag]: key });
+    const paired = 'values' in named ? 'values' : 'value' in named ? 'value' : undefined;
     const coordinates = offeredIn(key);
-    const listed = (choice: Coordinate | undefined) =>
-      choice?.values?.kind === 'listed' && choice.values.values.length ? choice.values.values : undefined;
-    const fits = (choice: Coordinate) => !paired || !!listed(choice);
-    const coordinate = coordinates.find((choice) => choice.value === current.coordinate && fits(choice)) ?? coordinates.find(fits);
-    if (!coordinate) return { [tag]: key };
-    const first = listed(coordinate)?.[0].value ?? null;
-    const held = coordinate.value === current.coordinate;
+    const first = (choice: Coordinate) => choice.values?.kind === 'listed' ? choice.values.values[0]?.value : undefined;
+    const fits = (choice: Coordinate) => !paired || first(choice) !== undefined;
+    const held = coordinates.find((choice) => choice.value === current.coordinate);
+    const coordinate = held && fits(held) ? held : coordinates.find(fits);
+    if (!coordinate) return setPartDraft(id, { kind: 'member', class: key, coordinate: (held ?? coordinates[0])?.value });
     const at = { [tag]: key, coordinate: coordinate.value };
-    if ('values' in named) return { ...at, values: held && Array.isArray(current.values) ? current.values : [first] };
-    if ('value' in named) return { ...at, value: held && 'value' in current ? current.value : first };
-    return at;
+    if (!paired) return change!(at);
+    if (coordinate === held && current[paired] !== undefined) return change!({ ...at, [paired]: current[paired] });
+    const start = first(coordinate)!;
+    return change!({ ...at, [paired]: paired === 'values' ? [start] : start });
   };
-  return {
-    ...rawField({
-      id, label, value: chosen ? current[tag] : undefined,
-      type: { kind: 'class', options: union.members.map((member) => {
-        const key = constOf(member, tag);
-        return { value: key, label: typeof member.title === 'string' ? member.title : String(key) };
+  const classed = (draft?: PartDraft): FieldModel => {
+    const started = draft?.kind === 'member' ? draft.class : undefined;
+    const key = started ?? current[tag];
+    const member = memberOf(key);
+    return rawField({
+      id, label, value: member ? key : undefined,
+      type: { kind: 'class', options: union.members.map((option) => {
+        const value = constOf(option, tag);
+        return { value, label: typeof option.title === 'string' ? option.title : String(value) };
       }) },
-      parts: chosen ? parts(chosen, undefined) : [],
-      change: change && ((key) => key === current[tag] ? undefined : change(started(key))),
-    }),
-    draftParts: (draft) => chosen ? parts(chosen, draft) : [],
+      parts: member ? parts(member, draft, started === undefined ? current : { [tag]: started }) : [],
+      change: change && choose,
+    });
   };
+  return { ...classed(), asDrafted: classed };
 }
 
 /** The kind of each setting an operation's inputs declare as naming what the bound dataset or Model offers. */

@@ -4,10 +4,14 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, expect, test } from 'vitest';
 import type { JsonValue, StudioDirectSettingChoices, StudioValueChoices } from '@/generated/studioContracts';
 import { ValueField } from '../ValueField';
-import { partDraft } from '../partDrafts';
+import { partDraft, setPartDraft } from '../partDrafts';
 import { settingChoiceField } from './settingChoices';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  setPartDraft('baseline', undefined);
+  setPartDraft('selection', undefined);
+});
 
 const baseline: StudioValueChoices = {
   kind: 'coordinate_value',
@@ -48,10 +52,11 @@ const selection = {
 
 const ranged: StudioDirectSettingChoices = { kind: 'coordinate', choices: [{ value: 'draw', label: 'Draw' }] };
 
-function selectionField(value: JsonValue, reason?: (part: readonly string[]) => string | undefined) {
+function selectionField(value: JsonValue, reason?: (part: readonly string[]) => string | undefined,
+  offered: { range?: StudioDirectSettingChoices; values?: StudioDirectSettingChoices } = { range: ranged, values: baseline }) {
   const written: JsonValue[] = [];
   const model = settingChoiceField({ id: 'selection', label: 'Selection', kind: undefined, several: false, choices: undefined,
-    nested: ([arm]) => arm === 'range' ? ranged : arm === 'values' ? baseline : undefined,
+    nested: ([arm]) => arm === 'range' ? offered.range : arm === 'values' ? offered.values : undefined,
     value, schema: selection, reason, change: (next) => { written.push(next); } });
   return { model, written, part: (id: string) => model.parts!.find((part) => part.id === `selection.${id}`)! };
 }
@@ -62,7 +67,7 @@ test('a coordinate value offers the chosen coordinate\'s members and writes a ne
   const { model, written } = baselineField({ coordinate: 'draw', value: 3 });
   expect(model.parts![1].type.kind).toBe('number');
   await model.parts![0].commit!({ kind: 'set', value: 'load' });
-  const member = model.draftParts!(partDraft('baseline')!)[1];
+  const member = model.asDrafted!(partDraft('baseline')!).parts![1];
   expect(written).toEqual([]);
   expect(member.type).toMatchObject({ kind: 'choice', options: [{ label: 'Quiet' }, { label: 'Shifted' }] });
   await member.commit!({ kind: 'set', value: 'shift' });
@@ -98,7 +103,7 @@ test('a values selection holds one coordinate and several of its values, a new c
   expect(written).toEqual([{ kind: 'values', coordinate: 'load', values: ['quiet', 'shift'] }]);
   await part('coordinate').commit!({ kind: 'set', value: 'draw' });
   expect(written).toHaveLength(1);
-  const values = model.draftParts!(partDraft('selection')!).find((field) => field.id === 'selection.values')!;
+  const values = model.asDrafted!(partDraft('selection')!).parts!.find((field) => field.id === 'selection.values')!;
   expect(values.value).toBeUndefined();
 });
 
@@ -116,11 +121,28 @@ test('a selection switched to another class is complete, and a range bound keeps
   expect(range.written).toEqual([{ kind: 'range', coordinate: 'draw', minimum: 0.5 }, { kind: 'position' }]);
 });
 
+// Catches a class that cannot be chosen, or is written incomplete and refused, while its dimension offers it no
+// coordinate or only one whose values are known at run; or one that writes the class it replaces' bounds.
+test('a class that cannot be completed yet is held unwritten until it is', async () => {
+  const timed = selectionField({ kind: 'position', to: 4 }, undefined, {
+    values: { kind: 'coordinate_value', coordinates: [{ value: 'draw', label: 'Draw', values: { kind: 'at_run', dtype: 'real' } }] },
+  });
+  await timed.model.commit!({ kind: 'set', value: 'range' });
+  const range = timed.model.asDrafted!(partDraft('selection')!);
+  expect([range.value, range.parts!.find((part) => part.id === 'selection.minimum')!.commit]).toEqual(['range', undefined]);
+  await range.commit!({ kind: 'set', value: 'values' });
+  const values = timed.model.asDrafted!(partDraft('selection')!);
+  expect(timed.written).toEqual([]);
+  await values.parts!.find((part) => part.id === 'selection.values')!.commit!({ kind: 'text', text: '0.5, 2' });
+  expect(timed.written).toEqual([{ kind: 'values', coordinate: 'draw', values: [0.5, 2] }]);
+  expect(partDraft('selection')).toBeUndefined();
+});
+
 // Catches run-time coordinate values that cannot be typed when numeric, that lose their units, that write text, a
 // fraction of an integer coordinate or a refused entry, or that invite a typed id.
 test('values of a coordinate known only at run are typed as numbers when numeric and offered nothing for an id', async () => {
   const typed = selectionField({ kind: 'values', coordinate: 'draw', values: [1] });
-  expect(typed.part('values').unit).toBe('m');
+  expect(typed.part('values').label).toMatch(/\bm\b/);
   expect(await typed.part('values').commit!({ kind: 'text', text: '0.5, x' })).toBeTruthy();
   await typed.part('values').commit!({ kind: 'text', text: '0.5, 2' });
   expect(typed.written).toEqual([{ kind: 'values', coordinate: 'draw', values: [0.5, 2] }]);
@@ -133,6 +155,6 @@ test('values of a coordinate known only at run are typed as numbers when numeric
 // Catches a Problem about one part of a selection that is drawn on another part, or on none.
 test('a Problem about a part of a selection is drawn on that part', () => {
   const { part } = selectionField({ kind: 'range', coordinate: 'load' },
-    (path) => path.join('/') === 'coordinate' ? 'Not numeric' : undefined);
+    (path) => path.join('/') === 'range/coordinate' ? 'Not numeric' : undefined);
   expect([part('coordinate').reason, part('minimum').reason]).toEqual(['Not numeric', undefined]);
 });

@@ -4,15 +4,15 @@ import type { CallDraft, DrawDraft } from './fieldModel';
 
 /**
  * A value's parts that are not yet a value: a draw or a call with an argument unfilled, a Link whose name is not
- * chosen, an Until's text while its condition or limit is empty, or a coordinate value whose coordinate is chosen
- * and value not yet. Nothing is written for one until its parts are filled.
+ * chosen, an Until's text while its condition or limit is empty, or a coordinate value whose class or coordinate is
+ * chosen and the rest not yet. Nothing is written for one until its parts are filled.
  */
 export type PartDraft =
   | { readonly kind: 'draw'; readonly draw: DrawDraft }
   | { readonly kind: 'formula' | 'shape'; readonly call: CallDraft }
   | { readonly kind: 'link' }
   | { readonly kind: 'until'; readonly text: string }
-  | { readonly kind: 'member'; readonly coordinate: JsonValue };
+  | { readonly kind: 'member'; readonly class?: JsonValue; readonly coordinate?: JsonValue };
 
 /**
  * Drafts by field id. Kept outside the field, since a table cell's kind menu starts the draft whose parts the
