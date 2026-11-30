@@ -117,7 +117,7 @@ def verify_dataset(
     descriptor = dataset.descriptor
     if isinstance(port, DatasetInputPort) and port.schema_ids == "any":
         return ()
-    if descriptor.schema_id not in port.schema_ids:
+    if (descriptor.schema_id or descriptor.schema_version) not in port.schema_ids:
         raise ValueError(f"Operation dataset requires one of {port.schema_ids}, got {descriptor.schema_id!r}")
     port = port.for_dimensions(descriptor.dimensions)
     variables = dict(port.variables)
