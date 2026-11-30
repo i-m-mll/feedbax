@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
+import equinox as eqx
 from equinox.nn import State
 from itertools import chain
 from math import prod
@@ -414,8 +415,14 @@ def _port_trace(signal: _Signal, selector: str) -> GraphTraceRequest:
     )
 
 
-def _noise_free_output(graph: Graph, schedule: SignalSchedule) -> dict[ScopedPort, float]:
-    return {ScopedPort(path, "output"): 0.0 for path in schedule.order if isinstance(graph.get_node(path), RandomSample)}
+def _without_model_noise(graph: Graph) -> Graph:
+    """Mute draws during Model reset as well as every analytical Step."""
+    def mute(sample):
+        return eqx.tree_at(lambda source: source.noise_enabled, sample, False) if isinstance(sample, RandomSample) else sample
+
+    return jax.tree.map(
+        mute, toggle_channel_noise(graph, False), is_leaf=lambda node: isinstance(node, RandomSample),
+    )
 
 
 def _graph_transition(
@@ -606,7 +613,7 @@ def _objective_root(
 
 
 def _linear_transition(
-    model, graph, inputs, outputs, openings, capture, restore, *, mute_noise, hold=(), state_owners=frozenset(),
+    model, graph, inputs, outputs, openings, capture, restore, *, hold=(), state_owners=frozenset(),
 ):
     schedule = resolve_signal_schedule(model.resolution.graph)
     opened = frozenset(_actual(graph, schedule, _Signal(_opened_port(model, item), "input")).port for item in openings)
@@ -637,7 +644,7 @@ def _linear_transition(
         held.append(signal)
     step_graph = _graph_transition(
         graph, drives, (*traces, *observations), capture, restore, cleared_inputs=opened,
-        replaced_outputs=_noise_free_output(graph, schedule) if mute_noise else {}, held=tuple(held),
+        replaced_outputs={}, held=tuple(held),
     )
 
     def transition(base_state, base_carry, step_inputs, t, key, x, u):
@@ -677,8 +684,9 @@ def linearize_trajectories(
     hold: tuple[ModelAddress, ...] = (),
 ) -> Iterator[Linearization | tuple[Problem, ...]]:
     """Differentiate each Task trajectory with one compiled transition."""
-    mute_noise = noise == "off"
-    graph = toggle_channel_noise(model.executable.graph, False) if mute_noise else model.executable.graph
+    graph = model.executable.graph
+    if noise == "off":
+        graph = _without_model_noise(graph)
     execution = model.execution
     n_steps = execution.task.n_steps
     if not n_steps or about is not None and not 0 <= about < n_steps:
@@ -706,7 +714,7 @@ def linearize_trajectories(
     layout, capture, restore, states = flatten_step_state(graph, model.executable.resolved.graph, first[3], first[4])
     state_owners = frozenset(state.owner for state in states if state.model_delay is None)
     differentiate, advance, zero, observations, variables, input_names, output_names = _linear_transition(
-        model, graph, inputs, outputs, openings, capture, restore, mute_noise=mute_noise, hold=hold,
+        model, graph, inputs, outputs, openings, capture, restore, hold=hold,
         state_owners=state_owners,
     )
     differentiate, advance = jax.jit(differentiate), jax.jit(advance)
@@ -779,13 +787,14 @@ def equilibrium_samples(
     conditions: tuple[str, ...],
     trials: Trial | PendingTrial,
     keys: jax.Array,
-) -> tuple[EquilibriumSample, ...]:
-    """Read each condition's candidate state and the exact inputs held during its solve."""
+) -> tuple[Graph, tuple[EquilibriumSample, ...]]:
+    """Return the noiseless map and its candidate states and held Task inputs."""
     execution = model.execution
     if not 0 <= transition < execution.task.n_steps:
         raise ValueError("The fixed-point transition is outside the Task.")
+    graph = _without_model_noise(model.executable.graph)
     _, history, trials = execution.execute_batch(
-        model.executable.graph, trials, keys, capture_state=lambda state, carry: (state, carry or {}),
+        graph, trials, keys, capture_state=lambda state, carry: (state, carry or {}),
     )
     assert history is not None
     samples = []
@@ -799,11 +808,12 @@ def equilibrium_samples(
         }
         state, carry = jax.tree.map(lambda value: value[index, transition], history)
         samples.append(EquilibriumSample(state, carry, inputs, trial_model_key(keys[index])))
-    return tuple(samples)
+    return graph, tuple(samples)
 
 
 def linearize_equilibria(
     model: PreparedTrialExecution,
+    graph: Graph,
     samples: tuple[EquilibriumSample, ...],
     transition: int,
     points: jax.Array,
@@ -814,14 +824,13 @@ def linearize_equilibria(
     outputs: tuple[ModelAddress, ...],
     openings: tuple[ModelAddress, ...],
 ) -> Linearization:
-    """Differentiate the transition of each finite candidate at its condition's held input."""
-    graph = model.executable.graph
+    """Differentiate each finite candidate on the same noiseless map as its solve."""
     first = samples[0]
     layout, capture, restore, _ = flatten_step_state(graph, model.executable.resolved.graph, first.state, first.carry)
     if state_components != step_state_components(layout):
         raise ValueError("Fixed-point state coordinates differ from the Model's Step state.")
     differentiate, advance, zero, _, _, input_names, output_names = _linear_transition(
-        model, graph, inputs, outputs, openings, capture, restore, mute_noise=False,
+        model, graph, inputs, outputs, openings, capture, restore,
     )
 
     def candidate(state, carry, external, t, key, x, valid):

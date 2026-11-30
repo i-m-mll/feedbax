@@ -1160,6 +1160,7 @@ class RandomSample(Component):
 
     family: str = field(static=True)
     shape: tuple[int, ...] = field(static=True)
+    noise_enabled: bool
     mean: float
     sd: float
     low: float
@@ -1169,6 +1170,7 @@ class RandomSample(Component):
     def __init__(self, family: str = "normal", shape: Sequence[int] = (1,), **parameters: float):
         self.family = family
         self.shape = tuple(int(x) for x in shape)
+        self.noise_enabled = True
         for name in _DRAW_PARAMETERS:
             setattr(self, name, float(parameters.get(name, DRAW_PARAMETER_DEFAULTS[name])))
 
@@ -1181,7 +1183,8 @@ class RandomSample(Component):
         return sample_draw(function, key, shape, *(getattr(self, name) for name in function.positional_names))
 
     def __call__(self, inputs: dict[str, PyTree], state: State, *, key: PRNGKeyArray):
-        return {"output": self.draw(inputs.get("like"), key)}, state
+        output = self.draw(inputs.get("like"), key)
+        return {"output": output if self.noise_enabled else jnp.zeros_like(output)}, state
 
 
 class Spring(Component):
