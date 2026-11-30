@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from equinox.nn import State
 from itertools import chain
@@ -25,10 +25,9 @@ from feedbax.contracts.model_address import (
     OutputBoundaryEnd, PortElement, WireElement,
 )
 from feedbax.contracts.model_values import SignalLeafPath
-from feedbax.execution.trial_execution import sample_evaluation_trials, sample_trial
+from feedbax.execution.trial_execution import sample_evaluation_trials, sample_trial, trial_model_key
 from feedbax.execution.trial_resolution import PreparedTrialExecution
 from feedbax.objectives.document import ObjectiveExecutor
-from feedbax.runtime._graph_key_schedule import derive_key
 from feedbax.runtime._signal_schedule import ScopedPort, SignalSchedule, SignalScheduleError, resolve_signal_schedule
 from feedbax.runtime.graph import (
     Graph, GraphSignalEdits, GraphTraceRequest, _select_state_path, signal_leaf_value,
@@ -57,8 +56,16 @@ class Linearization:
     input_coordinates: tuple[str, ...]
     output_coordinates: tuple[str, ...]
 
+    def trajectory_matrices(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Read each matrix at every transition, including constant blocks."""
+        def series(matrix):
+            return np.broadcast_to(matrix, (len(self.steps), *matrix.shape[-2:]))
+
+        return series(self.A), series(self.B), series(self.C), series(self.D)
+
 
 type LinearOutput = ModelAddress | Literal["objective"]
+LinearNoise = Literal["off", "realised"]
 
 
 @dataclass(frozen=True)
@@ -343,12 +350,13 @@ def _leaf_path(path):
 
 
 def _adjust(value, leaf, change):
-    def requested(part):
-        return part + jnp.asarray(change, dtype=part.dtype)
+    return _edit_leaf(value, leaf, lambda part: part + jnp.asarray(change, dtype=part.dtype))
 
+
+def _edit_leaf(value, leaf, edit):
     if not leaf:
-        return requested(value)
-    return jax.tree.map_with_path(lambda path, part: requested(part) if _leaf_path(path) == leaf else part, value)
+        return jax.tree.map(edit, value)
+    return jax.tree.map_with_path(lambda path, part: edit(part) if _leaf_path(path) == leaf else part, value)
 
 
 def _concrete_signal(parameters, signal: _Signal, address: ModelAddress):
@@ -420,29 +428,35 @@ def _graph_transition(
     *,
     cleared_inputs: frozenset[ScopedPort],
     replaced_outputs: Mapping[ScopedPort, float],
+    held: tuple[_Signal, ...] = (),
 ) -> Callable:
     """Read one state/signal intervention through the ordinary graph execution path."""
     destinations: dict[str, dict[ScopedPort, list[_Drive]]] = {"input": {}, "output": {}}
     for drive in drives:
         destinations[drive.signal.direction].setdefault(drive.signal.port, []).append(drive)
+    held_leaves: dict[str, dict[ScopedPort, list[SignalLeafPath]]] = {"input": {}, "output": {}}
+    for signal in held:
+        held_leaves[signal.direction].setdefault(signal.port, []).append(signal.leaf)
 
     def transition(base_state, base_carry, step_inputs, t, key, x, u):
         state, carry = restore(base_state, base_carry, x)
 
-        def apply(edits, port, value):
-            for drive in edits.get(port, ()):
+        def apply(direction, port, value):
+            for drive in destinations[direction].get(port, ()):
                 value = _adjust(value, drive.signal.leaf, u[drive.start:drive.stop].reshape(drive.shape))
+            for leaf in held_leaves[direction].get(port, ()):
+                value = _edit_leaf(value, leaf, jax.lax.stop_gradient)
             return value
 
         def input_edit(port, value):
             if port in cleared_inputs:
                 value = jax.tree.map(jnp.zeros_like, value)
-            return apply(destinations["input"], port, value)
+            return apply("input", port, value)
 
         def output_edit(port, value):
             if port in replaced_outputs:
                 value = jax.tree.map(lambda part: jnp.full_like(part, replaced_outputs[port]), value)
-            return apply(destinations["output"], port, value)
+            return apply("output", port, value)
 
         _, state, carry, samples = graph.step_with_trace(
             step_inputs, state, carry, key=key, t=t, trace=traces,
@@ -537,7 +551,7 @@ def _objective_root(
     return jnp.asarray(roots), names
 
 
-def _linear_transition(model, graph, inputs, outputs, openings, capture, restore, *, mute_noise):
+def _linear_transition(model, graph, inputs, outputs, openings, capture, restore, *, mute_noise, hold=()):
     schedule = resolve_signal_schedule(model.resolution.graph)
     opened = frozenset(_actual(graph, schedule, _Signal(_opened_port(model, item), "input")).port for item in openings)
     drives = _drive_bindings(model, graph, schedule, tuple((item, _signal(model, item)) for item in inputs))
@@ -556,9 +570,17 @@ def _linear_transition(model, graph, inputs, outputs, openings, capture, restore
     objective_at = outputs.index("objective") if "objective" in outputs else None
     observations = model.execution.observations if objective_at is not None else ()
     zero = jnp.zeros((drives[-1].stop if drives else 0,), dtype=float)
+    held = []
+    for index, address in enumerate(hold):
+        try:
+            signal = _actual(graph, schedule, _signal(model, address))
+            _concrete_signal(model.resolution.parameters, signal, address)
+        except _Refused as error:
+            raise _Refused(str(error), path=("hold", str(index))) from error
+        held.append(signal)
     step_graph = _graph_transition(
         graph, drives, (*traces, *observations), capture, restore, cleared_inputs=opened,
-        replaced_outputs=_noise_free_output(graph, schedule) if mute_noise else {},
+        replaced_outputs=_noise_free_output(graph, schedule) if mute_noise else {}, held=tuple(held),
     )
 
     def transition(base_state, base_carry, step_inputs, t, key, x, u):
@@ -584,16 +606,19 @@ def _linear_transition(model, graph, inputs, outputs, openings, capture, restore
 
 def linearize_trajectories(
     model: PreparedTrialExecution,
-    trials: Sequence[Trial],
-    keys: Sequence[jax.Array],
+    trials: Iterable[Trial],
+    keys: Iterable[jax.Array],
     *,
     inputs: tuple[ModelAddress, ...],
     outputs: tuple[LinearOutput, ...],
     openings: tuple[ModelAddress, ...],
     about: int | None,
+    noise: LinearNoise = "off",
+    hold: tuple[ModelAddress, ...] = (),
 ) -> Iterator[Linearization | tuple[Problem, ...]]:
-    """Differentiate several nominal trajectories with one compiled transition."""
-    graph = toggle_channel_noise(model.executable.graph, False)
+    """Differentiate each Task trajectory with one compiled transition."""
+    mute_noise = noise == "off"
+    graph = toggle_channel_noise(model.executable.graph, False) if mute_noise else model.executable.graph
     execution = model.execution
     n_steps = execution.task.n_steps
     if not n_steps or about is not None and not 0 <= about < n_steps:
@@ -620,7 +645,7 @@ def linearize_trajectories(
     first = next(prepared)
     layout, capture, restore, _ = flatten_step_state(graph, model.executable.resolved.graph, first[3], first[4])
     differentiate, advance, zero, observations, input_names, output_names = _linear_transition(
-        model, graph, inputs, outputs, openings, capture, restore, mute_noise=True,
+        model, graph, inputs, outputs, openings, capture, restore, mute_noise=mute_noise, hold=hold,
     )
     differentiate, advance = jax.jit(differentiate), jax.jit(advance)
     for trial, key, external, state, carry in chain((first,), prepared):
@@ -711,7 +736,7 @@ def equilibrium_samples(
             for port, signal in execution.input_bindings
         }
         state, carry = jax.tree.map(lambda value: value[index, transition], history)
-        samples.append(EquilibriumSample(state, carry, inputs, derive_key(keys[index], "trial-model")))
+        samples.append(EquilibriumSample(state, carry, inputs, trial_model_key(keys[index])))
     return tuple(samples)
 
 

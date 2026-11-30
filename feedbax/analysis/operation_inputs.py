@@ -36,17 +36,13 @@ class SampledTask[Prepared: (TrialExecution, PreparedTrialExecution)]:
 def sample_operation_task[Prepared: (TrialExecution, PreparedTrialExecution)](
     prepared: Prepared, *, seed: int | None = None,
 ) -> SampledTask[Prepared]:
-    from feedbax.execution.trial_execution import TrialExecution, sample_evaluation_trials, sample_trial
+    from feedbax.execution.trial_execution import TrialExecution, sample_evaluation_trials
     from feedbax.tasks.document import TaskParameters
 
     execution = prepared if isinstance(prepared, TrialExecution) else prepared.execution
     ids = execution.task.condition_ids or ("0",)
     key = jax.random.key(seed if seed is not None else 0)
-    if seed is None and not execution.task.condition_ids:
-        trial = sample_trial(execution.task, TaskParameters(), key, key)
-        trials, keys = jax.tree.map(lambda value: value[None], trial), key[None]
-    else:
-        trials, keys = sample_evaluation_trials(execution.task, TaskParameters(), key=key, trial_ids=ids)
+    trials, keys = sample_evaluation_trials(execution.task, TaskParameters(), key=key, trial_ids=ids)
     return SampledTask(prepared, ids, trials, keys)
 
 

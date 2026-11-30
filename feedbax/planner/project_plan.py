@@ -197,7 +197,7 @@ if TYPE_CHECKING:
     from feedbax.compiler.set_fields import SetFieldProblem
     from feedbax.tasks.document import TrialSource
     from feedbax.execution.trial_resolution import ResolvedTrialExecution
-    from feedbax.analysis.operations import OperationRegistry
+    from feedbax.analysis.operations import OperationRegistry, RegisteredOperation
     from feedbax.contracts.effective_success import TerminalTrainSubject
     from feedbax.contracts.request_specs import RequestSpec, TrialDocuments
     from feedbax.contracts.trial_bindings import TrainingInputDriver
@@ -5171,6 +5171,19 @@ class _Compiler:
             runs.append(self.lower_analyze_row(template, key, inputs, resolved, objective_bound=objective is not None))
         return tuple(runs)
 
+    def analyze_model_document(self, model: PlannedInput) -> ModelDocument:
+        if model.producer is not None:
+            if (producer := self.model_sources.get(model.producer)) is None:
+                raise ValueError("The Model producer has no paired Task scope.")
+            return producer.model
+        if model.model_document is not None:
+            return model.model_document
+        bound = model.member.reference
+        assert isinstance(bound, ContentRef)
+        initial = decode_document_input(bound, self.documents[bound.sha256])
+        assert isinstance(initial, InitialModelSource)
+        return initial.document
+
     def analyze_pair(self, source: PlannedInput, model: PlannedInput) -> tuple[TrialPair, ModelDocument]:
         """Resolve an Analyze operation's exact Model and Task before authoring its related fields."""
         from feedbax.compiler.model_document import complete_model_fields
@@ -5181,22 +5194,12 @@ class _Compiler:
         task = decode_document_input(reference, self.documents[reference.sha256])
         assert isinstance(task, TaskDocument)
         components = self.components or _builtin_model_registry()
+        document = self.analyze_model_document(model)
         input_bindings = {}
         if model.producer is not None:
-            if (producer := self.model_sources.get(model.producer)) is None:
-                raise ValueError("The Model producer has no paired Task scope.")
-            document = producer.model
             bound = model.member.reference
             if isinstance(bound, ProductRef) and (spec := self.evaluation_source_spec(bound)) is not None:
                 input_bindings = spec.trial_documents.product_documents().bindings_for_same_task(task)
-        elif model.model_document is not None:
-            document = model.model_document
-        else:
-            bound = model.member.reference
-            assert isinstance(bound, ContentRef)
-            initial = decode_document_input(bound, self.documents[bound.sha256])
-            assert isinstance(initial, InitialModelSource)
-            document = initial.document
         paired = pair_trial_source(
             complete_model_fields(document, components), task, components,
             self.functions or _builtin_expression_registry(), python_tasks=self.python_tasks,
@@ -5217,6 +5220,7 @@ class _Compiler:
         *,
         objective_bound: bool,
     ) -> PlannedAnalyzeRun:
+        from feedbax.compiler.model_document import inspect_model_signals
         from feedbax.planner.model_state import planned_state_field
         from feedbax.planner.project_analyze import DatasetStepSource, lower_analyze
         from feedbax.trial_dataset_coordinates import planned_trial_variable_fields
@@ -5274,6 +5278,17 @@ class _Compiler:
             paired, display = pair(task, model)
             return planned_state_field(paired.model.retained_state, display_model(role, display), dimension)
 
+        def signal_choices(
+            role: str, task: PlannedInput | None, model: PlannedInput, operation: RegisteredOperation, setting: str,
+        ) -> tuple[tuple[JsonValue, str], ...]:
+            if task is None:
+                display = self.analyze_model_document(model)
+                table = inspect_model_signals(display, self.components or _builtin_model_registry())
+            else:
+                paired, display = pair(task, model)
+                table = paired.model.signals
+            return operation.signal_choices(setting, display_model(role, display), table)
+
         datasets: dict[RunKey, DatasetStepSource] = {}
         for sources in inputs.values():
             for source in sources:
@@ -5313,6 +5328,7 @@ class _Compiler:
             objective_bound=objective_bound,
             task_trial_fields=trial_fields,
             model_state_field=state_field,
+            model_signal_choices=signal_choices,
         )
         self.diagnostics.extend(problems)
         for request in encoded:

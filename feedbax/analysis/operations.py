@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, replace
 from inspect import Parameter, signature
 from typing import TYPE_CHECKING, Annotated, Literal, get_args, get_origin, get_type_hints
 
-from pydantic import BaseModel
+from pydantic import BaseModel, JsonValue
 
 from feedbax.analysis.operation_inputs import selected_variable_failures
 from feedbax.contracts.base import ValidationFailure
@@ -27,11 +27,14 @@ from feedbax.tasks.registry import PythonTaskInstance
 
 
 if TYPE_CHECKING:
+    from feedbax.compiler.model_signals import ModelSignalTable, ResolvedSignalLeaf
+    from feedbax.contracts.model_document import ModelDocument
     from feedbax.execution.trial_execution import TrialExecution
     from feedbax.execution.trial_resolution import PreparedTrialExecution
 
 
 type OutputResolver = Callable[[Mapping[str, DatasetPort], BaseModel], DatasetPort | tuple[ValidationFailure, ...]]
+type ModelSignalPredicate = Callable[[ResolvedSignalLeaf], bool]
 
 
 @dataclass(frozen=True)
@@ -50,6 +53,7 @@ class DatasetOutput:
 class OperationDeclaration(CallableDeclaration):
     family: Literal["operations"] = "operations"
     numerical: JaxOperation | None = None
+    signal_predicates: Mapping[str, ModelSignalPredicate] = field(default_factory=dict)
 
 
 def operation(
@@ -59,11 +63,12 @@ def operation(
     label: str | None = None,
     renamed_from: tuple[str, ...] = (),
     numerical: JaxOperation | None = None,
+    signal_predicates: Mapping[str, ModelSignalPredicate] | None = None,
 ):
     """Declare a dataset-producing function for discovery by the package scanner."""
     declaration = OperationDeclaration(
         key=key, label=label, settings_model=settings,
-        renamed_from=renamed_from, numerical=numerical,
+        renamed_from=renamed_from, numerical=numerical, signal_predicates=dict(signal_predicates or {}),
     )
     return lambda function: mark_callable(function, declaration)
 
@@ -75,6 +80,19 @@ class RegisteredOperation:
     task_parameters: type[BaseModel] | None
     prepared_task: tuple[str, type[TrialExecution] | type[PreparedTrialExecution]] | None = None
     output_resolver: OutputResolver | None = None
+    signal_predicates: Mapping[str, ModelSignalPredicate] = field(default_factory=dict)
+
+    def signal_choices(
+        self, setting: str, model: ModelDocument, table: ModelSignalTable,
+    ) -> tuple[tuple[JsonValue, str], ...]:
+        from feedbax.compiler.model_signals import model_signal_paths
+
+        predicate = self.signal_predicates.get(setting)
+        return tuple(
+            (leaf.address.model_dump(mode="json"), " · ".join(path))
+            for leaf, path in model_signal_paths(model, table.leaves)
+            if predicate is None or predicate(leaf)
+        )
 
     def resolve_output(
         self, inputs: Mapping[str, DatasetPort], params: BaseModel,
@@ -192,6 +210,12 @@ class OperationRegistry:
             raise TypeError("a prepared Task input requires a model input")
         if declaration.numerical is None and any(isinstance(port, ModelPort) for port in inputs.values()):
             raise TypeError("a model-consuming operation requires a numerical worker declaration")
+        signal_settings = {
+            name for port in inputs.values() if isinstance(port, ModelPort)
+            for name, selector in port.selectors.items() if selector == "model_signals"
+        }
+        if undeclared := declaration.signal_predicates.keys() - signal_settings:
+            raise TypeError(f"signal predicates require declared Model-signal selectors: {sorted(undeclared)}")
         value_type, output = _port_annotation(annotations.get("return"))
         if value_type is not Dataset or not isinstance(output, DatasetOutput):
             raise TypeError("expected a Dataset return annotation with DatasetOutput metadata")
@@ -263,7 +287,9 @@ class OperationRegistry:
             numerical=declaration.numerical,
         )
         self._entries.add(
-            key, source, function, RegisteredOperation(model, definition, task_parameters, prepared_task, output.resolve),
+            key, source, function, RegisteredOperation(
+                model, definition, task_parameters, prepared_task, output.resolve, declaration.signal_predicates,
+            ),
             renamed_from=declaration.renamed_from,
         )
 

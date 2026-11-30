@@ -88,6 +88,9 @@
   },
   "feedbax.builtins.linear_operations.LinearizeParameters": {
     "openings": [],
+    "noise": "off",
+    "hold": [],
+    "seed": 0,
     "about": null
   },
   "feedbax.builtins.linear_operations.PeakGainParameters": {
@@ -96,6 +99,14 @@
   },
   "feedbax.builtins.linear_operations.SpectrumParameters": {
     "states": []
+  },
+  "feedbax.builtins.linear_operations.TrialGainParameters": {
+    "tolerance": 1e-08,
+    "max_iterations": 10000,
+    "openings": [],
+    "noise": "off",
+    "hold": [],
+    "seed": 0
   },
   "feedbax.builtins.linear_synthesis.LqgSettings": {},
   "feedbax.builtins.mechanics.force_fields.CurlFieldConfig": {

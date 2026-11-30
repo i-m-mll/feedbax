@@ -65,9 +65,7 @@ def _dataset(result: Linearization, port: DatasetPort, values, coordinates) -> D
 
 
 def _arrays(result: Linearization, *, trajectory: bool):
-    matrices = (result.A, result.B, result.C, result.D)
-    if trajectory:
-        matrices = tuple(np.broadcast_to(matrix, (len(result.steps), *matrix.shape[-2:])) for matrix in matrices)
+    matrices = result.trajectory_matrices() if trajectory else (result.A, result.B, result.C, result.D)
     return dict(zip(("A", "B", "C", "D", "nominal_state", "nominal_output"),
                     (*matrices, result.states, result.outputs), strict=True))
 
