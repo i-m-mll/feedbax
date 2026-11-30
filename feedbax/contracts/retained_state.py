@@ -132,5 +132,5 @@ def state_field_descriptor(
     components: tuple[str, ...] | None = None,
 ) -> FieldDescriptor:
     return FieldDescriptor(
-        dims=(dimension,), label="Model state", inline_values=components,
+        dims=(dimension,), dtype="text", label="Model state", inline_values=components,
     )

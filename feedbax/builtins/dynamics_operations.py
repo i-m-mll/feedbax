@@ -12,7 +12,7 @@ from feedbax.analysis.fp_finder import FixedPointFinder, fp_adam_optimizer
 from feedbax.analysis.operation_inputs import SampledTask
 from feedbax.analysis.operations import DatasetOutput, operation
 from feedbax.contracts.base import StrictModel
-from feedbax.contracts.dataset import FieldDescriptor, REPLICATE_DIM
+from feedbax.contracts.dataset import FieldDescriptor, REPLICATE_DIM, replica_coordinate
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort, JaxOperation, ModelPort, TaskPort, carried_coordinates
 from feedbax.contracts.retained_state import STATE_FIELD, state_component_indices, state_field_descriptor
 from feedbax.contracts.rollout import RAW_STATES_SCHEMA
@@ -35,33 +35,37 @@ _PCA = DatasetPort(
     schema_ids=("feedbax.analysis.hidden_state_pca.v1",),
     optional_dimensions=("replicate", "checkpoint", "update"),
     variables={
-        "basis": FieldDescriptor(dims=("component", "hidden_unit"), units="1", label="Basis"),
-        "mean": FieldDescriptor(dims=("hidden_unit",), units="1", label="Mean"),
-        "scale": FieldDescriptor(dims=("hidden_unit",), units="1", label="Scale"),
-        "explained_variance": FieldDescriptor(dims=("component",), units="1", label="Explained variance"),
-        "explained_variance_ratio": FieldDescriptor(dims=("component",), units="1", label="Explained variance ratio"),
-        "scores": FieldDescriptor(dims=(*_ROLLOUT_AXES, "component"), units="1", label="Scores"),
+        "basis": FieldDescriptor(dims=("component", "hidden_unit"), units="1", dtype="float", label="Basis"),
+        "mean": FieldDescriptor(dims=("hidden_unit",), units="1", dtype="float", label="Mean"),
+        "scale": FieldDescriptor(dims=("hidden_unit",), units="1", dtype="float", label="Scale"),
+        "explained_variance": FieldDescriptor(dims=("component",), units="1", dtype="float", label="Explained variance"),
+        "explained_variance_ratio": FieldDescriptor(dims=("component",), units="1", dtype="float", label="Explained variance ratio"),
+        "scores": FieldDescriptor(dims=(*_ROLLOUT_AXES, "component"), units="1", dtype="float", label="Scores"),
     },
     coordinates={
-        name: FieldDescriptor(dims=(name,), label=name.replace("_", " ").capitalize())
-        for name in ("replicate", "checkpoint", "update", "condition", "trial", "component", "hidden_unit")
+        name: field
+        for name, field in rollout_coordinates(None).items()
+        if name in ("condition", "trial", "state_time")
     } | {
-        "state_time": rollout_coordinates(None)["state_time"],
+        "replicate": replica_coordinate().model_copy(update={"dtype": "text"}),
+        **{axis: rollout_coordinates(axis)[axis] for axis in ("checkpoint", "update")},
+        "component": FieldDescriptor(dims=("component",), dtype="int", label="Component"),
+        "hidden_unit": FieldDescriptor(dims=("hidden_unit",), label="Hidden unit"),
     },
 )
 FIXED_POINTS = DatasetPort(
     schema_ids=("feedbax.analysis.fixed_points.v1",),
     variables={
-        "fixed_points": FieldDescriptor(dims=("condition", "candidate", "state_component"), label="Candidate state"),
-        "residual": FieldDescriptor(dims=("condition", "candidate"), label="Mean-square step residual"),
-        "finite": FieldDescriptor(dims=("condition", "candidate"), label="Finite"),
-        "accepted": FieldDescriptor(dims=("condition", "candidate"), label="Accepted"),
-        "accepted_count": FieldDescriptor(dims=("condition",), units="1", label="Accepted count"),
+        "fixed_points": FieldDescriptor(dims=("condition", "candidate", "state_component"), dtype="float", label="Candidate state"),
+        "residual": FieldDescriptor(dims=("condition", "candidate"), dtype="float", label="Mean-square step residual"),
+        "finite": FieldDescriptor(dims=("condition", "candidate"), dtype="bool", label="Finite"),
+        "accepted": FieldDescriptor(dims=("condition", "candidate"), dtype="bool", label="Accepted"),
+        "accepted_count": FieldDescriptor(dims=("condition",), units="1", dtype="int", label="Accepted count"),
     },
     coordinates={
-        "condition": FieldDescriptor(dims=("condition",), label="Condition"),
-        "candidate": FieldDescriptor(dims=("candidate",), label="Candidate"),
-        "state_component": FieldDescriptor(dims=("state_component",), label="Component"),
+        "condition": FieldDescriptor(dims=("condition",), dtype="text", label="Condition"),
+        "candidate": FieldDescriptor(dims=("candidate",), dtype="int", label="Candidate"),
+        "state_component": FieldDescriptor(dims=("state_component",), dtype="int", label="Component"),
         STATE_FIELD: state_field_descriptor("state_component"),
     },
 )
