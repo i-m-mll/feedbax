@@ -413,15 +413,17 @@ def seed_series_variants(home: str):
 
 
 def train_measures(home: str, project: str, metric: str, *attempts: str):
-    host = HostClient(AppPaths.resolve(instance_root=Path(home)).host, interpreter=None)
+    paths = AppPaths.resolve(instance_root=Path(home))
+    host = HostClient(paths.host, interpreter=None)
+    store = ProjectFolderService(paths.web / "projects").read_plan(project, revision=None).store_path
     jobs = {job["id"]: job for job in host.jobs_snapshot(project=project, start_host=False)["jobs"]}
     values = {}
     for attempt in attempts:
         completion = jobs[attempt]["outcome"]["completion"]
-        verify_bound_training_completion(completion)
+        verify_bound_training_completion(store, completion)
         manifest = load_manifest(canonical_manifest_path(
             "TrainingRunManifest", completion["receipt"]["manifest_id"],
-            root=Path(completion["manifest_root"]),
+            root=store,
         ))
         values[attempt] = manifest.summary_metrics[metric]
     return values
@@ -448,7 +450,7 @@ def observe(home: str, project: str, revision: str, trial_index: str):
         if row.result is None:
             continue
         result = jobs.read_evaluation_result(
-            project=project, store=view.settled.store_path, job_id=row.result.job_id,
+            store=view.settled.store_path, job_id=row.result.job_id,
         )
         assert result.receipt == row.result.receipt
         assert result.size_bytes == row.result.size_bytes

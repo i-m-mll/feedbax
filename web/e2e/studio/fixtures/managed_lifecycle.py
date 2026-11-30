@@ -92,17 +92,19 @@ def declare_variants(paths, project, revision):
     return {"revision": load_text_project(root).revision}
 
 
-def completed_train(host, project, attempt, successor):
+def completed_train(paths, host, project, attempt, successor):
     from feedbax.host.job_completion import verify_bound_training_completion
+    from feedbax.web.services.project_folder import ProjectFolderService
 
     completed = read_job(host, project, successor)
     assert completed["continues"] == attempt
-    verify_bound_training_completion(completed["outcome"]["completion"])
+    store = ProjectFolderService(paths.web / "projects").read_plan(project, revision=None).store_path
+    verify_bound_training_completion(store, completed["outcome"]["completion"])
     return completed
 
 
-def completed_receipt(host, project, attempt, successor):
-    return completed_train(host, project, attempt, successor)["outcome"]["receipt"]
+def completed_receipt(paths, host, project, attempt, successor):
+    return completed_train(paths, host, project, attempt, successor)["outcome"]["receipt"]
 
 
 def result(paths, host, project, attempt, successor, revision, evaluation, trial):
@@ -113,11 +115,11 @@ def result(paths, host, project, attempt, successor, revision, evaluation, trial
     from feedbax.application.bundle import new_application_registry_bundle
     from feedbax.web.services.project_folder import ProjectFolderService
 
-    train = completed_train(host, project, attempt, successor)
+    train = completed_train(paths, host, project, attempt, successor)
     folders = ProjectFolderService(paths.web / "projects")
     plan = folders.read_plan(project, revision=revision)
     jobs = JobService(host, new_application_registry_bundle())
-    result = jobs.read_evaluation_result(project=project, store=plan.store_path, job_id=evaluation)
+    result = jobs.read_evaluation_result(store=plan.store_path, job_id=evaluation)
     rollout = read_job(host, project, evaluation)
     train_ref = ContentObjectRef.model_validate(train["outcome"]["store_success"])
     rollout_ref = ContentObjectRef.model_validate(rollout["outcome"]["store_success"])
@@ -139,7 +141,7 @@ ACTIONS = {
     "checkpoint": NonSeed(stopped_checkpoint, "reads a stopped Host attempt and its checkpoint"),
     "restart": NonSeed(restart, "restarts the isolated Host"),
     "resume": NonSeed(lambda paths, host, *args: resume(host, *args), "resumes an existing Host attempt"),
-    "completed": NonSeed(lambda paths, host, *args: completed_receipt(host, *args), "reads a completed Train receipt"),
+    "completed": NonSeed(completed_receipt, "reads a completed Train receipt"),
     "result": NonSeed(result, "reads a retained Host result"),
 }
 

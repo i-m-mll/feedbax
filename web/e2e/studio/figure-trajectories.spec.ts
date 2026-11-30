@@ -1,12 +1,12 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
 import type { Locator, Page } from '@playwright/test';
 import {
-  analysisDocumentSchemaId, type StoredFigureDocument, type StudioProjectDocument, type StudioProjectSnapshot,
+  analysisDocumentSchemaId, type StoredFigureDocument, type StudioJobSubmission, type StudioProjectDocument, type StudioProjectSnapshot,
 } from '../../src/generated/studioContracts';
 import { enter, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { pick, popupListbox } from './fixtures/controls';
 import { analyzeCatalog, choiceLabel } from './fixtures/serviceViews';
-import { payloadOf } from './fixtures/stored';
+import { payloadOf, submittedFor } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -50,8 +50,10 @@ test('authors coloured hand paths and 3D hidden-state trajectories in the figure
     await tab(page, 'Runs').click();
     const admitted = mutation('POST', path + '/train-runs');
     await page.getByRole('tabpanel', { name: 'Runs', exact: true }).getByRole('button', { name: 'Run', exact: true }).click();
-    expect((await admitted).status()).toBe(202);
-    await expect(page.getByRole('table', { name: 'Runs', exact: true }).getByText('Done', { exact: true }).first())
+    const admission = await admitted;
+    expect(admission.status()).toBe(202);
+    const submitted = submittedFor((await admission.json() as StudioJobSubmission).items, step);
+    await expect(page.getByRole('table', { name: 'Runs', exact: true }).getByText('Done', { exact: true }).nth(submitted.length - 1))
       .toBeVisible({ timeout: jobTimeout });
   }
   const row = (name: string) => layers.getByRole('treeitem', { name: new RegExp(`^${name}\\b`) });

@@ -346,8 +346,11 @@ test('Mean by condition aligned to an epoch draws one mean path with its spread 
   await expect.poll(() => clock.evaluate((group) => [...group.querySelectorAll('*')]
     .filter((node) => node.getBoundingClientRect().right > group.closest('footer')!.getBoundingClientRect().right + 0.5).length)).toBe(0);
   const track = (await clock.locator('[data-clock-track]').boundingBox())!;
+  const middle = track.y + track.height / 2;
   for (const button of await footer(page).getByRole('button').all()) {
-    expect((await button.boundingBox())!.y).toBeGreaterThanOrEqual(track.y + track.height);
+    const { y, height } = (await button.boundingBox())!;
+    expect(middle).toBeGreaterThan(y);
+    expect(middle).toBeLessThan(y + height);
   }
 });
 
