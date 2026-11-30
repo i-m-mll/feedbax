@@ -199,7 +199,7 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@rou
   await analysis.getByRole('group', { name: 'Select Summarize', exact: true }).click();
   await edit(() => pick(role('Dataset'), 'Aligned velocity · Aligned velocity'));
   await edit(() => pick(role('Variable'), 'Parallel velocity'));
-  await edit(() => inspector.getByRole('group', { name: 'Over', exact: true }).getByRole('checkbox', { name: 'Trial', exact: true }).click());
+  await edit(() => pick(role('Add Over'), 'Trial'));
   await edit(() => enter(inspector.getByRole('textbox', { name: 'Bounds Scale', exact: true }), '1.5'));
   await edit(() => enter(inspector.getByRole('textbox', { name: 'Ddof', exact: true }), '0'));
 
