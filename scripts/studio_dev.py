@@ -364,7 +364,6 @@ def serve(home: Path, args: argparse.Namespace, scope: ExitStack, backend_app: s
     if args.owner is not None:
         claim_test_home(home, paths, args, scope)
     folders = FolderLauncher(port, {args.project} if args.project is not None else set(), args.folder_picker)
-    # Before Studio's temporary directory, under the home, makes the socket's path longer than a Unix socket's.
     channel = folders.serve(scope)
     paths.configure_studio(desktop=False)
     os.environ.update(
