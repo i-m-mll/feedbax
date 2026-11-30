@@ -3,7 +3,7 @@
 import json
 from collections.abc import Callable
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import FastAPI, HTTPException
 from pydantic import Field, FiniteFloat, JsonValue
@@ -51,10 +51,12 @@ class WindowArrangement(StrictModel):
     secondaryWidth: FiniteFloat = Field(gt=0)
     modelPaths: dict[_Slot, _ModelPath] = Field(default_factory=dict)
     sections: dict[str, bool] = Field(default_factory=dict)
+    sectionShares: dict[str, Annotated[FiniteFloat, Field(gt=0, le=1)]] = Field(default_factory=dict)
     pins: dict[_Slot, _Pin] = Field(default_factory=dict)
     stepId: str | None = None
     focus: _RunAddress | None = None
     clock: dict[str, JsonValue] | None = None
+    sceneAxes: Literal[False] | None = None
 
 
 def _legacy_bindings(settings: Path, alias: str) -> list[object]:

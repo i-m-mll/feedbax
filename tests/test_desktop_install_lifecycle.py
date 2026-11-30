@@ -144,6 +144,34 @@ def test_install_replacement_and_uninstall_only_touch_owned_registrations(instal
     assert not app.exists() and control.is_dir()
 
 
+def test_replacement_refused_by_an_open_studio_can_be_retried(installation, tmp_path, monkeypatch):
+    installer, app, control, unrelated, registrations, service, _ = installation
+    receipt = tmp_path / "receipt.json"
+
+    def release(revision):
+        receipt.write_bytes(installer.json_bytes({
+            "bundle_id": PRODUCTION, "signing": {"team": "same"}, "archive": {},
+            "manifest_sha256": revision, "source_commit": revision,
+        }))
+
+    release("first")
+    installer.install(receipt, receipt, "defer")
+    release("second")
+
+    def open_studio(_app):
+        raise RuntimeError("Quit the installed Studio GUI before replacing or removing it")
+
+    with monkeypatch.context() as injected:
+        injected.setattr(installer, "_require_closed_gui", open_studio)
+        with pytest.raises(RuntimeError, match="Quit the installed Studio"):
+            installer.install(receipt, receipt, "defer")
+    assert installer.verify(app)["source_commit"] == "first"
+    assert installer.install(receipt, receipt, "defer")["status"] == "installed"
+    assert installer.verify(app)["source_commit"] == "second"
+    assert registrations == {app, unrelated}
+    assert not list(app.parent.glob(installer.STAGE_PREFIX + "*"))
+
+
 def test_failed_uninstall_registration_is_recoverable(installation, tmp_path, monkeypatch):
     installer, app, control, unrelated, registrations, service, _ = installation
     receipt = tmp_path / "receipt.json"

@@ -75,18 +75,19 @@ test('selecting and deselecting leave the drawing where it is', async ({ page, r
   expect(await box()).toEqual(before);
 });
 
-// Catches a Scene without axes by default, a drawer control that does not hide them, and a choice the window forgets.
-test('the drawer hides the Scene\'s axes, and the window remembers it', async ({ page, request }) => {
+// Catches a Scene without axes by default, a rail toggle that does not hide them, and a choice the window forgets.
+test('the rail\'s Axes toggle hides the Scene\'s axes, and the window remembers it', async ({ page, request }) => {
   const { snapshot } = await seedManagedProject(request, await sceneTrialBatch(2));
   await openScene(page, snapshot.project_id, 'train');
   const axes = scene(page).locator('[data-scene-axis]');
-  const control = page.getByRole('complementary', { name: 'Details Drawer', exact: true }).getByRole('checkbox', { name: 'Axes', exact: true });
+  const control = scene(page).getByRole('toolbar').getByRole('button', { name: 'Axes', exact: true });
   await expect(axes).toHaveCount(2);
+  await expect(control).toHaveAttribute('aria-pressed', 'true');
   await control.click();
   await expect(axes).toHaveCount(0);
   await page.evaluate(() => window.__FEEDBAX_FLUSH_WINDOW_PREFERENCES__?.());
   await openScene(page, snapshot.project_id, 'train');
-  await expect(control).not.toBeChecked();
+  await expect(control).toHaveAttribute('aria-pressed', 'false');
   await expect(axes).toHaveCount(0);
 });
 
