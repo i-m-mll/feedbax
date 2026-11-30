@@ -16,24 +16,27 @@ from feedbax.dataset import Dataset, Variable
 
 
 _STATIC = {"feedbax": {"static": True}}
-_STATISTICS = ("mean", "standard_deviation", "standard_error", "lower", "upper")
+_STATISTICS = {
+    "mean": "Mean", "standard_deviation": "Standard deviation", "standard_error": "Standard error",
+    "lower": "Lower bound", "upper": "Upper bound",
+}
 _SUMMARY = DatasetPort(
     schema_ids=("feedbax.analysis.summary.v1",),
     variables={
-        **{name: FieldDescriptor(dims=(), dtype="float") for name in _STATISTICS},
-        "count": FieldDescriptor(dims=(), dtype="int", units="1"),
+        **{name: FieldDescriptor(dims=(), dtype="float", label=label) for name, label in _STATISTICS.items()},
+        "count": FieldDescriptor(dims=(), dtype="int", units="1", label="Count"),
     },
 )
 _PEAK = DatasetPort(
     schema_ids=("feedbax.analysis.peak.v1",),
     variables={
-        "peak": FieldDescriptor(dims=(), dtype="float"),
-        "peak_at": FieldDescriptor(dims=()),
+        "peak": FieldDescriptor(dims=(), dtype="float", label="Peak"),
+        "peak_at": FieldDescriptor(dims=(), label="Peak location"),
     },
 )
 _DIFFERENCE = DatasetPort(
     schema_ids=("feedbax.analysis.difference.v1",),
-    variables={"difference": FieldDescriptor(dims=(), dtype="float")},
+    variables={"difference": FieldDescriptor(dims=(), dtype="float", label="Difference")},
 )
 _DATASET = DatasetInputPort(
     label="Dataset", schema_ids="any", replicates="all",
@@ -78,10 +81,10 @@ def _problem(setting: str, message: str) -> tuple[ValidationFailure, ...]:
     return (ValidationFailure((setting,), message),)
 
 
-def _quantity(field: FieldDescriptor, dims: tuple[str, ...]) -> FieldDescriptor:
+def _quantity(field: FieldDescriptor, dims: tuple[str, ...], label: str) -> FieldDescriptor:
     return FieldDescriptor(
         dims=dims, dtype="float", units=field.units, frame=field.frame, quantity=field.quantity,
-        trial_time=field.trial_time,
+        trial_time=field.trial_time, label=label,
     )
 
 
@@ -111,18 +114,18 @@ def _summary_port(inputs: Mapping[str, DatasetPort], parameters: BaseModel) -> D
             type(value) not in (str, int, float, bool, type(None)) for value in coordinate.inline_values
         ):
             return _problem("by", f"{coordinate.label or name} must have scalar labels.")
-        if (
-            len(coordinate.dims) == 1 and coordinate.dims[0] not in over
-            and coordinate.inline_values is not None and len(set(coordinate.inline_values)) > 1
-        ):
-            return _problem("by", _varies(coordinate.label or name, coordinate.dims[0]))
-        groups[name] = coordinate.model_copy(update={"dims": (name,), "inline_values": None})
+        known = coordinate.inline_values
+        if known is not None:
+            values = np.asarray(known, dtype={"float": np.float64, "int": None, "bool": np.bool_}.get(coordinate.dtype, object))
+            distinct, _ = _distinct_labels(values)
+            known = tuple(distinct.tolist())
+        groups[name] = coordinate.model_copy(update={"dims": (name,), "inline_values": known})
     dims = (*remaining, *by)
     carry = _carried(source, remaining)
     return _SUMMARY.model_copy(update={
         **carry,
         "variables": {
-            **{name: _quantity(field, dims) for name in _STATISTICS},
+            **{name: _quantity(field, dims, label) for name, label in _STATISTICS.items()},
             "count": _SUMMARY.variables["count"].model_copy(update={"dims": dims}),
         },
         "coordinates": carry["coordinates"] | groups,
@@ -141,8 +144,8 @@ def _peak_port(inputs: Mapping[str, DatasetPort], parameters: BaseModel) -> Data
         return _problem("over", f"{dim} has no coordinate that labels its samples.")
     dims = tuple(name for name in field.dims if name != dim)
     return _PEAK.model_copy(update={**_carried(source, dims), "variables": {
-        "peak": _quantity(field, dims),
-        "peak_at": coordinate.model_copy(update={"dims": dims, "inline_values": None, "label": None}),
+        "peak": _quantity(field, dims, "Peak"),
+        "peak_at": coordinate.model_copy(update={"dims": dims, "inline_values": None, "label": "Peak location"}),
     }})
 
 
@@ -160,7 +163,7 @@ def _difference_port(inputs: Mapping[str, DatasetPort], parameters: BaseModel) -
         if other is None or other.dims != coordinate.dims or other.dtype == "complex":
             return _problem("pair_by", "Choose scalar coordinates with the same dimensions as the baseline coordinate.")
     return _DIFFERENCE.model_copy(update={
-        **_carried(source, field.dims), "variables": {"difference": _quantity(field, field.dims)},
+        **_carried(source, field.dims), "variables": {"difference": _quantity(field, field.dims, "Difference")},
     })
 
 
@@ -222,6 +225,10 @@ def _group_labels(
             labels = first.squeeze(axis)
             dims.pop(axis)
     flat = np.broadcast_to(_along(labels, tuple(dims), over), shape).reshape(-1)
+    return _distinct_labels(flat)
+
+
+def _distinct_labels(flat: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     if flat.dtype.kind == "O":
         known = {(type(value), value): value for value in flat}
         distinct = sorted(known.values(), key=lambda value: (value is None, type(value).__name__, value))

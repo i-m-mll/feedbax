@@ -167,7 +167,7 @@ def test_summary_pools_replicates_with_trials_and_preserves_empty_group_cells(tm
                            ("replicate", "condition", "trial"), units="m/s")},
         coords={
             "replicate": Variable(np.array(["r3", "r1", "r2"]), ("replicate",)),
-            "level": Variable(np.array([[2, 1, 2, 1]]), ("condition", "trial")),
+            "level": Variable(np.array([[2, 1, 2, 1]]), ("condition", "trial"), dtype="int", label="Level"),
             "kind": Variable(np.array([[1, 0, 0, 0]]), ("condition", "trial")),
             "condition": Variable(np.array(["authored-row"]), ("condition",)),
         },
@@ -176,6 +176,13 @@ def test_summary_pools_replicates_with_trials_and_preserves_empty_group_cells(tm
     application = load_application().bundle
     operation = application.operations.resolve("feedbax.summarize")
     params = SummaryParameters(variable="speed", over=("trial", "replicate"), by=("level", "kind"), ddof=1)
+    source = dataset_port(data)
+    level = source.coordinates["level"].model_copy(update={"inline_values": (2, 1, 2, 1)})
+    source = source.model_copy(update={"coordinates": source.coordinates | {"level": level}})
+    planned = operation.value.resolve_output({"dataset": source}, params)
+    assert isinstance(planned, DatasetPort)
+    assert (planned.coordinates["level"].label, planned.coordinates["level"].inline_values) == ("Level", (1, 2))
+    assert planned.coordinates["kind"].inline_values is None
     output = run_operation(operation, params, {}, {"dataset": data}, registry=application,
                            artifacts=ImmutableArtifactBlobProvider(tmp_path))
     assert output.descriptor.variables["mean"].dims == ("condition", "level", "kind")
