@@ -160,16 +160,36 @@ class StudioFigurePort(StrictModel):
     """Coordinates that can also be selected by a zero-based position."""
 
 
-class StudioFigureBindingName(StrictModel):
+class StudioFigureCoordinateName(StrictModel):
     kind: Literal["named"]
     label: NonemptyText
 
 
-class StudioFigureBindingAtRun(StrictModel):
+class StudioFigureCoordinateProblem(StrictModel):
+    kind: Literal["problem"]
+    detail: NonemptyText
+
+
+type StudioFigureSelectionCoordinate = Annotated[
+    StudioFigureCoordinateName | StudioFigureCoordinateProblem, Field(discriminator="kind"),
+]
+
+
+class _StudioFigureBinding(StrictModel):
+    coordinate: StudioFigureSelectionCoordinate | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The coordinate's own status when this binding stores a selection of one of its values."""
+
+
+class StudioFigureBindingName(_StudioFigureBinding):
+    kind: Literal["named"]
+    label: NonemptyText
+
+
+class StudioFigureBindingAtRun(_StudioFigureBinding):
     kind: Literal["at_run"]
 
 
-class StudioFigureBindingProblem(StrictModel):
+class StudioFigureBindingProblem(_StudioFigureBinding):
     kind: Literal["problem"]
     detail: NonemptyText
 

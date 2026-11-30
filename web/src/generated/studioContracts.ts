@@ -5410,15 +5410,18 @@ export type StudioFieldSite = {
 export type StudioFigureBinding = StudioFigureBindingName | StudioFigureBindingAtRun | StudioFigureBindingProblem;
 
 export type StudioFigureBindingAtRun = {
+  "coordinate"?: StudioFigureSelectionCoordinate | null;
   "kind": "at_run";
 };
 
 export type StudioFigureBindingName = {
+  "coordinate"?: StudioFigureSelectionCoordinate | null;
   "kind": "named";
   "label": string;
 };
 
 export type StudioFigureBindingProblem = {
+  "coordinate"?: StudioFigureSelectionCoordinate | null;
   "kind": "problem";
   "detail": string;
 };
@@ -5427,6 +5430,16 @@ export type StudioFigureColorScaleValues = {
   "name": string;
   "legend": boolean;
   "palette": "viridis" | "cividis" | "plasma" | "turbo" | "category10" | "plotly" | "dark24";
+};
+
+export type StudioFigureCoordinateName = {
+  "kind": "named";
+  "label": string;
+};
+
+export type StudioFigureCoordinateProblem = {
+  "kind": "problem";
+  "detail": string;
 };
 
 export type StudioFigureLayerValues = {
@@ -5454,6 +5467,8 @@ export type StudioFigureRole = {
   "id": string;
   "name": string;
 };
+
+export type StudioFigureSelectionCoordinate = StudioFigureCoordinateName | StudioFigureCoordinateProblem;
 
 export type StudioInputPlace = {
   "part": "input";
@@ -15633,12 +15648,14 @@ export const StudioFigureBindingSchema: z.ZodType<StudioFigureBinding> = z.lazy(
 
 export const StudioFigureBindingAtRunSchema: z.ZodType<StudioFigureBindingAtRun> = z.lazy(() =>
   z.object({
+    "coordinate": z.union([StudioFigureSelectionCoordinateSchema, z.null()]).optional(),
     "kind": z.literal("at_run"),
   }).strict()
 ) as unknown as z.ZodType<StudioFigureBindingAtRun>;
 
 export const StudioFigureBindingNameSchema: z.ZodType<StudioFigureBindingName> = z.lazy(() =>
   z.object({
+    "coordinate": z.union([StudioFigureSelectionCoordinateSchema, z.null()]).optional(),
     "kind": z.literal("named"),
     "label": z.string().min(1),
   }).strict()
@@ -15646,6 +15663,7 @@ export const StudioFigureBindingNameSchema: z.ZodType<StudioFigureBindingName> =
 
 export const StudioFigureBindingProblemSchema: z.ZodType<StudioFigureBindingProblem> = z.lazy(() =>
   z.object({
+    "coordinate": z.union([StudioFigureSelectionCoordinateSchema, z.null()]).optional(),
     "kind": z.literal("problem"),
     "detail": z.string().min(1),
   }).strict()
@@ -15658,6 +15676,20 @@ export const StudioFigureColorScaleValuesSchema: z.ZodType<StudioFigureColorScal
     "palette": z.union([z.union([z.literal("viridis"), z.literal("cividis"), z.literal("plasma"), z.literal("turbo")]), z.union([z.literal("category10"), z.literal("plotly"), z.literal("dark24")])]),
   }).strict()
 ) as unknown as z.ZodType<StudioFigureColorScaleValues>;
+
+export const StudioFigureCoordinateNameSchema: z.ZodType<StudioFigureCoordinateName> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("named"),
+    "label": z.string().min(1),
+  }).strict()
+) as unknown as z.ZodType<StudioFigureCoordinateName>;
+
+export const StudioFigureCoordinateProblemSchema: z.ZodType<StudioFigureCoordinateProblem> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("problem"),
+    "detail": z.string().min(1),
+  }).strict()
+) as unknown as z.ZodType<StudioFigureCoordinateProblem>;
 
 export const StudioFigureLayerValuesSchema: z.ZodType<StudioFigureLayerValues> = z.lazy(() =>
   z.object({
@@ -15692,6 +15724,10 @@ export const StudioFigureRoleSchema: z.ZodType<StudioFigureRole> = z.lazy(() =>
     "name": z.string().min(1),
   }).strict()
 ) as unknown as z.ZodType<StudioFigureRole>;
+
+export const StudioFigureSelectionCoordinateSchema: z.ZodType<StudioFigureSelectionCoordinate> = z.lazy(() =>
+  z.union([StudioFigureCoordinateNameSchema, StudioFigureCoordinateProblemSchema])
+) as unknown as z.ZodType<StudioFigureSelectionCoordinate>;
 
 export const StudioInputPlaceSchema: z.ZodType<StudioInputPlace> = z.lazy(() =>
   z.object({
