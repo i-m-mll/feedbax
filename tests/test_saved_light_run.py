@@ -424,10 +424,13 @@ def test_run_on_a_report_starts_the_confirmed_chain_once(host, private_hosts, tm
     shared = projects / "reaching" / "results"
     project_a = folders.open("reaching").snapshot.project_id
     forbidden = (str(shared).encode(), project_a.encode())
+    store_id = ImmutableArtifactBlobProvider(shared).store_id.encode()
     for file in shared.rglob("*"):
         if file.is_file():
             data = file.read_bytes()
             assert all(value not in data for value in forbidden), file.relative_to(shared)
+            if file != shared / "store.json":
+                assert store_id not in data, file.relative_to(shared)
     for job in host.jobs(project=project_a):
         if completion := (job.get("outcome") or {}).get("completion"):
             assert all(value not in json.dumps(completion).encode() for value in forbidden), job["id"]
