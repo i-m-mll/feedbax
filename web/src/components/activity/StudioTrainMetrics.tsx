@@ -351,7 +351,7 @@ function MetricPlot({ metricKey, metric, vector, series, objectives }: {
     <section ref={ref} data-metric={metricKey}
       aria-label={metric === undefined ? studioName('heldOutObjective') : studioAccessibleName('metric', metric)} className="min-w-0 space-y-1">
       <div className="flex justify-between gap-2 text-xs font-medium">
-        <h4>{metric ?? studioName('heldOutObjective')}</h4>
+        <h4>{metric ?? <StudioName id="heldOutObjective" />}</h4>
         {latest?.reading.last !== undefined && !primary?.result && (
           <span className="tabular-nums" aria-description={studioFormat('lastValueAtUpdate', { end: latest.update })}>
             {formatMetric(latest.reading.last)}

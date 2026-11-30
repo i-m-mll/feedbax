@@ -34,7 +34,8 @@ import { ShapeParts } from './ShapeParts';
 import { FieldIntent } from './fieldIntent';
 import { useFieldGroup } from './fieldGroups';
 import './valueField.css';
-import { StudioName } from '@/help/StudioName';
+import type { StudioNameId } from '@/components/activity/studioVocabulary';
+import { StudioName, studioLabel } from '@/help/StudioName';
 
 export type ValueFieldForm = 'row' | 'cell';
 
@@ -314,15 +315,15 @@ function UntilParts({ model, text }: { model: FieldModel; text: string }) {
     setPartDraft(model.id, failure ? { kind: 'until', text: next } : undefined);
     return failure;
   }
-  const part = (key: string, label: string, value: string, written: (edited: string) => string): FieldModel => ({
-    id: `${model.id}.${key}`, label, text: value, type: { kind: 'string' }, kind: 'value', kinds: [],
+  const part = (key: string, name: StudioNameId, value: string, written: (edited: string) => string): FieldModel => ({
+    id: `${model.id}.${key}`, ...studioLabel(name), text: value, type: { kind: 'string' }, kind: 'value', kinds: [],
     names, functions: model.functions,
     commit: commit && ((edit) => edit.kind === 'text' ? write(written(edit.text)) : Promise.resolve(undefined)),
   });
   return <div className="grid gap-1">
     {[
-      part('condition', studioName('endCondition'), condition, (edited) => untilText(edited, limit)),
-      part('limit', studioName('atMost'), limit, (edited) => untilText(condition, edited)),
+      part('condition', 'endCondition', condition, (edited) => untilText(edited, limit)),
+      part('limit', 'atMost', limit, (edited) => untilText(condition, edited)),
     ].map((field) => <ValueField key={field.id + field.text} model={field} />)}
   </div>;
 }

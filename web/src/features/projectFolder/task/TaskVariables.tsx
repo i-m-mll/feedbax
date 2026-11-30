@@ -20,7 +20,7 @@ import { entryKey } from './taskModel';
 import type {
   EntryName, TaskSelection, TaskSetVariable, TaskVariable, UnstartedValue, VariableInitializes, WeightEdit, WeightSide,
 } from './taskModel';
-import { StudioName } from '@/help/StudioName';
+import { StudioName, studioLabel, studioTip } from '@/help/StudioName';
 
 /** A refusal of a variable's edit, or nothing once it is made. */
 type Made = Promise<string | undefined> | void;
@@ -44,7 +44,7 @@ export function variableType({ type, count }: Pick<TaskVariable, 'type' | 'count
 /** The mark of a variable read every step, because it reads `time` or the model. */
 export function LevelMark({ variable }: { variable: Pick<TaskVariable, 'level'> }) {
   if (variable.level !== 'step') return null;
-  return <span role="img" aria-label={studioName('perStep')} {...appTip(studioName('perStep'))}
+  return <span role="img" aria-label={studioName('perStep')} {...studioTip('perStep')}
     className="inline-flex shrink-0 text-shell-muted [&_svg]:size-[1em]"><Activity aria-hidden="true" /></span>;
 }
 
@@ -112,7 +112,7 @@ export function TaskVariables({ variables, sets = [], unstarted = [], selected, 
     renaming: renaming === variable.id, setRenaming: (editing: boolean) => setRenaming(editing ? variable.id : undefined),
   });
   return <Table aria-label={studioName('variables')} columns={[...columns, ...drawn ? [drawnColumn] : [], initializesColumn]} held={1}
-    addRow={edits.add && { label: studioName('addVariable'), onAdd: () => setAdding(true), disabled: adding }}
+    addRow={edits.add && { ...studioLabel('addVariable'), onAdd: () => setAdding(true), disabled: adding }}
     moveRow={move}>
     <thead><TableHeaderRow>
       <TableHeaderCell scope="col"><StudioName id="name" /></TableHeaderCell>

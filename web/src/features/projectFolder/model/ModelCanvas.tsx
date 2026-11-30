@@ -30,7 +30,7 @@ import { portId, portTypeLabel, portTypeName, type Port } from './modelGraph';
 import type { ModelLocation } from '@/features/projectWindow/elementSelection';
 import { helpAttributes, type HelpId } from '@/help/studioHelp';
 import './modelCanvas.css';
-import { StudioName } from '@/help/StudioName';
+import { StudioName, studioTip } from '@/help/StudioName';
 
 export type ModelCardData = {
   address: ModelAddress;
@@ -242,13 +242,13 @@ const Card = memo(function Card({ id, data }: NodeProps<ModelCard>) {
           {(port.mark || added) && <span role="img" aria-label={studioName(port.mark ?? 'objective')}
             className="studio-model-port-mark" data-added={added || undefined}
             onAnimationEnd={added ? data.endTermAdded : undefined}
-            {...appTip(studioName(port.mark ?? 'objective'))}>{portMarks[port.mark ?? 'objective']}</span>}
+            {...studioTip(port.mark ?? 'objective')}>{portMarks[port.mark ?? 'objective']}</span>}
           {problem && <FieldProblem reason={problem} />}
           {change && <ChangeMark className="nodrag nopan" {...change} />}
           {(typeName || addTerm) && <span className="studio-model-port-hover">
             {typeName && <span className="studio-model-port-type">{typeName}</span>}
             {addTerm && <Button variant="bare" size="mark" className="studio-model-port-term nodrag nopan"
-              aria-label={studioAccessibleName('addTerm', port.name)} {...appTip(studioName('addTerm'))}
+              aria-label={studioAccessibleName('addTerm', port.name)} {...studioTip('addTerm')}
               onClick={(event) => { event.stopPropagation(); addTerm(event.currentTarget.getBoundingClientRect()); }}>+</Button>}
           </span>}
         </span>}

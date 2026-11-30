@@ -97,7 +97,7 @@ function NameDialog({ naming, onChange, onClose }: { naming: Naming; onChange(na
           }} />
       </label>
       {problem && <p id={problemId} role="alert">{problem}</p>}
-      <Button type="submit" variant="primary" className="justify-self-end" disabled={busy}>{label}</Button>
+      <Button type="submit" variant="primary" className="justify-self-end" disabled={busy}><StudioName id="newProject" /></Button>
     </form>
   </Dialog>;
 }

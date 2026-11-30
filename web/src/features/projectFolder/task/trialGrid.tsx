@@ -45,7 +45,7 @@ function endField(view: TrialView, task: StoredTaskDocument, key: string, commit
   const at = (part: 'length' | 'condition' | 'limit', partLabel: string, help?: HelpId) =>
     projected(view, ['epochs', key, 'end', part],
       { id: `end:${key}${part === 'length' ? '' : `.${part}`}`, label: partLabel, help, commit, name: `${epoch.label} ${partLabel}` });
-  const length = at('length', label);
+  const length = at('length', label, 'end');
   const condition = at('condition', studioName('endCondition'), 'endCondition');
   const kinds = [
     ...length.kinds.filter(({ kind }) => 'length' in end || kind !== 'sweep'),
@@ -56,7 +56,7 @@ function endField(view: TrialView, task: StoredTaskDocument, key: string, commit
   ];
   if ('length' in end) return { ...length, kinds };
   if ('condition' in end) {
-    const limit = at('limit', studioName('atMost'));
+    const limit = at('limit', studioName('atMost'), 'atMost');
     return {
       ...length, kind: 'until', text: untilText(condition.text ?? '', limit.text ?? ''), structure: undefined, kinds,
       parts: [condition, limit],

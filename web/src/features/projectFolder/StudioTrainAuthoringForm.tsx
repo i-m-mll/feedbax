@@ -8,6 +8,7 @@ import {
   catalogEntries, projectTrainFields, readStudioTrainAuthoring, useAuthoringCatalog,
 } from '@/api/studioAuthoring';
 import { studioName } from '@/components/activity/studioVocabulary';
+import { helpAttributes, type HelpId } from '@/help/studioHelp';
 import { labelOf } from './memberLabels';
 import { CatalogPicker } from '@/components/ui/CatalogPicker';
 import { FieldRow } from '@/components/ui/FieldRow';
@@ -62,6 +63,19 @@ interface Props {
 }
 
 const settingsPrefix = '/settings';
+
+/** The help of the fields the Service names outside a method's settings, by the pointer each edits. */
+const fieldHelp: Readonly<Record<string, HelpId>> = {
+  '/method': 'trainingMethod',
+  '/seed': 'seed',
+  '/params/seed': 'seed',
+  '/params/trial_set/count': 'sampleCount',
+  '/checkpoint_initialization': 'checkpointCarryover',
+  '/training_config/n_batches': 'batches',
+  '/training_config/batch_size': 'batchSize',
+  '/training_config/snapshot_interval': 'checkpointInterval',
+  '/training_config/replicates': 'trainReplicates',
+};
 
 function validateRecipe(
   authored: AuthoredProject, address: AuthoredFileAddress, documents: readonly string[],
@@ -199,23 +213,23 @@ function useTrainFields(
 
 /** A field a sweep can start from, or a group of them as the Inspector's form groups them. */
 export type SweepTarget =
-  | { readonly kind: 'field'; readonly label: string; readonly anchor: string }
-  | { readonly kind: 'group'; readonly label: string; readonly members: readonly SweepTarget[] };
+  | { readonly kind: 'field'; readonly label: string; readonly help?: HelpId; readonly anchor: string }
+  | { readonly kind: 'group'; readonly label: string; readonly help?: HelpId; readonly members: readonly SweepTarget[] };
 
 /** The targets among `model` and its parts: a group with one target is that target. */
 function sweepTargets(model: FieldModel): SweepTarget[] {
   if (model.parts?.length && model.type.kind !== 'vector' || model.type.kind === 'group' || model.type.kind === 'list') {
     const members = (model.parts ?? []).flatMap(sweepTargets);
-    return members.length > 1 ? [{ kind: 'group', label: model.label, members }] : members;
+    return members.length > 1 ? [{ kind: 'group', label: model.label, help: model.help, members }] : members;
   }
   const offered = model.kind !== 'sweep' && model.kinds.some(({ kind, enabled }) => kind === 'sweep' && enabled);
-  return offered && model.anchor ? [{ kind: 'field', label: model.label, anchor: model.anchor }] : [];
+  return offered && model.anchor ? [{ kind: 'field', label: model.label, help: model.help, anchor: model.anchor }] : [];
 }
 
 export function SweepTargetItem({ target, onChoose }: { target: SweepTarget; onChoose(anchor: string): void }) {
   return target.kind === 'field'
-    ? <MenuItem onClick={() => onChoose(target.anchor)}>{target.label}</MenuItem>
-    : <MenuSubmenu label={target.label}>
+    ? <MenuItem onClick={() => onChoose(target.anchor)}><span {...helpAttributes(target.help)}>{target.label}</span></MenuItem>
+    : <MenuSubmenu label={target.label} help={target.help}>
       {target.members.map((member) => <SweepTargetItem key={member.label} target={member} onChoose={onChoose} />)}
     </MenuSubmenu>;
 }
@@ -247,7 +261,7 @@ function authoringField(field: StudioAuthoringField, commit?: (value: JsonValue)
   const { control } = field;
   const change = control ? commit : undefined;
   const model = rawField({
-    id: field.id, label: field.label, value: field.value, changed,
+    id: field.id, label: field.label, help: fieldHelp[field.id], value: field.value, changed,
     type: control?.kind === 'choice' ? { kind: 'choice', options: control.options }
       : control?.kind === 'sequence' ? { kind: 'string' } : { kind: 'readOnly' },
     change: control?.kind === 'sequence' && change ? (text) => change(sequenceValue(String(text))) : change,
@@ -338,7 +352,7 @@ function useTrainForm(props: Props) {
     selectedMembers: members(field.sweep?.id),
     chooseMember: field.sweep && onChooseSweepValue
       ? (valueId, extend) => onChooseSweepValue(field.sweep!.id, valueId, extend) : undefined,
-  }), anchor: field.id });
+  }), help: fieldHelp[field.id], anchor: field.id });
   const definedFields = shown?.fields ?? [];
   const methodField = definedFields.find(({ id }) => id === '/method');
   const methods = catalogEntries(catalog.data, 'training_methods');
@@ -397,7 +411,7 @@ function useTrainForm(props: Props) {
       editable ? (value) => apply({ change: { field: field.id, value } }, field.label) : undefined, changedAt(field.id)))),
     ...steps.map((field) => placed(fieldModel(field))),
     ...settingsSchema && shown?.settings ? settingsFields({
-      schema: settingsSchema, value: shown.settings,
+      schema: settingsSchema, declaration: typeof methodField?.value === 'string' ? methodField.value : undefined, value: shown.settings,
       anchor: (path) => settingsPrefix + pointer(path),
       mixed: (path) => isMixed(settingsPrefix + pointer(path)),
       reason: (path) => props.reasons?.get(settingsPrefix + pointer(path)),
@@ -441,7 +455,7 @@ export function StudioTrainAuthoringForm(props: Props) {
         void catalog.refetch();
       })}>
       <section aria-label={studioName('definition')} className="grid gap-1">
-        {methodField && <div data-field={methodField.id} className="contents"><FieldRow label={methodField.label} labelId={methodLabel}
+        {methodField && <div data-field={methodField.id} className="contents"><FieldRow label={methodField.label} help={fieldHelp[methodField.id]} labelId={methodLabel}
           below={(methodReason ?? props.reasons?.get('/method')) && <p role="alert">{methodReason ?? props.reasons?.get('/method')}</p>}>
           <CatalogPicker aria-labelledby={methodLabel} aria-describedby={methodChange ? methodChangeId : undefined} className="w-full" entries={methods}
             trailing={<>{props.marks?.get('/method')}{methodChange && <FieldChange change={methodChange} id={methodChangeId}
@@ -459,7 +473,7 @@ export function StudioTrainAuthoringForm(props: Props) {
 }
 
 /** One field of the step's form, at `anchor`, drawn inside another editor under its own `label`. */
-export function StudioStepField({ anchor, label, ...props }: Props & { anchor: string; label: string }) {
+export function StudioStepField({ anchor, label, help, ...props }: Props & { anchor: string; label: string; help?: HelpId }) {
   const model = useTrainForm({ ...props, onRefused: undefined }).fields.find((field) => field.anchor === anchor);
-  return model ? <ValueField model={{ ...model, label }} /> : null;
+  return model ? <ValueField model={{ ...model, label, help }} /> : null;
 }

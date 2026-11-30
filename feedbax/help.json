@@ -99,12 +99,11 @@
       "target_shape": "Output spatial size, one number or one per dimension."
     }
   },
-  "feedbax.AddNoise": {
-    "help": "Add Gaussian noise to a signal while active.",
-    "params": {
-      "active": "Whether the noise is added.",
-      "scale": "Standard deviation of the noise."
-    }
+  "feedbax.AdditiveMultiplicativeNoise": {
+    "help": "Adds noise in proportion to the signal, and more noise independent of it."
+  },
+  "feedbax.AdditiveNoise": {
+    "help": "Adds a random sample to each element of the signal."
   },
   "feedbax.AffineValueComposer": {
     "help": "Base value plus a gain times state features, plus a bias.",
@@ -1040,8 +1039,11 @@
       "vo_size": "Per-head size of the attention-weighted values."
     }
   },
+  "feedbax.MultiplicativeNoise": {
+    "help": "Adds noise to the signal in proportion to the signal."
+  },
   "feedbax.Multiply": {
-    "help": "Element-wise product of two inputs."
+    "help": "Element-wise product of any number of inputs."
   },
   "feedbax.MusclePath": {
     "help": "Ordered muscle path over named planar frames.",
@@ -1076,13 +1078,6 @@
       "payload_dtype": "Floating-point type of the stored vector.",
       "scale": "Factor on the added values.",
       "unit_spec": "Value added to each unit; empty entries add nothing."
-    }
-  },
-  "feedbax.Noise": {
-    "help": "Gaussian noise source, sampled anew each step.",
-    "params": {
-      "shape": "Shape of each sample.",
-      "std": "Standard deviation of the noise."
     }
   },
   "feedbax.PID": {
@@ -1244,6 +1239,17 @@
       "dt": "Time step, in s.",
       "intercept": "Value at the first step.",
       "slope": "Increase per second."
+    }
+  },
+  "feedbax.RandomSample": {
+    "help": "A random value drawn again at every step.",
+    "inputs": {
+      "like": "Signal whose shape the sample takes; its values are not used."
+    },
+    "params": {
+      "family": "Distribution the sample is drawn from.",
+      "mean": "For a truncated exponential, the mean above Low before truncation.",
+      "shape": "Shape of each sample when Like is not wired."
     }
   },
   "feedbax.RateLimiter": {
@@ -1525,13 +1531,7 @@
     }
   },
   "feedbax.Sum": {
-    "help": "Sum the connected inputs.",
-    "inputs": {
-      "a": "Term to sum; unconnected terms are left out.",
-      "b": "Term to sum; unconnected terms are left out.",
-      "c": "Term to sum; unconnected terms are left out.",
-      "d": "Term to sum; unconnected terms are left out."
-    }
+    "help": "Sum of any number of inputs."
   },
   "feedbax.Switch": {
     "help": "Pick one of two inputs by a threshold on a condition.",

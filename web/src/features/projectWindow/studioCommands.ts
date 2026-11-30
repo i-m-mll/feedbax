@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { studioAccessibleName, studioFormat, studioName, type StudioNameId } from '@/components/activity/studioVocabulary';
 import type { AppearanceCommandId } from '@/appearance/appearance';
+import { studioLabel } from '@/help/StudioName';
 import { helpAttributes } from '@/help/studioHelp';
 import { bindGesture, invokeGesture } from './heldGestures';
 import { projectWindowViews, type ProjectWindowView } from './projectWindowState';
@@ -102,12 +103,12 @@ function commandShortcut(id: StudioCommandId): Shortcut | undefined {
 /** Each command that has a key, by its shown name and key, once each: the views first, then the others. */
 export function studioShortcuts() {
   const ids = [...projectWindowViews, ...Object.keys(shortcuts) as (keyof typeof shortcuts)[]];
-  const rows = new Map<string, { name: string; keys: string }>();
+  const rows = new Map<string, ReturnType<typeof studioLabel> & { keys: string }>();
   for (const id of ids) {
     const shortcut = commandShortcut(id);
     if (!shortcut) continue;
-    const row = { name: studioName(id), keys: shortcutLabel(shortcut) };
-    rows.set(JSON.stringify(row), row);
+    const row = { ...studioLabel(id), keys: shortcutLabel(shortcut) };
+    rows.set(JSON.stringify([row.label, row.keys]), row);
   }
   return [...rows.values()];
 }

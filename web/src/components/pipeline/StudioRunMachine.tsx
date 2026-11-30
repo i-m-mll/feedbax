@@ -1,4 +1,3 @@
-import { appTip } from '@window-shell/browser/tooltip';
 import { Monitor } from 'lucide-react';
 import { useId, type ReactNode } from 'react';
 import { studioDateTime, studioDuration, studioFormat, studioMachineStatus, studioMoney, studioName, studioOpeningStep, studioRunStatus, studioUnit } from '@/components/activity/studioVocabulary';
@@ -11,7 +10,8 @@ import { StatusMark, type MachineMarkStatus } from '@/components/ui/StatusMark';
 import { humanizeLabel } from '@/components/values/humanizeLabel';
 import type { ExecutionTargets, StudioMachineQuote, StudioRemoteSession, TargetOption } from '@/generated/studioContracts';
 import { useStudioJobs } from '@/hooks/useStudioJobs';
-import { StudioName } from '@/help/StudioName';
+import { StudioName, studioLabel, studioTip } from '@/help/StudioName';
+import { helpAttributes, type HelpId } from '@/help/studioHelp';
 import type { StudioNameId } from '@/components/activity/studioVocabulary';
 
 interface MachineProps {
@@ -32,6 +32,7 @@ const busyStates: readonly MachineState[] = ['opening', 'queued', 'closing'];
 interface MachineChoice {
   value: string;
   label: string;
+  help?: HelpId;
   state: MachineState;
   /** The opening step or the reason, when there is one. */
   detail?: string;
@@ -57,7 +58,7 @@ function useMachineChoices({ catalog, value }: Pick<MachineProps, 'catalog' | 'v
     ...catalog?.targets.map(({ profile, availability }) => ({
       value: profile.id, label: profile.label, disabled: availability.state !== 'ready',
       ...profileState(profile.id, availability, sessions),
-    })) ?? [{ value: local, label: studioName('thisMac'), state: 'ready' as const, disabled: false }],
+    })) ?? [{ value: local, ...studioLabel('thisMac'), state: 'ready' as const, disabled: false }],
     ...selection !== local && !known ? [{ value: selection, label: selection, state: 'off' as const, disabled: true }] : [],
   ];
   return { selection, items, current: items.find((item) => item.value === selection) };
@@ -74,7 +75,7 @@ function StudioRunMachine({ catalog, value, disabled, onChange }: MachineProps) 
   const { selection, items, current } = useMachineChoices({ catalog, value });
   const id = useId();
   const described = current && current.state !== 'ready';
-  return <div className="flex shrink-0" {...appTip(studioName('machine'))}>
+  return <div className="flex shrink-0" {...studioTip('machine')}>
     <Select value={selection} disabled={disabled} aria-label={studioName('machine')}
       aria-describedby={described ? id : undefined} className="max-w-48"
       leading={<Monitor aria-hidden="true" />} onValueChange={onChange}
@@ -91,7 +92,7 @@ function StudioRunMachineMenu({ catalog, value, disabled, onChange }: MachinePro
     <MenuGroupLabel><StudioName id="machine" /></MenuGroupLabel>
     <MenuRadioGroup value={selection} onValueChange={(next: string) => onChange(next)} disabled={disabled}>
       {items.map((item) => <MenuRadioItem key={item.value} value={item.value} disabled={item.disabled}
-        mark={<MachineMark {...item} />}>{item.label}</MenuRadioItem>)}
+        mark={<MachineMark {...item} />}><span {...helpAttributes(item.help)}>{item.label}</span></MenuRadioItem>)}
     </MenuRadioGroup>
   </MenuGroup>;
 }
@@ -144,7 +145,7 @@ export function StudioMachineApproval({ quote, busy, error, onApprove, onCancel 
     ['idleWithResults', `${studioName(quote.idle_with_results)} · ${rate}/h`],
   ];
   return <RunConfirmation heading={status} values={values} busy={busy} error={error}
-    action={studioName('approve')} onConfirm={onApprove} onCancel={onCancel} />;
+    action="approve" onConfirm={onApprove} onCancel={onCancel} />;
 }
 
 /** The Trains a Run would start upstream of its targets, on This Mac, with how long each took when it last ran. */
@@ -156,7 +157,7 @@ export function StudioTrainConfirmation({ trains, busy, error, onStart, onCancel
   onCancel: () => void;
 }) {
   const values: [StudioNameId, ReactNode][] = [
-    ['machine', studioName('thisMac')],
+    ['machine', <StudioName id="thisMac" />],
     ['runs', <ol className="list-decimal ps-5">
       {trains.map(({ id, label, lastSeconds }) => <li key={id} data-run-id={id}>
         {label}
@@ -168,7 +169,7 @@ export function StudioTrainConfirmation({ trains, busy, error, onStart, onCancel
     </ol>],
   ];
   return <RunConfirmation heading={studioName('startTraining')} values={values} busy={busy} error={error}
-    action={studioName('start')} onConfirm={onStart} onCancel={onCancel} />;
+    action="start" onConfirm={onStart} onCancel={onCancel} />;
 }
 
 function RunConfirmation({ heading, values, busy, error, action, onConfirm, onCancel }: {
@@ -176,7 +177,7 @@ function RunConfirmation({ heading, values, busy, error, action, onConfirm, onCa
   values: readonly [StudioNameId, ReactNode][];
   busy: boolean;
   error?: string;
-  action: string;
+  action: StudioNameId;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -192,7 +193,7 @@ function RunConfirmation({ heading, values, busy, error, action, onConfirm, onCa
     {error && <p className="text-shell-status-failure" role="alert">{error}</p>}
     <div className="mt-3 flex justify-end gap-2">
       <Button data-dialog-autofocus onClick={onCancel} disabled={busy}><StudioName id="cancel" /></Button>
-      <Button variant="primary" onClick={onConfirm} disabled={busy}>{action}</Button>
+      <Button variant="primary" onClick={onConfirm} disabled={busy}><StudioName id={action} /></Button>
     </div>
   </Dialog>;
 }

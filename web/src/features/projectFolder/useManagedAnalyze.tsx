@@ -1,6 +1,6 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { HelpText } from '@/help/HelpText';
-import { declarationHelpId } from '@/help/studioHelp';
+import { declarationHelpId, helpAttributes } from '@/help/studioHelp';
 import { baseChain, baseOf, documentPayload, stepDocument } from './documentPayload';
 import { ChartLine, Database, Sigma, Table2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -568,7 +568,8 @@ export function useManagedAnalyze({
     ) : undefined} />;
   const viewElement = figure ?? table;
   const inspector = selected && (operation || viewElement || selectedInput) && <Inspector name={operation || viewElement ? shown(selected) : inputName(selected)}
-    type={operation ? definition?.label ?? operation.operation : figure ? studioName('figures') : table ? studioName('table')
+    type={operation ? <span {...helpAttributes(declarationHelpId(operation.operation))}>{definition?.label ?? operation.operation}</span>
+      : figure ? <StudioName id="figures" /> : table ? <StudioName id="table" />
       : humanizeLabel(selectedInput!.kind ?? 'dataset')}
     attachments={layers || tableEditor}>
     {selected && selectedInput && key && inputRole && <InputEditor label={humanizeLabel(selected)} role={inputRole}
@@ -642,16 +643,16 @@ export function useManagedAnalyze({
   </Inspector>;
   const library = useMemo((): LibraryItem[] => catalog ? [
     ...catalog.operations.map((entry) => ({
-      id: entry.key, name: entry.label, group: studioName('operations'), glyph: <Sigma />, terms: entry.key,
+      id: entry.key, name: entry.label, group: studioName('operations'), groupHelp: 'operations' as const, glyph: <Sigma />, terms: entry.key,
       about: {
         help: declarationHelpId(entry.key), inputs: Object.keys(entry.inputs), outputs: Object.keys(entry.outputs),
         parameters: entry.param_schema.map(({ name }) => name),
       },
     })),
-    { id: figureItem, name: humanizeLabel(figureItem), group: studioName('figures'), glyph: <ChartLine /> },
-    { id: tableItem, name: studioName('table'), group: studioName('figures'), glyph: <Table2 /> },
+    { id: figureItem, name: humanizeLabel(figureItem), group: studioName('figures'), groupHelp: 'figures' as const, glyph: <ChartLine /> },
+    { id: tableItem, name: studioName('table'), group: studioName('figures'), groupHelp: 'figures' as const, glyph: <Table2 /> },
     ...figureTemplates.map((entry) => ({
-      id: entry.key, name: entry.label, group: studioName('figures'), glyph: <ChartLine />, terms: entry.key,
+      id: entry.key, name: entry.label, group: studioName('figures'), groupHelp: 'figures' as const, glyph: <ChartLine />, terms: entry.key,
       about: { help: declarationHelpId(entry.key), inputs: [], outputs: [], parameters: [] },
     })),
   ] : [], [catalog, figureTemplates]);
@@ -669,7 +670,7 @@ export function useManagedAnalyze({
       if (template) add('views', template.label, { figure: { template: id }, inputs: {} }, point);
     }
   }
-  const libraryInspector = shownItem && <Inspector name={shownItem.name} type={shownItem.group}>
+  const libraryInspector = shownItem && <Inspector name={shownItem.name} type={<span {...helpAttributes(shownItem.groupHelp)}>{shownItem.group}</span>}>
     {(definitions.has(shownItem.id) || figureTemplates.some(({ key }) => key === shownItem.id)) && <HelpText id={declarationHelpId(shownItem.id)} />}
     {canEdit && <Button className="justify-self-start" onClick={() => place(shownItem.id)}>
       {studioAccessibleName('add', shownItem.name)}
@@ -724,7 +725,7 @@ export function useManagedAnalyze({
       {catalog?.operations.filter(({ label }) => label.toLowerCase().includes(query.toLowerCase()))
         .map((entry) => <Button key={entry.key} variant="ghost" align="start" disabled={!canEdit}
           onClick={() => addOperation(entry.key, opened.point)}>
-          {entry.label}
+          <span {...helpAttributes(declarationHelpId(entry.key))}>{entry.label}</span>
         </Button>)}
     </Dialog>,
   };

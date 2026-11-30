@@ -6,7 +6,7 @@ help, with its ports and parameters under it::
     {"feedbax.Mechanics": {"help": "...", "inputs": {"force": "..."}, "outputs": {...}, "params": {"dt": "..."}}}
 
 A thing is named in Studio by a help id: the declaration key, or the key followed by the path to one of its ports or
-parameters, ``feedbax.Mechanics/inputs/force``. A nested parameter's path is dotted, ``feedbax.Noise/params/std.min``.
+parameters, ``feedbax.Mechanics/inputs/force``. A nested parameter's path is dotted, ``<key>/params/outer.inner``.
 """
 
 from __future__ import annotations

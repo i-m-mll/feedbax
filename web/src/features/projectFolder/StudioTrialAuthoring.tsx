@@ -49,7 +49,7 @@ import { filesRemoval, type ConfirmRunRemoval } from './runRemoval';
 import { sendWithStore, type AskStore } from './storeChoice';
 import { SweepTargetItem, type SweepTarget } from './StudioTrainAuthoringForm';
 import { TaskOutline, type OutlineGroup } from './task/TaskOutline';
-import { WindowCell, WindowEditor, type WindowEpochChoice, type WindowHost } from './WindowEditor';
+import { positionNames, WindowCell, WindowEditor, type WindowEpochChoice, type WindowHost } from './WindowEditor';
 import { FamilyCount, FamilyOver, familyText, type FamilyIndex } from './FamilyOver';
 import { entryMarks, taskVariableName } from './task/setEntries';
 import { StudioName, studioLabel } from '@/help/StudioName';
@@ -506,7 +506,7 @@ function termFields(view: TrialView, key: string, term: StoredObjectiveTerm, com
     if (!projection) throw new Error(`The Objective's ${field} of term ${key} has no field`);
     const sweep = projection.sweep?.id;
     const model = trialField(view, projection, label, runs, {
-      id: key + field, changed: changed(field),
+      id: key + field, help: field, changed: changed(field),
       commit: commit && ((edit) => commit('Set ' + label, { kind: 'expression', path: projection.path, edit })),
       selectedMembers: sweep ? runs?.values(sweep) : undefined,
       chooseMember: sweep && runs?.choose ? (value, extend) => runs.choose!(sweep, value, extend) : undefined,
@@ -596,7 +596,7 @@ export function familyOver(view: TrialView, document: 'task' | 'objective', memb
     value: family.combination ?? 'cross', changed: changedAt(view, document, at('combination'), commit),
     change: commit && ((value: JsonValue) => save(studioAccessibleName('set', studioName('combination')),
       [write(at('combination'), value, has(family, 'combination'))])),
-    type: { kind: 'choice', options: (['cross', 'zip'] as const).map((value) => ({ value, label: studioName(value) })) } });
+    type: { kind: 'choice', options: (['cross', 'zip'] as const).map((value) => ({ value, ...studioLabel(value) })) } });
   return { indices, combination };
 }
 
@@ -618,7 +618,7 @@ function termWindow(view: TrialView, key: string, term: StoredObjectiveTerm, com
       if (!projection) throw new Error(`The Objective's window offset ${pointer} has no field`);
       const label = studioName(site[2]);
       return trialField(view, projection, label, runs, {
-        id: key + site.join('-'),
+        id: key + site.join('-'), help: positionNames[site[2]],
         changed: changedAt(view, 'objective', authoredPointer(['terms', key, 'window', ...site]), commit),
         commit: commit && ((edit) => commit(studioAccessibleName('set', label), { kind: 'expression', path: projection.path, edit })),
       });
@@ -687,7 +687,7 @@ export function TrialObjectiveTable({ view, commit, addTerm, selected, select, r
   return <Table aria-label={studioName('objectiveTerms')} held={1} heldEnd columns={columns.map((id) => columnWidths[id])}
     box={{ ref: box, axis: 'both', className: 'h-full min-h-0' }}
     moveRow={move}
-    addRow={{ label: studioName('addTerm'), disabled: !addTerm || !sources.length, items: sources.map((source) =>
+    addRow={{ ...studioLabel('addTerm'), disabled: !addTerm || !sources.length, items: sources.map((source) =>
       <MenuItem key={source.id} onClick={() => { void add(source); }}>{humanizeLabel(source.name)}</MenuItem>) }}>
     <thead className="sticky top-0 z-10"><TableHeaderRow>{columns.map((id) =>
       <TableHeaderCell scope="col" key={id} className={clsx(id === 'enabled' && 'text-center')}>
@@ -763,7 +763,7 @@ export function TrialObjectiveInspector({ view, commit, selected, runs, shown }:
   const order: (TermField | 'window')[] = ['name', 'measure', 'window', 'weight', 'enabled', 'reduction'];
   const name = termName(term, Object.keys(terms).indexOf(key));
   const period = view.period_seconds;
-  return <Inspector name={name} type={term.label ? studioName('term') : undefined}>
+  return <Inspector name={name} type={term.label ? <StudioName id="term" /> : undefined}>
     {shown && period != null && <TermTrace label={name} term={key} shown={shown} stepSeconds={period} />}
     {order.map((field) => field === 'window'
       ? <FieldRow key="window" {...studioLabel('window')} labelId={windowLabel} actions={windowHost.changed && <ChangedMark
@@ -801,12 +801,12 @@ export function TrialSweepItems({ editor, project, revision, run, onChoose }: {
     sweepable(authoredPointer(['task', 'variables', key, 'value']))) : [];
   const terms = Object.entries(data.objective?.terms ?? {}).flatMap(([key, term], index) =>
     sweepable(authoredPointer(['objective', 'terms', key, 'weight'])) ? [{ key, term, index }] : []);
-  const task: SweepTarget = { kind: 'group', label: studioName('task'), members: variables.map(([key, { label }]) => ({
+  const task: SweepTarget = { kind: 'group', ...studioLabel('task'), members: variables.map(([key, { label }]) => ({
     kind: 'field', label, anchor: variableAnchor(key),
   })) };
-  const objective: SweepTarget = { kind: 'group', label: studioName('objective'), members: terms.map(({ key, term, index }) => ({
+  const objective: SweepTarget = { kind: 'group', ...studioLabel('objective'), members: terms.map(({ key, term, index }) => ({
     kind: 'group', label: termName(term, index),
-    members: [{ kind: 'field', label: humanizeLabel('weight'), anchor: weightAnchor(key) }],
+    members: [{ kind: 'field', ...studioLabel('weight'), anchor: weightAnchor(key) }],
   })) };
   return <>
     {variables.length > 0 && <SweepTargetItem target={task} onChoose={(anchor) => onChoose(anchor, 'task')} />}

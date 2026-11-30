@@ -23,6 +23,7 @@ import { savedRunId } from './projectWindowPlan';
 import { changedSelections, stepSelections, type SelectionProblems } from './selectionEdits';
 import { CheckpointEditor } from './StudioEvaluateAuthoring';
 import { outputChoice, outputChoiceId, type CardOutput } from './AnalyzeReferences';
+import type { HelpId } from '@/help/studioHelp';
 import { studioLabel } from '@/help/StudioName';
 
 /** What a gesture on an input asks for: its step selections changed, a document read instead, or nothing bound. */
@@ -104,9 +105,10 @@ function unresolvedChoice(spelling: string): ReferenceChoice {
  * selections; a row per selection with its picker; under each its Runs and, for a checkpoint product, its
  * Checkpoint. Add makes an empty row, and nothing is written until its step is chosen.
  */
-export function InputEditor({ label, role, binding, self, steps, project, documents, outputs = [], absent, picking, refusal, selection,
+export function InputEditor({ label, help, role, binding, self, steps, project, documents, outputs = [], absent, picking, refusal, selection,
   checkpoint, only, onReveal, onChange }: {
   label: string;
+  help?: HelpId;
   role: InputRole;
   binding: InputBinding | null | undefined;
   /** The step the input belongs to, which it cannot read. */
@@ -220,7 +222,7 @@ export function InputEditor({ label, role, binding, self, steps, project, docume
   if (only !== undefined) {
     const rule = rules.find(({ selections: covered }) => covered.includes(only));
     const blockedBy = parts[only]?.problems?.blockedBy;
-    return <div data-field="input" className="contents"><FieldRow label={label} labelId={labelId}>
+    return <div data-field="input" className="contents"><FieldRow label={label} help={help} labelId={labelId}>
       <div className="grid min-w-0 gap-1">
         {blockedBy?.length ? <BlockedMark blockedBy={blockedBy} steps={steps} onReveal={onReveal} /> : null}
         {rule && checkpointEditor(rule)}
@@ -228,7 +230,7 @@ export function InputEditor({ label, role, binding, self, steps, project, docume
       </div>
     </FieldRow></div>;
   }
-  return <div data-field="input" className="contents"><FieldRow label={label} labelId={labelId}
+  return <div data-field="input" className="contents"><FieldRow label={label} help={help} labelId={labelId}
     actions={(unplaced || addable) && <>
       {unplaced && <FieldProblem reason={refusal} id={`${labelId}-problem`} />}
       {addable && <IconButton size="mark" label={studioAccessibleName('add', label)}

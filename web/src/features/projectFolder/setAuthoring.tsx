@@ -23,7 +23,7 @@ import { filesRemoval, type ConfirmRunRemoval } from './runRemoval';
 import type { EntryTask, TaskSetVariable, WeightEdit } from './task/taskModel';
 import { labelOf } from './memberLabels';
 import { documentTreeOf } from './useProjectDocuments';
-import { StudioName } from '@/help/StudioName';
+import { StudioName, studioLabel } from '@/help/StudioName';
 
 
 type SetCommand = StudioSetEditRequest['command'];
@@ -265,14 +265,14 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
         await editor.flush();
       }, refuseStep(step));
     };
-    const items = (['cross', 'zip'] as const).map((id) => ({ value: id, label: studioName(id) }));
+    const items = (['cross', 'zip'] as const).map((id) => ({ value: id, ...studioLabel(id) }));
     return {
       id: 'combination',
       bar: <Select aria-label={studioName('combination')} value={value} disabled={!applies} onValueChange={change} items={items} />,
       menu: <MenuGroup>
         <MenuGroupLabel><StudioName id="combination" /></MenuGroupLabel>
         <MenuRadioGroup value={value} onValueChange={(next: string) => change(next)} disabled={!applies}>
-          {items.map(({ value: id, label }) => <MenuRadioItem key={id} value={id}>{label}</MenuRadioItem>)}
+          {items.map(({ value: id }) => <MenuRadioItem key={id} value={id}><StudioName id={id} /></MenuRadioItem>)}
         </MenuRadioGroup>
       </MenuGroup>,
     };

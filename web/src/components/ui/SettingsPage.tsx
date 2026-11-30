@@ -33,7 +33,8 @@ export function SettingsPage({ label, searchLabel, sections }: {
           <input type="search" className="shell-settings__search" aria-label={searchLabel}
             placeholder={searchLabel} />
           {sections.map((section) => (
-            <button key={section.id} type="button" className="shell-settings__link" aria-controls={`${id}-${section.id}`}>
+            <button key={section.id} type="button" className="shell-settings__link" aria-controls={`${id}-${section.id}`}
+              {...helpAttributes(section.help)}>
               {section.title}
             </button>
           ))}

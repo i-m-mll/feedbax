@@ -5,6 +5,7 @@ import {
   type PointerEvent as ReactPointerEvent, type ReactNode, type Ref, type TableHTMLAttributes, type TdHTMLAttributes,
   type ThHTMLAttributes,
 } from 'react';
+import type { HelpId } from '@/help/studioHelp';
 import { IconButton } from './Button';
 import { Menu, MenuContent, MenuTrigger } from './Menu';
 import { ScrollFade, type ScrollFadeProps } from './ScrollFade';
@@ -35,6 +36,7 @@ export interface TableColumn {
  */
 export interface TableAdd {
   label: string;
+  help?: HelpId;
   onAdd?(): void;
   items?: ReactNode;
   disabled?: boolean;
@@ -42,7 +44,7 @@ export interface TableAdd {
 
 /** The plus of an add control, opening its menu where it has items. */
 function AddControl({ add }: { add: TableAdd }) {
-  const button = <IconButton variant="ghost" size="mark" label={add.label} icon={<Plus aria-hidden="true" strokeWidth={3} />}
+  const button = <IconButton variant="ghost" size="mark" label={add.label} help={add.help} icon={<Plus aria-hidden="true" strokeWidth={3} />}
     disabled={add.disabled} onClick={add.onAdd} />;
   if (!add.items) return button;
   return <Menu>

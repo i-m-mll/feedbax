@@ -125,7 +125,7 @@ import type { AxisMenu } from '@/components/pipeline/PipelineRunMarks';
 import { OfferedSets, setAuthoring } from './setAuthoring';
 import { useSceneGeometry } from '@/components/scene/useSceneGeometry';
 import type { SceneTrial, StateValues } from '@/components/scene/trialScene';
-import { StudioName, studioLabel } from '@/help/StudioName';
+import { StudioName, studioLabel, studioTip } from '@/help/StudioName';
 
 type EditorSession = ReturnType<typeof bindProjectEditor>;
 /** The Model's own initial state, at which the Scene's geometry tells whether the Model has anything to draw. */
@@ -1353,7 +1353,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   /** An input's drafts belong to the runs they were made on, so its editor is remade for another selection. */
   const inputEditorKey = JSON.stringify([variant, selection.pipeline]);
   /** The step's Start or Subject input, or, with `only`, that one selection of it alone. */
-  const inputEditorOf = (only?: number) => step && (trainStart && startRole ? <InputEditor key={inputEditorKey} label={studioName('start')} role={startRole} only={only}
+  const inputEditorOf = (only?: number) => step && (trainStart && startRole ? <InputEditor key={inputEditorKey} {...studioLabel('trainStart')} role={startRole} only={only}
     binding={authored?.inputs?.checkpoint} self={step.id} steps={plan.steps} project={saved.project} documents={namedDocuments} picking={elements}
     absent={documentChoice(namedDocuments, 'model', trainStart)} refusal={refusedAt('input')}
     onReveal={(source) => selection.select(selectStep(state, source))}
@@ -1368,7 +1368,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       onSave: (rule) => onCurrentPlan('startTrain')({ ...startSelections[0], checkpoint: storedCheckpointRule(rule) }, 'checkpoint'),
     }}
     onChange={applies ? onCurrentPlan('changeTrainStart') : undefined} />
-    : evaluateInputs && subjectRole ? <InputEditor key={inputEditorKey} label={studioName('subject')} role={subjectRole} only={only}
+    : evaluateInputs && subjectRole ? <InputEditor key={inputEditorKey} {...studioLabel('subject')} role={subjectRole} only={only}
       binding={evaluateInputs.inputs?.subject} self={step.id} steps={plan.steps} project={saved.project} documents={namedDocuments} picking={elements}
       refusal={refusedAt('input')} onReveal={(source) => selection.select(selectStep(state, source))}
       selection={(index, reference) => {
@@ -1418,7 +1418,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const objectiveRole = stepInputs?.evaluate?.objective;
   const producedObjective = evaluatedSubject?.kind === 'steps'
     ? trainDocuments(evaluatedSubject.selections[0]?.step).objective : undefined;
-  const objectiveEditor = step && evaluateInputs && objectiveRole && editors.includes('objective') && <InputEditor key={`${inputEditorKey}:objective`} label={studioName('objective')}
+  const objectiveEditor = step && evaluateInputs && objectiveRole && editors.includes('objective') && <InputEditor key={`${inputEditorKey}:objective`} {...studioLabel('objective')}
     role={objectiveRole} binding={evaluateInputs.inputs?.objective} self={step.id} steps={plan.steps} project={saved.project}
     documents={namedDocuments} picking={elements} refusal={refusedAt('objective') ?? inputProblems('objective', 0)?.picker}
     absent={producedObjective === undefined ? undefined : documentChoice(namedDocuments, 'objective', producedObjective)}
@@ -2044,12 +2044,12 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
           presentation={presentation} onPresentationChange={changePresentation} />)}
         mapDrawer={renderMap(<StudioPipelineMapDrawer {...mapProps} />)}
         compactMap={renderMap(<StudioPipelineMap {...mapProps} mode="line" />)}
-        variant={(variants.length > 1 || missingVariant) && <Select aria-label={studioName('variant')}
+        variant={(variants.length > 1 || missingVariant) && <span className="flex min-w-0" {...studioTip('variant')}><Select aria-label={studioName('variant')}
           value={variant} disabled={!shown} onValueChange={selection.setVariant}
           items={[
             ...(missingVariant && variant ? [{ value: variant, label: variant, disabled: true }] : []),
             ...shown?.window_map?.variants.map(({ id, label }) => ({ value: id, label })) ?? [],
-          ]} />}
+          ]} /></span>}
         overlay={<>
           {rename && <Dialog ariaLabel={studioName('rename')} manageFocus
             onClose={() => { if (!busy) setRename(undefined); }}

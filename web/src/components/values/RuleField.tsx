@@ -173,7 +173,7 @@ export function RuleField({
         }
       }} />
     {shownPinned?.length
-      ? <span className="shrink-0 pr-1 text-shell-muted" aria-description={shownPinned.join(', ')}><StudioName id="rows" /></span> : null}
+      ? <span className="shrink-0 pr-1 text-shell-muted" aria-description={shownPinned.join(', ')}><StudioName id="pinnedRows" /></span> : null}
     {count ? <span className="shrink-0 pr-control-inline tabular-nums text-shell-muted">{count}</span> : null}
     {term && element && <TermText input={element} text={draft} term={term} />}
     {problem && <ProblemMark problem={problem} id={`${id}-problem`} />}

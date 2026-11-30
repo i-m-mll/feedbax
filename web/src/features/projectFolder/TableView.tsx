@@ -17,7 +17,7 @@ import {
 } from '@/generated/studioContracts';
 import type { FigureMemberEdit, RoleFields } from './FigureLayers';
 import { LightResultChoice } from './SavedLightProducts';
-import { StudioName } from '@/help/StudioName';
+import { StudioName, studioLabel } from '@/help/StudioName';
 
 type Encoding = TableColumn['value'];
 type Selection = NonNullable<StoredTable['select']>[string];
@@ -124,7 +124,7 @@ export function TableFields({ table, values, fields, edit, problem, refusal }: {
   return <div className="grid min-w-0 gap-2">
     {message(refusal)}
     <div className="grid gap-1">
-      <span className="font-medium"><StudioName id="rows" /></span>
+      <span className="font-medium"><StudioName id="tableRows" /></span>
       <Tree aria-label={studioName('rows')} selected={[]} onSelectedChange={() => undefined}
         nodes={table.rows.map((dim, index) => ({ id: `row:${index}`, name: fieldLabel(dim, fields[dim]), glyph: <Rows3 /> }))}
         menu={edit ? (node) => {
@@ -132,7 +132,7 @@ export function TableFields({ table, values, fields, edit, problem, refusal }: {
           return shiftItems(table.rows.length, index, (to) => setRows(moved(table.rows, index, to)),
             () => setRows(table.rows.filter((_, position) => position !== index)));
         } : undefined} />
-      {edit && dims.some((dim) => !table.rows.includes(dim)) && <InspectorAddRow label={studioAccessibleName('add', studioName('rows'))}>
+      {edit && dims.some((dim) => !table.rows.includes(dim)) && <InspectorAddRow label={studioAccessibleName('add', studioName('rows'))} help="tableRows">
         {dims.filter((dim) => !table.rows.includes(dim)).map((dim) => <MenuItem key={dim} onClick={() =>
           edit(studioName('rows'), [{ op: 'replace', path: ['rows'], value: [...table.rows, dim] },
             ...dim in select ? withoutSelection(select, dim) : []])}>{fieldLabel(dim, fields[dim])}</MenuItem>)}
@@ -152,7 +152,7 @@ export function TableFields({ table, values, fields, edit, problem, refusal }: {
           return shiftItems(table.columns.length, index, (to) => { setColumns(moved(table.columns, index, to)); setChosen(to); },
             () => setColumns(table.columns.filter((_, position) => position !== index)));
         } : undefined} />
-      {edit && <InspectorAddRow label={studioName('addColumn')}>
+      {edit && <InspectorAddRow {...studioLabel('addColumn')}>
         {names.map((name) => <MenuItem key={name} onClick={() => {
           setColumns([...table.columns, { value: name }]);
           setChosen(table.columns.length);
