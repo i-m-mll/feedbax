@@ -73,8 +73,23 @@ export const axisAttribute = (axis: string) => `${axis[0]}axis${axis.slice(1)}`;
 
 type Fields = Record<string, unknown>;
 
-const scaled = (values: unknown, per: number) => Array.isArray(values)
-  ? values.map((value) => typeof value === 'number' ? value / per : value) : values;
+const typedArrays = {
+  f8: Float64Array, f4: Float32Array, i4: Int32Array, u4: Uint32Array, i2: Int16Array, u2: Uint16Array, i1: Int8Array, u1: Uint8Array,
+} as const;
+
+/** Values Plotly reads: a list, or a typed array written as its dtype and base64 bytes. */
+function numbers(values: unknown): ArrayLike<unknown> | undefined {
+  if (Array.isArray(values)) return values;
+  if (!values || typeof values !== 'object' || !('bdata' in values) || !('dtype' in values)) return undefined;
+  const { dtype, bdata } = values as { dtype: keyof typeof typedArrays; bdata: string };
+  const bytes = Uint8Array.from(atob(bdata), (char) => char.charCodeAt(0));
+  return new typedArrays[dtype](bytes.buffer);
+}
+
+const scaled = (values: unknown, per: number) => {
+  const read = numbers(values);
+  return read ? Array.from(read, (value) => typeof value === 'number' ? value / per : value) : values;
+};
 
 /**
  * `figure` with its time axes read in `unit` under the Step `step`: in steps, every value on a time axis (its traces'
