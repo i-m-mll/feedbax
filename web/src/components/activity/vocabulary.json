@@ -771,7 +771,7 @@
     "trajectory": "Paths through space over time.",
     "colorScale": "How a field's values map to colors.",
     "colorBy": "The field whose values set each mark's color.",
-    "dashBy": "Gives each value of a coordinate its own dash.",
+    "dashBy": "The field whose values set each line's dash.",
     "lineDash": "How the layer's lines are broken up.",
     "solidLine": "An unbroken line.",
     "dashedLine": "A line of dashes.",
