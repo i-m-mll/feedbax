@@ -9,10 +9,12 @@ import numpy as np
 from feedbax.contracts.jobs import MAX_TRAIN_METRIC_INTERVALS
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.train_metrics import MetricHistory, MetricPath, metric_segments
+from feedbax.training.methods import MetricLabels, labelled_metrics
 
 
 class TrainMetricIntervalSeries(TypedDict):
     path: MetricPath
+    label: str
     mean: np.ndarray
     min: np.ndarray
     max: np.ndarray
@@ -56,8 +58,9 @@ def _reduce(array: np.ndarray, starts: np.ndarray, lengths: np.ndarray) -> tuple
 
 
 def metric_interval_history(
-    store: ImmutableArtifactBlobProvider, history: MetricHistory, *, job_id: str, intervals: int,
+    store: ImmutableArtifactBlobProvider, history: MetricHistory, *, job_id: str, intervals: int, labels: MetricLabels,
 ) -> TrainMetricIntervalHistory:
+    """The declared metrics of ``history`` in ``intervals`` intervals, labelled and in the order Studio shows them."""
     if not 1 <= intervals <= MAX_TRAIN_METRIC_INTERVALS:
         raise ValueError("Train metric interval resolution is out of range")
     if not history.chunks:
@@ -83,7 +86,7 @@ def metric_interval_history(
             series.setdefault(path, []).append(_reduce(array, starts, lengths))
             final[path] = array[-1]
     metrics: list[TrainMetricIntervalSeries] = []
-    for path, reductions in series.items():
+    for path, label, reductions in labelled_metrics(labels, series):
         mean, low, high = (np.concatenate(values) for values in zip(*reductions, strict=True))
-        metrics.append({"path": path, "mean": mean, "min": low, "max": high, "final": final[path]})
+        metrics.append({"path": path, "label": label, "mean": mean, "min": low, "max": high, "final": final[path]})
     return {"job_id": job_id, "start_exclusive": origin, "ends": ends, "metrics": metrics}

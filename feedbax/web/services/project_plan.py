@@ -540,6 +540,12 @@ class ProjectPlanRead:
             ) for problem in plan.diagnostics if includes(problem.variant)),
             *row_problems(plan, variants),
             *(problem for problem in self.evaluation_problems if includes(problem.variant)),
+            *(StudioProjectWindowMapProblem(
+                code="undeclared_metric", path="method", detail=attempts[-1].metric_problem,
+                variant=row.key.variant, step=row.key.step, row=row.key.row,
+                place=definition_place(("method",), row.document_ids.get),
+            ) for row in plan.rows if includes(row.key.variant)
+                if (attempts := self.attempts_by_run.get(row.key)) and attempts[-1].metric_problem is not None),
         ]
         return StudioProjectWindowMap(
             variants=[

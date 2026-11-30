@@ -5,9 +5,10 @@ import { fixture, mapStep, openResultsSlot, runName, seedManagedProject } from '
 import { isolatedTest as test, test as sharedTest } from './fixtures/studio';
 import { hostPid, processExists } from './fixtures/studioRecovery';
 import { submittedFor } from './fixtures/stored';
+import { metricPlot } from './fixtures/metricPlot';
 
 function lossCurve(page: Page) {
-  return page.getByRole('img', { name: 'Metric train_loss', exact: true }).locator('polyline');
+  return metricPlot(page, 'train_loss').getByRole('img').locator('polyline');
 }
 
 test.use({ viewport: { width: 1440, height: 900 } });

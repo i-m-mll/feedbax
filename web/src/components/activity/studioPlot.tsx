@@ -7,9 +7,19 @@ const plotInset = 8;
 const concise = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 4 });
 const scientific = new Intl.NumberFormat(undefined, { notation: 'scientific', maximumSignificantDigits: 4 });
 
-export function formatMetric(value: number) {
+function needsScientific(value: number) {
   const magnitude = Math.abs(value);
-  return (magnitude > 0 && (magnitude < 0.001 || magnitude >= 10_000) ? scientific : concise).format(value);
+  return magnitude > 0 && (magnitude < 0.001 || magnitude >= 10_000);
+}
+
+export function formatMetric(value: number) {
+  return (needsScientific(value) ? scientific : concise).format(value);
+}
+
+/** The one format of an axis's tick values: scientific for all of them when any needs it. */
+export function metricTickFormat(values: readonly number[]) {
+  const format = values.some(needsScientific) ? scientific : concise;
+  return (value: number) => format.format(value);
 }
 
 export function projectSeries(series: readonly Point[][], preserveAspect = false) {
