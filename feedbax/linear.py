@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 import equinox as eqx
 from equinox.nn import State
+from functools import cache
 from itertools import chain
 from math import prod
 from typing import Literal
@@ -160,70 +161,77 @@ class _StepQuadratic:
     constant: jax.Array
 
 
-def _step_quadratic(
-    score: Callable[[jax.Array], jax.Array], base: jax.Array,
-) -> _StepQuadratic | Problem:
-    """Extract and check a stage-separable quadratic in arbitrary step coordinates."""
+def _step_quadratic(score: Callable[..., jax.Array]):
+    """Build reusable probes for a stage-separable quadratic."""
     scalar_and_gradient = jax.jit(jax.value_and_grad(score))
-    constant, gradient = scalar_and_gradient(base)
-    width = base.shape[1]
-    basis = jnp.eye(width, dtype=base.dtype)
-    if width == 0:
-        return _StepQuadratic(jnp.zeros((base.shape[0], 0, 0), dtype=base.dtype), gradient, constant)
-
     gradient_at = jax.grad(score)
 
-    def hessian_direction(direction):
-        return jax.jvp(gradient_at, (base,), (direction,))[1]
+    def direction_at(base, direction, *args):
+        return jax.jvp(lambda point: gradient_at(point, *args), (base,), (direction,))[1]
+
+    hessian_direction = jax.jit(direction_at)
 
     @jax.jit
-    def half_blocks(directions):
+    def half_blocks(base, directions, *args):
         # A stage-separable Hessian responds to shared directions independently at every step.
-        hv = jax.vmap(hessian_direction)(directions)
+        hv = jax.vmap(lambda direction: direction_at(base, direction, *args))(directions)
         h = jnp.moveaxis(hv, 0, -1)
         return (h + h.swapaxes(-1, -2)) / 4
 
-    seeds = jnp.broadcast_to(basis[:, None, :], (width, *base.shape))
-    blocks = half_blocks(seeds)
-    tolerance = 128 * np.finfo(base.dtype).eps
-
-    def fits(probe, value, slope, change):
-        predicted = constant + jnp.vdot(gradient + change, probe)
-        return np.allclose(value, predicted, rtol=tolerance, atol=tolerance) and np.allclose(
-            slope, gradient + 2 * change, rtol=tolerance, atol=tolerance,
-        )
-
-    key = jax.random.key(0)
-    for index in range(3):
-        probe = jax.random.normal(jax.random.fold_in(key, index), base.shape, dtype=base.dtype)
-        value, slope = scalar_and_gradient(base + probe)
-        change = jnp.einsum("tij,tj->ti", blocks, probe)
-        if fits(probe, value, slope, change):
-            continue
-        if fits(probe, value, slope, hessian_direction(probe) / 2):
-            if (pair := _coupled_steps(hessian_direction, basis, base, tolerance)) is not None:
-                first, second = pair
-                return Problem(
-                    code=ProblemCode.STRUCTURE, path=("objective",),
-                    reason=f"The Objective couples steps {first} and {second}.",
-                )
-        return Problem(
-            code=ProblemCode.STRUCTURE, path=("objective",),
-            reason="The Objective is not a stage-separable quadratic in its signals.",
-        )
-    return _StepQuadratic(blocks, gradient, constant)
-
-
-def _coupled_steps(hessian_direction, basis, base, tolerance):
-    """Locate the earliest off-diagonal time block without allocating the dense Hessian."""
     @jax.jit
-    def row(step):
-        return jax.vmap(hessian_direction)(
-            jnp.zeros((len(basis), *base.shape), dtype=base.dtype).at[:, step, :].set(basis),
-        )
+    def step_row(base, basis, step, *args):
+        directions = jnp.zeros((len(basis), *base.shape), dtype=base.dtype).at[:, step, :].set(basis)
+        return jax.vmap(lambda direction: direction_at(base, direction, *args))(directions)
 
+    @cache
+    def sample_directions(shape, dtype):
+        width = shape[1]
+        basis = jnp.eye(width, dtype=dtype)
+        seeds = jnp.broadcast_to(basis[:, None, :], (width, *shape))
+        key = jax.random.key(0)
+        probes = tuple(jax.random.normal(jax.random.fold_in(key, index), shape, dtype=dtype) for index in range(3))
+        return basis, seeds, probes
+
+    def solve(base: jax.Array, *args) -> _StepQuadratic | Problem:
+        constant, gradient = scalar_and_gradient(base, *args)
+        if base.shape[1] == 0:
+            return _StepQuadratic(jnp.zeros((base.shape[0], 0, 0), dtype=base.dtype), gradient, constant)
+
+        basis, seeds, probes = sample_directions(base.shape, base.dtype)
+        blocks = half_blocks(base, seeds, *args)
+        tolerance = 128 * np.finfo(base.dtype).eps
+
+        def fits(probe, value, slope, change):
+            predicted = constant + jnp.vdot(gradient + change, probe)
+            return np.allclose(value, predicted, rtol=tolerance, atol=tolerance) and np.allclose(
+                slope, gradient + 2 * change, rtol=tolerance, atol=tolerance,
+            )
+
+        for probe in probes:
+            value, slope = scalar_and_gradient(base + probe, *args)
+            change = jnp.einsum("tij,tj->ti", blocks, probe)
+            if fits(probe, value, slope, change):
+                continue
+            if fits(probe, value, slope, hessian_direction(base, probe, *args) / 2):
+                if (pair := _coupled_steps(step_row, basis, base, tolerance, args)) is not None:
+                    first, second = pair
+                    return Problem(
+                        code=ProblemCode.STRUCTURE, path=("objective",),
+                        reason=f"The Objective couples steps {first} and {second}.",
+                    )
+            return Problem(
+                code=ProblemCode.STRUCTURE, path=("objective",),
+                reason="The Objective is not a stage-separable quadratic in its signals.",
+            )
+        return _StepQuadratic(blocks, gradient, constant)
+
+    return solve
+
+
+def _coupled_steps(step_row, basis, base, tolerance, args):
+    """Locate the earliest off-diagonal time block without allocating the dense Hessian."""
     for step in range(base.shape[0] - 1):
-        values = np.abs(row(jnp.asarray(step)))
+        values = np.abs(step_row(base, basis, jnp.asarray(step), *args))
         threshold = tolerance * values.max()
         if (later := np.flatnonzero(np.any(values[:, step + 1:] > threshold, axis=(0, 2)))).size:
             return step, step + 1 + int(later[0])
@@ -250,7 +258,7 @@ def quadratic_cost(
         states, commands = values[:, :state_width], values[:-1, state_width:]
         return objective.trial_loss(observe(states, commands), task, key, key)
 
-    quadratic = _step_quadratic(score, base)
+    quadratic = _step_quadratic(score)(base)
     if isinstance(quadratic, Problem):
         return (quadratic,)
     blocks, gradient = quadratic.blocks, quadratic.gradient
@@ -527,13 +535,11 @@ def _objective_variables(
         input_aliases.get(drive.signal.port, drive.signal.port).node
         for drive in drives if drive.signal.direction == "input"
     )
-    dependent.update(route.target.node for route in schedule.routes if route.temporality == "recurrent")
-    upstream: dict[tuple[str, ...], list[ScopedPort]] = {}
-    for route in schedule.routes:
-        if route.temporality == "instant":
-            upstream.setdefault(route.target.node, []).append(route.source)
     for node in schedule.order:
-        if any(source in driven_outputs or source.node in dependent for source in upstream.get(node, ())):
+        if any(
+            route.temporality == "recurrent" or route.source in driven_outputs or route.source.node in dependent
+            for route in schedule.incoming_by_node.get(node, ())
+        ):
             dependent.add(node)
 
     outputs = dict(schedule.outputs)
@@ -553,63 +559,85 @@ def _objective_variables(
     return frozenset(trace.selector for trace in observations if varies(trace))
 
 
-def _objective_root(
-    model: PreparedTrialExecution, trial: Trial, observations: dict[str, jax.Array], key: jax.Array,
-    variables: frozenset[str],
-) -> tuple[jax.Array, tuple[str, ...]] | Problem:
+def _objective_factors(model: PreparedTrialExecution, variables: frozenset[str]):
+    """Compile coverage and quadratic kernels for one prepared trajectory sequence."""
     objective = model.objective
     assert objective is not None
     origins = model.execution.observation_origins
-    retained = {operand: observations[source] for operand, source in origins}
-    if uncovered := objective.uncovered_terms(retained, trial, key, key):
-        return Problem(
-            code=ProblemCode.STRUCTURE, path=("objective", "terms", uncovered[0]),
-            reason=f"Objective term {uncovered[0]!r} is uncovered under the selected Task.",
-        )
+    order = tuple(trace.selector for trace in model.execution.observations if trace.selector in variables)
+    terms = tuple(objective.report_keys)
 
-    real = {
-        name: value for name, value in observations.items()
-        if name in variables and value.size and jnp.issubdtype(value.dtype, jnp.floating)
-    }
-    if not real:
-        return jnp.zeros((objective.n_steps, 0, 0), dtype=float), ()
-    fields = tuple(real)
-    base = jnp.concatenate([value.reshape(objective.n_steps, -1) for value in real.values()], axis=1)
-    boundaries = tuple(map(int, np.cumsum([prod(value.shape[1:]) for value in real.values()])[:-1]))
+    def bind(observations):
+        return {operand: observations[source] for operand, source in origins}
 
-    def readings_at(flat):
+    def active(observations):
+        return {
+            name: value for name in order
+            if (value := observations[name]).size and jnp.issubdtype(value.dtype, jnp.floating)
+        }
+
+    def readings_at(flat, observations):
+        real = active(observations)
+        boundaries = tuple(map(int, np.cumsum([prod(value.shape[1:]) for value in real.values()])[:-1]))
         readings = observations | {
             name: value.reshape(real[name].shape)
-            for name, value in zip(fields, jnp.split(flat, boundaries, axis=1), strict=True)
+            for name, value in zip(real, jnp.split(flat, boundaries, axis=1), strict=True)
         }
-        return {operand: readings[source] for operand, source in origins}
+        return bind(readings)
 
-    quadratic = _step_quadratic(lambda flat: objective.trial_loss(readings_at(flat), trial, key, key), base)
-    if isinstance(quadratic, Problem):
-        for term in objective.evaluate_trial(retained, trial, key, key):
-            problem = _step_quadratic(
-                lambda flat: objective.evaluate_trial(readings_at(flat), trial, key, key)[term].value, base,
+    @jax.jit
+    def coverage(retained, trial, key):
+        return objective.trial_term_coverage(retained, trial, key, key)
+
+    def score(flat, observations, trial, key):
+        return objective.trial_loss(readings_at(flat, observations), trial, key, key)
+
+    quadratic_at = _step_quadratic(score)
+
+    def factors(trial: Trial, observations: dict[str, jax.Array], key: jax.Array):
+        retained = bind(observations)
+        covered = coverage(retained, trial, key)
+        for term, present in zip(terms, np.asarray(covered), strict=True):
+            if not present:
+                return Problem(
+                    code=ProblemCode.STRUCTURE, path=("objective", "terms", term),
+                    reason=f"Objective term {term!r} is uncovered under the selected Task.",
+                )
+
+        real = active(observations)
+        if not real:
+            return jnp.zeros((objective.n_steps, 0, 0), dtype=float), ()
+        base = jnp.concatenate([value.reshape(objective.n_steps, -1) for value in real.values()], axis=1)
+        quadratic = quadratic_at(base, observations, trial, key)
+        if isinstance(quadratic, Problem):
+            for term in objective.evaluate_trial(retained, trial, key, key):
+                def term_score(flat, values, source, trial_key):
+                    return objective.evaluate_trial(readings_at(flat, values), source, trial_key, trial_key)[term].value
+
+                problem = _step_quadratic(term_score)(base, observations, trial, key)
+                if isinstance(problem, Problem):
+                    return problem.model_copy(update={
+                        "path": ("objective", "terms", term),
+                        "reason": f"Objective term {term!r}: {problem.reason}",
+                    })
+            return quadratic
+
+        eigenvalues, eigenvectors = np.linalg.eigh(quadratic.blocks)
+        tolerance = 128 * np.finfo(eigenvalues.dtype).eps * np.max(np.abs(eigenvalues), axis=1)
+        if (indefinite := np.flatnonzero(eigenvalues[:, 0] < -tolerance)).size:
+            return Problem(
+                code=ProblemCode.STRUCTURE, path=("objective",),
+                reason=f"The Objective is not positive semidefinite at step {indefinite[0]}.",
             )
-            if isinstance(problem, Problem):
-                return problem.model_copy(update={
-                    "path": ("objective", "terms", term),
-                    "reason": f"Objective term {term!r}: {problem.reason}",
-                })
-        return quadratic
-    eigenvalues, eigenvectors = np.linalg.eigh(quadratic.blocks)
-    tolerance = 128 * np.finfo(eigenvalues.dtype).eps * np.max(np.abs(eigenvalues), axis=1)
-    if (indefinite := np.flatnonzero(eigenvalues[:, 0] < -tolerance)).size:
-        return Problem(
-            code=ProblemCode.STRUCTURE, path=("objective",),
-            reason=f"The Objective is not positive semidefinite at step {indefinite[0]}.",
+        # Values within the roundoff bound are a zero eigenvalue of the PSD form.
+        roots = (eigenvectors * np.sqrt(np.maximum(eigenvalues, 0))[:, None, :]) @ eigenvectors.swapaxes(1, 2)
+        names = tuple(
+            label for name, value in real.items()
+            for label in _channel_coordinates(f"objective:{name}", value.shape[1:])
         )
-    # Values within the roundoff bound are a zero eigenvalue of the PSD form.
-    roots = (eigenvectors * np.sqrt(np.maximum(eigenvalues, 0))[:, None, :]) @ eigenvectors.swapaxes(1, 2)
-    names = tuple(
-        label for name, value in real.items()
-        for label in _channel_coordinates(f"objective:{name}", value.shape[1:])
-    )
-    return jnp.asarray(roots), names
+        return jnp.asarray(roots), names
+
+    return factors
 
 
 def _linear_transition(
@@ -718,16 +746,18 @@ def linearize_trajectories(
         state_owners=state_owners,
     )
     differentiate, advance = jax.jit(differentiate), jax.jit(advance)
+    factor_objective = _objective_factors(model, variables) if objective_at is not None else None
     for trial, key, external, state, carry in chain((first,), prepared):
         yield _trajectory_linearization(
             model, trial, key, active, state, carry, external, layout, capture,
-            differentiate, advance, zero, observations, variables, input_names, output_names, objective_at, len(outputs),
+            differentiate, advance, zero, observations, input_names, output_names, objective_at, len(outputs),
+            factor_objective,
         )
 
 
 def _trajectory_linearization(
     model, task, key, active, state, carry, external, layout, capture,
-    differentiate, advance, zero, observations, variables, input_names, output_names, objective_at, output_count,
+    differentiate, advance, zero, observations, input_names, output_names, objective_at, output_count, factor_objective,
 ):
     As, Bs, Cs, Ds, xs, ys, retained_steps = [], [], [], [], [], [], []
     output_names = dict(output_names)
@@ -752,7 +782,8 @@ def _trajectory_linearization(
             trace.selector: jnp.stack(values)
             for trace, values in zip(observations, zip(*retained_steps, strict=True), strict=True)
         }
-        factors = _objective_root(model, task, time_series, key, variables)
+        assert factor_objective is not None
+        factors = factor_objective(task, time_series, key)
         if isinstance(factors, Problem):
             return (factors,)
         roots, output_names[objective_at] = factors
