@@ -64,6 +64,17 @@ def _is_numeric(data: Array) -> bool:
     return jax.dtypes.issubdtype(data.dtype, np.number) or data.dtype == np.dtype(np.bool_)
 
 
+def semantic_dtype(dtype: np.dtype) -> FieldDType:
+    """Translate the concrete dtype of an array or a compiled state leaf."""
+    for concrete, semantic in (
+        (np.floating, "float"), (np.integer, "int"), (np.bool_, "bool"), (np.complexfloating, "complex"),
+        (np.str_, "text"),
+    ):
+        if jax.dtypes.issubdtype(dtype, concrete):
+            return semantic
+    raise ValueError(f"Unsupported dataset dtype {dtype}.")
+
+
 def _selected_shape(shape: tuple[int, ...], index: Index) -> tuple[int, ...]:
     if len(index) > len(shape):
         raise IndexError(f"too many indices for shape {shape}")
@@ -182,6 +193,24 @@ class Dataset:
     def descriptor(self) -> DatasetDescriptor:
         """Return a metadata snapshot for inspection or serialization."""
         return self._descriptor.model_copy(deep=True)
+
+    def field_dtype(self, name: str) -> FieldDType | None:
+        """The semantic type of the stored values, without consulting their declared type."""
+        field = self._descriptor.field(name)
+        if field.inline_values is not None:
+            types = {type(value) for value in field.inline_values if value is not None}
+            if types == {str}:
+                return "text"
+            if types == {bool}:
+                return "bool"
+            if types <= {int, float}:
+                return "float" if float in types else "int" if types else None
+            raise ValueError(f"Dataset field {name!r} has no single scalar dtype.")
+        index = tuple(0 if size else slice(None) for size in self._descriptor.shape(name))
+        try:
+            return semantic_dtype(self.data(name, index).dtype)
+        except ValueError as error:
+            raise ValueError(f"Dataset field {name!r} has an unsupported dtype.") from error
 
     def inherit_coordinates(self, source: Dataset, *, attrs: Mapping[str, JsonValue] | None = None) -> Dataset:
         """Bind surviving coordinates lazily, giving local fields precedence."""

@@ -27,22 +27,22 @@ _SPEED_SCHEMA = "feedbax.analysis.trial_speed.v1"
 _VELOCITY_FIELDS = ("parallel_velocity", "lateral_velocity")
 
 
-_STATE_COORDS = {**rollout_coordinates("checkpoint")}
-_STATE_COORDS = {name: _STATE_COORDS[name] for name in (*_MEMBER_AXES, "state_time")}
-_RECORDED_VELOCITY = FieldDescriptor(dims=(*_STATE_AXES, "xy"), units="m/s", frame="world")
+_ROLLOUT_COORDS = rollout_coordinates("checkpoint")
+_STATE_COORDS = {name: _ROLLOUT_COORDS[name] for name in (*_MEMBER_AXES, "state_time")}
+_RECORDED_VELOCITY = FieldDescriptor(dims=(*_STATE_AXES, "xy"), dtype="float", units="m/s", frame="world")
 _STATES = DatasetInputPort(
     label="States",
     schema_ids=(RAW_STATES_SCHEMA, STATES_SCHEMA),
     optional_dimensions=_OPTIONAL_AXES,
     selected_variables={
-        "position": FieldDescriptor(dims=(*_STATE_AXES, "xy"), units="m", frame="world"),
+        "position": FieldDescriptor(dims=(*_STATE_AXES, "xy"), dtype="float", units="m", frame="world"),
         "velocity": _RECORDED_VELOCITY,
-        "target": FieldDescriptor(dims=(*_MEMBER_AXES, "transition", "xy"), units="m", frame="world"),
+        "target": FieldDescriptor(dims=(*_MEMBER_AXES, "transition", "xy"), dtype="float", units="m", frame="world"),
     },
     coordinates={
         **_STATE_COORDS,
-        "transition_start": FieldDescriptor(dims=("transition",), units="s"),
-        "transition_end": FieldDescriptor(dims=("transition",), units="s"),
+        "transition_start": _ROLLOUT_COORDS["transition_start"],
+        "transition_end": _ROLLOUT_COORDS["transition_end"],
     },
 )
 _VELOCITY = DatasetPort(

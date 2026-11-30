@@ -47,6 +47,8 @@ class DatasetOutput:
     """None declares a restriction of the entire carried input dataset."""
     label: str = field(kw_only=True)
     resolve: OutputResolver | None = field(default=None, kw_only=True)
+    resolved_dtypes: frozenset[str] = field(default=frozenset(), kw_only=True)
+    """Declared output fields whose dtype the resolver reads from a selected input field."""
     carries: str | None = None
     """The input role whose surviving coordinates and labelled entries this output carries."""
     member_dimension: str | None = None
@@ -257,11 +259,17 @@ class OperationRegistry:
             or output.member_dimension is not None or output.model_state_dimension is not None
         ):
             raise TypeError("a restricted output needs a carried dataset input and a resolver")
-        if output.port is not None and (unlabelled := sorted(
-            name for fields in (output.port.variables, output.port.coordinates)
-            for name, field in fields.items() if not field.label
-        )):
-            raise TypeError(f"output fields need labels: {unlabelled}")
+        if output.resolved_dtypes and (output.port is None or output.resolve is None):
+            raise TypeError("resolved output dtypes need a declared output port and a resolver")
+        if output.port is not None:
+            fields = output.port.variables | output.port.coordinates
+            if unlabelled := sorted(name for name, field in fields.items() if not field.label):
+                raise TypeError(f"output fields need labels: {unlabelled}")
+            untyped = {name for name, field in fields.items() if field.dtype is None}
+            if invalid := sorted(output.resolved_dtypes - untyped):
+                raise TypeError(f"resolved dtypes need untyped declared output fields: {invalid}")
+            if missing := sorted(untyped - output.resolved_dtypes):
+                raise TypeError(f"output fields need dtypes: {missing}")
         for name, port in inputs.items():
             if isinstance(port, DatasetInputPort):
                 if port.schema_ids == "any" and not port.selected_variables and not (
