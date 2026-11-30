@@ -15,6 +15,8 @@ from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputMember, s
 from feedbax.contracts.request_refs import InputMember
 
 MEMBER = "member"
+_COMPARED = ("dims", "dtype", "units", "frame", "trial_time")
+"""The scientific description that, with a field's name and shape, makes members' fields alike."""
 STEP_IDENTITY_COORDINATES = frozenset(("source", "model"))
 
 
@@ -55,8 +57,8 @@ def shared_member_fields(members: Sequence[MemberFields]) -> SharedFields:
     omitted = {}
     names = dict.fromkeys(name for member in members for name in (*member.variables, *member.coordinates))
     for name in names:
-        groups: dict[tuple[bool, FieldDescriptor, tuple[int | None, ...]], list[int]] = {}
-        labels: set[str | None] = set()
+        groups: dict[tuple[object, ...], list[int]] = {}
+        held = []
         label = None
         missing = []
         for index, member in enumerate(members):
@@ -65,24 +67,18 @@ def shared_member_fields(members: Sequence[MemberFields]) -> SharedFields:
             if (descriptor := fields.get(name)) is None:
                 missing.append(index)
                 continue
-            labels.add(descriptor.label)
+            held.append(descriptor)
             label = label or descriptor.label
-            metadata = descriptor.model_copy(update={"label": None, "inline_values": None, "stack_kind": None})
+            description = tuple(getattr(descriptor, attribute) for attribute in _COMPARED)
             shape = tuple(member.sizes.get(dim) for dim in descriptor.dims)
-            groups.setdefault((is_coordinate, metadata, shape), []).append(index)
+            groups.setdefault((is_coordinate, description, shape), []).append(index)
         if missing or len(groups) != 1:
             omitted[name] = OmittedField(label, tuple(missing), tuple(tuple(group) for group in groups.values()))
             continue
-        (is_coordinate, _, _), = groups
-        destination = coordinates if is_coordinate else variables
-        first = members[0].coordinates if is_coordinate else members[0].variables
-        held = [(member.coordinates if is_coordinate else member.variables)[name] for member in members]
-        destination[name] = first[name].model_copy(update={
-            "label": label if len(labels) == 1 else None,
-            **{
-                attribute: None for attribute in ("inline_values", "stack_kind")
-                if any(getattr(field, attribute) != getattr(held[0], attribute) for field in held[1:])
-            },
+        destination = coordinates if name in members[0].coordinates else variables
+        destination[name] = held[0].model_copy(update={
+            attribute: None for attribute in FieldDescriptor.model_fields.keys() - set(_COMPARED)
+            if any(getattr(field, attribute) != getattr(held[0], attribute) for field in held[1:])
         })
     return SharedFields(variables, coordinates, omitted)
 

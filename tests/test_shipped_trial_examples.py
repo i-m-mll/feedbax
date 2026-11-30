@@ -159,7 +159,7 @@ def test_shipped_trial_examples_plan_train_and_score_validation(tmp_path):
             )
 
 
-def test_set_signal_omission_points_to_the_figure_binding_and_operation_parameter():
+def test_each_reader_of_an_omitted_set_signal_gets_a_problem_at_every_use():
     data = load_shipped_projects()["point-mass-set-campaign"].model_dump(mode="json", by_alias=True, exclude_unset=True)
     del data["steps"]["kick-analysis"]["inputs"]["states"]["where"]
     drift = data["documents"]["command-kicks"]["payload"]["entries"]["drift"]
@@ -180,16 +180,21 @@ def test_set_signal_omission_points_to_the_figure_binding_and_operation_paramete
     (field,) = (name for name, descriptor in producer.dataset_port.variables.items() if descriptor.label == "Drift signal test")
     analysis = data["documents"]["kick-analysis"]["payload"]
     analysis["operations"]["drift-only"] = analysis["operations"]["aligned"] | {
-        "label": "Uses the drift signal", "params": analysis["operations"]["aligned"]["params"] | {"velocity": field},
+        "label": "Uses the drift signal", "params": analysis["operations"]["aligned"]["params"] | {"velocity": field, "target": field},
     }
     analysis["views"]["drift-trace"] = {
         "label": "Drift trace",
         "inputs": {"states": {"input": "states"}},
         "figure": {
             "data": ["states"], "layout": {"panel": {"row": 1, "col": 1}},
-            "layers": {"drift": {"mark": "line", "role": "states", "panel": "panel",
+            "layers": {"drift": {"mark": "line", "role": "states", "panel": "panel", "group": [field],
                                 "encode": {"x": "transition_start", "y": field}}},
         },
+    }
+    analysis["views"]["drift-table"] = {
+        "label": "Drift table",
+        "inputs": {"states": {"input": "states"}},
+        "table": {"rows": ["trial"], "columns": [{"value": field}, {"value": field, "format": ".2g"}]},
     }
     analysis["views"]["runtime-trace"] = analysis["views"]["drift-trace"] | {
         "label": "Reads the recorded variable",
@@ -202,10 +207,14 @@ def test_set_signal_omission_points_to_the_figure_binding_and_operation_paramete
 
     broken = campaign()
 
-    assert {problem.path for problem in broken.diagnostics} == {
-        "payload.operations.drift-only.params.velocity", "payload.views.drift-trace.figure.layers.drift.encode.y",
-    }
-    assert len(broken.diagnostics) == 2
+    assert sorted(problem.path for problem in broken.diagnostics) == [
+        "payload.operations.drift-only.params.target",
+        "payload.operations.drift-only.params.velocity",
+        "payload.views.drift-table.table.columns.0.value",
+        "payload.views.drift-table.table.columns.1.value",
+        "payload.views.drift-trace.figure.layers.drift.encode.y",
+        "payload.views.drift-trace.figure.layers.drift.group.0",
+    ]
     assert ElementKey(RunKey("default", "kick-analysis", "default"), "runtime-trace") in broken.elements
     for problem in broken.diagnostics:
         assert "Drift signal test" in problem.detail

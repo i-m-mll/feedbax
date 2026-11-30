@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from graphlib import CycleError, TopologicalSorter
 from types import MappingProxyType
@@ -540,12 +540,6 @@ class _Lowerer:
             self._dataset_input_names(role, source.bindings),
         ))
 
-    def _check_reads(
-        self, reader: DatasetReader, role: str, source: _DatasetInput,
-    ) -> None:
-        for error in self._omitted_reads(reader, role, source):
-            raise error
-
     def _has_unpublished_reads(
         self, reader: DatasetReader, role: str, source: _DatasetInput,
     ) -> bool:
@@ -796,6 +790,26 @@ class _Lowerer:
             outputs[role] = fitted.with_replicate_axis(replica) if replica is not None else fitted
         return outputs
 
+    def _operation_datasets(
+        self, inputs: Mapping[str, tuple[PlannedInput, ...]], datasets: Mapping[str, _DatasetInput],
+    ) -> dict[str, _DatasetInput]:
+        """The datasets one invocation reads."""
+        return {
+            role: source if inputs[role] == source.bindings else self._bound_dataset(inputs[role], f"inputs.{role}")
+            for role, source in datasets.items()
+        }
+
+    def _refuse_omitted_reads(
+        self, name: str, path: str, reads: Iterable[tuple[DatasetReader, str, _DatasetInput]],
+    ) -> bool:
+        """Report each omission once, over every input and invocation of an element."""
+        problems = dict.fromkeys(
+            (error.path, str(error)) for read in reads for error in self._omitted_reads(*read)
+        )
+        for field, detail in problems:
+            self.problem(f"{path}.{field}", detail, name)
+        return bool(problems)
+
     def _operation_shape(
         self, registered: RegisteredOperation, params: BaseModel,
         inputs: Mapping[str, tuple[PlannedInput, ...]], datasets: Mapping[str, _DatasetInput],
@@ -809,13 +823,9 @@ class _Lowerer:
             path = f"inputs.{role}"
             expected = definition.inputs[role]
             assert isinstance(expected, DatasetInputPort)
-            bindings = inputs[role]
-            if bindings != source.bindings:
-                source = self._bound_dataset(bindings, path)
-            self._check_reads(OperationReads(expected, params), role, source)
             schemas[role] = source.port
             entries[role] = source.entries
-            operation_output = any(binding.producer_element is not None for binding in bindings)
+            operation_output = any(binding.producer_element is not None for binding in source.bindings)
             try:
                 fitted = require_dataset_port(source.port, expected, fields=operation_output)
                 if operation_output and expected.schema_ids != "any":
@@ -927,11 +937,20 @@ class _Lowerer:
             }
             names = self._names(inputs)
             spec = AnalysisRequestSpec(analysis_type=registered.key, params=params.model_dump(mode="json"))
+
+            def omits(invocations: Iterable[Mapping[str, _DatasetInput]]) -> bool:
+                return self._refuse_omitted_reads(name, path, (
+                    (OperationReads(ports[role], params), role, source)
+                    for invocation in invocations for role, source in invocation.items()
+                ))
+
             if not groups:
+                if omits([datasets]):
+                    return
                 outputs, entries = self._operation_shape(registered.value, params, inputs, datasets, element.inputs)
                 self._record(name, spec, inputs, outputs, element.label, names, entries=entries)
                 return
-            requests = []
+            invocations = []
             for combination in self._paired(groups, "inputs"):
                 mapped = {
                     label: value for group in combination.values() for label, value in group.labels.items()
@@ -943,8 +962,13 @@ class _Lowerer:
                     if role in combination else bindings
                     for role, bindings in inputs.items()
                 }
-                outputs, inner = self._operation_shape(registered.value, params, request, datasets, element.inputs)
-                requests.append((mapped, request, outputs, inner))
+                invocations.append((mapped, request, self._operation_datasets(request, datasets)))
+            if omits(read for _, _, read in invocations):
+                return
+            requests = [
+                (mapped, request, *self._operation_shape(registered.value, params, request, read, element.inputs))
+                for mapped, request, read in invocations
+            ]
             members = _member_ids([mapped for mapped, *_ in requests], names)
             if len(set(members)) != len(requests):
                 raise _ElementIssue("inputs", "Mapped requests repeat one combination of labels.")
@@ -963,8 +987,6 @@ class _Lowerer:
             self.problem(
                 f"{path}.{error.path}" if error.path else path, str(error), name, code=ResolutionCode.BAD_REFERENCE
             )
-        except OmittedDatasetField as error:
-            self.problem(f"{path}.{error.path}", str(error), name)
         except ValueError as error:
             self.problem(path, diagnostic_detail(error), name)
 
@@ -978,12 +1000,13 @@ class _Lowerer:
             return
         table = TableDocument(dataset=role, **element.table.model_dump())
         inputs = {role: dataset.bindings}
+        if self._refuse_omitted_reads(name, f"{path}.table", [(table, role, dataset)]):
+            return
         try:
-            self._check_reads(table, role, dataset)
             if not self._has_unpublished_reads(table, role, dataset):
                 stacked = tuple(stack_layout(dataset.entries).dimensions) if dataset.entries else ()
                 validate_table_bindings(table, dataset.port, stacked=stacked)
-        except (TableBindingError, OmittedDatasetField) as error:
+        except TableBindingError as error:
             self.problem(f"{path}.table.{error.path}", str(error), name)
             return
         self._record(

@@ -147,7 +147,7 @@ def test_analyze_can_plan_a_figure_grouped_by_an_authored_trial_variable():
         assert {name: port.coordinates[name].inline_values for name in _COHORT_VALUES} == _COHORT_VALUES
         assert port.value_labels[BEARING] == {"-1": "Leftward", "1": "Rightward"}
         assert port.value_labels[LOAD] == {"quiet": "Quiet", "shift": "Shifted"}
-        assert port.value_labels.keys() == {BEARING, LOAD, listed_set_entry_key("load"), "trial"}
+        assert port.value_labels.keys() - {"member", "xy"} == {BEARING, LOAD, listed_set_entry_key("load"), "trial"}
         assert port.value_labels["trial"]["reach-0-left--load=quiet"] == "Reach 0.25 m Leftward · Quiet"
     element = plan.elements[ElementKey(analysis.key, "speeds")]
     assert element.input_names["speed"].fields[BEARING] == "Bearing"

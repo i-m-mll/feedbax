@@ -3,6 +3,8 @@
 import numpy as np
 import pytest
 
+from feedbax.contracts.dataset import FieldDescriptor
+from feedbax.contracts.member_stack import MemberFields, shared_member_fields
 from feedbax.contracts.project_sweep import Sweep, SweepCoordinate, SweepInputMember, expand_sweep
 from feedbax.dataset import Dataset, Variable
 from feedbax.dataset_sweep import stack_dataset_members
@@ -116,6 +118,25 @@ def test_stack_reads_shared_values_and_drops_missing_and_differently_shaped_fiel
     assert stacked.descriptor.variables.keys() == {"shared"}
     assert stacked.descriptor.dimensions == {"member": 2, "trial": 2}
     np.testing.assert_array_equal(stacked.data("shared"), [[2, 1], [8, 5]])
+
+
+@pytest.mark.parametrize(("attribute", "values", "kept"), [
+    ("label", ("Force", "Load"), True),
+    ("inline_values", ((1.0, 2.0), (3.0, 4.0)), True),
+    ("stack_kind", ("axis", None), True),
+    ("units", ("N", "kN"), False),
+    ("frame", ("world", "joint"), False),
+    ("dtype", ("int", "float"), False),
+])
+def test_stack_compares_only_the_scientific_description(attribute, values, kept):
+    """A name that differs must not hide a field, and a unit that differs must not merge one."""
+    fields = [FieldDescriptor(dims=("trial",), dtype="float", units="N").model_copy(update={attribute: value})
+              for value in values]
+    for ordered in (fields, fields[::-1]):
+        shared = shared_member_fields([MemberFields({}, {"load": field}) for field in ordered])
+        assert ("load" in shared.coordinates, "load" in shared.omitted) == (kept, not kept)
+        if kept:
+            assert getattr(shared.coordinates["load"], attribute) is None
 
 
 def test_sweep_name_collision_and_conflicting_id_are_refused():
