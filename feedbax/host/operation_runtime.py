@@ -14,6 +14,7 @@ from feedbax.contracts.model_input import (
     read_document_input,
 )
 from feedbax.contracts.operation import DatasetPort, ModelPort, TaskPort
+from feedbax.contracts.objective_document import ObjectiveDocument
 from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
 from feedbax.dataset import Dataset, Variable
 from feedbax.analysis.operation_inputs import (
@@ -105,7 +106,7 @@ def run_operation(
     pair = None
     prepared = operation.value.prepared_task
     if model_member is not None:
-        from feedbax.execution.trial_resolution import PreparedTrialExecution
+        from feedbax.execution.trial_resolution import PreparedTrialExecution, resolve_trial_objective
         from feedbax.objectives.document import ObjectiveUse
         from feedbax.persistence.model_input import model_product_source
         from feedbax.host.model_input import ImportedModelWeights, prepare_model_task, reconstruct_model
@@ -129,14 +130,22 @@ def run_operation(
             model = reconstruct_model(source, registry=registry, artifacts=artifacts)
         else:
             input_bindings = producer_documents.bindings_for_same_task(paired_task) if producer_documents is not None else None
-            objective = (
-                producer_documents.objective
-                if producer_documents is not None and prepared is not None and prepared[1] is PreparedTrialExecution
-                else None
-            )
+            objective = None
+            objective_use = ObjectiveUse.INHERITED
+            if definition.requires_objective(parameters):
+                bound = None
+                if members := bindings.get("objective"):
+                    (member,) = members
+                    bound = read_document_input(member.content, artifacts)
+                    assert isinstance(bound, ObjectiveDocument)
+                objective, objective_use = resolve_trial_objective(
+                    bound, producer_documents.objective if producer_documents is not None else None,
+                )
+                if objective is None:
+                    raise ValueError("This operation requires an Objective.")
             paired = prepare_model_task(
                 source, paired_task, registry=registry, artifacts=artifacts, input_bindings=input_bindings,
-                objective=objective, objective_use=ObjectiveUse.INHERITED,
+                objective=objective, objective_use=objective_use,
             )
             if isinstance(paired, tuple):
                 raise ValueError(paired[0].reason)

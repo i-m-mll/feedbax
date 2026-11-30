@@ -14,7 +14,7 @@ from feedbax.analysis.operations import DatasetOutput, operation
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.model_address import ModelAddress
-from feedbax.contracts.operation import DatasetInputPort, DatasetPort, JaxOperation, ModelPort, TaskPort
+from feedbax.contracts.operation import DatasetInputPort, DatasetPort, JaxOperation, ModelPort, ObjectiveWhen, TaskPort
 from feedbax.dataset import Dataset, Variable
 from feedbax.execution.trial_resolution import PreparedTrialExecution
 from feedbax.linear import LinearOutput, linearize as linearize_model
@@ -71,7 +71,7 @@ class PeakGainParameters(StrictModel):
 @operation(settings=LinearizeParameters, label="Linearize", numerical=_CPU)
 def linearize(
     model: Annotated[Graph, ModelPort(label="Model")],
-    task: Annotated[PreparedTrialExecution, TaskPort(label="Task")],
+    task: Annotated[PreparedTrialExecution, TaskPort(label="Task", objective=ObjectiveWhen(parameter="outputs", value="objective"))],
     params: LinearizeParameters,
 ) -> Annotated[Dataset, DatasetOutput("linearisation", LINEARIZATION, label="Linearization")]:
     """Linearize the Model along a nominal trial. The Objective output measures its quadratic loss change."""

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Generic, Literal
 
-from pydantic import Field, JsonValue, TypeAdapter, ValidationError, model_validator
+from pydantic import AfterValidator, Field, JsonValue, TypeAdapter, ValidationError, model_validator
 from typing_extensions import TypeVar
 
 from feedbax.contracts.base import StrictModel
@@ -62,6 +62,15 @@ class AnalyzeTaskInput(StrictModel):
 AnalyzeInput = Annotated[AnalyzeDatasetInput | AnalyzeModelInput | AnalyzeTaskInput, Field(discriminator="kind")]
 
 
+def _analysis_role(name: str) -> str:
+    if name == "objective":
+        raise ValueError("Objective is a reserved Analyze step input")
+    return name
+
+
+type AnalysisInputs = dict[Annotated[ProjectName, AfterValidator(_analysis_role)], AnalyzeInput]
+
+
 class OperationElement(StrictModel):
     """An operation; its key is held by one family of Analysis documents, and ``label`` is only shown."""
 
@@ -89,7 +98,7 @@ class TableElement(StrictModel):
 
 
 class AnalysisPayload(StrictModel, Generic[_Figure]):
-    inputs: dict[ProjectName, AnalyzeInput] = Field(default_factory=dict)
+    inputs: AnalysisInputs = Field(default_factory=dict)
     operations: dict[ProjectName, OperationElement] = Field(default_factory=dict)
     views: dict[ProjectName, FigureElement[_Figure] | TableElement] = Field(default_factory=dict)
 
