@@ -70,8 +70,8 @@ def _model(driven):
                 "sum": {"kind": "leaf", "name": "Sum", "type": "feedbax.Sum"},
             },
             "wires": {
-                "source": _wire("inputs.source", "sum.a"),
-                "offset-feed": _wire("offset.output", "sum.b"),
+                "source": _wire("inputs.source", "sum.in_0"),
+                "offset-feed": _wire("offset.output", "sum.in_1"),
                 "result": _wire("sum.output", "outputs.result"),
             },
         },

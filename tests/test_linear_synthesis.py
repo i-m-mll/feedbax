@@ -74,7 +74,7 @@ def _fixture(*, share_goal=True, equilibrium=True, noise=True, nonlinear=False, 
             else _leaf("Gain", gain=0.5 if share_goal else 1.0)
         ),
         "offset": _leaf("Gain", gain=0.5 if share_goal and equilibrium else 0.0),
-        "update": _leaf("Sum"),
+        "update": _leaf("Sum") | {"port_counts": {"n_inputs": 4}},
         "measurement": _leaf("Subtract"),
         "controller": controller,
         "register": _register(),
@@ -82,10 +82,10 @@ def _fixture(*, share_goal=True, equilibrium=True, noise=True, nonlinear=False, 
     wires = {
         "state": _wire("update.output", "register.next", start=2.0),
         "previous": _wire("register.previous", "plant.input"),
-        "decay": _wire("plant.output", "update.a"),
+        "decay": _wire("plant.output", "update.in_0"),
         "ref-offset": _wire("inputs.ref", "offset.input"),
-        "equilibrium": _wire("offset.output", "update.b"),
-        "drive": _wire("controller.command", "update.c"),
+        "equilibrium": _wire("offset.output", "update.in_1"),
+        "drive": _wire("controller.command", "update.in_2"),
         "subtract": _wire("offset.output", "measurement.b"),
         "measure": _wire("update.output", "measurement.a"),
         "sense": _wire("measurement.out", "controller.measurement"),
@@ -95,17 +95,17 @@ def _fixture(*, share_goal=True, equilibrium=True, noise=True, nonlinear=False, 
     }
     if noise:
         components.update({
-            "noise": _leaf("Noise", std=0.25, shape=[1]),
-            "command-noise": _leaf("Noise", std=0.5, shape=[1]),
+            "noise": _leaf("RandomSample", sd=0.25, shape=[1]),
+            "command-noise": _leaf("RandomSample", sd=0.5, shape=[1]),
             "scale-noise": _leaf("Multiply"),
             "motor": _leaf("Sum"),
         })
-        wires["noise-addition"] = _wire("noise.output", "update.d")
-        wires["noise-sample"] = _wire("command-noise.output", "scale-noise.a")
-        wires["noise-scale"] = _wire("controller.command", "scale-noise.b")
-        wires["motor-command"] = _wire("controller.command", "motor.a")
-        wires["motor-noise"] = _wire("scale-noise.output", "motor.b")
-        wires["drive"] = _wire("motor.output", "update.c")
+        wires["noise-addition"] = _wire("noise.output", "update.in_3")
+        wires["noise-sample"] = _wire("command-noise.output", "scale-noise.in_0")
+        wires["noise-scale"] = _wire("controller.command", "scale-noise.in_1")
+        wires["motor-command"] = _wire("controller.command", "motor.in_0")
+        wires["motor-noise"] = _wire("scale-noise.output", "motor.in_1")
+        wires["drive"] = _wire("motor.output", "update.in_2")
     inputs = _ports("ref")
     epochs = {"reach": {"label": "Reach", "end": {"kind": "length", "length": "3 st"}}}
     signals = {"ref": {
@@ -127,12 +127,12 @@ def _fixture(*, share_goal=True, equilibrium=True, noise=True, nonlinear=False, 
             },
         }
         components["scheduled"] = _leaf("Multiply")
-        wires["coefficient"] = _wire("inputs.coefficient", "scheduled.a")
+        wires["coefficient"] = _wire("inputs.coefficient", "scheduled.in_0")
         if varies == "command":
-            wires["scaled-command"] = _wire("controller.command", "scheduled.b")
-            wires["drive"] = _wire("scheduled.output", "update.c")
+            wires["scaled-command"] = _wire("controller.command", "scheduled.in_1")
+            wires["drive"] = _wire("scheduled.output", "update.in_2")
         else:
-            wires["scaled-measurement"] = _wire("measurement.out", "scheduled.b")
+            wires["scaled-measurement"] = _wire("measurement.out", "scheduled.in_1")
             wires["sense"] = _wire("scheduled.output", "controller.measurement")
     model = ModelDocument.model_validate({
         "step_seconds": 0.1, "ports": {"inputs": inputs, "outputs": _ports("position", "command")},

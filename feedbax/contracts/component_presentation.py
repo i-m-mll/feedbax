@@ -16,6 +16,8 @@ class PresentationOverride:
     template_ui_state: GraphUIState | None = None
     representation: RepresentationSpec | None = None
     headline_field: str | None = None
+    library: bool | None = None
+    """False for a component the compiler places but an author does not."""
     source: Path | None = field(default=None, compare=False)
 
     def __post_init__(self):

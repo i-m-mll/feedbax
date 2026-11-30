@@ -14,7 +14,7 @@ from jax.flatten_util import ravel_pytree
 from jax.tree_util import DictKey, GetAttrKey, SequenceKey
 
 from feedbax.builtins.runtime.channel import toggle_channel_noise
-from feedbax.builtins.runtime.components import Noise
+from feedbax.builtins.runtime.components import RandomSample
 from feedbax.compiler.model_reset import ModelResetError
 from feedbax.contracts.expression_values import Level, Problem, ProblemCode
 from feedbax.contracts.graph import GraphSpec
@@ -472,7 +472,7 @@ def _port_trace(signal: _Signal, selector: str) -> GraphTraceRequest:
 
 
 def _noise_free_output(graph: Graph, schedule: SignalSchedule) -> dict[ScopedPort, float]:
-    return {ScopedPort(path, "output"): 0.0 for path in schedule.order if isinstance(graph.get_node(path), Noise)}
+    return {ScopedPort(path, "output"): 0.0 for path in schedule.order if isinstance(graph.get_node(path), RandomSample)}
 
 
 def _graph_transition(
@@ -781,10 +781,14 @@ def _cut_controller(model: PreparedTrialExecution, controller: ModelAddress, gra
             continue
         component = graph.get_node(node_path)
         address = _owner_address(model, node_path)
-        if isinstance(component, Noise):
+        if isinstance(component, RandomSample):
+            if component.family != "normal":
+                raise _Refused("A linearized random sample must be normal.", address)
             endpoint = ScopedPort(node_path, "output")
             means[endpoint] = component.mean
-            excitations.append(_Excitation(_port_address(node_path, "output", "output"), _Signal(endpoint, "output"), component.std))
+            excitations.append(_Excitation(
+                _port_address(node_path, "output", "output"), _Signal(endpoint, "output"), component.sd,
+            ))
         for port in component.output_ports:
             signal = _Signal(ScopedPort(node_path, port), "output")
             trace = _port_trace(signal, f"\0probe{len(probes)}")
@@ -963,7 +967,7 @@ def _lower(model: PreparedTrialExecution, controller: ModelAddress):
         other_x, other = evaluate(x, u, jax.random.key(11))
         for trace, owner in cut.probes:
             if not _tree_agree(samples[trace.selector], other[trace.selector]):
-                raise _Refused("This component produces random values without a declared Noise injection.", owner)
+                raise _Refused("This component produces random values without a declared random sample.", owner)
         if not _agree(next_x, other_x):
             raise _Refused("The plant state transition uses undeclared randomness.", controller)
 
@@ -1251,5 +1255,5 @@ def _linear_inputs(cut, dynamics, baseline, external, time, key, xs, values, As,
         channels[name] = LinearInput("noise", b, d, covariance, *map(_zero_or_tensor, mixed_terms))
     actual = evaluations(*baseline, external, time, key, x_delta, u_delta)
     if not _tree_agree(actual, (state_prediction, measurement_prediction)):
-        raise _Refused("Disturbances must be additive, and Noise may only scale with state or command.", cut.reference_address)
+        raise _Refused("Disturbances must be additive, and a random sample may only scale with state or command.", cut.reference_address)
     return channels

@@ -505,6 +505,10 @@ class Graph(GraphNode):
             )
         return source_node, source_port
 
+    def _fed_ports(self) -> set[tuple[str, str]]:
+        """The node ports a wire or a boundary input feeds; any other input port is left unbound."""
+        return {(wire.target_node, wire.target_port) for wire in self.wires} | set(self.input_bindings.values())
+
     def _incoming_wires_by_target_node(self) -> dict[str, list[Wire]]:
         incoming: dict[str, list[Wire]] = {name: [] for name in self.nodes}
         for wire in self.wires:
@@ -1160,6 +1164,7 @@ class Graph(GraphNode):
                 dataclasses.replace(request, scope=request.scope[1:]),
             )
 
+        fed = self._fed_ports()
         for node_name, node_key in keyed_nodes(execution_order, key):
             node = self.nodes[node_name]
             node_inputs = {
@@ -1167,7 +1172,9 @@ class Graph(GraphNode):
                 for port_name in node.input_ports
                 if (node_name, port_name) in port_values
             }
-            if node_name in initializer_upstream_nodes and len(node_inputs) < len(node.input_ports):
+            if node_name in initializer_upstream_nodes and any(
+                (node_name, port_name) in fed and port_name not in node_inputs for port_name in node.input_ports
+            ):
                 continue
             if rollout_step_hook is not None:
                 context = RolloutStepContext(
@@ -1745,18 +1752,21 @@ class Graph(GraphNode):
                 and wire.source_node in upstream_nodes and wire.target_node in upstream_nodes
             ),
         )
+        fed = self._fed_ports()
         for node_name, node_key in keyed_nodes(producer_order, derive_key(key, "initializer")):
             node = self.nodes[node_name]
             missing_inputs = [
                 port_name
                 for port_name in node.input_ports
-                if (node_name, port_name) not in port_values
+                if (node_name, port_name) in fed and (node_name, port_name) not in port_values
             ]
             if missing_inputs:
                 missing_text = ", ".join(f"{node_name}.{port}" for port in missing_inputs)
                 raise ValueError(f"{description}; missing input(s): {missing_text}")
             node_inputs = {
-                port_name: port_values[(node_name, port_name)] for port_name in node.input_ports
+                port_name: port_values[(node_name, port_name)]
+                for port_name in node.input_ports
+                if (node_name, port_name) in port_values
             }
             if isinstance(node, Graph):
                 node_outputs, eval_state, _, _ = node._transition(

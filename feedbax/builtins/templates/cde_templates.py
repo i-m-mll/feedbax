@@ -66,19 +66,19 @@ def cde_step_spec(
         _wire("vf", "output", "reshape", "input"),
         _wire("reshape", "output", "matmul", "a"),
         _wire("subtract", "out", "matmul", "b"),
-        _wire("h_prev_in", "h_prev", "sum_h", "a"),
-        _wire("matmul", "out", "sum_h", "b"),
+        _wire("h_prev_in", "h_prev", "sum_h", "in_0"),
+        _wire("matmul", "out", "sum_h", "in_1"),
     ]
-    sum_ports = ["a", "b"]
+    sum_ports = ["in_0", "in_1"]
     if decay is not None:
         nodes["decay"] = _node("Scale", ["input"], ["output"], scale=-decay, fixed=True)
         wires.extend(
             [
                 _wire("h_prev_in", "h_prev", "decay", "input"),
-                _wire("decay", "output", "sum_h", "c"),
+                _wire("decay", "output", "sum_h", "in_2"),
             ]
         )
-        sum_ports.append("c")
+        sum_ports.append("in_2")
     if alpha is not None:
         nodes.update(
             negate_h=_node("Scale", ["input"], ["output"], scale=-1.0, fixed=True),
@@ -93,7 +93,7 @@ def cde_step_spec(
             ),
             alpha=_node("Scale", ["input"], ["output"], scale=alpha, fixed=True),
         )
-        sum_ports.append("c" if decay is None else "d")
+        sum_ports.append(f"in_{len(sum_ports)}")
         wires.extend(
             [
                 _wire("h_prev_in", "h_prev", "negate_h", "input"),
@@ -104,7 +104,7 @@ def cde_step_spec(
             ]
         )
     nodes.update(
-        sum_h=_node("Sum", sum_ports, ["output"]),
+        sum_h=_node("Sum", sum_ports, ["output"], n_inputs=len(sum_ports)),
         linear=_node(
             "Linear",
             ["input"],
