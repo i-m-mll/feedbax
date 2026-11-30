@@ -73,6 +73,11 @@ def dataset_port(
     dataset: Dataset, *, selected: Iterable[str] = (), selected_coordinates: Iterable[str] = (),
 ) -> DatasetPort:
     descriptor = dataset.descriptor
+    names = tuple(selected)
+    axes = {
+        dim for name in names if name in descriptor.variables
+        for dim in descriptor.variables[name].dims
+    }
 
     def concrete(fields: Mapping[str, FieldDescriptor], names: Iterable[str]) -> dict[str, FieldDescriptor]:
         result = dict(fields)
@@ -84,8 +89,8 @@ def dataset_port(
 
     return DatasetPort(
         schema_ids=(descriptor.schema_id or descriptor.schema_version,),
-        variables=concrete(descriptor.variables, selected),
-        coordinates=concrete(descriptor.coords, selected_coordinates),
+        variables=concrete(descriptor.variables, names),
+        coordinates=concrete(descriptor.coords, axes | set(selected_coordinates)),
         singleton_dimensions=tuple(name for name, size in descriptor.dimensions.items() if size == 1),
     )
 
