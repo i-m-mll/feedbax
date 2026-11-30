@@ -26,6 +26,8 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from feedbax.contracts.project_sweep import model_field_path
 from tests.test_document_train_pair import authored_documents, document_project
+from tests.test_linearize import _port
+from tests.test_managed_dynamics_operations import _dynamics_project
 from tests.support.browser_seed_actions import FileSeed, HomeSeed, NonSeed, print_action
 
 
@@ -108,31 +110,33 @@ def seed_stated_objectives(home: str, project_id: str):
 
 
 def seed_analyze_objective(home: str, project_id: str):
-    """The stated-objectives project with two Analyze steps whose linearization reads the Objective: `Trained` reads
-    the Train's Model, and `Initial` reads the Model document, whose producer states no Objective."""
-    raw = document_project(authored_documents())
-    score = deepcopy(raw["documents"]["objective"])
-    score["label"] = "Score"
-    score["payload"]["terms"]["effort"]["weight"] = 2
-    raw["documents"]["score"] = score
-    port = {"composites": [], "element": {"kind": "port", "end": {"owner": "inputs", "port": "task-input"}}}
-    raw["documents"]["linearization"] = {"schema": ANALYSIS_SCHEMA, "label": "Linearization", "payload": {
-        "inputs": {"model": {"kind": "model"}, "task": {"kind": "task"}},
-        "operations": {"scored": {
-            "label": "Scored",
-            "operation": "feedbax.linearize",
-            "inputs": {"model": {"input": "model"}, "task": {"input": "task"}},
-            "params": {"inputs": [port], "outputs": ["objective"]},
-        }},
+    """The point-mass project with two Analyze steps whose linearization reads the Objective: `Trained` reads the
+    Train's Model, and `Initial` reads the Model document, whose only Problem is that nothing states its Objective."""
+    raw = _dynamics_project()
+    documents = raw["steps"]["train"]["base"]["inline"]["trial_documents"]
+    objective = raw["documents"][documents["objective"]["document"]]
+    objective["label"] = "Objective"
+    raw["documents"]["score"] = deepcopy(objective) | {"label": "Score"}
+    analysis = raw["documents"]["dynamics-analysis"]["payload"]
+    analysis.pop("views")
+    analysis["inputs"].pop("states")
+    analysis["operations"] = {"scored": {
+        "label": "Scored",
+        "operation": "feedbax.linearize",
+        "inputs": {"model": {"input": "model"}, "task": {"input": "task"}},
+        "params": {
+            "inputs": [_port("plant", "force", "input").model_dump(mode="json")],
+            "outputs": ["objective"],
+        },
     }}
-    task = {"kind": "task", "source": {"document": "task"}}
+    del raw["steps"]["rollout"]
+    analyze = raw["steps"].pop("analyze")
     for name, label, model in (
         ("trained", "Trained", {"step": "train", "checkpoint": "last"}),
-        ("initial", "Initial", {"kind": "initial_model", "source": {"document": "reach-model"}}),
+        ("initial", "Initial", {"kind": "initial_model", "source": documents["model"]}),
     ):
-        raw["steps"][name] = {
-            "label": label, "kind": "analyze", "base": {"document": "linearization"},
-            "inputs": {"model": model, "task": task},
+        raw["steps"][name] = analyze | {
+            "label": label, "inputs": {"model": model, "task": analyze["inputs"]["task"]},
         }
     return _seed(home, project_id, raw)
 
