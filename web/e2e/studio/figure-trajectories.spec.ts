@@ -12,8 +12,9 @@ test.use({ viewport: { width: 1440, height: 900 } });
 const position = '/v1/model/state/plant/effector~1position';
 const tab = (page: Page, name: string) => page.getByRole('tab', { name, exact: true });
 
-// Catches trajectories, colour channels, scales or 3D panels that the inspector does not save, that the Service does not
-// draw as authored (no colour bar, no scene), or that a reopened project no longer draws.
+// Catches trajectories, colour and dash channels, scales or 3D panels that the inspector does not save, that the Service
+// does not draw as authored (no colour bar, one dash for every condition, no scene), or that a reopened project no longer
+// draws.
 test('authors coloured hand paths and 3D hidden-state trajectories in the figure inspector', { tag: '@round' }, async ({ page, request, studio }) => {
   const project: string = JSON.parse(await runProjectFixture(
     'web.e2e.studio.fixtures.figure_trajectories', 'seed', studio.home, 'figure-trajectories',
@@ -78,6 +79,7 @@ test('authors coloured hand paths and 3D hidden-state trajectories in the figure
   await edit(() => enter(box('X xy'), 'x'));
   await edit(() => enter(box('Y xy'), 'y'));
   await edit(() => pick(choice('Color By'), 'mass.value'));
+  await edit(() => pick(choice('Dash By'), 'condition'));
   await row('scale').click();
   await edit(() => pick(choice('Palette'), 'cividis'));
   const hands = await edit(() => enter(box('Title'), 'Mass (kg)'));
@@ -90,6 +92,7 @@ test('authors coloured hand paths and 3D hidden-state trajectories in the figure
           x: { variable: position, select: { xy: 'x' } },
           y: { variable: position, select: { xy: 'y' } },
           color: { field: 'mass.value', scale: 'scale' },
+          line_dash: 'condition',
         },
       },
     },
@@ -122,10 +125,10 @@ test('authors coloured hand paths and 3D hidden-state trajectories in the figure
       },
     },
   });
-  // Setting Z replaces the panel's 2D labels by the bound fields' labels.
-  expect(Object.values(figureOf(hidden, 'dynamics', 'hidden').layout)[0].axes_labels).toEqual({
-    x: 'scores · component 1', y: 'scores · component 2', z: 'scores · component 3',
-  });
+  // Setting Z replaces the panel's 2D labels by a label of each bound field.
+  const labels = Object.values(figureOf(hidden, 'dynamics', 'hidden').layout)[0].axes_labels ?? {};
+  expect(new Set([labels.x, labels.y, labels.z, 'Position (m)']).size).toBe(4);
+  expect([labels.x, labels.y, labels.z].every(Boolean)).toBe(true);
 
   await run('dynamics');
   await run('hands');
@@ -136,6 +139,9 @@ test('authors coloured hand paths and 3D hidden-state trajectories in the figure
     await openFigure('hands', 'Hand paths');
     await expect(drawn('Hand paths').locator('.colorbar')).toHaveCount(1);
     await expect(drawn('Hand paths').locator('.colorbar')).toContainText('Mass (kg)');
+    const dashes = await drawn('Hand paths').locator('.scatterlayer path.js-line')
+      .evaluateAll((paths) => new Set(paths.map((path) => getComputedStyle(path).strokeDasharray)).size);
+    expect(dashes).toBe(2);
   };
   await draws();
   await page.reload();

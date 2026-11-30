@@ -9,7 +9,7 @@ import type { FieldModel, FieldOption } from '@/components/values/fieldModel';
 import { ValueField } from '@/components/values/ValueField';
 import type {
   ColorEncoding, ContinuousColorScale, DatasetPort, FieldDescriptor, JsonValue, OrdinalColorScale, StoredFigureDocument,
-  StoredFigurePanel, StudioAnalyzeFigureValues, StudioFigureColorScaleValues, StudioFigureLayerValues, StoredPointsLayer, StoredRuleLayer, StoredSpanLayer, StoredTrajectoryLayer, VariableBinding,
+  StoredFigurePanel, StoredLineLayer, StudioAnalyzeFigureValues, StudioFigureColorScaleValues, StudioFigureLayerValues, StoredPointsLayer, StoredRuleLayer, StoredSpanLayer, StoredTrajectoryLayer, VariableBinding,
 } from '@/generated/studioContracts';
 
 type Figure = StoredFigureDocument;
@@ -145,7 +145,7 @@ function newLayer(mark: AddedMark, figure: Figure): Layer {
 /** Adds a layer as one Undo entry, and gives the key the Service allocated it. */
 export type AddFigureLayer = (label: string, layer: Layer) => Promise<string | undefined>;
 
-export function FigureLayers({ figure, values, roles, fields, edit, addLayer, refusal }: {
+export function FigureLayers({ figure, values, roles, fields, coordinates, edit, addLayer, refusal }: {
   figure: Figure;
   /**
    * The figure's effective values, as the Service reads its stored form: each layer's name, and its looks. They are of
@@ -156,6 +156,8 @@ export function FigureLayers({ figure, values, roles, fields, edit, addLayer, re
   roles: Readonly<Record<string, string>>;
   /** The fields a role's bound data offers, when it is bound to data whose fields are known. */
   fields: (role: string) => RoleFields;
+  /** The coordinates of the data a role is bound to, which a categorical channel such as a line dash binds. */
+  coordinates: (role: string) => readonly string[];
   edit?: FigureEdit;
   addLayer?: AddFigureLayer;
   /** Why the figure's last layer edit was refused. */
@@ -194,7 +196,7 @@ export function FigureLayers({ figure, values, roles, fields, edit, addLayer, re
     : kind === 'scale' && !Object.values(figure.layers).some((item) => colorOf(item)?.scale === name);
   const layerValues = chosen?.kind === 'layer' ? values.layers[chosen.name] : undefined;
   const scaleValues = chosen?.kind === 'scale' ? values.color_scales[chosen.name] : undefined;
-  const shownFields = layer && layerValues && chosen ? layerFields(figure, chosen.name, layer, layerValues, roles, fields(layer.role), change)
+  const shownFields = layer && layerValues && chosen ? layerFields(figure, chosen.name, layer, layerValues, roles, fields(layer.role), coordinates(layer.role), change)
     : scale && scaleValues && chosen ? scaleFields(figure, chosen.name, scale, scaleValues, change)
       : panel && chosen ? panelFields(figure, chosen.name, panel, change) : [];
   return <>
@@ -252,7 +254,7 @@ const text = (value: JsonValue) => String(value).trim() || null;
 const none = () => studioName('noneChoice');
 
 function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigureLayerValues,
-  roles: Readonly<Record<string, string>>, offered: RoleFields, change?: Change): FieldModel[] {
+  roles: Readonly<Record<string, string>>, offered: RoleFields, coordinates: readonly string[], change?: Change): FieldModel[] {
   const field = fieldMaker(change);
   const names = Object.keys(offered);
   const replaced = (next: Layer, document: Figure = figure): Figure => labelled(figure, layer, offered,
@@ -358,6 +360,19 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
       (scale) => replaced(withEncode({ color: { ...color, scale: String(scale) } })))] : [],
   ];
   const read = [group, ...channel('xAxis', 'x'), ...channel('yAxis', 'y')];
+  /** The line dash channel of a line or trajectory, bound to a coordinate in place of any fixed dash. */
+  const dashing = (encode: StoredLineLayer['encode'] | StoredTrajectoryLayer['encode']) => {
+    const dash = encode.line_dash ?? undefined;
+    return field('dashBy', optional(coordinates, dash && variableOf(dash)), dash ? variableOf(dash) : none(), (value) => {
+      const { line_dash: _, ...unbound } = encode;
+      if (value === none()) return replaced({ ...layer, encode: unbound } as Layer);
+      const { line_dash: _fixed, ...unfixed } = style;
+      return replaced({
+        ...layer, ...layer.style?.line_dash != null && { style: unfixed },
+        encode: { ...unbound, line_dash: renamed(dash, String(value)) },
+      } as Layer);
+    });
+  };
   if (layer.mark === 'points') {
     const { encode } = layer;
     const bounds = encode.error_y;
@@ -389,8 +404,9 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
       field('zAxis', optional(names, z && variableOf(z)), z ? variableOf(z) : none(),
         (value) => setZ(value === none() ? undefined : renamed(z, String(value)))),
       ...selections('zAxis', z, (next) => ({ ...layer, encode: { ...encode, z: next } })),
-      ...coloring, ...looks];
+      ...coloring, dashing(encode), ...looks];
   }
+  if (layer.mark === 'line') return [...common, ...coloring, dashing(layer.encode), ...looks];
   return [...common, ...coloring, ...looks];
 }
 

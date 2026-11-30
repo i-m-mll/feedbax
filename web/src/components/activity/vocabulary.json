@@ -300,6 +300,7 @@
     "trajectory": "Trajectory",
     "colorScale": "Color Scale",
     "colorBy": "Color By",
+    "dashBy": "Dash By",
     "groupBy": "Group",
     "zAxis": "Z",
     "palette": "Palette",
