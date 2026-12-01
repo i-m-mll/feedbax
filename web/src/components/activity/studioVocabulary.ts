@@ -1,5 +1,5 @@
 import { BarChart3, FileText, FlaskConical, PlayCircle, Wand2 } from 'lucide-react';
-import type { ResultStatus } from '@/components/ui/StatusMark';
+import type { ResultStatus, SeenRun } from '@/components/ui/StatusMark';
 import type {
   ValueType,
   ComputationChange, DriverChanged, EnvironmentDifference, ProgramsChanged, StepCountChanged, EnvironmentNotice, RegistryBinding, StudioActivityJob, StudioEvaluateValueSource,
@@ -173,6 +173,11 @@ export function studioCountOf(count: number, total: number) {
 
 export function studioRunStatus(status: StudioResultState) {
   return runStatus[status];
+}
+
+/** A status a run was last seen with, as its mark's tooltip says it. */
+export function studioLastSeen({ status, at }: SeenRun) {
+  return studioFormat('lastSeen', { status: studioRunStatus(status), date: studioDateTime(at) });
 }
 
 export function studioValidity(id: keyof typeof vocabulary.status.validity) {

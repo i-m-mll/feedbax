@@ -1173,6 +1173,7 @@
     "validityParameterDrift": "Parameter drift {value}",
     "fieldSource": "{kind} · {name}",
     "reasonedName": "{name} · {reason}",
+    "lastSeen": "{status} · Last seen {date}",
     "rankedMember": "Rank {rank}",
     "groupedRank": "{group} · {rank}",
     "boundRankedMember": "Rank {rank} · {producer}",

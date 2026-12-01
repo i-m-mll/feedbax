@@ -1,14 +1,18 @@
+import type { SeenRun } from '@/components/ui/StatusMark';
 import type {
-  StudioPlanEdge, StudioPlanElement, StudioPlanElementRequest, StudioPlanEvaluationRow, StudioPlanInput, StudioPlanMap, StudioPlanMapRow,
+  StudioLastSeen, StudioPlanEdge, StudioPlanElement, StudioPlanElementRequest, StudioPlanEvaluationRow, StudioPlanInput, StudioPlanMap, StudioPlanMapRow,
   StudioPlanStep, StudioPlanStructure, StudioPlanTrainRow, StudioProjectWindowMapElement, StudioProjectWindowMapRequest,
   StudioProjectWindowMapRow, StudioSavedEvaluationRow, StudioSavedTrainKey, StudioSavedTrainRow, StudioSavedTrainRuns,
+  StudioSeenRun,
 } from '@/generated/studioContracts';
 
 /** What was planned, with its results or, while they are unread, with none of their members. */
 type Shown<Planned, Read extends Planned> = Read | Planned & { [Member in Exclude<keyof Read, keyof Planned>]?: undefined };
 
 export type ShownTrainRow = Shown<StudioPlanTrainRow, StudioSavedTrainRow>;
-export type ShownMapRow = Shown<StudioPlanMapRow, StudioProjectWindowMapRow>;
+/** A run on the map; only one whose results are unread can have the status it was last seen with. */
+export type ShownMapRow = StudioProjectWindowMapRow & { seen?: undefined }
+  | Exclude<Shown<StudioPlanMapRow, StudioProjectWindowMapRow>, StudioProjectWindowMapRow> & { seen?: SeenRun };
 export type ShownEvaluationRow = Shown<StudioPlanEvaluationRow, StudioSavedEvaluationRow>;
 export type ShownRequest = Shown<StudioPlanElementRequest, StudioProjectWindowMapRequest>;
 /** An Analyze element, whose own status is read only when each of its requests' is. */
@@ -40,8 +44,10 @@ const resultProblems: ReadonlySet<string> = new Set(['undeclared_metric', 'canno
 
 const keyId = ({ variant, step, row }: StudioSavedTrainKey) => JSON.stringify([variant, step, row]);
 
+type PlannedRequests = Pick<StudioPlanMap, 'requests'> | null | undefined;
+
 /** The requests each run makes, as one value that differs when any of them does. */
-function runRequests(map: StudioPlanMap | null | undefined) {
+function runRequests(map: PlannedRequests) {
   const requests = new Map<string, string[]>();
   for (const { key, element, member, request_id } of map?.requests ?? []) {
     const id = keyId(key);
@@ -54,6 +60,38 @@ function byKey<T extends { key: StudioSavedTrainKey }>(rows: readonly T[] | unde
   return new Map(rows?.map((row) => [keyId(row.key), row]));
 }
 
+/** Whether a run makes the same requests in both plans. One that makes none is not the same computation in both. */
+function keptRuns(last: PlannedRequests, planned: PlannedRequests) {
+  const before = runRequests(last);
+  const now = runRequests(planned);
+  return (key: StudioSavedTrainKey) => {
+    const id = keyId(key);
+    return now.has(id) && now.get(id) === before.get(id);
+  };
+}
+
+const seenStatuses = {
+  succeeded: true, stale: true, failed: true, stopped: true, interrupted: true, corrupt: true, not_run: true, not_chosen: true,
+} satisfies Record<StudioSeenRun['status'], true>;
+
+/** `status` if it is one of a run at rest, which a reopened window can show as last seen. */
+export function seenStatus(status: StudioProjectWindowMapRow['status']): StudioSeenRun['status'] | undefined {
+  return status in seenStatuses ? status as StudioSeenRun['status'] : undefined;
+}
+
+/** `plan` with the status `record` has for each run that is unread and makes the same requests in both. */
+export function planWithLastSeen(plan: ShownPlan, record: StudioLastSeen): ShownPlan {
+  const { window_map: map } = plan;
+  if (!map) return plan;
+  const kept = keptRuns(record.structure.window_map, map);
+  const at = Date.parse(record.seen_at);
+  const statuses = new Map(record.runs.map(({ key, status }) => [keyId(key), status]));
+  return { ...plan, window_map: { ...map, rows: map.rows.map((row): ShownMapRow => {
+    const status = statuses.get(keyId(row.key));
+    return !status || row.status !== undefined || !kept(row.key) ? row : { ...row, seen: { status, at } };
+  }) } };
+}
+
 /**
  * `structure` with the results of `last`, an earlier revision's full reply, for every run whose requests are the same
  * in both: its results are those it had. A run that makes no request, or another one, has none until they are read.
@@ -62,12 +100,7 @@ export function planWithKeptResults(structure: StudioPlanStructure, last: Studio
   const read = last?.window_map;
   const { window_map: planned } = structure;
   if (!last || !read) return structure;
-  const before = runRequests(read);
-  const now = runRequests(planned);
-  const kept = (key: StudioSavedTrainKey) => {
-    const id = keyId(key);
-    return now.has(id) && now.get(id) === before.get(id);
-  };
+  const kept = keptRuns(read, planned);
   const trains = byKey(last.rows);
   const rows = byKey(read.rows);
   const evaluations = byKey(read.evaluations);

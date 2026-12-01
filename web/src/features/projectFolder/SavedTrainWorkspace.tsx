@@ -8,7 +8,7 @@ import { isStudioDefect, shownError } from '@/api/shownErrors';
 import {
   prepareCheckpointRuleEdit, prepareSubsetToRows, prepareTrainStart, useAuthoringCatalog,
 } from '@/api/studioAuthoring';
-import { RegionSkeleton, StudioRegion, studioRegionIssue, type StudioRegionState } from '@/components/activity/StudioRegion';
+import { RegionSkeleton, StudioRegion, studioRegionIssue, type RegionPending, type StudioRegionState } from '@/components/activity/StudioRegion';
 import {
   studioAccessibleName, studioCountOf, studioFormat, studioName, studioPlaceIsDocument, studioProblemName, studioReason, studioRunStatus, studioStep,
 } from '@/components/activity/studioVocabulary';
@@ -316,8 +316,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const submission = useRef<{ intent: string; token: string }>(undefined);
   const [runSending, setRunSending] = useState(false);
   const { shown } = plans;
-  /** The plan shown is of an earlier revision while the shown revision's plan is read, which its regions mark. */
-  const planPending = !!shown && !plans.current;
+  /** How the regions that draw the plan mark its pending read. */
+  const planPending: RegionPending | undefined = !plans.waiting ? undefined : shown ? 'earlier' : 'first';
   useEffect(() => {
     if (adding && edits === 0 && plans.current) setAdding(undefined);
   }, [adding, edits, plans.current]);
@@ -334,9 +334,9 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   /** Whether a command of the primary variant applies: until a plan names the variants it may, and a gesture waits. */
   const variantApplies = shown ? primaryVariant : true;
   const plan = useMemo(() => {
-    const read = projectWindowPlan(plans.project, plans.names, shown, variant, validity.checking);
+    const read = projectWindowPlan(plans.project, plans.names, plans.drawn, variant, validity.checking);
     return withMethodLabels(plans.current ? read : withAuthoredSteps(read, plans.project, saved), plans.project, authoringCatalog);
-  }, [plans.project, plans.names, plans.current, saved, shown, variant, validity.checking, authoringCatalog]);
+  }, [plans.project, plans.names, plans.drawn, plans.current, saved, variant, validity.checking, authoringCatalog]);
   const shownPlan = useMemo(() => planWithRefusal(planWithRefusal(plan, readRefusal), refusal), [plan, readRefusal, refusal]);
   const activityResultState = useMemo<ActivityResultState>(() => {
     const states = new Map(plan.steps.flatMap(({ runs }) => runs.flatMap(({ state, results }) =>
@@ -1211,7 +1211,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     ? { kind: 'failed', issue: studioRegionIssue(name, plans.error), retry: retryPlan }
     : undefined;
   const planUnavailable: StudioRegionState | undefined = planError('runs') ??
-    (!shown ? { kind: 'loading' } : undefined);
+    (!plans.drawn ? { kind: 'loading' } : undefined);
   const mapUnavailable = planError('pipelineMap');
   const renderMap = (body: ReactNode) => mapUnavailable
     ? <StudioRegion state={mapUnavailable} />
