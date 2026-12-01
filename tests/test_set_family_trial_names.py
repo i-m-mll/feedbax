@@ -50,8 +50,13 @@ def test_evaluate_trial_names_project_authored_labels_without_changing_requests(
         window = response.json()["window_map"]
         [run] = [row for row in window["rows"] if row["key"]["step"] == "kick-check"]
         [saved] = [row for row in window["evaluations"] if row["key"]["step"] == "kick-check"]
-        assert saved["trials"] == run["evaluation_conditions"]
-        return saved["trials"]
+        response = client.get("/api/projects/campaign/step-trials", params={
+            "revision": revision, "variant": run["key"]["variant"], "step": "kick-check",
+        })
+        assert response.status_code == 200, response.text
+        conditions = response.json()["conditions"]
+        assert saved["trials"] == run["evaluation_conditions"] == len(conditions)
+        return conditions
 
     save()
     folders = ProjectFolderService(tmp_path)
@@ -102,10 +107,11 @@ def test_evaluate_condition_domain_matches_the_accepted_trial_rule(tmp_path, sub
             return list(run.evaluation_trials)
 
         every = folders.read_plan(project, revision=None)
-        response = client.get(f"{url}/train-runs", params={"revision": every.revision, "window_map": True})
+        response = client.get(f"{url}/step-trials", params={
+            "revision": every.revision, "variant": "default", "step": step,
+        })
         assert response.status_code == 200, response.text
-        [row] = [row for row in response.json()["window_map"]["rows"] if row["key"]["step"] == step]
-        offered = [trial["id"] for trial in row["evaluation_conditions"]]
+        offered = [trial["id"] for trial in response.json()["conditions"]]
         assert len(offered) == count
         assert offered == trials(every.plan)
 

@@ -110,18 +110,19 @@ export function RegionSkeleton({ className }: { className?: string }) {
 
 /** The place of one name while it is read. */
 export function NameLoading() {
-  return <RegionLoading><RegionSkeleton className="h-4 w-24" /></RegionLoading>;
+  return <RegionLoading name><RegionSkeleton className="h-4 w-24" /></RegionLoading>;
 }
 
 const studioRegionSkeleton = <RegionSkeleton className="h-20" />;
 
-function RegionLoading({ children }: { children: ReactNode }) {
+/** A part still to be read: a region, which the step Inspector draws nothing below, or one `name` within a row. */
+function RegionLoading({ name = false, children }: { name?: boolean; children: ReactNode }) {
   const [showSkeleton, setShowSkeleton] = useState(false);
   useEffect(() => {
     const timer = window.setTimeout(() => setShowSkeleton(true), 200);
     return () => window.clearTimeout(timer);
   }, []);
-  return <div aria-busy="true">{showSkeleton ? children : null}</div>;
+  return <div aria-busy="true" data-region-loading={name ? undefined : ''}>{showSkeleton ? children : null}</div>;
 }
 
 function RegionFailure({ issue, retry, recoveryLabel = 'retry' }: {

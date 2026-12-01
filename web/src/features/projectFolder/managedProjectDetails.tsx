@@ -17,7 +17,7 @@ import type { PipelineSelection } from '@/features/pipeline/selection';
 import { bindStudioCommand, type StudioCommand } from '@/features/projectWindow/studioCommands';
 import {
   DocumentReferenceSchema, StoredModelDocumentSchema,
-  type EvaluateModelRequest, type StoredModelDocument, type StudioSavedEvaluationRow, type StudioTrialName,
+  type EvaluateModelRequest, type StoredModelDocument, type StudioSavedEvaluationRow, type StudioStepTrials, type StudioTrialName,
   type StudioSavedTrainKey, type StudioProjectWindowMapProblem, type ModelAddress, type TrialRecord,
   type StudioSavedEvaluationReplayRequest, type StudioTrialAuthoring, type TrialMean, type TrialMeanOptions, type TrialMeanSelection,
 } from '@/generated/studioContracts';
@@ -25,6 +25,7 @@ import { modelDocumentId, ownDefinition } from './authoredEdits';
 import { placeMember, type Reveal } from './projectWindowProblems';
 import { addressKey } from './model/modelGraph';
 import type { ProjectEditController } from './projectEditController';
+import type { StepTrials } from './useStepTrials';
 import { useStoredModelView, type ModelReadOnly } from './model/ModelView';
 import type { DrawerSections } from '@/features/projectWindow/DrawerForms';
 import type { ConfirmRunRemoval } from './runRemoval';
@@ -153,20 +154,16 @@ function sceneDraw({ source, picked }: SceneTrial, recorded: StateValues[] | und
 
 const shownLayers = new Set<SceneLayer>();
 
-/**
- * The result a saved evaluation's views draw: its current one, else the one an edit put out of date, with the trials
- * that result recorded.
- */
+/** The result a saved evaluation's views draw: its current one, else the one an edit put out of date. */
 export function drawnEvaluation(evaluation: StudioSavedEvaluationRow | undefined) {
   const result = evaluation?.result ?? evaluation?.previous;
-  return result ? { result, trials: result.trials ?? evaluation!.trials, outOfDate: !evaluation!.result } : undefined;
+  return result ? { result, outOfDate: !evaluation!.result } : undefined;
 }
 
-/** The trials a saved evaluation recorded, which the clock's picker lists, by id with the Service's name of each. */
-export function recordedTrials(evaluation: StudioSavedEvaluationRow | undefined) {
-  const drawn = drawnEvaluation(evaluation);
-  if (!drawn) return { ids: [], names: [], outOfDate: false };
-  return { ids: drawn.trials.map(({ id }) => id), names: drawn.trials.map(({ name }) => name), outOfDate: drawn.outOfDate };
+/** The trials a saved evaluation recorded, in order with the Service's name of each, once `trials` has read them. */
+export function recordedTrials(evaluation: StudioSavedEvaluationRow | undefined, trials: StudioStepTrials | undefined) {
+  const result = drawnEvaluation(evaluation)?.result;
+  return result && trials?.recorded[trials.results[result.job_id]];
 }
 
 /**
@@ -182,9 +179,9 @@ export type RecordedTrialRead =
 type ReplaySelection = StudioSavedEvaluationReplayRequest['show'];
 
 /** The trial records a replay reads for `showing`: the picked trial, or every trial (All and Mean). */
-function recordsShown(showing: TrialShowing, trials: readonly StudioTrialName[]): ReplaySelection | undefined {
+function recordsShown(showing: TrialShowing, trials: readonly StudioTrialName[] | undefined): ReplaySelection | undefined {
   if (showing.kind !== 'one') return { kind: 'trials' };
-  const id = trials[showing.index]?.id;
+  const id = trials?.[showing.index]?.id;
   return id === undefined ? undefined : { kind: 'trial', id };
 }
 
@@ -195,9 +192,9 @@ function recordsShown(showing: TrialShowing, trials: readonly StudioTrialName[])
  * Mean.
  */
 export function useSavedEvaluationScene(projectId: string, revision: string, evaluation: StudioSavedEvaluationRow | undefined,
-  showing: TrialShowing | undefined, mean: TrialMeanSelection, playhead: PlayheadStore, pickedReplicate: TrialClock['replicate']) {
-  const drawn = drawnEvaluation(evaluation);
-  const result = drawn?.result;
+  trials: StepTrials, showing: TrialShowing | undefined, mean: TrialMeanSelection, playhead: PlayheadStore,
+  pickedReplicate: TrialClock['replicate']) {
+  const result = drawnEvaluation(evaluation)?.result;
   const jobId = result?.job_id;
   const replicate = shownReplicate(pickedReplicate, result?.replicates);
   const coordinates = result?.checkpoint_sources?.map(({ completed_updates }) => completed_updates);
@@ -206,7 +203,10 @@ export function useSavedEvaluationScene(projectId: string, revision: string, eva
   const checkpoint = chosen !== undefined && coordinates?.includes(chosen) ? chosen : coordinates?.[0];
   const all = showing?.kind === 'all';
   const averaging = showing?.kind === 'mean';
-  const shown = jobId && drawn && showing ? recordsShown(showing, drawn.trials) : undefined;
+  const recorded = recordedTrials(evaluation, trials.data);
+  const shown = jobId && showing ? recordsShown(showing, recorded) : undefined;
+  /** Whether the shown trial's id is still to be read, before its record can be. */
+  const naming = !!jobId && showing?.kind === 'one' && !recorded;
   const readable = !!shown && (!evaluation?.checkpoint_series || checkpoint !== undefined);
   const replayKey = replayQueryKey(projectId, revision, evaluation, jobId, checkpoint, replicate);
   const read = replayReader(projectId, revision, evaluation, jobId, checkpoint, replicate);
@@ -219,12 +219,16 @@ export function useSavedEvaluationScene(projectId: string, revision: string, eva
   const aggregate = useQuery({ queryKey: [...replayKey, aggregateShown], queryFn: read(aggregateShown), enabled: readable && all });
   const records = replay.data?.drawn.kind === 'trials' ? replay.data.drawn.trials : undefined;
   const picked = records?.[showing && showing.kind !== 'one' ? showing.index : 0];
-  const failed = replay.error ?? (averaging ? averages.error : null);
+  const failed = (naming ? trials.error : null) ?? replay.error ?? (averaging ? averages.error : null);
   const state: RecordedTrialRead = failed
-    ? { kind: 'failed', issue: studioRegionIssue('scene', failed), retry: () => { void replay.refetch(); if (averaging) void averages.refetch(); } }
+    ? { kind: 'failed', issue: studioRegionIssue('scene', failed), retry: () => {
+      if (naming) return void trials.refetch();
+      void replay.refetch();
+      if (averaging) void averages.refetch();
+    } }
     : replay.data && records && picked
       ? { kind: 'read', records, picked, stateTime: replay.data.state_time }
-      : { kind: replay.isFetching ? 'loading' : 'empty' };
+      : { kind: naming || replay.isFetching ? 'loading' : 'empty' };
   const batch = aggregate.data?.drawn.kind === 'aggregate' ? aggregate.data.drawn : undefined;
   const averaged: TrialMean | undefined = averaging && averages.data?.drawn.kind === 'mean' ? averages.data.drawn.mean : undefined;
   const meanOptions: TrialMeanOptions | undefined = replay.data?.mean_options;

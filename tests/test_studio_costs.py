@@ -18,13 +18,17 @@ from tempfile import TemporaryDirectory
 from fastapi.testclient import TestClient
 import pytest
 
+from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.effective_success import INDEX_REF, decode_success_index
+from feedbax.contracts.project import Project
+from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.contracts.project_resolution import StepTemplate, compose_step
 from feedbax.contracts.request_identity import encode_request
 from feedbax.persistence import paths
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.planner.project_analyze import lower_analyze
 from feedbax.web.app import create_app
+from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
 from tests.support.populated_project import LARGE, NAME, SMALL, saved_project
 
 _URL = f"/api/projects/{NAME}"
@@ -151,6 +155,33 @@ def test_a_repeated_plan_read_compiles_nothing_and_opens_no_object(steps, tmp_pa
         with _compiled() as work, _opened(store, monkeypatch) as opened:
             assert _plan(client, revision) == first
     assert (dict(work), opened.total()) == ({}, 0)
+
+
+def test_a_repeated_plan_read_decodes_no_request_of_an_evaluate(tmp_path, monkeypatch):
+    """Caught: each plan read decodes every Evaluate's request and its Train's, or loses why one cannot run.
+
+    Decoding a request encodes it again, so the encodes count it. The saved project's Evaluates read no Train.
+    """
+    raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    refused = managed_evaluation_step("train")
+    refused["base"]["inline"]["evaluation_type"] = "test.unavailable"
+    raw["steps"] |= {f"evaluate-{index}": managed_evaluation_step("train") for index in range(3)} | {"refused": refused}
+    root = tmp_path / "projects" / NAME
+    for name, data in dump_text_project(
+        Project.model_validate(raw), ProjectConfiguration(project=NAME, store="results"),
+    ).items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    monkeypatch.setattr(paths, "STUDIO_DATA_ROOT", tmp_path / "home")
+    with TestClient(create_app(projects_dir=root.parent, automatic_run="off")) as client:
+        revision = client.get(_URL).json()["revision"]
+        first = _plan(client, revision)
+        assert len(first["evaluations"]) == 4
+        assert ("refused", "/evaluation_type") in {(problem["step"], problem["path"]) for problem in first["problems"]}
+        with _compiled() as work:
+            assert _plan(client, revision) == first
+    assert dict(work) == {}
 
 
 _STEP_READS = {

@@ -3,7 +3,7 @@ import { type APIRequestContext, type CDPSession, type Locator, type Page } from
 import { type ModelEditResponse, type ModelFieldResponse, type StudioJobSubmission, type StudioProjectSnapshot, type StudioSavedTrainRuns } from '../../src/generated/studioContracts';
 import { replayOf } from './fixtures/replay';
 import { summarizeStudioTrace } from './fixtures/studioTrace';
-import { fixture, mapStep, runName, shownRunLabel, runProjectFixture, seedManagedProject, mapCard } from './fixtures/canonicalTrain';
+import { fixture, mapStep, runName, shownRunLabel, runProjectFixture, seedManagedProject, mapCard, stepTrials } from './fixtures/canonicalTrain';
 import { pickRecordedTrial } from './fixtures/controls';
 import { profileProject } from './fixtures/seeds/responsiveness';
 
@@ -330,7 +330,8 @@ async function measureReplay(page: Page, request: APIRequestContext, context: CD
   const result = plan.window_map?.evaluations?.find(({ key }) => key.step === 'baseline');
   expect(result?.result?.job_id).toBe(evaluation.job_id);
   expect(result?.result?.checkpoint_source?.job_id).toBe(train.job_id);
-  const trial = result!.trials[1].id;
+  const { recorded, results } = await stepTrials(request, path, saved.revision, result!.key);
+  const trial = recorded[results[result!.result!.job_id]][1].id;
   const row = plan.window_map!.rows.find(({ key }) => key.step === 'baseline')!;
   await table.getByRole('button', { name: runName(shownRunLabel(row)) }).click();
   await tabs.getByRole('tab', { name: 'Scene', exact: true }).click();

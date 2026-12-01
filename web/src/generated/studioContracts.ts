@@ -370,11 +370,17 @@ export interface StudioTrialName {
   name: string | null;
 }
 
+export interface StudioStepTrials {
+  conditions: StudioTrialName[];
+  recorded: StudioTrialName[][];
+  results: Record<string, number>;
+}
+
 export interface StudioSavedEvaluationResult {
   job_id: string;
   request_id?: string | null;
   revision?: string | null;
-  trials?: StudioTrialName[] | null;
+  trials: number;
   replicates?: number | null;
   receipt: JobReceipt;
   checkpoint_source: StudioTrainCheckpointSource | null;
@@ -395,7 +401,7 @@ export interface StudioSavedEvaluationRow {
   status: "not_run" | "not_chosen" | "cannot_run" | "stale" | "queued" | "awaiting_authorization" | "blocked" | "waiting" | "starting" | "running" | "stopping" | "collecting" | "succeeded" | "failed" | "stopped" | "interrupted" | "corrupt";
   reason: string | null;
   can_run: boolean;
-  trials: StudioTrialName[];
+  trials: number;
   result: StudioSavedEvaluationResult | null;
   previous?: StudioSavedEvaluationResult | null;
   subject_rank_key?: string | null;
@@ -5871,7 +5877,7 @@ export type StudioProjectWindowMapRow = {
   "reason"?: string | null;
   "opening_step"?: "acquiring" | "connecting" | "copying" | "installing" | "starting_host" | null;
   "collection_progress"?: StoreTransferProgress | null;
-  "evaluation_conditions"?: Array<StudioTrialName> | null;
+  "evaluation_conditions"?: number | null;
   "origin"?: number | null;
   "target_total"?: number | null;
   "light"?: StudioSavedLightHistory | null;
@@ -7846,13 +7852,23 @@ export const StudioTrialNameSchema: z.ZodType<StudioTrialName> = z.lazy(() =>
     .strict()
 ) as unknown as z.ZodType<StudioTrialName>;
 
+export const StudioStepTrialsSchema: z.ZodType<StudioStepTrials> = z.lazy(() =>
+  z
+    .object({
+      "conditions": z.array(StudioTrialNameSchema),
+      "recorded": z.array(z.array(StudioTrialNameSchema)),
+      "results": z.record(z.string(), z.number().int().safe()),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioStepTrials>;
+
 export const StudioSavedEvaluationResultSchema: z.ZodType<StudioSavedEvaluationResult> = z.lazy(() =>
   z
     .object({
       "job_id": z.string(),
       "request_id": z.string().nullable().optional(),
       "revision": z.string().regex(new RegExp("^[a-f0-9]{64}$")).nullable().optional(),
-      "trials": z.array(StudioTrialNameSchema).nullable().optional(),
+      "trials": z.number().int().safe().gte(0),
       "replicates": z.number().int().safe().gte(1).nullable().optional(),
       "receipt": JobReceiptSchema,
       "checkpoint_source": StudioTrainCheckpointSourceSchema.nullable(),
@@ -7877,7 +7893,7 @@ export const StudioSavedEvaluationRowSchema: z.ZodType<StudioSavedEvaluationRow>
       "status": z.union([z.literal("not_run"), z.literal("not_chosen"), z.literal("cannot_run"), z.literal("stale"), z.literal("queued"), z.literal("awaiting_authorization"), z.literal("blocked"), z.literal("waiting"), z.literal("starting"), z.literal("running"), z.literal("stopping"), z.literal("collecting"), z.literal("succeeded"), z.literal("failed"), z.literal("stopped"), z.literal("interrupted"), z.literal("corrupt")]),
       "reason": z.string().nullable(),
       "can_run": z.boolean(),
-      "trials": z.array(StudioTrialNameSchema),
+      "trials": z.number().int().safe().gte(0),
       "result": StudioSavedEvaluationResultSchema.nullable(),
       "previous": StudioSavedEvaluationResultSchema.nullable().optional(),
       "subject_rank_key": z.string().nullable().optional(),
@@ -16291,7 +16307,7 @@ export const StudioProjectWindowMapRowSchema: z.ZodType<StudioProjectWindowMapRo
     "reason": z.union([z.string(), z.null()]).optional(),
     "opening_step": z.union([z.union([z.literal("acquiring"), z.literal("connecting"), z.literal("copying"), z.literal("installing"), z.literal("starting_host")]), z.null()]).optional(),
     "collection_progress": z.union([StoreTransferProgressSchema, z.null()]).optional(),
-    "evaluation_conditions": z.union([z.array(StudioTrialNameSchema), z.null()]).optional(),
+    "evaluation_conditions": z.union([z.number().int().safe().min(0), z.null()]).optional(),
     "origin": z.union([z.number().int().safe(), z.null()]).optional(),
     "target_total": z.union([z.number().int().safe(), z.null()]).optional(),
     "light": z.union([StudioSavedLightHistorySchema, z.null()]).optional(),
@@ -17524,6 +17540,7 @@ export const contractSchemas = {
   StudioEvaluationCheckpointGap: StudioEvaluationCheckpointGapSchema,
   StudioEvaluationCheckpointSeries: StudioEvaluationCheckpointSeriesSchema,
   StudioTrialName: StudioTrialNameSchema,
+  StudioStepTrials: StudioStepTrialsSchema,
   StudioSavedEvaluationResult: StudioSavedEvaluationResultSchema,
   StudioSavedEvaluationRow: StudioSavedEvaluationRowSchema,
   StudioSavedTrainAttempt: StudioSavedTrainAttemptSchema,
@@ -17751,6 +17768,7 @@ export interface ContractTypeMap {
   StudioEvaluationCheckpointGap: StudioEvaluationCheckpointGap;
   StudioEvaluationCheckpointSeries: StudioEvaluationCheckpointSeries;
   StudioTrialName: StudioTrialName;
+  StudioStepTrials: StudioStepTrials;
   StudioSavedEvaluationResult: StudioSavedEvaluationResult;
   StudioSavedEvaluationRow: StudioSavedEvaluationRow;
   StudioSavedTrainAttempt: StudioSavedTrainAttempt;

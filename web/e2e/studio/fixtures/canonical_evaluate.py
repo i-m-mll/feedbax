@@ -464,7 +464,7 @@ def observe(home: str, project: str, revision: str, trial_index: str):
             assert descriptor.schema_id == RAW_STATES_SCHEMA
             assert descriptor.dimensions["state_time"] == 81
             assert descriptor.dimensions["checkpoint"] == len(coordinates)
-            trials = [recorded.id for recorded in row.trials]
+            trials = list(view.settled.plan.row(key).evaluation_trials)
             assert dataset.data("trial").tolist() == trials
             assert len(trials) == 28
             label = trials[trial]

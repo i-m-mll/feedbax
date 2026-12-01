@@ -10,7 +10,7 @@ import { savedRunId } from '../../src/features/projectFolder/projectWindowPlan';
 import { studioBytes } from '../../src/components/activity/studioVocabulary';
 import { authorEvaluateConditions } from './fixtures/authorEvaluateConditions';
 import { command, mapName } from './fixtures/members';
-import { captureStudioWindow, chooseSweepValue, drawnRunLabel, enter, mapStep, runName, shownRunLabel, runProjectFixture, seedManagedProject, mapCard } from './fixtures/canonicalTrain';
+import { captureStudioWindow, chooseSweepValue, drawnRunLabel, enter, mapStep, runName, shownRunLabel, runProjectFixture, seedManagedProject, mapCard, stepTrials } from './fixtures/canonicalTrain';
 import { chooseStepKind } from './fixtures/studioKeyboard';
 import { expectStudioMapContrast, scanStudio } from './fixtures/studioAccessibility';
 import { pick, pickRecordedTrial, reveal, trialPicker } from './fixtures/controls';
@@ -118,8 +118,8 @@ test('authors Evaluate conditions from one authenticated Train checkpoint', { ta
   expect(completed.map(({ result }) => result?.job_id)).toEqual(items.map(({ job_id }) => job_id));
   expect(new Set(completed.map(({ request_id }) => request_id)).size).toBe(2);
   expect(new Set(completed.map(({ result }) => result?.receipt.manifest_sha256)).size).toBe(2);
-  expect(completed[0].trials.length).toBeGreaterThan(0);
-  expect(completed[0].trials).toEqual(completed[1].trials);
+  expect(completed[0].trials).toBeGreaterThan(0);
+  expect((await stepTrials(request, projectPath, revision, completed[0].key)).recorded).toHaveLength(1);
   for (const { result } of completed) {
     expect(result?.receipt.manifest_sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(result?.checkpoint_source).toMatchObject({
@@ -167,9 +167,16 @@ function replayPosition(replay: TrialReplay) {
   return track;
 }
 
+/** The id of the trial these tests show, among those the result of `row` recorded. */
+async function shownTrial(page: Page, projectPath: string, row: StudioSavedEvaluationRow) {
+  const { revision } = await (await page.request.get(projectPath)).json() as StudioProjectSnapshot;
+  const { recorded, results } = await stepTrials(page.request, projectPath, revision, row.key);
+  return recorded[results[row.result!.job_id]][trialIndex].id;
+}
+
 async function showTrial(page: Page, projectPath: string, row: StudioSavedEvaluationRow, label: string, checkpoint?: number) {
   const path = `${projectPath}/evaluate-replay`;
-  const trialId = row.trials[trialIndex].id;
+  const trialId = await shownTrial(page, projectPath, row);
   // The picked trial is the window's: once picked for one run, the Scene opens the next run on the same trial, so its
   // replay can be requested as soon as the Scene shows that run.
   const response = page.waitForResponse((response) => {
@@ -315,7 +322,7 @@ async function runSavedEvaluation(page: Page, request: APIRequestContext, info: 
   });
   expect(invalidTrial.status()).toBe(422);
   const wrongJob = await request.post(replayPath, {
-    data: { revision, key: base.key, job_id: train.job_id, show: { kind: 'trial', id: base.trials[trialIndex].id } },
+    data: { revision, key: base.key, job_id: train.job_id, show: { kind: 'trial', id: await shownTrial(page, projectPath, base) } },
   });
   expect(wrongJob.status()).toBe(404);
 
@@ -990,7 +997,7 @@ test('saved document Evaluate replays authenticated trials and checkpoints in th
     expect(await replayRow(row)).toEqual(replays.get(row.result!.job_id));
   }
   const finiteResult = finiteRow.result!;
-  const trialId = finiteRow.trials[trialIndex].id;
+  const trialId = await shownTrial(page, projectPath, finiteRow);
   const finiteReplay = { revision, key: finiteRow.key, job_id: finiteResult.job_id, show: { kind: 'trial', id: trialId } };
   expect((await request.post(replayPath, { data: finiteReplay })).status()).toBe(422);
   for (const { coordinate, samples } of fromCheckpoint.checkpoints) {
@@ -1026,7 +1033,7 @@ test('saved document Evaluate replays authenticated trials and checkpoints in th
   await expect(cursors).toHaveCount(2);
   const clock = footer(page).getByRole('group', { name: 'Clock', exact: true });
   await expect(clock).toHaveCount(1);
-  await expect(trialPicker(page)).toHaveText(`trial ${trialIndex + 1} of ${finiteRow.trials.length}`);
+  await expect(trialPicker(page)).toHaveText(`trial ${trialIndex + 1} of ${finiteRow.trials}`);
   // Each slot projects the same trial into its own fitted viewport.
   const frame = (end: boolean) => cursors.evaluateAll((points, end) => points.map((point) => {
     const cursor = point as SVGCircleElement;

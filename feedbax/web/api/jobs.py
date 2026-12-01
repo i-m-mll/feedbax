@@ -39,6 +39,7 @@ from feedbax.contracts.jobs import (
     StudioSavedMachineQuoteRequest,
     StudioSavedTrainRunRequest,
     StudioSavedTrainRuns,
+    StudioStepTrials,
 )
 from feedbax.contracts.project import Sha256
 from feedbax.contracts.project_inputs import ProjectName
@@ -98,6 +99,18 @@ def saved_train_runs(
 
     try:
         return _project_response(response, read)
+    except HostError as exc:
+        raise _host_error(exc) from exc
+
+
+@router.get("/projects/{project_id}/step-trials")
+def step_trials(
+    project_id: ProjectName, revision: Sha256, variant: str, step: str, request: Request, response: Response,
+) -> StudioStepTrials:
+    try:
+        return _project_response(response, lambda: request.app.state.project_plan.step_trials(
+            project_id, revision=revision, variant=variant, step=step,
+        ))
     except HostError as exc:
         raise _host_error(exc) from exc
 

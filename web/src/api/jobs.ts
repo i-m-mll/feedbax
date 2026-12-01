@@ -43,6 +43,11 @@ export function fetchSavedTrainRuns(project: string, revision: string, signal?: 
   return readContract(`${savedTrainRunsPath(project)}?${query}`, 'StudioSavedTrainRuns', { signal });
 }
 
+export function fetchStepTrials(project: string, revision: string, variant: string, step: string, signal?: AbortSignal) {
+  const query = new URLSearchParams({ revision, variant, step });
+  return readContract(`/api/projects/${encodeURIComponent(project)}/step-trials?${query}`, 'StudioStepTrials', { signal });
+}
+
 /** What the Service did with a Run: its answer, or the refusal for which it admitted nothing. */
 export type RunAnswer<T> =
   | { readonly refused: false; readonly answer: T }

@@ -391,7 +391,11 @@ def test_saved_window_reuses_encoded_document_conditions(authored, tmp_path, mon
     evaluation_tasks = application_python_tasks()
 
     def projected(view):
-        return view.window_map(evaluation_tasks=evaluation_tasks).model_dump(mode="json")
+        plan = view.settled.plan
+        return (
+            view.window_map(evaluation_tasks=evaluation_tasks).model_dump(mode="json"),
+            window_service.step_trials(plan, plan.rows, None, evaluation_tasks).model_dump(mode="json")["conditions"],
+        )
 
     def read():
         _save_project(folders, "cohort", Project.model_validate(raw))
@@ -407,9 +411,9 @@ def test_saved_window_reuses_encoded_document_conditions(authored, tmp_path, mon
 
     original = read()
     before = verify(original)
-    conditions = before["rows"][0]["evaluation_conditions"]
-    assert conditions and all(row["evaluation_conditions"] == conditions for row in before["rows"])
-    assert all(row["status"] == JobStatus.NOT_RUN for row in before["rows"])
+    window, conditions = before
+    assert conditions and all(row["evaluation_conditions"] == len(conditions) for row in window["rows"])
+    assert all(row["status"] == JobStatus.NOT_RUN for row in window["rows"])
     assert projected(window_service.ProjectPlanRead.without_history(
         folders.read_plan("cohort", revision=original.settled.revision),
     )) == before
@@ -417,14 +421,14 @@ def test_saved_window_reuses_encoded_document_conditions(authored, tmp_path, mon
     first = next(iter(trials))
     trials[first]["variables"]["target"] = "[1, 0]"
     changed = read()
-    assert verify(changed)["rows"][0]["evaluation_conditions"] == conditions
+    assert verify(changed)[1] == conditions
     assert changed.settled.plan.requests != original.settled.plan.requests
 
     raw["documents"]["task"]["payload"]["validation_trials"] = {
         ("renamed-trial" if key == first else key): trial for key, trial in trials.items()
     }
     renamed = conditions[0] | {"id": "renamed-trial"}
-    assert verify(read())["rows"][0]["evaluation_conditions"] == [renamed, *conditions[1:]]
+    assert verify(read())[1] == [renamed, *conditions[1:]]
     assert projected(original) == before
 
 
