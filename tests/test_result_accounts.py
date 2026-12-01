@@ -240,6 +240,13 @@ def test_a_figure_read_and_a_run_read_only_the_results_they_need(host, tmp_path,
     def name(ref):
         return store.object_path(ref).name
 
+    def committed():
+        """The receipts of this Store's jobs, on a Host that other tests also use."""
+        return [
+            ContentObjectRef.model_validate(job["outcome"]["store_success"])
+            for job in host.jobs() if job["data"].get("manifest_root") == str(store.root)
+        ]
+
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         service = client.app.state.project_plan
         revision = expect(client.get(path)).json()["revision"]
@@ -264,9 +271,9 @@ def test_a_figure_read_and_a_run_read_only_the_results_they_need(host, tmp_path,
         figure = next(result for result in results.values() if "figure" in result.products)
         report = next(result for result in results.values() if "report" in result.products)
         receipts = {name(receipt(result.job_id)[0]) for result in results.values()}
-        receipts |= {
-            name(ContentObjectRef.model_validate(job["outcome"]["store_success"])) for job in host.jobs()
-        }
+        committed_receipts = committed()
+        assert receipts <= {name(ref) for ref in committed_receipts}
+        receipts |= {name(ref) for ref in committed_receipts}
 
         for url, shown in (
             (figure.products["figure"], figure), (report.products["report"], report),
@@ -279,10 +286,7 @@ def test_a_figure_read_and_a_run_read_only_the_results_they_need(host, tmp_path,
 
         settled = service.folders.read_plan("reports", revision=revision)
         keys = tuple(row.key for row in settled.plan.rows)
-        evidence = {name(item.evidence) for item in (
-            SuccessView(store).read_receipt(ContentObjectRef.model_validate(job["outcome"]["store_success"]))
-            for job in host.jobs()
-        )}
+        evidence = {name(SuccessView(store).read_receipt(ref).evidence) for ref in committed_receipts}
         jobs = service.jobs
         result_accounts._store_accounts.cache_clear()
         with opened_objects(store) as opens:

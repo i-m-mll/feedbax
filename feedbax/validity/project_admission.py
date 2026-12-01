@@ -99,7 +99,7 @@ class ProjectValidity:
             return SourceCatalog(self.registries.roots)
         return admission_source_catalog(self.root, self._owners)
 
-    @property
+    @cached_property
     def _sources(self) -> SourceCatalog:
         return self._catalog
 
