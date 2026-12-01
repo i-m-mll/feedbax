@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { shellHost } from '@window-shell/browser/titlebar';
 import { leaveJobStream } from '@/jobs/studioJobStream';
+import { windowStore } from './windowStore';
 import { parseContract, projectWindowViews, type SlotPin, type WindowArrangement } from '@/generated/studioContracts';
 
 export { projectWindowViews, type SlotPin };
@@ -114,39 +115,9 @@ function arrangementPayload({ focusedSlot: _focusedSlot, ...arrangement }: Proje
   return JSON.stringify(parseContract('WindowArrangement', arrangement));
 }
 
-/** Where a window's arrangement is kept: the native shell's preferences, or this browser's storage. */
-interface ArrangementStore {
-  read(signal: AbortSignal): Promise<unknown>;
-  write(body: string): Promise<void>;
-}
-
-function arrangementStore(native: boolean, windowKey: string): ArrangementStore {
-  if (!native) {
-    const key = `feedbax.studio.window.${windowKey}`;
-    return {
-      read: async () => JSON.parse(localStorage.getItem(key) ?? 'null'),
-      write: async (body) => localStorage.setItem(key, body),
-    };
-  }
-  const endpoint = `/api/desktop/preferences/windows/${encodeURIComponent(windowKey)}`;
-  return {
-    read: async (signal) => {
-      const response = await fetch(endpoint, { signal });
-      if (!response.ok) throw new Error(`Studio preferences returned ${response.status}`);
-      return response.json();
-    },
-    write: async (body) => {
-      const response = await fetch(endpoint, {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body, keepalive: true,
-      });
-      if (!response.ok) throw new Error(`Studio preferences returned ${response.status}`);
-    },
-  };
-}
-
 export function useProjectWindowState(windowKey: string): [ProjectWindowState, Dispatch<SetStateAction<ProjectWindowState>>] {
   const native = shellHost() === 'native';
-  const store = useMemo(() => arrangementStore(native, windowKey), [native, windowKey]);
+  const store = useMemo(() => windowStore(native, 'arrangement', windowKey), [native, windowKey]);
   const [entry, setEntry] = useState(() => ({ key: windowKey, state: defaultProjectWindowState, edited: false }));
   const lastSaved = useRef<string>(undefined);
   const desired = useRef<string>(undefined);

@@ -26,6 +26,12 @@ Every file Feedbax writes states each fact once, in the form its author gave it.
 
 Compactness does not move work into a rollout, a training step or a keystroke. A new document kind registers a fixture with the harness.
 
+## Speed
+
+- A request's cost follows what it returns, not the size of the project. It compiles no step and reads no saved result that it does not return, and it does not repeat work whose inputs are unchanged.
+- The page requests nothing for an item until that item is shown. A window shows what is ready; starting an environment or a backend is a state of the window, not a wait before it.
+- A failed count test or a missed speed budget blocks a merge. A budget changes only with the owner's approval, by name. If you are iterating repeatedly trying to reduce towards the budget with only minor progress, stop and ask the planner to reorient, and if its next best idea also only gives minor progress, finish your work and talk to the user about it.
+
 ## Studio interface
 
 - The interface carries no explanatory prose and no banners.

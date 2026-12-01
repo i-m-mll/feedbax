@@ -16,15 +16,16 @@ import {
   type Ref,
 } from 'react';
 import { appTip } from '@window-shell/browser/tooltip';
-import { useRegionPending } from '@/components/activity/StudioRegion';
+import { useRegionPending, type RegionPending } from '@/components/activity/StudioRegion';
 import { Card, CardHead, cardTint, type CardStatus } from '@/components/ui/Card';
 import { ScrollFade } from '@/components/ui/ScrollFade';
 import { primaryText } from '@/components/ui/styles';
 import { StepKindMark } from './StepKindMark';
-import { StatusMark, worstStatus, UnreadStatus } from '@/components/ui/StatusMark';
+import { SeenStatusMark, StatusMark, worstStatus, UnreadStatus } from '@/components/ui/StatusMark';
 import {
   studioAccessibleName,
   studioCountOf,
+  studioLastSeen,
   studioName,
   studioRunReason,
   studioRunStatus,
@@ -41,7 +42,7 @@ import { ListRow } from '@/components/ui/ListRow';
 import { Tree, type TreeHandle, type TreeNode } from '@/components/ui/Tree';
 import { Menu, MenuContent, MenuTrigger } from '@/components/ui/Menu';
 import { useElementSize } from '@/hooks/useElementSize';
-import type { PlanStepView, PlanView, RunAddress } from '@/features/pipeline/planView';
+import { sharedSeen, type PlanStepView, type PlanView, type RunAddress } from '@/features/pipeline/planView';
 import {
   extendsSelection,
   emptyPipelineSelection,
@@ -125,7 +126,6 @@ export interface StudioPipelineMapProps {
   onProblems?: (stepId: string, opener: HTMLButtonElement) => void;
   activeStepId?: string | null;
   viewportRef?: Ref<CanvasViewport>;
-  fitReady?: boolean;
   runMenu?: RunMenu;
   axisMenu?: AxisMenu;
   stepMenu?: StepMenu;
@@ -138,8 +138,8 @@ export interface StudioPipelineMapProps {
   rename?: MapStepRename;
   /** Go into a step: its views, with the keyboard in the slot that shows its Runs. */
   onEnterStep?: (stepId: string) => void;
-  /** The plan shown is of an earlier revision while the shown revision's plan is read. */
-  pending?: boolean;
+  /** The shown revision's plan is being read. */
+  pending?: RegionPending;
 }
 
 export interface MapConnect {
@@ -224,18 +224,21 @@ function stepSelection(selection: PipelineSelection | null, stepId: string) {
   return selection.stepId === stepId ? selection : null;
 }
 
-function StatusCounts({ id, counts, refusal, onProblems }: {
+function StatusCounts({ id, step: { statusCounts: counts, refusal, runs }, onProblems }: {
   id?: string;
-  counts: PlanStepView['statusCounts'];
-  refusal?: string;
+  step: PlanStepView;
   onProblems?: (opener: HTMLButtonElement) => void;
 }) {
   const className = 'inline-flex items-center gap-1 whitespace-nowrap tabular-nums';
+  const seen = counts ? undefined : sharedSeen(runs);
   const statuses = Object.entries(counts ?? {}) as [StudioResultState, number][];
   if ((onProblems || refusal) && counts?.cannot_run === undefined) statuses.push(['cannot_run', 0]);
   return (
-    <span id={id} className="flex flex-wrap gap-x-2 gap-y-1 text-xs text-shell-muted">
-      {!counts && <UnreadStatus className="h-[1lh] min-h-4 w-7" />}
+    <span id={id} className="flex min-h-[max(1lh,1rem)] flex-wrap gap-x-2 gap-y-1 text-xs text-shell-muted">
+      {seen ? <span className={className}>
+        {/* The unshown count keeps the mark where the checked one will be. */}
+        <span className="invisible">{runs.length}{' '}</span><SeenStatusMark status={seen.status} label={studioLastSeen(seen)} />
+      </span> : !counts && <UnreadStatus className="h-[1lh] min-h-4 w-7" />}
       {statuses.map(([status, count]) => {
         const problem = status === 'cannot_run' && onProblems;
         const refused = status === 'cannot_run' ? refusal : undefined;
@@ -426,7 +429,7 @@ export const StepCard = memo(function StepCard({
       </CardHead>
       {related > 0 && <span id={`${id}-related`} className="sr-only">{studioCountOf(related, step.runs.length)}</span>}
       {compact ? <div className="space-y-2 px-3 pb-2">
-        <StatusCounts id={`${id}-status`} counts={step.statusCounts} refusal={step.refusal} onProblems={problem} />
+        <StatusCounts id={`${id}-status`} step={step} onProblems={problem} />
         {related > 0 && <span aria-hidden="true" className="block border-t-[1.5px] border-dotted border-shell-foreground"
           style={{ width: `${100 * related / step.runs.length}%` }} />}
       </div> : <>
@@ -458,7 +461,7 @@ export const StepCard = memo(function StepCard({
               <div className="flex min-w-0 flex-wrap items-baseline gap-x-1">
                 {subset.terms.length > 0 && <span className="min-w-0 break-words">{subset.terms.join(' · ')}</span>}
                 <span className="shrink-0 whitespace-nowrap tabular-nums">
-                  {subset.count === undefined ? <UnreadStatus className="h-3 w-8" /> : studioCountOf(subset.count, subset.total)}
+                  {!subset.count ? <UnreadStatus className="h-3 w-8" /> : studioCountOf(subset.count.chosen, subset.count.total)}
                 </span>
               </div>
             </li>
@@ -502,7 +505,6 @@ function MapDiagram({
   clearSelection,
   strongEdges,
   viewportRef,
-  fitReady,
   wiring,
   selectedWire,
   selectWire,
@@ -516,7 +518,6 @@ function MapDiagram({
   clearSelection: () => void;
   strongEdges: ReadonlySet<string>;
   viewportRef?: Ref<CanvasViewport>;
-  fitReady?: boolean;
   /** A wire dragged from a card's handle: `start` with its card, `end` with the card it was dropped on. */
   wiring?: { start(source: string): void; end(source: string, target: string | null): void };
   /** The selected wire, drawn selected; `selectWire` selects one. */
@@ -616,7 +617,7 @@ function MapDiagram({
   return (
     <div ref={ref} className="min-h-0 min-w-0 flex-1" data-map-canvas>
       <StudioCanvas contentBounds={bounds} viewportRef={viewportRef} navigateContent minZoom={0.02} refit="overflow"
-        fitReady={fitReady !== false && geometry?.compact === compact && !!width && !!height}
+        fitReady={geometry?.compact === compact && !!width && !!height}
         elementsSelectable={false} nodesFocusable={false} edgesFocusable={false} onPaneClick={clearSelection}>
         <ViewportPortal>
           <div ref={setGrid} {...wireEvents} className="pointer-events-none relative isolate"
@@ -677,9 +678,14 @@ const stepStatusClass = 'inline-flex items-center gap-1 rounded-sm tabular-nums'
 
 function stepTrailing(step: PlanStepView, applySelection: ApplyMapSelection) {
   // One button throughout, so it keeps its focus while its status is read.
-  if (!step.refusal && !step.statusCounts) return (
-    <Button variant="bare" size="content" className={stepStatusClass} disabled><UnreadStatus /></Button>
-  );
+  if (!step.refusal && !step.statusCounts) {
+    const seen = sharedSeen(step.runs);
+    return (
+      <Button variant="bare" size="content" className={clsx(stepStatusClass, 'data-[disabled]:!opacity-100')} disabled>
+        {seen ? <SeenStatusMark status={seen.status} label={studioLastSeen(seen)} /> : <UnreadStatus />}
+      </Button>
+    );
+  }
   const worst = step.refusal ? { status: 'cannot_run' as const, count: step.statusCounts?.cannot_run ?? 0 }
     : worstStatus(step.statusCounts ?? {});
   if (!worst) return undefined;
@@ -699,11 +705,11 @@ function stepTrailing(step: PlanStepView, applySelection: ApplyMapSelection) {
 
 const groupId = (group: string) => '\u0000' + group;
 
-function MapDrawer({ steps, newStep, framed = false, pending = false, selection, related, focusedStepId, chooseStep, applySelection, documentScope, rename, enterStep, stepMenu }: DrawerProps & {
+function MapDrawer({ steps, newStep, framed = false, pending, selection, related, focusedStepId, chooseStep, applySelection, documentScope, rename, enterStep, stepMenu }: DrawerProps & {
   steps: readonly PlanStepView[];
   newStep?: StudioCommand;
   framed?: boolean;
-  pending?: boolean;
+  pending?: RegionPending;
 }) {
   const region = useRegionPending(pending);
   const tree = useRef<TreeHandle>(null);
@@ -876,7 +882,6 @@ export function StudioPipelineMap({
   onProblems,
   activeStepId,
   viewportRef,
-  fitReady,
   runMenu,
   axisMenu,
   stepMenu,
@@ -886,7 +891,7 @@ export function StudioPipelineMap({
   connect,
   wireMenu,
   onEnterStep,
-  pending = false,
+  pending,
 }: StudioPipelineMapProps) {
   const region = useRegionPending(pending);
   const [wiringFrom, setWiringFrom] = useState<string | null>(null);
@@ -994,7 +999,7 @@ export function StudioPipelineMap({
             />
           )}
           <ReactFlowProvider><MapDiagram layout={layout} clearSelection={clearSelection} fullSteps={fullSteps}
-            strongEdges={strongEdges} viewportRef={viewportRef} fitReady={fitReady} wiring={wiring}
+            strongEdges={strongEdges} viewportRef={viewportRef} wiring={wiring}
             selectedWire={state.wire} selectWire={selectWire} wireMenu={wireMenu}
             card={(step, compact) => step.adding ? <AddingCard step={step} compact={compact} /> : (
               <StepCard

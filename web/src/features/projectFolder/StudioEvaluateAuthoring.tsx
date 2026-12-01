@@ -138,8 +138,9 @@ function Checkboxes({ options, selected, disabled, onToggle }: {
   disabled?: boolean;
   onToggle(id: string, checked: boolean): void;
 }) {
+  const chosen = new Set(selected);
   return <ScrollFade className="grid max-h-40">
-    {options.map(({ id, label }) => <Checkbox key={id} label={<Shown text={label} />} checked={selected.includes(id)} disabled={disabled}
+    {options.map(({ id, label }) => <Checkbox key={id} label={<Shown text={label} />} checked={chosen.has(id)} disabled={disabled}
       aria-invalid={holdsMissing(label) || undefined}
       onCheckedChange={(checked) => onToggle(id, checked)} />)}
   </ScrollFade>;

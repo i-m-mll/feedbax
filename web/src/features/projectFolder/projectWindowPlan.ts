@@ -5,8 +5,11 @@ import {
 } from '@/features/pipeline/planView';
 import type {
   AxisSelectionClause, Project, SelectedAxisValue, StudioProjectWindowMapAxis, StudioProjectWindowMapProblem, StudioSavedLightResult,
-  StudioBestRankGroup, StudioBoundBestSubject, StudioPlanSubset, StudioSavedEvaluationResult, SubsetTerms,
+  StudioBestRankGroup, StudioBoundBestSubject, StudioPlanSubset, StudioProjectSnapshot, StudioSavedEvaluationResult,
+  StudioSavedTrainRuns, SubsetTerms,
 } from '@/generated/studioContracts';
+import { authoredSelections, type AuthoredSelection } from './authoredInputs';
+import { documentPayload } from './documentPayload';
 import { labelOf, nameIn, variantNames, type VariantNames } from './memberLabels';
 import { studioLabel } from '@/help/StudioName';
 import type { ShownMapRow, ShownPlan } from './shownPlan';
@@ -147,6 +150,37 @@ function evaluationRecord(result: StudioSavedEvaluationResult | null | undefined
 
 const noChecks: ReadonlySet<string> = new Set();
 
+/** The results that decide what each run's status is shown as, by the run's ID. */
+function runResults(plan: ShownPlan | undefined): (id: string) => PlanResultView[] {
+  const map = plan?.window_map;
+  const trains = new Map(plan?.rows.map((row) => [savedRunId(row.key), row]));
+  const rows = new Map(map?.rows.map((row) => [savedRunId(row.key), row]));
+  const evaluations = new Map(map?.evaluations?.map((row) => [savedRunId(row.key), row]));
+  const elements = new Map<string, StudioSavedLightResult[]>();
+  for (const element of map?.analysis_elements ?? []) {
+    const results = element.requests.flatMap(({ result }) => result ? [result] : []);
+    if (!results.length) continue;
+    const id = savedRunId(element.key);
+    elements.set(id, [...elements.get(id) ?? [], ...results]);
+  }
+  return (id) => {
+    const evaluation = evaluations.get(id);
+    return [...new Map([
+      ...savedResult(trains.get(id)?.result),
+      ...savedResult(evaluation?.result && { ...evaluation.result, request_id: evaluation.request_id }),
+      ...savedResult(rows.get(id)?.light?.result),
+      ...(elements.get(id) ?? []).flatMap(savedResult),
+    ].map((result) => [result.requestId, result])).values()];
+  };
+}
+
+/** Each run of every variant with the status the window shows for it, leaving out checks in progress. */
+export function shownStatuses(full: StudioSavedTrainRuns): readonly { key: SavedTrainRow['key']; state: StudioResultState }[] {
+  const resultsOf = runResults(full);
+  return (full.window_map?.rows ?? []).map(({ key, status }) =>
+    ({ key, state: runResultState(status, resultsOf(savedRunId(key)), noChecks) }));
+}
+
 /**
  * The value an optional axis gives the runs it keeps beside their copies: the axis's first mark, which the Service
  * lists and names with the copies. It is no value of the authored axis, so no edit names it.
@@ -263,13 +297,7 @@ export function projectWindowPlan(
   project: Project, names: VariantNames, saved: ShownPlan | undefined, variant: string | null, checking = noChecks,
 ): PlanView {
   const map = saved?.window_map;
-  const elementResults = new Map<string, StudioSavedLightResult[]>();
-  for (const element of map?.analysis_elements ?? []) {
-    const results = element.requests.flatMap(({ result }) => result ? [result] : []);
-    if (!results.length) continue;
-    const id = savedRunId(element.key);
-    elementResults.set(id, [...elementResults.get(id) ?? [], ...results]);
-  }
+  const resultsOf = runResults(saved);
   const scope = variant ?? planVariants(saved)[0] ?? null;
   const evaluations = new Map(map?.evaluations?.map((row) => [savedRunId(row.key), row]));
   const subjectsByStep = new Map<string, Map<string, StudioBoundBestSubject>>();
@@ -392,19 +420,14 @@ export function projectWindowPlan(
       : row.opening_step ? [studioOpeningStep(row.opening_step), row.reason].filter(Boolean).join(' · ')
       : row.reason ?? undefined;
     const evaluation = evaluations.get(id);
-    const results = [...new Map([
-      ...savedResult(training?.result),
-      ...savedResult(evaluation?.result && { ...evaluation.result, request_id: evaluation.request_id }),
-      ...savedResult(row.light?.result),
-      ...(elementResults.get(id) ?? []).flatMap(savedResult),
-    ].map((result) => [result.requestId, result])).values()];
+    const results = resultsOf(id);
     const rowProblems = map?.problems.filter((problem) => problem.step === row.key.step &&
       (problem.variant === null || problem.variant === row.key.variant) && (problem.row == null || problem.row === row.key.row));
     const blocking = rowProblems?.find(({ code, blocked_by }) => code === 'blocked_input' && blocked_by)?.blocked_by;
     /** A run's own problems; the run it waits on is its link, `blockedBy`. */
     const problems = rowProblems?.filter(({ code }) => code !== 'blocked_input');
     addRun(row.key.step, {
-      id, values, label: (producer ?? row).name, status: row.status, reason, variant: row.key.variant,
+      id, values, label: (producer ?? row).name, status: row.status, seen: row.seen, reason, variant: row.key.variant,
       onRun: row.on_run, liveTarget: row.live_target ?? undefined,
       problems,
       blockedBy: blocking ? { stepId: blocking.step, label: studioFormat('stepRun', {
@@ -420,24 +443,18 @@ export function projectWindowPlan(
       record: evaluationRecord(evaluation?.result ?? evaluation?.previous),
     });
   }
-  const source = map
-    ? map.steps.filter((step) => step.variant === scope).map((step) => ({
-      id: step.step_id, kind: step.kind, group: step.group, projected: step,
-    }))
-    : Object.entries(project.steps ?? {}).map(([id, step]) => ({
-      id, kind: step.kind, group: step.group, projected: undefined,
-    }));
-  const steps = source.map(({ id, kind, group, projected }): PlanStepView => {
-    const inputs = projected?.inputs.map((input): PlanStepView['inputs'][number] => ({
+  const steps = (map?.steps ?? []).filter((step) => step.variant === scope).map((projected): PlanStepView => {
+    const { step_id: id, kind, group } = projected;
+    const inputs = projected.inputs.map((input): PlanStepView['inputs'][number] => ({
       id: input.id, label: input.id, sourceStepId: input.source_step_id,
       subset: input.subset ? {
         ...input.subset,
-        count: input.subset.count ?? undefined,
+        count: input.subset.count == null ? undefined : { chosen: input.subset.count, total: input.subset.total },
         terms: subsetTerms(input.subset.terms),
         ranked: !!input.subset.ranks?.length,
         memberGroups: inputMemberGroups(input.subset, id, input.source_step_id),
       } : undefined,
-    })) ?? [];
+    }));
     const subjectGroups = inputs.find((input) => input.id === 'subject')?.subset?.memberGroups ?? [];
     const groupedLabels = new Map<string, string>();
     for (const { label, members } of subjectGroups) {
@@ -456,8 +473,8 @@ export function projectWindowPlan(
     const modelAxis = modelsByStep.get(id);
     return {
       id, label: stepName(id), kind, group,
-      documentIds: projected?.document_ids,
-      documentUses: projected?.document_uses,
+      documentIds: projected.document_ids,
+      documentUses: projected.document_uses,
       inputs,
       sweeps: drawnAxes([
         ...modelAxis ? [[gatheredModelAxis, { ...studioLabel('model'), values: new Map([...modelAxis].map(([model, name]) =>
@@ -472,13 +489,12 @@ export function projectWindowPlan(
       }), labelled),
       runs: labelled,
       statusCounts: resultCounts(runs),
-      ruleAxes: projected?.axes && Object.fromEntries(projected.axes.map(({ id, values }) =>
+      ruleAxes: projected.axes && Object.fromEntries(projected.axes.map(({ id, values }) =>
         [id, Object.fromEntries(values.map((value) => [value.id, value.rule]))])),
     };
   });
   return {
-    // One order whichever source the steps come from, so the drawer and map do not reorder as the plan is read.
-    steps: steps.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true })),
+    steps: steps.sort(byLabel),
     edges: (map?.edges ?? []).filter(({ from_key, to_key }) => from_key.variant === scope && to_key.variant === scope)
       .map(({ from_key, to_key, settled }) => ({
         from: { stepId: from_key.step, runId: savedRunId(from_key) },
@@ -486,6 +502,11 @@ export function projectWindowPlan(
         ...settled ? { settled: true as const } : {},
       })),
   };
+}
+
+/** One order whichever source the steps come from, so the drawer and map do not reorder as the plan is read. */
+function byLabel(a: PlanStepView, b: PlanStepView) {
+  return a.label.localeCompare(b.label, undefined, { numeric: true });
 }
 
 /** The step's runs by state, of those that count; none while any run's results are unread. */
@@ -498,20 +519,53 @@ function resultCounts(runs: readonly PlanRunView[]): PlanStepView['statusCounts'
   return counts;
 }
 
+/** A selection as its file writes it, with no count of the runs it chooses, which only the plan knows. */
+function authoredInput(
+  { project, composed }: Pick<StudioProjectSnapshot, 'project' | 'composed'>, { id, reference }: AuthoredSelection,
+): PlanStepView['inputs'][number] {
+  const { step, where } = reference;
+  const terms = where && 'subset' in where
+    ? documentPayload(project.documents, composed, where.subset) as SubsetTerms | undefined : where;
+  return { id, label: id, sourceStepId: step, subset: terms ? { terms: subsetTerms(terms) } : undefined };
+}
+
 /**
- * `plan`, read from an earlier revision, with the steps of `project`, the saved revision: a step the plan does not
- * hold yet is drawn from its document, without runs, and a step the revision removed is not drawn.
+ * `plan`, read from `planned` (an earlier revision, or the saved one while it has no plan), with the steps and
+ * connections of `saved`. A step the plan does not hold yet is drawn from the files, without runs, and one `saved`
+ * removed is not drawn. A step the plan does hold has its inputs, but for each selection whose step was changed, added
+ * or removed since `planned`.
  */
-export function withAuthoredSteps(plan: PlanView, project: Project): PlanView {
+export function withAuthoredSteps(
+  plan: PlanView, planned: Project, saved: Pick<StudioProjectSnapshot, 'project' | 'composed'>,
+): PlanView {
+  const { project } = saved;
   const authored = project.steps ?? {};
-  const planned = new Set(plan.steps.map(({ id }) => id));
-  const added = Object.entries(authored).filter(([id]) => !planned.has(id)).map(([id, step]): PlanStepView => ({
-    id, label: labelOf(authored, id), kind: step.kind, group: step.group, inputs: [], sweeps: [], runs: [], statusCounts: {},
+  const held = new Set(plan.steps.map(({ id }) => id));
+  const disconnected = new Set<string>();
+  const pair = (from: string, to: string) => JSON.stringify([from, to]);
+  const kept = plan.steps.filter(({ id }) => id in authored).map((step) => {
+    const sources = (selections: readonly AuthoredSelection[]) => new Map(selections.map(({ id, reference }) => [id, reference.step]));
+    const selections = authoredSelections(project, step.id);
+    const before = sources(authoredSelections(planned, step.id));
+    const now = sources(selections);
+    const changed = new Set([...before.keys(), ...now.keys()].filter((id) => before.get(id) !== now.get(id)));
+    if (!changed.size) return step;
+    const inputs = [
+      ...step.inputs.filter(({ id }) => !changed.has(id)),
+      ...selections.filter(({ id }) => changed.has(id)).map((selection) => authoredInput(saved, selection)),
+    ];
+    for (const { sourceStepId: source } of step.inputs) {
+      if (source && !inputs.some(({ sourceStepId }) => sourceStepId === source)) disconnected.add(pair(source, step.id));
+    }
+    return { ...step, inputs };
+  });
+  const added = Object.entries(authored).filter(([id]) => !held.has(id)).map(([id, step]): PlanStepView => ({
+    id, label: labelOf(authored, id), kind: step.kind, group: step.group, sweeps: [], runs: [], statusCounts: {},
+    inputs: authoredSelections(project, id).map((selection) => authoredInput(saved, selection)),
   }));
-  if (!added.length && plan.steps.every(({ id }) => id in authored)) return plan;
-  const kept = plan.steps.filter(({ id }) => id in authored);
   return {
-    steps: [...kept, ...added].sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true })),
-    edges: plan.edges.filter(({ from, to }) => from.stepId in authored && to.stepId in authored),
+    steps: [...kept, ...added].sort(byLabel),
+    edges: plan.edges.filter(({ from, to }) =>
+      from.stepId in authored && to.stepId in authored && !disconnected.has(pair(from.stepId, to.stepId))),
   };
 }

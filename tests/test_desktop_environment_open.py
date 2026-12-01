@@ -17,6 +17,7 @@ from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+import psutil
 import pytest
 import uvicorn
 
@@ -28,13 +29,14 @@ from feedbax.desktop.release import AppPaths
 from feedbax.desktop.transport import DesktopTransport
 from feedbax.host import HostClient
 from feedbax.host.io import OWNER_ENV
+from feedbax.host.python import BYTECODE_DIRECTORY, python_argv
 from feedbax.project_environment import EnvironmentFailure, EnvironmentFault, UvProject, environment_root
 from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.environment_project import OPERATION, PACKAGE_SOURCE, analysis_step, environment_project
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
-from tests.test_run_project_runtime import _fake_uv, _interpreter, _uv_project
+from tests.test_run_project_runtime import _fake_uv, _install_package, _interpreter, _uv_project
 
 
 @pytest.fixture
@@ -244,9 +246,36 @@ def test_opening_streams_before_backend_ready_and_syncs_only_after_an_edit(tmp_p
         supervisor.close()
 
 
+@contextmanager
+def _project_backend(root: Path, *command: str):
+    """Run ``command`` as a desktop backend's parent, with its files in ``root``, once its worker gives a ticket."""
+    address = root / "backend.sock"
+    record = root / "backend.json"
+    with socket.socket() as listener, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as control:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        address.unlink(missing_ok=True)
+        control.bind(str(address))
+        control.listen()
+        BackendRecord(
+            port=listener.getsockname()[1], generation="fixture", session="fixture",
+            frontend=root, preferences=root / "preferences.json",
+            last_seen=root / "last-seen", folders=(),
+        ).write(record)
+        process = subprocess.Popen(
+            [*command, "--fd", str(listener.fileno()), "--control-fd", str(control.fileno()),
+             "--owner", str(os.getpid()), "--desktop-record", str(record)],
+            pass_fds=(listener.fileno(), control.fileno()), process_group=0,
+            env=os.environ | {"FEEDBAX_HOST_ROOT": str(root / "host"), "FEEDBAX_WEB_DATA": str(root / "web")},
+        )
+    try:
+        assert call_ticket(address, {}, timeout=HANG_SECONDS)["ticket"]
+        yield process
+    finally:
+        end_group(process)
+
+
 def test_project_backend_parent_starts_workers_without_importing_their_applications(studio_root):
-    address = studio_root / "backend.sock"
-    record = studio_root / "backend.json"
     code = """
 import runpy
 import sys
@@ -262,28 +291,63 @@ _Reload._start = start
 sys.argv.pop(0)
 runpy.run_module("feedbax.desktop.serve", run_name="__main__", alter_sys=True)
 """
-    with socket.socket() as listener, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as control:
-        listener.bind(("127.0.0.1", 0))
-        listener.listen()
-        control.bind(str(address))
-        control.listen()
-        BackendRecord(
-            port=listener.getsockname()[1], generation="fixture", session="fixture",
-            frontend=studio_root, preferences=studio_root / "preferences.json", folders=(),
-        ).write(record)
-        process = subprocess.Popen(
-            [sys.executable, "-B", "-c", code, "desktop.serve", "--fd", str(listener.fileno()),
-             "--control-fd", str(control.fileno()), "--owner", str(os.getpid()), "--desktop-record", str(record)],
-            pass_fds=(listener.fileno(), control.fileno()), process_group=0,
-            env=os.environ | {
-                "FEEDBAX_HOST_ROOT": str(studio_root / "host"),
-                "FEEDBAX_WEB_DATA": str(studio_root / "web"),
-            },
+    with _project_backend(studio_root, sys.executable, "-B", "-c", code, "desktop.serve"):
+        pass
+
+
+def test_a_backends_second_start_compiles_no_unchanged_module_and_runs_an_edited_ones_new_code(tmp_path, studio_root):
+    """Caught: opening an unchanged project compiles Feedbax, its package or the standard library from source again, or
+    runs a module's old code after a save of the same length and time."""
+    repository = tmp_path / "repository"
+    package = repository / PACKAGE_SOURCE
+    package.mkdir(parents=True)
+    ran, compiled = tmp_path / "ran", tmp_path / "compiled"
+    (package / "__init__.py").write_text(
+        "from pathlib import Path\nfrom .recorded_value import value\n"
+        f"with Path({str(ran)!r}).open('a') as ran: ran.write(value)\n"
+    )
+    edited = package / "recorded_value.py"
+    edited.write_text("value = '1'\n")
+    stamp = edited.stat()
+    interpreter = _interpreter(repository / ".venv", package.parent)
+    _install_package(repository)
+    (site,) = (repository / ".venv/lib").glob("python*/site-packages")
+    (site / "record_compiled.py").write_text(
+        "from importlib.machinery import SourceFileLoader\n"
+        "compile_source = SourceFileLoader.source_to_code\n"
+        "def source_to_code(self, data, path, *args, **kwargs):\n"
+        f"    with open({str(compiled)!r}, 'a') as compiled: compiled.write(f'{{path}}\\n')\n"
+        "    return compile_source(self, data, path, *args, **kwargs)\n"
+        "SourceFileLoader.source_to_code = source_to_code\n"
+    )
+    (site / "a_record_compiled.pth").write_text("import record_compiled\n")
+    (repository / ".venv" / BYTECODE_DIRECTORY).mkdir()
+
+    def start():
+        ran.unlink(missing_ok=True)
+        compiled.write_text("")
+        return _project_backend(studio_root, *python_argv(str(interpreter), "-I", "-m", "feedbax.desktop.serve"))
+
+    def compiled_sources():
+        """What was compiled outside installed packages, whose bytecode `uv sync` saves."""
+        return {path for path in map(Path, compiled.read_text().splitlines()) if "site-packages" not in path.parts}
+
+    def saving(backend):
+        return any(
+            child.status() != psutil.STATUS_ZOMBIE and any(Path(part).name == "bytecode.py" for part in child.cmdline())
+            for child in psutil.Process(backend.pid).children()
         )
-    try:
-        assert call_ticket(address, {}, timeout=HANG_SECONDS)["ticket"]
-    finally:
-        end_group(process)
+
+    with start() as backend:
+        wait_until(lambda: not saving(backend))
+        assert ran.read_text() == "1"
+        assert compiled_sources()
+
+    edited.write_text("value = '2'\n")
+    os.utime(edited, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    with start():
+        assert ran.read_text() == "2"
+        assert compiled_sources() <= {edited}
 
 
 def _serve_fixture(root: Path, uv: Path) -> None:

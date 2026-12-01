@@ -27,7 +27,7 @@ import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '@/compone
 import { SegmentedControl } from '@/components/ui/SegmentedControl';
 import { Slider } from '@/components/ui/Slider';
 import { Select, type Option } from '@/components/ui/Select';
-import { StatusMark, type StatusMarkStatus } from '@/components/ui/StatusMark';
+import { SeenStatusMark, StatusMark, UnreadStatus, type SeenRun, type StatusMarkStatus } from '@/components/ui/StatusMark';
 import { Table, TableCell, TableFieldCell, TableHeaderCell, TableHeaderRow, TableRow } from '@/components/ui/Table';
 import { ValueField } from '@/components/values/ValueField';
 import { rawField } from '@/components/values/adapters/raw';
@@ -59,6 +59,11 @@ const statuses: [StatusMarkStatus, string][] = [
   ['not_run', 'Not run'], ['starting', 'Starting'], ['stopping', 'Stopping'], ['collecting', 'Downloading'],
   ['awaiting_authorization', 'Needs approval'], ['blocked', 'Blocked'], ['stopped', 'Stopped'],
   ['interrupted', 'Interrupted'], ['corrupt', 'Damaged'],
+];
+
+const seenStatuses: [SeenRun['status'], string][] = [
+  ['succeeded', 'Done'], ['stale', 'Out of date'], ['failed', 'Failed'], ['stopped', 'Stopped'],
+  ['interrupted', 'Interrupted'], ['corrupt', 'Damaged'], ['not_run', 'Not run'], ['not_chosen', 'Not chosen'],
 ];
 
 type Outline = { id: string; name: string; kind: 'composite' | 'component' | 'attachment'; status?: StatusMarkStatus; children?: Outline[] };
@@ -586,6 +591,16 @@ export function Gallery() {
           </div>
         </Group>
 
+        <Group name="Last-seen status">
+          <div className="flex items-end gap-4 text-sm">
+            <span className="grid justify-items-center gap-1"><UnreadStatus /><span className="size-4" />Unread</span>
+            {seenStatuses.map(([status, label]) => (
+              <span key={status} className="grid justify-items-center gap-1">
+                <SeenStatusMark status={status} /><StatusMark status={status} />{label}
+              </span>
+            ))}
+          </div>
+        </Group>
 
         <Group name="Table">
           <TableDemo />

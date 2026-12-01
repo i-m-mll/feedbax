@@ -511,6 +511,17 @@ export interface StudioPlanStructure {
   window_map: StudioPlanMap;
 }
 
+export interface StudioSeenRun {
+  key: StudioSavedTrainKey;
+  status: "succeeded" | "stale" | "failed" | "stopped" | "interrupted" | "corrupt" | "not_run" | "not_chosen";
+}
+
+export interface StudioLastSeen {
+  seen_at: string;
+  structure: StudioPlanStructure;
+  runs: StudioSeenRun[];
+}
+
 export interface StudioPlanTrainRow {
   key: StudioSavedTrainKey;
   name: string;
@@ -8156,6 +8167,25 @@ export const StudioPlanStructureSchema: z.ZodType<StudioPlanStructure> = z.lazy(
     })
     .strict()
 ) as unknown as z.ZodType<StudioPlanStructure>;
+
+export const StudioSeenRunSchema: z.ZodType<StudioSeenRun> = z.lazy(() =>
+  z
+    .object({
+      "key": StudioSavedTrainKeySchema,
+      "status": z.union([z.literal("succeeded"), z.literal("stale"), z.literal("failed"), z.literal("stopped"), z.literal("interrupted"), z.literal("corrupt"), z.literal("not_run"), z.literal("not_chosen")]),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioSeenRun>;
+
+export const StudioLastSeenSchema: z.ZodType<StudioLastSeen> = z.lazy(() =>
+  z
+    .object({
+      "seen_at": z.string().datetime({ offset: true }),
+      "structure": StudioPlanStructureSchema,
+      "runs": z.array(StudioSeenRunSchema),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioLastSeen>;
 
 export const StudioPlanTrainRowSchema: z.ZodType<StudioPlanTrainRow> = z.lazy(() =>
   z
@@ -17782,6 +17812,8 @@ export const contractSchemas = {
   StudioMachineQuote: StudioMachineQuoteSchema,
   StudioMachineQuoteRow: StudioMachineQuoteRowSchema,
   StudioPlanStructure: StudioPlanStructureSchema,
+  StudioSeenRun: StudioSeenRunSchema,
+  StudioLastSeen: StudioLastSeenSchema,
   StudioPlanTrainRow: StudioPlanTrainRowSchema,
   StudioSavedTrainRuns: StudioSavedTrainRunsSchema,
   StudioPlanRequestAddress: StudioPlanRequestAddressSchema,
@@ -18013,6 +18045,8 @@ export interface ContractTypeMap {
   StudioMachineQuote: StudioMachineQuote;
   StudioMachineQuoteRow: StudioMachineQuoteRow;
   StudioPlanStructure: StudioPlanStructure;
+  StudioSeenRun: StudioSeenRun;
+  StudioLastSeen: StudioLastSeen;
   StudioPlanTrainRow: StudioPlanTrainRow;
   StudioSavedTrainRuns: StudioSavedTrainRuns;
   StudioPlanRequestAddress: StudioPlanRequestAddress;

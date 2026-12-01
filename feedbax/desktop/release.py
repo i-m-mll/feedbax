@@ -102,6 +102,10 @@ class AppPaths:
         return self.cache / "logs"
 
     @property
+    def last_seen(self) -> Path:
+        return self.cache / "last-seen"
+
+    @property
     def host(self) -> Path:
         return self.state / "host"
 

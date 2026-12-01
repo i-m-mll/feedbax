@@ -6,7 +6,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Annotated, Literal
 from uuid import UUID
 
-from pydantic import ConfigDict, Field, FiniteFloat, JsonValue, model_validator
+from pydantic import AwareDatetime, ConfigDict, Field, FiniteFloat, JsonValue, model_validator
 
 from feedbax.contracts.artifact_custody import StoreTransferProgress
 from feedbax.contracts.base import StrictModel
@@ -36,6 +36,10 @@ Token = Annotated[str, Field(min_length=1, max_length=128)]
 _DigestPattern = r"^[a-f0-9]{64}$"
 StopMode = Literal["checkpoint", "force"]
 JobAction = Literal["checkpoint", "force", "resume"]
+type SeenStatus = Literal[
+    "succeeded", "stale", "failed", "stopped", "interrupted", "corrupt", "not_run", "not_chosen",
+]
+"""The status of a run at rest, which a reopened project may show as last seen."""
 type RunAction = Literal["submit", "live", "settled", "cannot"]
 
 
@@ -650,6 +654,19 @@ class StudioPlanStructure(StrictModel):
     revision: str
     rows: list[StudioPlanTrainRow]
     window_map: StudioPlanMap
+
+
+class StudioSeenRun(StrictModel):
+    key: StudioSavedTrainKey
+    status: SeenStatus
+
+
+class StudioLastSeen(StrictModel):
+    """What a project window on this computer last drew: a revision's structure, and each run at rest's status."""
+
+    seen_at: AwareDatetime
+    structure: StudioPlanStructure
+    runs: list[StudioSeenRun]
 
 
 class StudioSavedTrainRuns(StrictModel):

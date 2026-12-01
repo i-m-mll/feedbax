@@ -49,8 +49,9 @@ STUDIO_SOURCE = "web"
 SCRATCH = ROOT / ".desktop-build"
 TARGET = "aarch64-apple-darwin"
 MINIMUM_MACOS = "14.0"
-PYTHON_VERSION = "3.12.9"
-PYTHON = "Resources/python/bin/python3.12"
+PYTHON_VERSION = (ROOT / ".python-version").read_text().strip()
+PYTHON_MINOR_VERSION = PYTHON_VERSION.rpartition(".")[0]
+PYTHON = f"Resources/python/bin/python{PYTHON_MINOR_VERSION}"
 PYTHON_ARCHIVE = f"cpython-{PYTHON_VERSION}+20250311-{TARGET}-install_only.tar.gz"
 PYTHON_URL = f"https://github.com/astral-sh/python-build-standalone/releases/download/20250311/{PYTHON_ARCHIVE}"
 PYTHON_SHA256 = "652e90aeaef68e9c726f883a4c160bbbff205403de68ab2c56fced267c9a652d"
@@ -194,16 +195,17 @@ def build_native(timeout: int) -> None:
 def _locked_wheels(path: Path) -> dict[str, dict]:
     platform_version = tuple(map(int, MINIMUM_MACOS.split(".")))
     platforms = list(mac_platforms(platform_version, "arm64"))
+    python = tuple(map(int, PYTHON_MINOR_VERSION.split(".")))
     supported = [
-        *cpython_tags((3, 12), platforms=platforms),
-        *compatible_tags((3, 12), interpreter="cp312", platforms=platforms),
+        *cpython_tags(python, platforms=platforms),
+        *compatible_tags(python, interpreter="cp{}{}".format(*python), platforms=platforms),
     ]
     preference = {tag: index for index, tag in enumerate(supported)}
     marker_env = {
         "implementation_name": "cpython", "implementation_version": PYTHON_VERSION,
         "os_name": "posix", "platform_machine": "arm64", "platform_python_implementation": "CPython",
         "platform_release": "23.0.0", "platform_system": "Darwin", "platform_version": "",
-        "python_full_version": PYTHON_VERSION, "python_version": "3.12", "sys_platform": "darwin",
+        "python_full_version": PYTHON_VERSION, "python_version": PYTHON_MINOR_VERSION, "sys_platform": "darwin",
     }
     result = {}
     for package in tomllib.loads(path.read_text())["packages"]:

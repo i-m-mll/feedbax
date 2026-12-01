@@ -51,9 +51,10 @@ test('authors a Model with the pointer and trains it @round', async ({ page, req
   const runsPath = projectPath + '/train-runs';
   const saved = () => readSaved(request, projectPath);
   const savedModel = async () => payloadOf(await saved(), 'model', modelDocumentSchemaId);
-  /** The value the Runs view's Train field `id` holds at the saved revision. */
+  /** The value the Runs view's Train field `id` holds at the saved revision, or none if an edit saves during the read. */
   const trainField = async (id: string) => {
     const response = await request.post(projectPath + '/authoring/train/train', { data: { revision: (await saved()).revision } });
+    if (response.status() === 409) return undefined;
     expect(response.ok(), await response.text()).toBe(true);
     return (await response.json() as StudioTrainAuthoring).fields.find((field) => field.id === id)?.value;
   };

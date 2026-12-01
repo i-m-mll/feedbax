@@ -6,7 +6,6 @@ from base64 import b64encode
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from hashlib import sha256
 from html import escape
 import json
 import re
@@ -16,48 +15,84 @@ from markdown_it import MarkdownIt
 from feedbax.contracts.figure_document import PlotlyFigureProduct
 from feedbax.contracts.report_document import ReportDocument, ReportTable, ReportText
 from feedbax.contracts.request_refs import ContentRef
+from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.table_document import TableContent
 
 
 REPORT_HTML_NAME = "report.html"
 PLOTLY_SCRIPT_NAME = "plotly.min.js"
+# The height Plotly gives a figure that states none.
+_DEFAULT_FIGURE_HEIGHT = 450
 _DRAW_FIGURES = """
 <script>
   const sources = JSON.parse(document.getElementById("report-figure-sources").textContent);
+  const undrawn = new Set(document.querySelectorAll("[data-report-source]"));
+  const loads = new Map();
   const loaded = new Map();
-  for (const target of document.querySelectorAll("[data-report-source]")) {
-    const source = sources[Number(target.dataset.reportSource)];
-    if (!loaded.has(source)) {
-      loaded.set(source, fetch(source).then(response => {
+  const sourceOf = target => sources[Number(target.dataset.reportSource)];
+  function load(source) {
+    if (!loads.has(source)) {
+      loads.set(source, fetch(source).then(async response => {
         if (!response.ok) throw new Error("Figure returned HTTP " + response.status);
-        return response.json();
+        loaded.set(source, await response.text());
       }));
     }
-    loaded.get(source).then(spec => {
-      const figure = structuredClone(spec);
-      if (!Array.isArray(figure.data)) throw new Error("Saved figure has no Plotly data.");
-      return Plotly.newPlot(target, figure);
-    }).catch(error => {
-      target.setAttribute("role", "alert");
-      target.textContent = "Could not load the saved figure.";
-      console.error(error);
-    });
+    return loads.get(source);
   }
+  function failed(target, error) {
+    target.setAttribute("role", "alert");
+    target.textContent = "Could not load the saved figure.";
+    console.error(error);
+  }
+  function plot(target) {
+    if (!undrawn.delete(target)) return;
+    const figure = JSON.parse(loaded.get(sourceOf(target)));
+    if (!Array.isArray(figure.data)) throw new Error("Saved figure has no Plotly data.");
+    return Plotly.newPlot(target, figure);
+  }
+  const draw = target => load(sourceOf(target)).then(() => plot(target)).catch(error => failed(target, error));
+  let first = true;
+  const observer = new IntersectionObserver(async entries => {
+    const opening = first;
+    first = false;
+    const shown = entries.filter(entry => entry.isIntersecting).map(entry => entry.target);
+    shown.forEach(target => observer.unobserve(target));
+    await Promise.all(shown.map(draw));
+    // Printing cannot wait for a fetch. A load that fails is reported on its figure when that is drawn.
+    if (opening) for (const source of sources) await load(source).catch(() => {});
+  });
+  undrawn.forEach(target => observer.observe(target));
+  addEventListener("beforeprint", () => {
+    for (const target of undrawn) {
+      if (!loaded.has(sourceOf(target))) continue;
+      observer.unobserve(target);
+      try {
+        plot(target);
+      } catch (error) {
+        failed(target, error);
+      }
+    }
+  });
 </script>
 """.strip()
-_DRAW_SCRIPT = _DRAW_FIGURES.removeprefix("<script>").removesuffix("</script>")
+
+# The digest of every script above that a saved Report may hold. Append a changed script's digest and keep the others:
+# a Report keeps the script it was saved with, and the policy blocks any script not listed here.
+_DRAW_SCRIPTS = (
+    "TCwTcopqEys0e+BMjBIqpsgu7PZ+SiMXwqXBHhBh+0Y=",
+    "7DBcnaRW75UZJojtsdW1UewPftJTFI34wqSdB33G7xE=",
+)
 
 
 def _integrity(digest: str) -> str:
     return "sha256-" + b64encode(bytes.fromhex(digest)).decode("ascii")
 
 
-_DRAW_SCRIPT_INTEGRITY = _integrity(sha256(_DRAW_SCRIPT.encode()).hexdigest())
-
-
 def report_content_security_policy(plotly_script_sha256: str | None) -> str:
-    scripts = "'none'" if plotly_script_sha256 is None else (
-        f"'{_DRAW_SCRIPT_INTEGRITY}' '{_integrity(plotly_script_sha256)}'"
+    scripts = "'none'" if plotly_script_sha256 is None else " ".join(
+        f"'{digest}'" for digest in (
+            *(f"sha256-{script}" for script in _DRAW_SCRIPTS), _integrity(plotly_script_sha256),
+        )
     )
     return (
         f"default-src 'none'; script-src {scripts}; connect-src 'self'; "
@@ -75,6 +110,12 @@ class ReportRender:
     html: str
     markdown: str
     figures: dict[str, ContentRef]
+
+
+def figure_height(figure: bytes) -> float:
+    """The height in pixels at which Plotly draws a saved figure."""
+    height = strict_json_loads(figure).get("layout", {}).get("height")
+    return height if isinstance(height, int | float) else _DEFAULT_FIGURE_HEIGHT
 
 
 def _literal_markdown(value: str) -> str:
@@ -122,9 +163,10 @@ def _table_markdown(table: TableContent) -> str:
 
 def render(
     document: ReportDocument, figures: Mapping[str, PlotlyFigureProduct],
-    tables: Mapping[str, TableContent] = MappingProxyType({}), *, plotly_script_sha256: str | None,
+    tables: Mapping[str, TableContent] = MappingProxyType({}), *,
+    figure_heights: Mapping[str, float], plotly_script_sha256: str | None,
 ) -> ReportRender:
-    """Render using exact figure references and already formatted table contents."""
+    """Render using exact figure references, the height to keep for each, and already formatted table contents."""
     roles = [role for role, kind in document.product_roles.items() if kind == "figure"]
     table_roles = [role for role, kind in document.product_roles.items() if kind == "table"]
     if missing := [role for role in table_roles if role not in tables]:
@@ -187,7 +229,7 @@ def render(
         html.extend(
             [
                 f'<figure id="{anchor}">',
-                f'<div data-report-source="{source}"></div>',
+                f'<div data-report-source="{source}" style="min-height:{figure_heights[block.figure]}px"></div>',
                 f"<figcaption>{escape(caption)}</figcaption>",
             ]
         )

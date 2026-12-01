@@ -48,6 +48,7 @@ class BackendRecord(StrictModel):
     session: str
     frontend: Path
     preferences: Path
+    last_seen: Path
     folders: tuple[OpenedFolder, ...]
 
     @classmethod
@@ -187,7 +188,7 @@ class Backends:
             record = BackendRecord(
                 port=endpoint.port, generation=endpoint.generation, session=secrets.token_urlsafe(32),
                 frontend=self._frontend, preferences=self._paths.settings / "studio.json",
-                folders=(),
+                last_seen=self._paths.last_seen, folders=(),
             )
             record.write(record_path)
 

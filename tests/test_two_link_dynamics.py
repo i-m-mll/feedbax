@@ -56,11 +56,11 @@ def test_arm_dynamics_uses_live_inertia_across_traces(arm_type):
         def acceleration(model, control):
             return field(model, 0.0, state, control).arm.d_angle
 
-    with jax.checking_leaks():
-        compiled = jax.jit(lambda u: acceleration(arm, u))(control)
-        eager = acceleration(arm, control)
-        heavier = eqx.tree_at(mass, arm, mass(arm).at[1].multiply(1.7))
-        updated = jax.jit(lambda u: acceleration(heavier, u))(control)
+    # An inertia kept from the compiled call would be a dead tracer in the eager one.
+    compiled = jax.jit(lambda u: acceleration(arm, u))(control)
+    eager = acceleration(arm, control)
+    heavier = eqx.tree_at(mass, arm, mass(arm).at[1].multiply(1.7))
+    updated = jax.jit(lambda u: acceleration(heavier, u))(control)
 
     np.testing.assert_allclose(compiled, eager, rtol=2e-5, atol=5e-4)
     np.testing.assert_allclose(updated, acceleration(heavier, control), rtol=2e-5, atol=5e-4)

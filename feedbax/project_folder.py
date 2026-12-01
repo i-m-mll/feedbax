@@ -9,7 +9,7 @@ from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import fcntl
-from functools import lru_cache, partial
+from functools import cached_property, lru_cache, partial
 import os
 from os.path import lexists
 from pathlib import Path
@@ -641,7 +641,7 @@ def compile_saved_project(
     operations: OperationRegistry | None = None, components: ComponentRegistry | None = None,
     functions: FunctionRegistry | None = None, python_tasks: PythonTaskRegistry | None = None,
     figure_templates: FigureTemplateRegistry | None = None,
-    source_runs: Iterable[RunKey] = (), memo: SavedPlanMemo | None = None,
+    source_runs: Iterable[RunKey] | None = (), memo: SavedPlanMemo | None = None,
     training_methods: TrainingMethodRegistry | None = None,
     synthesis_methods: SynthesisMethodRegistry | None = None,
     packages: PackageAvailability | None = None,
@@ -649,15 +649,15 @@ def compile_saved_project(
 ) -> SettledProjectPlan:
     """Compile exact authored bytes and reuse them only with matching input authority.
 
-    With ``packages``, each declaration of an unavailable package is reported once for the project. Unless
-    ``publish_models``, nothing is written; a later read that reuses the compile publishes its Loaded Models.
+    Without ``source_runs``, the plan's definitions are left for ``RevisionPlan`` to read. With ``packages``, each
+    declaration of an unavailable package is reported once for the project. Unless ``publish_models``, nothing is written; a later read that reuses the compile publishes its Loaded Models.
     """
     readers = replace(
         readers, terminal_train=terminal_train_reader(store),
         imported_model=portable_model_reader(text.root, store, components or _builtin_model_registry(), publish=publish_models),
     )
     semantic_root = project_semantic_root(text.project)
-    source_runs = frozenset(source_runs)
+    wanted = None if source_runs is None else frozenset(source_runs)
     stamp = (
         project_id, text.revision, semantic_root, text.root, store,
         compiler_authority(
@@ -676,7 +676,7 @@ def compile_saved_project(
             settled = replace(previous.plan, readers=readers)
         else:
             plan = compile_project(
-                text.project, source_runs=() if reusable else source_runs, memo=memo, retain_definitions=reusable,
+                text.project, source_runs=() if reusable else wanted or (), memo=memo, retain_definitions=reusable,
                 operations=operations, components=components, functions=functions, python_tasks=python_tasks,
                 figure_templates=figure_templates, training_methods=training_methods, synthesis_methods=synthesis_methods,
                 readers=observed,
@@ -690,8 +690,8 @@ def compile_saved_project(
                 memo.saved.move_to_end(stamp)
                 if len(memo.saved) > _SAVED_PLAN_CACHE_SIZE:
                     memo.saved.popitem(last=False)
-        if reusable:
-            settled = replace(settled, plan=settled.plan.with_definitions(source_runs))
+        if reusable and wanted is not None:
+            settled = replace(settled, plan=settled.plan.with_definitions(wanted))
     if packages is not None:
         settled = replace(settled, plan=package_problems(settled.plan, packages, text.root))
     return settled
@@ -1467,7 +1467,7 @@ class ProjectFolder:
         ])
 
     def read_plan(
-        self, project_id: str, *, revision: str | None, source_runs: Iterable[RunKey] = (),
+        self, project_id: str, *, revision: str | None, source_runs: Iterable[RunKey] | None = (),
         declaration: str | None = None, publish_models: bool = True,
     ) -> SettledProjectPlan:
         """Compile the acknowledged folder snapshot and resolve its Store subjects."""
@@ -1491,7 +1491,7 @@ class ProjectFolder:
         return text
 
     def _compile(
-        self, location: ProjectFolderLocation, text: TextProject, source_runs: Iterable[RunKey] = (),
+        self, location: ProjectFolderLocation, text: TextProject, source_runs: Iterable[RunKey] | None = (),
         *, publish_models: bool = True,
     ) -> SettledProjectPlan:
         project_id = location.project_id
@@ -1510,6 +1510,9 @@ class ProjectFolder:
         return BaseReaders(
             figure_external=TextProjectExternalInputs(text, authority=self.root).read, stored_regions=self._stored_regions,
         )
+
+    def revision_plan(self, project_id: str, revision: str) -> RevisionPlan:
+        return RevisionPlan(self, project_id, revision)
 
     @contextmanager
     def admission_plan(self, project_id: str) -> Iterator[SettledProjectPlan]:
@@ -2204,3 +2207,25 @@ class ProjectFolder:
                 folder.write(path, replacement, mode=mode, before_publish=guard)
                 text = self._load(root)
             return self._snapshot(folder.location, text)
+
+
+class RevisionPlan:
+    """One request's reads of a saved revision's plan.
+
+    The first read checks the revision and the inputs the plan was compiled from. Later reads add only the definitions
+    they name, so a request that needs several sees one plan. What it writes is checked against the folder again.
+    """
+
+    def __init__(self, folders: ProjectFolder, project_id: str, revision: str) -> None:
+        self.folders = folders
+        self.project_id = project_id
+        self.revision = revision
+
+    @cached_property
+    def _settled(self) -> SettledProjectPlan:
+        return self.folders.read_plan(self.project_id, revision=self.revision, source_runs=None)
+
+    def read(self, source_runs: Iterable[RunKey] = ()) -> SettledProjectPlan:
+        settled = self._settled
+        with self.folders.plan_memo(settled.project_id).lock:  # Reading definitions adds to the compile they came from.
+            return replace(settled, plan=settled.plan.with_definitions(source_runs))

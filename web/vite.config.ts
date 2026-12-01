@@ -54,7 +54,7 @@ function desktopResources(): Plugin {
         source: Buffer.concat([
           Buffer.from('const module = { exports: {} };\n'),
           readFileSync(path.join(plotly, 'plotly.min.js')),
-          Buffer.from('\nexport const { newPlot, purge } = module.exports;\n'),
+          Buffer.from('\nexport const { newPlot, purge, restyle } = module.exports;\n'),
         ]),
       });
       for (const output of Object.values(bundle)) {

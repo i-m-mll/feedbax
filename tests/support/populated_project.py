@@ -118,7 +118,7 @@ def _clone(source: Path, target: Path) -> None:
 def _kept(steps: int) -> Path:
     """The run project of `steps` steps, run now unless it was run before from the same source."""
     identity = sha256(host_source()["sha256"].encode())
-    for path in (Path(__file__), _REPOSITORY / "uv.lock"):
+    for path in (Path(__file__), _REPOSITORY / "uv.lock", _REPOSITORY / ".python-version"):
         identity.update(path.read_bytes())
     identity.update(populated_project(steps).model_dump_json().encode())
     root = _REPOSITORY / ".cache" / "populated-project" / str(steps)

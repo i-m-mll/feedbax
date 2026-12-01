@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, closing, suppress
 from importlib.util import find_spec
 import os
 from pathlib import Path
+import selectors
 import signal
 import socket
 import subprocess
@@ -21,14 +22,16 @@ from typing import TYPE_CHECKING
 
 from feedbax.backends import stop_process
 
-from feedbax.host.platform import end_with
-from feedbax.host.python import same_python_argv
+from feedbax.host.platform import ProcessExit, end_with
+from feedbax.host.python import same_python_argv, save_bytecode
 from feedbax.plugins.bootstrap import installed_packages
 from feedbax.project_environment import editable_source
 from feedbax.web.launcher import BrowserBackendRecord, LAUNCHER_VARIABLE, LauncherChannel
 from feedbax.web.origin import StudioOrigin, frontend_origins
+from feedbax.web.source_changes import source_changes
 
 if TYPE_CHECKING:
+    from _typeshed import FileDescriptorLike
     from starlette.types import ASGIApp
 
 
@@ -38,6 +41,9 @@ FRONTEND_VARIABLE = "FEEDBAX_STUDIO_FRONTEND_PORT"
 RULES_VARIABLE = "FEEDBAX_STUDIO_RULES"
 BROWSER_RECORD_VARIABLE = "FEEDBAX_STUDIO_BROWSER_RECORD"
 STUDIO_APP = "feedbax.web.serve:studio_app"
+
+_SETTLE_SECONDS = 0.25
+"""How long a save of several files, or the bytecode a new worker writes, has to finish before the files are compared."""
 
 
 def end_with_owner() -> None:
@@ -110,6 +116,13 @@ def _serve_worker(factory: str, listeners: list[socket.socket]) -> None:
         raise SystemExit(3)
 
 
+def _any_ready(descriptors: Sequence[FileDescriptorLike], timeout: float | None = None) -> bool:
+    with selectors.DefaultSelector() as selector:
+        for descriptor in descriptors:
+            selector.register(descriptor, selectors.EVENT_READ)
+        return bool(selector.select(timeout))
+
+
 class _Reload:
     """Keep the listeners while restarting a worker when an editable package changes."""
 
@@ -117,6 +130,7 @@ class _Reload:
         self.factory = factory
         self.fds = tuple(listener.fileno() for listener in listeners)
         self.watched = watched
+        self._saving: subprocess.Popen | None = None
 
     def _sources(self) -> dict[Path, tuple[int, int]]:
         sources = {}
@@ -133,33 +147,64 @@ class _Reload:
             pass_fds=self.fds,
         )
 
+    def _save_bytecode(self) -> None:
+        """Save what the starting worker may compile, so that the next one loads it. Nothing waits for this."""
+        self._stop_saving()
+        self._saving = save_bytecode(Path(__file__).parents[1], *self.watched)
+
+    def _stop_saving(self) -> None:
+        if self._saving is not None:
+            stop_process(self._saving)
+
+    def _changed(
+        self, process: subprocess.Popen, stopped: int, known: dict[Path, tuple[int, int]],
+    ) -> dict[Path, tuple[int, int]] | None:
+        """Wait for sources that differ from ``known``; none once the worker exits or this process is told to stop."""
+        try:
+            exit_ = ProcessExit(process.pid)
+        except ProcessLookupError:
+            return None
+        with closing(exit_):
+            while not _any_ready([stopped, exit_], _SETTLE_SECONDS):
+                with source_changes(self.watched) as changes:
+                    sources = self._sources()
+                    if sources != known:
+                        return sources
+                    _any_ready([stopped, exit_, changes])
+            return None
+
     def run(self) -> None:
         stopping = Event()
+        stopped, stop_writer = os.pipe()
 
         def stop(_signum, _frame) -> None:
             stopping.set()
+            os.write(stop_writer, b"\0")
 
         handlers = {signum: signal.signal(signum, stop) for signum in (signal.SIGINT, signal.SIGTERM)}
         try:
-            started_with = self._sources()
+            known = self._sources()
             process = self._start()
             try:
-                while not stopping.wait(0.25):
-                    if (code := process.poll()) is not None:
-                        break
-                    sources = self._sources()
-                    if sources != started_with:
-                        started_with = sources
-                        stop_process(process)
-                        if not stopping.is_set():
-                            process = self._start()
-                else:
+                self._save_bytecode()
+                while (sources := self._changed(process, stopped, known)) is not None:
+                    known = sources
+                    stop_process(process)
+                    if stopping.is_set():
+                        return
+                    process = self._start()
+                    self._save_bytecode()
+                if stopping.is_set():
                     return
+                code = process.wait()
             finally:
                 stop_process(process)
+                self._stop_saving()
         finally:
             for signum, handler in handlers.items():
                 signal.signal(signum, handler)
+            os.close(stopped)
+            os.close(stop_writer)
         if not stopping.is_set():
             if code < 0:
                 if -code != signal.SIGKILL:

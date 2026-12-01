@@ -1,17 +1,11 @@
 import {
-  StepReferenceSchema, type InputBinding, type JsonValue, type ProjectValueEdit, type StepReference,
+  type InputBinding, type JsonValue, type ProjectValueEdit, type StepReference,
   type SelectedAxisValue, type SelectedAxisValueProblem, type Step, type StepKind, type StudioProjectWindowMapProblem,
   type StudioSavedTrainKey, type SubsetTerms, type TextSpan,
 } from '@/generated/studioContracts';
 import { authoredPointer } from './authoredEdits';
+import { stepSelections } from './authoredInputs';
 import { savedRunId, storedClauses } from './projectWindowPlan';
-
-/** The step selections an input binds: one reference is a list of one; a binding of anything else has none. */
-export function stepSelections(binding: InputBinding | null | undefined): StepReference[] | undefined {
-  if (Array.isArray(binding)) return binding;
-  const reference = StepReferenceSchema.safeParse(binding);
-  return reference.success ? [reference.data] : undefined;
-}
 
 export type SelectionChange =
   | { kind: 'add'; reference: StepReference }

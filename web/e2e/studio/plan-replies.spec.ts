@@ -3,6 +3,7 @@ import { expect, test } from './fixtures/studio';
 import { mapCard, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { reveal } from './fixtures/controls';
 import { hold, holdPlan } from './fixtures/heldRequest';
+import { palette } from './fixtures/studioKeyboard';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -100,4 +101,61 @@ test('a clicked step shows its authored fields while the plan is read', async ({
   plan.release();
   await expect(inspector.locator('[aria-busy="true"]')).toHaveCount(0);
   await expect(inspector.getByRole('textbox', { name: 'Seed', exact: true })).toHaveValue('0');
+});
+
+// Catches: a reopened project with no runs until its plan is read, or whose map, step list or marks move as the plan
+// arrives, on full or compact cards; a command that acts on a status nobody checked; and a last-seen mark left once its run's status is read or cannot be.
+test('a reopened project shows the runs it last had, and acts on none until they are checked', async ({ page, studio }) => {
+  const { project, projectPath } = await populated(studio.home, 'plan-replies-reopened');
+  await runProjectFixture(module, 'results', studio.home, 'plan-replies-reopened', '5');
+  await page.goto(`/?project=${encodeURIComponent(project)}`);
+  await mapStep(page, 'evaluate-0').click();
+  const seen = page.locator('[data-status-seen]');
+  const checked = mapCard(page, 'evaluate-0').locator('[data-status-mark="succeeded"]');
+  await expect(checked.first()).toBeVisible();
+  await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), `feedbax.studio.last-seen.${project}`)).not.toBeNull();
+  const marks = await checked.count();
+  const steps = page.getByRole('navigation', { name: 'Steps', exact: true });
+  if (!await steps.isVisible()) await palette(page, 'showSteps', 'Show Steps');
+  const boxes = () => page.locator(['[data-map-card]', 'nav [role="treeitem"]', ...['[data-map-card]', 'nav'].flatMap((place) =>
+    [`${place} [data-status-mark]`, `${place} [data-status-seen]`])].join(', '))
+    .evaluateAll((elements) => elements.map((element) => {
+      const { x, y, width, height } = element.getBoundingClientRect();
+      return [x, y, width, height].map(Math.round);
+    }));
+
+  const plan = await holdPlan(page, projectPath);
+  await page.reload();
+  await plan.sent;
+  await expect(mapCard(page, 'evaluate-0').locator('[data-status-seen="succeeded"]')).toHaveCount(marks);
+  await expect(page.locator('[data-map-card] [data-status-mark]')).toHaveCount(0);
+  const run = page.getByRole('button', { name: 'Run', exact: true }).first();
+  await expect(run).toBeDisabled();
+  const before = await boxes();
+  plan.release();
+  await expect(checked).toHaveCount(marks);
+  await expect(seen).toHaveCount(0);
+  expect(await boxes()).toEqual(before);
+
+  await page.setViewportSize({ width: 900, height: 700 });
+  const compact = page.locator('[data-map-density="compact"]');
+  await expect(compact.first()).toBeVisible();
+  const opening = await holdPlan(page, projectPath);
+  await page.reload();
+  await opening.sent;
+  await expect(compact.locator('[data-status-seen]')).toHaveCount(await compact.count());
+  await expect(steps.locator('[data-status-seen]')).toHaveCount(await steps.getByRole('treeitem').count());
+  const compactBefore = await boxes();
+  opening.release();
+  await expect(compact.locator('[data-status-mark]').first()).toBeVisible();
+  await expect(seen).toHaveCount(0);
+  expect(await boxes()).toEqual(compactBefore);
+
+  await page.route((url) => url.pathname === `${projectPath}/train-runs`, (route) =>
+    route.fulfill({ status: 422, json: { detail: 'unread' } }));
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Problems 1', exact: true })).toBeVisible();
+  await expect(mapCard(page, 'evaluate-0').locator('[data-status-unread]').first()).toBeVisible();
+  await expect(seen).toHaveCount(0);
+  await expect(run).toBeDisabled();
 });

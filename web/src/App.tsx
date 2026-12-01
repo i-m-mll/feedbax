@@ -1,11 +1,12 @@
 import { lazy, Suspense, useLayoutEffect } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { usePrefetchQuery, useQuery } from '@tanstack/react-query';
 import { openProjectFolder } from '@/api/projectFolders';
 import { shownError } from '@/api/shownErrors';
 import { StudioJobsProvider } from '@/hooks/useStudioJobs';
 import { StudioActivityPane } from '@/components/activity/StudioActivity';
 import { studioName } from '@/components/activity/studioVocabulary';
 import { Button } from '@/components/ui/Button';
+import { lastSeenQuery } from '@/features/projectFolder/lastSeen';
 import { ProjectlessWindow, ProjectWindowPalette } from '@/features/projectWindow/ProjectWindow';
 import { StartPage } from '@/features/projectWindow/StartPage';
 import { StudioName } from '@/help/StudioName';
@@ -13,6 +14,7 @@ import { StudioName } from '@/help/StudioName';
 const StudioProjectWorkspace = lazy(() => import('@/features/projectFolder/SavedTrainWorkspace'));
 
 function ProjectEntry({ requestedId }: { requestedId: string }) {
+  usePrefetchQuery(lastSeenQuery(requestedId));
   const project = useQuery({
     queryKey: ['studio-entry-project', requestedId],
     queryFn: () => openProjectFolder(requestedId),

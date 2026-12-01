@@ -2,7 +2,7 @@ import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "reac
 import { LoaderCircle } from "lucide-react";
 import { appTip } from "@window-shell/browser/tooltip";
 import type { RuleChoice } from "@/features/projectWindow/elementSelection";
-import { RegionSkeleton, StudioRegion, StudioRegionBoundary, useRegionPending, type StudioRegionState } from "@/components/activity/StudioRegion";
+import { RegionSkeleton, StudioRegion, StudioRegionBoundary, useRegionPending, type RegionPending, type StudioRegionState } from "@/components/activity/StudioRegion";
 import { StudioRunStatus } from "@/components/activity/StudioRunStatus";
 import {
   studioAccessibleName, studioChangeDetail, studioCountOf, studioEnvironmentNotice, studioMentionReason, studioName, studioPlaceName, studioProblemName,
@@ -11,7 +11,7 @@ import {
 import { StatusMark } from "@/components/ui/StatusMark";
 import { StepKindMark } from "./StepKindMark";
 import { commandAttributes, type StudioCommand, type StudioCommandId } from "@/features/projectWindow/studioCommands";
-import type { PlanRunView, PlanStepView, PlanView } from "@/features/pipeline/planView";
+import { sharedSeen, type PlanRunView, type PlanStepView, type PlanView } from "@/features/pipeline/planView";
 import { MentionRow } from "@/features/projectWindow/StudioProblems";
 import type { StudioProjectWindowMapProblem } from "@/generated/studioContracts";
 import {
@@ -37,8 +37,8 @@ import { StudioName } from '@/help/StudioName';
 interface StudioRunsProps extends RunSelectionProps {
   plan: PlanView;
   region: StudioRegionState;
-  /** The runs shown are of an earlier revision while the shown revision's plan is read. */
-  pending?: boolean;
+  /** The shown revision's plan is being read. */
+  pending?: RegionPending;
   pivotActive?: boolean;
   runMenu?: RunMenu;
   axisMenu?: AxisMenu;
@@ -174,7 +174,7 @@ function StudioRunPivot({ step, state, onSelectionChange, rows, related, runMenu
                           {[...count].map(([status, amount]) => (
                             <span className="flex items-center gap-1" key={status ?? ""}>
                               {cell.length > 1 && <span>{amount}</span>}
-                              <StudioRunStatus status={status} />
+                              <StudioRunStatus status={status} seen={sharedSeen(cell)} />
                             </span>
                           ))}
                         </Button>
@@ -387,7 +387,7 @@ function RunsContent({ plan, step, state, onSelectionChange, pivotActive, runMen
 }
 
 export function StudioRuns(props: StudioRunsProps) {
-  const region = useRegionPending(props.pending ?? false);
+  const region = useRegionPending(props.pending);
   return (
     <section aria-label={studioName("runs")} {...region} className="h-full min-h-0">
       <StudioRegionBoundary name="runs">

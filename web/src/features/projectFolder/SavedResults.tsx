@@ -105,7 +105,7 @@ export function SavedResults({ shown, current, failure, result, project, stopped
   stepLabel(step: string): string;
   onShowStep(step: string): void;
 }) {
-  const region = useRegionPending(!!shown && !current);
+  const region = useRegionPending(shown && !current ? 'earlier' : undefined);
   if (failure) return <StudioRegion state={failure} />;
   if (!shown || result.unread) return <StudioRegion state={{ kind: 'loading' }} />;
   const { row, attempt, evaluation } = result;

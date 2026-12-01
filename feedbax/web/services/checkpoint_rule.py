@@ -259,7 +259,7 @@ def prepare_checkpoint_rule_edit(
         file.patches.append(RemoveProjectValue(op="remove", path="/inputs/subject/checkpoint"))
         selected = set(rows)
         store = choose_prepared_edit(
-            folders, project_id, body.revision, project, frozenset(selected),
+            folders.revision_plan(project_id, body.revision), project, frozenset(selected),
             body.model_dump(mode="json", exclude={"store_choice"}), body.store_choice,
             ("whole_step", "Whole Step", key.step, StoredEdit([file])),
         )

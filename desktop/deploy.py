@@ -29,7 +29,7 @@ from install import _discard_stage, gui_processes
 from seal import APP_NAME, LAUNCHER, MANIFEST, PRODUCTION_BUNDLE_ID, installation_path, sha256
 
 BRANCH = "refs/heads/develop"
-APP_INPUTS = ("feedbax", "web", "desktop", "vendor/window-shell", "pyproject.toml", "uv.lock")
+APP_INPUTS = ("feedbax", "web", "desktop", "vendor/window-shell", "pyproject.toml", "uv.lock", ".python-version")
 SIGNING_TEAM = "5N6K6Y3R5N"
 UV_URL = "https://github.com/astral-sh/uv/releases/download/{version}/uv-{target}.tar.gz"
 JOB_RECHECK_SECONDS = 60

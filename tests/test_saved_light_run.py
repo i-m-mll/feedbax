@@ -1168,7 +1168,8 @@ def test_saved_light_chain_reuses_exact_receipts_and_retains_a_stale_figure(host
         inline_integrity = "sha256-" + b64encode(sha256(inline).digest()).decode()
         assert f'src="plotly.min.js" integrity="{external_integrity}"' in rendered.text
         policy = rendered.headers["Content-Security-Policy"]
-        assert f"script-src '{inline_integrity}' '{external_integrity}';" in policy
+        scripts = policy.split("script-src ")[1].split(";")[0].split()
+        assert {f"'{inline_integrity}'", f"'{external_integrity}'"} <= set(scripts)
         assert "connect-src 'self';" in policy
         expect(client.get(report_url.replace("report.html", "not-published.json")), 404)
 

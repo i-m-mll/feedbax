@@ -8,7 +8,7 @@ import { isStudioDefect, shownError } from '@/api/shownErrors';
 import {
   prepareCheckpointRuleEdit, prepareSubsetToRows, prepareTrainStart, useAuthoringCatalog,
 } from '@/api/studioAuthoring';
-import { RegionSkeleton, StudioRegion, studioRegionIssue, type StudioRegionState } from '@/components/activity/StudioRegion';
+import { RegionSkeleton, StudioRegion, studioRegionIssue, type RegionPending, type StudioRegionState } from '@/components/activity/StudioRegion';
 import {
   studioAccessibleName, studioCountOf, studioFormat, studioName, studioPlaceIsDocument, studioProblemName, studioReason, studioRunStatus, studioStep,
 } from '@/components/activity/studioVocabulary';
@@ -90,13 +90,14 @@ import {
 } from './evaluateAuthoring';
 import { bindProjectEditor } from './openProjectEditor';
 import type { ProjectEditController } from './projectEditController';
+import { stepSelections } from './authoredInputs';
 import { axisProblems, bestRankGroups, projectWindowPlan, planVariants, savedRunId, savedRunKey, stepSourceRows, unvalued, withAuthoredSteps } from './projectWindowPlan';
 import { placeField, placeMember, placeView, removeGraphVariation, type Reveal } from './projectWindowProblems';
 import { settledWindowSelection, useProjectWindowSelection } from './projectWindowSelection';
 import { planWithRefusal, problemKey, type GestureFailures, type Refusal } from './refusals';
 import { SubjectTask, TrialsEditor, type StepField } from './StudioEvaluateAuthoring';
 import { SelectionRule } from './SelectionRule';
-import { authoredSubset, bindingEdit, connection, disconnection, exceptionRuleProblem, selectionProblems, stepSelections, subjectAxisEdits, withSubsetTerms } from './selectionEdits';
+import { authoredSubset, bindingEdit, connection, disconnection, exceptionRuleProblem, selectionProblems, subjectAxisEdits, withSubsetTerms } from './selectionEdits';
 import { InputEditor, type InputGesture } from './InputEditor';
 import { SynthesisForm, withMethodLabels } from './SynthesisForm';
 import { documentChoice } from './referenceChoices';
@@ -315,8 +316,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const submission = useRef<{ intent: string; token: string }>(undefined);
   const [runSending, setRunSending] = useState(false);
   const { shown } = plans;
-  /** The plan shown is of an earlier revision while the shown revision's plan is read, which its regions mark. */
-  const planPending = !!shown && !plans.current;
+  /** How the regions that draw the plan mark its pending read. */
+  const planPending: RegionPending | undefined = !plans.waiting ? undefined : shown ? 'earlier' : 'first';
   useEffect(() => {
     if (adding && edits === 0 && plans.current) setAdding(undefined);
   }, [adding, edits, plans.current]);
@@ -333,9 +334,9 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   /** Whether a command of the primary variant applies: until a plan names the variants it may, and a gesture waits. */
   const variantApplies = shown ? primaryVariant : true;
   const plan = useMemo(() => {
-    const read = projectWindowPlan(plans.project, plans.names, shown, variant, validity.checking);
-    return withMethodLabels(plans.current ? read : withAuthoredSteps(read, saved.project), plans.project, authoringCatalog);
-  }, [plans.project, plans.names, plans.current, saved.project, shown, variant, validity.checking, authoringCatalog]);
+    const read = projectWindowPlan(plans.project, plans.names, plans.drawn, variant, validity.checking);
+    return withMethodLabels(plans.current ? read : withAuthoredSteps(read, plans.project, saved), plans.project, authoringCatalog);
+  }, [plans.project, plans.names, plans.drawn, plans.current, saved, variant, validity.checking, authoringCatalog]);
   const shownPlan = useMemo(() => planWithRefusal(planWithRefusal(plan, readRefusal), refusal), [plan, readRefusal, refusal]);
   const activityResultState = useMemo<ActivityResultState>(() => {
     const states = new Map(plan.steps.flatMap(({ runs }) => runs.flatMap(({ state, results }) =>
@@ -1210,7 +1211,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     ? { kind: 'failed', issue: studioRegionIssue(name, plans.error), retry: retryPlan }
     : undefined;
   const planUnavailable: StudioRegionState | undefined = planError('runs') ??
-    (!shown ? { kind: 'loading' } : undefined);
+    (!plans.drawn ? { kind: 'loading' } : undefined);
   const mapUnavailable = planError('pipelineMap');
   const renderMap = (body: ReactNode) => mapUnavailable
     ? <StudioRegion state={mapUnavailable} />
@@ -1303,17 +1304,17 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const evaluateInputs = authored?.kind === 'evaluate' ? authored : undefined;
   /** A selection of the subject, whose detail is drawn on its row of the subject field. */
   const subjectSelection = (id: string) => !!evaluateInputs && (id === 'subject' || id.startsWith('subject.'));
-  /** The steps this step reads, each a link, and the inputs no field of the step draws. */
-  const listedInputs = step?.inputs.filter(({ id, sourceStepId }) => !subjectSelection(id) &&
-    (sourceStepId || !(evaluateInputs ? ['task', 'objective'] : authored?.kind === 'analyze' ? ['objective'] : []).includes(id))) ?? [];
+  /** The steps this step reads, each a link, and the inputs no field of the step draws, once the fields above them are drawn. */
+  const listedInputs = step && !stepUnplanned ? step.inputs.filter(({ id, sourceStepId }) => !subjectSelection(id) &&
+    (sourceStepId || !(evaluateInputs ? ['task', 'objective'] : authored?.kind === 'analyze' ? ['objective'] : []).includes(id))) : [];
   /** An input's checkpoint and selection; where a rule field draws the selection, only the ranks it has bound. */
   function inputDetail({ id, subset }: PlanStepView['inputs'][number], ruled = false) {
     return <>
       {id === 'subject' && subjectCheckpoint !== undefined &&
         <div className="px-control-inline text-shell-muted">{checkpointLabel(subjectCheckpoint)}</div>}
       {subset && (!ruled || subset.ranked) && <div className="px-control-inline text-shell-muted">
-        {!ruled && <>{subset.terms.map((term) => `${term} · `)}{subset.count === undefined
-          ? <UnreadStatus className="h-3 w-10" /> : studioCountOf(subset.count, subset.total)}</>}
+        {!ruled && <>{subset.terms.map((term) => `${term} · `)}{!subset.count
+          ? <UnreadStatus className="h-3 w-10" /> : studioCountOf(subset.count.chosen, subset.count.total)}</>}
         {subset.memberGroups?.map(({ label, members }) => <div key={members[0]?.id} className="mt-1">
           {label && <div className="font-medium">{label}</div>}
           <ol aria-label={label ? studioAccessibleName('members', label) : studioName('members')}
@@ -1344,7 +1345,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     const subset = step?.inputs.find(({ id }) => id === inputId)?.subset;
     return <SelectionRule key={JSON.stringify([step?.id, role, index, source.id])}
       scope={{ project: saved.project_id, revision: planned?.shown.revision ?? saved.revision, variant: planned?.variant ?? '' }}
-      source={source} terms={where} planned={planned ? subset : { total: 0 }} picking={elements} disabled={!applies || !planned}
+      source={source} terms={where} planned={planned ? subset : {}} picking={elements} disabled={!applies || !planned}
       problem={problem} onToRows={onToRows}
       pick={planned && stepSourceRows(planned.shown, source.id, planned.variant)} onCommit={onCommit} />;
   }
@@ -1387,7 +1388,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
           runs: <>
             {stepUnplanned && (reference.where !== undefined || subjectCheckpoint !== undefined || checkpointPlanned)
               && <StudioRegion state={{ kind: 'loading' }} />}
-            {input && inputDetail(input, !!subjectRuns)}
+            {!stepUnplanned && input && inputDetail(input, !!subjectRuns)}
             {subjectRuns && selectionRuns('subject', index, reference,
               (terms) => {
                 const where = authoredSubset(terms);
@@ -2068,11 +2069,11 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
         saveStatus={pending || snapshot.error ? studioName('edited') : undefined}
         views={views}
         pins={{ primary: slotPinning('primary'), secondary: slotPinning('secondary') }}
-        commands={commands} mapCommands={canvasViewportCommands(() => mapViewport.current, !!shown && plan.steps.length > 0)}
+        commands={commands} mapCommands={canvasViewportCommands(() => mapViewport.current, plan.steps.length > 0)}
         focusRequest={focusRequest}
         onBack={selection.back} onForward={selection.forward}
         map={renderMap(<StudioPipelineMap {...mapProps}
-          activeStepId={selection.stepId} viewportRef={mapViewport} fitReady={!!shown} sweepMenu={sweepMenu} pick={mapPick} choosing={choosing}
+          activeStepId={selection.stepId} viewportRef={mapViewport} sweepMenu={sweepMenu} pick={mapPick} choosing={choosing}
           presentation={presentation} onPresentationChange={changePresentation} />)}
         mapDrawer={renderMap(<StudioPipelineMapDrawer {...mapProps} />)}
         compactMap={renderMap(<StudioPipelineMap {...mapProps} mode="line" />)}
@@ -2324,7 +2325,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                 ...editable ? [] : [exceptionRuns(step, exception)],
               ].join(' · '), rule: editable && <SelectionRule scope={{ project: saved.project_id, revision: shown.revision, variant }}
                 source={step} terms={{ rule: where?.rule ?? '' }} ranked={false} picking={elements}
-                planned={{ count: exception.count, total: step.runs.length }}
+                planned={{ count: { chosen: exception.count, total: step.runs.length } }}
                 problem={exceptionRuleProblem(shown.window_map?.problems ?? [], step.id, variant, exception.id)}
                 disabled={!applies || !!saved.project.sweep}
                 onCommit={({ rule }) => onCurrentPlan('editExceptionRule')(exception.id, rule ?? '')} /> };

@@ -20,7 +20,8 @@ import {
 } from './referenceChoices';
 import type { ShownDocuments } from './memberLabels';
 import { savedRunId } from './projectWindowPlan';
-import { changedSelections, stepSelections, type SelectionProblems } from './selectionEdits';
+import { stepSelections } from './authoredInputs';
+import { changedSelections, type SelectionProblems } from './selectionEdits';
 import { CheckpointEditor } from './StudioEvaluateAuthoring';
 import { outputChoice, outputChoiceId, type CardOutput } from './AnalyzeReferences';
 import type { HelpId } from '@/help/studioHelp';

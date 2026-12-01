@@ -1080,10 +1080,10 @@ def _step_file(project, step_id, address, raw, authored, writes) -> StudioProjec
 
 
 def train_selection(
-    folders, project_id, revision, project, step_id, run, rows=(), axes=None, chosen_steps=(), *,
+    plans, project, step_id, run, rows=(), axes=None, chosen_steps=(), *,
     defer_scope=False,
 ) -> TrainSelection:
-    """The runs a Train edit names, read from the plan of ``revision``, and the write that stores an edit for them.
+    """The runs a Train edit names, read from the saved plan, and the write that stores an edit for them.
 
     ``chosen_steps`` are the steps the user named for an edit of a document the step reads; none is the step alone.
     Without rows the selection is every run of the chosen steps in the named run's variant. An edit of a document
@@ -1096,17 +1096,17 @@ def train_selection(
         variant = isinstance(scope, VariantRuns)
 
         def users(document: str) -> frozenset[str]:
-            plan = folders.read_plan(project_id, revision=revision).plan
+            plan = plans.read().plan
             return plan.document_users(scope.variant if variant else plan.variants[0], document)
 
-        settled = folders.read_plan(project_id, revision=revision)
+        settled = plans.read()
         view = variant_view(settled.plan, project, scope.variant if variant else None)
         stored = scoped_file(
             project, step_id, scope, writes, chosen=tuple(chosen_steps), users=users, view=view,
             regions=settled.readers.stored_regions,
         )
         if not defer_scope and (stored.files or stored.created):
-            candidate = preview_plan(folders, settled, preview_stored(project, stored))
+            candidate = preview_plan(plans.folders, settled, preview_stored(project, stored))
             refuse_unreached(settled.plan, candidate, selected or reached_runs(
                 settled.plan, {scope.variant} if variant else settled.plan.variants, (), stored.reached,
             ))
@@ -1120,14 +1120,14 @@ def train_selection(
     if key.step != step_id:
         source, target = (member_name(project.steps, step) for step in (key.step, step_id))
         raise ProjectFolderInvalid(f"Run {key.row!r} belongs to {source}. Select a run of {target}.")
-    plan = folders.read_plan(project_id, revision=revision, source_runs=(key,)).plan
+    plan = plans.read((key,)).plan
     scope = selection_scope(project, plan, key, tuple(rows), axes)
     shown = tuple(RunKey(key.variant, step_id, row) for row in rows) or tuple(sorted(
         (row.key for row in plan.rows if row.key.variant == key.variant and row.key.step in chosen),
         key=lambda item: item.step != step_id,
     ))
     if set(shown) != {key}:
-        plan = folders.read_plan(project_id, revision=revision, source_runs=tuple(dict.fromkeys((key, *shown)))).plan
+        plan = plans.read(tuple(dict.fromkeys((key, *shown)))).plan
     definitions = plan.selected_definitions
     payloads = tuple(definitions[item].payload for item in shown if item in definitions)
     scoped = not isinstance(scope, StepRuns)
