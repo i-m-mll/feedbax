@@ -2,8 +2,9 @@
 
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from pathlib import Path
-from threading import Event, Thread, current_thread
+from threading import Barrier, BrokenBarrierError, Event, Thread, current_thread
 
 from fastapi.testclient import TestClient
 import pytest
@@ -167,6 +168,42 @@ def test_a_windows_first_plan_requests_join_the_early_read(tmp_path, monkeypatch
     assert compiled["plan"] == 1
     assert {digest: opened[digest] for digest in receipts} == dict.fromkeys(receipts, 1)
     assert {row["result"]["validity"]["state"] for row in plan["window_map"]["evaluations"]} == {"current"}
+
+
+def test_a_windows_two_plan_requests_share_one_compile_without_an_early_read(tmp_path, monkeypatch):
+    """Caught: a project opened after the backend started is compiled twice at once, and its map takes twice as long."""
+    folder = tmp_path / "saved"
+    saved_project(SMALL, folder)
+    compiled = Counter()
+    compile_project, memo = project_folder.compile_project, project_folder.SavedPlanMemo
+    together = Barrier(2)
+
+    def counted(*args, **kwargs):
+        compiled["plan"] += 1
+        return compile_project(*args, **kwargs)
+
+    def created():
+        # Two requests that each create a memo meet here. One alone has to give up waiting for the other.
+        with suppress(BrokenBarrierError):
+            together.wait(0.5)
+        return memo()
+
+    monkeypatch.setattr(project_folder, "compile_project", counted)
+    monkeypatch.setattr(project_folder, "SavedPlanMemo", created)
+    monkeypatch.setattr(ProjectPlanService, "read_ahead", lambda *_: None)
+    with TestClient(_open_in_place(tmp_path, folder)) as client:
+        url = _project_url(client)
+        revision = _answered(client.get(url))["revision"]
+        compiled.clear()
+        client.app.state.project_folders._plan_memos.cache_clear()
+        together.reset()
+        with ThreadPoolExecutor() as workers:
+            for reply in [
+                workers.submit(client.get, f"{url}/{name}", params={"revision": revision})
+                for name in ("plan-structure", "train-runs")
+            ]:
+                _answered(reply.result(HANG_SECONDS))
+    assert compiled["plan"] == 1
 
 
 def _files(*roots: Path) -> dict[Path, tuple[int, int, int]]:

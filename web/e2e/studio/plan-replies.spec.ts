@@ -53,7 +53,8 @@ test('after an edit, unchanged runs keep their statuses, changed ones have none,
   await page.unrouteAll({ behavior: 'ignoreErrors' });
 });
 
-// Catches: results that cannot be read taking the map away, stated in several places or nowhere, or leaving Run available.
+// Catches: results that cannot be read taking the map away, stated in several places or nowhere, or leaving Run
+// available; and cards that change size when their statuses arrive.
 test('a plan whose results fail to read keeps its map, and is one Problem of the project', async ({ page, studio }) => {
   const { project, projectPath } = await populated(studio.home, 'plan-replies-failed');
   let failing = true;
@@ -71,10 +72,14 @@ test('a plan whose results fail to read keeps its map, and is one Problem of the
   await problems.click();
   const panel = page.getByRole('dialog', { name: 'Problems', exact: true });
   await expect(panel.getByRole('listitem')).toHaveCount(1);
+  const sizes = () => page.locator('[data-map-card]').evaluateAll((cards) =>
+    cards.map((card) => [(card as HTMLElement).offsetWidth, (card as HTMLElement).offsetHeight]));
+  const unreadSizes = await sizes();
   failing = false;
   await panel.getByRole('button', { name: 'Retry', exact: true }).click();
   await expect(mapCard(page, 'train-0').locator('[data-status-unread]')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Problems 0', exact: true })).toBeVisible();
+  expect(await sizes()).toEqual(unreadSizes);
 });
 
 // Catches: a clicked step whose Inspector waits for the plan to show what its author wrote.

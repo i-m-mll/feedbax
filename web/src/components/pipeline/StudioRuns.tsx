@@ -246,7 +246,7 @@ export function StudioStepInspector({
   const drawnReasons = useRef<{ key: string; height: number }>(undefined);
   const reasonsKey = JSON.stringify([step.id, selectionKey]);
   useLayoutEffect(() => {
-    if (!unread) drawnReasons.current = { key: reasonsKey, height: reasonsArea.current!.offsetHeight };
+    if (!unread) drawnReasons.current = { key: reasonsKey, height: reasonsArea.current!.getBoundingClientRect().height };
   });
   const height = drawnReasons.current?.key === reasonsKey ? drawnReasons.current.height : undefined;
   const counts = new Map<StudioResultState | undefined, number>();
@@ -290,10 +290,10 @@ export function StudioStepInspector({
         </li>)}
       </ul> : null}
     </div>
-    <div ref={reasonsArea} aria-busy={unread || undefined} style={unread && height ? { height } : undefined}
+    <div ref={reasonsArea} aria-busy={unread || undefined}
       className="grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-2 empty:hidden">
       {unread ? height === undefined ? <StudioRegion state={{ kind: "loading" }} />
-        : height > 0 && <RegionSkeleton className="h-full" /> : <>
+        : height > 0 && <div style={{ height }}><RegionSkeleton className="h-full" /></div> : <>
         {validity.size > 0 && <ul aria-label={studioName("reason")} className="divide-y divide-shell-divider border-y border-shell-divider">
           {[...validity].map(([key, { state, rows: { title, changes } }]) => <li key={key} className="py-1 text-xs">
             <div className="flex min-h-row items-center gap-1.5">

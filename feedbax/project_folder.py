@@ -1189,13 +1189,19 @@ class ProjectFolder:
             operations=operations, python_tasks=python_tasks, components=components,
         )
         self._load_examples = load_examples
-        self.plan_memo = lru_cache(maxsize=8)(lambda _project_id: SavedPlanMemo())
+        self._plan_memos = lru_cache(maxsize=8)(lambda _project_id: SavedPlanMemo())
+        self._plan_memos_lock = Lock()
         self._texts: OrderedDict[tuple[Path, tuple[TextFileStamp, ...]], TextProject] = OrderedDict()
         self._names: OrderedDict[str, dict[str, StudioProjectMemberNames]] = OrderedDict()
         self._texts_lock = Lock()
         self._authored_files = _AuthoredFileHistory(_AUTHORED_FILE_CACHE_BYTES)
         self._known_locations: dict[str, ProjectFolderLocation] = {}
         self._known_locations_lock = Lock()
+
+    def plan_memo(self, project_id: str) -> SavedPlanMemo:
+        """The project's one memo, whose lock makes requests that arrive together share a compile."""
+        with self._plan_memos_lock:
+            return self._plan_memos(project_id)
 
     def _folder(self, project_id: str) -> ProjectFolderLocation:
         if self._local_folder is not None:

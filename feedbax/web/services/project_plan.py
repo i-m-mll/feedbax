@@ -1154,12 +1154,14 @@ class ProjectPlanService:
         self.jobs = jobs
         self._remote_attempts = remote_attempts
         self._remote_openings = remote_openings
+        self._asked: set[str] = set()
 
     def read(
         self, project_id: str, *, revision: str, source_runs: Iterable[RunKey] = (),
         stopped_checkpoint_jobs: Sequence[str] = (), maintain_validity: bool = False,
     ) -> ProjectPlanRead:
         """Read one saved revision and its request-scoped attempt evidence."""
+        self._asked.add(project_id)
         settled = self.folders.read_plan(project_id, revision=revision, source_runs=source_runs)
         remote = self._remote_attempts(settled) if self._remote_attempts is not None else ()
         openings = self._remote_openings(settled) if self._remote_openings is not None else None
@@ -1185,12 +1187,13 @@ class ProjectPlanService:
         """Read each project's plan before a window asks, so that its requests find it read or join the read.
 
         This writes nothing and answers no one: each request still reads what may change, which results are current
-        among it, and a project whose plan cannot be read is left for its window's own request to report.
+        among it, and a project whose plan cannot be read is left for its window's own request to report. Once a window
+        has asked for a project's results, they are left to its request, which a second read would only slow.
         """
         for project_id in project_ids:
             with suppress(Exception):
                 settled = self.folders.read_plan(project_id, revision=None, publish_models=False)
-                if not stopped.is_set():
+                if not stopped.is_set() and project_id not in self._asked:
                     read_settled_project_plan(settled, self.jobs)
             if stopped.is_set():
                 return

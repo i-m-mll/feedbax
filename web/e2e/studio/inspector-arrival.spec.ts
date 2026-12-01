@@ -214,7 +214,7 @@ test('a field of a chosen run stays in place with its draft while an edit\'s res
   await expect.poll(replies.sent).toBeGreaterThan(0);
   await batches.fill('7');
   await expect(inspector.getByText(reason)).toHaveCount(0);
-  await expect(inspector.locator('[aria-busy="true"]').first()).toBeVisible();
+  await expect(inspector.locator('[aria-busy="true"]:not([data-status-unread]) > div > div')).toBeVisible();
   await expect(batches).toBeFocused();
   await expect(batches).toHaveValue('7');
   expect(await watched()).toEqual({ moved: [], blank: false });
