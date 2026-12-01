@@ -11,7 +11,8 @@ import {
 import { modelSourceSubset } from './createCheckpointTrain';
 import { ProjectEditConflictError, type ProjectEditController } from './projectEditController';
 import { savedRunId } from './projectWindowPlan';
-import { stepSelections, subjectAxisEdits } from './selectionEdits';
+import { stepSelections } from './authoredInputs';
+import { subjectAxisEdits } from './selectionEdits';
 
 const rollout = 'feedbax.rollout';
 export const checkpointLabel = (update: number) => studioFormat('checkpointAtUpdate', { update });

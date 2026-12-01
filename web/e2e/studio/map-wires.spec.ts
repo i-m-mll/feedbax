@@ -3,6 +3,7 @@ import type { Locator, Page } from '@playwright/test';
 import type { StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { pick } from './fixtures/controls';
+import { holdPlan } from './fixtures/heldRequest';
 import { storedStep } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
@@ -76,4 +77,59 @@ test('a map wire is selected, edited in the Inspector, removed with Backspace, a
   await clickWire(hit, 'right');
   await saved(() => page.getByRole('menu').getByRole('menuitem', { name: /^Remove/ }).click());
   expect(await subject()).toEqual({ step: 'train', checkpoint: { at: 1 } });
+});
+
+/** Each card's column and left edge on screen, each column's cards from top to bottom, and the map's wires. */
+async function layout(page: Page) {
+  return page.locator('[data-map-canvas]').first().evaluate((map) => ({
+    columns: [...map.querySelectorAll('[data-canvas-column]')].map((column) => ({
+      left: Math.round(column.getBoundingClientRect().left),
+      cards: [...column.querySelectorAll<HTMLElement>('[data-map-card]')]
+        .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top).map((card) => card.dataset.mapStep),
+    })),
+    wires: [...map.querySelectorAll<SVGElement>('[data-map-edge]')].map((wire) => wire.dataset.mapEdge).sort(),
+  }));
+}
+
+// Catches: a map drawn as one column without wires until its plan is read, cards or the view moving as it is, and a
+// new wire that is not drawn until its revision's plan is read.
+test('the map is laid out, and a new wire drawn, before the plan is read', async ({ page, studio }) => {
+  const project = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.list_inputs', 'seed', studio.home, 'map-before-plan'));
+  const path = '/api/projects/' + project;
+  const opening = await holdPlan(page, path);
+  await page.goto('/?project=' + encodeURIComponent(project));
+  await opening.sent;
+  const wires = page.locator('[data-map-canvas] [data-map-edge]');
+  await expect(wires).toHaveCount(3);
+  await expect(page.locator('[data-map-card] [data-status-unread], [data-map-card] [data-status-mark]')).toHaveCount(0);
+  const before = await layout(page);
+  expect(before.columns.map(({ cards }) => cards)).toEqual([['train', 'train_b'], ['conditions', 'conditions_b'], ['analyze']]);
+  opening.release();
+  await expect(page.locator('[data-map-card] [data-status-mark]').first()).toBeVisible();
+  expect(await layout(page)).toEqual(before);
+
+  const edited = await holdPlan(page, path);
+  await wire(page, 'train_b', 'conditions');
+  await edited.sent;
+  await expect(page.locator('[data-map-edge^=\'["train_b","conditions"\']')).toHaveCount(1);
+  await expect(wires).toHaveCount(4);
+  edited.release();
+  await expect(page.getByRole('region', { name: 'Pipeline Map', exact: true }).last()).not.toHaveAttribute('aria-busy', 'true');
+  await expect(wires).toHaveCount(4);
+});
+
+// Catches: a map of compact cards that zooms out, moving every card, as each one's statuses take a new line.
+test('a compact card keeps its size as the plan is read', async ({ page, studio }) => {
+  await page.setViewportSize({ width: 540, height: 850 });
+  const project = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.list_inputs', 'seed', studio.home, 'compact-before-plan'));
+  const opening = await holdPlan(page, '/api/projects/' + project);
+  await page.goto('/?project=' + encodeURIComponent(project));
+  await opening.sent;
+  const cards = page.locator('[data-map-canvas] [data-map-density="compact"]');
+  await expect(cards).toHaveCount(4);
+  const heights = () => cards.evaluateAll((all) => all.map((card) => (card as HTMLElement).offsetHeight));
+  const before = await heights();
+  opening.release();
+  await expect(cards.locator('[data-status-mark]')).toHaveCount(4);
+  expect(await heights()).toEqual(before);
 });

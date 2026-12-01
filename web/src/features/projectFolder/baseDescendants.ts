@@ -1,4 +1,9 @@
-import type { Project } from '@/generated/studioContracts';
+import type { Project, Step } from '@/generated/studioContracts';
+
+/** The step `step` is based on, unless that reference was kept unresolved. */
+export function baseStep({ base }: Step) {
+  return 'step' in base && !base.unresolved ? base.step : undefined;
+}
 
 /**
  * `steps` and the steps based on one of them through `base: {step}` at any depth. A step based on another reads everything
@@ -9,7 +14,8 @@ export function withBaseDescendants(project: Pick<Project, 'steps'>, steps: Iter
   for (let size = -1; size !== found.size;) {
     size = found.size;
     for (const [id, step] of Object.entries(project.steps ?? {})) {
-      if (step && 'step' in step.base && !step.base.unresolved && found.has(step.base.step)) found.add(id);
+      const base = step && baseStep(step);
+      if (base !== undefined && found.has(base)) found.add(id);
     }
   }
   return found;

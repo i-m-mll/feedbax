@@ -4,7 +4,8 @@ import {
 } from '@/generated/studioContracts';
 import { applyAuthoredEdits, presentationAddress, presentationHistoryEdits, removeAuthoredMember, type ProjectEditContent } from './authoredEdits';
 import { evaluateSubjectEdits } from './evaluateAuthoring';
-import { bindingEdit, changedSelections, connection, stepSelections, subjectAxisEdits } from './selectionEdits';
+import { stepSelections } from './authoredInputs';
+import { bindingEdit, changedSelections, connection, subjectAxisEdits } from './selectionEdits';
 
 const revision = 'a'.repeat(64);
 const base = { inline: {

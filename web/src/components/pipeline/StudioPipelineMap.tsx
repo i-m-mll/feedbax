@@ -125,7 +125,6 @@ export interface StudioPipelineMapProps {
   onProblems?: (stepId: string, opener: HTMLButtonElement) => void;
   activeStepId?: string | null;
   viewportRef?: Ref<CanvasViewport>;
-  fitReady?: boolean;
   runMenu?: RunMenu;
   axisMenu?: AxisMenu;
   stepMenu?: StepMenu;
@@ -234,7 +233,7 @@ function StatusCounts({ id, counts, refusal, onProblems }: {
   const statuses = Object.entries(counts ?? {}) as [StudioResultState, number][];
   if ((onProblems || refusal) && counts?.cannot_run === undefined) statuses.push(['cannot_run', 0]);
   return (
-    <span id={id} className="flex flex-wrap gap-x-2 gap-y-1 text-xs text-shell-muted">
+    <span id={id} className="flex min-h-[max(1lh,1rem)] flex-wrap gap-x-2 gap-y-1 text-xs text-shell-muted">
       {!counts && <UnreadStatus className="h-[1lh] min-h-4 w-7" />}
       {statuses.map(([status, count]) => {
         const problem = status === 'cannot_run' && onProblems;
@@ -458,7 +457,7 @@ export const StepCard = memo(function StepCard({
               <div className="flex min-w-0 flex-wrap items-baseline gap-x-1">
                 {subset.terms.length > 0 && <span className="min-w-0 break-words">{subset.terms.join(' · ')}</span>}
                 <span className="shrink-0 whitespace-nowrap tabular-nums">
-                  {subset.count === undefined ? <UnreadStatus className="h-3 w-8" /> : studioCountOf(subset.count, subset.total)}
+                  {!subset.count ? <UnreadStatus className="h-3 w-8" /> : studioCountOf(subset.count.chosen, subset.count.total)}
                 </span>
               </div>
             </li>
@@ -502,7 +501,6 @@ function MapDiagram({
   clearSelection,
   strongEdges,
   viewportRef,
-  fitReady,
   wiring,
   selectedWire,
   selectWire,
@@ -516,7 +514,6 @@ function MapDiagram({
   clearSelection: () => void;
   strongEdges: ReadonlySet<string>;
   viewportRef?: Ref<CanvasViewport>;
-  fitReady?: boolean;
   /** A wire dragged from a card's handle: `start` with its card, `end` with the card it was dropped on. */
   wiring?: { start(source: string): void; end(source: string, target: string | null): void };
   /** The selected wire, drawn selected; `selectWire` selects one. */
@@ -616,7 +613,7 @@ function MapDiagram({
   return (
     <div ref={ref} className="min-h-0 min-w-0 flex-1" data-map-canvas>
       <StudioCanvas contentBounds={bounds} viewportRef={viewportRef} navigateContent minZoom={0.02} refit="overflow"
-        fitReady={fitReady !== false && geometry?.compact === compact && !!width && !!height}
+        fitReady={geometry?.compact === compact && !!width && !!height}
         elementsSelectable={false} nodesFocusable={false} edgesFocusable={false} onPaneClick={clearSelection}>
         <ViewportPortal>
           <div ref={setGrid} {...wireEvents} className="pointer-events-none relative isolate"
@@ -876,7 +873,6 @@ export function StudioPipelineMap({
   onProblems,
   activeStepId,
   viewportRef,
-  fitReady,
   runMenu,
   axisMenu,
   stepMenu,
@@ -994,7 +990,7 @@ export function StudioPipelineMap({
             />
           )}
           <ReactFlowProvider><MapDiagram layout={layout} clearSelection={clearSelection} fullSteps={fullSteps}
-            strongEdges={strongEdges} viewportRef={viewportRef} fitReady={fitReady} wiring={wiring}
+            strongEdges={strongEdges} viewportRef={viewportRef} wiring={wiring}
             selectedWire={state.wire} selectWire={selectWire} wireMenu={wireMenu}
             card={(step, compact) => step.adding ? <AddingCard step={step} compact={compact} /> : (
               <StepCard

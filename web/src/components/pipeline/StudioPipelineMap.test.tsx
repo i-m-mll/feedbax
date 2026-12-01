@@ -224,7 +224,7 @@ it('draws the input subset and follows only linked runs into the drawer and dire
       id: 'model',
       label: 'Trained model',
       sourceStepId: train.id,
-      subset: { terms: ['rate 0.003'], count: 2, total: 6 },
+      subset: { terms: ['rate 0.003'], count: { chosen: 2, total: 6 } },
     }],
     statusCounts: { not_run: 1 },
   };

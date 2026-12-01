@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from feedbax.application.project_writer import dump_text_project
 from feedbax.application.stored_regions import StoredRegionRegistries
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
-from feedbax.contracts.project import Project
+from feedbax.contracts.project import BasedDocument, Project
 from feedbax.contracts.project_io import (
     STUDIO_PRESENTATION_FILENAME,
     ProjectConfiguration,
@@ -28,12 +28,17 @@ from feedbax.contracts.project_io import (
 from feedbax.contracts.project_storage import write_project_file
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.strict_json import strict_json_loads
-from feedbax.contracts.studio_project import CreateNamedDocument, PresentationDocument, StudioProjectCreateFiles
+from feedbax.contracts.project_resolution import compose_document
+from feedbax.contracts.studio_project import (
+    CreateNamedDocument, PresentationDocument, StudioProjectCreateFiles, StudioProjectMemberNames,
+)
 from feedbax.desktop.release import AppPaths
 from feedbax.examples import load_shipped_projects
 from feedbax.host import HostClient
-from feedbax.planner.project_plan import compile_project
+from feedbax.planner.project_plan import ProjectPlan, compile_project
+from feedbax.project_folder import ProjectFolderLocation, SettledProjectPlan
 from feedbax.web.app import create_app
+from feedbax.web.services.project_plan import plan_structure
 from tests.support.browser_seed_actions import FileSeed, FolderSeed, HomeSeed, NonSeed
 from tests.support.hang import HANG_SECONDS
 
@@ -94,8 +99,44 @@ def _member_bytes(files: dict[str, bytes]) -> dict[str, bytes]:
     return {name: data for name, data in files.items() if name.startswith(("documents/", "steps/"))}
 
 
-def _check_planned_requests(project: Project, *, require_runnable: bool = False) -> None:
-    plan = compile_project(project)
+@cache
+def _map_drawer() -> subprocess.Popen[str]:
+    """Draws a project's map for each line written to it, until its input closes as these tests end."""
+    bun = shutil.which("bun")
+    assert bun, "The map check draws maps with Bun."
+    return subprocess.Popen(
+        [bun, "scripts/draw-maps.ts"], cwd=_REPO / "web", stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    )
+
+
+def _check_map(text: TextProject, plan: ProjectPlan) -> None:
+    """The map drawn from the files, before the plan is read, is the one the plan draws, so nothing moves as it arrives."""
+    project = text.project
+    if plan.diagnostics or not project.steps:
+        return
+    documents = project.documents
+    composed = {
+        name: compose_document(documents.get, name).payload
+        for name, document in documents.items() if isinstance(document, BasedDocument)
+    }
+    structure = plan_structure(SettledProjectPlan.from_text(ProjectFolderLocation(text.root, (0, 0)), text, plan))
+    drawer = _map_drawer()
+    assert drawer.stdin is not None and drawer.stdout is not None
+    print(json.dumps({
+        "saved": {"project": project.model_dump(mode="json", by_alias=True, exclude_unset=True), "composed": composed},
+        "names": {
+            variant: StudioProjectMemberNames.from_project(named).model_dump(mode="json")
+            for variant, named in plan.variant_projects.items()
+        },
+        "structure": structure.model_dump(mode="json", by_alias=True),
+    }), file=drawer.stdin, flush=True)
+    drawn = json.loads(drawer.stdout.readline())
+    assert drawn["files"] == drawn["plan"]
+
+
+def _check_planned_requests(text: TextProject, *, require_runnable: bool = False) -> None:
+    plan = compile_project(text.project)
+    _check_map(text, plan)
     if require_runnable:
         assert plan.requests and not plan.diagnostics, plan.diagnostics
     # A seed can intentionally leave an unfinished step. Every request that Plan does
@@ -105,8 +146,35 @@ def _check_planned_requests(project: Project, *, require_runnable: bool = False)
 
 
 @pytest.mark.parametrize("name", tuple(load_shipped_projects()))
-def test_shipped_example_requests_can_be_read(name):
-    _check_planned_requests(load_shipped_projects()[name], require_runnable=True)
+def test_shipped_example_requests_can_be_read(name, registries, tmp_path):
+    configuration = ProjectConfiguration(project="Fixture", store="results")
+    files = dump_text_project(load_shipped_projects()[name], configuration, registries=registries)
+    _check_planned_requests(parse_text_project_files(tmp_path, files), require_runnable=True)
+
+
+# Catches: a step based on another drawn without the wires it inherits, or with one it replaced or removed, until the
+# plan is read.
+def test_the_map_from_files_follows_base_steps(registries, tmp_path):
+    raw = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
+    steps = raw["steps"]
+
+    def based(step, label, **inputs):
+        steps[label] = {"kind": steps[step]["kind"], "label": label, "base": {"step": step}, "inputs": inputs}
+
+    based("controller-reaches", "inherits")
+    based("inherits", "replaces", subject={"step": "simple-reaches", "checkpoint": "last"})
+    based("replaces", "inherits-replaced")
+    based("simple-reaches", "continues", checkpoint={"step": "simple-reaches", "checkpoint": "last"})
+    based("continues", "restarts", checkpoint=None)
+    start = {"path": "checkpoint_initialization"}
+    steps["continues"]["deltas"] = [{"layer_id": "start", "patches": [start | {"op": "add", "value": "initialize_from"}]}]
+    steps["restarts"]["deltas"] = [{
+        "layer_id": "restart", "patches": [start | {"op": "remove"}], "acknowledges_ancestor_paths": [start["path"]],
+    }]
+    files = dump_text_project(
+        Project.model_validate(raw), ProjectConfiguration(project="Fixture", store="results"), registries=registries,
+    )
+    _check_planned_requests(parse_text_project_files(tmp_path, files), require_runnable=True)
 
 
 def _create_files(root: Path, registries: StoredRegionRegistries, files: object) -> dict[str, bytes]:
@@ -120,7 +188,7 @@ def _create_files(root: Path, registries: StoredRegionRegistries, files: object)
     )
     reopened = parse_text_project_files(root, written)
     assert written == _write(registries, reopened)
-    _check_planned_requests(reopened.project)
+    _check_planned_requests(reopened)
     return _member_bytes(written)
 
 
