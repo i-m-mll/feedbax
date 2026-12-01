@@ -1138,9 +1138,7 @@ class _Resolver:
                         origins, patch, source_shape(patch.value, source, override), expression=expression,
                     )
         try:
-            sweep = inherit_sweep(
-                parent.sweep, step.sweep, author=name if self.track_sources else None
-            )
+            sweep = inherit_sweep(parent.sweep, step.sweep, author=name)
         except SweepInheritanceError as error:
             raise _Problem(
                 ResolutionCode.INVALID_SWEEP, f"sweep.rows.{error.row}.from", str(error), step=name

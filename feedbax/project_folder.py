@@ -657,7 +657,7 @@ def compile_saved_project(
     semantic_root = project_semantic_root(text.project)
     source_runs = frozenset(source_runs)
     stamp = (
-        project_id, text.revision, semantic_root, text.root, store, source_runs,
+        project_id, text.revision, semantic_root, text.root, store,
         compiler_authority(
             components, operations, functions, python_tasks, training_methods, figure_templates, synthesis_methods,
             stored_regions=readers.stored_regions,
@@ -671,10 +671,10 @@ def compile_saved_project(
         previous = memo.saved.get(stamp) if reusable else None
         if previous is not None and same_plan_inputs(readers, previous.observations):
             memo.saved.move_to_end(stamp)
-            settled = replace(previous.plan, plan=previous.plan.plan.detached(), readers=readers)
+            settled = replace(previous.plan, readers=readers)
         else:
             plan = compile_project(
-                text.project, source_runs=source_runs, memo=memo,
+                text.project, source_runs=() if reusable else source_runs, memo=memo, retain_definitions=reusable,
                 operations=operations, components=components, functions=functions, python_tasks=python_tasks,
                 figure_templates=figure_templates, training_methods=training_methods, synthesis_methods=synthesis_methods,
                 readers=observed,
@@ -688,6 +688,8 @@ def compile_saved_project(
                 memo.saved.move_to_end(stamp)
                 if len(memo.saved) > _SAVED_PLAN_CACHE_SIZE:
                     memo.saved.popitem(last=False)
+        if reusable:
+            settled = replace(settled, plan=settled.plan.with_definitions(source_runs))
     if packages is not None:
         settled = replace(settled, plan=package_problems(settled.plan, packages, text.root))
     return settled

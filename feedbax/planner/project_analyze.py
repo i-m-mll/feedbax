@@ -233,7 +233,7 @@ class _Lowerer:
         key: RunKey,
         document_ids: Mapping[str, str],
         document_pointers: Mapping[str, str],
-        documents: Mapping[str, Document],
+        read_document: Callable[[str], Document | None],
         step_inputs: Mapping[str, tuple[PlannedInput, ...]],
         datasets: Mapping[RunKey, DatasetStepSource],
         upstream: Mapping[ElementKey, PlannedElement],
@@ -247,7 +247,7 @@ class _Lowerer:
         self.key = key
         self.document_ids = document_ids
         self.document_pointers = document_pointers
-        self.documents = documents
+        self.read_document = read_document
         self.step_inputs = step_inputs
         self.datasets = datasets
         self.upstream = upstream
@@ -309,7 +309,7 @@ class _Lowerer:
         )
         name = self.document_ids[doc_path] if doc_path is not None else None
         if name is not None and doc_path is not None and document_path is None and path.split(".", 4)[3:4] == ["figure"]:
-            authored = compose_document(self.documents.get, name)
+            authored = compose_document(self.read_document, name)
             document_path = (
                 "payload.path" if not isinstance(authored, ProjectDiagnostic)
                 and authored.schema_id == STORED_FIGURE_DOCUMENT_SCHEMA_ID and is_figure_document_pin(authored.payload)
@@ -996,7 +996,9 @@ class _Lowerer:
         figure_path = path + ".figure"
         document = self.document_ids.get(figure_path)
         if document is not None:
-            schema = self.documents[document].schema_id
+            authored = self.read_document(document)
+            assert authored is not None
+            schema = authored.schema_id
             if schema != STORED_FIGURE_DOCUMENT_SCHEMA_ID:
                 self.problem(
                     figure_path, f"Expected {STORED_FIGURE_DOCUMENT_SCHEMA_ID!r}, found {schema!r}.", name,
@@ -1077,7 +1079,7 @@ def lower_analyze(
     payload: Payload,
     document_ids: Mapping[str, str],
     document_pointers: Mapping[str, str],
-    documents: Mapping[str, Document],
+    read_document: Callable[[str], Document | None],
     document_problems: tuple[ProjectDiagnostic, ...],
     step_inputs: Mapping[str, tuple[PlannedInput, ...]],
     datasets: Mapping[RunKey, DatasetStepSource],
@@ -1094,7 +1096,7 @@ def lower_analyze(
     dict[str, DatasetPort], dict[str, dict[str, DatasetPort]], bool, ModelSelectorChoices,
 ]:
     lower = _Lowerer(
-        key, document_ids, document_pointers, documents, step_inputs, datasets, upstream, operations,
+        key, document_ids, document_pointers, read_document, step_inputs, datasets, upstream, operations,
         figure_templates, task_trial_fields, model_state_field, model_address_choices, objective_bound,
     )
     lower.problems.extend(document_problems)
