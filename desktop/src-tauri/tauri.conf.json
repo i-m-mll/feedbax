@@ -8,8 +8,15 @@
   "app": {
     "windows": [],
     "security": {
-      "capabilities": [],
-      "csp": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'"
+      "capabilities": [
+        {
+          "identifier": "project-opening",
+          "description": "Move a project window while it shows the bundled page.",
+          "windows": ["project-*"],
+          "permissions": ["core:window:allow-start-dragging"]
+        }
+      ],
+      "csp": "default-src 'none'; connect-src ipc: http://ipc.localhost; style-src 'unsafe-inline'; img-src 'self'"
     }
   },
   "bundle": {
