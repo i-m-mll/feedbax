@@ -68,11 +68,13 @@ export interface SeenRun {
  * status's mark has another fill. `label` is its tooltip; omit it where the mark's control has one.
  */
 export function SeenStatusMark({ status, label }: { status: SeenRun['status']; label?: string }) {
+  const [, fill, path] = marks[status];
   return (
     <span role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : true} {...appTip(label)}
       data-status-seen={status} className="relative inline-flex size-4 shrink-0 text-shell-muted">
       <UnreadStatus />
-      <span className="absolute inset-0 flex items-center justify-center"><StatusGlyph path={marks[status][2]} /></span>
+      <span className={clsx('absolute inset-0 flex items-center justify-center rounded-sm',
+        fill === 'hollow' && 'border-[1.5px] border-current')}><StatusGlyph path={path} /></span>
     </span>
   );
 }

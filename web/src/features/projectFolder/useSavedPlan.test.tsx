@@ -170,6 +170,34 @@ it('replaces a last-seen status with the checked one, and records it but no run 
   expect(Date.parse(seen_at)).toBeGreaterThan(Date.parse(seenAt));
 });
 
+/** What a window records once it has shown `full` for long enough. */
+async function recordedFrom(planned: StudioPlanStructure, reply: StudioSavedTrainRuns) {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+  const { plans, structure, full } = await reopen();
+  act(() => {
+    structure.resolve(planned);
+    full.resolve(reply);
+  });
+  await waitFor(() => expect(plans.current.complete).toBe(true));
+  await act(() => vi.advanceTimersByTimeAsync(recordAfterMs));
+  return (JSON.parse(localStorage.getItem(recordKey)!) as StudioLastSeen).runs;
+}
+
+// Catches: a result shown as Unchecked that comes back as Done.
+it('records no status for a run whose result is unchecked', async () => {
+  const planned = structureOf(hex(1), { a: 'request-a', b: 'request-b' });
+  const reply = fullOf(planned, { a: 'succeeded', b: 'succeeded' });
+  reply.rows = [{ key: runKey('a'), result: { request_id: 'request-a', job_id: 'job-a', validity: { state: 'unchecked' } } },
+  ] as StudioSavedTrainRuns['rows'];
+  expect(await recordedFrom(planned, reply)).toEqual([{ key: runKey('b'), status: 'succeeded' }]);
+});
+
+// Catches: a failed run that comes back as Not run, because the Host that knows its attempts did not answer.
+it('records no status while the Host does not answer', async () => {
+  const planned = structureOf(hex(1), { a: 'request-a' });
+  expect(await recordedFrom(planned, { ...fullOf(planned, { a: 'not_run' }), host_answered: false })).toEqual([]);
+});
+
 // Catches: marks that still look as if they are being checked after the check failed.
 it('draws no last-seen mark once the results cannot be read', async () => {
   const planned = structureOf(hex(1), { a: 'request-a' });

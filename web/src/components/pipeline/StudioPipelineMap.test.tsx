@@ -12,7 +12,7 @@ import {
 import type { PlanRunView, PlanStepView, PlanView } from '@/features/pipeline/planView';
 import { emptyPipelineSelection, type PipelineSelectionState } from '@/features/pipeline/selection';
 import { bindStudioCommand } from '@/features/projectWindow/studioCommands';
-import { StudioPipelineMap, StudioPipelineMapDrawer, type StudioPipelineMapProps } from './StudioPipelineMap';
+import { StepCard, StudioPipelineMap, StudioPipelineMapDrawer, type StudioPipelineMapProps } from './StudioPipelineMap';
 import {
   fullMapFits, layoutPipelineMap, mapCardWidth, mapMarkSize, placePipelineMap, type PipelineCardPresentation,
 } from './pipelineMapLayout';
@@ -332,6 +332,27 @@ it('marks a drawer row with its worst state, and choosing the mark selects those
   expect(onSelectionChange).toHaveBeenCalledWith({
     selection: { kind: 'rows', stepId: train.id, runIds: [runs[0].id, runs[1].id] }, focus: null,
   });
+});
+
+// Catches: one last-seen status drawn for a step whose runs had several, or in only one of the two places.
+it.each([
+  ['its runs agree', 'stale', ['stale', 'stale']],
+  ['its runs differ', 'succeeded', []],
+  ['one of its runs has none', undefined, []],
+] as const)('draws what a step was last seen with on its drawer row and compact card only when its runs agree: %s', (_, first, drawn) => {
+  const at = Date.parse('2026-11-30T09:00:00Z');
+  const runs = train.runs.map((run, index): PlanRunView => {
+    const status = index ? 'stale' : first;
+    return { ...run, status: undefined, state: undefined, seen: status && { status, at } };
+  });
+  const step: PlanStepView = { ...train, runs, statusCounts: undefined };
+  const { container } = render(<>
+    <StudioPipelineMapDrawer plan={{ steps: [step], edges: [] }} state={emptyPipelineSelection} onSelectionChange={vi.fn()} />
+    <StepCard step={step} selection={null} presentation={{}} applySelection={vi.fn()} chooseStep={vi.fn()} compact dimmed={false} />
+  </>);
+  const seen = [...container.querySelectorAll<HTMLElement>('[data-status-seen]')];
+  expect(seen.map((mark) => mark.dataset.statusSeen)).toEqual(drawn);
+  expect(container.querySelectorAll('[data-status-mark]')).toHaveLength(0);
 });
 
 it('lights the lineage of every selected run, not only the last one clicked', () => {

@@ -21,10 +21,11 @@ import { Card, CardHead, cardTint, type CardStatus } from '@/components/ui/Card'
 import { ScrollFade } from '@/components/ui/ScrollFade';
 import { primaryText } from '@/components/ui/styles';
 import { StepKindMark } from './StepKindMark';
-import { StatusMark, worstStatus, UnreadStatus } from '@/components/ui/StatusMark';
+import { SeenStatusMark, StatusMark, worstStatus, UnreadStatus } from '@/components/ui/StatusMark';
 import {
   studioAccessibleName,
   studioCountOf,
+  studioLastSeen,
   studioName,
   studioRunReason,
   studioRunStatus,
@@ -41,7 +42,7 @@ import { ListRow } from '@/components/ui/ListRow';
 import { Tree, type TreeHandle, type TreeNode } from '@/components/ui/Tree';
 import { Menu, MenuContent, MenuTrigger } from '@/components/ui/Menu';
 import { useElementSize } from '@/hooks/useElementSize';
-import type { PlanStepView, PlanView, RunAddress } from '@/features/pipeline/planView';
+import { sharedSeen, type PlanStepView, type PlanView, type RunAddress } from '@/features/pipeline/planView';
 import {
   extendsSelection,
   emptyPipelineSelection,
@@ -223,18 +224,21 @@ function stepSelection(selection: PipelineSelection | null, stepId: string) {
   return selection.stepId === stepId ? selection : null;
 }
 
-function StatusCounts({ id, counts, refusal, onProblems }: {
+function StatusCounts({ id, step: { statusCounts: counts, refusal, runs }, onProblems }: {
   id?: string;
-  counts: PlanStepView['statusCounts'];
-  refusal?: string;
+  step: PlanStepView;
   onProblems?: (opener: HTMLButtonElement) => void;
 }) {
   const className = 'inline-flex items-center gap-1 whitespace-nowrap tabular-nums';
+  const seen = counts ? undefined : sharedSeen(runs);
   const statuses = Object.entries(counts ?? {}) as [StudioResultState, number][];
   if ((onProblems || refusal) && counts?.cannot_run === undefined) statuses.push(['cannot_run', 0]);
   return (
     <span id={id} className="flex min-h-[max(1lh,1rem)] flex-wrap gap-x-2 gap-y-1 text-xs text-shell-muted">
-      {!counts && <UnreadStatus className="h-[1lh] min-h-4 w-7" />}
+      {seen ? <span className={className}>
+        {/* The unshown count keeps the mark where the checked one will be. */}
+        <span className="invisible">{runs.length}{' '}</span><SeenStatusMark status={seen.status} label={studioLastSeen(seen)} />
+      </span> : !counts && <UnreadStatus className="h-[1lh] min-h-4 w-7" />}
       {statuses.map(([status, count]) => {
         const problem = status === 'cannot_run' && onProblems;
         const refused = status === 'cannot_run' ? refusal : undefined;
@@ -425,7 +429,7 @@ export const StepCard = memo(function StepCard({
       </CardHead>
       {related > 0 && <span id={`${id}-related`} className="sr-only">{studioCountOf(related, step.runs.length)}</span>}
       {compact ? <div className="space-y-2 px-3 pb-2">
-        <StatusCounts id={`${id}-status`} counts={step.statusCounts} refusal={step.refusal} onProblems={problem} />
+        <StatusCounts id={`${id}-status`} step={step} onProblems={problem} />
         {related > 0 && <span aria-hidden="true" className="block border-t-[1.5px] border-dotted border-shell-foreground"
           style={{ width: `${100 * related / step.runs.length}%` }} />}
       </div> : <>
@@ -674,9 +678,14 @@ const stepStatusClass = 'inline-flex items-center gap-1 rounded-sm tabular-nums'
 
 function stepTrailing(step: PlanStepView, applySelection: ApplyMapSelection) {
   // One button throughout, so it keeps its focus while its status is read.
-  if (!step.refusal && !step.statusCounts) return (
-    <Button variant="bare" size="content" className={stepStatusClass} disabled><UnreadStatus /></Button>
-  );
+  if (!step.refusal && !step.statusCounts) {
+    const seen = sharedSeen(step.runs);
+    return (
+      <Button variant="bare" size="content" className={clsx(stepStatusClass, 'data-[disabled]:!opacity-100')} disabled>
+        {seen ? <SeenStatusMark status={seen.status} label={studioLastSeen(seen)} /> : <UnreadStatus />}
+      </Button>
+    );
+  }
   const worst = step.refusal ? { status: 'cannot_run' as const, count: step.statusCounts?.cannot_run ?? 0 }
     : worstStatus(step.statusCounts ?? {});
   if (!worst) return undefined;
