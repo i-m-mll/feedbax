@@ -15,9 +15,9 @@ from feedbax.contracts.studio_authoring import StudioRunSelection, StudioTrainAu
 from feedbax.contracts.studio_field import TrainFieldRequest
 from feedbax.contracts.studio_scope import StoreKind, StudioStoreChoice
 from feedbax.planner.project_plan import ProjectPlan, compile_project
-from feedbax.project_folder import SettledProjectPlan
+from feedbax.project_folder import ProjectFolder, RevisionPlan, SettledProjectPlan
 from feedbax.studio.selection import StoredEdit
-from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService, ProjectRevisionConflict
+from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectRevisionConflict
 from feedbax.web.services.store_choice import EditStore, choose_store
 
 
@@ -38,7 +38,7 @@ def choose_authored_store[T](
 
 
 def preview_plan(
-    folders: ProjectFolderService,
+    folders: ProjectFolder,
     settled: SettledProjectPlan,
     project: Project,
     *,
@@ -124,7 +124,7 @@ def edited_authored_rows(before: ProjectPlan, after: ProjectPlan) -> frozenset[R
 
 
 def prepared_reach(
-    folders: ProjectFolderService, settled: SettledProjectPlan, project: Project,
+    folders: ProjectFolder, settled: SettledProjectPlan, project: Project,
     stored: StoredEdit, observed: frozenset[RunKey], before: ProjectPlan,
     *, restrict_new_to: frozenset[RunKey] | None = None,
 ) -> frozenset[RunKey]:
@@ -161,7 +161,7 @@ def prepared_reach(
 
 
 def choose_prepared_edit(
-    folders: ProjectFolderService, project_id: str, revision: str, project: Project, selected: frozenset[RunKey],
+    plans: RevisionPlan, project: Project, selected: frozenset[RunKey],
     intent: JsonValue, choice: str | None,
     preferred: tuple[StoreKind, str, str, StoredEdit],
     alternatives: Sequence[tuple[StoreKind, str, str, StoredEdit]] = (),
@@ -173,10 +173,10 @@ def choose_prepared_edit(
 
     if not selected:
         if choice is not None:
-            raise ProjectRevisionConflict("project", revision)
+            raise ProjectRevisionConflict("project", plans.revision)
         return preferred[3]
 
-    settled = folders.read_plan(project_id, revision=revision)
+    settled = plans.read()
     files = [file for _, _, _, writes in (preferred, *alternatives) for file in writes.files]
     documents = {file.address.id for file in files if file.address.kind == "document"}
     steps = reached_steps(project, {file.address.id for file in files if file.address.kind == "step"})
@@ -191,28 +191,28 @@ def choose_prepared_edit(
         row.key for row in settled.plan.rows
         if row.key.step in steps or row.key.step in reader_steps or row.key.variant in variants or documents & row.document_uses
     }
-    before = folders.read_plan(project_id, revision=revision, source_runs=observed).plan
+    before = plans.read(observed).plan
     options = []
     for kind, label, source, stored in (preferred, *alternatives):
         reach = prepared_reach(
-            folders, settled, project, stored, observed, before,
+            plans.folders, settled, project, stored, observed, before,
             restrict_new_to=selected if copies_selection else None,
         )
         options.append(EditStore(kind, label, source, reach, stored))
     if choice is None and not any(option.runs for option in options):
         return options[0].value if retain_equivalent else StoredEdit([])
-    answer = choose_authored_store(revision, intent, selected, options[0], options[1:], choice)
+    answer = choose_authored_store(plans.revision, intent, selected, options[0], options[1:], choice)
     return answer if isinstance(answer, list) else answer.value
 
 
 def train_edit_store(
-    folders: ProjectFolderService, project_id: str, project: Project, step: str,
+    plans: RevisionPlan, project: Project, step: str,
     body: StudioTrainAuthoringRequest | TrainFieldRequest, stored: StoredEdit,
     *, new_rows_for_selection: bool = False,
 ) -> StoredEdit | list[StudioStoreChoice]:
     if not stored.files and not stored.created and body.store_choice is None:
         return stored
-    plan = folders.read_plan(project_id, revision=body.revision).plan
+    plan = plans.read().plan
     selected = selected_edit_runs(plan, step, body)
     if body.run is not None and body.run.variant != plan.variants[0]:
         kind, label = "variant", "Variant"
@@ -224,7 +224,7 @@ def train_edit_store(
         kind, label = "whole_step", "Whole Step"
     edit = body.edit if isinstance(body, TrainFieldRequest) else body.class_sweep.edit if body.class_sweep else None
     return choose_prepared_edit(
-        folders, project_id, body.revision, project, selected,
+        plans, project, selected,
         body.model_dump(mode="json", exclude={"store_choice"}), body.store_choice, (kind, label, step, stored),
         copies_selection=new_rows_for_selection,
         retain_equivalent=edit is not None and edit.kind in {"to_sweep", "to_list", "to_value"},

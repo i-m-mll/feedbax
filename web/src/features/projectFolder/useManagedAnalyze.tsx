@@ -227,7 +227,7 @@ export function useManagedAnalyze({
     return parsed?.success ? parsed.data : undefined;
   }
   /** The other Analyze cards' operation outputs, which a dataset role can be bound to. */
-  const cardOutputs = steps.filter((other) => other.kind === 'analyze' && other.id !== key?.step).flatMap((card) =>
+  const cardOutputs = () => steps.filter((other) => other.kind === 'analyze' && other.id !== key?.step).flatMap((card) =>
     Object.entries(cardAnalysis(card.id)?.operations ?? {}).flatMap(([element, value]) =>
       products(value.operation).map(({ product, label }) => ({
         step: card.id, element, product, name: outputName(card.label, value.label, label),
@@ -613,7 +613,7 @@ export function useManagedAnalyze({
     attachments={layers || tableEditor}>
     {selected && selectedInput && key && inputRole && <InputEditor label={humanizeLabel(selected)} role={inputRole}
       binding={step?.inputs?.[selected]} self={key.step} project={saved.project} documents={shownDocuments(draft)} steps={steps} picking={selection}
-      refusal={roleRefusal(selected, selected)} outputs={cardOutputs} onReveal={selectStep}
+      refusal={roleRefusal(selected, selected)} outputs={cardOutputs()} onReveal={selectStep}
       selection={(index, reference) => {
         const binding = step?.inputs?.[selected];
         const listed = Array.isArray(binding);

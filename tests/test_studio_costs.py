@@ -27,6 +27,7 @@ from feedbax.contracts.request_identity import encode_request
 from feedbax.persistence import paths
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.planner.project_analyze import lower_analyze
+from feedbax.project_folder import ProjectFolder
 from feedbax.web.app import create_app
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
 from tests.support.populated_project import LARGE, NAME, SMALL, saved_project
@@ -219,6 +220,21 @@ def test_the_first_read_of_a_step_compiles_at_most_that_step_at_either_size(read
         assert composed[steps].keys() <= {step}, composed
         calls[steps] = work
     assert calls[SMALL] == calls[LARGE]
+
+
+def test_a_field_edit_reads_the_saved_plan_once(tmp_path, monkeypatch):
+    """Caught: an edit waits for every input of the saved plan to be read again, once for each part of its check."""
+    reads = []
+    read_plan = ProjectFolder.read_plan
+    monkeypatch.setattr(ProjectFolder, "read_plan", lambda *args, **kwargs: reads.append(1) or read_plan(*args, **kwargs))
+    with _studio(tmp_path, SMALL) as (client, _, revision):
+        _plan(client, revision)
+        reads.clear()
+        response = client.post(f"{_URL}/authoring/train/train-0/fields", json={
+            "revision": revision, "run": _row("train-0"), "field": "/seed", "edit": {"kind": "text", "text": "7"},
+        })
+    assert response.status_code == 200 and response.json()["files"], response.text
+    assert len(reads) == 1
 
 
 def test_the_first_figure_read_opens_only_that_figures_result_at_either_size(tmp_path, monkeypatch):

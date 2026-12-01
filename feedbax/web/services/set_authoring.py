@@ -186,7 +186,7 @@ def _set_store(folders, project_id: str, project: Project, step: str, body: Stud
             alternatives.append(("selected_readers", "Selected Readers", ",".join(sorted(names)), narrow))
     kind, label = ("set_entry", "Set Entry") if names else ("whole_step", "Whole Step")
     return choose_prepared_edit(
-        folders, project_id, body.revision, project, selected,
+        folders.revision_plan(project_id, body.revision), project, selected,
         intent, body.store_choice,
         (kind, label, ",".join(sorted(names)) or step, stored), alternatives,
         reader_steps=frozenset().union(*(set_readers(project, name) for name in names)),
