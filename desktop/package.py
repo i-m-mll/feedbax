@@ -475,7 +475,8 @@ def _write_release_archive(
         for directory, _, _ in os.walk(app, followlinks=False):
             allow_owner_write(Path(directory))
     receipt = seal(app, manifest, signing_identity)
-    run("/usr/bin/ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", app, archive)
+    run("/usr/bin/ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", app, archive,
+        timeout=120)
     receipt["archive"] = {"name": archive.name, "sha256": sha256(archive), "bytes": archive.stat().st_size}
     return receipt
 
