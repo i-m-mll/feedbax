@@ -7,22 +7,24 @@ mod project_document;
 mod save_file;
 mod studio_menu;
 
-use feedbax_studio::{activity_control::OPEN_ACTIVITY, service, window_session};
+use feedbax_studio::{
+    activity_control::OPEN_ACTIVITY,
+    opening::{follow, Fault, Opening, Phase, ProjectTicket, Step, Ticket, CONNECT_PATH, GRACE},
+    service::{self, Installed, Unready},
+    window_session,
+};
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSWindow;
-use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     io,
     path::{Path, PathBuf},
     process::Command,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        mpsc, Mutex,
     },
-    thread,
-    time::Duration,
 };
 use tauri::{
     menu::{MenuItem, Submenu},
@@ -36,7 +38,7 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 const TITLE: &str = "Feedbax Studio";
 const PROJECT_PREFIX: &str = "project-";
 const START_LABEL: &str = "start";
-const CONNECT_PATH: &str = "/_desktop/connect";
+const PROJECT_PAGE: &str = "project.html";
 
 #[derive(Default)]
 struct Windows {
@@ -46,6 +48,7 @@ struct Windows {
     recents_file: Option<PathBuf>,
     recents: RecentProjects,
     open: OpenWindows,
+    pages: BTreeMap<String, ProjectPage>,
     pending: VecDeque<Entry>,
     requested_window: Option<String>,
     restore_problems: Vec<String>,
@@ -57,31 +60,19 @@ struct Windows {
     quitting: bool,
 }
 
-#[derive(Deserialize)]
-struct OpenedProject {
-    id: String,
-    title: String,
+/// A project window, from its creation until it is destroyed.
+struct ProjectPage {
+    frame: native_frame::StudioFrame,
+    /// What the bundled page shows until the window is served its project.
+    phase: Phase,
 }
 
-#[derive(Deserialize)]
-struct StudioTicket {
-    url: Url,
-    generation: String,
-    project: OpenedProject,
-    folder: Folder,
-    declaration: PathBuf,
+fn project_label(id: &str) -> String {
+    format!("{PROJECT_PREFIX}{id}")
 }
 
-/// The service's answer to a ticket request that names no project: its page routes to the start page.
-#[derive(Deserialize)]
-struct StartTicket {
-    url: Url,
-}
-
-impl StudioTicket {
-    fn label(&self) -> String {
-        format!("{PROJECT_PREFIX}{}", self.project.id)
-    }
+pub fn closable(label: &str) -> bool {
+    label.starts_with(PROJECT_PREFIX) || label == START_LABEL
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -94,6 +85,40 @@ enum Entry {
     Reconnect(String, SavedWindow),
     Restore(String, SavedWindow),
     Recent(RecentProject),
+}
+
+impl Entry {
+    /// The ticket request that opens this entry.
+    fn request(&self) -> Value {
+        match self {
+            Self::Start => json!({}),
+            Self::Project(id) => json!({"project_id": id}),
+            Self::Folder(folder) => json!({"project_folder": folder}),
+            Self::Document(file) => json!({"project_file": file}),
+            Self::Restore(_, SavedWindow { folder, .. })
+            | Self::Reconnect(_, SavedWindow { folder, .. })
+            | Self::Recent(RecentProject { folder, .. }) => {
+                json!({"project_folder": folder.path, "folder_identity": folder.identity})
+            }
+        }
+    }
+
+    /// The project and folder this entry was saved with.
+    fn saved(&self) -> Option<(&str, &Folder)> {
+        match self {
+            Self::Restore(id, saved) | Self::Reconnect(id, saved) => Some((id, &saved.folder)),
+            Self::Recent(recent) => Some((&recent.id, &recent.folder)),
+            _ => None,
+        }
+    }
+
+    fn identifies(&self, opening: &Opening, projects: &Path) -> bool {
+        self.saved().is_none_or(|(id, folder)| {
+            let alias =
+                !matches!(self, Self::Reconnect(..)) && folder.managed_alias(projects) == Some(id);
+            opening.folder == *folder && (opening.project.id == id || alias)
+        })
+    }
 }
 
 impl Windows {
@@ -302,11 +327,11 @@ fn focus(window: &WebviewWindow) -> tauri::Result<()> {
 
 fn refresh_project_session(
     window: &WebviewWindow,
-    ticket: &StudioTicket,
+    ticket: &Ticket,
     project: &str,
     reconnect: bool,
 ) -> tauri::Result<()> {
-    let url = &ticket.url;
+    let url = connect_url(ticket)?;
     let current = window.url()?;
     if current.origin() != url.origin() {
         return Err(
@@ -314,26 +339,22 @@ fn refresh_project_session(
         );
     }
     if current.path() == CONNECT_PATH {
-        return window.navigate(url.clone());
+        return window.navigate(url);
     }
     if !studio_menu::is_project_route(&current, project) {
         return Err(io::Error::other("The window is outside its assigned project.").into());
     }
-    let token = url
-        .fragment()
-        .ok_or_else(|| io::Error::other("Missing Studio connection ticket."))?;
-    window.eval(project_reconnect_script(ticket, project, token, reconnect))
+    window.eval(project_reconnect_script(ticket, project, reconnect))
 }
 
-fn project_reconnect_script(
-    ticket: &StudioTicket,
-    project: &str,
-    token: &str,
-    reconnect: bool,
-) -> String {
-    let origin = json!(ticket.url.origin().ascii_serialization());
+fn connect_url(ticket: &Ticket) -> tauri::Result<Url> {
+    Ok(ticket.connect_url().parse().map_err(io::Error::other)?)
+}
+
+fn project_reconnect_script(ticket: &Ticket, project: &str, reconnect: bool) -> String {
+    let origin = json!(ticket.origin);
     let project = json!(project);
-    let token = json!(token);
+    let token = json!(ticket.token());
     let generation = json!(ticket.generation);
     format!(
         r#"
@@ -352,146 +373,233 @@ fn project_reconnect_script(
     )
 }
 
-fn show_studio(
+/// What every document the project's window loads from its origin runs first.
+fn project_script(
     app: &AppHandle,
-    ticket: StudioTicket,
+    frame: &native_frame::StudioFrame,
+    url: &Url,
+    ticket: &ProjectTicket,
+) -> tauri::Result<String> {
+    frame.serve(url)?;
+    let id = &ticket.opening.project.id;
+    let route = studio_menu::Route::Project(id.clone());
+    let menu = studio_menu::attach(app, &project_label(id), url, route)?;
+    let origin = json!(url.origin().ascii_serialization());
+    let generation = json!(ticket.connection.generation);
+    let host = frame.host_script();
+    Ok(format!(
+        "{menu}; if (location.origin === {origin}) window.__FEEDBAX_STUDIO_GENERATION__ = {generation}; {host}"
+    ))
+}
+
+/// Creates the project's window, on the project when `ticket` is ready and on the bundled page until then.
+fn create_project(
+    app: &AppHandle,
+    opening: &Opening,
+    phase: Phase,
+    ticket: Option<&ProjectTicket>,
+    storage_id: [u8; 16],
+) -> tauri::Result<()> {
+    let label = project_label(&opening.project.id);
+    let project_id = opening.project.id.clone();
+    let frame = native_frame::StudioFrame::new();
+    let (url, script) = match ticket {
+        Some(ticket) => {
+            let url = connect_url(&ticket.connection)?;
+            let script = project_script(app, &frame, &url, ticket)?;
+            (WebviewUrl::External(url), script)
+        }
+        None => (WebviewUrl::App(PROJECT_PAGE.into()), String::new()),
+    };
+    let available = app.primary_monitor()?.map(|monitor| {
+        let work = monitor
+            .work_area()
+            .size
+            .to_logical::<f64>(monitor.scale_factor());
+        Size {
+            width: work.width,
+            height: work.height,
+        }
+    });
+    let windows = app.state::<Mutex<Windows>>();
+    let size = {
+        let mut state = windows.lock().unwrap();
+        let page = ProjectPage {
+            frame: frame.clone(),
+            phase,
+        };
+        state.pages.insert(label.clone(), page);
+        state.initial_size(&project_id, &opening.folder, available)
+    };
+    let navigating = app.clone();
+    let shown = frame.clone();
+    let shown_id = project_id.clone();
+    let loading = frame.clone();
+    let loading_id = project_id.clone();
+    let builder = WebviewWindowBuilder::new(app, &label, url);
+    let builder = match start_position(app) {
+        Some(position) => builder.position(position.x, position.y),
+        None => builder,
+    };
+    let window = builder
+        .title(&opening.project.title)
+        .inner_size(size.width, size.height)
+        .min_inner_size(Size::MIN.width, Size::MIN.height)
+        .focused(false)
+        .devtools(false)
+        .data_store_identifier(storage_id)
+        .initialization_script(script)
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(ticket.is_some())
+        // wry asks this policy for every frame's navigation, so the notes toolbar's bridge iframe is allowed here too.
+        .on_navigation(move |url| {
+            if !shown.is_served() {
+                return url.scheme() == "tauri";
+            }
+            shown.matches(url)
+                && (url.path() == CONNECT_PATH || studio_menu::is_project_route(url, &shown_id))
+                || interface_notes::is_bridge(&navigating, url)
+        })
+        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .on_page_load(move |window, page| match page.event() {
+            tauri::webview::PageLoadEvent::Started => {
+                studio_menu::clear(window.app_handle(), window.label(), false);
+                if loading.matches(page.url()) {
+                    loading.page_committed();
+                }
+            }
+            tauri::webview::PageLoadEvent::Finished if !loading.is_served() => {
+                if let Err(error) = render_phase(&window) {
+                    eprintln!("{error}");
+                }
+            }
+            tauri::webview::PageLoadEvent::Finished
+                if studio_menu::shows(
+                    &window,
+                    &studio_menu::Route::Project(loading_id.clone()),
+                ) =>
+            {
+                if let Err(error) = interface_notes::page_loaded(&window) {
+                    eprintln!("Interface notes could not be loaded: {error}");
+                }
+            }
+            tauri::webview::PageLoadEvent::Finished => {}
+        })
+        .build()
+        .inspect_err(|_| {
+            windows.lock().unwrap().pages.remove(&label);
+            studio_menu::clear(app, &label, true);
+        })?;
+    if let Err(error) = frame.install(&window) {
+        window.destroy()?;
+        return Err(error);
+    }
+    let mut state = windows.lock().unwrap();
+    state.open.insert(
+        project_id.clone(),
+        SavedWindow {
+            folder: opening.folder.clone(),
+            size,
+        },
+    );
+    state.opened(&project_id, &opening.folder);
+    Ok(state.save()?)
+}
+
+fn render_phase(window: &WebviewWindow) -> tauri::Result<()> {
+    let phase = {
+        let windows = window.state::<Mutex<Windows>>();
+        let state = windows.lock().unwrap();
+        match state.pages.get(window.label()) {
+            Some(page) if !page.frame.is_served() => page.phase,
+            _ => return Ok(()),
+        }
+    };
+    let label = json!(phase.to_string());
+    let problem = matches!(phase, Phase::Refused(_));
+    window.eval(format!(
+        "if (document.getElementById('label')) {{\
+           document.getElementById('label').textContent = {label};\
+           document.getElementById('state').toggleAttribute('data-problem', {problem});\
+         }}"
+    ))
+}
+
+/// Shows a phase of an open on its project's window. A window that already has its project keeps it, so a refusal of
+/// that open goes to the status window. Returns false when the window was closed.
+fn show_phase(app: &AppHandle, label: &str, phase: Phase) -> tauri::Result<bool> {
+    let Some(window) = app.get_webview_window(label) else {
+        return Ok(false);
+    };
+    let served = {
+        let windows = app.state::<Mutex<Windows>>();
+        let mut state = windows.lock().unwrap();
+        state.pages.get_mut(label).is_none_or(|page| {
+            page.phase = phase;
+            page.frame.is_served()
+        })
+    };
+    match phase {
+        Phase::Refused(fault) if served => {
+            status(app, "Could not open a Studio project.", &fault.to_string())?
+        }
+        _ if served => {}
+        _ => render_phase(&window)?,
+    }
+    Ok(true)
+}
+
+/// Shows the project `ticket` admits. A window that `created` for this open and was closed since stays closed.
+fn show_project(
+    app: &AppHandle,
+    ticket: &ProjectTicket,
     storage_id: [u8; 16],
     reconnect: bool,
-    focused: bool,
-) -> tauri::Result<()> {
-    let label = ticket.label();
-    let windows = app.state::<Mutex<Windows>>();
-    let title = ticket.project.title.as_str();
-    let project_folder = ticket.folder.clone();
-    let created = if let Some(window) = app.get_webview_window(&label) {
-        refresh_project_session(&window, &ticket, &ticket.project.id, reconnect)?;
-        project_document::ProjectDocuments::bind(
-            &window,
-            &ticket.project.id,
-            ticket.folder.clone(),
-            ticket.generation.clone(),
-            ticket.declaration.clone(),
-        )?;
-        window.set_title(title)?;
-        if focused {
-            focus(&window)?;
-        }
-        None
-    } else {
-        let origin = ticket.url.origin();
-        #[cfg(target_os = "macos")]
-        let frame = native_frame::StudioFrame::new(&ticket.url)?;
-        let project_id = ticket.project.id.clone();
-        let menu_script = studio_menu::attach(
-            app,
-            &label,
-            &ticket.url,
-            studio_menu::Route::Project(project_id.clone()),
-        )?;
-        let origin_text = json!(origin.ascii_serialization());
-        let generation = json!(ticket.generation);
-        let script = format!("{menu_script}; if (location.origin === {origin_text}) window.__FEEDBAX_STUDIO_GENERATION__ = {generation};");
-        #[cfg(target_os = "macos")]
-        let script = format!("{script}; {}", frame.host_script());
-        let available = app.primary_monitor()?.map(|monitor| {
-            let work = monitor
-                .work_area()
-                .size
-                .to_logical::<f64>(monitor.scale_factor());
-            Size {
-                width: work.width,
-                height: work.height,
+    created: bool,
+) -> tauri::Result<bool> {
+    let opening = &ticket.opening;
+    let id = &opening.project.id;
+    let label = project_label(id);
+    match app.get_webview_window(&label) {
+        None if created => return Ok(false),
+        None => create_project(app, opening, Phase::Opening, Some(ticket), storage_id)?,
+        Some(window) => {
+            let windows = app.state::<Mutex<Windows>>();
+            let waiting = {
+                let state = windows.lock().unwrap();
+                let page = state.pages.get(&label);
+                page.filter(|page| !page.frame.is_served())
+                    .map(|page| page.frame.clone())
+            };
+            match waiting {
+                Some(frame) => {
+                    let url = connect_url(&ticket.connection)?;
+                    let script = project_script(app, &frame, &url, ticket)?;
+                    native_frame::enter(&window, url, script)?;
+                }
+                None => refresh_project_session(&window, &ticket.connection, id, reconnect)?,
             }
-        });
-        let size = windows
-            .lock()
-            .unwrap()
-            .initial_size(&project_id, &project_folder, available);
-        let navigating = app.clone();
-        let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(ticket.url));
-        let builder = match start_position(app) {
-            Some(position) => builder.position(position.x, position.y),
-            None => builder,
+            window.set_title(&opening.project.title)?;
+            let mut state = windows.lock().unwrap();
+            if state.opened(id, &opening.folder) {
+                state.save()?;
+            }
         }
-        .title(title)
-            .inner_size(size.width, size.height)
-            .min_inner_size(Size::MIN.width, Size::MIN.height)
-            .focused(false)
-            .devtools(false)
-            .data_store_identifier(storage_id)
-            .initialization_script(script)
-            // wry asks this policy for every frame's navigation, so the notes toolbar's bridge iframe is allowed here too.
-            .on_navigation(move |url| {
-                url.origin() == origin
-                    && (url.path() == CONNECT_PATH
-                        || studio_menu::is_project_route(url, &project_id))
-                    || interface_notes::is_bridge(&navigating, url)
-            })
-            .on_new_window(|_, _| NewWindowResponse::Deny);
-        #[cfg(target_os = "macos")]
-        let builder = {
-            let load_frame = frame.clone();
-            let load_project = ticket.project.id.clone();
-            builder
-                .title_bar_style(tauri::TitleBarStyle::Overlay)
-                .hidden_title(true)
-                .on_page_load(move |window, page| match page.event() {
-                    tauri::webview::PageLoadEvent::Started => {
-                        studio_menu::clear(window.app_handle(), window.label(), false);
-                        if load_frame.matches(page.url()) {
-                            load_frame.page_committed();
-                        }
-                    }
-                    tauri::webview::PageLoadEvent::Finished
-                        if studio_menu::shows(
-                            &window,
-                            &studio_menu::Route::Project(load_project.clone()),
-                        ) =>
-                    {
-                        if let Err(error) = interface_notes::page_loaded(&window) {
-                            eprintln!("Interface notes could not be loaded: {error}");
-                        }
-                    }
-                    tauri::webview::PageLoadEvent::Finished => {}
-                })
-        };
-        let window = builder
-            .build()
-            .inspect_err(|_| studio_menu::clear(app, &label, true))?;
-        #[cfg(target_os = "macos")]
-        if let Err(error) = frame.install(&window) {
-            window.destroy()?;
-            return Err(error);
-        }
-        if let Err(error) = project_document::ProjectDocuments::bind(
-            &window,
-            &ticket.project.id,
-            ticket.folder,
-            ticket.generation,
-            ticket.declaration,
-        ) {
-            window.destroy()?;
-            return Err(error);
-        }
-        if focused {
-            focus(&window)?;
-        }
-        Some(size)
-    };
-    let mut state = windows.lock().unwrap();
-    if let Some(size) = created {
-        state.open.insert(
-            ticket.project.id.clone(),
-            SavedWindow {
-                folder: project_folder.clone(),
-                size,
-            },
-        );
     }
-    if state.opened(&ticket.project.id, &project_folder) || created.is_some() {
-        state.save()?;
+    let window = app
+        .get_webview_window(&label)
+        .ok_or_else(|| io::Error::other("Missing Studio project window"))?;
+    if let Err(error) = project_document::ProjectDocuments::bind(
+        &window,
+        id,
+        opening.folder.clone(),
+        ticket.connection.generation.clone(),
+        ticket.declaration.clone(),
+    ) {
+        window.destroy()?;
+        return Err(error);
     }
-    Ok(())
+    Ok(true)
 }
 
 fn start_position(app: &AppHandle) -> Option<tauri::LogicalPosition<f64>> {
@@ -501,15 +609,16 @@ fn start_position(app: &AppHandle) -> Option<tauri::LogicalPosition<f64>> {
 }
 
 /// Shows the start page in its own window, which a project chosen there replaces.
-fn show_start(app: &AppHandle, ticket: StartTicket, storage_id: [u8; 16]) -> tauri::Result<()> {
+fn show_start(app: &AppHandle, ticket: &Ticket, storage_id: [u8; 16]) -> tauri::Result<()> {
+    let url = connect_url(ticket)?;
     if let Some(window) = app.get_webview_window(START_LABEL) {
-        window.navigate(ticket.url)?;
+        window.navigate(url)?;
         return focus(&window);
     }
-    let origin = ticket.url.origin();
-    let script = studio_menu::attach(app, START_LABEL, &ticket.url, studio_menu::Route::Start)?;
+    let origin = url.origin();
+    let script = studio_menu::attach(app, START_LABEL, &url, studio_menu::Route::Start)?;
     let handoff = app.clone();
-    let window = WebviewWindowBuilder::new(app, START_LABEL, WebviewUrl::External(ticket.url))
+    let window = WebviewWindowBuilder::new(app, START_LABEL, WebviewUrl::External(url))
         .title(TITLE)
         .inner_size(Size::DEFAULT.width, Size::DEFAULT.height)
         .min_inner_size(Size::MIN.width, Size::MIN.height)
@@ -525,8 +634,8 @@ fn show_start(app: &AppHandle, ticket: StartTicket, storage_id: [u8; 16]) -> tau
                 Some(studio_menu::Route::Start) => true,
                 Some(studio_menu::Route::Project(id)) => {
                     let app = handoff.clone();
-                    if let Err(error) = handoff
-                        .run_on_main_thread(move || queue_open(&app, Entry::Project(id)))
+                    if let Err(error) =
+                        handoff.run_on_main_thread(move || queue_open(&app, Entry::Project(id)))
                     {
                         eprintln!("{error}");
                     }
@@ -641,8 +750,6 @@ fn clear_recents(app: &AppHandle) -> tauri::Result<()> {
     set_recents(app, &mut state, RecentProjects::default())
 }
 
-type ServiceResult = service::Result<(Value, service::Paths)>;
-
 fn reserve_operation(app: &AppHandle) -> bool {
     if BUSY.swap(true, Ordering::AcqRel) {
         return false;
@@ -662,56 +769,28 @@ fn release_operation(app: &AppHandle) {
 
 fn run_operation(
     app: &AppHandle,
-    operation: impl FnOnce() -> ServiceResult + Send + 'static,
-    show: impl FnOnce(&AppHandle, Value, service::Paths) -> tauri::Result<()> + Send + 'static,
+    summary: &'static str,
+    operation: impl FnOnce(&AppHandle) -> service::Result<()> + Send + 'static,
 ) {
     if reserve_operation(app) {
-        run_reserved_operation(app, operation, show, "Studio service action failed.", None);
+        run_reserved_operation(app, summary, operation);
     }
 }
 
 fn run_reserved_operation(
     app: &AppHandle,
-    operation: impl FnOnce() -> ServiceResult + Send + 'static,
-    show: impl FnOnce(&AppHandle, Value, service::Paths) -> tauri::Result<()> + Send + 'static,
     summary: &'static str,
-    retry: Option<Entry>,
+    operation: impl FnOnce(&AppHandle) -> service::Result<()> + Send + 'static,
 ) {
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let result = operation();
+        let result = operation(&app).map_err(|error| error.to_string());
         let callback_app = app.clone();
         let scheduled = app.run_on_main_thread(move || {
-            let windows = callback_app.state::<Mutex<Windows>>();
-            let mut state = windows.lock().unwrap();
-            if state.quitting || state.flushing_exit {
-                if !state.quitting {
-                    if let Some(entry) = retry {
-                        state.pending.push_front(entry);
-                    }
-                }
-                drop(state);
-                release_operation(&callback_app);
+            release_operation(&callback_app);
+            if leaving(&callback_app) {
                 return;
             }
-            drop(state);
-            let result = match result {
-                Ok((answer, paths)) => {
-                    callback_app
-                        .state::<Mutex<Windows>>()
-                        .lock()
-                        .unwrap()
-                        .projects_root = Some(paths.projects.clone());
-                    show(&callback_app, answer, paths).map_err(|error| error.to_string())
-                }
-                Err(error) => {
-                    if let Some(entry) = retry {
-                        windows.lock().unwrap().retry(entry);
-                    }
-                    Err(error.to_string())
-                }
-            };
-            release_operation(&callback_app);
             if let Err(error) = result {
                 if let Err(error) = status(&callback_app, summary, &error) {
                     eprintln!("{error}");
@@ -726,173 +805,193 @@ fn run_reserved_operation(
     });
 }
 
+fn leaving(app: &AppHandle) -> bool {
+    let windows = app.state::<Mutex<Windows>>();
+    let state = windows.lock().unwrap();
+    state.quitting || state.flushing_exit
+}
+
+/// Runs `action` on the main thread and waits for its result.
+fn on_main<T: Send + 'static>(
+    app: &AppHandle,
+    action: impl FnOnce(&AppHandle) -> tauri::Result<T> + Send + 'static,
+) -> service::Result<T> {
+    let (send, receive) = mpsc::sync_channel(1);
+    let target = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = send.send(action(&target).map_err(|error| error.to_string()));
+    })?;
+    Ok(receive.recv()??)
+}
+
 fn connect_reserved(app: &AppHandle, entry: Entry) {
-    let reconnect = matches!(entry, Entry::Reconnect(..));
-    let request = entry.clone();
-    let retry = entry.clone();
-    let completed = Arc::new(AtomicBool::new(false));
-    if !matches!(entry, Entry::Start) {
-        let completed = Arc::clone(&completed);
-        let app = app.clone();
-        thread::spawn(move || {
-            thread::sleep(Duration::from_secs(1));
-            if completed.load(Ordering::Acquire) {
-                return;
+    run_reserved_operation(app, "Could not open a Studio project.", move |app| {
+        let installed = service::installed()?;
+        match open_entry(app, installed, &entry) {
+            Ok(opened) => opened,
+            Err(unready) => on_main(app, move |app| {
+                wait_for_service(app, installed, entry, &unready)
+            }),
+        }
+    });
+}
+
+/// Asks the Service to open an entry and shows each step. The outer error is a Service that could not be asked.
+fn open_entry(
+    app: &AppHandle,
+    installed: &'static Installed,
+    entry: &Entry,
+) -> Result<service::Result<()>, Unready> {
+    let connected = installed.connect()?;
+    if *entry == Entry::Start {
+        let ticket = connected.page_ticket(&entry.request())?;
+        return Ok(on_main(app, move |app| {
+            if leaving(app) {
+                return Ok(());
             }
-            let ui = app.clone();
-            let _ = app.run_on_main_thread(move || {
-                let windows = ui.state::<Mutex<Windows>>();
-                let status_visible = windows.lock().unwrap().status.is_some();
-                if !completed.load(Ordering::Acquire) && !status_visible {
-                    if let Err(error) = status(&ui, "Opening Studio project…", "") {
-                        eprintln!("{error}");
-                    }
-                }
-            });
-        });
+            show_start(app, &ticket, installed.paths.storage_id)?;
+            dismiss_status(app, false)
+        }));
     }
-    run_reserved_operation(
-        app,
-        move || {
-            let result = (|| {
-                let release = service::Release::load()?;
-                let args = match &request {
-                    Entry::Start => Vec::new(),
-                    Entry::Project(id) => vec!["--project-id".into(), id.clone()],
-                    Entry::Folder(folder) => {
-                        vec!["--project-folder".into(), path_argument(folder)?]
-                    }
-                    Entry::Document(file) => vec!["--project-file".into(), path_argument(file)?],
-                    Entry::Restore(_, saved) | Entry::Reconnect(_, saved) => {
-                        folder_arguments(&saved.folder)?
-                    }
-                    Entry::Recent(recent) => folder_arguments(&recent.folder)?,
-                };
-                let arguments: Vec<_> = args.iter().map(String::as_str).collect();
-                let paths = release.paths()?;
-                let answer = release.connect(&arguments).unwrap_or_else(
-                    |error| json!({"status": "connect_failed", "detail": error.to_string()}),
-                );
-                Ok((answer, paths))
-            })();
-            completed.store(true, Ordering::Release);
-            result
-        },
-        move |app, answer, paths| {
-            if answer["url"].is_string() && entry == Entry::Start {
-                let ticket: StartTicket =
-                    serde_json::from_value(answer).map_err(io::Error::other)?;
-                show_start(app, ticket, paths.storage_id)?;
-                return dismiss_status(app, false);
+    let states = connected.states(&entry.request())?;
+    let mut created = None;
+    Ok(follow(states, GRACE, |step| {
+        if let Step::Create(opening, _) = &step {
+            created = Some(project_label(&opening.project.id));
+        }
+        let entry = entry.clone();
+        let created = created.clone();
+        on_main(app, move |app| {
+            if leaving(app) {
+                return Ok(false);
             }
-            if answer["url"].is_string() {
-                let ticket: StudioTicket =
-                    serde_json::from_value(answer).map_err(io::Error::other)?;
-                if let Some((id, folder)) = match &entry {
-                    Entry::Restore(id, saved) | Entry::Reconnect(id, saved) => {
-                        Some((id, &saved.folder))
-                    }
-                    Entry::Recent(recent) => Some((&recent.id, &recent.folder)),
-                    _ => None,
-                } {
-                    let valid_id = ticket.project.id == *id
-                        || !reconnect && folder.managed_alias(&paths.projects) == Some(id.as_str());
-                    if !valid_id || ticket.folder != *folder {
-                        return Err(io::Error::other(
-                            "The saved project no longer identifies the same folder.",
-                        )
-                        .into());
-                    }
-                }
-                let recent = RecentProject {
-                    id: ticket.project.id.clone(),
-                    title: ticket.project.title.clone(),
-                    folder: ticket.folder.clone(),
-                };
-                let windows = app.state::<Mutex<Windows>>();
-                let restoring = matches!(entry, Entry::Restore(..));
-                let focused = !restoring || windows.lock().unwrap().requested_window.is_none();
-                let label = ticket.label();
-                show_studio(app, ticket, paths.storage_id, reconnect, focused)?;
-                if matches!(entry, Entry::Folder(_) | Entry::Document(_)) {
-                    windows.lock().unwrap().requested_focus(label);
-                }
-                if matches!(
-                    entry,
-                    Entry::Project(_) | Entry::Folder(_) | Entry::Document(_) | Entry::Recent(_)
-                ) {
-                    close_start(app)?;
-                    record_recent(app, recent)?;
-                } else {
-                    rebind_recent(app, &recent)?;
-                }
-                return dismiss_status(app, restoring);
+            show_step(app, installed, entry, created.as_deref(), step)
+        })
+    }))
+}
+
+/// Keeps an entry until Reconnect, when the Service cannot open it now.
+fn wait_for_service(
+    app: &AppHandle,
+    installed: &Installed,
+    entry: Entry,
+    unready: &Unready,
+) -> tauri::Result<()> {
+    if leaving(app) {
+        return Ok(());
+    }
+    app.state::<Mutex<Windows>>().lock().unwrap().retry(entry);
+    let detail = match unready {
+        Unready::Failed(error) => error.clone(),
+        _ => installed.paths.logs.display().to_string(),
+    };
+    status(app, &unready.to_string(), &detail)
+}
+
+/// Draws one step of opening a project. Returns false when nothing is left to draw.
+fn show_step(
+    app: &AppHandle,
+    installed: &Installed,
+    entry: Entry,
+    created: Option<&str>,
+    step: Step,
+) -> tauri::Result<bool> {
+    let storage_id = installed.paths.storage_id;
+    let reconnect = matches!(entry, Entry::Reconnect(..));
+    if let Step::Create(opening, _) | Step::Open(ProjectTicket { opening, .. }) = &step {
+        if !entry.identifies(opening, &installed.paths.projects) {
+            return Err(io::Error::other(
+                "The saved project no longer identifies the same folder.",
+            )
+            .into());
+        }
+    }
+    match step {
+        Step::Create(opening, phase) => {
+            let label = project_label(&opening.project.id);
+            if app.get_webview_window(&label).is_none() {
+                create_project(app, &opening, phase, None, storage_id)?;
             }
-            if answer["status"] == "project_refused" {
-                let detail = answer["detail"]
-                    .as_str()
-                    .unwrap_or("The project could not be opened.");
-                if let Entry::Restore(_, saved) = entry {
-                    let windows = app.state::<Mutex<Windows>>();
-                    let problems = {
-                        let mut state = windows.lock().unwrap();
-                        state
-                            .restore_problems
-                            .push(format!("{}\n{detail}", saved.folder.path.display()));
-                        state.restore_problems.join("\n\n")
-                    };
-                    return status(app, "Some Studio windows could not be restored.", &problems);
-                }
-                if matches!(entry, Entry::Folder(_) | Entry::Document(_)) {
-                    app.state::<Mutex<Windows>>()
-                        .lock()
-                        .unwrap()
-                        .requested_focus("status".into());
-                }
-                return status(app, "Could not open a Studio project.", detail);
+            come_forward(app, &entry, &label)?;
+            show_phase(app, &label, phase)
+        }
+        Step::Show(phase) => show_phase(app, created.expect("a created window"), phase),
+        // The window came forward when it was created, and the user may have moved on since.
+        Step::Navigate(ticket) => {
+            let open = show_project(app, &ticket, storage_id, reconnect, true)?;
+            if open {
+                remember_recent(app, &entry, ticket.opening)?;
             }
-            let summary = match answer["status"].as_str() {
-            Some("requires_approval") => {
-                "Approve Feedbax Studio in System Settings under Login Items, then select Reconnect."
-            },
-            Some("release_mismatch") => {
-                "A different installed release owns the background service. Use coordinated package replacement."
-            },
-            Some("installing") => "A package replacement is in progress. Select Reconnect once it finishes.",
-            Some("recovery_required") => "Complete the interrupted Studio installation recovery, then select Reconnect.",
-            Some("stopping") => "The service is stopping. Select Reconnect once it has stopped.",
-            _ => "The Studio service did not become ready. Inspect Service Logs and select Reconnect.",
+            Ok(open)
+        }
+        Step::Open(ticket) => {
+            show_project(app, &ticket, storage_id, reconnect, false)?;
+            come_forward(app, &entry, &project_label(&ticket.opening.project.id))?;
+            remember_recent(app, &entry, ticket.opening)?;
+            Ok(true)
+        }
+        Step::Refuse(Fault::Stopping) => {
+            wait_for_service(app, installed, entry, &Unready::Stopping)?;
+            Ok(false)
+        }
+        Step::Refuse(Fault::Disconnected) => {
+            wait_for_service(app, installed, entry, &Unready::Unavailable)?;
+            Ok(false)
+        }
+        Step::Refuse(fault) => {
+            refuse(app, &entry, fault)?;
+            Ok(false)
+        }
+    }
+}
+
+/// Brings an opening project's window forward, in place of the start page and any status it answers.
+fn come_forward(app: &AppHandle, entry: &Entry, label: &str) -> tauri::Result<()> {
+    let windows = app.state::<Mutex<Windows>>();
+    let restoring = matches!(entry, Entry::Restore(..));
+    let focused = !restoring || windows.lock().unwrap().requested_window.is_none();
+    if let Some(window) = app.get_webview_window(label).filter(|_| focused) {
+        focus(&window)?;
+    }
+    if matches!(entry, Entry::Folder(_) | Entry::Document(_)) {
+        windows.lock().unwrap().requested_focus(label.to_owned());
+    }
+    if !restoring && !matches!(entry, Entry::Reconnect(..)) {
+        close_start(app)?;
+    }
+    dismiss_status(app, restoring)
+}
+
+fn remember_recent(app: &AppHandle, entry: &Entry, opening: Opening) -> tauri::Result<()> {
+    let recent = RecentProject {
+        id: opening.project.id,
+        title: opening.project.title,
+        folder: opening.folder,
+    };
+    if matches!(entry, Entry::Restore(..) | Entry::Reconnect(..)) {
+        rebind_recent(app, &recent)
+    } else {
+        record_recent(app, recent)
+    }
+}
+
+/// Reports a refusal that has no project window.
+fn refuse(app: &AppHandle, entry: &Entry, fault: Fault) -> tauri::Result<()> {
+    let windows = app.state::<Mutex<Windows>>();
+    if let Entry::Restore(_, saved) = entry {
+        let problems = {
+            let mut state = windows.lock().unwrap();
+            state
+                .restore_problems
+                .push(format!("{}\n{fault}", saved.folder.path.display()));
+            state.restore_problems.join("\n\n")
         };
-            {
-                let windows = app.state::<Mutex<Windows>>();
-                windows.lock().unwrap().retry(entry);
-            }
-            let detail = answer["detail"]
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| paths.logs.display().to_string());
-            status(app, summary, &detail)
-        },
-        "Could not open a Studio project.",
-        Some(retry),
-    );
-}
-
-fn path_argument(folder: &Path) -> service::Result<String> {
-    folder
-        .to_str()
-        .map(str::to_owned)
-        .ok_or("The selected folder path is not valid Unicode.".into())
-}
-
-fn folder_arguments(folder: &Folder) -> service::Result<Vec<String>> {
-    Ok(vec![
-        "--project-folder".into(),
-        path_argument(&folder.path)?,
-        "--folder-identity".into(),
-        folder.identity[0].to_string(),
-        folder.identity[1].to_string(),
-    ])
+        return status(app, "Some Studio windows could not be restored.", &problems);
+    }
+    if matches!(entry, Entry::Folder(_) | Entry::Document(_)) {
+        windows.lock().unwrap().requested_focus("status".into());
+    }
+    status(app, "Could not open a Studio project.", &fault.to_string())
 }
 
 fn queue_open(app: &AppHandle, entry: Entry) {
@@ -1104,31 +1203,30 @@ fn request_project_close(window: &tauri::Window, api: &tauri::CloseRequestApi) {
 }
 
 fn start_windows(app: &AppHandle) {
-    let result = service::Release::load()
-        .and_then(|release| release.paths())
-        .and_then(|paths| {
-            let path = paths.settings.join("studio-windows.json");
-            project_document::ProjectDocuments::start(app, paths.control)?;
-            let recents_path = paths.settings.join("studio-recents.json");
-            interface_notes::load(app, &paths.settings)?;
-            let recents = window_session::read(&recents_path);
-            let windows = app.state::<Mutex<Windows>>();
-            let mut state = windows.lock().unwrap();
-            state.load_session(path)?;
-            state.projects_root = Some(paths.projects);
-            state.recents_file = Some(recents_path);
-            match recents {
-                Ok(recents) => {
-                    studio_menu::set_recent(app, &recents)?;
-                    state.recents = recents;
-                }
-                Err(error) => {
-                    drop(state);
-                    status(app, "Could not read recent projects.", &error.to_string())?;
-                }
+    let result = service::installed().and_then(|installed| {
+        let paths = &installed.paths;
+        let path = paths.settings.join("studio-windows.json");
+        project_document::ProjectDocuments::start(app, paths.control.clone())?;
+        let recents_path = paths.settings.join("studio-recents.json");
+        interface_notes::load(app, &paths.settings)?;
+        let recents = window_session::read(&recents_path);
+        let windows = app.state::<Mutex<Windows>>();
+        let mut state = windows.lock().unwrap();
+        state.load_session(path)?;
+        state.projects_root = Some(paths.projects.clone());
+        state.recents_file = Some(recents_path);
+        match recents {
+            Ok(recents) => {
+                studio_menu::set_recent(app, &recents)?;
+                state.recents = recents;
             }
-            Ok(())
-        });
+            Err(error) => {
+                drop(state);
+                status(app, "Could not read recent projects.", &error.to_string())?;
+            }
+        }
+        Ok(())
+    });
     if let Err(error) = result {
         if let Err(error) = status(
             app,
@@ -1312,6 +1410,12 @@ fn main() {
             }
             tauri::WindowEvent::Destroyed => {
                 project_document::ProjectDocuments::detach(window.app_handle(), window.label());
+                window
+                    .state::<Mutex<Windows>>()
+                    .lock()
+                    .unwrap()
+                    .pages
+                    .remove(window.label());
                 studio_menu::clear(window.app_handle(), window.label(), true);
                 if let Err(error) = close_project(window) {
                     eprintln!("Studio could not record a closed project: {error}");
@@ -1343,9 +1447,8 @@ fn main() {
             studio_menu::OPEN_PROJECT_ID => open_project(app),
             studio_menu::NEW_PROJECT_ID => open_start(app),
             studio_menu::CLOSE_PROJECT_ID => {
-                if let Some(window) = studio_menu::focused_webview(app).filter(|window| {
-                    window.label().starts_with(PROJECT_PREFIX) || window.label() == START_LABEL
-                })
+                if let Some(window) =
+                    studio_menu::focused_webview(app).filter(|window| closable(window.label()))
                 {
                     if let Err(error) = window.close() {
                         eprintln!("{error}");
@@ -1362,22 +1465,16 @@ fn main() {
                 #[cfg(target_os = "macos")]
                 request_quit(app);
             }
-            "logs" => run_operation(
-                app,
-                || {
-                    let paths = service::Release::load()?.paths()?;
-                    let status = Command::new("/usr/bin/open").arg(&paths.logs).status()?;
-                    if !status.success() {
-                        return Err(format!(
-                            "Could not open the log directory {}",
-                            paths.logs.display()
-                        )
-                        .into());
-                    }
-                    Ok((Value::Null, paths))
-                },
-                |_, _, _| Ok(()),
-            ),
+            "logs" => run_operation(app, "Studio service action failed.", |_| {
+                let logs = &service::installed()?.paths.logs;
+                let status = Command::new("/usr/bin/open").arg(logs).status()?;
+                if !status.success() {
+                    return Err(
+                        format!("Could not open the log directory {}", logs.display()).into(),
+                    );
+                }
+                Ok(())
+            }),
             id => {
                 if let Some(recent) = studio_menu::recent_project(app, id) {
                     queue_open(app, Entry::Recent(recent));
@@ -1452,13 +1549,10 @@ fn main() {
 mod tests {
     use super::*;
 
-    fn project(id: &str, title: &str) -> StudioTicket {
+    fn project(id: &str, title: &str) -> Opening {
         serde_json::from_value(json!({
-            "url": "http://127.0.0.1:41000/_desktop/connect#test-ticket",
-            "generation": "a",
             "project": { "id": id, "title": title },
             "folder": { "path": format!("/projects/{id}"), "identity": [1, 2] },
-            "declaration": format!("/projects/{id}/{title}.feedbax"),
         }))
         .unwrap()
     }
@@ -1468,8 +1562,14 @@ mod tests {
         let first = project("first", "Shared title");
         let second = project("second", "Shared title");
         let renamed = project("first", "Renamed title");
-        assert_eq!(first.label(), renamed.label());
-        assert_ne!(first.label(), second.label());
+        assert_eq!(
+            project_label(&first.project.id),
+            project_label(&renamed.project.id)
+        );
+        assert_ne!(
+            project_label(&first.project.id),
+            project_label(&second.project.id)
+        );
     }
 
     #[test]
@@ -1584,7 +1684,7 @@ mod tests {
             assert_eq!(saved.folder, ticket.folder);
 
             let size = relaunched.initial_size(&id, &saved.folder, screen);
-            assert_eq!((size.width, size.height), expected, "{}", ticket.label());
+            assert_eq!((size.width, size.height), expected, "{id}");
         }
         assert!(relaunched.next().is_none());
         std::fs::remove_dir_all(directory).unwrap();

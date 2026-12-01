@@ -1,14 +1,14 @@
 use block2::RcBlock;
-use objc2::{rc::Retained, runtime::AnyObject, MainThreadMarker, Message};
-use objc2_app_kit::NSWindow;
+use objc2::{rc::Retained, runtime::AnyObject, MainThreadMarker, MainThreadOnly, Message};
+use objc2_app_kit::{NSWindow, NSWindowTitleVisibility};
 use objc2_foundation::{NSError, NSString};
-use objc2_web_kit::{WKContentWorld, WKWebView};
+use objc2_web_kit::{WKContentWorld, WKUserScript, WKUserScriptInjectionTime, WKWebView};
 use std::{
     cell::RefCell,
     collections::BTreeMap,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc,
+        Arc, OnceLock,
     },
 };
 use tauri::{Manager, WebviewWindow, WindowEvent};
@@ -56,8 +56,32 @@ pub fn flush_preferences(
     })
 }
 
+/// Takes a window from the bundled page to `url`, whose documents run `script` before their own scripts.
+pub fn enter(window: &WebviewWindow, url: tauri::Url, script: String) -> tauri::Result<()> {
+    window.with_webview(move |platform| {
+        let main = MainThreadMarker::new().expect("Wry runs with_webview on the main thread");
+        let native = unsafe { &*platform.ns_window().cast::<NSWindow>() };
+        native.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+        let webview = unsafe { &*platform.inner().cast::<WKWebView>() };
+        unsafe {
+            let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+                WKUserScript::alloc(main),
+                &NSString::from_str(&script),
+                WKUserScriptInjectionTime::AtDocumentStart,
+                true,
+            );
+            webview
+                .configuration()
+                .userContentController()
+                .addUserScript(&script);
+        }
+    })?;
+    window.navigate(url)
+}
+
 struct FrameState {
-    origin: String,
+    /// The origin that serves the project, unset while the window shows the bundled page.
+    origin: OnceLock<String>,
     generation: u64,
 }
 
@@ -66,7 +90,15 @@ struct FrameState {
 pub struct StudioFrame(Arc<FrameState>);
 
 impl StudioFrame {
-    pub fn new(url: &tauri::Url) -> tauri::Result<Self> {
+    pub fn new() -> Self {
+        Self(Arc::new(FrameState {
+            origin: OnceLock::new(),
+            generation: NEXT_WINDOW.fetch_add(1, Ordering::Relaxed),
+        }))
+    }
+
+    /// Gives the window its one service origin. Every later page comes from it.
+    pub fn serve(&self, url: &tauri::Url) -> tauri::Result<()> {
         if url.scheme() != "http" || url.host_str() != Some("127.0.0.1") {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -74,18 +106,26 @@ impl StudioFrame {
             )
             .into());
         }
-        Ok(Self(Arc::new(FrameState {
-            origin: url.origin().ascii_serialization(),
-            generation: NEXT_WINDOW.fetch_add(1, Ordering::Relaxed),
-        })))
+        self.0
+            .origin
+            .set(url.origin().ascii_serialization())
+            .expect("a Studio window is given its origin once");
+        Ok(())
+    }
+
+    pub fn is_served(&self) -> bool {
+        self.0.origin.get().is_some()
     }
 
     pub fn matches(&self, url: &tauri::Url) -> bool {
-        url.origin().ascii_serialization() == self.0.origin
+        self.0
+            .origin
+            .get()
+            .is_some_and(|origin| url.origin().ascii_serialization() == *origin)
     }
 
     fn scoped(&self, script: &str) -> String {
-        let origin = serde_json::json!(self.0.origin);
+        let origin = serde_json::json!(self.0.origin.get());
         format!("if (location.origin === {origin}) {{ {script} }}")
     }
 
@@ -166,9 +206,16 @@ mod tests {
 
     #[test]
     fn geometry_is_scoped_to_the_studio_service_origin() {
-        let frame = StudioFrame::new(&"http://127.0.0.1:41000/".parse().unwrap()).unwrap();
+        let frame = StudioFrame::new();
+        assert!(!frame.matches(&"tauri://localhost/".parse().unwrap()));
+        assert!(frame
+            .serve(&"https://example.test/".parse().unwrap())
+            .is_err());
+        assert!(!frame.is_served());
+        frame
+            .serve(&"http://127.0.0.1:41000/".parse().unwrap())
+            .unwrap();
         assert!(frame.matches(&"http://127.0.0.1:41000/projects/first".parse().unwrap()));
-        assert!(StudioFrame::new(&"https://example.test/".parse().unwrap()).is_err());
         for other in [
             "http://127.0.0.1:41001/",
             "https://127.0.0.1:41000/",
