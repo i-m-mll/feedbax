@@ -84,7 +84,7 @@ import { runBlockReason, runExpansion, runReadiness } from './runReadiness';
 import { trainingDocumentId } from './trainingDocument';
 import {
   authoredTrialDomain, checkpointLabel, createEvaluation, editableCheckpointRule, storedCheckpointRule, objectiveEdits, evaluateSubject, statedObjective, evaluateSubjectEdits, exactCheckpoint,
-  managedTrialDomain, evaluationSubjects, authoredTrialSet, selectionCheckpoints, type CheckpointRange, type EditableCheckpointRule, type EvaluateSubject,
+  managedTrialKind, evaluationSubjects, authoredTrialSet, selectionCheckpoints, type CheckpointRange, type EditableCheckpointRule, type EvaluateSubject,
   type SelectionCheckpoint, type StoppedEvaluationSubject,
 } from './evaluateAuthoring';
 import { bindProjectEditor } from './openProjectEditor';
@@ -120,6 +120,7 @@ import { LoadedModelFacts } from './LoadedModelFacts';
 import { useManagedAnalyze } from './useManagedAnalyze';
 import { useKeptStepReads } from './stepReads';
 import { useSavedPlan } from './useSavedPlan';
+import { useStepTrials } from './useStepTrials';
 import { viewName, stepReport, useManagedReport } from './useManagedReport';
 import { ScrollFade } from '@/components/ui/ScrollFade';
 import type { AxisMenu } from '@/components/pipeline/PipelineRunMarks';
@@ -681,8 +682,12 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   });
   const subjectRuns = editors.includes('subject_runs') && evaluationSources.length === selections.length ? evaluationSources : undefined;
   const trialSet = editors.includes('trials') ? authoredTrialSet(authored!) : undefined;
+  const trialKind = trialSet && managedTrialKind(shown, step?.runs ?? []);
+  const stepTrials = useStepTrials(editor, shown, plans.current,
+    trialKind === 'fixed' && step && variant ? { variant, step: step.id } : undefined);
   const trialsEditor = trialSet && {
-    rule: trialSet, domain: managedTrialDomain(shown, step?.runs ?? []) ?? authoredTrialDomain(trialSet),
+    rule: trialSet, domain: trialKind === 'fixed' ? { kind: trialKind, conditions: stepTrials.data?.conditions }
+      : trialKind ? { kind: trialKind } : authoredTrialDomain(trialSet),
   };
   const checkpointVariant = variant && saved.project.sweep?.rows?.[variant] ? variant : undefined;
   const evaluated = authored?.kind === 'evaluate' && !authored.deltas?.length ? authored : undefined;
@@ -781,12 +786,14 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const clockStep = clockSubject ? clockSubject.step : step;
   /** With no one run focused, an Evaluate's clock shows the first selected run that recorded trials. */
   const firstEvaluation = step?.kind === 'evaluate' ? sceneRows.find((row) => row.result ?? row.previous) : undefined;
+  const clockEvaluation = clockSubject ? clockSubject.evaluation : selectedEvaluation ?? firstEvaluation ?? figureEvaluation;
+  const clockTrials = useStepTrials(editor, shown, plans.current, clockEvaluation?.result ?? clockEvaluation?.previous ? clockEvaluation!.key : undefined);
   const trialClock = useTrialClock({
     windowState, setWindowState, projectId: saved.project_id, revision: saved.revision, planned: plans.current, view: clockView,
     taskDocument: clockView && (clockView.task_document ?? figureRun?.step ?? clockStep?.id),
     objectiveDocument: clockView && (clockView.objective_document ?? figureRun?.step ?? clockStep?.id),
     run: clockSubject ? clockSubject.namedRun : figureRun ?? namedRun,
-    stored: clockSubject ? clockSubject.stored : stored, evaluation: clockSubject ? clockSubject.evaluation : selectedEvaluation ?? firstEvaluation ?? figureEvaluation,
+    stored: clockSubject ? clockSubject.stored : stored, evaluation: clockEvaluation, trials: clockTrials,
     sceneVisible: windowState.mode !== 'map' && [primaryView, secondaryView].includes('scene'), elements, playhead,
     shelfView: windowState.mode === 'map' ? undefined : primaryView ?? undefined,
   });
@@ -1756,7 +1763,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     }
     if (sourceStep?.kind === 'synthesize') {
       const runs = source.selection ? selectedRuns(sourceStep, source.selection) : sourceStep.runs;
-      return known && managedTrialDomain(known, runs)
+      return known && managedTrialKind(known, runs)
         ? { kinds: { evaluate: () => evaluateModel(source, known) }, enabled: applies && variantApplies } : undefined;
     }
     if (!onNewStep || sourceStep?.kind !== 'train') return undefined;
@@ -1764,7 +1771,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     return {
       kinds: {
         train: () => void perform(async () => { await onNewStep(source, commandScope); }, refuseStep(source.stepId)),
-        ...(known && managedTrialDomain(known, runs) && { evaluate: () => evaluateModel(source, known) }),
+        ...(known && managedTrialKind(known, runs) && { evaluate: () => evaluateModel(source, known) }),
       },
       enabled: applies && variantApplies,
     };
@@ -2213,7 +2220,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
             }
             const picker = train ? undefined : pickDocument('objective', value.objective_document ?? undefined, documentScopes.objective);
             const scores = scoredEvaluation && recordedTerms
-              ? { shown: trialClock.trial, run: recordedTerms, trials: scoredEvaluation.trials.length } : undefined;
+              ? { shown: trialClock.trial, run: recordedTerms, trials: scoredEvaluation.trials } : undefined;
             return {
               picker: picker && step?.kind === 'evaluate'
                 ? { ...picker, choose: trialEditable ? (next) => chooseObjective(next) : undefined } : picker,
@@ -2321,8 +2328,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                     {subjectDocuments && <SubjectTask task={subjectDocuments.task} project={saved.project} documents={namedDocuments}
                       onChoose={applies && wholeStep ? onCurrentPlan('chooseSubjectTask') : undefined} />}
                     {objectiveEditor}
-                    {trialsEditor && trial.view && <TrialsEditor key={step.id} initial={trialsEditor.rule}
-                      domain={trialsEditor.domain} disabled={!applies} refusal={refusedAt('trials')}
+                    {trialsEditor && <TrialsEditor key={step.id} initial={trialsEditor.rule}
+                      domain={trialsEditor.domain} read={stepTrials} disabled={!applies} refusal={refusedAt('trials')}
                       count={ownFieldProps && <StudioStepField {...ownFieldProps} anchor={trialCount} {...studioLabel('sampleCount')} />}
                       onSave={(rule) => onCurrentPlan('editEvaluation')('trials', studioName('trials'),
                         { op: 'replace', path: '/base/inline/params/trial_set', value: rule })} />}

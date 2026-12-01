@@ -2,7 +2,7 @@ import { expect, jobTimeout, test } from './fixtures/studio';
 import { type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { modelDocumentSchemaId, objectiveDocumentSchemaId, taskDocumentSchemaId, firstTrainTask, type StudioTrainAuthoring, type ModelEditResponse, type ModelFieldResponse, type StudioActivityJob, type StudioJobSubmission, type StudioProjectDocument, type StudioProjectSnapshot, type StudioSavedTrainKey, type StudioSavedTrainRuns, type StoredTaskDocument } from '../../src/generated/studioContracts';
 import { replayOf } from './fixtures/replay';
-import { drawnRunLabel, enter, fixture, mapStep, runName, runProjectFixture, seedManagedProject, sweepLabel, mapCard } from './fixtures/canonicalTrain';
+import { drawnRunLabel, enter, fixture, mapStep, runName, runProjectFixture, seedManagedProject, sweepLabel, mapCard, stepTrials } from './fixtures/canonicalTrain';
 import { runPythonProcess } from './fixtures/python';
 import { authorFirstTrain } from './fixtures/firstTrainAuthoring';
 import { activate, activateMenuItem, chooseOutlineRow, chooseStepKind, number, palette, post, readSaved, tabTo } from './fixtures/studioKeyboard';
@@ -246,9 +246,11 @@ test('authors, checkpoint-resumes and evaluates a subset from one fresh managed 
     receipt: { manifest_sha256: expect.stringMatching(/^[a-f0-9]{64}$/) },
     checkpoint_source: { job_id: continued.job_id, request_id: producer, completed_updates: totalUpdates },
   });
-  const trial = result.trials[0]?.id;
+  const read = await stepTrials(request, projectPath, evaluated.revision, result.key);
+  const trials = read.recorded[read.results[result.result!.job_id]];
+  const trial = trials[0]?.id;
   expect(trial).toBeTruthy();
-  expect(result.trials).toHaveLength(Object.keys(firstTask().validation_trials ?? {}).length);
+  expect(trials).toHaveLength(Object.keys(firstTask().validation_trials ?? {}).length);
 
   const replaying = post(page, projectPath + '/evaluate-replay');
   await page.reload();

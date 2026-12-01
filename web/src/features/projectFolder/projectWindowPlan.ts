@@ -140,7 +140,7 @@ function evaluationRecord(result: StudioSavedEvaluationResult | null | undefined
   if (!result) return undefined;
   const { trials, replicates, provenance, size_bytes } = result;
   return {
-    trials: trials?.length, replicates: replicates ?? undefined, sizeBytes: size_bytes,
+    trials, replicates: replicates ?? undefined, sizeBytes: size_bytes,
     span: provenance ? { startMs: Date.parse(provenance.started_at), endMs: Date.parse(provenance.ended_at) } : undefined,
   };
 }

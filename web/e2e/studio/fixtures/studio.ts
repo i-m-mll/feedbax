@@ -12,7 +12,7 @@ import { startFixtureRunner } from './python';
 import { memberNames } from './stored';
 import {
   type StudioActivityJob, type StudioJobSnapshot, type StudioProjectSnapshot,
-  type ComponentListResponse, type StudioProjectWindowMap, type StudioSavedTrainRuns,
+  type ComponentListResponse, type StudioSavedTrainRuns, type StudioStepTrials,
 } from '../../../src/generated/studioContracts';
 
 export const repo = fileURLToPath(new URL('../../../../', import.meta.url));
@@ -251,14 +251,16 @@ const planRoute = /^\/api\/projects\/([^/]+)\/train-runs$/;
  * The ids the plan generates for the members of families, which no document stores (trials and evaluation conditions),
  * leaving out an id that is its own name.
  */
-function generatedIds(map: StudioProjectWindowMap) {
-  const lists: readonly (readonly unknown[] | null | undefined)[] = [
-    ...(map.evaluations ?? []).map(({ trials }) => trials), ...map.rows.map(({ evaluation_conditions }) => evaluation_conditions),
-  ];
-  return lists.flatMap((trials) => (trials ?? []).flatMap((trial) => {
-    const { id, name } = typeof trial === 'string' ? { id: trial, name: null } : trial as { id: string; name: string | null };
-    return id === name ? [] : [id];
+async function generatedIds(origin: string, project: string, { revision, window_map: map }: StudioSavedTrainRuns) {
+  const lists = await Promise.all((map?.steps ?? []).map(async ({ variant, step_id: step }) => {
+    const query = new URLSearchParams({ revision, variant, step });
+    // A test can leave its Studio stopped, or its project at a later revision than its last plan.
+    const response = await fetch(`${origin}/api/projects/${encodeURIComponent(project)}/step-trials?${query}`).catch(() => undefined);
+    if (!response?.ok) return [];
+    const { conditions, recorded } = await response.json() as StudioStepTrials;
+    return [conditions, ...recorded].flat();
   }));
+  return lists.flat().flatMap(({ id, name }) => id === name ? [] : [id]);
 }
 
 type ShownNames = { keys: string[]; ports: string[]; layerNames: string[]; generated: string[] };
@@ -350,7 +352,7 @@ async function checkMemberLabels({ context, studio }: { context: BrowserContext;
   let ports: Promise<Set<string>> | undefined;
   const reads: Promise<void>[] = [];
   const latest = new Map<string, { order: number; members: ReturnType<typeof memberNames> }>();
-  const generated = new Map<string, Set<string>>();
+  const plans = new Map<string, StudioSavedTrainRuns>();
   /** The data role keys of the figures the plan lowers, template figures' among them, which no snapshot stores. */
   const roles = new Map<string, Set<string>>();
   const read = (response: Response) => {
@@ -362,9 +364,7 @@ async function checkMemberLabels({ context, studio }: { context: BrowserContext;
       reads.push(response.json().catch(() => undefined).then((body) => {
         const map = (body as StudioSavedTrainRuns | undefined)?.window_map;
         if (!map) return;
-        const ids = generated.get(project) ?? new Set();
-        for (const id of generatedIds(map)) ids.add(id);
-        generated.set(project, ids);
+        plans.set(project, body);
         const known = roles.get(project) ?? new Set();
         for (const { data } of map.analysis_figures ?? []) for (const { id, name } of data) if (id !== name) known.add(id);
         roles.set(project, known);
@@ -394,7 +394,8 @@ async function checkMemberLabels({ context, studio }: { context: BrowserContext;
       const keys = new Set([...members.keys, ...[...roles.get(shown!) ?? []].filter((id) => !members.labels.has(id))]);
       const portIds = [...await ports].filter((id) => !keys.has(id) && !members.labels.has(id));
       // A generated id that is also an authored key, such as a plain trial's, is held to the key's rule.
-      const ids = [...generated.get(shown!) ?? []].filter((id) => !keys.has(id) && !members.labels.has(id));
+      const plan = plans.get(shown!);
+      const ids = (plan ? [...new Set(await generatedIds(studio.origin, shown!, plan))] : []).filter((id) => !keys.has(id) && !members.labels.has(id));
       if (!keys.size && !portIds.length && !ids.length) continue;
       const names = { keys: [...keys], ports: portIds, layerNames: members.layerNames, generated: ids };
       const leaked = new Set(await leakedNames(page, names));

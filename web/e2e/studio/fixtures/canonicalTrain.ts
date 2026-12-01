@@ -1,5 +1,5 @@
 import { expect, type APIRequestContext, type Locator, type Page, type TestInfo } from '@playwright/test';
-import type { StudioProjectDocument } from '../../../src/generated/studioContracts';
+import type { StudioProjectDocument, StudioStepTrials } from '../../../src/generated/studioContracts';
 import { createHash } from 'node:crypto';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -81,6 +81,15 @@ export function drawnRunLabel(map: DrawnMap, key: RowKey) {
 /** The name the window map gives a run's step. */
 export function drawnStepLabel(map: { readonly steps: readonly { readonly variant: string; readonly step_id: string; readonly label: string }[] }, key: Omit<RowKey, 'row'>) {
   return map.steps.find((step) => step.variant === key.variant && step.step_id === key.step)!.label;
+}
+
+/** The trials of the step of `key` at `revision`, which the plan only counts. */
+export async function stepTrials(
+  request: APIRequestContext, projectPath: string, revision: string, { variant, step }: Pick<RowKey, 'variant' | 'step'>,
+) {
+  const response = await request.get(`${projectPath}/step-trials`, { params: { revision, variant, step } });
+  expect(response.ok(), await response.text()).toBe(true);
+  return await response.json() as StudioStepTrials;
 }
 
 /** A step's card on the map, found by its id since the card reads the step's name. */

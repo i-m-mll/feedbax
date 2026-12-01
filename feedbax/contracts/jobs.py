@@ -148,7 +148,8 @@ class StudioSavedEvaluationResult(StrictModel):
     job_id: str
     request_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     revision: str | None = Field(default=None, pattern=_DigestPattern, exclude_if=lambda value: value is None)
-    trials: list[StudioTrialName] | None = Field(default=None, exclude_if=lambda value: value is None)
+    trials: int = Field(ge=0)
+    """How many trials the result recorded."""
     replicates: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
     receipt: JobReceipt
     checkpoint_source: StudioTrainCheckpointSource | None
@@ -173,7 +174,8 @@ class StudioSavedEvaluationRow(StrictModel):
     status: JobStatus
     reason: str | None
     can_run: bool
-    trials: list[StudioTrialName]
+    trials: int = Field(ge=0)
+    """How many trials the run evaluates."""
     result: StudioSavedEvaluationResult | None
     previous: StudioSavedEvaluationResult | None = Field(default=None, exclude_if=lambda value: value is None)
     subject_rank_key: str | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -185,6 +187,16 @@ class StudioSavedEvaluationRow(StrictModel):
     )
     checkpoint_rule: CheckpointRule | None = Field(default=None, exclude_if=lambda value: value is None)
     bound_subject: StudioBoundBestSubject | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class StudioStepTrials(StrictModel):
+    """The trials of one step's runs at one revision, each distinct list once."""
+
+    conditions: list[StudioTrialName]
+    """The trials every run's Task states, in the order of the first run's."""
+    recorded: list[list[StudioTrialName]]
+    results: dict[str, int]
+    """The index in ``recorded`` of the trials each of the step's saved results recorded, by job."""
 
 
 class StudioSavedEvaluationRead(StrictModel):
@@ -344,7 +356,8 @@ class StudioProjectWindowMapRow(StrictModel):
     reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
     opening_step: OpeningStep | None = Field(default=None, exclude_if=lambda value: value is None)
     collection_progress: StoreTransferProgress | None = Field(default=None, exclude_if=lambda value: value is None)
-    evaluation_conditions: list[StudioTrialName] | None = Field(default=None, exclude_if=lambda value: value is None)
+    evaluation_conditions: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    """How many trials the run's Task states, none when it samples them; absent while its Task is unresolved."""
     origin: int | None = Field(default=None, exclude_if=lambda value: value is None)
     """A Train row's completed-update count at its start (0 when fresh); its readers select updates after it."""
     target_total: int | None = Field(default=None, exclude_if=lambda value: value is None)

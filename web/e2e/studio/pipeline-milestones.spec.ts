@@ -5,7 +5,7 @@ import type {
   StudioProjectDocument, StudioProjectSnapshot, StudioSavedTrainKey, StudioSavedTrainRuns, StudioTrainMetricReduction,
 } from '../../src/generated/studioContracts';
 import { StudioTrainMetricIntervalSchema } from '../../src/generated/studioContracts';
-import { appendManagedFiles, authorLearningRateSweep, chooseSweepValue, enter, fixture, mapStep, openResultsSlot, runName, shownRunLabel, runProjectFixture, seedManagedProject, mapCard } from './fixtures/canonicalTrain';
+import { appendManagedFiles, authorLearningRateSweep, chooseSweepValue, enter, fixture, mapStep, openResultsSlot, runName, shownRunLabel, runProjectFixture, seedManagedProject, mapCard, stepTrials } from './fixtures/canonicalTrain';
 import { runPythonProcess } from './fixtures/python';
 import { pythonSeeds } from './fixtures/seeds/registry';
 import { mappedStep, submittedFor } from './fixtures/stored';
@@ -388,7 +388,7 @@ test('M2 authors and widens a saved Evaluate subset without resubmitting complet
   const rates = sourceRows.map(({ coordinates }) => ({
     id: coordinates['learning-rate'].value_id, label: String(coordinates['learning-rate'].value),
   }));
-  const conditions = sourceRows[0].evaluation_conditions!.slice(0, 2);
+  const conditions = (await stepTrials(request, projectPath, definition.revision, sourceRows[0].key)).conditions.slice(0, 2);
   const conditionIds = conditions.map(({ id }) => id);
   expect(conditionIds).toHaveLength(2);
   await launchRows(page, projectPath, sourceRows.map(({ key }) => key));
@@ -475,7 +475,8 @@ test('M2 authors and widens a saved Evaluate subset without resubmitting complet
     const edge = final.window_map!.edges.find(({ to_key }) => JSON.stringify(to_key) === JSON.stringify(row.key));
     const producer = final.rows.find(({ key }) => JSON.stringify(key) === JSON.stringify(edge?.from_key));
     expect(producer?.result).toBeDefined();
-    expect(row.trials).toEqual(conditions);
+    const { recorded, results: trialsOf } = await stepTrials(request, projectPath, final.revision, row.key);
+    expect(recorded[trialsOf[row.result!.job_id]]).toEqual(conditions);
     expect(row.result?.checkpoint_source).toEqual({
       job_id: producer!.result!.job_id, request_id: producer!.request_id, completed_updates: 2,
     });
@@ -522,7 +523,7 @@ test('M2 pivots saved Evaluate Tasks and edits scoped Train Model fields', { tag
     ['Slow', 'Short Task'], ['Slow', 'Long Task'], ['Fast', 'Short Task'], ['Fast', 'Long Task'],
   ]);
   const evaluation = initial.window_map!.evaluations!;
-  expect(evaluation.map(({ trials }) => trials.length)).toEqual([2, 3, 2, 3]);
+  expect(evaluation.map(({ trials }) => trials)).toEqual([2, 3, 2, 3]);
   expect(evaluation.map(({ status, reason }) => [status, reason])).toEqual(Array(4).fill(['waiting', 'Waiting for Train.']));
 
   const pivot = primary(page).getByRole('table', { name: 'Pivot', exact: true });

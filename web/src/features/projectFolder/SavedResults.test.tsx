@@ -14,7 +14,7 @@ afterEach(() => {
 
 const key = { variant: 'default', step: 'validation', row: 'default' };
 const evaluation: StudioSavedEvaluationRow = {
-  key, request_id: 'evaluate:validation', status: 'succeeded', reason: null, can_run: true, trials: [],
+  key, request_id: 'evaluate:validation', status: 'succeeded', reason: null, can_run: true, trials: 0,
   // Only the fields the Results read: the evaluation's job and the update it can replay.
   result: { job_id: 'evaluation', checkpoint_sources: [{ completed_updates: 7 }] } as unknown as StudioSavedEvaluationResult,
   checkpoint_rule: { every: 7 },

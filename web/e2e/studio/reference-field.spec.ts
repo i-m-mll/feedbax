@@ -1,7 +1,7 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
 import type { Page } from '@playwright/test';
 import { modelDocumentSchemaId, taskDocumentSchemaId, type StudioProjectDocument, type StudioSavedTrainRuns } from '../../src/generated/studioContracts';
-import { appendManagedFiles, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
+import { appendManagedFiles, mapStep, runProjectFixture, stepTrials } from './fixtures/canonicalTrain';
 import { pick } from './fixtures/controls';
 import { referenceAnalysis } from './fixtures/seeds/referenceField';
 import { documentKeys, mappedStep, storedDocument } from './fixtures/stored';
@@ -114,9 +114,10 @@ test('Evaluate edits that remove runs ask first and keep the other results', { t
   ]);
   const planned = await plan();
   const before = requests(planned);
-  const conditions = (step: string) => planned.window_map!.rows.find(({ key }) => key.step === step)!.evaluation_conditions!;
-  const own = conditions('trials');
-  expect(own.length, 'The Evaluate plans fewer trials than its subject').toBeLessThan(conditions('train').length);
+  const conditions = async (step: string) => (await stepTrials(page.request, `/api/projects/${project}`, planned.revision,
+    planned.window_map!.rows.find(({ key }) => key.step === step)!.key)).conditions;
+  const own = await conditions('trials');
+  expect(own.length, 'The Evaluate plans fewer trials than its subject').toBeLessThan((await conditions('train')).length);
   const trialSet = page.getByRole('region', { name: 'Trials', exact: true });
   const removal = page.getByRole('dialog', { name: /^Remove \d+ runs?\?$/ });
   const condition = trialSet.getByRole('checkbox').first();

@@ -5,7 +5,7 @@ import {
   setDocumentSchemaId, type StudioLoadedModelImportResult, type StudioProjectDocument, type StudioProjectSnapshot,
   type StudioProjectWindowMapProblem, type StudioSavedTrainRuns,
 } from '../../src/generated/studioContracts';
-import { appendManagedFiles, fixture, mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
+import { appendManagedFiles, fixture, mapStep, runProjectFixture, seedManagedProject, stepTrials } from './fixtures/canonicalTrain';
 import { pick } from './fixtures/controls';
 
 test.use({ viewport: { width: 1440, height: 900 } });
@@ -121,9 +121,7 @@ test('a Set entry row is selected with no Inspector of its own, as with nothing 
 // Catches an Evaluate of a Loaded Model, which sweeps no subject, drawn without its Trials field or saving a choice elsewhere.
 test('a Loaded Model Evaluate chooses its trials', { tag: '@round' }, async ({ page, request }) => {
   const { snapshot, projectPath } = await holdCampaign(request);
-  const plan = await request.get(`${projectPath}/train-runs`, { params: { revision: snapshot.revision, window_map: 'true' } });
-  const offered = (await plan.json() as StudioSavedTrainRuns).window_map!.rows
-    .find(({ key }) => key.step === 'loaded-check')!.evaluation_conditions!;
+  const { conditions: offered } = await stepTrials(request, projectPath, snapshot.revision, { variant: 'default', step: 'loaded-check' });
   expect(offered.length, 'The Loaded Model Evaluate plans trials').toBeGreaterThan(1);
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'loaded-check').click();
