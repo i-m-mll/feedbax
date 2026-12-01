@@ -673,14 +673,19 @@ interface DrawerProps {
   stepMenu?: StepMenu;
 }
 
+const stepStatusClass = 'inline-flex items-center gap-1 rounded-sm tabular-nums';
+
 function stepTrailing(step: PlanStepView, applySelection: ApplyMapSelection) {
-  if (!step.refusal && !step.statusCounts) return <UnreadStatus />;
+  // One button throughout, so it keeps its focus while its status is read.
+  if (!step.refusal && !step.statusCounts) return (
+    <Button variant="bare" size="content" className={stepStatusClass} disabled><UnreadStatus /></Button>
+  );
   const worst = step.refusal ? { status: 'cannot_run' as const, count: step.statusCounts?.cannot_run ?? 0 }
     : worstStatus(step.statusCounts ?? {});
   if (!worst) return undefined;
   const shown = step.runs.length > 1 ? worst.count : undefined;
   return (
-    <Button variant="bare" size="content" className="inline-flex items-center gap-1 rounded-sm tabular-nums"
+    <Button variant="bare" size="content" className={stepStatusClass}
       aria-description={step.refusal} {...step.refusal && appTip(studioRunReason({ reason: step.refusal }))}
       onClick={(event) => {
         event.stopPropagation();
