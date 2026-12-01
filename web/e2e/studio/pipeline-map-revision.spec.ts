@@ -24,7 +24,7 @@ test('while a new revision\'s plan is read, the map draws the previous plan with
   const held: Route[] = [];
   let seen: () => void;
   const planRequested = new Promise<void>((resolve) => { seen = resolve; });
-  const plan = (url: URL) => url.pathname === path + '/train-runs' && url.searchParams.has('window_map');
+  const plan = (url: URL) => url.pathname === path + '/plan-structure' || url.pathname === path + '/train-runs' && url.searchParams.has('window_map');
   await page.route(plan, (route) => {
     if (route.request().method() !== 'GET') return route.fallback();
     held.push(route);

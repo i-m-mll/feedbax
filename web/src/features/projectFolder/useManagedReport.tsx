@@ -1,4 +1,6 @@
 import { useState, type FormEvent } from 'react';
+import { UnreadStatusWord } from '@/components/activity/StudioRunStatus';
+import type { ShownPlan } from './shownPlan';
 import { documentPayload, stepDocument } from './documentPayload';
 import { studioName, studioRunStatus } from '@/components/activity/studioVocabulary';
 import { ChangeRow, ProblemRow } from '@/features/projectWindow/StudioProblems';
@@ -10,7 +12,7 @@ import { bindStudioCommand, commandAttributes, type StudioCommand, type StudioCo
 import { outputName, type PlanView } from '@/features/pipeline/planView';
 import {
   ProjectValueEditSchema, ReportDocumentSchema, StepReferenceSchema, type ReportDocument, type StudioProjectFilePatch,
-  type StepReference, type StudioSavedTrainKey, type StudioSavedTrainRuns,
+  type StepReference, type StudioSavedTrainKey,
 } from '@/generated/studioContracts';
 import {
   isReportViewSource, reportViewBlock, reportViewKind, reportViewRole, type ReportViewKind, type ReportViewSource,
@@ -80,7 +82,7 @@ export function useManagedReport({
   plan: PlanView;
   /** The labels the shown plan's revision gives the members of each variant. */
   names: VariantNames;
-  projection?: StudioSavedTrainRuns;
+  projection?: ShownPlan;
   variant: string | null;
   stepId?: string;
   run?: StudioSavedTrainKey;
@@ -239,7 +241,7 @@ export function useManagedReport({
   }
 
   const body = report && <div className="mx-auto grid w-full max-w-3xl gap-4 p-4">
-    {planned && <p role="status">{studioRunStatus(planned.status)}
+    {planned && <p role="status">{planned.status ? studioRunStatus(planned.status) : <UnreadStatusWord />}
       {planned.status === 'failed' && planned.reason
         && <span className="block text-shell-muted">{planned.reason}</span>}
     </p>}

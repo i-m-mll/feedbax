@@ -38,7 +38,7 @@ export function SelectionRule({ scope, source, terms, planned, ranked = true, la
   /** The saved selection: its rule, and the rows or axis values pinned beside it. */
   terms: SubsetTerms;
   /** The plan's count of the saved rule; an empty rule counts every run of `source`. */
-  planned?: { readonly count: number; readonly total: number };
+  planned?: { readonly count?: number; readonly total: number };
   ranked?: boolean;
   label?: string;
   picking?: ElementSelectionStore;
@@ -91,7 +91,7 @@ export function SelectionRule({ scope, source, terms, planned, ranked = true, la
   const writing = draft !== null && draft.trim() !== rule.trim();
   const count = picked ? `${picked.size}/${source.runs.length}`
     : writing ? result?.kind === 'chosen' && checked.data ? `${result.count}/${checked.data.total}` : undefined
-      : shown && `${shown.count}/${shown.total}`;
+      : shown?.count !== undefined ? `${shown.count}/${shown.total}` : undefined;
   const shownPicks = useMemo(() => picked && {
     text: '', pinned: pickedWrites && pinnedSelectionLabels(pickedWrites),
     representable: picked.size > 0 && pickedWrites !== undefined,

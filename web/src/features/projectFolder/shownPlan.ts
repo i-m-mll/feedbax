@@ -1,0 +1,136 @@
+import type {
+  StudioPlanEdge, StudioPlanElement, StudioPlanElementRequest, StudioPlanEvaluationRow, StudioPlanInput, StudioPlanMap, StudioPlanMapRow,
+  StudioPlanStep, StudioPlanStructure, StudioPlanTrainRow, StudioProjectWindowMapElement, StudioProjectWindowMapRequest,
+  StudioProjectWindowMapRow, StudioSavedEvaluationRow, StudioSavedTrainKey, StudioSavedTrainRow, StudioSavedTrainRuns,
+} from '@/generated/studioContracts';
+
+/** What was planned, with its results or, while they are unread, with none of their members. */
+type Shown<Planned, Read extends Planned> = Read | Planned & { [Member in Exclude<keyof Read, keyof Planned>]?: undefined };
+
+export type ShownTrainRow = Shown<StudioPlanTrainRow, StudioSavedTrainRow>;
+export type ShownMapRow = Shown<StudioPlanMapRow, StudioProjectWindowMapRow>;
+export type ShownEvaluationRow = Shown<StudioPlanEvaluationRow, StudioSavedEvaluationRow>;
+export type ShownRequest = Shown<StudioPlanElementRequest, StudioProjectWindowMapRequest>;
+/** An Analyze element, whose own status is read only when each of its requests' is. */
+export type ShownElement = Omit<StudioPlanElement, 'requests'>
+  & Partial<Pick<StudioProjectWindowMapElement, 'status' | 'reason'>> & { requests: ShownRequest[] };
+export type ShownEdge = StudioPlanEdge & { settled?: boolean };
+
+export type ShownMap = Omit<StudioPlanMap, 'rows' | 'edges' | 'evaluations' | 'analysis_elements'> & {
+  rows: ShownMapRow[];
+  edges: ShownEdge[];
+  evaluations?: ShownEvaluationRow[];
+  analysis_elements?: ShownElement[];
+};
+
+/** A revision's plan as the window draws it: a full reply, or the structure with the results known to apply to it. */
+export interface ShownPlan {
+  revision: string;
+  rows: ShownTrainRow[];
+  window_map?: ShownMap | null;
+}
+
+/** Whether the results of a planned row or request have been read. */
+export function resultsRead<T extends { status?: unknown }>(planned: T): planned is Extract<T, { status: unknown }> {
+  return planned.status !== undefined;
+}
+
+/** The codes of the Problems a run's results raise. A run that makes a request has no planned Problem with either. */
+const resultProblems: ReadonlySet<string> = new Set(['undeclared_metric', 'cannot_run']);
+
+const keyId = ({ variant, step, row }: StudioSavedTrainKey) => JSON.stringify([variant, step, row]);
+
+/** The requests each run makes, as one value that differs when any of them does. */
+function runRequests(map: StudioPlanMap | null | undefined) {
+  const requests = new Map<string, string[]>();
+  for (const { key, element, member, request_id } of map?.requests ?? []) {
+    const id = keyId(key);
+    requests.set(id, [...requests.get(id) ?? [], JSON.stringify([element ?? null, member ?? null, request_id])]);
+  }
+  return new Map([...requests].map(([id, made]) => [id, made.sort().join('\n')]));
+}
+
+function byKey<T extends { key: StudioSavedTrainKey }>(rows: readonly T[] | undefined) {
+  return new Map(rows?.map((row) => [keyId(row.key), row]));
+}
+
+/**
+ * `structure` with the results of `last`, an earlier revision's full reply, for every run whose requests are the same
+ * in both: its results are those it had. A run that makes no request, or another one, has none until they are read.
+ */
+export function planWithKeptResults(structure: StudioPlanStructure, last: StudioSavedTrainRuns | undefined): ShownPlan {
+  const read = last?.window_map;
+  const { window_map: planned } = structure;
+  if (!last || !read) return structure;
+  const before = runRequests(read);
+  const now = runRequests(planned);
+  const kept = (key: StudioSavedTrainKey) => {
+    const id = keyId(key);
+    return now.has(id) && now.get(id) === before.get(id);
+  };
+  const trains = byKey(last.rows);
+  const rows = byKey(read.rows);
+  const evaluations = byKey(read.evaluations);
+  const elementId = ({ key, name }: StudioPlanElement) => JSON.stringify([keyId(key), name]);
+  const elements = new Map(read.analysis_elements?.map((element) => [elementId(element), element]));
+  const edgeId = ({ from_key, to_key }: StudioPlanEdge) => keyId(from_key) + keyId(to_key);
+  const edges = new Map(read.edges.map((edge) => [edgeId(edge), edge]));
+  const steps = new Map(read.steps.map((step) => [JSON.stringify([step.variant, step.step_id]), step]));
+  /** Whether a step's runs are the ones it had, each with its results. */
+  const wholeStep = (variant: string, step: string) => {
+    const of = <T extends { key: StudioSavedTrainKey }>(all: readonly T[]) =>
+      all.filter(({ key }) => key.variant === variant && key.step === step);
+    const members = of(planned.rows);
+    return members.length === of(read.rows).length && members.every(({ key }) => kept(key));
+  };
+  /** A selection whose producer's results decide its runs, which are the same while the selection and the results are. */
+  const withMembers = (step: StudioPlanStep, input: StudioPlanInput): StudioPlanInput => {
+    if (!input.subset || input.subset.count != null) return input;
+    const was = steps.get(JSON.stringify([step.variant, step.step_id]))?.inputs.find(({ id }) => id === input.id);
+    if (!was?.subset || was.source_step_id !== input.source_step_id
+      || JSON.stringify(was.subset.terms) !== JSON.stringify(input.subset.terms)
+      || !wholeStep(step.variant, input.source_step_id)) return input;
+    return { ...input, subset: { ...input.subset, count: was.subset.count, members: was.subset.members } };
+  };
+  return {
+    revision: structure.revision,
+    rows: structure.rows.map((row) => {
+      const was = trains.get(keyId(row.key));
+      return was && kept(row.key) ? { ...was, ...row } : row;
+    }),
+    window_map: {
+      ...planned,
+      steps: planned.steps.map((step) => ({ ...step, inputs: step.inputs.map((input) => withMembers(step, input)) })),
+      rows: planned.rows.map((row) => {
+        const was = rows.get(keyId(row.key));
+        if (!was || !kept(row.key)) return row;
+        const { status, on_run, live_target, reason, opening_step, collection_progress, light } = was;
+        return { ...row, status, on_run, live_target, reason, opening_step, collection_progress, light };
+      }),
+      edges: planned.edges.map((edge) => kept(edge.from_key) && kept(edge.to_key)
+        ? { ...edge, settled: edges.get(edgeId(edge))?.settled } : edge),
+      evaluations: planned.evaluations?.map((row) => {
+        const was = evaluations.get(keyId(row.key));
+        if (!was || !kept(row.key)) return row;
+        const { status, reason, can_run, result, previous, checkpoint_attempt, bound_subject } = was;
+        return { ...row, status, reason, can_run, result, previous, checkpoint_attempt, bound_subject };
+      }),
+      analysis_elements: planned.analysis_elements?.map((element) => {
+        const was = elements.get(elementId(element));
+        if (!was) return element;
+        const results = new Map(was.requests.map((request) => [request.request_id, request]));
+        const requests = element.requests.map((request): ShownRequest => {
+          const { status, reason, result, previous, changed } = results.get(request.request_id) ?? {};
+          return status === undefined ? request : { ...request, status, reason, result, previous, changed };
+        });
+        const whole = requests.length === was.requests.length && requests.every(resultsRead);
+        return whole ? { ...element, requests, status: was.status, reason: was.reason } : { ...element, requests };
+      }),
+      problems: [
+        ...planned.problems,
+        ...read.problems.filter(({ code, variant, step, row }) => resultProblems.has(code) &&
+          variant != null && step != null && row != null && kept({ variant, step, row })),
+      ],
+    },
+  };
+}

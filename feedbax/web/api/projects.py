@@ -141,10 +141,12 @@ def read_train_authoring(
     response: Response,
 ) -> StudioTrainAuthoring:
     from feedbax.studio.authoring import project_train_fields
-    from feedbax.web.services.authored_scope import preview_plan, train_edit_store
-    from feedbax.web.services.trial_scope import preview_stored, train_selection
-    from feedbax.contracts.jobs import StudioProjectWindowMapProblem
-    from feedbax.contracts.project_resolution import ResolutionCode
+    from feedbax.web.services.authored_scope import train_edit_store
+    from feedbax.web.services.project_plan import step_editors
+    from feedbax.web.services.trial_scope import train_selection
+
+    # Without a run, a read shows what the step's author wrote, which needs no plan.
+    planned = body.run is not None or bool(body.change or body.class_sweep or body.reset)
 
     def project_fields() -> StudioTrainAuthoring:
         folders = request.app.state.project_folders
@@ -157,29 +159,22 @@ def read_train_authoring(
         try:
             projection = project_train_fields(
                 snapshot.project, step_id, bundle.training_methods, body.change, selection,
-                read_plan=lambda keys: folders.read_plan(project_id, revision=snapshot.revision, source_runs=keys).plan,
+                read_plan=(
+                    lambda keys: folders.read_plan(project_id, revision=snapshot.revision, source_runs=keys).plan
+                ) if planned else None,
                 class_sweep=body.class_sweep, reset=body.reset,
             )
         except ValueError as error:
             raise ProjectFolderInvalid(diagnostic_detail(error)) from error
         stored = train_edit_store(folders, project_id, snapshot.project, step_id, body, projection.stored)
-        settled = folders.read_plan(project_id, revision=snapshot.revision)
-        plan = settled.plan
-        if not isinstance(stored, list) and (stored.files or stored.created) and any(
-            step_id == step and planned.sweep is not None for (_, step), planned in plan.steps.items()
-        ):
-            plan = preview_plan(folders, settled, preview_stored(snapshot.project, stored))
-        sweep_problems = [
-            StudioProjectWindowMapProblem.from_diagnostic(item, declaration="")
-            for item in plan.diagnostics if item.step == step_id and item.code == ResolutionCode.INVALID_SWEEP
-        ]
         return StudioTrainAuthoring(
             project_id=project_id, step_id=step_id, revision=snapshot.revision, fields=projection.fields,
             settings=projection.settings, mixed=projection.mixed, files=[] if isinstance(stored, list) else stored.files,
             created=[] if isinstance(stored, list) else list(stored.created),
             store_choices=stored if isinstance(stored, list) else None,
-            documents=projection.documents, classes=projection.classes, sweep_problems=sweep_problems,
+            documents=projection.documents, classes=projection.classes,
             removed_values=projection.removed, changed=projection.changed,
+            editors=step_editors(snapshot.project.steps.get(step_id)),
         )
 
     return _project_response(response, project_fields)
@@ -205,6 +200,9 @@ def project_train_numeric_fields(
     from feedbax.web.services.authored_scope import train_edit_store
     from feedbax.web.services.trial_scope import train_selection
 
+    # Without a run, a read shows what the step's author wrote, which needs no plan.
+    planned = body.run is not None or body.edit is not None
+
     def project_fields() -> TrainFieldResponse:
         folders = request.app.state.project_folders
         snapshot = folders.read(project_id, revision=body.revision)
@@ -216,7 +214,8 @@ def project_train_numeric_fields(
         try:
             projection = project_numeric_fields(
                 snapshot.project, step_id, bundle.training_methods, bundle.expression_functions, body, selection,
-                lambda keys: folders.read_plan(project_id, revision=body.revision, source_runs=keys).plan,
+                (lambda keys: folders.read_plan(project_id, revision=body.revision, source_runs=keys).plan)
+                if planned else None,
             )
         except ValueError as error:
             raise ProjectFolderInvalid(diagnostic_detail(error)) from error

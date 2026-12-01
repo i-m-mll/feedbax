@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { LoaderCircle } from "lucide-react";
 import { appTip } from "@window-shell/browser/tooltip";
 import type { RuleChoice } from "@/features/projectWindow/elementSelection";
@@ -151,9 +151,9 @@ function StudioRunPivot({ step, state, onSelectionChange, rows, related, runMenu
                 <TableRowHeader>{row.label}</TableRowHeader>
                 {x.values.map((column) => {
                   const cell: readonly PlanRunView[] = pivot.groups.get(row.id)?.get(column.id) ?? [];
-                  const count = new Map<StudioResultState, number>();
+                  const count = new Map<StudioResultState | undefined, number>();
                   for (const run of cell) count.set(run.state, (count.get(run.state) ?? 0) + 1);
-                  const labels = [...count].map(([status, amount]) => cell.length > 1
+                  const labels = [...count].flatMap(([status, amount]) => !status ? [] : cell.length > 1
                     ? `${amount} ${studioRunStatus(status)}`
                     : studioRunStatus(status));
                   const failure = cell.length === 1 && cell[0].state === "failed" ? studioRunReason(cell[0]) : undefined;
@@ -172,7 +172,7 @@ function StudioRunPivot({ step, state, onSelectionChange, rows, related, runMenu
                             : selectSweepGroup(step.id, [{ sweepId: y.id, valueIds: [row.id] }, { sweepId: x.id, valueIds: [column.id] }])))}
                         >
                           {[...count].map(([status, amount]) => (
-                            <span className="flex items-center gap-1" key={status}>
+                            <span className="flex items-center gap-1" key={status ?? ""}>
                               {cell.length > 1 && <span>{amount}</span>}
                               <StudioRunStatus status={status} />
                             </span>
@@ -209,9 +209,16 @@ export interface RunMention {
  * It is drawn from the top down: nothing is drawn below a region that is still loading, so nothing drawn moves.
  */
 export function StudioStepInspector({
-  plan, step, state, detail, fields, attachments, revealed, upstreamDetail, onReveal, onChooseStep, stepMenu,
+  plan, step, state, selectionKey, planned = true, awaiting = false, detail, fields, attachments, revealed, upstreamDetail,
+  onReveal, onChooseStep, stepMenu,
 }: Pick<RunSelectionProps, "step" | "state"> & {
   plan: PlanView;
+  /** Names what the user selected, which an edit leaves the same. */
+  selectionKey?: string;
+  /** Whether the plan holds the step. */
+  planned?: boolean;
+  /** Whether results are still to be read. */
+  awaiting?: boolean;
   stepMenu?: StepMenu;
   /** What a single chosen run's result adds to its reasons. */
   detail?: ReactNode;
@@ -231,7 +238,18 @@ export function StudioStepInspector({
   const upstream = useMemo(() => chosen ? lineage.upstream(roots) : noRuns, [chosen, lineage, roots]);
   const downstream = useMemo(() => lineage.downstream(roots), [lineage, roots]);
   const single = selected.length === 1;
-  const counts = new Map<StudioResultState, number>();
+  const choosesRuns = state.selection !== null && state.selection.kind !== "steps";
+  /** Whether the results of a run the user chose, which give its reasons, are still to be read. */
+  const unread = awaiting && choosesRuns && (!planned || selected.some((run) => run.state === undefined));
+  const reasonsArea = useRef<HTMLDivElement>(null);
+  /** The height of the reasons last drawn, and the selection they are of. */
+  const drawnReasons = useRef<{ key: string; height: number }>(undefined);
+  const reasonsKey = JSON.stringify([step.id, selectionKey]);
+  useLayoutEffect(() => {
+    if (!unread) drawnReasons.current = { key: reasonsKey, height: reasonsArea.current!.getBoundingClientRect().height };
+  });
+  const height = drawnReasons.current?.key === reasonsKey ? drawnReasons.current.height : undefined;
+  const counts = new Map<StudioResultState | undefined, number>();
   const reasons = new Set<string>();
   const mentions = new Map<string, { run?: PlanRunView; mention: RunMention }>();
   const openingErrors = new Set(chosen ? selected.flatMap((run) => run.openingErrors ?? []) : []);
@@ -266,36 +284,42 @@ export function StudioStepInspector({
           <StepKindMark kind={step.kind} /><h3 className="min-w-0 break-words font-semibold">{title}</h3>
         </span>} />
       {chosen ? <ul className="contents">
-        {[...counts].map(([status, count]) => <li key={status} className="inline-flex items-center gap-1">
+        {[...counts].map(([status, count]) => <li key={status ?? ""} className="inline-flex items-center gap-1">
           {!single && <span className="tabular-nums">{count}</span>}
           <StudioRunStatus status={status} />
         </li>)}
       </ul> : null}
     </div>
-    {validity.size > 0 && <ul aria-label={studioName("reason")} className="divide-y divide-shell-divider border-y border-shell-divider">
-      {[...validity].map(([key, { state, rows: { title, changes } }]) => <li key={key} className="py-1 text-xs">
-        <div className="flex min-h-row items-center gap-1.5">
-          <StatusMark status={state} label={studioRunStatus(state)} />
-          <span className="font-medium">{title}</span>
-        </div>
-        {changes.length > 0 && <ul className="ps-[calc(1em+0.375rem)] text-shell-muted">
-          {changes.map((change) => <li key={change} className="break-words">{change}</li>)}
+    <div ref={reasonsArea} aria-busy={unread || undefined}
+      className="grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-2 empty:hidden">
+      {unread ? height === undefined ? <StudioRegion state={{ kind: "loading" }} />
+        : height > 0 && <div style={{ height }}><RegionSkeleton className="h-full" /></div> : <>
+        {validity.size > 0 && <ul aria-label={studioName("reason")} className="divide-y divide-shell-divider border-y border-shell-divider">
+          {[...validity].map(([key, { state, rows: { title, changes } }]) => <li key={key} className="py-1 text-xs">
+            <div className="flex min-h-row items-center gap-1.5">
+              <StatusMark status={state} label={studioRunStatus(state)} />
+              <span className="font-medium">{title}</span>
+            </div>
+            {changes.length > 0 && <ul className="ps-[calc(1em+0.375rem)] text-shell-muted">
+              {changes.map((change) => <li key={change} className="break-words">{change}</li>)}
+            </ul>}
+          </li>)}
         </ul>}
-      </li>)}
-    </ul>}
-    {chosen && single && detail ? detail : reasons.size > 0 && <ul className="space-y-1 text-xs text-shell-muted">
-      {[...reasons].map((reason) => <li key={reason}>{studioReason("observed", reason)}</li>)}
-    </ul>}
-    {mentions.size > 0 && <ul className="text-xs"
-      aria-label={studioName([...mentions.values()].some(({ mention }) => mention.problem) ? "problems" : "changes")}>
-      {[...mentions].map(([key, { run, mention }]) => <li key={key} className="break-words">
-        <MentionRow name={mention.name} detail={mention.detail} placeShown={!namedByStep(mention)}
-          onReveal={run && onReveal && (() => onReveal(run, mention))} />
-      </li>)}
-    </ul>}
-    {openingErrors.size > 0 && <ul className="space-y-1 font-mono text-xs text-shell-muted">
-      {[...openingErrors].map((line) => <li key={line}>{line}</li>)}
-    </ul>}
+        {chosen && single && detail ? detail : reasons.size > 0 && <ul className="space-y-1 text-xs text-shell-muted">
+          {[...reasons].map((reason) => <li key={reason}>{studioReason("observed", reason)}</li>)}
+        </ul>}
+        {mentions.size > 0 && <ul className="text-xs"
+          aria-label={studioName([...mentions.values()].some(({ mention }) => mention.problem) ? "problems" : "changes")}>
+          {[...mentions].map(([key, { run, mention }]) => <li key={key} className="break-words">
+            <MentionRow name={mention.name} detail={mention.detail} placeShown={!namedByStep(mention)}
+              onReveal={run && onReveal && (() => onReveal(run, mention))} />
+          </li>)}
+        </ul>}
+        {openingErrors.size > 0 && <ul className="space-y-1 font-mono text-xs text-shell-muted">
+          {[...openingErrors].map((line) => <li key={line}>{line}</li>)}
+        </ul>}
+      </>}
+    </div>
     {fields}
     {(attachments || related) && <div className="grid gap-px border-t border-shell-divider pt-1">
       {attachments}

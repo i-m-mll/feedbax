@@ -168,24 +168,27 @@ class StudioSavedEvaluationResult(StrictModel):
     bound_subject: StudioBoundBestSubject | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
-class StudioSavedEvaluationRow(StrictModel):
+class StudioPlanEvaluationRow(StrictModel):
     key: StudioSavedTrainKey
     request_id: str
-    status: JobStatus
-    reason: str | None
-    can_run: bool
     trials: int = Field(ge=0)
     """How many trials the run evaluates."""
-    result: StudioSavedEvaluationResult | None
-    previous: StudioSavedEvaluationResult | None = Field(default=None, exclude_if=lambda value: value is None)
     subject_rank_key: str | None = Field(default=None, exclude_if=lambda value: value is None)
     checkpoint_series: StudioEvaluationCheckpointSeries | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    checkpoint_rule: CheckpointRule | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class StudioSavedEvaluationRow(StudioPlanEvaluationRow):
+    status: JobStatus
+    reason: str | None
+    can_run: bool
+    result: StudioSavedEvaluationResult | None
+    previous: StudioSavedEvaluationResult | None = Field(default=None, exclude_if=lambda value: value is None)
     checkpoint_attempt: StudioEvaluationCheckpointAttempt | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
-    checkpoint_rule: CheckpointRule | None = Field(default=None, exclude_if=lambda value: value is None)
     bound_subject: StudioBoundBestSubject | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
@@ -289,11 +292,14 @@ class StudioSavedTrainChange(StudioDefinitionChange):
     after: JsonValue
 
 
-class StudioSavedTrainRow(StrictModel):
+class StudioPlanTrainRow(StrictModel):
     key: StudioSavedTrainKey
     name: str
     label: str | None
     request_id: str
+
+
+class StudioSavedTrainRow(StudioPlanTrainRow):
     attempts: list[StudioSavedTrainAttempt]
     status: JobStatus
     reason: str | None
@@ -341,7 +347,7 @@ class StudioSavedLightHistory(StrictModel):
     changed: StudioDefinitionChange | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
-class StudioProjectWindowMapRow(StrictModel):
+class StudioPlanMapRow(StrictModel):
     key: StudioSavedTrainKey
     name: str
     label: str | None
@@ -350,21 +356,24 @@ class StudioProjectWindowMapRow(StrictModel):
         default_factory=dict, exclude_if=lambda value: not value,
     )
     member_key: str | None = Field(default=None, exclude_if=lambda value: value is None)
-    status: JobStatus
-    on_run: RunAction
-    live_target: TargetId | None = Field(default=None, exclude_if=lambda value: value is None)
-    reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
-    opening_step: OpeningStep | None = Field(default=None, exclude_if=lambda value: value is None)
-    collection_progress: StoreTransferProgress | None = Field(default=None, exclude_if=lambda value: value is None)
     evaluation_conditions: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     """How many trials the run's Task states, none when it samples them; absent while its Task is unresolved."""
     origin: int | None = Field(default=None, exclude_if=lambda value: value is None)
     """A Train row's completed-update count at its start (0 when fresh); its readers select updates after it."""
     target_total: int | None = Field(default=None, exclude_if=lambda value: value is None)
     """A Train row's completed-update count at its end, which bounds the checkpoints its readers select."""
-    light: StudioSavedLightHistory | None = Field(default=None, exclude_if=lambda value: value is None)
     resolved: bool = Field(default=True, exclude_if=lambda value: value)
     """Whether the row has a definition; a row whose own patches or documents are refused has none to show."""
+
+
+class StudioProjectWindowMapRow(StudioPlanMapRow):
+    status: JobStatus
+    on_run: RunAction
+    live_target: TargetId | None = Field(default=None, exclude_if=lambda value: value is None)
+    reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    opening_step: OpeningStep | None = Field(default=None, exclude_if=lambda value: value is None)
+    collection_progress: StoreTransferProgress | None = Field(default=None, exclude_if=lambda value: value is None)
+    light: StudioSavedLightHistory | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class StudioBestRankGroup(StrictModel):
@@ -372,9 +381,10 @@ class StudioBestRankGroup(StrictModel):
     ranks: list[str]
 
 
-class StudioProjectWindowMapSubset(StrictModel):
+class StudioPlanSubset(StrictModel):
     terms: SubsetTerms
-    count: int
+    count: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    """How many runs it chooses; absent here, and its members too, when their results decide."""
     total: int
     document: str | None
     members: list[StudioSavedTrainKey] | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -382,15 +392,23 @@ class StudioProjectWindowMapSubset(StrictModel):
     rank_groups: list[StudioBestRankGroup] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
-class StudioProjectWindowMapInput(StrictModel):
+class StudioProjectWindowMapSubset(StudioPlanSubset):
+    count: int
+
+
+class StudioPlanInput(StrictModel):
     id: str
     source_step_id: str
-    subset: StudioProjectWindowMapSubset | None
+    subset: StudioPlanSubset | None
     checkpoint: CheckpointRule | None = Field(default=None, exclude_if=lambda value: value is None)
     checkpoint_axis: str | None = Field(default=None, exclude_if=lambda value: value is None)
     can_sweep_checkpoint: bool = Field(default=False, exclude_if=lambda value: not value)
     metric_names: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     """Final scalar metrics declared by every candidate Train method."""
+
+
+class StudioProjectWindowMapInput(StudioPlanInput):
+    subset: StudioProjectWindowMapSubset | None
 
 
 class StudioProjectWindowMapException(StrictModel):
@@ -427,28 +445,35 @@ StudioStepEditor = Literal["trials", "subject_runs", "objective"]
 """An editor Studio draws for a step: its Trials rule, or each subject selection's runs."""
 
 
-class StudioProjectWindowMapStep(StrictModel):
+class StudioPlanStep(StrictModel):
     variant: str
     step_id: str
     label: str
     kind: StepKind
     group: str | None
-    inputs: list[StudioProjectWindowMapInput]
+    inputs: list[StudioPlanInput]
     document_ids: dict[str, str]
     document_uses: list[str] = Field(default_factory=list)
     exceptions: list[StudioProjectWindowMapException] = Field(default_factory=list, exclude_if=lambda value: not value)
-    status_counts: dict[str, int]
     axes: list[StudioProjectWindowMapAxis] = Field(default_factory=list, exclude_if=lambda value: not value)
     """Axes gathered from runs, followed by authored axes with no gathered values."""
-    rule_metrics: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
-    """The metrics the step's finished Train runs report, which a lowest or highest term ranks by."""
     editors: list[StudioStepEditor] = Field(default_factory=list, exclude_if=lambda value: not value)
     """The editors of the step's own definition that apply to it as authored."""
 
 
-class StudioProjectWindowMapEdge(StrictModel):
+class StudioProjectWindowMapStep(StudioPlanStep):
+    inputs: list[StudioProjectWindowMapInput]
+    status_counts: dict[str, int]
+    rule_metrics: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """The metrics the step's finished Train runs report, which a lowest or highest term ranks by."""
+
+
+class StudioPlanEdge(StrictModel):
     from_key: StudioSavedTrainKey
     to_key: StudioSavedTrainKey
+
+
+class StudioProjectWindowMapEdge(StudioPlanEdge):
     settled: bool = Field(default=False, exclude_if=lambda value: not value)
     """The reader's requested updates are already held by this producer's current request."""
 
@@ -555,27 +580,36 @@ class StudioProjectWindowMapFigure(StrictModel):
     caption: str | None
 
 
-class StudioProjectWindowMapRequest(StudioSavedLightHistory):
+class StudioPlanElementRequest(StrictModel):
     """One request of an Analyze element."""
 
     labels: dict[str, str] = Field(default_factory=dict, exclude_if=lambda value: not value)
     """The request's member id, when its element maps over labels: the names of the values of the labels that vary
     across the element's requests, by label, in label order."""
     request_id: str
+
+
+class StudioProjectWindowMapRequest(StudioPlanElementRequest, StudioSavedLightHistory):
     status: JobStatus
     reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
-class StudioProjectWindowMapElement(StrictModel):
+class StudioPlanElement(StrictModel):
     """An operation or view of an Analyze row, with its requests: one, or one per combination of the labels it
-    maps over. Its status is their summary."""
+    maps over."""
 
     key: StudioSavedTrainKey
     name: str
     kind: Literal["analyze", "render"]
+    view: StepReference | None = Field(default=None, exclude_if=lambda value: value is None)
+    requests: list[StudioPlanElementRequest] = Field(min_length=1)
+
+
+class StudioProjectWindowMapElement(StudioPlanElement):
+    """A planned element whose status summarizes its requests'."""
+
     status: JobStatus
     reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
-    view: StepReference | None = Field(default=None, exclude_if=lambda value: value is None)
     requests: list[StudioProjectWindowMapRequest] = Field(min_length=1)
 
 
@@ -584,18 +618,38 @@ class StudioProjectWindowMapVariant(StrictModel):
     label: NonemptyText
 
 
-class StudioProjectWindowMap(StrictModel):
+class StudioPlanMap(StrictModel):
+    """What the compiler says of a project. No member says anything of a result."""
+
     variants: list[StudioProjectWindowMapVariant]
-    steps: list[StudioProjectWindowMapStep]
-    rows: list[StudioProjectWindowMapRow]
-    edges: list[StudioProjectWindowMapEdge]
+    steps: list[StudioPlanStep]
+    rows: list[StudioPlanMapRow]
+    edges: list[StudioPlanEdge]
     problems: list[StudioProjectWindowMapProblem]
     requests: list[StudioPlanRequest] = Field(default_factory=list)
-    evaluations: list[StudioSavedEvaluationRow] = Field(default_factory=list)
-    analysis_elements: list[StudioProjectWindowMapElement] = Field(default_factory=list, exclude_if=lambda value: not value)
+    evaluations: list[StudioPlanEvaluationRow] = Field(default_factory=list)
+    analysis_elements: list[StudioPlanElement] = Field(default_factory=list, exclude_if=lambda value: not value)
     analysis_figures: list[StudioProjectWindowMapFigure] = Field(default_factory=list, exclude_if=lambda value: not value)
     regroup_refused: list[str] = Field(default_factory=list)
     """Analyze cards whose Split and Merge are disabled: their document is shared or based, or they are swept."""
+
+
+class StudioProjectWindowMap(StudioPlanMap):
+    """A planned project with the status and results of each request, and the Problems its results raise."""
+
+    steps: list[StudioProjectWindowMapStep]
+    rows: list[StudioProjectWindowMapRow]
+    edges: list[StudioProjectWindowMapEdge]
+    evaluations: list[StudioSavedEvaluationRow] = Field(default_factory=list)
+    analysis_elements: list[StudioProjectWindowMapElement] = Field(default_factory=list, exclude_if=lambda value: not value)
+
+
+class StudioPlanStructure(StrictModel):
+    """A revision's plan before its results are read."""
+
+    revision: str
+    rows: list[StudioPlanTrainRow]
+    window_map: StudioPlanMap
 
 
 class StudioSavedTrainRuns(StrictModel):

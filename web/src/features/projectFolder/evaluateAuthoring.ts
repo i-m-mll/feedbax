@@ -1,10 +1,11 @@
 import type { PipelineMapStepSource } from '@/components/pipeline/StudioPipelineMap';
+import type { ShownPlan } from './shownPlan';
 import { studioFormat, studioName, studioReason } from '@/components/activity/studioVocabulary';
 import type { PlanRunView, PlanView } from '@/features/pipeline/planView';
 import {
   BatchCheckpointSchema, StepReferenceSchema, UnresolvedValueSchema, UpdateRuleSchema,
   type BatchCheckpoint, type CheckpointRule, type JsonValue, type ProjectValueEdit, type Step, type StepReference,
-  type StoredCheckpointRule, type StudioSavedTrainRuns, type StudioTrialName,
+  type StoredCheckpointRule, type StudioTrialName,
   type SubsetTerms, type UnresolvedValue, type UpdateRule,
 } from '@/generated/studioContracts';
 import { modelSourceSubset } from './createCheckpointTrain';
@@ -191,7 +192,7 @@ export function exactCheckpoint(step: Step | undefined): number | undefined {
  * Whether every one of `members` has trials its Task states, or every one samples them, as the Service plans their
  * rows; none while one is unresolved or they differ.
  */
-export function managedTrialKind(projection: StudioSavedTrainRuns | undefined, members: readonly PlanRunView[]): TrialDomain['kind'] | undefined {
+export function managedTrialKind(projection: ShownPlan | undefined, members: readonly PlanRunView[]): TrialDomain['kind'] | undefined {
   const counts = new Map(projection?.window_map?.rows.map(({ key, evaluation_conditions }) => [savedRunId(key), evaluation_conditions]));
   const kinds = new Set(members.map(({ id }) => {
     const count = counts.get(id);
@@ -240,7 +241,7 @@ export function authoredTrialSet(step: Step): TrialSet | undefined {
 }
 
 export async function createEvaluation(
-  editor: ProjectEditController, source: PipelineMapStepSource, plan: PlanView, projection: StudioSavedTrainRuns,
+  editor: ProjectEditController, source: PipelineMapStepSource, plan: PlanView, projection: ShownPlan,
   stopped?: StoppedEvaluationSubject,
 ) {
   const { saved } = editor.getSnapshot();
@@ -249,7 +250,7 @@ export async function createEvaluation(
   const checkpoint = step.kind === 'train' && { checkpoint: stopped ? { at: stopped.at } : 'last' as const };
   if (stopped && (
     members.length !== 1 || members[0].id !== stopped.runId ||
-    !projection.rows.find(({ key }) => savedRunId(key) === stopped.runId)?.attempts.some(
+    !projection.rows.find(({ key }) => savedRunId(key) === stopped.runId)?.attempts?.some(
       ({ job_id, stopped_checkpoint }) => job_id === stopped.jobId && stopped_checkpoint === stopped.at,
     )
   )) throw new ProjectEditConflictError();

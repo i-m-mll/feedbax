@@ -1,7 +1,8 @@
 import { studioName, studioReason, studioRunReason } from '@/components/activity/studioVocabulary';
+import type { ShownPlan } from './shownPlan';
 import type { PlanStepView } from '@/features/pipeline/planView';
 import type { ProjectWindowView, ViewOffer } from '@/features/projectWindow/projectWindowState';
-import type { StoredModelDocument, StudioProjectWindowMapProblem, StudioSavedTrainRuns } from '@/generated/studioContracts';
+import type { StoredModelDocument, StudioProjectWindowMapProblem } from '@/generated/studioContracts';
 
 export const viewsByKind = {
   train: ['runs', 'model', 'task', 'objective', 'training', 'scene', 'results'],
@@ -37,7 +38,7 @@ export interface ViewSubject {
 }
 
 /** Whether `shown` holds step `stepId`: a step authored after the revision it was read at is not in it yet. */
-export function planHolds(shown: StudioSavedTrainRuns | undefined, stepId: string) {
+export function planHolds(shown: ShownPlan | undefined, stepId: string) {
   return !!shown?.window_map?.steps.some(({ step_id }) => step_id === stepId);
 }
 

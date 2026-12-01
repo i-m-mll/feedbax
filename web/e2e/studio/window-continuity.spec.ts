@@ -2,7 +2,7 @@ import { expect, test } from './fixtures/studio';
 import type { Page } from '@playwright/test';
 import { runProjectFixture } from './fixtures/canonicalTrain';
 import { chooseStepKind } from './fixtures/studioKeyboard';
-import { hold } from './fixtures/heldRequest';
+import { holdPlan } from './fixtures/heldRequest';
 import { analysisDocumentSchemaId } from '../../src/generated/studioContracts';
 
 test.use({ viewport: { width: 1440, height: 900 } });
@@ -28,8 +28,7 @@ test('a new Analyze step is listed in the drawer as soon as it is made', async (
   await expect(stepRow(page, /^Analyze\b/)).toHaveCount(0);
   const { revision } = await (await request.get(`/api/projects/${project}`)).json() as { revision: string };
   // The new revision's plan is held: a slow plan read must not keep the new step out of the drawer.
-  const plan = await hold(page, `/api/projects/${project}/train-runs`, (_body, sent) =>
-    sent.method() === 'GET' && new URL(sent.url()).searchParams.get('revision') !== revision);
+  const plan = await holdPlan(page, `/api/projects/${project}`, ({ searchParams }) => searchParams.get('revision') !== revision);
   await page.getByRole('complementary', { name: 'Map Drawer', exact: true }).getByRole('button', { name: 'New Step', exact: true }).click();
   await chooseStepKind(page, 'Analyze');
   await plan.sent;

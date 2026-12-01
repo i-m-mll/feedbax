@@ -70,18 +70,25 @@ _COMPILE_WORK = {function.__code__: function.__name__ for function in map(unwrap
 
 
 @contextmanager
-def _compiled() -> Iterator[Counter[str]]:
+def _compiled(composed: Counter[str] | None = None) -> Iterator[Counter[str]]:
     """Count the steps composed, rows resolved, Analyze rows lowered and requests encoded while the block runs.
 
-    A call counts by the code it ran, whatever name its caller imported the function by.
+    A call counts by the code it ran, whatever name its caller imported the function by. ``composed`` also counts the
+    compositions by step.
     """
     work: Counter[str] = Counter()
+
+    def count(code, _offset):
+        work[_COMPILE_WORK[code]] += 1
+        if composed is not None and code is unwrap(compose_step).__code__:
+            composed[sys._getframe(1).f_locals["step"]] += 1
+
     monitoring = sys.monitoring
     started = monitoring.events.PY_START
     tool = next(identifier for identifier in range(6) if monitoring.get_tool(identifier) is None)
     monitoring.use_tool_id(tool, __name__)
     try:
-        monitoring.register_callback(tool, started, lambda code, _: work.update((_COMPILE_WORK[code],)))
+        monitoring.register_callback(tool, started, count)
         for code in _COMPILE_WORK:
             monitoring.set_local_events(tool, code, started)
         yield work
@@ -193,20 +200,25 @@ _STEP_READS = {
 """Each read's route, its step, and the number of requests that step makes."""
 
 
-@_EVERY_SIZE
 @pytest.mark.parametrize("read", _STEP_READS)
-def test_the_first_read_of_a_step_compiles_at_most_that_step(read, steps, tmp_path, monkeypatch):
+def test_the_first_read_of_a_step_compiles_at_most_that_step_at_either_size(read, tmp_path, monkeypatch):
     """Caught: selecting a step waits for the project's other steps to be compiled again."""
     path, step, requests = _STEP_READS[read]
-    with _studio(tmp_path, steps) as (client, _, revision):
-        _plan(client, revision)
-        with _compiled() as work:
-            response = client.post(f"{_URL}/{path}", json={
-                "revision": revision, ("key" if path.endswith("analyze") else "run"): _row(step),
-            })
-        assert response.status_code == 200, response.text
-    assert work["compose_step"] <= 1 and work["resolve"] <= 1, work
-    assert work["lower_analyze"] <= (read == "analysis") and work["encode_request"] <= requests, work
+    resolves = 2 if read == "train-form" else 1  # The form resolves its own step besides its run.
+    composed, calls = {SMALL: Counter(), LARGE: Counter()}, {}
+    for steps in (SMALL, LARGE):
+        with _studio(tmp_path / str(steps), steps) as (client, _, revision):
+            _plan(client, revision)
+            with _compiled(composed[steps]) as work:
+                response = client.post(f"{_URL}/{path}", json={
+                    "revision": revision, ("key" if path.endswith("analyze") else "run"): _row(step),
+                })
+            assert response.status_code == 200, response.text
+        assert work["resolve"] <= resolves, work
+        assert work["lower_analyze"] <= (read == "analysis") and work["encode_request"] <= requests, work
+        assert composed[steps].keys() <= {step}, composed
+        calls[steps] = work
+    assert calls[SMALL] == calls[LARGE]
 
 
 def test_the_first_figure_read_opens_only_that_figures_result_at_either_size(tmp_path, monkeypatch):

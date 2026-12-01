@@ -9,7 +9,8 @@ import { ProjectEditController, type ProjectEditTransport } from './projectEditC
 import { useSavedPlan } from './useSavedPlan';
 
 const fetchSavedTrainRuns = vi.hoisted(() => vi.fn());
-vi.mock('@/api/jobs', () => ({ fetchSavedTrainRuns }));
+const fetchPlanStructure = vi.hoisted(() => vi.fn());
+vi.mock('@/api/jobs', () => ({ fetchPlanStructure, fetchSavedTrainRuns }));
 
 const hex = (number: number) => number.toString(16).padStart(64, '0');
 const snapshot: StudioProjectSnapshot = {
@@ -27,6 +28,7 @@ function wrapper({ children }: { children: ReactNode }) {
 // Catches: a run's status shown in the window stays as first read because the plan is never read again.
 it('reads the saved plan again when the Service says it changed, and only then', async () => {
   let status = 'queued';
+  fetchPlanStructure.mockReturnValue(new Promise(() => {}));
   fetchSavedTrainRuns.mockImplementation(async () => ({ revision: hex(1), rows: [], status } as unknown as StudioSavedTrainRuns));
   const editor = new ProjectEditController({ configuration: { project: 'reach', store: 'results' }, snapshot },
     {} as ProjectEditTransport);

@@ -1,8 +1,9 @@
 import { useSyncExternalStore } from 'react';
+import type { ShownPlan } from './shownPlan';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { fetchStepTrials } from '@/api/jobs';
 import { newestRead } from '@/api/queryClient';
-import type { StudioSavedTrainRuns, StudioStepTrials } from '@/generated/studioContracts';
+import type { StudioStepTrials } from '@/generated/studioContracts';
 import type { ProjectEditController } from './projectEditController';
 import { stepRead } from './stepReads';
 
@@ -16,7 +17,7 @@ export interface TrialsStep {
  * The trials of `of`'s runs, which the plan only counts. They are read again when the step has a new result, which
  * arrives without a new revision; until then the last ones read stay drawn.
  */
-export function useStepTrials(editor: ProjectEditController, shown: StudioSavedTrainRuns | undefined, current: boolean,
+export function useStepTrials(editor: ProjectEditController, shown: ShownPlan | undefined, current: boolean,
   of: TrialsStep | undefined) {
   const { project_id: project, revision } = useSyncExternalStore(editor.subscribe, editor.getSnapshot).saved;
   const queries = useQueryClient();

@@ -14,7 +14,7 @@ import { captureStudioWindow, chooseSweepValue, drawnRunLabel, enter, mapStep, r
 import { chooseStepKind } from './fixtures/studioKeyboard';
 import { expectStudioMapContrast, scanStudio } from './fixtures/studioAccessibility';
 import { pick, pickRecordedTrial, reveal, trialPicker } from './fixtures/controls';
-import { hold } from './fixtures/heldRequest';
+import { holdPlan } from './fixtures/heldRequest';
 import { pythonSeeds } from './fixtures/seeds/registry';
 import { mappedStep, stepKeys, storedMembers, storedStep, storedSweep, storedValue, submittedFor, taskMemberLabels } from './fixtures/stored';
 import { metricPlot } from './fixtures/metricPlot';
@@ -822,7 +822,7 @@ test('a checkpoint edit left for another run while the plan is read saves on its
       patches.push(await response.json() as StudioProjectSnapshot);
     }
   });
-  const plan = await hold(page, projectPath + '/train-runs', (_, sent) => sent.method() === 'GET');
+  const plan = await holdPlan(page, projectPath);
   await updates.fill('3');
   await updates.press('Enter');
   await plan.sent;

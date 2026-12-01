@@ -21,7 +21,7 @@ import { Card, CardHead, cardTint, type CardStatus } from '@/components/ui/Card'
 import { ScrollFade } from '@/components/ui/ScrollFade';
 import { primaryText } from '@/components/ui/styles';
 import { StepKindMark } from './StepKindMark';
-import { StatusMark, worstStatus } from '@/components/ui/StatusMark';
+import { StatusMark, worstStatus, UnreadStatus } from '@/components/ui/StatusMark';
 import {
   studioAccessibleName,
   studioCountOf,
@@ -231,10 +231,11 @@ function StatusCounts({ id, counts, refusal, onProblems }: {
   onProblems?: (opener: HTMLButtonElement) => void;
 }) {
   const className = 'inline-flex items-center gap-1 whitespace-nowrap tabular-nums';
-  const statuses = Object.entries(counts) as [StudioResultState, number][];
-  if ((onProblems || refusal) && counts.cannot_run === undefined) statuses.push(['cannot_run', 0]);
+  const statuses = Object.entries(counts ?? {}) as [StudioResultState, number][];
+  if ((onProblems || refusal) && counts?.cannot_run === undefined) statuses.push(['cannot_run', 0]);
   return (
     <span id={id} className="flex flex-wrap gap-x-2 gap-y-1 text-xs text-shell-muted">
+      {!counts && <UnreadStatus className="h-[1lh] min-h-4 w-7" />}
       {statuses.map(([status, count]) => {
         const problem = status === 'cannot_run' && onProblems;
         const refused = status === 'cannot_run' ? refusal : undefined;
@@ -270,7 +271,7 @@ function StepNameEdit({ step, rename }: { step: PlanStepView; rename: MapStepRen
     onCommit={(name) => rename.commit(step.id, name)} />;
 }
 
-function cardStatus(counts: PlanStepView['statusCounts']): CardStatus | undefined {
+function cardStatus(counts: PlanStepView['statusCounts'] = {}): CardStatus | undefined {
   const has = (...states: StudioResultState[]) => states.some((state) => (counts[state] ?? 0) > 0);
   if (has('running', 'starting', 'collecting', 'stopping', 'checking')) return 'busy';
   if (has('failed', 'corrupt', 'cannot_run', 'blocked', 'interrupted')) return 'failure';
@@ -456,7 +457,9 @@ export const StepCard = memo(function StepCard({
               <strong className="block font-medium">{label}</strong>
               <div className="flex min-w-0 flex-wrap items-baseline gap-x-1">
                 {subset.terms.length > 0 && <span className="min-w-0 break-words">{subset.terms.join(' · ')}</span>}
-                <span className="shrink-0 whitespace-nowrap tabular-nums">{studioCountOf(subset.count, subset.total)}</span>
+                <span className="shrink-0 whitespace-nowrap tabular-nums">
+                  {subset.count === undefined ? <UnreadStatus className="h-3 w-8" /> : studioCountOf(subset.count, subset.total)}
+                </span>
               </div>
             </li>
           ))}
@@ -670,13 +673,19 @@ interface DrawerProps {
   stepMenu?: StepMenu;
 }
 
+const stepStatusClass = 'inline-flex items-center gap-1 rounded-sm tabular-nums';
+
 function stepTrailing(step: PlanStepView, applySelection: ApplyMapSelection) {
-  const worst = step.refusal ? { status: 'cannot_run' as const, count: step.statusCounts.cannot_run ?? 0 }
-    : worstStatus(step.statusCounts);
+  // One button throughout, so it keeps its focus while its status is read.
+  if (!step.refusal && !step.statusCounts) return (
+    <Button variant="bare" size="content" className={stepStatusClass} disabled><UnreadStatus /></Button>
+  );
+  const worst = step.refusal ? { status: 'cannot_run' as const, count: step.statusCounts?.cannot_run ?? 0 }
+    : worstStatus(step.statusCounts ?? {});
   if (!worst) return undefined;
   const shown = step.runs.length > 1 ? worst.count : undefined;
   return (
-    <Button variant="bare" size="content" className="inline-flex items-center gap-1 rounded-sm tabular-nums"
+    <Button variant="bare" size="content" className={stepStatusClass}
       aria-description={step.refusal} {...step.refusal && appTip(studioRunReason({ reason: step.refusal }))}
       onClick={(event) => {
         event.stopPropagation();

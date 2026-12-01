@@ -37,6 +37,12 @@ function savedTrainRunsPath(project: string) {
   return `/api/projects/${encodeURIComponent(project)}/train-runs`;
 }
 
+/** A revision's plan before its results are read. */
+export function fetchPlanStructure(project: string, revision: string, signal?: AbortSignal) {
+  const query = new URLSearchParams({ revision });
+  return readContract(`/api/projects/${encodeURIComponent(project)}/plan-structure?${query}`, 'StudioPlanStructure', { signal });
+}
+
 export function fetchSavedTrainRuns(project: string, revision: string, signal?: AbortSignal, stoppedCheckpointJob?: string) {
   const query = new URLSearchParams({ revision, window_map: 'true' });
   if (stoppedCheckpointJob) query.set('stopped_checkpoint_job', stoppedCheckpointJob);

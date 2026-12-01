@@ -1,17 +1,17 @@
 import { studioName, studioRunReason, studioRunStatus } from '@/components/activity/studioVocabulary';
-import { StatusMark } from '@/components/ui/StatusMark';
+import { StatusMark, UnreadStatus } from '@/components/ui/StatusMark';
 import { Button } from '@/components/ui/Button';
 import { Table, TableCell, TableHeaderCell, TableRow, TableRowHeader } from '@/components/ui/Table';
-import type { StudioProjectWindowMapRequest } from '@/generated/studioContracts';
+import type { ShownRequest } from './shownPlan';
 
 /** A request's member id, which tells it apart among its element's requests. */
-export function requestMember(request: StudioProjectWindowMapRequest) {
+export function requestMember(request: ShownRequest) {
   return JSON.stringify(Object.entries(request.labels ?? {}));
 }
 
 /** The requests of an element that maps over labels, one row each by its label values, as a step's runs are listed. */
 export function ElementRequests({ requests, selected, onSelect }: {
-  requests: readonly StudioProjectWindowMapRequest[];
+  requests: readonly ShownRequest[];
   selected?: string;
   onSelect(member: string | undefined): void;
 }) {
@@ -37,8 +37,8 @@ export function ElementRequests({ requests, selected, onSelect }: {
           </Button>
         </TableRowHeader>
         {values.map((value, column) => <TableCell key={labels[column]}>{value}</TableCell>)}
-        <TableCell><StatusMark status={request.status} label={studioRunStatus(request.status)}
-          tip={request.reason ? studioRunReason({ reason: request.reason }) : undefined} /></TableCell>
+        <TableCell>{!request.status ? <UnreadStatus /> : <StatusMark status={request.status} label={studioRunStatus(request.status)}
+          tip={request.reason ? studioRunReason({ reason: request.reason }) : undefined} />}</TableCell>
       </TableRow>;
     })}</tbody>
   </Table>;

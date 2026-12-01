@@ -1063,7 +1063,8 @@ def test_a_class_without_a_swept_parameter_keeps_the_authored_axis(tmp_path):
         reopened = read.json()
         (field,) = [field for field in reopened["classes"] if field["id"] == schedule]
         assert "constant_schedule" in {value["value"] for value in field["sweep"]["members"]}
-        assert any("peak_value" in problem["path"] for problem in reopened["sweep_problems"])
+        plan = client.get(url + "/train-runs", params={"revision": revision, "window_map": True})
+        assert any("peak_value" in problem["path"] for problem in plan.json()["window_map"]["problems"])
 
 
 def test_a_sweep_turned_into_its_value_keeps_the_edits_made_for_that_value(tmp_path):

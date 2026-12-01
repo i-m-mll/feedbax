@@ -240,9 +240,12 @@ def read_pinned_project_model(
 
 
 def portable_model_reader(
-    root: Path, store_path: Path, components: ComponentRegistry,
+    root: Path, store_path: Path, components: ComponentRegistry, *, publish: bool = True,
 ) -> Callable[[LoadedModelRead], ResolvedImportedModel]:
-    """Read a compiled Loaded document, recovering only absent Store bytes."""
+    """Read a compiled Loaded document from the Store or, when its bytes are absent there, from the project's assets.
+
+    ``publish`` recovers the Store's absent bytes from those assets.
+    """
     store = ImmutableArtifactBlobProvider(store_path)
 
     def read(request: LoadedModelRead) -> ResolvedImportedModel:
@@ -270,7 +273,8 @@ def portable_model_reader(
             if candidate != source:
                 raise ModelAssetError(f"{archive} differs from the Loaded Model's pinned weights or encoding.")
             resolved = resolve_imported_model(staging, source)
-            publish_project_model(store_path, staging, source)
+            if publish:
+                publish_project_model(store_path, staging, source)
         return resolved
 
     return read

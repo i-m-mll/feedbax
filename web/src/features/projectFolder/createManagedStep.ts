@@ -1,7 +1,8 @@
 import { studioName } from '@/components/activity/studioVocabulary';
+import type { ShownElement, ShownPlan } from './shownPlan';
 import type { PlanRunView, PlanStepView } from '@/features/pipeline/planView';
 import type {
-  CreateNamedDocument, CreateNamedStep, ReportBlock, ReportDocument, StepReference, StudioProjectWindowMapElement, StudioSavedTrainRuns,
+  CreateNamedDocument, CreateNamedStep, ReportBlock, ReportDocument, StepReference,
 } from '@/generated/studioContracts';
 import { ProjectEditConflictError, type ProjectEditController } from './projectEditController';
 
@@ -32,7 +33,7 @@ async function createManagedStep(
 }
 
 export function analyzeInput(
-  step: PlanStepView, runs: readonly PlanRunView[], projection: StudioSavedTrainRuns,
+  step: PlanStepView, runs: readonly PlanRunView[], projection: ShownPlan,
 ): StepReference | undefined {
   const variant = planVariants(projection)[0];
   if (!variant || !runs.length || runs.some((run) => run.variant !== variant)) return undefined;
@@ -47,12 +48,12 @@ export function createAnalyze(editor: ProjectEditController, revision: string, s
 }
 
 /** An Analyze view a Report can place: a figure or a table, with the reference a Report binds to its product. */
-export type ReportViewSource = Omit<StudioProjectWindowMapElement, 'view'> & {
-  view: NonNullable<StudioProjectWindowMapElement['view']>;
+export type ReportViewSource = Omit<ShownElement, 'view'> & {
+  view: NonNullable<ShownElement['view']>;
 };
 export type ReportViewKind = 'figure' | 'table';
 
-export function isReportViewSource(element: StudioProjectWindowMapElement): element is ReportViewSource {
+export function isReportViewSource(element: ShownElement): element is ReportViewSource {
   return !!element.view;
 }
 

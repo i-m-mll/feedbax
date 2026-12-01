@@ -15,7 +15,7 @@ from feedbax.contracts.project import RootDocument, Sha256, StepKind
 from feedbax.contracts.task_document import StoredTaskDocument
 from feedbax.contracts.project_inputs import LoadedModelReference, NonemptyText, ProjectName, StepReference
 from feedbax.contracts.request_refs import Name
-from feedbax.contracts.jobs import StudioProjectWindowMapProblem, StudioSavedTrainKey
+from feedbax.contracts.jobs import StudioProjectWindowMapProblem, StudioSavedTrainKey, StudioStepEditor
 from feedbax.contracts.studio_project import CreateNamedDocument, StudioProjectFilePatch
 from feedbax.contracts.studio_scope import StudioStoreChoice
 
@@ -323,8 +323,9 @@ class StudioTrainAuthoring(StrictModel):
     """Documents the edit creates, written before ``files``, which may name them."""
     documents: list[ProjectName]
     store_choices: list[StudioStoreChoice] | None = None
-    sweep_problems: list[StudioProjectWindowMapProblem] = Field(default_factory=list)
     classes: list[StudioClassField] = Field(default_factory=list)
+    editors: list[StudioStepEditor] = Field(default_factory=list)
+    """The editors offered for the authored step."""
     removed_values: dict[str, list[str]] = Field(default_factory=dict)
     """Per sweep, the values whose runs the edit removes from the project."""
     changed: list[str] = Field(default_factory=list)
