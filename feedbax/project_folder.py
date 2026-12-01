@@ -1398,7 +1398,7 @@ class ProjectFolder:
 
     def _list_entry(self, folder: Path, place: Literal["home", "opened"]) -> StudioProjectListEntry | None:
         try:
-            if not folder.is_dir(follow_symlinks=False):
+            if not folder.is_dir() or folder.is_symlink():
                 return None
             location = ProjectFolderLocation.selected(folder)
             text = self._load(location.path)

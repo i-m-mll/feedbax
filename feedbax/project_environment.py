@@ -141,7 +141,10 @@ def _synced_environment(root: Path, inputs: dict[str, str]) -> tuple[Path, Path,
             state = record["environment"]
             interpreter, package = Path(state["interpreter"]), Path(state["package"])
             bytecode = interpreter.parent.parent / BYTECODE_DIRECTORY
-            if bytecode.is_dir(follow_symlinks=False) and package.is_dir() and state == _environment_state(interpreter, package):
+            if (
+                bytecode.is_dir() and not bytecode.is_symlink() and package.is_dir()
+                and state == _environment_state(interpreter, package)
+            ):
                 return interpreter, package, record["version"]
         except (OSError, KeyError, TypeError, ValueError):
             continue
@@ -210,7 +213,7 @@ def project_environment(
             raise OSError(f"Project bytecode path is a symlink: {bytecode}")
         if bytecode.is_dir():
             for entry in bytecode.iterdir():
-                if entry.is_dir(follow_symlinks=False):
+                if entry.is_dir() and not entry.is_symlink():
                     shutil.rmtree(entry)
                 else:
                     entry.unlink()
