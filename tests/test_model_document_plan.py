@@ -567,8 +567,8 @@ def test_model_field_tau_keeps_units_and_allows_subsequent_leaf_edits(tmp_path, 
         revision = folders.read("duration").revision
         keys = tuple(row.key for row in folders.read_plan("duration", revision=revision).plan.rows if row.key.step == "train")
         definitions = folders.read_plan("duration", revision=revision, source_runs=keys).plan.selected_definitions
-        assert [item.payload["trial_documents"]["model"]["interior"]["components"]["rnn"]["fields"]["tau"]
-                for item in definitions.values()] == [
+        assert [definitions[key].payload["trial_documents"]["model"]["interior"]["components"]["rnn"]["fields"]["tau"]
+                for key in keys] == [
             {"kind": "literal", "value": value, "unit": "s"} for value in (0.02, 0.03, 0.04)
         ]
         _, snapshot = prepare("Hidden size", "sample(choice(8, 12), 4)", keys[0].row, files=True)
