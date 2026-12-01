@@ -3,6 +3,7 @@
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+import gc
 from pathlib import Path
 from threading import Barrier, BrokenBarrierError, Event, Thread, current_thread
 
@@ -21,7 +22,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.result_accounts import ResultView
 from feedbax.web.api import projects as project_routes
 from feedbax.web.app import create_app
-from feedbax.web.services.project_plan import ProjectPlanService
+from feedbax.web.services.project_plan import ProjectPlanService, collect_less_often
 from tests.support.hang import HANG_SECONDS
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.populated_project import SMALL, saved_project
@@ -274,3 +275,16 @@ def test_the_structure_is_answered_while_the_results_are_read_and_cannot_state_o
         "validity", "receipt", "settled", "rule_metrics",
     }
     assert not definitions.keys() & {"JobStatus", "JobReceipt", "ReceiptValidity"}
+
+
+def test_the_collector_returns_to_its_usual_setting_after_overlapping_first_reads():
+    usual = gc.get_threshold()
+    early, page = collect_less_often(), collect_less_often()
+    early.__enter__()
+    page.__enter__()
+    early.__exit__(None, None, None)
+    assert gc.get_threshold()[0] > usual[0]
+    failed = OSError("The Store cannot be read.")
+    with suppress(OSError):
+        page.__exit__(OSError, failed, None)
+    assert gc.get_threshold() == usual
