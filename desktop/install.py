@@ -105,7 +105,7 @@ def _stage_archive(archive: Path, expected: dict, directory: Path) -> Path:
                     depth += -1 if part == ".." else 1
                     if depth < 1:
                         raise ValueError(f"escaping link in distribution archive: {item.filename}")
-    subprocess.run(["/usr/bin/ditto", "-x", "-k", archive, directory], check=True, timeout=55)
+    subprocess.run(["/usr/bin/ditto", "-x", "-k", archive, directory], check=True, timeout=120)
     app = directory / APP_NAME
     if verify(app) != {name: value for name, value in expected.items() if name != "archive"}:
         raise ValueError("unpacked app does not match its sealed receipt")
