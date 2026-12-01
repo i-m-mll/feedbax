@@ -118,12 +118,13 @@ from feedbax.contracts.run_rule import (
 )
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_refs import (
-    BatchMember, BatchSetMember, BestRank, ConditionalProduct, LastMember, ProductRef, RequestId, UpdateSeriesMember,
-    is_synthesized_model_product,
+    BatchMember, BatchSetMember, BestRank, ConditionalProduct, ContentRef, LastMember, ProductRef, RequestId,
+    UpdateSeriesMember, is_synthesized_model_product,
 )
 from feedbax.contracts.request_specs import (
     DocumentTrainingRequestSpec, EvaluationRequestSpec, RenderRequestSpec, SynthesisRequestSpec,
 )
+from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
 from feedbax.contracts.trial_clock import StudioSavedFigureMeanRequest
 from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.dataset import Dataset
@@ -647,29 +648,32 @@ class ProjectPlanRead:
         )
 
 
+def _synthesis_task(plan: ProjectPlan, run: PlannedRun) -> TaskDocument | PythonTaskSelection | None:
+    spec = decode_request(plan.requests[run.request_id], plan.documents.__getitem__).spec
+    return spec.trial_documents.task_source if isinstance(spec, SynthesisRequestSpec) else None
+
+
 def _task_conditions(
     plan: ProjectPlan, tasks: PythonTaskRegistry | None,
-) -> Callable[[PlannedRow], TrialNameParts | None]:
-    """The trials a row's Task states, with the parts of their names: none when the Task samples its trials, and no
-    answer when the row's Task is unresolved."""
-    read: dict[str, TrialNameParts | None] = {}
+) -> Callable[[PlannedRow], Collection[str] | None]:
+    """The ids of the trials a row's Task states: none when the Task samples its trials, and no answer when the row's
+    Task is unresolved."""
+    read: dict[str, Collection[str] | None] = {}
 
-    def conditions(row: PlannedRow) -> TrialNameParts | None:
+    def conditions(row: PlannedRow) -> Collection[str] | None:
         if tasks is None:
             return None
         if row.trial_names is not None:
             return row.trial_names
         task = row.train.task if row.train is not None else None
         if isinstance(row, PlannedRun) and row.kind == "synthesize":
-            spec = decode_request(plan.requests[row.request_id], plan.documents.__getitem__).spec
-            if isinstance(spec, SynthesisRequestSpec):
-                task = spec.trial_documents.task_source
+            task = plan.once(("synthesis_task", row.key), lambda: _synthesis_task(plan, row))
         if task is None:
             return None
         identity = to_json(task.model_dump(mode="json")).decode()
         if identity not in read:
             try:
-                read[identity] = numbered_trial_parts(evaluation_conditions(task, tasks))
+                read[identity] = evaluation_conditions(task, tasks)
             except ValueError:
                 # An unresolved Task has no authorable trial domain.
                 read[identity] = None
@@ -1760,6 +1764,17 @@ def _evaluation_params(settled: SettledProjectPlan, run: PlannedRun) -> Mapping[
     return spec.params if isinstance(spec, EvaluationRequestSpec) else None
 
 
+def _evaluation_subject(
+    plan: ProjectPlan, run: PlannedRun, reader: PlanJobReader,
+) -> ProductRef | BestRank | ContentRef | CannotRun:
+    """The Model the run's request reads, or why its request cannot run."""
+    try:
+        _, subject = reader.evaluation_parameters(plan, run)
+    except CannotRun as error:
+        return CannotRun(error.path, error.reason)
+    return subject
+
+
 def _named_trials(ids: Sequence[str], names: TrialNameParts) -> list[StudioTrialName]:
     labels = trial_labels(ids, names)
     return [StudioTrialName(id=id, name=labels.get(id)) for id in ids]
@@ -1769,8 +1784,12 @@ def step_trials(
     plan: ProjectPlan, rows: Sequence[PlannedRow], jobs: PlanJobAttempts | None, tasks: PythonTaskRegistry,
 ) -> StudioStepTrials:
     conditions = _task_conditions(plan, tasks)
-    first, *others = [conditions(row) or {} for row in rows] or [{}]
-    stated = [trial for trial in _named_trials(tuple(first), first) if all(trial.id in other for other in others)]
+    first, *others = [tuple(conditions(row) or ()) for row in rows] or [()]
+    parts = rows[0].trial_names if rows else None
+    stated = [
+        trial for trial in _named_trials(first, parts or numbered_trial_parts(first))
+        if all(trial.id in other for other in others)
+    ]
     recorded: list[list[StudioTrialName]] = []
     indices: dict[tuple[tuple[str, str | None], ...], int] = {}
     results = {}
@@ -1819,7 +1838,9 @@ def _evaluation_row(
     problem = None
     can_run = False
     try:
-        _, subject = reader.evaluation_parameters(settled.plan, run)
+        subject = settled.plan.once(("evaluation_subject", run.key), lambda: _evaluation_subject(settled.plan, run, reader))
+        if isinstance(subject, CannotRun):
+            raise CannotRun(subject.path, subject.reason)
         match subject:
             case ProductRef(request_id=request) if planned is None or planned.terminal is None:
                 has_terminal = isinstance(subject.select, LastMember) and (
@@ -1866,7 +1887,9 @@ def _evaluation_row(
             variant=key.variant, step=key.step, row=key.row,
             place=definition_place(
                 path_parts(error.path), run.document_ids.get,
-                variation=variation_targets(_evaluation_params(settled, run)),
+                variation=settled.plan.once(
+                    ("evaluation_variation", run.key), lambda: variation_targets(_evaluation_params(settled, run)),
+                ),
             ),
         )
     attempts = jobs.by_request.get(run.request_id, ())

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter, OrderedDict
-from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping, Sequence
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, MutableMapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import cache, cached_property, partial
@@ -894,6 +894,17 @@ class ProjectPlan:
     _definition_reader: Callable[[RunKey], SelectedRunDefinition | None] | None = field(
         default=None, repr=False, compare=False,
     )
+    _derived: dict[Hashable, Any] = field(default_factory=dict, repr=False, compare=False)
+
+    def once[T](self, key: Hashable, derive: Callable[[], T]) -> T:
+        """What ``derive`` gives from this compilation's rows, requests and documents, worked out once for ``key``.
+
+        The plan's copies share it, since they differ only in their definitions and diagnostics. Another compilation
+        starts with none. A failure is not kept.
+        """
+        if key not in self._derived:
+            self._derived[key] = derive()
+        return self._derived[key]
 
     def with_definitions(self, keys: Iterable[RunKey]) -> ProjectPlan:
         """Return the requested definitions, detaching payloads callers can edit."""
