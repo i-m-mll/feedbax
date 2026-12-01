@@ -115,7 +115,7 @@ export function useFieldFocus(root: RefObject<HTMLElement | null>, request: Fiel
       if (named) unfold(named, element);
       const shown = named === null && (element.querySelector('[data-field]') !== null || busy === null);
       const chosen = named || shown ? element.querySelector<HTMLElement>(named ? `${scope} :is(${field})` : field) : null;
-      if (!chosen) return false;
+      if (!chosen?.checkVisibility()) return false;
       focusField(chosen);
       focused.current();
       return true;

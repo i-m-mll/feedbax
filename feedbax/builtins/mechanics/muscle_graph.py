@@ -18,6 +18,7 @@ from feedbax.mechanics.geometry import (
     WrappingGeometry,
 )
 from feedbax.runtime.graph import Component
+from feedbax.runtime.prototypes import zeros_prototype
 from feedbax.contracts.portable import Ports, ComponentOptions
 from typing import Annotated
 from pydantic import Field
@@ -31,21 +32,21 @@ def _vector_elements_prototypes(params: Mapping[str, Any], inputs: Mapping[str, 
             f"Expected a vector of shape {(size,)}, got {getattr(vector, 'shape', None)}"
         )
     dtype = getattr(vector, "dtype", None)
-    return {f"out_{index}": jnp.zeros((), dtype=dtype) for index in range(size)}
+    return {f"out_{index}": zeros_prototype((), dtype) for index in range(size)}
 
 
 def _joint_geometry_prototypes(params: Mapping[str, Any], inputs: Mapping[str, Any]):
     count = len(params["paths"])
     dtype = getattr(inputs.get("angles"), "dtype", None)
     return {
-        "lengths": jnp.zeros(count, dtype=dtype),
-        "velocities": jnp.zeros(count, dtype=dtype),
-        "directions": jnp.zeros((count, 2), dtype=dtype),
+        "lengths": zeros_prototype(count, dtype),
+        "velocities": zeros_prototype(count, dtype),
+        "directions": zeros_prototype((count, 2), dtype),
     }
 
 
 def _radial_geometry_prototypes(params: Mapping[str, Any], inputs: Mapping[str, Any]):
-    return {"directions": jnp.zeros((2 * params["n_pairs"], 2))}
+    return {"directions": zeros_prototype((2 * params["n_pairs"], 2))}
 
 
 class VectorElements(Component):

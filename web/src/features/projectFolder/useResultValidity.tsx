@@ -27,9 +27,11 @@ function resultAnchor(runs: readonly PlanRunView[]) {
   return document.querySelector('[data-command-id="accept"]');
 }
 
-export function useResultValidity({ projectId, revision, refresh, onError }: {
+export function useResultValidity({ projectId, revision, opened, refresh, onError }: {
   projectId: string;
   revision: string;
+  /** Whether any plan's results have been read; until then a click on a command is dropped. */
+  opened: boolean;
   refresh: () => Promise<unknown>;
   onError: (error: unknown) => void;
 }) {
@@ -89,10 +91,11 @@ export function useResultValidity({ projectId, revision, refresh, onError }: {
     const checkable = results.filter((result) => resultCheckable(result) && !checks.has(result.requestId));
     const acceptable = results.filter((result) => resultCodeDifferences(result).length > 0);
     const instance = JSON.stringify(runs.map(({ id }) => id));
+    const hold = opened ? undefined : 'never';
     return [
-      bindStudioCommand('check', () => { void check(checkable); }, { enabled: checkable.length > 0, instance }),
+      bindStudioCommand('check', () => { void check(checkable); }, { enabled: checkable.length > 0, instance, hold }),
       bindStudioCommand('accept', () => setAccepting({ anchor: anchor ?? resultAnchor(runs), results: acceptable }),
-        { enabled: acceptable.length > 0, instance }),
+        { enabled: acceptable.length > 0, instance, hold }),
     ];
   }
 

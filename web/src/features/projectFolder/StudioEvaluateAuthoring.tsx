@@ -2,6 +2,7 @@ import { holdsMissing, Shown, type ShownText } from '@/components/ui/ShownText';
 import { useId, useRef, type ReactNode } from 'react';
 import { useDraft } from '@/hooks/useDraft';
 import { studioAccessibleName, studioFormat, studioName, studioReason, type StudioNameId } from '@/components/activity/studioVocabulary';
+import { StudioRegion, studioReadState } from '@/components/activity/StudioRegion';
 import { Button } from '@/components/ui/Button';
 import { Checkbox } from '@/components/ui/Checkbox';
 import { NumberField } from '@/components/ui/NumberField';
@@ -18,6 +19,7 @@ import {
 } from './evaluateAuthoring';
 import type { AuthoredProject } from './authoredEdits';
 import { chosenDocument, documentChoice, documentGroup } from './referenceChoices';
+import type { StepTrials } from './useStepTrials';
 import type { ShownDocuments } from './memberLabels';
 import { ScrollFade } from '@/components/ui/ScrollFade';
 import '@/components/values/valueField.css';
@@ -151,8 +153,8 @@ function toggle(ids: readonly string[], id: string, checked: boolean) {
  * Which trials the Evaluate runs: every condition, chosen conditions, or a number sampled from the task. A choice
  * saves once it names some trials. A saved sample's number is `count`, the step's own field, which takes a sweep.
  */
-export function TrialsEditor({ initial, domain, disabled, refusal, count: savedCount, onSave }: {
-  initial: TrialSet; domain: TrialDomain; disabled: boolean; refusal?: string; count?: ReactNode; onSave(rule: TrialSet): void;
+export function TrialsEditor({ initial, domain, read, disabled, refusal, count: savedCount, onSave }: {
+  initial: TrialSet; domain: TrialDomain; read: Pick<StepTrials, 'error' | 'refetch'>; disabled: boolean; refusal?: string; count?: ReactNode; onSave(rule: TrialSet): void;
 }) {
   const [rule, setRule] = useDraft(initial);
   const count = useId();
@@ -164,7 +166,7 @@ export function TrialsEditor({ initial, domain, disabled, refusal, count: savedC
   const choices = domain.kind === 'fixed'
     ? [
       { value: 'every_condition', ...studioLabel('everyCondition') },
-      { value: 'conditions', ...studioLabel('selectedConditions'), disabled: !domain.conditions.length },
+      { value: 'conditions', ...studioLabel('selectedConditions'), disabled: domain.conditions?.length === 0 },
       ...rule.kind === 'sample' ? [{ value: 'sample', label: studioReason('unavailable', studioName('sample')), disabled: true }] : [],
     ]
     : [
@@ -188,11 +190,14 @@ export function TrialsEditor({ initial, domain, disabled, refusal, count: savedC
           }
         }} />
     </>}>
-    {rule.kind === 'conditions' && domain.kind === 'fixed' && <fieldset disabled={disabled}>
-      <Checkboxes options={domain.conditions.map(({ id, name }, index) => ({
-        id, label: name ?? studioFormat('trialOf', { index: index + 1, count: domain.conditions.length }) }))} selected={rule.ids} disabled={disabled}
-        onToggle={(id, checked) => commit({ kind: 'conditions', ids: toggle(rule.ids, id, checked) })} />
-    </fieldset>}
+    {rule.kind === 'conditions' && domain.kind === 'fixed' && <StudioRegion
+      state={studioReadState('trials', domain.conditions, read.error, () => { void read.refetch(); })}>
+      <fieldset disabled={disabled}>
+        <Checkboxes options={(domain.conditions ?? []).map(({ id, name }, index, { length: count }) => ({
+          id, label: name ?? studioFormat('trialOf', { index: index + 1, count }) }))} selected={rule.ids} disabled={disabled}
+          onToggle={(id, checked) => commit({ kind: 'conditions', ids: toggle(rule.ids, id, checked) })} />
+      </fieldset>
+    </StudioRegion>}
     {sampling && (initial.kind === 'sample' && savedCount || <FieldRow {...studioLabel('sampleCount')} htmlFor={count}>
       <NumberField ref={first} id={count} min={1} max={10_000} step={1} disabled={disabled} invalid={refusal !== undefined}
         aria-describedby={refusal ? `${count}-problem` : undefined}

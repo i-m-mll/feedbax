@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import http.client
+import logging
 import os
 import secrets
 import socket
 import subprocess
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,14 +20,21 @@ from fastapi import HTTPException
 from feedbax._private_json import read_private_json, write_private_json
 from feedbax.backends import BackendProcess, BackendSupervisor
 from feedbax.contracts.base import StrictModel
-from feedbax.desktop.control import Endpoint, _ControlRefused, bind_studio, call_control
+from feedbax.desktop.control import (
+    Endpoint, TicketFault, TicketRefused, _ControlRefused, bind_studio, call_control, call_ticket,
+)
 from feedbax.desktop.release import AppPaths, Release
 from feedbax.host import HostClient, HostError, require_matching_host
+from feedbax.host.python import python_argv
 from feedbax.host.source import host_source
 from feedbax.project_environment import (
-    ENVIRONMENT_VARIABLE, EnvironmentFailure, StudioRuntime, UvProject, environment_root, project_environment,
+    ENVIRONMENT_VARIABLE, EnvironmentFailure, EnvironmentFault, StudioRuntime, UvProject, environment_root,
+    project_environment,
 )
 from feedbax.project_folder import ProjectFolderLocation
+
+
+_LOG = logging.getLogger("uvicorn.error")
 
 
 class OpenedFolder(StrictModel):
@@ -55,13 +65,13 @@ class _Backend:
     control: Path
     record: BackendRecord
     lock: Lock = field(default_factory=Lock)
-    closed: bool = False
+    closed: TicketFault | None = None
 
-    def ticket(self, location: ProjectFolderLocation, declaration: str | None) -> dict:
+    def ticket(self, location: ProjectFolderLocation, declaration: str) -> dict:
         # Store the desired state first, so a reloader between this write and the ticket opens the same folder.
         with self.lock:
-            if self.closed:
-                raise HTTPException(503, "Studio service is stopping")
+            if self.closed is not None:
+                raise TicketRefused(self.closed)
             previous = self.record
             folders = {entry.path: entry for entry in previous.folders}
             folders[location.path] = OpenedFolder(path=location.path, identity=location.identity)
@@ -69,12 +79,15 @@ class _Backend:
                 updated = previous.model_copy(update={"folders": tuple(folders.values())})
                 updated.write(self.record_path)
                 self.record = updated
-        selected = (
-            {"project_file": str(location.path / declaration)} if declaration is not None
-            else {"project_folder": str(location.path)}
-        )
+        selected = {"project_file": str(location.path / declaration), "folder_identity": location.identity}
         try:
-            return _call(self.control, "ticket", selected | {"folder_identity": location.identity}, timeout=60)
+            try:
+                return call_ticket(self.control, selected, timeout=60)
+            except TicketRefused:
+                raise
+            except (OSError, http.client.HTTPException, ValueError, KeyError) as error:
+                _LOG.warning("Project backend ticket failed: %s", error)
+                raise TicketRefused(TicketFault.BACKEND_FAILED) from error
         except BaseException:
             with self.lock:
                 if not self.closed and self.record is not previous:
@@ -82,9 +95,11 @@ class _Backend:
                     self.record = previous
             raise
 
-    def close(self) -> None:
+    def close(self, fault: TicketFault = TicketFault.STOPPING) -> None:
         with self.lock:
-            self.closed = True
+            if self.closed is not None:
+                return
+            self.closed = fault
         self.scope.close()
 
 
@@ -117,24 +132,41 @@ class Backends:
                         return location
         return None
 
-    def ticket(self, location: ProjectFolderLocation, declaration: str | None) -> dict | None:
+    def ticket(
+        self, location: ProjectFolderLocation, declaration: str, *,
+        preparing: Callable[[], None], starting: Callable[[], None],
+    ) -> dict | None:
         root = environment_root(location.path)
         if root is None:
             return None
-        location.verify_declaration(expected=declaration)
         with self._supervisor.gate(root):
-            environment = project_environment(location.path, uv=self._uv, feedbax=self._source)
+            environment = project_environment(
+                location.path, uv=self._uv, feedbax=self._source, preparing=preparing,
+            )
             if isinstance(environment, EnvironmentFailure):
-                raise HTTPException(422, str(environment))
+                _LOG.info("%s", environment)
+                fault = (
+                    TicketFault.SYNC_FAILED if environment.fault is EnvironmentFault.NO_UV
+                    else TicketFault(environment.fault.value)
+                )
+                raise TicketRefused(fault)
             if isinstance(environment, StudioRuntime):
                 return None
-            try:
-                require_matching_host(self._host)
-            except HostError as error:
-                raise HTTPException(422, str(error)) from error
-            backend = self._supervisor.serve(root, lambda: self._start(environment))
-            if backend is None:
-                raise HTTPException(503, "Studio service is stopping")
+            starting()
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="studio-host") as checks:
+                matching = checks.submit(require_matching_host, self._host)
+                try:
+                    backend = self._supervisor.serve(root, lambda: self._start(environment))
+                except (OSError, ValueError) as error:
+                    _LOG.warning("Could not start project backend: %s", error)
+                    raise TicketRefused(TicketFault.BACKEND_FAILED) from error
+                if backend is None:
+                    raise TicketRefused(TicketFault.STOPPING)
+                try:
+                    matching.result()
+                except HostError as error:
+                    _LOG.warning("Project Host check failed: %s", error)
+                    raise TicketRefused(TicketFault.HOST_DIFFERS) from error
             return backend.ticket(location, declaration)
 
     def _start(self, environment: UvProject) -> _Backend:
@@ -164,18 +196,22 @@ class Backends:
                 env = os.environ | {ENVIRONMENT_VARIABLE: str(environment.root)}
                 env.pop("FEEDBAX_DESKTOP_RELEASE_ROOT", None)
                 return subprocess.Popen(
-                    [
-                        str(environment.interpreter), "-I", "-B", "-m", "feedbax.desktop.serve",
-                        "--fd", str(fd), "--owner", str(os.getpid()),
+                    python_argv(
+                        str(environment.interpreter), "-I",
+                        "-m", "feedbax.desktop.serve", "--fd", str(fd), "--owner", str(os.getpid()),
                         "--desktop-record", str(record_path), "--control-fd", str(private_fd),
-                    ],
+                    ),
                     env=env, cwd=environment.root, pass_fds=(fd, private_fd), process_group=0,
                 )
 
             process = BackendProcess(spawn, str(environment.root))
             scope.callback(process.close)
-            self._supervisor.watch(process, f"studio-backend-{endpoint.port}")
-            return _Backend(scope.pop_all(), record_path, control, record)
+            backend = _Backend(scope.pop_all(), record_path, control, record)
+            self._supervisor.watch(
+                process, f"studio-backend-{endpoint.port}",
+                before_exit=lambda: backend.close(TicketFault.BACKEND_FAILED),
+            )
+            return backend
 
     def represented(self, generation: str, body: dict) -> dict:
         for backend in self._supervisor.active():

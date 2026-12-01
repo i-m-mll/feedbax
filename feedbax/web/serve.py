@@ -7,24 +7,30 @@ from the code a job would run. The listening socket belongs to the launcher, so 
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
-from contextlib import suppress
+from collections.abc import Sequence
+from contextlib import ExitStack, suppress
 from importlib.util import find_spec
 import os
 from pathlib import Path
 import signal
 import socket
+import subprocess
+import sys
+from threading import Event
+from typing import TYPE_CHECKING
 
-import uvicorn
-from starlette.types import ASGIApp
-from uvicorn.importer import import_from_string
-from uvicorn.supervisors.basereload import BaseReload
+from feedbax.backends import stop_process
 
 from feedbax.host.platform import end_with
+from feedbax.host.python import same_python_argv
 from feedbax.plugins.bootstrap import installed_packages
 from feedbax.project_environment import editable_source
 from feedbax.web.launcher import BrowserBackendRecord, LAUNCHER_VARIABLE, LauncherChannel
 from feedbax.web.origin import StudioOrigin, frontend_origins
+
+if TYPE_CHECKING:
+    from starlette.types import ASGIApp
+
 
 OWNER_VARIABLE = "FEEDBAX_STUDIO_OWNER"
 APP_VARIABLE = "FEEDBAX_STUDIO_APP"
@@ -68,6 +74,8 @@ def studio_app() -> ASGIApp:
 
 def served_app() -> ASGIApp:
     """The application named by the launcher, refusing what a page of another site could send it."""
+    from uvicorn.importer import import_from_string
+
     end_with_owner()
     target = os.environ[APP_VARIABLE]
     app = studio_app() if target == STUDIO_APP else import_from_string(target)
@@ -92,61 +100,67 @@ def _preview(app: ASGIApp, path: Path) -> ASGIApp:
     return serve
 
 
-class _Server(uvicorn.Server):
-    def run(self, sockets=None) -> None:
-        super().run(sockets=sockets)
-        if not self.started:
-            raise SystemExit(3)
+def _serve_worker(factory: str, listeners: list[socket.socket]) -> None:
+    import uvicorn
+
+    config = uvicorn.Config(factory, factory=True, access_log=False, proxy_headers=False)
+    server = uvicorn.Server(config)
+    server.run(sockets=listeners)
+    if not server.started:
+        raise SystemExit(3)
 
 
-class _Reload(BaseReload):
-    """Restart on any change to the watched sources since the worker was started.
+class _Reload:
+    """Keep the listeners while restarting a worker when an editable package changes."""
 
-    It reports an unrequested worker exit, including a failed first import, to the backend owner.
-    """
-
-    def __init__(
-        self, config: uvicorn.Config, target: Callable[[list[socket.socket] | None], None],
-        sockets: list[socket.socket],
-    ) -> None:
-        super().__init__(config, target, sockets)
-        self.reloader_name = "Feedbax"
-        self._started_with: dict[Path, tuple[int, int]] = {}
+    def __init__(self, factory: str, listeners: list[socket.socket], watched: list[Path]) -> None:
+        self.factory = factory
+        self.fds = tuple(listener.fileno() for listener in listeners)
+        self.watched = watched
 
     def _sources(self) -> dict[Path, tuple[int, int]]:
         sources = {}
-        for directory in self.config.reload_dirs:
+        for directory in self.watched:
             for path in directory.rglob("*.py"):
                 with suppress(OSError):
                     found = path.stat()
                     sources[path] = (found.st_mtime_ns, found.st_size)
         return sources
 
-    # The state is read before uvicorn stops one worker and starts the next, so no edit in between is missed.
-    def startup(self) -> None:
-        self._started_with = self._sources()
-        super().startup()
-
-    def restart(self) -> None:
-        self._started_with = self._sources()
-        super().restart()
-
-    def should_restart(self) -> list[Path] | None:
-        self.pause()
-        return sorted({path for path, _ in self._started_with.items() ^ self._sources().items()}) or None
+    def _start(self) -> subprocess.Popen:
+        return subprocess.Popen(
+            same_python_argv("-m", "feedbax.web.serve", "--worker", self.factory, *map(str, self.fds)),
+            pass_fds=self.fds,
+        )
 
     def run(self) -> None:
-        self.startup()
+        stopping = Event()
+
+        def stop(_signum, _frame) -> None:
+            stopping.set()
+
+        handlers = {signum: signal.signal(signum, stop) for signum in (signal.SIGINT, signal.SIGTERM)}
         try:
-            for changes in self:
-                if self.process.exitcode is not None:
-                    break
-                if changes:
-                    self.restart()
+            started_with = self._sources()
+            process = self._start()
+            try:
+                while not stopping.wait(0.25):
+                    if (code := process.poll()) is not None:
+                        break
+                    sources = self._sources()
+                    if sources != started_with:
+                        started_with = sources
+                        stop_process(process)
+                        if not stopping.is_set():
+                            process = self._start()
+                else:
+                    return
+            finally:
+                stop_process(process)
         finally:
-            code = self.process.exitcode
-            self.shutdown()
-        if not self.should_exit.is_set() and code is not None:
+            for signum, handler in handlers.items():
+                signal.signal(signum, handler)
+        if not stopping.is_set():
             if code < 0:
                 if -code != signal.SIGKILL:
                     signal.signal(-code, signal.SIG_DFL)
@@ -154,18 +168,20 @@ class _Reload(BaseReload):
             raise SystemExit(code)
 
 
-def serve(factory: str, listeners: list[socket.socket]) -> None:
+def serve(factory: str, listeners: list[socket.socket], *, supervise: bool = False) -> None:
     """Serve the application ``factory`` names, and restart it when a project package's source changes."""
     watched = project_package_sources()
-    config = uvicorn.Config(
-        factory, factory=True, reload=bool(watched),
-        reload_dirs=[str(directory) for directory in watched], access_log=False, proxy_headers=False,
-    )
-    server = _Server(config)
-    if watched:
-        _Reload(config, target=server.run, sockets=listeners).run()
+    if watched or supervise:
+        _Reload(factory, listeners, watched).run()
     else:
-        server.run(sockets=listeners)
+        _serve_worker(factory, listeners)
+
+
+def _worker(arguments: Sequence[str]) -> None:
+    factory, *fds = arguments
+    with ExitStack() as scope:
+        listeners = [scope.enter_context(socket.socket(fileno=int(fd))) for fd in fds]
+        _serve_worker(factory, listeners)
 
 
 def project_package_sources() -> list[Path]:
@@ -181,6 +197,10 @@ def project_package_sources() -> list[Path]:
 
 
 def main(argv: list[str] | None = None) -> None:
+    args = sys.argv[1:] if argv is None else argv
+    if args and args[0] == "--worker":
+        _worker(args[1:])
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fd", type=int, required=True, help="serve on this inherited listening socket")
     parser.add_argument("--owner", type=int, required=True, help="exit when this process exits")
@@ -190,7 +210,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--rules", required=True, help="the origin of the rules process the launcher started")
     parser.add_argument("--browser-record", type=Path, help="the browser launcher's private backend record")
     parser.add_argument("--also-fd", type=int, help="accept local tooling on this additional inherited socket")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(args)
     os.environ[OWNER_VARIABLE] = str(args.owner)
     end_with_owner()
     os.environ[APP_VARIABLE] = args.app

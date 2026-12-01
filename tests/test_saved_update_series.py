@@ -212,6 +212,7 @@ def test_saved_series_settles_late_partial_and_all_gap_results(host, tmp_path, m
         assert curve.receipt == evaluation.result.receipt
         assert curve.lineage == [producer.job_id]
         assert curve.gaps == evaluation.result.checkpoint_gaps
+        assert evaluation.result.trials == len(curve.trials)
         assert [point.checkpoint.completed_updates for point in curve.points] == observed
         with jobs.read_evaluation_result(store=plan.store_path, job_id=read.job_id).open_states() as dataset:
             if observed:
@@ -223,7 +224,7 @@ def test_saved_series_settles_late_partial_and_all_gap_results(host, tmp_path, m
                 assert [term.coverage for term in terms] == dataset.data("objective/coverage/effort")[:, 0].tolist()
             else:
                 assert curve.condition is None and not curve.points
-                assert curve.trials == evaluation.result.trials == []
+                assert curve.trials == []
                 assert "trial" not in dataset.descriptor.dimensions
         wrong_row = results["empty" if step == "baseline" else "baseline"].key
         with pytest.raises(JobNotFound):

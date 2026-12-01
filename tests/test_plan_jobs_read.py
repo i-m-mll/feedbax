@@ -180,6 +180,9 @@ def test_saved_train_read_can_include_the_settled_window_map(host, tmp_path, mon
         route = "/api/projects/reach/train-runs"
         old = client.get(route, params={"revision": revision})
         projected = client.get(route, params={"revision": revision, "window_map": "true"})
+        stated = client.get("/api/projects/reach/step-trials", params={
+            "revision": revision, "variant": "default", "step": "fit",
+        }).json()
 
     assert old.status_code == projected.status_code == 200
     response = projected.json()
@@ -193,7 +196,8 @@ def test_saved_train_read_can_include_the_settled_window_map(host, tmp_path, mon
         (row["key"]["variant"], row["key"]["step"], row["key"]["row"]): row["evaluation_conditions"]
         for row in window["rows"]
         if "evaluation_conditions" in row and row["key"]["step"] == "fit"
-    } == {("default", "fit", row): trial_names for row in ("seed=a", "seed=b")}
+    } == {("default", "fit", row): len(trials) for row in ("seed=a", "seed=b")}
+    assert stated == {"conditions": trial_names, "recorded": [], "results": {}}
     steps = {step["step_id"]: step for step in window["steps"]}
     assert steps["fit"]["document_ids"] == {
         "payload.trial_documents.model": "point-mass",
@@ -447,3 +451,38 @@ def test_plan_joins_exact_train_attempts_and_receipts_across_reload(host, tmp_pa
             }))
     finally:
         release.touch()
+
+
+_PLAN_REPLY_BYTES = 60_000
+
+
+# Catches trial lists returning to the plan reply, whose size would again grow with the project's trials.
+def test_plan_reply_of_forty_steps_does_not_grow_with_its_trials(host, tmp_path, monkeypatch):
+    projects = tmp_path / "projects"
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    raw["steps"] |= {f"evaluate-{index}": managed_evaluation_step("train") for index in range(39)}
+    (task,) = [document["payload"] for name, document in raw["documents"].items() if name.endswith("-task")]
+    trial = next(iter(task["validation_trials"].values()))
+
+    def reply(project, count):
+        task["validation_trials"] = {f"reach-{index}": trial | {"label": f"Reach {index}"} for index in range(count)}
+        for relative, data in dump_text_project(
+            Project.model_validate(raw), ProjectConfiguration(project=project, store="results"),
+        ).items():
+            path = projects / project / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        route = f"/api/projects/{project}"
+        revision = client.get(route).json()["revision"]
+        response = client.get(f"{route}/train-runs", params={"revision": revision, "window_map": True})
+        assert response.status_code == 200, response.text
+        window = response.json()["window_map"]
+        assert [row["trials"] for row in window["evaluations"]] == [count] * 39
+        assert all(row["evaluation_conditions"] == count for row in window["rows"])
+        return len(response.content)
+
+    with TestClient(create_app(projects_dir=projects)) as client:
+        size = reply("few", 16)
+        assert size == reply("lot", 32)
+    assert size < _PLAN_REPLY_BYTES

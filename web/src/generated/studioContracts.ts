@@ -370,11 +370,17 @@ export interface StudioTrialName {
   name: string | null;
 }
 
+export interface StudioStepTrials {
+  conditions: StudioTrialName[];
+  recorded: StudioTrialName[][];
+  results: Record<string, number>;
+}
+
 export interface StudioSavedEvaluationResult {
   job_id: string;
   request_id?: string | null;
   revision?: string | null;
-  trials?: StudioTrialName[] | null;
+  trials: number;
   replicates?: number | null;
   receipt: JobReceipt;
   checkpoint_source: StudioTrainCheckpointSource | null;
@@ -392,16 +398,16 @@ export interface StudioSavedEvaluationResult {
 export interface StudioSavedEvaluationRow {
   key: StudioSavedTrainKey;
   request_id: string;
+  trials: number;
+  subject_rank_key?: string | null;
+  checkpoint_series?: StudioEvaluationCheckpointSeries | null;
+  checkpoint_rule?: "last" | BestCheckpoint | BatchCheckpoint | BarrierCheckpoint | CheckpointBatches | CheckpointCadence | UpdateCadence | UpdateCheckpoint[] | UnresolvedValue | null;
   status: "not_run" | "not_chosen" | "cannot_run" | "stale" | "queued" | "awaiting_authorization" | "blocked" | "waiting" | "starting" | "running" | "stopping" | "collecting" | "succeeded" | "failed" | "stopped" | "interrupted" | "corrupt";
   reason: string | null;
   can_run: boolean;
-  trials: StudioTrialName[];
   result: StudioSavedEvaluationResult | null;
   previous?: StudioSavedEvaluationResult | null;
-  subject_rank_key?: string | null;
-  checkpoint_series?: StudioEvaluationCheckpointSeries | null;
   checkpoint_attempt?: StudioEvaluationCheckpointAttempt | null;
-  checkpoint_rule?: "last" | BestCheckpoint | BatchCheckpoint | BarrierCheckpoint | CheckpointBatches | CheckpointCadence | UpdateCadence | UpdateCheckpoint[] | UnresolvedValue | null;
   bound_subject?: StudioBoundBestSubject | null;
 }
 
@@ -497,6 +503,19 @@ export interface StudioMachineQuoteRow {
   key: StudioSavedTrainKey;
   label: string;
   axes: Record<string, JsonValue>;
+}
+
+export interface StudioPlanStructure {
+  revision: string;
+  rows: StudioPlanTrainRow[];
+  window_map: StudioPlanMap;
+}
+
+export interface StudioPlanTrainRow {
+  key: StudioSavedTrainKey;
+  name: string;
+  label: string | null;
+  request_id: string;
 }
 
 export interface StudioSavedTrainRuns {
@@ -5634,11 +5653,98 @@ export type StudioOperationDatasetPage = {
   "values": Array<JsonValue>;
 };
 
+export type StudioPlanEdge = {
+  "from_key": StudioSavedTrainKey;
+  "to_key": StudioSavedTrainKey;
+};
+
+export type StudioPlanElement = {
+  "key": StudioSavedTrainKey;
+  "name": string;
+  "kind": "analyze" | "render";
+  "view"?: StepReference | null;
+  "requests": Array<StudioPlanElementRequest>;
+};
+
+export type StudioPlanElementRequest = {
+  "labels"?: Record<string, string>;
+  "request_id": string;
+};
+
+export type StudioPlanEvaluationRow = {
+  "key": StudioSavedTrainKey;
+  "request_id": string;
+  "trials": number;
+  "subject_rank_key"?: string | null;
+  "checkpoint_series"?: StudioEvaluationCheckpointSeries | null;
+  "checkpoint_rule"?: CheckpointRule | null;
+};
+
+export type StudioPlanInput = {
+  "id": string;
+  "source_step_id": string;
+  "subset": StudioPlanSubset | null;
+  "checkpoint"?: CheckpointRule | null;
+  "checkpoint_axis"?: string | null;
+  "can_sweep_checkpoint"?: boolean;
+  "metric_names"?: Array<string>;
+};
+
+export type StudioPlanMap = {
+  "variants": Array<StudioProjectWindowMapVariant>;
+  "steps": Array<StudioPlanStep>;
+  "rows": Array<StudioPlanMapRow>;
+  "edges": Array<StudioPlanEdge>;
+  "problems": Array<StudioProjectWindowMapProblem>;
+  "requests"?: Array<StudioPlanRequest>;
+  "evaluations"?: Array<StudioPlanEvaluationRow>;
+  "analysis_elements"?: Array<StudioPlanElement>;
+  "analysis_figures"?: Array<StudioProjectWindowMapFigure>;
+  "regroup_refused"?: Array<string>;
+};
+
+export type StudioPlanMapRow = {
+  "key": StudioSavedTrainKey;
+  "name": string;
+  "label": string | null;
+  "coordinates": Record<string, StudioProjectWindowMapCoordinate>;
+  "input_axes"?: Record<string, StudioProjectWindowMapInputAxis>;
+  "member_key"?: string | null;
+  "evaluation_conditions"?: number | null;
+  "origin"?: number | null;
+  "target_total"?: number | null;
+  "resolved"?: boolean;
+};
+
 export type StudioPlanRequest = {
   "key": StudioSavedTrainKey;
   "element"?: string | null;
   "member"?: string | null;
   "request_id": string;
+};
+
+export type StudioPlanStep = {
+  "variant": string;
+  "step_id": string;
+  "label": string;
+  "kind": StepKind;
+  "group": string | null;
+  "inputs": Array<StudioPlanInput>;
+  "document_ids": Record<string, string>;
+  "document_uses"?: Array<string>;
+  "exceptions"?: Array<StudioProjectWindowMapException>;
+  "axes"?: Array<StudioProjectWindowMapAxis>;
+  "editors"?: Array<"trials" | "subject_runs" | "objective">;
+};
+
+export type StudioPlanSubset = {
+  "terms": SubsetTerms;
+  "count"?: number | null;
+  "total": number;
+  "document": string | null;
+  "members"?: Array<StudioSavedTrainKey> | null;
+  "ranks"?: Array<string>;
+  "rank_groups"?: Array<StudioBestRankGroup>;
 };
 
 export type StudioPresentationWrite = {
@@ -5792,10 +5898,10 @@ export type StudioProjectWindowMapElement = {
   "key": StudioSavedTrainKey;
   "name": string;
   "kind": "analyze" | "render";
-  "status": JobStatus;
-  "reason"?: string | null;
   "view"?: StepReference | null;
   "requests": Array<StudioProjectWindowMapRequest>;
+  "status": JobStatus;
+  "reason"?: string | null;
 };
 
 export type StudioProjectWindowMapException = {
@@ -5865,17 +5971,17 @@ export type StudioProjectWindowMapRow = {
   "coordinates": Record<string, StudioProjectWindowMapCoordinate>;
   "input_axes"?: Record<string, StudioProjectWindowMapInputAxis>;
   "member_key"?: string | null;
+  "evaluation_conditions"?: number | null;
+  "origin"?: number | null;
+  "target_total"?: number | null;
+  "resolved"?: boolean;
   "status": JobStatus;
   "on_run": RunAction;
   "live_target"?: string | null;
   "reason"?: string | null;
   "opening_step"?: "acquiring" | "connecting" | "copying" | "installing" | "starting_host" | null;
   "collection_progress"?: StoreTransferProgress | null;
-  "evaluation_conditions"?: Array<StudioTrialName> | null;
-  "origin"?: number | null;
-  "target_total"?: number | null;
   "light"?: StudioSavedLightHistory | null;
-  "resolved"?: boolean;
 };
 
 export type StudioProjectWindowMapStep = {
@@ -5888,10 +5994,10 @@ export type StudioProjectWindowMapStep = {
   "document_ids": Record<string, string>;
   "document_uses"?: Array<string>;
   "exceptions"?: Array<StudioProjectWindowMapException>;
-  "status_counts": Record<string, number>;
   "axes"?: Array<StudioProjectWindowMapAxis>;
-  "rule_metrics"?: Array<string>;
   "editors"?: Array<"trials" | "subject_runs" | "objective">;
+  "status_counts": Record<string, number>;
+  "rule_metrics"?: Array<string>;
 };
 
 export type StudioProjectWindowMapSubset = {
@@ -6172,8 +6278,8 @@ export type StudioTrainAuthoring = {
   "created"?: Array<CreateNamedDocument>;
   "documents": Array<string>;
   "store_choices"?: Array<StudioStoreChoice> | null;
-  "sweep_problems"?: Array<StudioProjectWindowMapProblem>;
   "classes"?: Array<StudioClassField>;
+  "editors"?: Array<"trials" | "subject_runs" | "objective">;
   "removed_values"?: Record<string, Array<string>>;
   "changed"?: Array<string>;
 };
@@ -7846,13 +7952,23 @@ export const StudioTrialNameSchema: z.ZodType<StudioTrialName> = z.lazy(() =>
     .strict()
 ) as unknown as z.ZodType<StudioTrialName>;
 
+export const StudioStepTrialsSchema: z.ZodType<StudioStepTrials> = z.lazy(() =>
+  z
+    .object({
+      "conditions": z.array(StudioTrialNameSchema),
+      "recorded": z.array(z.array(StudioTrialNameSchema)),
+      "results": z.record(z.string(), z.number().int().safe()),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioStepTrials>;
+
 export const StudioSavedEvaluationResultSchema: z.ZodType<StudioSavedEvaluationResult> = z.lazy(() =>
   z
     .object({
       "job_id": z.string(),
       "request_id": z.string().nullable().optional(),
       "revision": z.string().regex(new RegExp("^[a-f0-9]{64}$")).nullable().optional(),
-      "trials": z.array(StudioTrialNameSchema).nullable().optional(),
+      "trials": z.number().int().safe().gte(0),
       "replicates": z.number().int().safe().gte(1).nullable().optional(),
       "receipt": JobReceiptSchema,
       "checkpoint_source": StudioTrainCheckpointSourceSchema.nullable(),
@@ -7874,16 +7990,16 @@ export const StudioSavedEvaluationRowSchema: z.ZodType<StudioSavedEvaluationRow>
     .object({
       "key": StudioSavedTrainKeySchema,
       "request_id": z.string(),
+      "trials": z.number().int().safe().gte(0),
+      "subject_rank_key": z.string().nullable().optional(),
+      "checkpoint_series": StudioEvaluationCheckpointSeriesSchema.nullable().optional(),
+      "checkpoint_rule": z.union([z.union([z.literal("last"), BestCheckpointSchema, BatchCheckpointSchema, BarrierCheckpointSchema, CheckpointBatchesSchema, CheckpointCadenceSchema, z.union([UpdateCadenceSchema, z.array(UpdateCheckpointSchema).min(1).max(64)])]), UnresolvedValueSchema]).nullable().optional(),
       "status": z.union([z.literal("not_run"), z.literal("not_chosen"), z.literal("cannot_run"), z.literal("stale"), z.literal("queued"), z.literal("awaiting_authorization"), z.literal("blocked"), z.literal("waiting"), z.literal("starting"), z.literal("running"), z.literal("stopping"), z.literal("collecting"), z.literal("succeeded"), z.literal("failed"), z.literal("stopped"), z.literal("interrupted"), z.literal("corrupt")]),
       "reason": z.string().nullable(),
       "can_run": z.boolean(),
-      "trials": z.array(StudioTrialNameSchema),
       "result": StudioSavedEvaluationResultSchema.nullable(),
       "previous": StudioSavedEvaluationResultSchema.nullable().optional(),
-      "subject_rank_key": z.string().nullable().optional(),
-      "checkpoint_series": StudioEvaluationCheckpointSeriesSchema.nullable().optional(),
       "checkpoint_attempt": StudioEvaluationCheckpointAttemptSchema.nullable().optional(),
-      "checkpoint_rule": z.union([z.union([z.literal("last"), BestCheckpointSchema, BatchCheckpointSchema, BarrierCheckpointSchema, CheckpointBatchesSchema, CheckpointCadenceSchema, z.union([UpdateCadenceSchema, z.array(UpdateCheckpointSchema).min(1).max(64)])]), UnresolvedValueSchema]).nullable().optional(),
       "bound_subject": StudioBoundBestSubjectSchema.nullable().optional(),
     })
     .strict()
@@ -8030,6 +8146,27 @@ export const StudioMachineQuoteRowSchema: z.ZodType<StudioMachineQuoteRow> = z.l
     })
     .strict()
 ) as unknown as z.ZodType<StudioMachineQuoteRow>;
+
+export const StudioPlanStructureSchema: z.ZodType<StudioPlanStructure> = z.lazy(() =>
+  z
+    .object({
+      "revision": z.string(),
+      "rows": z.array(StudioPlanTrainRowSchema),
+      "window_map": StudioPlanMapSchema,
+    })
+    .strict()
+) as unknown as z.ZodType<StudioPlanStructure>;
+
+export const StudioPlanTrainRowSchema: z.ZodType<StudioPlanTrainRow> = z.lazy(() =>
+  z
+    .object({
+      "key": StudioSavedTrainKeySchema,
+      "name": z.string(),
+      "label": z.string().nullable(),
+      "request_id": z.string(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioPlanTrainRow>;
 
 export const StudioSavedTrainRunsSchema: z.ZodType<StudioSavedTrainRuns> = z.lazy(() =>
   z
@@ -15993,6 +16130,83 @@ export const StudioOperationDatasetPageSchema: z.ZodType<StudioOperationDatasetP
   }).strict()
 ) as unknown as z.ZodType<StudioOperationDatasetPage>;
 
+export const StudioPlanEdgeSchema: z.ZodType<StudioPlanEdge> = z.lazy(() =>
+  z.object({
+    "from_key": StudioSavedTrainKeySchema,
+    "to_key": StudioSavedTrainKeySchema,
+  }).strict()
+) as unknown as z.ZodType<StudioPlanEdge>;
+
+export const StudioPlanElementSchema: z.ZodType<StudioPlanElement> = z.lazy(() =>
+  z.object({
+    "key": StudioSavedTrainKeySchema,
+    "name": z.string(),
+    "kind": z.union([z.literal("analyze"), z.literal("render")]),
+    "view": z.union([StepReferenceSchema, z.null()]).optional(),
+    "requests": z.array(StudioPlanElementRequestSchema).min(1),
+  }).strict()
+) as unknown as z.ZodType<StudioPlanElement>;
+
+export const StudioPlanElementRequestSchema: z.ZodType<StudioPlanElementRequest> = z.lazy(() =>
+  z.object({
+    "labels": z.record(z.string(), z.string()).optional(),
+    "request_id": z.string(),
+  }).strict()
+) as unknown as z.ZodType<StudioPlanElementRequest>;
+
+export const StudioPlanEvaluationRowSchema: z.ZodType<StudioPlanEvaluationRow> = z.lazy(() =>
+  z.object({
+    "key": StudioSavedTrainKeySchema,
+    "request_id": z.string(),
+    "trials": z.number().int().safe().min(0),
+    "subject_rank_key": z.union([z.string(), z.null()]).optional(),
+    "checkpoint_series": z.union([StudioEvaluationCheckpointSeriesSchema, z.null()]).optional(),
+    "checkpoint_rule": z.union([CheckpointRuleSchema, z.null()]).optional(),
+  }).strict()
+) as unknown as z.ZodType<StudioPlanEvaluationRow>;
+
+export const StudioPlanInputSchema: z.ZodType<StudioPlanInput> = z.lazy(() =>
+  z.object({
+    "id": z.string(),
+    "source_step_id": z.string(),
+    "subset": z.union([StudioPlanSubsetSchema, z.null()]),
+    "checkpoint": z.union([CheckpointRuleSchema, z.null()]).optional(),
+    "checkpoint_axis": z.union([z.string(), z.null()]).optional(),
+    "can_sweep_checkpoint": z.boolean().optional(),
+    "metric_names": z.array(z.string()).optional(),
+  }).strict()
+) as unknown as z.ZodType<StudioPlanInput>;
+
+export const StudioPlanMapSchema: z.ZodType<StudioPlanMap> = z.lazy(() =>
+  z.object({
+    "variants": z.array(StudioProjectWindowMapVariantSchema),
+    "steps": z.array(StudioPlanStepSchema),
+    "rows": z.array(StudioPlanMapRowSchema),
+    "edges": z.array(StudioPlanEdgeSchema),
+    "problems": z.array(StudioProjectWindowMapProblemSchema),
+    "requests": z.array(StudioPlanRequestSchema).optional(),
+    "evaluations": z.array(StudioPlanEvaluationRowSchema).optional(),
+    "analysis_elements": z.array(StudioPlanElementSchema).optional(),
+    "analysis_figures": z.array(StudioProjectWindowMapFigureSchema).optional(),
+    "regroup_refused": z.array(z.string()).optional(),
+  }).strict()
+) as unknown as z.ZodType<StudioPlanMap>;
+
+export const StudioPlanMapRowSchema: z.ZodType<StudioPlanMapRow> = z.lazy(() =>
+  z.object({
+    "key": StudioSavedTrainKeySchema,
+    "name": z.string(),
+    "label": z.union([z.string(), z.null()]),
+    "coordinates": z.record(z.string(), StudioProjectWindowMapCoordinateSchema),
+    "input_axes": z.record(z.string(), StudioProjectWindowMapInputAxisSchema).optional(),
+    "member_key": z.union([z.string(), z.null()]).optional(),
+    "evaluation_conditions": z.union([z.number().int().safe().min(0), z.null()]).optional(),
+    "origin": z.union([z.number().int().safe(), z.null()]).optional(),
+    "target_total": z.union([z.number().int().safe(), z.null()]).optional(),
+    "resolved": z.boolean().optional(),
+  }).strict()
+) as unknown as z.ZodType<StudioPlanMapRow>;
+
 export const StudioPlanRequestSchema: z.ZodType<StudioPlanRequest> = z.lazy(() =>
   z.object({
     "key": StudioSavedTrainKeySchema,
@@ -16001,6 +16215,34 @@ export const StudioPlanRequestSchema: z.ZodType<StudioPlanRequest> = z.lazy(() =
     "request_id": z.string(),
   }).strict()
 ) as unknown as z.ZodType<StudioPlanRequest>;
+
+export const StudioPlanStepSchema: z.ZodType<StudioPlanStep> = z.lazy(() =>
+  z.object({
+    "variant": z.string(),
+    "step_id": z.string(),
+    "label": z.string(),
+    "kind": StepKindSchema,
+    "group": z.union([z.string(), z.null()]),
+    "inputs": z.array(StudioPlanInputSchema),
+    "document_ids": z.record(z.string(), z.string()),
+    "document_uses": z.array(z.string()).optional(),
+    "exceptions": z.array(StudioProjectWindowMapExceptionSchema).optional(),
+    "axes": z.array(StudioProjectWindowMapAxisSchema).optional(),
+    "editors": z.array(z.union([z.literal("trials"), z.literal("subject_runs"), z.literal("objective")])).optional(),
+  }).strict()
+) as unknown as z.ZodType<StudioPlanStep>;
+
+export const StudioPlanSubsetSchema: z.ZodType<StudioPlanSubset> = z.lazy(() =>
+  z.object({
+    "terms": SubsetTermsSchema,
+    "count": z.union([z.number().int().safe(), z.null()]).optional(),
+    "total": z.number().int().safe(),
+    "document": z.union([z.string(), z.null()]),
+    "members": z.union([z.array(StudioSavedTrainKeySchema), z.null()]).optional(),
+    "ranks": z.array(z.string()).optional(),
+    "rank_groups": z.array(StudioBestRankGroupSchema).optional(),
+  }).strict()
+) as unknown as z.ZodType<StudioPlanSubset>;
 
 export const StudioPresentationWriteSchema: z.ZodType<StudioPresentationWrite> = z.lazy(() =>
   z.object({
@@ -16198,10 +16440,10 @@ export const StudioProjectWindowMapElementSchema: z.ZodType<StudioProjectWindowM
     "key": StudioSavedTrainKeySchema,
     "name": z.string(),
     "kind": z.union([z.literal("analyze"), z.literal("render")]),
-    "status": JobStatusSchema,
-    "reason": z.union([z.string(), z.null()]).optional(),
     "view": z.union([StepReferenceSchema, z.null()]).optional(),
     "requests": z.array(StudioProjectWindowMapRequestSchema).min(1),
+    "status": JobStatusSchema,
+    "reason": z.union([z.string(), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectWindowMapElement>;
 
@@ -16285,17 +16527,17 @@ export const StudioProjectWindowMapRowSchema: z.ZodType<StudioProjectWindowMapRo
     "coordinates": z.record(z.string(), StudioProjectWindowMapCoordinateSchema),
     "input_axes": z.record(z.string(), StudioProjectWindowMapInputAxisSchema).optional(),
     "member_key": z.union([z.string(), z.null()]).optional(),
+    "evaluation_conditions": z.union([z.number().int().safe().min(0), z.null()]).optional(),
+    "origin": z.union([z.number().int().safe(), z.null()]).optional(),
+    "target_total": z.union([z.number().int().safe(), z.null()]).optional(),
+    "resolved": z.boolean().optional(),
     "status": JobStatusSchema,
     "on_run": RunActionSchema,
     "live_target": z.union([z.string().min(1).regex(new RegExp("^\\S+$")), z.null()]).optional(),
     "reason": z.union([z.string(), z.null()]).optional(),
     "opening_step": z.union([z.union([z.literal("acquiring"), z.literal("connecting"), z.literal("copying"), z.literal("installing"), z.literal("starting_host")]), z.null()]).optional(),
     "collection_progress": z.union([StoreTransferProgressSchema, z.null()]).optional(),
-    "evaluation_conditions": z.union([z.array(StudioTrialNameSchema), z.null()]).optional(),
-    "origin": z.union([z.number().int().safe(), z.null()]).optional(),
-    "target_total": z.union([z.number().int().safe(), z.null()]).optional(),
     "light": z.union([StudioSavedLightHistorySchema, z.null()]).optional(),
-    "resolved": z.boolean().optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectWindowMapRow>;
 
@@ -16310,10 +16552,10 @@ export const StudioProjectWindowMapStepSchema: z.ZodType<StudioProjectWindowMapS
     "document_ids": z.record(z.string(), z.string()),
     "document_uses": z.array(z.string()).optional(),
     "exceptions": z.array(StudioProjectWindowMapExceptionSchema).optional(),
-    "status_counts": z.record(z.string(), z.number().int().safe()),
     "axes": z.array(StudioProjectWindowMapAxisSchema).optional(),
-    "rule_metrics": z.array(z.string()).optional(),
     "editors": z.array(z.union([z.literal("trials"), z.literal("subject_runs"), z.literal("objective")])).optional(),
+    "status_counts": z.record(z.string(), z.number().int().safe()),
+    "rule_metrics": z.array(z.string()).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectWindowMapStep>;
 
@@ -16678,8 +16920,8 @@ export const StudioTrainAuthoringSchema: z.ZodType<StudioTrainAuthoring> = z.laz
     "created": z.array(CreateNamedDocumentSchema).optional(),
     "documents": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))),
     "store_choices": z.union([z.array(StudioStoreChoiceSchema), z.null()]).optional(),
-    "sweep_problems": z.array(StudioProjectWindowMapProblemSchema).optional(),
     "classes": z.array(StudioClassFieldSchema).optional(),
+    "editors": z.array(z.union([z.literal("trials"), z.literal("subject_runs"), z.literal("objective")])).optional(),
     "removed_values": z.record(z.string(), z.array(z.string())).optional(),
     "changed": z.array(z.string()).optional(),
   }).strict()
@@ -17524,6 +17766,7 @@ export const contractSchemas = {
   StudioEvaluationCheckpointGap: StudioEvaluationCheckpointGapSchema,
   StudioEvaluationCheckpointSeries: StudioEvaluationCheckpointSeriesSchema,
   StudioTrialName: StudioTrialNameSchema,
+  StudioStepTrials: StudioStepTrialsSchema,
   StudioSavedEvaluationResult: StudioSavedEvaluationResultSchema,
   StudioSavedEvaluationRow: StudioSavedEvaluationRowSchema,
   StudioSavedTrainAttempt: StudioSavedTrainAttemptSchema,
@@ -17538,6 +17781,8 @@ export const contractSchemas = {
   StudioMachineApprovalReceipt: StudioMachineApprovalReceiptSchema,
   StudioMachineQuote: StudioMachineQuoteSchema,
   StudioMachineQuoteRow: StudioMachineQuoteRowSchema,
+  StudioPlanStructure: StudioPlanStructureSchema,
+  StudioPlanTrainRow: StudioPlanTrainRowSchema,
   StudioSavedTrainRuns: StudioSavedTrainRunsSchema,
   StudioPlanRequestAddress: StudioPlanRequestAddressSchema,
   StudioPlanReviewEntry: StudioPlanReviewEntrySchema,
@@ -17657,6 +17902,7 @@ export const contractSchemas = {
   StudioOpenedFolder: StudioOpenedFolderSchema,
   StudioProjectNew: StudioProjectNewSchema,
   StudioProjectPlanChanged: StudioProjectPlanChangedSchema,
+  StudioPlanMap: StudioPlanMapSchema,
   StudioProjectWindowMap: StudioProjectWindowMapSchema,
   StudioProjectPatch: StudioProjectPatchSchema,
   StudioProjectPatchBatch: StudioProjectPatchBatchSchema,
@@ -17751,6 +17997,7 @@ export interface ContractTypeMap {
   StudioEvaluationCheckpointGap: StudioEvaluationCheckpointGap;
   StudioEvaluationCheckpointSeries: StudioEvaluationCheckpointSeries;
   StudioTrialName: StudioTrialName;
+  StudioStepTrials: StudioStepTrials;
   StudioSavedEvaluationResult: StudioSavedEvaluationResult;
   StudioSavedEvaluationRow: StudioSavedEvaluationRow;
   StudioSavedTrainAttempt: StudioSavedTrainAttempt;
@@ -17765,6 +18012,8 @@ export interface ContractTypeMap {
   StudioMachineApprovalReceipt: StudioMachineApprovalReceipt;
   StudioMachineQuote: StudioMachineQuote;
   StudioMachineQuoteRow: StudioMachineQuoteRow;
+  StudioPlanStructure: StudioPlanStructure;
+  StudioPlanTrainRow: StudioPlanTrainRow;
   StudioSavedTrainRuns: StudioSavedTrainRuns;
   StudioPlanRequestAddress: StudioPlanRequestAddress;
   StudioPlanReviewEntry: StudioPlanReviewEntry;
@@ -17884,6 +18133,7 @@ export interface ContractTypeMap {
   StudioOpenedFolder: StudioOpenedFolder;
   StudioProjectNew: StudioProjectNew;
   StudioProjectPlanChanged: StudioProjectPlanChanged;
+  StudioPlanMap: StudioPlanMap;
   StudioProjectWindowMap: StudioProjectWindowMap;
   StudioProjectPatch: StudioProjectPatch;
   StudioProjectPatchBatch: StudioProjectPatchBatch;

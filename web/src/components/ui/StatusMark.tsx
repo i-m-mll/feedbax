@@ -48,6 +48,14 @@ export function statusTone(status: StatusMarkStatus) {
   return marks[status][0];
 }
 
+/** The fill of whatever is still to be read. */
+export const unreadFill = 'bg-shell-divider motion-safe:animate-pulse';
+
+/** The place of a status mark, or with `className` of more than a mark, while the status is unread. */
+export function UnreadStatus({ className = 'size-4' }: { className?: string }) {
+  return <span aria-busy="true" data-status-unread="" className={clsx('inline-block shrink-0 rounded-sm align-middle', unreadFill, className)} />;
+}
+
 export interface StatusMarkProps extends Omit<HTMLAttributes<HTMLSpanElement>, 'children'> {
   status: StatusMarkStatus;
   /** The status's word, read aloud and shown as the tooltip; omit where the mark sits beside it. */
@@ -93,7 +101,7 @@ export function StatusMark({ status, label, tip, className, ...props }: StatusMa
  * Whether a run counts among its step's: a row whose input's metric condition its producer's result failed is Not
  * chosen, which is no outcome of the run, so it is drawn muted and counted nowhere.
  */
-export function statusCounted(status: ResultStatus) {
+export function statusCounted(status: ResultStatus | undefined) {
   return status !== 'not_chosen';
 }
 

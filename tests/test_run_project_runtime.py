@@ -1,13 +1,17 @@
 """`feedbax run` plans, admits and computes a project with the Feedbax of the project's environment."""
 
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import py_compile
 import shutil
+import shlex
 import subprocess
 import sys
 import sysconfig
 
+import numpy as np
 import psutil
 
 from feedbax.application.project_writer import dump_text_project
@@ -15,7 +19,14 @@ from feedbax.cli import main
 from feedbax.contracts.jobs import StudioJobSubmission
 from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.host import HostClient
+from feedbax.host.light_jobs import dataset_member
+from feedbax.host.plan_history import plan_run_key
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.dataset import open_stored_dataset
+from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.evidence import read_result_evidence
 from feedbax.project_folder import ProjectFolderLocation
+from tests.support.environment_project import OPERATION, PACKAGE_SOURCE, rollout_project, write_project
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
 from tests.support.managed_train_fixture import managed_train_project
@@ -38,12 +49,19 @@ def _uv_project(root: Path) -> Path:
     return folder
 
 
-def _fake_uv(directory: Path, interpreter: Path) -> Path:
-    """A `uv` on PATH that reports the lock current and the environment synced at ``interpreter``."""
+def _fake_uv(directory: Path, interpreter: Path, *, calls: Path | None = None) -> Path:
+    """A `uv` that reports a successful sync unless the test places a `sync-error` beside it."""
     directory.mkdir()
     uv = directory / "uv"
     report = json.dumps({"sync": {"environment": {"python": {"path": str(interpreter)}}}})
-    uv.write_text(f"#!/bin/sh\ncase \"$1\" in sync) echo '{report}';; esac\n")
+    workspace = shlex.quote(str(interpreter.parent.parent.parent))
+    failure = shlex.quote(str(directory / "sync-error"))
+    log = f'echo "$1" >> {shlex.quote(str(calls))}\n' if calls is not None else ""
+    uv.write_text(
+        f'#!/bin/sh\n{log}case "$1" in workspace) echo {workspace};; sync)\n'
+        f'if [ -f {failure} ]; then cat {failure} >&2; exit 1; fi\n'
+        f'echo {shlex.quote(report)};; esac\n'
+    )
     uv.chmod(0o755)
     return directory
 
@@ -64,7 +82,7 @@ def test_a_submitter_of_another_feedbax_is_refused_before_anything_is_admitted(h
     other = tmp_path / "other"
     shutil.copytree(REPO / "feedbax", other / "feedbax", ignore=shutil.ignore_patterns("__pycache__"))
     (other / "feedbax" / "jobs.py").write_text((other / "feedbax" / "jobs.py").read_text() + "\n# another Feedbax\n")
-    path = _fake_uv(tmp_path / "bin", _interpreter(tmp_path / "environment", other))
+    path = _fake_uv(tmp_path / "bin", _interpreter(folder.parent / ".venv", other))
     monkeypatch.setenv("PATH", f"{path}{os.pathsep}{os.environ['PATH']}")
 
     assert main(["run", str(folder / "managed.feedbax"), "train", "--json"]) == 2
@@ -78,7 +96,8 @@ def test_a_run_submitted_from_a_temporary_interpreter_leaves_a_host_and_job_that
     """Caught: the Host or the Job started with the submitter's `uv run --with` interpreter, which uv deletes when the
     submitter exits, so the Host dies with it or the Job fails with "No such file or directory"."""
     folder = _uv_project(tmp_path / "repository")
-    path = _fake_uv(tmp_path / "bin", Path(sys.executable))
+    interpreter = _interpreter(folder.parent / ".venv")
+    path = _fake_uv(tmp_path / "bin", interpreter)
     temporary = _interpreter(tmp_path / "temporary")
     root = private_hosts / "host"
     submitted = subprocess.run(
@@ -93,6 +112,70 @@ def test_a_run_submitted_from_a_temporary_interpreter_leaves_a_host_and_job_that
         (item,) = StudioJobSubmission.model_validate_json(submitted.stdout).items
         settled = wait_until(lambda: (rows := host.jobs(job_id=item.job_id)) and rows[0]["state"] in {"succeeded", "failed"} and rows[0])
         assert settled["state"] == "succeeded", settled
-        assert Path(psutil.Process(host.ping()["pid"]).cmdline()[0]) == Path(sys.executable)
+        assert Path(psutil.Process(host.ping()["pid"]).cmdline()[0]) == interpreter
     finally:
         host.shutdown()
+
+
+def test_a_project_job_executes_and_records_current_editable_source(host, tmp_path):
+    repository = tmp_path / "repository"
+    folder = write_project(repository / "project", rollout_project(OPERATION))
+    (repository / "pyproject.toml").write_text('[project]\nname = "bytecode-fixture"\nversion = "1"\n')
+    extension = repository / PACKAGE_SOURCE
+    extension.mkdir(parents=True)
+    (extension / "__init__.py").write_text(
+        "from typing import Annotated\n"
+        "import numpy as np\n"
+        "from feedbax.analysis.operation_inputs import verify_dataset\n"
+        "from feedbax.analysis.operations import DatasetOutput, operation\n"
+        "from feedbax.builtins.operations import _SPEED, _SPEED_STATES, TrialSpeedParameters, _product\n"
+        "from feedbax.dataset import Dataset\n"
+        "from .recorded_value import value\n"
+        "@operation(settings=TrialSpeedParameters)\n"
+        "def speed(states: Annotated[Dataset, _SPEED_STATES], params: TrialSpeedParameters) "
+        "-> Annotated[Dataset, DatasetOutput('speed', _SPEED, label='Trial speed')]:\n"
+        "    stacking = verify_dataset(states, _SPEED_STATES, params)\n"
+        "    speed = np.full(states.data(params.velocity).shape[:-1], value(), dtype=float)\n"
+        "    return _product(_SPEED, states, stacking, {'speed': speed})\n"
+    )
+    source = extension / "recorded_value.py"
+    source.write_text("def value(): return 0\n")
+    stamp = source.stat()
+    adjacent = extension / "__pycache__" / f"{source.stem}.{sys.implementation.cache_tag}.pyc"
+    py_compile.compile(str(source), cfile=str(adjacent), invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
+
+    interpreter = _interpreter(repository / ".venv", extension.parent)
+    (site,) = (repository / ".venv/lib").glob("python*/site-packages")
+    metadata = site / "environment_fixture-1.dist-info"
+    metadata.mkdir()
+    (metadata / "METADATA").write_text("Metadata-Version: 2.1\nName: environment-fixture\nVersion: 1\n")
+    (metadata / "entry_points.txt").write_text("[feedbax.plugins]\nenvironment_fixture = environment_fixture\n")
+    (metadata / "direct_url.json").write_text(json.dumps({"url": repository.as_uri(), "dir_info": {"editable": True}}))
+    uv = _fake_uv(tmp_path / "bin", interpreter)
+    store = ImmutableArtifactBlobProvider(folder / "results")
+    speed_key = plan_run_key("default", "analysis-0", "default") + "/elements/speed"
+
+    for current in (1, 2):
+        data = f"def value(): return {current}\n".encode()
+        source.write_bytes(data)
+        os.utime(source, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        run = subprocess.run(
+            [sys.executable, "-B", "-m", "feedbax.cli", "run", str(folder), "analysis-0", "--json"],
+            env=os.environ | {"FEEDBAX_HOST_ROOT": str(host.root), "PATH": f"{uv}{os.pathsep}{os.environ['PATH']}"},
+            cwd=repository, capture_output=True, text=True, timeout=HANG_SECONDS,
+        )
+        assert run.returncode == 0, run.stderr
+        submission = StudioJobSubmission.model_validate_json(run.stdout)
+        (item,) = [item for item in submission.items if item.run_key == speed_key]
+        settled = wait_until(lambda: (rows := host.jobs(job_id=item.job_id)) and rows[0]["outcome"] and rows[0])
+        assert settled["state"] == "succeeded", settled
+        published = SuccessView(store).read_attempt(item.job_id)
+        assert published is not None
+        receipt = published.receipt
+        (speed,) = receipt.products["speed"]
+        with open_stored_dataset(store, dataset_member(speed)) as result:
+            assert np.all(result.data("speed") == current)
+        evidence = read_result_evidence(store, receipt)
+        assert evidence is not None
+        (recorded,) = [entry for entry in evidence.trace.sources if entry.path.path == source.name]
+        assert recorded.content.sha256 == sha256(data).hexdigest()

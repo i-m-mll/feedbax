@@ -1,10 +1,11 @@
 import type { PipelineMapStepSource } from '@/components/pipeline/StudioPipelineMap';
+import type { ShownPlan } from './shownPlan';
 import { studioFormat, studioName, studioReason } from '@/components/activity/studioVocabulary';
 import type { PlanRunView, PlanView } from '@/features/pipeline/planView';
 import {
   BatchCheckpointSchema, StepReferenceSchema, UnresolvedValueSchema, UpdateRuleSchema,
   type BatchCheckpoint, type CheckpointRule, type JsonValue, type ProjectValueEdit, type Step, type StepReference,
-  type StoredCheckpointRule, type StudioSavedTrainRuns, type StudioTrialName,
+  type StoredCheckpointRule, type StudioTrialName,
   type SubsetTerms, type UnresolvedValue, type UpdateRule,
 } from '@/generated/studioContracts';
 import { modelSourceSubset } from './createCheckpointTrain';
@@ -169,7 +170,8 @@ export type TrialSet =
   | { kind: 'sample'; count: number };
 
 export type TrialDomain =
-  | { kind: 'fixed'; conditions: StudioTrialName[] }
+  /** The trials the Task states, once they are read. */
+  | { kind: 'fixed'; conditions: StudioTrialName[] | undefined }
   | { kind: 'sampler' };
 
 export type StoppedEvaluationSubject = {
@@ -186,18 +188,17 @@ export function exactCheckpoint(step: Step | undefined): number | undefined {
     ? checkpoint.at : undefined;
 }
 
-/** The trials every one of `members` offers, from the rows the Service plans for them; none while one is unresolved. */
-export function managedTrialDomain(projection: StudioSavedTrainRuns | undefined, members: readonly PlanRunView[]): TrialDomain | undefined {
-  if (!members.length) return undefined;
-  const domains = new Map(projection?.window_map?.rows
-    .filter(({ evaluation_conditions }) => evaluation_conditions != null)
-    .map(({ key, evaluation_conditions }) => [savedRunId(key), evaluation_conditions]));
-  const cohorts = members.map(({ id }) => domains.get(id));
-  const first = cohorts[0];
-  if (!first || cohorts.some((cohort) => !cohort || (cohort.length === 0) !== (first.length === 0))) return undefined;
-  return first.length
-    ? { kind: 'fixed', conditions: first.filter(({ id }) => cohorts.every((cohort) => cohort?.some((trial) => trial.id === id))) }
-    : { kind: 'sampler' };
+/**
+ * Whether every one of `members` has trials its Task states, or every one samples them, as the Service plans their
+ * rows; none while one is unresolved or they differ.
+ */
+export function managedTrialKind(projection: ShownPlan | undefined, members: readonly PlanRunView[]): TrialDomain['kind'] | undefined {
+  const counts = new Map(projection?.window_map?.rows.map(({ key, evaluation_conditions }) => [savedRunId(key), evaluation_conditions]));
+  const kinds = new Set(members.map(({ id }) => {
+    const count = counts.get(id);
+    return count == null ? undefined : count ? 'fixed' as const : 'sampler' as const;
+  }));
+  return kinds.size === 1 ? [...kinds][0] : undefined;
 }
 
 /** The trials an authored rule names by itself, unnamed, which are what is offered while the subject's Task is unknown. */
@@ -211,7 +212,7 @@ export function validTrialSet(rule: TrialSet, domain: TrialDomain | undefined): 
     return domain?.kind === 'sampler' && Number.isInteger(rule.count) && rule.count >= 1 && rule.count <= 10_000;
   }
   return domain?.kind === 'fixed' && (rule.kind === 'every_condition' ||
-    (rule.ids.length > 0 && rule.ids.every((id) => domain.conditions.some((trial) => trial.id === id))));
+    (rule.ids.length > 0 && rule.ids.every((id) => domain.conditions?.some((trial) => trial.id === id))));
 }
 
 /** A selection of an Evaluate subject that Studio edits: its reference, its restriction, and where that is written. */
@@ -240,7 +241,7 @@ export function authoredTrialSet(step: Step): TrialSet | undefined {
 }
 
 export async function createEvaluation(
-  editor: ProjectEditController, source: PipelineMapStepSource, plan: PlanView, projection: StudioSavedTrainRuns,
+  editor: ProjectEditController, source: PipelineMapStepSource, plan: PlanView, projection: ShownPlan,
   stopped?: StoppedEvaluationSubject,
 ) {
   const { saved } = editor.getSnapshot();
@@ -249,13 +250,13 @@ export async function createEvaluation(
   const checkpoint = step.kind === 'train' && { checkpoint: stopped ? { at: stopped.at } : 'last' as const };
   if (stopped && (
     members.length !== 1 || members[0].id !== stopped.runId ||
-    !projection.rows.find(({ key }) => savedRunId(key) === stopped.runId)?.attempts.some(
+    !projection.rows.find(({ key }) => savedRunId(key) === stopped.runId)?.attempts?.some(
       ({ job_id, stopped_checkpoint }) => job_id === stopped.jobId && stopped_checkpoint === stopped.at,
     )
   )) throw new ProjectEditConflictError();
-  const domain = managedTrialDomain(projection, members);
-  if (!domain) throw new Error('Choose managed runs that share a trial-set rule.');
-  const trialSet: TrialSet = domain.kind === 'fixed' ? { kind: 'every_condition' } : { kind: 'sample', count: 1 };
+  const kind = managedTrialKind(projection, members);
+  if (!kind) throw new Error('Choose managed runs that share a trial-set rule.');
+  const trialSet: TrialSet = kind === 'fixed' ? { kind: 'every_condition' } : { kind: 'sample', count: 1 };
   const { id, label } = await editor.nameMember({ kind: 'step', step: 'evaluate' }, projection.revision);
   await editor.createFiles(studioName('newStep'), [{
     kind: 'step', id,

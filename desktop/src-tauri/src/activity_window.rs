@@ -1,5 +1,9 @@
-use crate::{focus, studio_menu, Windows, BUSY, CONNECT_PATH, PROJECT_PREFIX};
-use feedbax_studio::{activity_control::Control, service};
+use crate::{focus, on_main, studio_menu, Windows, BUSY, PROJECT_PREFIX};
+use feedbax_studio::{
+    activity_control::Control,
+    opening::{Ticket, CONNECT_PATH},
+    service,
+};
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSApplication;
 use serde_json::json;
@@ -24,9 +28,8 @@ pub fn observe(app: &AppHandle, activity_launch: bool) {
 }
 
 fn report(app: &AppHandle, mut cold_open: bool) -> service::Result<()> {
-    let release = service::Release::load()?;
-    let paths = release.paths()?;
-    let control = Control::new(&paths)?;
+    let installed = service::installed()?;
+    let control = Control::new(&installed.paths)?;
     let mut last_error = None;
     loop {
         let (send, receive) = mpsc::sync_channel(1);
@@ -54,7 +57,7 @@ fn report(app: &AppHandle, mut cold_open: bool) -> service::Result<()> {
         }
         if let Ok(intent) = control.window(project.as_deref(), ready) {
             if ready && (cold_open || intent.is_some()) {
-                match deliver(app, &release, &paths, &control, intent) {
+                match deliver(app, installed, &control, intent) {
                     Ok(()) => {
                         cold_open = false;
                         last_error = None;
@@ -75,8 +78,7 @@ fn report(app: &AppHandle, mut cold_open: bool) -> service::Result<()> {
 
 fn deliver(
     app: &AppHandle,
-    release: &service::Release,
-    paths: &service::Paths,
+    installed: &service::Installed,
     control: &Control,
     intent: Option<u64>,
 ) -> service::Result<()> {
@@ -89,16 +91,12 @@ fn deliver(
         .recv_timeout(Duration::from_secs(2))?
         .map_err(io::Error::other)?;
     if !opened {
-        let response = release.activity_ticket(paths)?;
-        let url = response["url"]
-            .as_str()
-            .ok_or_else(|| io::Error::other(response.to_string()))?;
-        let ticket = url.parse()?;
+        let ticket = installed.activity_ticket()?;
         let callback = app.clone();
-        let storage = paths.storage_id;
+        let storage = installed.paths.storage_id;
         let (send, receive) = mpsc::sync_channel(1);
         app.run_on_main_thread(move || {
-            let _ = send.send(show(&callback, ticket, storage).map_err(|error| error.to_string()));
+            let _ = send.send(show(&callback, &ticket, storage).map_err(|error| error.to_string()));
         })?;
         receive
             .recv_timeout(Duration::from_secs(3))?
@@ -117,23 +115,15 @@ pub fn reconnect(app: &AppHandle) -> bool {
     if studio_menu::focused_webview(app).is_some_and(|window| window.label() != LABEL) {
         return false;
     }
-    crate::run_operation(
-        app,
-        || {
-            let release = service::Release::load()?;
-            Ok((release.connect(&["--activity"])?, release.paths()?))
-        },
-        |app, response, paths| {
-            let url = response["url"]
-                .as_str()
-                .ok_or_else(|| io::Error::other(response.to_string()))?;
-            show(
-                app,
-                url.parse().map_err(io::Error::other)?,
-                paths.storage_id,
-            )
-        },
-    );
+    crate::run_operation(app, "Studio service action failed.", |app| {
+        let installed = service::installed()?;
+        let ticket = installed
+            .connect()?
+            .page_ticket(&json!({"activity": true}))?;
+        on_main(app, move |app| {
+            show(app, &ticket, installed.paths.storage_id)
+        })
+    });
     true
 }
 
@@ -172,7 +162,8 @@ fn open_in_project(app: &AppHandle) -> tauri::Result<bool> {
     Ok(true)
 }
 
-fn show(app: &AppHandle, ticket: Url, storage: [u8; 16]) -> tauri::Result<()> {
+fn show(app: &AppHandle, ticket: &Ticket, storage: [u8; 16]) -> tauri::Result<()> {
+    let ticket: Url = ticket.connect_url().parse().map_err(io::Error::other)?;
     if let Some(window) = app.get_webview_window(LABEL) {
         window.navigate(ticket)?;
         return focus(&window);

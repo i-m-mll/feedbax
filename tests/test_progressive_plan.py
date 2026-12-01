@@ -1,0 +1,291 @@
+"""What Studio answers before a project's plan is read, and the plan read that starts with the backend."""
+
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
+import gc
+from pathlib import Path
+from threading import Barrier, BrokenBarrierError, Event, Thread, current_thread
+
+from fastapi.testclient import TestClient
+import pytest
+
+from feedbax import project_folder
+from feedbax.application.project_writer import dump_text_project
+from feedbax.contracts.effective_success import INDEX_REF, decode_success_index
+from feedbax.contracts.jobs import StudioPlanStructure
+from feedbax.contracts.project import Project
+from feedbax.contracts.project_io import ProjectConfiguration
+from feedbax.jobs import JobService
+from feedbax.persistence import paths
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.result_accounts import ResultView
+from feedbax.web.api import projects as project_routes
+from feedbax.web.app import create_app
+from feedbax.web.services.project_plan import ProjectPlanService, collect_less_often
+from tests.support.hang import HANG_SECONDS
+from tests.support.managed_train_fixture import managed_train_project
+from tests.support.populated_project import SMALL, saved_project
+from tests.test_studio_costs import _absent_host, _opened  # noqa: F401  (the fixture applies here too)
+
+
+@pytest.fixture(autouse=True)
+def _home(tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, "STUDIO_DATA_ROOT", tmp_path / "home")
+    (tmp_path / "home").mkdir()
+
+
+class _Gate:
+    """Holds the calls it is asked to until it opens."""
+
+    def __init__(self) -> None:
+        self.reached, self.opened = Event(), Event()
+
+    def wait(self) -> None:
+        self.reached.set()
+        assert self.opened.wait(HANG_SECONDS)
+
+
+@pytest.fixture
+def gate():
+    gate = _Gate()
+    yield gate
+    gate.opened.set()
+
+
+def _hold(monkeypatch, gate: _Gate, owner, name: str) -> None:
+    """Hold each call of ``owner.name`` at the gate."""
+    original = getattr(owner, name)
+
+    def held(*args, **kwargs):
+        gate.wait()
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, held)
+
+
+def _open_in_place(tmp_path: Path, folder: Path):
+    return create_app(
+        projects_dir=tmp_path / "projects", opened_folders=((folder, None),), automatic_run="off",
+    )
+
+
+def _project_url(client: TestClient) -> str:
+    (location,) = client.app.state.project_folders._known_locations.values()
+    return f"/api/projects/{location.project_id}"
+
+
+def _answered(response):
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _continued_train(folder: Path) -> None:
+    raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    raw["steps"]["continued"] = {
+        "label": "Continued", "kind": "train", "base": {"step": "train"},
+        "inputs": {"checkpoint": {"step": "train", "checkpoint": "last"}},
+        "deltas": [{"layer_id": "initialize", "patches": [
+            {"path": "checkpoint_initialization", "op": "add", "value": "initialize_from"},
+        ]}],
+    }
+    for name, data in dump_text_project(
+        Project.model_validate(raw), ProjectConfiguration(project=folder.name, store="results"),
+    ).items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_bytes(data)
+
+
+def test_what_the_author_wrote_is_answered_while_the_plan_compiles_and_shutdown_does_not_wait(
+    tmp_path, monkeypatch, gate,
+):
+    """Caught: the project, the catalog or a Train's fields wait for the plan; an edit waits for the early read to end;
+    or stopping a backend waits for its compile."""
+    folder = tmp_path / "authored"
+    _continued_train(folder)
+    _hold(monkeypatch, gate, project_folder, "compile_project")
+    # A test client returns from a request once its background work has ended, and this compile is held.
+    monkeypatch.setattr(project_routes, "_compile_saved_revision", lambda *_: None)
+    workers = ThreadPoolExecutor()
+
+    def ask(send, *args, **kwargs):
+        return _answered(workers.submit(send, *args, **kwargs).result(HANG_SECONDS / 2))
+
+    with TestClient(_open_in_place(tmp_path, folder)) as client:
+        assert gate.reached.wait(HANG_SECONDS)
+        url = _project_url(client)
+        revision = ask(client.get, url)["revision"]
+        assert ask(client.get, "/api/projects/authoring/catalog")["registries"]
+        for step in ("train", "continued"):
+            read = ask(client.post, f"{url}/authoring/train/{step}", json={"revision": revision})
+            assert read["fields"], step
+            assert ask(client.post, f"{url}/authoring/train/{step}/fields", json={"revision": revision})["fields"], step
+        edited = ask(client.patch, url, json={"revision": revision, "files": [{
+            "address": {"kind": "step", "id": "train"},
+            "patches": [{"op": "replace", "path": "/label", "value": "Renamed"}],
+        }]})
+        assert edited["project"]["steps"]["train"]["label"] == "Renamed"
+        assert not gate.opened.is_set()
+    assert not gate.opened.is_set()
+
+
+def test_a_windows_first_plan_requests_join_the_early_read(tmp_path, monkeypatch):
+    """Caught: the page's first requests repeat the compile or open again receipts that the early read is opening."""
+    folder = tmp_path / "saved"
+    saved_project(SMALL, folder)
+    store = folder / "results"
+    attempts = decode_success_index(ImmutableArtifactBlobProvider(store).read_ref(INDEX_REF)).attempts
+    receipts = {ref.sha256 for ref in attempts.values()}
+
+    compiled, early, asked = Counter(), Event(), Event()
+    compile_project, account, read_attempts = (
+        project_folder.compile_project, ResultView.account, JobService.read_plan_attempts,
+    )
+
+    def counted(*args, **kwargs):
+        compiled["plan"] += 1
+        return compile_project(*args, **kwargs)
+
+    def overlapped(*args, **kwargs):
+        if current_thread().name == "plan-read-ahead" and not early.is_set():
+            early.set()
+            assert asked.wait(HANG_SECONDS)
+        return account(*args, **kwargs)
+
+    def entered(*args, **kwargs):
+        if current_thread().name != "plan-read-ahead":
+            asked.set()
+        return read_attempts(*args, **kwargs)
+
+    monkeypatch.setattr(project_folder, "compile_project", counted)
+    monkeypatch.setattr(ResultView, "account", overlapped)
+    monkeypatch.setattr(JobService, "read_plan_attempts", entered)
+    with _opened(store, monkeypatch) as opened, TestClient(_open_in_place(tmp_path, folder)) as client:
+        url = _project_url(client)
+        assert early.wait(HANG_SECONDS)
+        revision = _answered(client.get(url))["revision"]
+        _answered(client.get(f"{url}/plan-structure", params={"revision": revision}))
+        plan = _answered(client.get(f"{url}/train-runs", params={"revision": revision, "window_map": True}))
+    assert compiled["plan"] == 1
+    assert {digest: opened[digest] for digest in receipts} == dict.fromkeys(receipts, 1)
+    assert {row["result"]["validity"]["state"] for row in plan["window_map"]["evaluations"]} == {"current"}
+
+
+@pytest.mark.round("A request that creates a project's plan memo waits 0.5 s for a second one to create another.")
+def test_a_windows_two_plan_requests_share_one_compile_without_an_early_read(tmp_path, monkeypatch):
+    """Caught: a project opened after the backend started is compiled twice at once, and its map takes twice as long."""
+    folder = tmp_path / "saved"
+    saved_project(SMALL, folder)
+    compiled = Counter()
+    compile_project, memo = project_folder.compile_project, project_folder.SavedPlanMemo
+    together = Barrier(2)
+
+    def counted(*args, **kwargs):
+        compiled["plan"] += 1
+        return compile_project(*args, **kwargs)
+
+    def created():
+        # Two requests that each create a memo meet here. One alone has to give up waiting for the other.
+        with suppress(BrokenBarrierError):
+            together.wait(0.5)  # real clock: the one request that creates a memo waits this long for another
+        return memo()
+
+    monkeypatch.setattr(project_folder, "compile_project", counted)
+    monkeypatch.setattr(project_folder, "SavedPlanMemo", created)
+    monkeypatch.setattr(ProjectPlanService, "read_ahead", lambda *_: None)
+    with TestClient(_open_in_place(tmp_path, folder)) as client:
+        url = _project_url(client)
+        revision = _answered(client.get(url))["revision"]
+        compiled.clear()
+        client.app.state.project_folders._plan_memos.cache_clear()
+        together.reset()
+        with ThreadPoolExecutor() as workers:
+            for reply in [
+                workers.submit(client.get, f"{url}/{name}", params={"revision": revision})
+                for name in ("plan-structure", "train-runs")
+            ]:
+                _answered(reply.result(HANG_SECONDS))
+    assert compiled["plan"] == 1
+
+
+def _files(*roots: Path) -> dict[Path, tuple[int, int, int]]:
+    return {
+        path: (state.st_ino, state.st_size, state.st_mtime_ns)
+        for root in roots for path in (root, *root.rglob("*")) if (state := path.lstat())
+    }
+
+
+def test_the_early_read_reads_the_results_and_writes_nothing(tmp_path, monkeypatch, gate):
+    """Caught: opening a project in a new backend writes to its Store or the Studio home, or starts a check or a Host."""
+    folder = tmp_path / "saved"
+    saved_project(SMALL, folder)
+    _hold(monkeypatch, gate, ProjectPlanService, "read_ahead")
+    read = Counter()
+    account = ResultView.account
+    monkeypatch.setattr(ResultView, "account", lambda *args: read.update(("account",)) or account(*args))
+    submitted = []
+    monkeypatch.setattr(JobService, "maintain_plan_validity", lambda *args, **kwargs: submitted.append(args))
+    threads = []
+    start = Thread.start
+
+    def started(thread):
+        if thread.name == "plan-read-ahead":
+            threads.append(thread)
+        start(thread)
+
+    monkeypatch.setattr(Thread, "start", started)
+    with TestClient(_open_in_place(tmp_path, folder)):
+        assert gate.reached.wait(HANG_SECONDS)
+        roots = folder / "results", tmp_path / "home"
+        before = _files(*roots)
+        gate.opened.set()
+        (thread,) = threads
+        thread.join(HANG_SECONDS)
+        assert not thread.is_alive() and read["account"]
+        assert _files(*roots) == before
+        assert not submitted and not (tmp_path / "host").exists()
+
+
+def test_the_structure_is_answered_while_the_results_are_read_and_cannot_state_one(tmp_path, monkeypatch, gate):
+    """Caught: the map waits for the saved results, or what it draws before they are read can say a result is current."""
+    folder = tmp_path / "saved"
+    saved_project(SMALL, folder)
+    _hold(monkeypatch, gate, JobService, "read_plan_attempts")
+    workers = ThreadPoolExecutor()
+    with TestClient(_open_in_place(tmp_path, folder)) as client:
+        url = _project_url(client)
+        revision = _answered(client.get(url))["revision"]
+        full = workers.submit(client.get, f"{url}/train-runs", params={"revision": revision, "window_map": True})
+        structure = _answered(workers.submit(
+            client.get, f"{url}/plan-structure", params={"revision": revision},
+        ).result(HANG_SECONDS / 2))
+        assert gate.reached.wait(HANG_SECONDS)
+        assert not full.done()
+        planned = structure["window_map"]
+        assert len(planned["steps"]) == SMALL and planned["edges"] and planned["requests"]
+        assert planned["analysis_elements"] and not planned["problems"]
+        gate.opened.set()
+        plan = _answered(full.result(HANG_SECONDS))["window_map"]
+        assert planned["requests"] == plan["requests"]
+
+    schema = StudioPlanStructure.model_json_schema()
+    definitions = schema["$defs"]
+    stated = {name for definition in definitions.values() for name in definition.get("properties", ())}
+    assert not stated & {
+        "status", "status_counts", "reason", "on_run", "can_run", "result", "previous", "light", "attempts",
+        "validity", "receipt", "settled", "rule_metrics",
+    }
+    assert not definitions.keys() & {"JobStatus", "JobReceipt", "ReceiptValidity"}
+
+
+def test_the_collector_returns_to_its_usual_setting_after_overlapping_first_reads():
+    usual = gc.get_threshold()
+    early, page = collect_less_often(), collect_less_often()
+    early.__enter__()
+    page.__enter__()
+    early.__exit__(None, None, None)
+    assert gc.get_threshold()[0] > usual[0]
+    failed = OSError("The Store cannot be read.")
+    with suppress(OSError):
+        page.__exit__(OSError, failed, None)
+    assert gc.get_threshold() == usual

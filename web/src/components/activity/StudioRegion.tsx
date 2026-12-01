@@ -5,6 +5,7 @@ import { isStudioDefect, shownError, shownRenderFailure } from '@/api/shownError
 import { studioName, studioReason, studioRunStatus, type StudioNameId, type StudioRunStatusId } from './studioVocabulary';
 import { Button } from '@/components/ui/Button';
 import { Section } from '@/components/ui/Section';
+import { unreadFill } from '@/components/ui/StatusMark';
 import { StudioName } from '@/help/StudioName';
 
 export interface StudioRegionIssue {
@@ -105,23 +106,24 @@ export function StudioRegion({
 
 /** The loading look of every region: a block of the region's shape, `className` giving its size. */
 export function RegionSkeleton({ className }: { className?: string }) {
-  return <div className={clsx('rounded bg-shell-divider motion-safe:animate-pulse', className)} />;
+  return <div className={clsx('rounded', unreadFill, className)} />;
 }
 
 /** The place of one name while it is read. */
 export function NameLoading() {
-  return <RegionLoading><RegionSkeleton className="h-4 w-24" /></RegionLoading>;
+  return <RegionLoading name><RegionSkeleton className="h-4 w-24" /></RegionLoading>;
 }
 
 const studioRegionSkeleton = <RegionSkeleton className="h-20" />;
 
-function RegionLoading({ children }: { children: ReactNode }) {
+/** A part still to be read: a region, which the step Inspector draws nothing below, or one `name` within a row. */
+function RegionLoading({ name = false, children }: { name?: boolean; children: ReactNode }) {
   const [showSkeleton, setShowSkeleton] = useState(false);
   useEffect(() => {
     const timer = window.setTimeout(() => setShowSkeleton(true), 200);
     return () => window.clearTimeout(timer);
   }, []);
-  return <div aria-busy="true">{showSkeleton ? children : null}</div>;
+  return <div aria-busy="true" data-region-loading={name ? undefined : ''}>{showSkeleton ? children : null}</div>;
 }
 
 function RegionFailure({ issue, retry, recoveryLabel = 'retry' }: {

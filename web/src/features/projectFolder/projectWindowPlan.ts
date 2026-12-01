@@ -4,14 +4,14 @@ import {
   runResultState, type PlanEvaluationRecord, type PlanResultView, type PlanRunView, type PlanStepView, type PlanSweepValueView, type PlanSweepView, type PlanView,
 } from '@/features/pipeline/planView';
 import type {
-  AxisSelectionClause, Project, SelectedAxisValue, StudioProjectWindowMapAxis, StudioProjectWindowMapProblem, StudioProjectWindowMapRow, StudioSavedLightResult,
-  StudioBestRankGroup, StudioBoundBestSubject, StudioProjectWindowMapSubset, StudioSavedEvaluationResult, StudioSavedTrainRuns,
-  SubsetTerms,
+  AxisSelectionClause, Project, SelectedAxisValue, StudioProjectWindowMapAxis, StudioProjectWindowMapProblem, StudioSavedLightResult,
+  StudioBestRankGroup, StudioBoundBestSubject, StudioPlanSubset, StudioSavedEvaluationResult, SubsetTerms,
 } from '@/generated/studioContracts';
 import { labelOf, nameIn, variantNames, type VariantNames } from './memberLabels';
 import { studioLabel } from '@/help/StudioName';
+import type { ShownMapRow, ShownPlan } from './shownPlan';
 
-export type SavedTrainRow = StudioSavedTrainRuns['rows'][number];
+export type SavedTrainRow = ShownPlan['rows'][number];
 
 export function savedRunId({ variant, step, row }: SavedTrainRow['key']) {
   return JSON.stringify([variant, step, row]);
@@ -30,11 +30,11 @@ export function renamedSavedRunId(id: string, to: string) {
 
 /** A step's runs that another step can read, and the step's axes, which name their values. */
 export interface SourceRows {
-  readonly rows: readonly StudioProjectWindowMapRow[];
+  readonly rows: readonly ShownMapRow[];
   readonly axes: readonly StudioProjectWindowMapAxis[];
 }
 
-export function stepSourceRows(saved: StudioSavedTrainRuns, step: string, variant: string): SourceRows {
+export function stepSourceRows(saved: ShownPlan, step: string, variant: string): SourceRows {
   return {
     rows: saved.window_map?.rows.filter(({ key, member_key }) =>
       key.step === step && key.variant === variant && member_key != null) ?? [],
@@ -42,8 +42,8 @@ export function stepSourceRows(saved: StudioSavedTrainRuns, step: string, varian
   };
 }
 
-type SourceCoordinate = StudioProjectWindowMapRow['coordinates'][string] |
-  NonNullable<StudioProjectWindowMapRow['input_axes']>[string];
+type SourceCoordinate = ShownMapRow['coordinates'][string] |
+  NonNullable<ShownMapRow['input_axes']>[string];
 
 /** A picked value as a clause on its axis holds it: by its ID and its name under the axis. */
 function pinValue(axes: readonly StudioProjectWindowMapAxis[], axis: string, coordinate: SourceCoordinate): SelectedAxisValue {
@@ -89,7 +89,7 @@ export function selectedRowTerms({ rows, axes }: SourceRows, picked: ReadonlySet
 }
 
 /** The runs of `rows` a choice of clauses reads: those any clause matches on every axis it names. */
-export function clauseRuns(rows: readonly StudioProjectWindowMapRow[], clauses: readonly AxisSelectionClause[]): ReadonlySet<string> {
+export function clauseRuns(rows: readonly ShownMapRow[], clauses: readonly AxisSelectionClause[]): ReadonlySet<string> {
   return new Set(rows.filter(({ coordinates, input_axes }) => clauses.some((clause) => Object.entries(clause).every(([axis, wanted]) =>
     wanted.some(({ id }) => (input_axes?.[axis] ?? coordinates[axis])?.value_id === id)))).map(({ key }) => savedRunId(key)));
 }
@@ -109,11 +109,11 @@ export function storedClauses(clauses: readonly AxisSelectionClause[]): AxisSele
   return [...stored.keys()].sort(compareIds).map((key) => stored.get(key)!);
 }
 
-export function planVariants(saved: StudioSavedTrainRuns | undefined) {
+export function planVariants(saved: ShownPlan | undefined) {
   return saved?.window_map?.variants.map(({ id }) => id) ?? [...new Set(saved?.rows.map(({ key }) => key.variant))];
 }
 
-export function bestRankGroups(subset: StudioProjectWindowMapSubset | null | undefined): readonly StudioBestRankGroup[] {
+export function bestRankGroups(subset: StudioPlanSubset | null | undefined): readonly StudioBestRankGroup[] {
   if (subset?.rank_groups?.length) return subset.rank_groups;
   return subset?.ranks?.length ? [{ coordinates: {}, ranks: subset.ranks }] : [];
 }
@@ -140,7 +140,7 @@ function evaluationRecord(result: StudioSavedEvaluationResult | null | undefined
   if (!result) return undefined;
   const { trials, replicates, provenance, size_bytes } = result;
   return {
-    trials: trials?.length, replicates: replicates ?? undefined, sizeBytes: size_bytes,
+    trials, replicates: replicates ?? undefined, sizeBytes: size_bytes,
     span: provenance ? { startMs: Date.parse(provenance.started_at), endMs: Date.parse(provenance.ended_at) } : undefined,
   };
 }
@@ -248,7 +248,7 @@ export function drawnAxes(axes: readonly StepAxis[], runs: readonly PlanRunView[
 
 /** The Problems the plan reports at a step's authored sweep axis or anything in it, such as its Set or a value's target. */
 export function axisProblems(
-  map: StudioSavedTrainRuns['window_map'], step: string, axis: string, variant: string | null,
+  map: ShownPlan['window_map'], step: string, axis: string, variant: string | null,
 ): StudioProjectWindowMapProblem[] {
   const at = `sweep.axes.${axis}`;
   return map?.problems.filter((problem) => problem.step === step && (problem.variant === null || problem.variant === variant) &&
@@ -260,7 +260,7 @@ const gatheredModelAxis = 'model';
 
 /** The plan of `project`, whose variants label its members as `names` says, as `saved` plans it for `variant`. */
 export function projectWindowPlan(
-  project: Project, names: VariantNames, saved: StudioSavedTrainRuns | undefined, variant: string | null, checking = noChecks,
+  project: Project, names: VariantNames, saved: ShownPlan | undefined, variant: string | null, checking = noChecks,
 ): PlanView {
   const map = saved?.window_map;
   const elementResults = new Map<string, StudioSavedLightResult[]>();
@@ -316,7 +316,7 @@ export function projectWindowPlan(
     else runsByStep.set(step, [run]);
   }
   function inputMemberGroups(
-    subset: StudioProjectWindowMapSubset,
+    subset: StudioPlanSubset,
     consumer: string,
     producer: string,
   ): NonNullable<PlanStepView['inputs'][number]['subset']>['memberGroups'] {
@@ -412,10 +412,10 @@ export function projectWindowPlan(
         run: rowName(savedRunId(blocking)),
       }) } : undefined,
       change: change && row.status === 'stale' ? change : undefined,
-      state: runResultState(row.status, results, checking), results,
+      state: row.status && runResultState(row.status, results, checking), results,
       openingReason,
       openingErrors: openingErrors.length ? openingErrors : undefined,
-      progress: training?.attempts.at(-1)?.progress ?? undefined,
+      progress: training?.attempts?.at(-1)?.progress ?? undefined,
       collectionProgress: row.collection_progress ?? undefined,
       record: evaluationRecord(evaluation?.result ?? evaluation?.previous),
     });
@@ -432,6 +432,7 @@ export function projectWindowPlan(
       id: input.id, label: input.id, sourceStepId: input.source_step_id,
       subset: input.subset ? {
         ...input.subset,
+        count: input.subset.count ?? undefined,
         terms: subsetTerms(input.subset.terms),
         ranked: !!input.subset.ranks?.length,
         memberGroups: inputMemberGroups(input.subset, id, input.source_step_id),
@@ -470,7 +471,7 @@ export function projectWindowPlan(
           : axis === gatheredModelAxis && modelAxis ? { ...view, kind: 'step' } : { ...view, kind: 'coordinate' };
       }), labelled),
       runs: labelled,
-      statusCounts: resultCounts(projected?.status_counts ?? {}, runs),
+      statusCounts: resultCounts(runs),
       ruleAxes: projected?.axes && Object.fromEntries(projected.axes.map(({ id, values }) =>
         [id, Object.fromEntries(values.map((value) => [value.id, value.rule]))])),
     };
@@ -487,16 +488,14 @@ export function projectWindowPlan(
   };
 }
 
-/** The step's runs by state, of those that count. */
-function resultCounts(counts: Readonly<Record<string, number>>, runs: readonly PlanRunView[]): PlanStepView['statusCounts'] {
-  const folded: Record<string, number> = { ...counts };
-  for (const { status, state } of runs) {
-    if (status === state) continue;
-    folded[status] = (folded[status] ?? 0) - 1;
-    folded[state] = (folded[state] ?? 0) + 1;
+/** The step's runs by state, of those that count; none while any run's results are unread. */
+function resultCounts(runs: readonly PlanRunView[]): PlanStepView['statusCounts'] {
+  const counts: Partial<Record<StudioResultState, number>> = {};
+  for (const { state } of runs) {
+    if (state === undefined) return undefined;
+    if (statusCounted(state)) counts[state] = (counts[state] ?? 0) + 1;
   }
-  return Object.fromEntries(Object.entries(folded).filter(([state, count]) =>
-    count > 0 && statusCounted(state as StudioResultState)));
+  return counts;
 }
 
 /**

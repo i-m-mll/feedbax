@@ -399,7 +399,25 @@ def _read_object(data: bytes, *, nullable: bool = False) -> dict | None:
 
 def decode_request(data: bytes, read_document: Callable[[str], bytes]) -> DecodedRequest:
     """Verify stored bytes and fill pinned values before validating the request."""
-    payload = _read_object(data)
+    kind, spec, inputs = _restore_request(_read_object(data), read_document)
+    encoded = encode_request(spec, inputs)
+    if encoded.data != data:
+        raise ValueError("Stored request object is not minimal or did not round-trip")
+    return DecodedRequest(kind=kind, spec=spec, inputs=inputs, id=encoded.id)
+
+
+def restore_encoded_spec(data: bytes, read_document: Callable[[str], bytes]) -> RequestSpec:
+    """Return the spec that decoding a request gives, for bytes that Plan encoded.
+
+    It differs from the spec that was encoded, for example in a Model's names. Stored bytes need `decode_request`, which
+    also checks that they encode the spec they give.
+    """
+    return _restore_request(strict_json_loads(data), read_document)[1]
+
+
+def _restore_request(
+    payload: dict, read_document: Callable[[str], bytes],
+) -> tuple[RequestKind, RequestSpec, RequestInputs]:
     if payload.keys() != {"schema", "kind", "spec", "inputs"}:
         raise ValueError("Unsupported stored request envelope")
     kind = payload["kind"]
@@ -442,11 +460,7 @@ def decode_request(data: bytes, read_document: Callable[[str], bytes]) -> Decode
         except (AttributeError, KeyError, TypeError) as error:
             raise ValueError("Invalid stored managed model projection") from error
     restored = decode(spec_payload, descriptor.spec_type, fields)
-    spec = descriptor.spec_type.model_validate_json(json.dumps(restored))
-    encoded = encode_request(spec, inputs)
-    if encoded.data != data:
-        raise ValueError("Stored request object is not minimal or did not round-trip")
-    return DecodedRequest(kind=kind, spec=spec, inputs=inputs, id=encoded.id)
+    return kind, descriptor.spec_type.model_validate_json(json.dumps(restored)), inputs
 
 
 def retained_request_inputs(

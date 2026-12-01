@@ -830,12 +830,13 @@ def test_in_place_plan_reuses_both_read_modes_and_checks_external_pins(tmp_path,
     folders = ProjectFolderService(tmp_path / "studio")
     snapshot = folders.open_native_folder(root)[0].snapshot
 
-    calls = []
+    compiles = 0
     original = project_folder.compile_project
 
     @wraps(original)
     def counted(*args, **kwargs):
-        calls.append(kwargs["source_runs"])
+        nonlocal compiles
+        compiles += 1
         return original(*args, **kwargs)
 
     monkeypatch.setattr(project_folder, "compile_project", counted)
@@ -852,11 +853,14 @@ def test_in_place_plan_reuses_both_read_modes_and_checks_external_pins(tmp_path,
         assert not plan.diagnostics
         assert set(plan.selected_definitions) == mode
         assert read(mode) == plan
-        assert calls.count(mode) == 1
+        # The revision has one plan, to which each read adds only the definitions it asks for.
+        assert compiles == 1
     (external.parent / "unread.json").write_text("{}")
     for mode in modes * 2:
-        assert not read(mode).diagnostics
-    assert calls == modes
+        plan = read(mode)
+        assert not plan.diagnostics
+        assert set(plan.selected_definitions) == mode
+    assert compiles == 1
 
     payload["training_config"]["n_batches"] += 1
     external.write_bytes(json.dumps(payload).encode())
@@ -864,12 +868,14 @@ def test_in_place_plan_reuses_both_read_modes_and_checks_external_pins(tmp_path,
         plan = read(mode)
         assert any(problem.code == ResolutionCode.BAD_EXTERNAL_CONTENT for problem in plan.diagnostics)
         assert read(mode) == plan
-    assert calls == modes * 2
+    assert compiles == 2
 
     external.write_bytes(pinned)
     for mode in modes:
-        assert not read(mode).diagnostics
-    assert calls == modes * 3
+        plan = read(mode)
+        assert not plan.diagnostics
+        assert set(plan.selected_definitions) == mode
+    assert compiles == 3
 
 
 def _plan_dependencies(root: Path) -> None:
@@ -949,7 +955,8 @@ def test_incremental_plan_matches_fresh_compilation_and_skips_unchanged_work(tmp
     cold, counts = check(first)
     assert not cold.diagnostics
     assert all(run.admission_problem is None for run in cold.runs)
-    assert counts["compose_step"] == 3 and counts["encode_request"] == 4
+    # The compile composes the three steps and encodes the four runs; first's definition composes fit with its sources.
+    assert counts["compose_step"] == 4 and counts["encode_request"] == 4
     [follow] = [run.key for run in cold.runs if run.key.step == "follow"]
     assert counts["resolve"] >= 4
     warm, counts = check(first)
@@ -958,6 +965,7 @@ def test_incremental_plan_matches_fresh_compilation_and_skips_unchanged_work(tmp
     assert check(first)[0] == cold
 
     selected, counts = check(second)
+    # It resolves its own row from the plan and the fit that first's definition composed.
     assert counts == {"resolve": 1}
     assert selected.requests == cold.requests and set(selected.sources) == {second}
 
@@ -973,7 +981,8 @@ def test_incremental_plan_matches_fresh_compilation_and_skips_unchanged_work(tmp
 
     snapshot = patch(7, path=f"{prefix}/patches/seed/value")
     edited, counts = check(first)
-    # The compile that follows the write composes the two edited steps; the read composes fit again with its sources.
+    # The compile composes the edited fit and follow, which is based on it, and encodes first and the follow that
+    # starts from it; first's definition composes fit with its sources.
     assert counts["encode_request"] == 2 and counts["compose_step"] == 3
     before_ids = {run.key: run.request_id for run in cold.runs}
     assert {run.key for run in edited.runs if run.request_id != before_ids[run.key]} == {first, follow}
@@ -1000,7 +1009,9 @@ def test_incremental_plan_matches_fresh_compilation_and_skips_unchanged_work(tmp
     assert response.json()["result"]["status"] == "applied", response.text
     snapshot = response.json()["result"]["snapshot"]
     document_edit, counts = check(first)
-    assert counts["encode_request"] == 1 and counts["resolve"] == 1
+    # Independent alone reads the document, so its row is resolved and encoded; the new revision's plan has no
+    # definitions, so first's is resolved again.
+    assert counts["encode_request"] == 1 and counts["resolve"] == 2
     assert {
         run.key for run, old in zip(document_edit.runs, inlined.runs, strict=True)
         if run.request_id != old.request_id
@@ -1027,7 +1038,9 @@ def test_incremental_plan_matches_fresh_compilation_and_skips_unchanged_work(tmp
 
     count(project_plan, "source_shape")
     updated_authority, counts = check(first)
-    assert counts["encode_request"] == 5 and counts["compose_step"] == 3
+    # Nothing is reused: the compile composes the three steps and encodes the five runs, and first's definition
+    # composes fit with its sources.
+    assert counts["encode_request"] == 5 and counts["compose_step"] == 4
     assert updated_authority == reordered
 
 

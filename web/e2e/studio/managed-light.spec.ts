@@ -5,7 +5,7 @@ import {
   type StudioProjectWindowMap, type StudioSavedLightResult, type StudioSavedTrainKey, type StudioSavedTrainRuns,
 } from '../../src/generated/studioContracts';
 import { authorEvaluateConditions } from './fixtures/authorEvaluateConditions';
-import { drawnStepLabel, enter, mapStep, runName, shownRunLabel, runProjectFixture, mapCard } from './fixtures/canonicalTrain';
+import { drawnStepLabel, enter, mapStep, runName, shownRunLabel, runProjectFixture, mapCard, stepTrials } from './fixtures/canonicalTrain';
 import { authorAndRecoverTrain } from './fixtures/firstTrainLifecycle';
 import { authorWalkthroughSweep, selectModelComponent, verifyWalkthroughSuccessors, verifyWalkthroughVariant } from './fixtures/managedLightWalkthrough';
 import { activate, chooseOption, chooseStepKind, createdFiles, number, openView, palette, submitOption, tabTo, typeValue } from './fixtures/studioKeyboard';
@@ -165,8 +165,9 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
   expect(new Set(settledEvaluate.map(({ result }) => result?.job_id)).size).toBe(2);
   expect(settledEvaluate.map(({ status }) => status)).toEqual(['succeeded', 'succeeded']);
   const [firstCondition, secondCondition] = settledEvaluate;
-  expect(firstCondition.trials.length).toBeGreaterThan(0);
-  expect(firstCondition.trials).toEqual(secondCondition.trials);
+  const firstTrials = await stepTrials(request, path, initial.revision, firstCondition.key);
+  expect(firstCondition.trials).toBeGreaterThan(0);
+  expect(firstTrials.recorded).toHaveLength(1);
   const producer = await request.get(runPath, { params: { revision: initial.revision } });
   expect(producer.ok(), await producer.text()).toBe(true);
   const training = (await producer.json() as StudioSavedTrainRuns).rows.find(({ key, result }) =>
@@ -578,8 +579,8 @@ test('authors a paired Analyze and shared successors from the primary variant', 
   expect(first.result!.receipt).not.toEqual(second.result!.receipt);
   expect(first.result!.checkpoint_source).toBeTruthy();
   expect(second.result!.checkpoint_source).toEqual(first.result!.checkpoint_source);
-  expect(first.trials.length).toBeGreaterThan(0);
-  expect(second.trials).toEqual(first.trials);
+  expect(first.trials).toBeGreaterThan(0);
+  expect((await stepTrials(request, path, initial.revision, first.key)).recorded).toHaveLength(1);
 
   await pick(variants, 'Comparison');
   await selectPair();

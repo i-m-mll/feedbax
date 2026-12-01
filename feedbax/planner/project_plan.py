@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter, OrderedDict
-from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping, Sequence
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, MutableMapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import cache, cached_property, partial
@@ -195,7 +195,7 @@ from feedbax.planner.trial_names import (
 if TYPE_CHECKING:
     from feedbax.compiler.set_fields import TaskFieldLabels
     from feedbax.contracts.dataset_readers import DatasetInputNames
-    from feedbax.execution.trial_resolution import TrialPair
+    from feedbax.execution.trial_resolution import TrialPair, TrialPairs
     from feedbax.compiler.model_attachment import LoweredEvaluateAttachments
     from feedbax.compiler.set_fields import SetFieldProblem
     from feedbax.tasks.document import TrialSource
@@ -759,7 +759,7 @@ class PlanSourceIndex:
     def _model_field_source(
         self, template: StepTemplate, run: RunKey, row: ExpandedRow, parts: tuple[str, ...],
     ) -> ValueSource | None:
-        definition = self._resolver.project_definition(template.composition, run, row, {})
+        definition = self._resolver.project_definition(run, row, {}, composition=template.composition)
         if definition is None:
             raise ValueError("Cannot resolve the managed Model sources")
         payload, model = self._resolver.lower_producer_model(
@@ -891,11 +891,29 @@ class ProjectPlan:
     """Each variant's project, its row applied; a variant whose row does not apply has none."""
     variant_labels: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
 
-    def detached(self) -> ProjectPlan:
-        """Return this plan with its own copies of the selected payloads, which callers may change."""
-        return replace(self, selected_definitions=MappingProxyType({
+    _definition_reader: Callable[[RunKey], SelectedRunDefinition | None] | None = field(
+        default=None, repr=False, compare=False,
+    )
+    _derived: dict[Hashable, Any] = field(default_factory=dict, repr=False, compare=False)
+
+    def once[T](self, key: Hashable, derive: Callable[[], T]) -> T:
+        """What ``derive`` gives from this compilation's rows, requests and documents, worked out once for ``key``.
+
+        The plan's copies share it, since they differ only in their definitions and diagnostics. Another compilation
+        starts with none. A failure is not kept.
+        """
+        if key not in self._derived:
+            self._derived[key] = derive()
+        return self._derived[key]
+
+    def with_definitions(self, keys: Iterable[RunKey]) -> ProjectPlan:
+        """Return the requested definitions, detaching payloads callers can edit."""
+        read = self._definition_reader
+        if read is None:
+            return self
+        return replace(self, _definition_reader=None, selected_definitions=MappingProxyType({
             key: replace(definition, payload=deepcopy(definition.payload))
-            for key, definition in self.selected_definitions.items()
+            for key in keys if (definition := read(key)) is not None
         }))
 
     def row(self, key: RunKey) -> PlannedRow | None:
@@ -1235,6 +1253,14 @@ class _ModelSource:
         )))
 
 
+@dataclass
+class _DefinitionInputs:
+    row: ExpandedRow
+    bindings: Mapping[str, tuple[PlannedInput, ...]]
+    producer_model: _ModelSource | None = None
+    pinned_model: ModelDocument | None = None
+
+
 @dataclass(frozen=True)
 class _TrainedSource:
     """What a Train run's checkpoint holds, as its plan knows it."""
@@ -1544,6 +1570,13 @@ class _LoweredRow:
     document_inputs: Mapping[str, PlannedInput] = field(default_factory=dict)
     input_objects: Mapping[str, bytes] = field(default_factory=dict)
     evaluation_trials: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class _LoweredAnalyzeRow:
+    row: PlannedAnalyzeRun
+    requests: tuple[EncodedRequest, ...]
+    diagnostics: tuple[ProjectDiagnostic, ...]
 
 
 @dataclass(frozen=True)
@@ -2348,11 +2381,12 @@ class _ExpandedSweep:
 @dataclass
 class _PlanWork:
     compositions: dict[
-        tuple[str, str, bool], _WorkEntry[StepComposition | ProjectDiagnostic]
+        tuple[str, str], _WorkEntry[StepComposition | ProjectDiagnostic]
     ] = field(default_factory=dict)
     sweeps: dict[tuple[str, str], _WorkEntry[_ExpandedSweep]] = field(default_factory=dict)
     rows: dict[RunKey, _WorkEntry[_LoweredRow]] = field(default_factory=dict)
-    definitions: dict[RunKey, _WorkEntry[SelectedRunDefinition | None]] = field(default_factory=dict)
+    analyze_rows: dict[RunKey, _WorkEntry[_LoweredAnalyzeRow]] = field(default_factory=dict)
+    reports: dict[tuple[str, str], _WorkEntry[ReportDocument | tuple[ProjectDiagnostic, ...]]] = field(default_factory=dict)
     inline_origins: OrderedDict[ValueSource, tuple[str, Any]] = field(default_factory=OrderedDict)
     request_documents: RequestDocumentMemo = field(default_factory=RequestDocumentMemo)
     initial_rows: dict[RunKey, _WorkEntry[_InitialEvaluate]] = field(default_factory=dict)
@@ -2451,6 +2485,7 @@ class _Compiler:
         figure_templates: FigureTemplateRegistry | None = None,
         synthesis_methods: SynthesisMethodRegistry | None = None,
         capture_sources: bool = False,
+        retain_definitions: bool = False,
     ):
         self.project = project
         self.regions = readers.stored_regions if readers.stored_regions is not None else StoredRegionRegistries(
@@ -2474,16 +2509,15 @@ class _Compiler:
         if previous is not None:
             self.work.inline_origins.update(previous.inline_origins)
             self.work.request_documents = previous.request_documents.fork()
-            # A compile defines only the runs it is asked about; the others' definitions stay for a later read.
-            self.work.definitions.update(previous.definitions)
-        self.wanted_sources: dict[tuple[str, str], set[str]] = {}
-        for key in source_runs:
-            self.wanted_sources.setdefault((key.variant, key.step), set()).add(key.row)
+        self.wanted_sources = frozenset(source_runs)
+        self.retain_definitions = retain_definitions
+        self.definition_rows: dict[RunKey, _DefinitionInputs] = {}
+        self.definitions: dict[RunKey, SelectedRunDefinition | None] = {}
+        self.definition_templates: dict[tuple[str, str], StepComposition | ProjectDiagnostic] = {}
         self.variants: dict[str, Project] = {}
         self.variant_order: tuple[str, ...] = ()
         self.variant_sources: dict[str, Any] = {}
         self.variant_rows: dict[str, ExpandedRow] = {}
-        self.variant_stamps: dict[str, str] = {}
         self.authored_inputs: dict[str, _AuthoredInputs] = {}
         self.steps: dict[tuple[str, str], PlannedStep] = {}
         self.rows: dict[RunKey, PlannedRow] = {}
@@ -2498,23 +2532,19 @@ class _Compiler:
         self.diagnostics: list[ProjectDiagnostic] = []
         self.subsets: dict[tuple[str, str, str], PlannedSubset] = {}
         self.exception_matches: dict[tuple[str, str], Mapping[str, tuple[str, ...]]] = {}
-        self.selected_definitions: dict[RunKey, SelectedRunDefinition] = {}
         self.model_sources: dict[RunKey, _ModelSource] = {}
         self.terminal_sources: dict[RequestId, TerminalTrainSource] = {}
         self.element_holders: dict[str, ElementHolders] = {}
 
+    @cached_property
+    def trial_pairs(self) -> TrialPairs:
+        """The Models and Tasks this compile has paired. `work` is kept for later compiles, so this is not part of it."""
+        from feedbax.execution.trial_resolution import TrialPairs
+
+        return TrialPairs()
+
     def expand_variants(self, known_sites: Mapping[str, bool] | None = None) -> None:
-        from feedbax.compiler.model_attachment import lower_model_difference_values, resolve_effective_model
-
         components = self.components or _builtin_model_registry()
-
-        def write_model_field(data: JsonValue, patch: SetField) -> JsonValue:
-            model = StoredModelDocument.model_validate(data).lower(components)
-            model = resolve_effective_model(
-                model, components, lower_model_difference_values(model, components, (patch,)),
-                functions=self.functions,
-            )
-            return StoredModelDocument.from_lowered(model, components).model_dump(mode="json", exclude_unset=True)
 
         def integer_site(path: str) -> bool:
             if (target := model_field_target(path)) is not None:
@@ -2578,152 +2608,173 @@ class _Compiler:
             if not row.patches:
                 self.variants[row.id] = self.project
                 continue
-            data = self.project.model_dump(mode="json", by_alias=True, exclude_unset=True)
-            data.pop("sweep", None)
-            data.setdefault("documents", {})
-            data.setdefault("steps", {})
-            track = row.id in self.source_variants or any(variant == row.id for variant, _ in self.wanted_sources)
-            if track and self.previous is not None:
-                self.variant_stamps[row.id] = sha256_bytes(to_json(tuple(row.patches.items())))
-            origins = source_shape(data, None) if track else None
-            path = "sweep"
-            address = None
-            document = None
-            step_name = None
-            try:
-                from feedbax.compiler.model_document import ModelCompilationProblem
+            applied = self.apply_variant(row, track=row.id in self.source_variants)
+            if isinstance(applied, ProjectDiagnostic):
+                self.diagnostics.append(applied)
+            else:
+                self.variants[row.id], self.variant_sources[row.id] = applied
 
-                based_writes: dict[str, list[tuple[str, OverridePatch | SetField]]] = {}
-                for path, write in row.patches.items():
-                    address = None
-                    document = None
-                    step_name = None
-                    patch = sweep_patch(path, write)
-                    if isinstance(patch, SetField):
-                        address = patch.address
-                        target = model_field_target(path)
-                        assert target is not None
-                        step_name, document = target.step, target.document
-                        if document is None:
-                            raise ValueError("A project Model field target names a Model document")
-                        entry = data["documents"].get(document)
-                        if entry is None or entry["schema"] != STORED_MODEL_DOCUMENT_SCHEMA_ID:
-                            raise ValueError("The addressed Model document does not exist")
-                        if "payload" not in entry:
-                            based_writes.setdefault(document, []).append((path, patch))
-                            if origins is not None:
-                                source = ValueSource("variant", row.id, pointer(("sweep", path)), variant=row.id)
-                                origins = place_source(
-                                    origins, ("documents", document, "payload", *patch.address.stored_path()),
-                                    source_shape(patch.value, source),
-                                )
-                            continue
-                        before = entry["payload"]
-                        entry["payload"] = write_model_field(before, patch)
+    def apply_variant(self, row: ExpandedRow, *, track: bool) -> tuple[Project, Any] | ProjectDiagnostic:
+        from feedbax.compiler.model_attachment import lower_model_difference_values, resolve_effective_model
+
+        components = self.components or _builtin_model_registry()
+
+        def write_model_field(data: JsonValue, patch: SetField) -> JsonValue:
+            model = StoredModelDocument.model_validate(data).lower(components)
+            model = resolve_effective_model(
+                model, components, lower_model_difference_values(model, components, (patch,)),
+                functions=self.functions,
+            )
+            return StoredModelDocument.from_lowered(model, components).model_dump(mode="json", exclude_unset=True)
+
+        data = self.project.model_dump(mode="json", by_alias=True, exclude_unset=True)
+        data.pop("sweep", None)
+        data.setdefault("documents", {})
+        data.setdefault("steps", {})
+        origins = source_shape(data, None) if track else None
+        path = "sweep"
+        address = None
+        document = None
+        step_name = None
+        try:
+            from feedbax.compiler.model_document import ModelCompilationProblem
+
+            based_writes: dict[str, list[tuple[str, OverridePatch | SetField]]] = {}
+            for path, write in row.patches.items():
+                address = None
+                document = None
+                step_name = None
+                patch = sweep_patch(path, write)
+                if isinstance(patch, SetField):
+                    address = patch.address
+                    target = model_field_target(path)
+                    assert target is not None
+                    step_name, document = target.step, target.document
+                    if document is None:
+                        raise ValueError("A project Model field target names a Model document")
+                    entry = data["documents"].get(document)
+                    if entry is None or entry["schema"] != STORED_MODEL_DOCUMENT_SCHEMA_ID:
+                        raise ValueError("The addressed Model document does not exist")
+                    if "payload" not in entry:
+                        based_writes.setdefault(document, []).append((path, patch))
                         if origins is not None:
                             source = ValueSource("variant", row.id, pointer(("sweep", path)), variant=row.id)
-                            authored = origins["documents"][document]
-                            authored["payload"] = changed_sources(before, entry["payload"], authored["payload"], source)
+                            origins = place_source(
+                                origins, ("documents", document, "payload", *patch.address.stored_path()),
+                                source_shape(patch.value, source),
+                            )
                         continue
-                    parts = tuple(path.split("."))
-                    if len(parts) < 2 or parts[0] not in {"documents", "steps"}:
-                        raise ValueError("a variant must patch a named document or step")
-                    if parts[0] == "steps" and (
-                        reached := reference_write_target(data["steps"], parts[1:])
-                    ) is not None:
-                        step_name = parts[1]
-                        raise ValueError(
-                            "A variant cannot write through a step's document reference; "
-                            f"write documents.{reached[0]}.payload.{reached[1]}"
-                        )
-                    if len(parts) >= 4 and parts[0] == "documents" and parts[2] == "payload" and (
-                        "base" in data["documents"].get(parts[1], {})
-                    ):
-                        based_writes.setdefault(parts[1], []).append((path, patch))
-                        continue
-                    expression = None
-                    if parts[0] == "steps" and parts[2:] == ("deltas", "-"):
-                        from feedbax.contracts.run_matrix import MatrixCompositionDelta
+                    before = entry["payload"]
+                    entry["payload"] = write_model_field(before, patch)
+                    if origins is not None:
+                        source = ValueSource("variant", row.id, pointer(("sweep", path)), variant=row.id)
+                        authored = origins["documents"][document]
+                        authored["payload"] = changed_sources(before, entry["payload"], authored["payload"], source)
+                    continue
+                parts = tuple(path.split("."))
+                if len(parts) < 2 or parts[0] not in {"documents", "steps"}:
+                    raise ValueError("a variant must patch a named document or step")
+                if parts[0] == "steps" and (
+                    reached := reference_write_target(data["steps"], parts[1:])
+                ) is not None:
+                    step_name = parts[1]
+                    raise ValueError(
+                        "A variant cannot write through a step's document reference; "
+                        f"write documents.{reached[0]}.payload.{reached[1]}"
+                    )
+                if len(parts) >= 4 and parts[0] == "documents" and parts[2] == "payload" and (
+                    "base" in data["documents"].get(parts[1], {})
+                ):
+                    based_writes.setdefault(parts[1], []).append((path, patch))
+                    continue
+                expression = None
+                if parts[0] == "steps" and parts[2:] == ("deltas", "-"):
+                    from feedbax.contracts.run_matrix import MatrixCompositionDelta
 
-                        step_name = parts[1]
-                        step = data["steps"].get(step_name)
-                        if patch.op != "add" or step is None:
-                            raise ValueError("A variant layer can only be appended to an existing step.")
-                        layer = MatrixCompositionDelta.model_validate(patch.value)
-                        if layer.layer_id != "variant":
-                            raise ValueError("An appended variant layer needs layer_id 'variant'.")
-                        deltas = step.get("deltas", [])
-                        if not isinstance(deltas, list):
-                            raise ValueError("A variant layer needs the step's ordered deltas.")
-                        if origins is not None and "deltas" not in step:
-                            origins = place_source(origins, parts[:-1], source_shape([], None))
-                        step["deltas"] = [*deltas, deepcopy(patch.value)]
+                    step_name = parts[1]
+                    step = data["steps"].get(step_name)
+                    if patch.op != "add" or step is None:
+                        raise ValueError("A variant layer can only be appended to an existing step.")
+                    layer = MatrixCompositionDelta.model_validate(patch.value)
+                    if layer.layer_id != "variant":
+                        raise ValueError("An appended variant layer needs layer_id 'variant'.")
+                    deltas = step.get("deltas", [])
+                    if not isinstance(deltas, list):
+                        raise ValueError("A variant layer needs the step's ordered deltas.")
+                    if origins is not None and "deltas" not in step:
+                        origins = place_source(origins, parts[:-1], source_shape([], None))
+                    step["deltas"] = [*deltas, deepcopy(patch.value)]
+                else:
+                    expression = apply_stored_patch_in_place(
+                        data, patch, expression_site=partial(stored_project_expression_site, data),
+                        keyed_collection=partial(stored_project_keyed_collection, data),
+                    )
+                if origins is not None:
+                    source = ValueSource("variant", row.id, pointer(parts), variant=row.id)
+                    origins = patch_source(origins, patch, source_shape(patch.value, source), expression=expression)
+            for document in sorted(based_writes, key=lambda name: len(base_chain(
+                DOCUMENTS.validate_python(data["documents"]), name,
+            ))):
+                path = based_writes[document][0][0]
+                documents = DOCUMENTS.validate_python(data["documents"])
+                base = compose_document(documents.get, documents[document].base.document, regions=self.regions)
+                if isinstance(base, ProjectDiagnostic):
+                    raise ValueError(base.detail)
+                keyed = partial(stored_keyed_collection, base.schema_id)
+                differences = documents[document].differences
+                basis = document_difference_basis(
+                    base.schema_id, base.payload, difference_parent_paths(differences), registries=self.regions,
+                )
+                content = {"documents": {document: {"payload": apply_differences(
+                    basis, differences, keyed_collection=keyed,
+                )}}}
+                for path, patch in based_writes[document]:
+                    if isinstance(patch, SetField):
+                        entry = content["documents"][document]
+                        entry["payload"] = write_model_field(
+                            entry["payload"], patch,
+                        )
                     else:
                         expression = apply_stored_patch_in_place(
-                            data, patch, expression_site=partial(stored_project_expression_site, data),
+                            content, patch, expression_site=partial(stored_project_expression_site, data),
                             keyed_collection=partial(stored_project_keyed_collection, data),
                         )
-                    if origins is not None:
-                        source = ValueSource("variant", row.id, pointer(parts), variant=row.id)
-                        origins = patch_source(origins, patch, source_shape(patch.value, source), expression=expression)
-                for document in sorted(based_writes, key=lambda name: len(base_chain(
-                    DOCUMENTS.validate_python(data["documents"]), name,
-                ))):
-                    path = based_writes[document][0][0]
-                    documents = DOCUMENTS.validate_python(data["documents"])
-                    base = compose_document(documents.get, documents[document].base.document, regions=self.regions)
-                    if isinstance(base, ProjectDiagnostic):
-                        raise ValueError(base.detail)
-                    keyed = partial(stored_keyed_collection, base.schema_id)
-                    differences = documents[document].differences
-                    basis = document_difference_basis(
-                        base.schema_id, base.payload, difference_parent_paths(differences), registries=self.regions,
-                    )
-                    content = {"documents": {document: {"payload": apply_differences(
-                        basis, differences, keyed_collection=keyed,
-                    )}}}
-                    for path, patch in based_writes[document]:
-                        if isinstance(patch, SetField):
-                            entry = content["documents"][document]
-                            entry["payload"] = write_model_field(
-                                entry["payload"], patch,
-                            )
-                        else:
-                            expression = apply_stored_patch_in_place(
-                                content, patch, expression_site=partial(stored_project_expression_site, data),
-                                keyed_collection=partial(stored_project_keyed_collection, data),
-                            )
-                            if origins is not None:
-                                parts = tuple(patch.path.split("."))
-                                source = ValueSource("variant", row.id, pointer(parts), variant=row.id)
-                                shape = source_shape(patch.value, source)
-                                if expression is not None:
-                                    field = expression.field
-                                    if not isinstance(source_at(origins, field), ExpressionSources):
-                                        document_origins = composed_document_sources(self.project, document, origins)
-                                        inherited = source_at(document_origins, field[3:])
-                                        origins = place_source(origins, field, inherited)
-                                    origins = patch_source(origins, patch, shape, expression=expression)
-                                elif patch.op != "remove":
-                                    origins = place_source(origins, parts, shape)
-                    data["documents"][document]["differences"] = {
-                        at: difference.model_dump(mode="json") for at, difference in diff(
-                            basis, content["documents"][document]["payload"], keyed_collection=keyed,
-                        ).items()
-                    }
-                self.variants[row.id] = Project.model_validate(data)
-                self.variant_sources[row.id] = origins
-            except ValueError as error:
-                if isinstance(error, ModelCompilationProblem):
-                    address = error.address
-                self.diagnostics.append(
-                    ProjectDiagnostic(
-                        ResolutionCode.INVALID_SWEEP, path, diagnostic_detail(error), step=step_name, variant=row.id,
-                        document=document, model_address=address,
-                    )
-                )
+                        if origins is not None:
+                            parts = tuple(patch.path.split("."))
+                            source = ValueSource("variant", row.id, pointer(parts), variant=row.id)
+                            shape = source_shape(patch.value, source)
+                            if expression is not None:
+                                field = expression.field
+                                if not isinstance(source_at(origins, field), ExpressionSources):
+                                    document_origins = composed_document_sources(self.project, document, origins)
+                                    inherited = source_at(document_origins, field[3:])
+                                    origins = place_source(origins, field, inherited)
+                                origins = patch_source(origins, patch, shape, expression=expression)
+                            elif patch.op != "remove":
+                                origins = place_source(origins, parts, shape)
+                data["documents"][document]["differences"] = {
+                    at: difference.model_dump(mode="json") for at, difference in diff(
+                        basis, content["documents"][document]["payload"], keyed_collection=keyed,
+                    ).items()
+                }
+            return Project.model_validate(data), origins
+        except ValueError as error:
+            if isinstance(error, ModelCompilationProblem):
+                address = error.address
+            return ProjectDiagnostic(
+                ResolutionCode.INVALID_SWEEP, path, diagnostic_detail(error), step=step_name, variant=row.id,
+                document=document, model_address=address,
+            )
 
     def plan(self) -> ProjectPlan:
+        from feedbax.compiler.model_document import share_model_lowering
+
+        with share_model_lowering():
+            plan = self._plan()
+            self.trial_preparations.clear()
+            return plan if self.retain_definitions else plan.with_definitions(self.wanted_sources)
+
+    def _plan(self) -> ProjectPlan:
         self.expand_variants()
         if self.previous is not None:
             self.authored_inputs.update(
@@ -2753,7 +2804,7 @@ class _Compiler:
             MappingProxyType(self.documents),
             tuple(self.diagnostics),
             MappingProxyType(self.subsets),
-            MappingProxyType(self.selected_definitions),
+            MappingProxyType({}),
             SourceSnapshot(
                 self.project.model_copy(deep=True), self.variant_sites, self.source_sweeps,
                 operations=self.operations, training_methods=self.training_methods, stored_regions=self.regions,
@@ -2764,6 +2815,7 @@ class _Compiler:
                 name: _variant_label(self.variant_rows[name], number)
                 for number, name in enumerate(self.variant_order, 1) if name in self.variant_rows
             }),
+            self.run_definition if self.retain_definitions or self.wanted_sources else None,
         )
 
     def holders(self, variant: str) -> ElementHolders:
@@ -2771,7 +2823,7 @@ class _Compiler:
             project = self.variants[variant]
 
             def elements_of(card: str) -> frozenset[str]:
-                composition = self.compose(variant, card, False)
+                composition = self.compose(variant, card)
                 if isinstance(composition, ProjectDiagnostic):
                     return frozenset()
                 try:
@@ -2826,35 +2878,37 @@ class _Compiler:
             cache.popitem(last=False)
         return entry[1]
 
-    def compose(self, variant: str, name: str, track: bool) -> StepComposition | ProjectDiagnostic:
+    def compose(self, variant: str, name: str) -> StepComposition | ProjectDiagnostic:
         project = self.variants[variant]
 
         def compose(read_document=None, _previous=None):
             template = compose_step(
-                project,
-                name,
-                readers=self.readers,
-                track_sources=track,
-                variant_sources=self.variant_sources.get(variant),
-                read_document=read_document,
-                inline_origin=self.inline_origin,
+                project, name, readers=self.readers, read_document=read_document, inline_origin=self.inline_origin,
             )
             return template if isinstance(template, ProjectDiagnostic) else template.composition
 
         if self.previous is None:
             return compose()
         inputs = self.authored_inputs[variant]
-        other_mode = (variant, name, not track)
-        if (entry := self.previous.compositions.get(other_mode)) is not None:
-            self.work.compositions[other_mode] = entry
         return _work(
-            self.previous.compositions,
-            self.work.compositions,
-            (variant, name, track),
-            (inputs.step_chain(name), self.variant_stamps.get(variant) if track else None),
-            inputs,
-            compose,
+            self.previous.compositions, self.work.compositions, (variant, name), (inputs.step_chain(name),),
+            inputs, compose,
         )
+
+    def definition_template(self, variant: str, step: str) -> StepComposition | ProjectDiagnostic:
+        at = (variant, step)
+        if at not in self.definition_templates:
+            row = self.variant_rows[variant]
+            if row.patches and self.variant_sources.get(variant) is None:
+                applied = self.apply_variant(row, track=True)
+                assert not isinstance(applied, ProjectDiagnostic)
+                _, self.variant_sources[variant] = applied
+            template = compose_step(
+                self.variants[variant], step, readers=self.readers, track_sources=True,
+                variant_sources=self.variant_sources.get(variant), inline_origin=self.inline_origin,
+            )
+            self.definition_templates[at] = template if isinstance(template, ProjectDiagnostic) else template.composition
+        return self.definition_templates[at]
 
     def run_name(self, row: PlannedRow) -> str:
         rows = self.step_rows(row.key.variant, row.key.step)
@@ -3237,53 +3291,27 @@ class _Compiler:
         return replace(resolved, payload=resolved.payload | writes)
 
     def project_definition(
-        self,
-        composition: StepComposition,
-        key: RunKey,
-        row: ExpandedRow,
-        inputs: Mapping[str, tuple[PlannedInput, ...]],
+        self, key: RunKey, row: ExpandedRow, inputs: Mapping[str, tuple[PlannedInput, ...]],
+        *, composition: StepComposition | None = None,
     ) -> SelectedRunDefinition | None:
-        def project(reader=None, _previous=None):
-            resolved = self.resolve_row(composition, key, row, reader, sources=True)
-            if isinstance(resolved, ProjectDiagnostic) or resolved.sources is None:
-                return None
-            sources = {f"/payload{path}": source for path, source in resolved.sources.items()}
-            for at, subset in self.input_subsets(key, composition, inputs):
-                if subset.source is not None:
-                    sources[pointer((*at, "where"))] = subset.source.origin
-            for role, bindings in inputs.items():
-                if len(bindings) == 1 and (source := _upstream_source(bindings[0])) is not None:
-                    sources[pointer(("inputs", role))] = source
-            return SelectedRunDefinition(
-                resolved.payload, MappingProxyType(sources), MappingProxyType(resolved.document_ids), resolved.document_uses,
-                MappingProxyType(resolved.document_pointers),
-                resolved.document_problems,
-                MappingProxyType(resolved.input_documents), task_additions=row.task_additions,
-            )
-
-        if self.previous is None:
-            return project()
-        return _work(
-            self.previous.definitions,
-            self.work.definitions,
-            key,
-            (
-                composition,
-                to_json((
-                    tuple(row.patches.items()),
-                    tuple(row.patch_origins.items()),
-                    tuple(row.patch_authors.items()),
-                    tuple(row.coordinates.items()),
-                    tuple(entry.model_dump(mode="json") for entry in row.task_additions),
-                )),
-                tuple(sorted(inputs.items())),
-                tuple(
-                    subset.source.origin for _, subset in self.input_subsets(key, composition, inputs)
-                    if subset.source is not None
-                ),
-            ),
-            self.authored_inputs[key.variant],
-            project,
+        if composition is None:
+            composition = self.definition_template(key.variant, key.step)
+        if isinstance(composition, ProjectDiagnostic):
+            return None
+        resolved = self.resolve_row(composition, key, row, None, sources=True)
+        if isinstance(resolved, ProjectDiagnostic) or resolved.sources is None:
+            return None
+        sources = {f"/payload{path}": source for path, source in resolved.sources.items()}
+        for at, subset in self.input_subsets(key, composition, inputs):
+            if subset.source is not None:
+                sources[pointer((*at, "where"))] = subset.source.origin
+        for role, bindings in inputs.items():
+            if len(bindings) == 1 and (source := _upstream_source(bindings[0])) is not None:
+                sources[pointer(("inputs", role))] = source
+        return SelectedRunDefinition(
+            resolved.payload, MappingProxyType(sources), MappingProxyType(resolved.document_ids), resolved.document_uses,
+            MappingProxyType(resolved.document_pointers), resolved.document_problems,
+            MappingProxyType(resolved.input_documents), task_additions=row.task_additions,
         )
 
     def input_subsets(
@@ -3350,7 +3378,6 @@ class _Compiler:
         kind: StepKind,
         inputs: Mapping[str, PlannedInput],
         basis: str | None,
-        definition: SelectedRunDefinition | None,
         train_rows: _TrainRows | None = None,
     ) -> _LoweredRow:
         fields = self.variants[key.variant].steps[key.step].set_fields
@@ -3396,27 +3423,17 @@ class _Compiler:
             printed_names = report_printed_names(self.rows.get, inputs)
 
         def lower(reader=None, previous=None):
-            if definition is None:
-                resolved = self.resolve_row(
-                    composition, key, row, reader,
-                    trial_resolution=train_rows.resolution if train_rows is not None else None,
-                )
-                if isinstance(resolved, ProjectDiagnostic):
-                    return _LoweredRow(None, (replace(resolved, variant=key.variant),), resolved=False)
-                payload = resolved.payload
-                document_ids = MappingProxyType(resolved.document_ids)
-                document_uses = resolved.document_uses
-                document_pointers = resolved.document_pointers
-                input_documents = resolved.input_documents
-            else:
-                if reader is not None:
-                    for name, _ in self.work.definitions[key].documents:
-                        reader(name)
-                payload = definition.payload
-                document_ids = definition.document_ids
-                document_uses = definition.document_uses
-                document_pointers = definition.document_pointers
-                input_documents = definition.input_documents
+            resolved = self.resolve_row(
+                composition, key, row, reader,
+                trial_resolution=train_rows.resolution if train_rows is not None else None,
+            )
+            if isinstance(resolved, ProjectDiagnostic):
+                return _LoweredRow(None, (replace(resolved, variant=key.variant),), resolved=False)
+            payload = resolved.payload
+            document_ids = MappingProxyType(resolved.document_ids)
+            document_uses = resolved.document_uses
+            document_pointers = resolved.document_pointers
+            input_documents = resolved.input_documents
             if fields:
                 document_uses = document_uses | frozenset(field.axis.set for field in fields.values())
             authored_model = None
@@ -3647,7 +3664,7 @@ class _Compiler:
             return resolve_trial_execution(
                 complete_model_fields(trial.model, components), trial.task_source, components, functions,
                 python_tasks=self.python_tasks, objective=objective, input_bindings=trial.input_bindings,
-                keyed_root_ports=True, input_driver=input_driver,
+                keyed_root_ports=True, input_driver=input_driver, pairs=self.trial_pairs,
             )
 
         placed = pair(documents, documents.objective if verify_objective else None)
@@ -3945,7 +3962,7 @@ class _Compiler:
     ) -> tuple[_LoweredRow, dict[str, PlannedInput]]:
         from feedbax.compiler.model_document import ModelCompilationProblem, complete_model_fields
         from feedbax.compiler.set_fields import SetFieldProblem
-        from feedbax.execution.trial_resolution import evaluation_conditions, model_compilation_problems, pair_trial_source
+        from feedbax.execution.trial_resolution import evaluation_conditions, model_compilation_problems
         from feedbax.contracts.rollout import CannotRun
         from feedbax.tasks.registry import resolve_python_task_instance
         from feedbax.tasks.document import DocumentTask
@@ -4060,7 +4077,7 @@ class _Compiler:
             payload = payload | {"params": raw}
             settings = authored_rollout_settings(raw)
             runtime_model = complete_model_fields(model, components).with_keyed_root_ports()
-            paired = pair_trial_source(
+            paired = self.trial_pairs.pair(
                 runtime_model, task, components, functions,
                 python_tasks=tasks, input_bindings=settings.input_bindings, keyed_root_ports=True,
                 task_labels=(task_labels := _task_field_labels(authored_task, row.set_variable_labels)),
@@ -4087,7 +4104,7 @@ class _Compiler:
                 if task_origins:
                     variant = _restore_evaluation_task_origins(variant, task_origins)
                 if variant.task != task or variant.graph != source_graph:
-                    paired = pair_trial_source(
+                    paired = self.trial_pairs.pair(
                         runtime_model, variant.task, components, functions,
                         python_tasks=tasks, input_bindings=settings.input_bindings, graph_override=variant.graph,
                         keyed_root_ports=True, task_labels=task_labels,
@@ -4282,7 +4299,7 @@ class _Compiler:
         authored_task: StoredTaskDocument | None, read: Callable[[str], Document | None],
         objective: _EvaluationObjective | None, task_labels: TaskFieldLabels,
     ) -> Payload | ProjectDiagnostic | _EvaluatePayload:
-        from feedbax.execution.trial_resolution import pair_trial_source, resolve_python_task
+        from feedbax.execution.trial_resolution import resolve_python_task
         from feedbax.tasks.document import DocumentTask
         from feedbax.contracts.rollout import CannotRun
         from feedbax.training.evaluation_variant import resolve_evaluation_task, resolve_evaluation_variant
@@ -4317,7 +4334,7 @@ class _Compiler:
             refusals = ()
             paired_task = None
             functions = self.functions or _builtin_expression_registry()
-            pairing = pair_trial_source(
+            pairing = self.trial_pairs.pair(
                 documents.model, variant.task, self.components or _builtin_model_registry(), functions,
                 python_tasks=self.python_tasks, input_bindings=documents.input_bindings | settings.input_bindings,
                 graph_override=variant.graph, task_labels=task_labels,
@@ -4430,7 +4447,7 @@ class _Compiler:
             return producer
         if (source := self.requests.get(reference.request_id)) is None:
             return None
-        producer = request_identity.decode_request(source, self.documents.__getitem__).spec
+        producer = request_identity.restore_encoded_spec(source, self.documents.__getitem__)
         if not isinstance(producer, (DocumentTrainingRequestSpec, SynthesisRequestSpec)):
             return None
         self.evaluation_producers[reference.request_id] = producer
@@ -4573,7 +4590,6 @@ class _Compiler:
         kind = authored.kind
         step = PlannedStep(kind, authored.group, MappingProxyType(deepcopy(authored.inputs)), label=authored.label)
         self.steps[variant, name] = step
-        wanted = self.wanted_sources.get((variant, name), set())
         role = _ROLES.get(kind)
         if role is None and kind not in ("analyze", "report", "synthesize"):
             self.diagnostics.append(
@@ -4586,7 +4602,7 @@ class _Compiler:
                 )
             )
             return ()
-        template = self.compose(variant, name, bool(wanted))
+        template = self.compose(variant, name)
         if isinstance(template, ProjectDiagnostic):
             self.diagnostics.append(replace(template, variant=variant))
             return ()
@@ -4624,8 +4640,8 @@ class _Compiler:
                     axis_keys=MappingProxyType(dict(row.axis_value_ids)), input_axes=MappingProxyType(dict(row.input_axes)),
                     set_entries=MappingProxyType(dict(row.set_entries)),
                 )
-                definition = self.select_definition(template, key, row, {})
-                lowered = self.lower_row(template, key, row, kind, {}, template.row_basis, definition, None)
+                self.remember_definition(key, row, {})
+                lowered = self.lower_row(template, key, row, kind, {}, template.row_basis)
                 if (run := self.record_run(key, lowered, {}, {}, template.requires)) is not None:
                     result.append(run)
             return tuple(result)
@@ -4684,9 +4700,8 @@ class _Compiler:
             return ()
 
         basis = template.row_basis if self.previous is not None else None
-        train_rows = _TrainRows() if kind == "train" and not wanted and len(rows) > 1 else None
+        train_rows = _TrainRows() if kind == "train" and len(rows) > 1 else None
         result = []
-        tracked_template = template if wanted else None
         for row in rows:
             run_key = RunKey(variant, name, row.id)
             key = row.input_keys.get(role.name)
@@ -4721,11 +4736,9 @@ class _Compiler:
                     ))
                     break
                 lowered, inputs = self.lower_initial_evaluate(template, run_key, row)
-                definition = self.select_definition(template, run_key, row, {
-                    name: (binding,) for name, binding in inputs.items()
-                })
-                if definition is not None and lowered.pinned_model is not None:
-                    self.selected_definitions[run_key] = replace(definition, pinned_model=lowered.pinned_model)
+                self.remember_definition(run_key, row, {name: (binding,) for name, binding in inputs.items()})
+                if (definition := self.definition_rows.get(run_key)) is not None:
+                    definition.pinned_model = lowered.pinned_model
                 if (run := self.record_run(run_key, lowered, inputs, {}, template.requires)) is not None:
                     result.append(run)
                 continue
@@ -4781,16 +4794,11 @@ class _Compiler:
                 }))
             inputs = {role.name: chosen} if chosen is not None else {}
             definition_inputs = {role: (binding,) for role, binding in inputs.items()}
-            definition = self.select_definition(template, run_key, row, definition_inputs)
-            lowered = self.lower_row(template, run_key, row, kind, inputs, basis, definition, train_rows)
+            self.remember_definition(run_key, row, definition_inputs)
+            lowered = self.lower_row(template, run_key, row, kind, inputs, basis, train_rows)
             if len(lowered.diagnostics) == 1 and lowered.diagnostics[0].code == ResolutionCode.AUTHORED_GRAPH_VARIATION:
                 (problem,) = lowered.diagnostics
-                sources_available = variant not in self.variant_sources or self.variant_sources[variant] is not None
-                if definition is None and sources_available:
-                    if tracked_template is None:
-                        tracked_template = self.compose(variant, name, track=True)
-                    if isinstance(tracked_template, StepComposition):
-                        definition = self.project_definition(tracked_template, run_key, row, definition_inputs)
+                definition = self.project_definition(run_key, row, definition_inputs)
                 origin = definition.sources.get("/payload" + problem.path) if definition is not None else None
                 if origin is not None:
                     problem = self.locate_authored_problem(problem, origin)
@@ -4892,8 +4900,8 @@ class _Compiler:
         source = self.model_sources.get(producer)
         if binding.waits_on is None and not (source is not None and source.unpaired):
             return False
-        definition = self.select_definition(template, key, row, inputs)
-        resolved = definition if definition is not None else self.resolve_row(template, key, row, None)
+        self.remember_definition(key, row, inputs)
+        resolved = self.resolve_row(template, key, row, None)
         planned = self.rows[key]
         self.rows[key] = BlockedRow(
             planned.key, planned.kind, planned.label, planned.coordinates, MappingProxyType(dict(inputs)), producer,
@@ -4918,26 +4926,35 @@ class _Compiler:
             return replace(problem, authored_file=f"steps/{origin.step}.json", authored_path=origin.path)
         return problem
 
-    def select_definition(
-        self, template: StepComposition, key: RunKey, row: ExpandedRow,
-        inputs: Mapping[str, tuple[PlannedInput, ...]],
-    ) -> SelectedRunDefinition | None:
-        if key.row not in self.wanted_sources.get((key.variant, key.step), ()):
+    def remember_definition(
+        self, key: RunKey, row: ExpandedRow, inputs: Mapping[str, tuple[PlannedInput, ...]],
+    ) -> None:
+        if self.retain_definitions or key in self.wanted_sources:
+            self.definition_rows[key] = _DefinitionInputs(row, dict(inputs))
+
+    def run_definition(self, key: RunKey) -> SelectedRunDefinition | None:
+        if key not in self.definition_rows:
             return None
-        definition = self.project_definition(template, key, row, inputs)
-        if definition is not None:
-            subjects = inputs.get("subject", ())
-            if self.steps[key.variant, key.step].kind == "evaluate" and len(subjects) == 1:
-                (subject,) = subjects
-                producer = subject.producer
-                if producer is None and subject.candidates and "objective" in definition.input_documents:
-                    producer = subject.candidates[0]
-                if producer is not None and (source := self.model_sources.get(producer)) is not None:
-                    definition = replace(definition, subject_model=source.model, subject_task=source.stored_task)
-            self.selected_definitions[key] = (
-                replace(definition, payload=deepcopy(definition.payload))
-                if self.previous is not None else definition
-            )
+        if key not in self.definitions:
+            self.definitions[key] = self._run_definition(key)
+        return self.definitions[key]
+
+    def _run_definition(self, key: RunKey) -> SelectedRunDefinition | None:
+        inputs = self.definition_rows[key]
+        if (definition := self.project_definition(key, inputs.row, inputs.bindings)) is None:
+            return None
+        subjects = inputs.bindings.get("subject", ())
+        if self.steps[key.variant, key.step].kind == "evaluate" and len(subjects) == 1:
+            (subject,) = subjects
+            producer = subject.producer
+            if producer is None and subject.candidates and "objective" in definition.input_documents:
+                producer = subject.candidates[0]
+            if producer is not None and (source := self.model_sources.get(producer)) is not None:
+                definition = replace(definition, subject_model=source.model, subject_task=source.stored_task)
+        if inputs.pinned_model is not None:
+            definition = replace(definition, pinned_model=inputs.pinned_model)
+        if (model := inputs.producer_model) is not None and MODEL_ATTACHMENTS in definition.payload:
+            definition = _producer_model_definition(definition, model, components=self.components)
         return definition
 
     def record_run(
@@ -4971,11 +4988,8 @@ class _Compiler:
             if row.kind == "report" and problem.document is None else problem
             for problem in lowered.diagnostics
         )
-        if lowered.model_source is not None and (definition := self.selected_definitions.get(key)):
-            if MODEL_ATTACHMENTS in definition.payload:
-                self.selected_definitions[key] = _producer_model_definition(
-                    definition, lowered.model_source, components=self.components,
-                )
+        if (definition := self.definition_rows.get(key)) is not None:
+            definition.producer_model = lowered.model_source
         if (encoded := lowered.request) is None:
             self.rows[key] = replace(
                 row, document_ids=lowered.document_ids, document_uses=lowered.document_uses,
@@ -5022,17 +5036,25 @@ class _Compiler:
     ) -> tuple[PlannedRun, ...]:
         document = self.variants[variant].steps[name].base
         document_id = document.document if isinstance(document, DocumentReference) else None
-        try:
-            authored = template.bind(self.variants[variant]).authored_payload()
-            report = ReportDocument.model_validate(authored)
-        except ValidationError as error:
-            self.diagnostics.extend(
-                ProjectDiagnostic(
-                    ResolutionCode.INVALID_PAYLOAD, failure.path("payload"),
-                    failure.message, name, variant=variant, document=document_id,
+        def read_report(read_document=None, _previous=None) -> ReportDocument | tuple[ProjectDiagnostic, ...]:
+            try:
+                authored = template.bind(self.variants[variant], read_document=read_document).authored_payload()
+                return ReportDocument.model_validate(authored)
+            except ValidationError as error:
+                return tuple(
+                    ProjectDiagnostic(
+                        ResolutionCode.INVALID_PAYLOAD, failure.path("payload"),
+                        failure.message, name, variant=variant, document=document_id,
+                    )
+                    for failure in validation_failures(error)
                 )
-                for failure in validation_failures(error)
-            )
+
+        report = read_report() if self.previous is None else _work(
+            self.previous.reports, self.work.reports, (variant, name), (template.row_basis, document_id),
+            self.authored_inputs[variant], read_report,
+        )
+        if isinstance(report, tuple):
+            self.diagnostics.extend(report)
             return ()
         roles = report.product_roles
         table_blocks = {block.table: index for index, block in enumerate(report.blocks) if isinstance(block, ReportTable)}
@@ -5090,10 +5112,8 @@ class _Compiler:
             else:
                 if self.block_row(key, template, row, {role: (binding,) for role, binding in inputs.items()}):
                     continue
-                definition = self.select_definition(
-                    template, key, row, {role: (binding,) for role, binding in inputs.items()},
-                )
-                lowered = self.lower_row(template, key, row, "report", inputs, basis, definition)
+                self.remember_definition(key, row, {role: (binding,) for role, binding in inputs.items()})
+                lowered = self.lower_row(template, key, row, "report", inputs, basis)
                 if unknown_roles:
                     lowered = replace(lowered, request=None)
                 if (run := self.record_run(key, lowered, inputs, {}, template.requires)) is not None:
@@ -5196,8 +5216,8 @@ class _Compiler:
                     problem(f"inputs.{role}", f"Select one member from {candidates}.", row.id)
             if self.block_row(key, template, row, inputs):
                 continue
-            definition = self.select_definition(template, key, row, inputs)
-            resolved = definition if definition is not None else self.resolve_row(template, key, row, None)
+            self.remember_definition(key, row, inputs)
+            resolved = self.resolve_row(template, key, row, None)
             if isinstance(resolved, ProjectDiagnostic):
                 self.diagnostics.append(replace(resolved, variant=variant))
                 continue
@@ -5224,7 +5244,13 @@ class _Compiler:
                     problem(f"inputs.{role}", diagnostic_detail(error), row.id)
                     continue
                 inputs[role] = (binding,)
-            runs.append(self.lower_analyze_row(template, key, inputs, resolved, objective_bound=objective is not None))
+            lowered = self.memoized_analyze_row(template, key, inputs, resolved, objective_bound=objective is not None)
+            self.diagnostics.extend(lowered.diagnostics)
+            for request in lowered.requests:
+                self.requests[request.id] = request.data
+                self.documents.update(request.documents)
+            self.rows[key] = lowered.row
+            runs.append(lowered.row)
         return tuple(runs)
 
     def analyze_model_document(self, model: PlannedInput) -> ModelDocument:
@@ -5243,7 +5269,6 @@ class _Compiler:
     def analyze_pair(self, source: PlannedInput, model: PlannedInput) -> tuple[TrialPair, ModelDocument]:
         """Resolve an Analyze operation's exact Model and Task before authoring its related fields."""
         from feedbax.compiler.model_document import complete_model_fields
-        from feedbax.execution.trial_resolution import pair_trial_source
 
         reference = source.member.reference
         assert isinstance(reference, ContentRef)
@@ -5256,7 +5281,7 @@ class _Compiler:
             bound = model.member.reference
             if isinstance(bound, ProductRef) and (spec := self.evaluation_source_spec(bound)) is not None:
                 input_bindings = spec.trial_documents.product_documents().bindings_for_same_task(task)
-        paired = pair_trial_source(
+        paired = self.trial_pairs.pair(
             complete_model_fields(document, components), task, components,
             self.functions or _builtin_expression_registry(), python_tasks=self.python_tasks,
             input_bindings=input_bindings, keyed_root_ports=True,
@@ -5267,15 +5292,55 @@ class _Compiler:
         assert not isinstance(paired, tuple)
         return paired, document
 
+    def memoized_analyze_row(
+        self, template: StepComposition, key: RunKey, inputs: Mapping[str, tuple[PlannedInput, ...]],
+        resolved: SelectedRunDefinition | ResolvedStep, *, objective_bound: bool,
+    ) -> _LoweredAnalyzeRow:
+        def lower(read_document, _previous=None):
+            return self.lower_analyze_row(
+                template, key, inputs, resolved, read_document, objective_bound=objective_bound,
+            )
+
+        project = self.variants[key.variant]
+        if self.previous is None:
+            return lower(project.documents.get)
+        upstream = []
+        source_facts = []
+        for bindings in inputs.values():
+            for binding in bindings:
+                source_facts.append((binding.selection, binding.best_path, binding.model_document))
+                if binding.producer is None:
+                    continue
+                if (element := binding.element) is not None:
+                    upstream.append(self.rows[element.run].elements[element])
+                else:
+                    producer = cast(PlannedRun, self.rows[binding.producer])
+                    model = self.model_sources.get(binding.producer)
+                    upstream.append((
+                        producer.dataset_port, producer.label,
+                        member_name(project.steps, producer.key.step),
+                        model.evaluation_stamp if model is not None else None,
+                    ))
+        return _work(
+            self.previous.analyze_rows, self.work.analyze_rows, key,
+            (
+                self.rows[key], template.requires, objective_bound, tuple(inputs.items()),
+                tuple(source_facts), tuple(upstream), resolved.payload, resolved.document_ids, resolved.document_pointers,
+                resolved.document_uses, resolved.document_problems, resolved.input_documents,
+            ),
+            self.authored_inputs[key.variant], lower,
+        )
+
     def lower_analyze_row(
         self,
         template: StepComposition,
         key: RunKey,
         inputs: Mapping[str, tuple[PlannedInput, ...]],
         resolved: SelectedRunDefinition | ResolvedStep,
+        read_document: Callable[[str], Document | None],
         *,
         objective_bound: bool,
-    ) -> PlannedAnalyzeRun:
+    ) -> _LoweredAnalyzeRow:
         from feedbax.compiler.model_document import inspect_model_signals, lower_model_document
         from feedbax.compiler.model_ports import ModelRegistryPorts
         from feedbax.compiler.model_signals import model_wire_paths
@@ -5308,10 +5373,9 @@ class _Compiler:
                 labels=_task_variable_labels(paired.task.interface.variables, authored_task),
             )
             members = trials or ("0",)
-            read = self.variants[key.variant].documents.get
             names = trial_coordinate_value_names(
-                authored_task, task_document, read,
-                dimension=dimension, ids=members, parts=trial_name_parts(authored_task, task_document, read),
+                authored_task, task_document, read_document,
+                dimension=dimension, ids=members, parts=trial_name_parts(authored_task, task_document, read_document),
             )
             return {
                 dimension: FieldDescriptor(dims=(dimension,), dtype="text", inline_values=members),
@@ -5323,7 +5387,7 @@ class _Compiler:
             if authored is not None and authored.schema_id == LOADED_MODEL_SCHEMA_ID:
                 reference = LoadedModelDocument.model_validate(authored.payload).model
                 loaded = compose_document(
-                    self.variants[key.variant].documents.get, reference.document, regions=self.regions,
+                    read_document, reference.document, regions=self.regions,
                 )
                 if not isinstance(loaded, ProjectDiagnostic):
                     authored = loaded
@@ -5366,7 +5430,9 @@ class _Compiler:
                     continue
                 if reference.request_id.partition(":")[0] not in {"evaluate", "synthesize"}:
                     continue
-                spec = request_identity.decode_request(self.requests[reference.request_id], self.documents.__getitem__).spec
+                spec = request_identity.restore_encoded_spec(
+                    self.requests[reference.request_id], self.documents.__getitem__,
+                )
                 row = cast(PlannedRun, self.rows[source.producer])
                 if isinstance(spec, SynthesisRequestSpec):
                     assert self.synthesis_methods is not None
@@ -5383,7 +5449,7 @@ class _Compiler:
             resolved.payload,
             resolved.document_ids,
             resolved.document_pointers,
-            self.variants[key.variant].documents,
+            read_document,
             tuple(replace(problem, row=key.row, variant=key.variant) for problem in resolved.document_problems),
             inputs,
             datasets,
@@ -5399,10 +5465,6 @@ class _Compiler:
             model_state_field=state_field,
             model_address_choices=address_choices,
         )
-        self.diagnostics.extend(problems)
-        for request in encoded:
-            self.requests[request.id] = request.data
-            self.documents.update(request.documents)
         original = self.rows[key]
         run = PlannedAnalyzeRun(
             key, original.kind, original.label, original.coordinates,
@@ -5417,8 +5479,7 @@ class _Compiler:
             document_ids=MappingProxyType(dict(resolved.document_ids)),
             document_uses=resolved.document_uses,
         )
-        self.rows[key] = run
-        return run
+        return _LoweredAnalyzeRow(run, tuple(encoded), tuple(problems))
 
     def rank_input(
         self, name: str, template: StepComposition, role: _Role, members: _Members,
@@ -6069,6 +6130,7 @@ def compile_project(
     figure_templates: FigureTemplateRegistry | None = None,
     synthesis_methods: SynthesisMethodRegistry | None = None,
     capture_sources: bool = False,
+    retain_definitions: bool = False,
 ) -> ProjectPlan:
     """Plan static requests and value sources with the supplied declaration registries."""
     if operations is None:
@@ -6084,7 +6146,7 @@ def compile_project(
         return _Compiler(
             project, readers, source_runs, operations=operations, components=components,
             functions=functions, python_tasks=python_tasks, figure_templates=figure_templates, training_methods=training_methods,
-            synthesis_methods=synthesis_methods, capture_sources=capture_sources,
+            synthesis_methods=synthesis_methods, capture_sources=capture_sources, retain_definitions=retain_definitions,
         ).plan()
     authority = compiler_authority(
         components, operations, functions, python_tasks, training_methods, figure_templates, synthesis_methods,
@@ -6097,15 +6159,16 @@ def compile_project(
     compiler = _Compiler(
         project, readers, source_runs, previous, components, functions, operations=operations, python_tasks=python_tasks,
         training_methods=training_methods, figure_templates=figure_templates, synthesis_methods=synthesis_methods,
+        retain_definitions=retain_definitions,
     )
     plan = compiler.plan()
     compiler.work.external_reads = external_reads
-    compiler.work.definitions = {key: entry for key, entry in compiler.work.definitions.items() if key in compiler.rows}
     if authority == compiler_authority(
         components, operations, functions, python_tasks, training_methods, figure_templates, synthesis_methods,
         stored_regions=readers.stored_regions,
     ):
         memo._publish(ticket, authority, compiler.work)
+    compiler.previous = None
     return plan
 
 

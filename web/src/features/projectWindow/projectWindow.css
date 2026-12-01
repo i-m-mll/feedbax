@@ -146,6 +146,11 @@
   overflow-wrap: anywhere;
 }
 
+/* Content that arrives above what is drawn would move it, so nothing is drawn below a loading region. */
+.studio-step-inspector :is([data-region-loading], :has([data-region-loading])) ~ * {
+  display: none;
+}
+
 .studio-definition-field {
   grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
 }

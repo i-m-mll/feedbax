@@ -1,10 +1,15 @@
 """Command lines for Feedbax-owned Python processes."""
 
 import sys
+from pathlib import Path
+
+BYTECODE_DIRECTORY = ".feedbax-bytecode"
 
 
 def python_argv(interpreter: str, *arguments: str) -> list[str]:
-    return [interpreter, "-B", *arguments]
+    cache = Path(interpreter).parent.parent / BYTECODE_DIRECTORY
+    prefix = ("-X", f"pycache_prefix={cache}") if cache.is_dir(follow_symlinks=False) else ()
+    return [interpreter, "-B", *prefix, *arguments]
 
 
 def same_python_argv(*arguments: str) -> list[str]:

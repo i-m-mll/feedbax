@@ -160,10 +160,11 @@ def test_validation_trial_family_projects_and_edits_existing_members(tmp_path):
         assert not view["problems"], view["problems"]
         assert list(view["task"]["validation_trials"]) == ["cohort"]
         assert view["task"]["validation_trials"]["cohort"]["label"] == "Validation block"
-        response = client.get("/api/projects/families/train-runs", params={"revision": body["revision"], "window_map": True})
+        response = client.get("/api/projects/families/step-trials", params={
+            "revision": body["revision"], "variant": "default", "step": "train",
+        })
         assert response.status_code == 200, response.text
-        row = next(row for row in response.json()["window_map"]["rows"] if row["key"] == body["run"])
-        assert {trial["id"]: trial["name"] for trial in row["evaluation_conditions"]} == {
+        assert {trial["id"]: trial["name"] for trial in response.json()["conditions"]} == {
             "cohort-0-small": "Pass 0 · small",
             "cohort-0-big": "Pass 0 · Heavy",
             "cohort-1-small": "Pass 1 · small",

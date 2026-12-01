@@ -22,6 +22,7 @@ from feedbax.contracts.component import PortType
 from feedbax.mechanics.hill_muscles import ActivationDynamics
 from feedbax.mechanics.muscle_law import MuscleStage
 from feedbax.runtime.graph import Component
+from feedbax.runtime.prototypes import zeros_prototype
 from feedbax.contracts.portable import Ports, ConfigBinding, ComponentOptions
 from typing import Annotated
 from pydantic import Field
@@ -35,7 +36,7 @@ def scalar_muscle_output_prototype(
 ) -> dict[str, Any]:
     """Return scalar muscle force and activation prototypes."""
 
-    proto = jnp.zeros(())
+    proto = zeros_prototype(())
     return {"force": proto, "activation": proto}
 
 

@@ -293,8 +293,8 @@ class ComponentRegistry:
         return "." in type_id
 
     def get(self, name: str) -> Optional[DeclaredComponent]:
-        meta = self._component(name)
-        return deepcopy(meta) if meta is not None else None
+        """Read the registered declaration. Its facets are shared with other readers."""
+        return self._component(name)
 
     def parameter_model(self, type_id: str, revision: int | None) -> type[BaseModel] | None:
         """Read the registered parameter model if it owns this declaration revision."""

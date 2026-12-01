@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import PurePosixPath
 from typing import Literal
 
 from pydantic import AwareDatetime, Field, NonNegativeInt, PositiveInt, field_validator, model_validator
@@ -31,8 +30,7 @@ class SourcePath(ReferenceValue):
     @field_validator("path")
     @classmethod
     def _relative_path(cls, value: str) -> str:
-        path = PurePosixPath(value)
-        if path.is_absolute() or ".." in path.parts or not path.parts or path.as_posix() != value:
+        if not {"", ".", ".."}.isdisjoint(value.split("/")):
             raise ValueError("Expected a canonical path relative to the source scope")
         return value
 

@@ -17,6 +17,7 @@ from feedbax.contracts.component import PortType
 from feedbax.contracts.model_values import ModelFacts, ModelValue
 from feedbax.contracts.portable import ComponentOptions, InputPrototypeParameter, Ports, json_value
 from feedbax.runtime.graph import Component
+from feedbax.runtime.prototypes import zeros_prototype
 
 
 class _GainParameter(BaseModel):
@@ -94,7 +95,7 @@ def _gain_output(params: Mapping[str, Any], inputs: Mapping[str, Any]) -> dict[s
     gain = params["gain"]
     parameter = _parameter(gain)
     outputs = _matrix_shape(gain)[-2] if parameter is None else parameter.outputs
-    return {"output": jnp.zeros((outputs,), dtype=resolved["dtype"])}
+    return {"output": zeros_prototype((outputs,), resolved["dtype"])}
 
 
 def _trial_limit(params: Mapping[str, Any]) -> int | None:

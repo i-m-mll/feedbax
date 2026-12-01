@@ -1,4 +1,6 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { UnreadStatusWord } from '@/components/activity/StudioRunStatus';
+import type { ShownPlan } from './shownPlan';
 import { HelpText } from '@/help/HelpText';
 import { declarationHelpId, helpAttributes } from '@/help/studioHelp';
 import { baseChain, baseOf, documentPayload, stepDocument } from './documentPayload';
@@ -26,7 +28,7 @@ import { bindStudioCommand } from '@/features/projectWindow/studioCommands';
 import {
   AnalysisDocumentSchema, type AnalysisDocument, type InputBinding, type JsonPrimitive, type JsonValue, type OperationElement,
   type ParamSchema, type PresentationPosition, type StudioAnalyzeChange, type StudioAnalyzeDeclare, type StudioProjectSnapshot, type StudioProjectWindowMapProblem,
-  type StudioDirectSettingChoices, type StudioSavedTrainKey, type StudioSavedTrainRuns, type SubsetTerms, type TrialMeanSelection,
+  type StudioDirectSettingChoices, type StudioSavedTrainKey, type SubsetTerms, type TrialMeanSelection,
 } from '@/generated/studioContracts';
 import { authoredPointer } from './authoredEdits';
 import { ManagedDocumentCanvas, type CanvasNode, type PortEnd, type Verdict } from './ManagedDocumentCanvas';
@@ -64,7 +66,7 @@ const isTable = (view: View): view is TableView => 'table' in view;
  * The job of the result of each Evaluate run wired into the run `id`, in the order of the Evaluate runs' ids: null where
  * it has no result.
  */
-function evaluateResults(map: StudioSavedTrainRuns['window_map'], id: string | undefined) {
+function evaluateResults(map: ShownPlan['window_map'], id: string | undefined) {
   const wired = new Set(map?.edges.filter(({ to_key }) => savedRunId(to_key) === id).map(({ from_key }) => savedRunId(from_key)));
   return (map?.evaluations ?? []).map(({ key, result }) => ({ run: savedRunId(key), job: result?.job_id ?? null }))
     .filter(({ run }) => wired.has(run)).sort((a, b) => a.run < b.run ? -1 : 1).map(({ job }) => job);
@@ -123,7 +125,7 @@ export function useManagedAnalyze({
   /** The project's steps, whose outputs the step's input roles can be bound to. */
   steps: readonly PlanStepView[];
   key?: StudioSavedTrainKey;
-  projection?: StudioSavedTrainRuns;
+  projection?: ShownPlan;
   wholeStep: boolean;
   focusedView?: string | null;
   reveal?: Reveal;
@@ -449,7 +451,7 @@ export function useManagedAnalyze({
     ...Object.keys(declarations).map((name) => ({ id: name, selectionId: name, name: inputName(name), glyph: <Database />, source: true })),
     ...[...Object.keys(operations).map((name) => [name, <Sigma />] as const),
       ...Object.entries(views).map(([name, view]) => [name, isTable(view) ? <Table2 /> : <ChartLine />] as const)].map(([name, glyph]): CanvasNode => ({
-      id: name, selectionId: name, name: shown(name), glyph, ports: elementPorts(name), problem: problemOf(name), status: planned.get(name)?.status,
+      id: name, selectionId: name, name: shown(name), glyph, ports: elementPorts(name), problem: problemOf(name), status: planned.has(name) ? planned.get(name)!.status ?? null : undefined,
       menu: () => elementCommands(name),
       naming: namingNow?.element === name ? {
         commit: (text) => renameElement(name, text), end: () => setNaming(undefined),
@@ -645,7 +647,7 @@ export function useManagedAnalyze({
       refusal={(role) => roleRefusal(selected, role)} onWire={canEdit ? (role, source) => wire(selected, role, source) : undefined}
       onDeclare={canEdit ? (role, binding) => declare(selected, role, binding) : undefined} />}
     {selectedProblems.map((problem) => <ProblemRow key={problem.path + problem.detail} problem={problem} />)}
-    {shownStatus && <p role="status">{studioRunStatus(shownStatus.status)}
+    {shownStatus && <p role="status">{shownStatus.status ? studioRunStatus(shownStatus.status) : <UnreadStatusWord />}
       {shownStatus.status === 'failed' && shownStatus.reason
         && <span className="block text-shell-muted">{shownStatus.reason}</span>}
     </p>}
@@ -736,7 +738,7 @@ export function useManagedAnalyze({
     return <li key={name} className="flex items-center gap-2">
       <Button pressed={shownFigure === name} data-element={name} onClick={() => selectElement(name)}>{shown(name)}</Button>
       {caption && <span>{caption}</span>}
-      {result && <span>{studioRunStatus(result.status)}</span>}
+      {result && <span>{result.status ? studioRunStatus(result.status) : <UnreadStatusWord />}</span>}
     </li>;
   })}</ul>;
   return {
@@ -756,7 +758,7 @@ export function useManagedAnalyze({
       drawer, inspector: libraryInspector || inspector,
     },
     figures: { body: <>{figureList}
-      {shownTable ? <SavedTableResult key={JSON.stringify([scope, shownFigure])} history={shownPlan || undefined}
+      {shownPlan && !shownPlan.status ? <StudioRegion state={{ kind: 'loading' }} /> : shownTable ? <SavedTableResult key={JSON.stringify([scope, shownFigure])} history={shownPlan || undefined}
         name={shown(shownFigure!)}
         headers={tableHeaders(shownTable.table, catalog?.table_values[shownFigure!], fieldsOf(shownTable))} />
         : shownFigure && shownPlan && <SavedFigureResult key={JSON.stringify([scope, shownFigure])}

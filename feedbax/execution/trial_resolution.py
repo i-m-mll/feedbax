@@ -9,6 +9,8 @@ from dataclasses import dataclass, replace
 
 import jax
 import numpy as np
+from pydantic import BaseModel
+from pydantic_core import to_json
 
 from feedbax.compiler.graph import (
     ExecutableGraph,
@@ -49,7 +51,7 @@ from feedbax.contracts.expression_registry import FunctionRegistry
 from feedbax.objectives.document import ObjectiveDocument, ObjectiveExecutor, ObjectiveUse, compile_objective
 from feedbax.runtime.graph import GraphTraceRequest, InitialOrderError
 from feedbax.execution.trial_execution import TrialExecution, TrialModelOutput
-from feedbax.tasks.document import TaskDocument, TrialSource, bind_task_inputs, compile_task, delay_initial_problems
+from feedbax.tasks.document import DocumentTask, TaskDocument, TrialSource, bind_task_inputs, compile_task, delay_initial_problems
 from feedbax.tasks.registry import (
     PythonTaskRegistry,
     PythonTaskTemplate,
@@ -190,6 +192,7 @@ def _driven_defaults(
             except (TypeError, ValueError, OverflowError):
                 reason = f"{driver.method_label} drives Model input {port.name!r}, whose default does not fit its declared type."
             else:
+                default.flags.writeable = False
                 defaults.append((name, default))
                 continue
         problems.append(Problem(code=ProblemCode.STRUCTURE, path=("method",), reason=reason, model_address=address))
@@ -215,6 +218,7 @@ def pair_trial_source(
     keyed_root_ports: bool = False,
     input_driver: TrainingInputDriver | None = None,
     task_labels: TaskFieldLabels | None = None,
+    constants: dict[tuple, np.ndarray | None] | None = None,
 ) -> TrialPair | tuple[Problem, ...]:
     """The Model and Task paired for execution, or the Problems that refuse them. ``task_sites`` receives the Task's
     field sites, and ``reset_fields`` the Model fields a trial starts from, once the Model resolves."""
@@ -312,7 +316,7 @@ def pair_trial_source(
         outputs = tuple(name for name in scope.names if _task_model_output(scope.leaves[name.id]))
         compiled = compile_task(
             task, functions, model=replace(interface, inputs=(), outputs=outputs), sites=task_sites, link_problems=links,
-            nominal=nominal,
+            nominal=nominal, constants=constants,
         )
     else:
         assert template is not None
@@ -335,6 +339,84 @@ def pair_trial_source(
     ) for issue in interface.signals.problems)
     limits = _trial_step_problems(lowered, components, compiled.n_steps)
     return TrialPair(interface, compiled, lowered, prototypes, bindings, (*links, *problems, *graph_problems, *limits), task, driven_defaults)
+
+
+class TrialPairs:
+    """The Models and Tasks one compile has paired. Each caller receives its own copy of what it could change."""
+
+    def __init__(self) -> None:
+        self._pairs: dict[tuple, TrialPair | tuple[Problem, ...]] = {}
+        self._constants: dict[tuple, np.ndarray | None] = {}
+
+    def pair(
+        self,
+        model: ModelDocument,
+        task: TaskDocument | PythonTaskSelection,
+        components: ComponentRegistry,
+        functions: FunctionRegistry,
+        *,
+        python_tasks: PythonTaskRegistry,
+        input_bindings: Mapping[str, str | None] | None = None,
+        graph_override: GraphSpec | None = None,
+        nominal: bool = False,
+        keyed_root_ports: bool = False,
+        input_driver: TrainingInputDriver | None = None,
+        task_labels: TaskFieldLabels | None = None,
+    ) -> TrialPair | tuple[Problem, ...]:
+        """`pair_trial_source`, once for each distinct input. A Python Task's own code runs each time."""
+
+        def paired() -> TrialPair | tuple[Problem, ...]:
+            return pair_trial_source(
+                model, task, components, functions, python_tasks=python_tasks, input_bindings=input_bindings,
+                graph_override=graph_override, nominal=nominal, keyed_root_ports=keyed_root_ports,
+                input_driver=input_driver, task_labels=task_labels, constants=self._constants,
+            )
+
+        if isinstance(task, PythonTaskSelection):
+            return paired()
+        key = (
+            components, functions, *map(_content, (model, task, graph_override)),
+            to_json((input_bindings or {}, task_labels)), nominal, keyed_root_ports, input_driver,
+        )
+        if (kept := self._pairs.get(key)) is None:
+            pair = paired()
+            self._pairs[key] = _separate(pair)
+            return pair
+        return _separate(kept)
+
+
+def _content(value: BaseModel | None) -> bytes | None:
+    """A document's values and which of them are set. A collection that started as a default can change without being set."""
+    return None if value is None else to_json(
+        [value.model_dump(round_trip=True, exclude_unset=unset) for unset in (False, True)], inf_nan_mode="constants",
+    )
+
+
+def _separate(pair: TrialPair | tuple[Problem, ...]) -> TrialPair | tuple[Problem, ...]:
+    """Copy the documents and collections of a pair that are not frozen or read-only."""
+    if isinstance(pair, tuple):
+        return pair
+    task = pair.task
+    assert isinstance(task, DocumentTask)
+    rows = task.validation_rows
+    return replace(
+        pair,
+        lowered=replace(
+            pair.lowered, graph=pair.lowered.graph.model_copy(deep=True), origins=dict(pair.lowered.origins),
+            task=None if pair.lowered.task is None else pair.lowered.task.model_copy(deep=True),
+        ),
+        prototypes=dict(pair.prototypes),
+        task_source=pair.task_source.model_copy(deep=True),
+        task=replace(
+            task,
+            validation_rows=rows._replace(variables=dict(rows.variables), epoch_steps=dict(rows.epoch_steps)),
+            condition_families=dict(task.condition_families),
+            paired_trial_ids=None if task.paired_trial_ids is None else dict(task.paired_trial_ids),
+            interface=replace(task.interface, set_choices=tuple(
+                (name, choices.model_copy(deep=True)) for name, choices in task.interface.set_choices
+            )),
+        ),
+    )
 
 
 def _trial_step_problems(
@@ -564,10 +646,11 @@ def resolve_trial_execution(
     nominal: bool = False,
     keyed_root_ports: bool = False,
     input_driver: TrainingInputDriver | None = None,
+    pairs: TrialPairs | None = None,
 ) -> ResolvedTrialExecution | tuple[Problem, ...]:
     """Validate the paired Model, Task and Objective before runtime construction."""
     try:
-        pairing = pair_trial_source(
+        pairing = (pair_trial_source if pairs is None else pairs.pair)(
             model, task, components, functions, python_tasks=python_tasks,
             input_bindings=input_bindings, graph_override=graph_override, nominal=nominal,
             keyed_root_ports=keyed_root_ports, input_driver=input_driver,

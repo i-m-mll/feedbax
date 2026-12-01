@@ -2,9 +2,23 @@
 
 from typing import Any, Mapping
 
+import jax
 import jax.numpy as jnp
+import numpy as np
 
 from feedbax.contracts.portable import MissingPrototypeInput
+
+
+def zeros_prototype(shape: Any, dtype: Any = None) -> np.ndarray:
+    """Return the NumPy form of `jnp.zeros(shape, dtype)`, so describing a signal runs nothing on a device."""
+    prototype = np.zeros(shape, dtype=jax.dtypes.canonicalize_dtype(float if dtype is None else dtype))
+    prototype.flags.writeable = False
+    return prototype
+
+
+def stored_prototype(prototype: Any) -> Any:
+    """Return a prototype as a component stores it: its NumPy arrays become JAX arrays."""
+    return jax.tree.map(lambda leaf: jnp.asarray(leaf) if isinstance(leaf, np.ndarray) else leaf, prototype)
 
 
 def array_prototype(params: Mapping[str, Any]) -> Any | None:
@@ -15,7 +29,7 @@ def array_prototype(params: Mapping[str, Any]) -> Any | None:
         isinstance(dim, bool) or not isinstance(dim, int) or dim < 0 for dim in shape
     ):
         raise ValueError("input_shape must be a list of nonnegative integer dimensions")
-    return jnp.zeros(tuple(shape), dtype=params.get("input_dtype"))
+    return zeros_prototype(tuple(shape), params.get("input_dtype"))
 
 
 def prototype_params(proto: Any) -> dict[str, Any]:
@@ -65,7 +79,7 @@ def materialize_array_input(cls, config, **context):
         prototype = array_prototype(values)
     values.pop("input_shape", None)
     values.pop("input_dtype", None)
-    return cls(**values, input_proto=prototype, **context)
+    return cls(**values, input_proto=stored_prototype(prototype), **context)
 
 
 def array_input_configuration(component):

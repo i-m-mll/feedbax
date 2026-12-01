@@ -1,6 +1,6 @@
 import type { PlanStepView, PlanView } from '@/features/pipeline/planView';
+import type { ShownPlan } from './shownPlan';
 import { noViews, type ProjectWindowView, type SlotPin, type ViewOffer } from '@/features/projectWindow/projectWindowState';
-import type { StudioSavedTrainRuns } from '@/generated/studioContracts';
 import { atRest, useSceneGeometry } from '@/components/scene/useSceneGeometry';
 import { modelDocumentId } from './authoredEdits';
 import { evaluateSubject } from './evaluateAuthoring';
@@ -31,7 +31,7 @@ export function stepModelSource(plan: PlanView, step: PlanStepView | undefined) 
 export function usePinnedSubject({ editor, plan, shown, variant, pin, selectedStep, clocked }: {
   editor: ProjectEditController;
   plan: PlanView;
-  shown: StudioSavedTrainRuns | undefined;
+  shown: ShownPlan | undefined;
   variant: string | null;
   pin: SlotPin | undefined;
   selectedStep: string | undefined;

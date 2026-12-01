@@ -28,23 +28,27 @@ FieldIndex = Annotated[int, Field(strict=True, ge=0, le=2**53 - 1)]
 FieldPath = Annotated[tuple[StrictStr | FieldIndex, ...], Field(min_length=1)]
 
 
-class ComponentPortEnd(StrictModel):
+class _AddressRecord(StrictModel):
+    model_config = ConfigDict(frozen=True)
+
+
+class ComponentPortEnd(_AddressRecord):
     owner: Literal["component"]
     component: ModelElementId
     port: ModelElementId
 
 
-class InputBoundaryEnd(StrictModel):
+class InputBoundaryEnd(_AddressRecord):
     owner: Literal["inputs"]
     port: ModelElementId
 
 
-class OutputBoundaryEnd(StrictModel):
+class OutputBoundaryEnd(_AddressRecord):
     owner: Literal["outputs"]
     port: ModelElementId
 
 
-class PhysicalBoundaryEnd(StrictModel):
+class PhysicalBoundaryEnd(_AddressRecord):
     owner: Literal["boundary"]
     port: ModelElementId
 
@@ -62,34 +66,34 @@ PortLocation = Annotated[
 ]
 
 
-class GraphElement(StrictModel):
+class GraphElement(_AddressRecord):
     kind: Literal["graph"]
 
 
-class InputsElement(StrictModel):
+class InputsElement(_AddressRecord):
     kind: Literal["inputs"]
 
 
-class OutputsElement(StrictModel):
+class OutputsElement(_AddressRecord):
     kind: Literal["outputs"]
 
 
-class ComponentElement(StrictModel):
+class ComponentElement(_AddressRecord):
     kind: Literal["component"]
     id: ModelElementId
 
 
-class WireElement(StrictModel):
+class WireElement(_AddressRecord):
     kind: Literal["wire"]
     id: ModelElementId
 
 
-class PhysicalConnectionElement(StrictModel):
+class PhysicalConnectionElement(_AddressRecord):
     kind: Literal["physical_connection"]
     id: ModelElementId
 
 
-class PortElement(StrictModel):
+class PortElement(_AddressRecord):
     kind: Literal["port"]
     end: PortLocation
 
@@ -97,7 +101,7 @@ class PortElement(StrictModel):
 AttachmentOwner = Annotated[WireElement | PortElement, Field(discriminator="kind")]
 
 
-class AttachmentElement(StrictModel):
+class AttachmentElement(_AddressRecord):
     kind: Literal["attachment"]
     parent: AttachmentOwner
     id: ModelElementId
@@ -110,7 +114,7 @@ ModelElement = Annotated[
 ]
 
 
-class FieldElement(StrictModel):
+class FieldElement(_AddressRecord):
     kind: Literal["field"]
     parent: ModelElement
     path: FieldPath
@@ -123,9 +127,7 @@ AddressedElement = Annotated[
 ]
 
 
-class ModelAddress(StrictModel):
-    model_config = ConfigDict(frozen=True)
-
+class ModelAddress(_AddressRecord):
     composites: tuple[ModelElementId, ...]
     element: AddressedElement
 

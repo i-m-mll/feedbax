@@ -1068,7 +1068,7 @@ def _validate_train_edit(definition: _StepFields, field: _Path, patches: _Edit) 
 
 def project_numeric_fields(
     project: Project, step_id: str, registry: TrainingMethodRegistry, functions: FunctionRegistry,
-    body: TrainFieldRequest, selection: TrainSelection, read_plan: _ReadPlan,
+    body: TrainFieldRequest, selection: TrainSelection, read_plan: _ReadPlan | None,
 ) -> TrainFieldResponse:
     """The number fields of a Train or Evaluate step's own definition, each with its sweep, and the files that store
     an edit of one."""

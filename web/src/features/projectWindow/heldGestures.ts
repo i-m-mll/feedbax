@@ -3,6 +3,11 @@ import { useEffect, useLayoutEffect, useReducer, useRef } from 'react';
 /** What a held gesture resolves to when it runs: whether it applies then, and what it does. */
 export interface HeldTarget {
   readonly enabled: boolean;
+  /**
+   * `wait` holds a gesture made on the command, and those made after it, even once the workspace has settled. `never`
+   * drops a gesture made on it.
+   */
+  readonly hold?: 'wait' | 'never';
   perform(): void;
 }
 
@@ -21,10 +26,12 @@ export class HeldGestures<Gesture> {
     this.gestures.push(gesture);
   }
 
-  /** Resolves and runs the first held gesture; false when none is held. */
+  /** Resolves and runs the first held gesture; false when none is held or the first still waits. */
   runNext(resolve: (gesture: Gesture) => HeldTarget | undefined) {
     if (!this.gestures.length) return false;
-    const target = resolve(this.gestures.shift()!);
+    const target = resolve(this.gestures[0]);
+    if (target?.hold === 'wait') return false;
+    this.gestures.shift();
     if (target?.enabled) target.perform();
     return true;
   }
@@ -120,14 +127,15 @@ export function bindGesture(command: object, key: string, target: HeldTarget, vi
 
 /**
  * Invokes a command: at once when nothing is held before it and the workspace is settled or the command only changes
- * the view, else held.
+ * the view, else held, unless its target says otherwise.
  *
  * A command run marks the workspace unsettled until the workspace renders again, so a gesture made before that
  * render waits for the state the command leaves.
  */
 export function invokeGesture(command: { readonly id: string }) {
   const { key, target, view } = bindings.get(command)!;
-  if (gate.held.size || ((!gate.settled || gate.working > 0) && !view)) {
+  if (target.hold === 'never') return;
+  if (gate.held.size || target.hold === 'wait' || ((!gate.settled || gate.working > 0) && !view)) {
     gate.held.hold({
       id: command.id, key, window: gate.window.includes(command), at: bindCount,
       context: contexts.map(({ capture }) => capture()),
@@ -157,7 +165,7 @@ function runNext() {
   return gate.held.runNext((gesture) => {
     const target = resolve(gesture);
     return target && {
-      enabled: target.enabled,
+      ...target,
       perform: () => {
         contexts.forEach(({ restore }, index) => restore(gesture.context[index]));
         run(target);
@@ -239,7 +247,6 @@ export function useHeldGestures(settled: boolean, failed: boolean) {
   }, [failed]);
   useEffect(() => {
     if (!settled || gate.working || !gate.held.size) return;
-    runNext();
-    rerender();
+    if (runNext()) rerender();
   });
 }

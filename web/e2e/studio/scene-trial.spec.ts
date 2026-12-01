@@ -5,7 +5,7 @@ import type {
 } from '../../src/generated/studioContracts';
 import type { TrialReplay } from '../../src/api/jobs';
 import { replayOf } from './fixtures/replay';
-import { fixture, mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
+import { fixture, mapStep, runProjectFixture, seedManagedProject, stepTrials } from './fixtures/canonicalTrain';
 import { sceneTrialBatch } from './fixtures/seeds/sceneTrial';
 import { alignMean, pick, showTrials, trialPicker, trialPopup } from './fixtures/controls';
 import { submittedFor, taskMemberLabels } from './fixtures/stored';
@@ -201,8 +201,7 @@ test('an Evaluate of a two-replicate Train plays in the Scene, and picking repli
   });
   const projectId = await doneEvaluationScene(page, studio.home, 'seed-two-replicates', 'scene-replicates');
   const { revision } = await (await request.get(`/api/projects/${projectId}`)).json() as StudioProjectSnapshot;
-  const plan = await request.get(`/api/projects/${projectId}/train-runs`, { params: { revision, window_map: 'true' } });
-  const recorded = (await plan.json() as StudioSavedTrainRuns).window_map!.evaluations!.find(({ key }) => key.step === 'baseline')!.trials;
+  const [recorded] = (await stepTrials(request, `/api/projects/${projectId}`, revision, { variant: 'default', step: 'baseline' })).recorded;
   expect(recorded.length).toBeGreaterThan(0);
   expect(recorded.every(({ name }) => name)).toBe(true);
   await trialPicker(page).click();

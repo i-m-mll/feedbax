@@ -30,6 +30,7 @@ from feedbax.runtime.graph import Component, GraphNode, TrialStateProblem
 from feedbax.runtime.noise import CompositeNoise, Multiplicative, Normal
 from feedbax.runtime.prototypes import (
     array_prototype,
+    stored_prototype,
     prototype_params,
     stateful_passthrough_output_prototype,
 )
@@ -287,7 +288,7 @@ def _build_channel(params: Mapping[str, Any], *, runtime_type: type[Channel]) ->
         delay=delay,
         noise_func=noise_func,
         add_noise=bool(noise["add_noise"]),
-        input_proto=input_proto,
+        input_proto=stored_prototype(input_proto),
         init_value=params.get("init_value", 0.0),
         noise_model=str(noise["model"]),
         noise_role=None if noise["role"] is None else str(noise["role"]),

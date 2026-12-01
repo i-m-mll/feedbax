@@ -30,11 +30,19 @@ async function run(page: Page, runs: string, step: string) {
   await expect(runsTable(page).getByText('Done', { exact: true }).first()).toBeVisible({ timeout: jobTimeout });
 }
 
-/** Selects the Evaluate step, and the labels the Service's form gives the Retain choice's values. */
-async function openBaseline(page: Page, path: string) {
-  const read = page.waitForResponse((response) => new URL(response.url()).pathname === `${path}/authoring/train/baseline`);
+async function openBaseline(page: Page) {
   await mapStep(page, 'baseline').click();
   await tab(page, 'Runs').click();
+}
+
+/**
+ * Opens the project on the Evaluate step, and gives the labels the Service's form gives the Retain choice's values. The
+ * form is read once, when the step is first shown, which may be as the project opens.
+ */
+async function openProject(page: Page, projectId: string, path: string) {
+  const read = page.waitForResponse((response) => new URL(response.url()).pathname === `${path}/authoring/train/baseline`);
+  await page.goto(`/?project=${encodeURIComponent(projectId)}`);
+  await openBaseline(page);
   const form = await (await read).json() as StudioTrainAuthoring;
   const control = form.fields.find(({ id }) => id === retention)?.control;
   if (control?.kind !== 'choice') throw new Error('The Evaluate form offers no Retain choice.');
@@ -58,9 +66,8 @@ test('an Evaluate retaining outputs replays only what it recorded, stating the u
     const inline = step?.base && 'inline' in step.base ? step.base.inline : undefined;
     return (inline?.params as Record<string, unknown> | undefined)?.retention;
   }
-  await page.goto(`/?project=${encodeURIComponent(projectId)}`);
+  const labels = await openProject(page, projectId, path);
   await run(page, `${path}/train-runs`, 'train');
-  const labels = await openBaseline(page, path);
   await run(page, `${path}/train-runs`, 'baseline');
   await reveal(page, 'Inspector');
   await expect(retain(page)).toHaveText(labels.raw_states);
@@ -71,7 +78,7 @@ test('an Evaluate retaining outputs replays only what it recorded, stating the u
   await expect(runsTable(page).getByText('Done', { exact: true }).first()).toBeVisible();
   expect(await choose(labels.observations)).toBe('observations');
   await page.reload();
-  await openBaseline(page, path);
+  await openBaseline(page);
   await expect(retain(page)).toHaveText(labels.observations);
 
   await run(page, `${path}/train-runs`, 'baseline');

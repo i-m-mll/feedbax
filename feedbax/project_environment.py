@@ -2,22 +2,26 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+from hashlib import sha256
 from importlib import metadata
 import json
 import logging
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
+from feedbax._private_json import read_private_json, write_private_json
 from feedbax.contracts.base import feedbax_version
 from feedbax.contracts.strict_json import strict_json_loads
+from feedbax.host.python import BYTECODE_DIRECTORY, python_argv
 from feedbax.host.source import HostSource, host_source
 from feedbax.plugins.bootstrap import PackageLoadFailure
 from feedbax.plugins.declarations import DistributionSource, declaration_package
@@ -89,18 +93,89 @@ def environment_root(folder: Path) -> Path | None:
     return None
 
 
-def project_environment(folder: Path, *, uv: str | None, feedbax: HostSource) -> ProjectEnvironment | EnvironmentFailure:
-    """Sync the folder's uv project exactly as locked with ``uv`` and find its interpreter; the lock is never rewritten.
+_SYNC_RECORD = ".feedbax-studio-sync.json"
+_BYTECODE_RULE = "checked-hash-v1"
 
-    ``feedbax`` is the Feedbax source the environment must hold: the process asking computes with it, so an
-    environment of another Feedbax is refused rather than used in its place.
-    """
+
+def _uv_inputs(root: Path) -> dict[str, str]:
+    inputs = {"root": str(root)}
+    for directory in (root, *root.parents):
+        for name in ("pyproject.toml", "uv.lock"):
+            path = directory / name
+            try:
+                inputs[str(path)] = sha256(path.read_bytes()).hexdigest()
+            except FileNotFoundError:
+                continue
+        if str(directory / "uv.lock") in inputs:
+            break
+    return inputs
+
+
+def _environment_state(interpreter: Path, package: Path) -> dict:
+    info = interpreter.stat()
+    site = interpreter.parent.parent / "lib"
+    site_packages = sorted(site.glob("python*/site-packages"))
+    return {
+        "interpreter": str(interpreter),
+        "python": [info.st_dev, info.st_ino, info.st_mtime_ns],
+        "package": str(package),
+        "site_packages": {
+            str(directory): [
+                directory.stat().st_mtime_ns,
+                {entry.name: sha256(entry.read_bytes()).hexdigest() for entry in sorted(directory.glob("*.pth"))},
+            ]
+            for directory in site_packages
+        },
+    }
+
+
+def _synced_environment(root: Path, inputs: dict[str, str]) -> tuple[Path, Path, str] | None:
+    configured = Path(os.environ.get("UV_PROJECT_ENVIRONMENT", ".venv"))
+    directories = (root, *root.parents) if not configured.is_absolute() else (root,)
+    for directory in directories:
+        environment = directory / configured
+        try:
+            record = read_private_json(environment / _SYNC_RECORD)
+            if record.get("bytecode") != _BYTECODE_RULE or record["inputs"] != inputs:
+                continue
+            state = record["environment"]
+            interpreter, package = Path(state["interpreter"]), Path(state["package"])
+            bytecode = interpreter.parent.parent / BYTECODE_DIRECTORY
+            if bytecode.is_dir(follow_symlinks=False) and package.is_dir() and state == _environment_state(interpreter, package):
+                return interpreter, package, record["version"]
+        except (OSError, KeyError, TypeError, ValueError):
+            continue
+    return None
+
+
+def _matching_environment(
+    root: Path, interpreter: Path, package: Path, version: str, feedbax: HostSource,
+) -> UvProject | EnvironmentFailure:
+    if host_source(package)["sha256"] != feedbax["sha256"]:
+        return EnvironmentFailure(
+            EnvironmentFault.FEEDBAX_DIFFERS, root,
+            f"The project's environment uses Feedbax {version} at {package}. "
+            f"Studio uses Feedbax {feedbax_version()} at {feedbax['package']}.",
+        )
+    return UvProject(root, interpreter, package)
+
+
+def project_environment(
+    folder: Path, *, uv: str | None, feedbax: HostSource, preparing: Callable[[], None] | None = None,
+) -> ProjectEnvironment | EnvironmentFailure:
+    """Sync the folder's uv project as locked and find its interpreter. Studio reuses a successful sync."""
     folder = folder.resolve()
     root = environment_root(folder)
     if root is None:
         return StudioRuntime()
+    if preparing is not None:
+        inputs = _uv_inputs(root)
+        if synced := _synced_environment(root, inputs):
+            return _matching_environment(root, *synced, feedbax)
     if uv is None:
         return EnvironmentFailure(EnvironmentFault.NO_UV, root, "No `uv` command is on PATH.")
+    if preparing is not None:
+        preparing()
     environment = {key: value for key, value in os.environ.items() if key != "VIRTUAL_ENV"}
     environment.setdefault("HOME", str(Path.home()))
     # Either uv command can download Python. Together they leave time for the probe and the desktop ticket.
@@ -117,36 +192,66 @@ def project_environment(folder: Path, *, uv: str | None, feedbax: HostSource) ->
 
     try:
         checked = run("lock", "--check")
-    except subprocess.TimeoutExpired:
-        return EnvironmentFailure(EnvironmentFault.SYNC_FAILED, root, "uv lock --check did not finish.")
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return EnvironmentFailure(EnvironmentFault.SYNC_FAILED, root, f"Could not check the uv lock: {error}.")
     if checked.returncode:
         return EnvironmentFailure(EnvironmentFault.LOCK_STALE, root, checked.stderr.strip())
     try:
-        synced = run("sync", "--locked", "--output-format", "json")
-    except subprocess.TimeoutExpired:
-        return EnvironmentFailure(EnvironmentFault.SYNC_FAILED, root, "uv sync --locked did not finish.")
+        workspace = run("workspace", "dir")
+        if workspace.returncode:
+            return EnvironmentFailure(EnvironmentFault.SYNC_FAILED, root, workspace.stderr.strip())
+        workspace_path = Path(workspace.stdout.removesuffix("\n"))
+        if not workspace_path.is_absolute():
+            return EnvironmentFailure(EnvironmentFault.SYNC_FAILED, root, "uv did not report a workspace path.")
+        venv = (workspace_path / environment.get("UV_PROJECT_ENVIRONMENT", ".venv")).resolve()
+        bytecode = venv / BYTECODE_DIRECTORY
+        (venv / _SYNC_RECORD).unlink(missing_ok=True)
+        if bytecode.is_symlink():
+            raise OSError(f"Project bytecode path is a symlink: {bytecode}")
+        if bytecode.is_dir():
+            for entry in bytecode.iterdir():
+                if entry.is_dir(follow_symlinks=False):
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink()
+        environment.update(
+            PYTHONPYCACHEPREFIX=str(bytecode), PYC_INVALIDATION_MODE="CHECKED_HASH", PYTHONDONTWRITEBYTECODE="1",
+        )
+        synced = run("sync", "--locked", "--compile-bytecode", "--output-format", "json")
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return EnvironmentFailure(EnvironmentFault.SYNC_FAILED, root, f"Could not sync the uv environment: {error}.")
     if synced.returncode:
         return EnvironmentFailure(EnvironmentFault.SYNC_FAILED, root, synced.stderr.strip())
-    interpreter = Path(json.loads(synced.stdout)["sync"]["environment"]["python"]["path"])
+    try:
+        interpreter = Path(json.loads(synced.stdout)["sync"]["environment"]["python"]["path"])
+    except (KeyError, TypeError, ValueError):
+        return EnvironmentFailure(EnvironmentFault.SYNC_FAILED, root, "uv did not report an interpreter.")
+    try:
+        if interpreter.parent.parent.resolve() != venv:
+            return EnvironmentFailure(EnvironmentFault.SYNC_FAILED, root, "uv used a different project environment.")
+        bytecode.mkdir(exist_ok=True)
+    except OSError as error:
+        return EnvironmentFailure(EnvironmentFault.SYNC_FAILED, root, f"Could not prepare project bytecode: {error}.")
     try:
         probe = subprocess.run(
-            [str(interpreter), "-I", "-B", "-c", _FEEDBAX_PROBE], capture_output=True, text=True, timeout=10,
+            python_argv(str(interpreter), "-I", "-c", _FEEDBAX_PROBE),
+            capture_output=True, text=True, timeout=10,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         return EnvironmentFailure(EnvironmentFault.NO_FEEDBAX, root, f"Could not run {interpreter}: {error}.")
-    located = json.loads(probe.stdout) if probe.returncode == 0 else None
-    if located is None:
+    try:
+        package_path, version = json.loads(probe.stdout) if probe.returncode == 0 else None
+        package = Path(package_path)
+    except (TypeError, ValueError):
         return EnvironmentFailure(
             EnvironmentFault.NO_FEEDBAX, root, f"{interpreter} cannot import feedbax with its web dependencies.",
         )
-    package, version = located
-    if host_source(Path(package))["sha256"] != feedbax["sha256"]:
-        return EnvironmentFailure(
-            EnvironmentFault.FEEDBAX_DIFFERS, root,
-            f"The project's environment uses Feedbax {version} at {package}. "
-            f"Studio uses Feedbax {feedbax_version()} at {feedbax['package']}.",
-        )
-    return UvProject(root, interpreter, Path(package))
+    if preparing is not None and inputs == _uv_inputs(root):
+        write_private_json(interpreter.parent.parent / _SYNC_RECORD, {
+            "inputs": inputs, "environment": _environment_state(interpreter, package), "version": version,
+            "bytecode": _BYTECODE_RULE,
+        })
+    return _matching_environment(root, interpreter, package, version, feedbax)
 
 
 def running_environment() -> Path | None:

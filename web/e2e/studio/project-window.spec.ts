@@ -6,6 +6,7 @@ import { type StudioJobSubmission, type StudioProjectSnapshot, type StudioSavedT
 import {
   captureStudioWindow, chooseSweepValue, enter, fixture, mapStep, seedManagedProject, mapCard } from './fixtures/canonicalTrain';
 import { trialPicker } from './fixtures/controls';
+import { isPlan } from './fixtures/heldRequest';
 import { longReplicateNames, planarAndFlat, refusedException, sceneModels } from './fixtures/seeds/projectWindow';
 import { scanStudio } from './fixtures/studioAccessibility';
 import { tabTo } from './fixtures/studioKeyboard';
@@ -376,7 +377,7 @@ test('a Model field edit waits for the plan of the revision it edits', async ({ 
         url.pathname === path + '/model/fields' && typeof init.body === 'string' && 'edit' in JSON.parse(init.body));
       if (edit) order.push(`edit ${url.pathname.slice(path.length)}`);
       const response = await fetched(input, init);
-      if (url.pathname === path + '/train-runs') order.push('plan');
+      if (url.pathname === path + '/plan-structure') order.push('plan');
       return response;
     };
   }, projectPath);
@@ -393,7 +394,7 @@ test('a Model field edit waits for the plan of the revision it edits', async ({ 
   // The field stays editable, and its edit is sent once that plan has arrived.
   let release!: () => void;
   const held = new Promise<void>((resolve) => { release = resolve; });
-  await page.route((url) => url.pathname === projectPath + '/train-runs', async (route) => { await held; await route.continue(); });
+  await page.route((url) => isPlan(projectPath)(url.pathname), async (route) => { await held; await route.continue(); });
   const [step] = await Promise.all([
     page.waitForResponse((response) => response.request().method() === 'PATCH' && new URL(response.url()).pathname === projectPath),
     enter(batches, '5'),

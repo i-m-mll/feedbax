@@ -12,11 +12,13 @@ import jax
 import jax.numpy as jnp
 from jax.scipy.linalg import expm
 from jaxtyping import Array, PRNGKeyArray, PyTree
+import numpy as np
 
 from feedbax.contracts.component_history import Change, History
 from feedbax.contracts.component import PortType
 from feedbax.contracts.model_values import ModelFacts, StateReset, StateValue, TrialParameter
 from feedbax.runtime.graph import Component
+from feedbax.runtime.prototypes import zeros_prototype
 from feedbax.contracts.portable import Ports, ConfigBinding, ComponentOptions, StateSignal
 from pydantic import Field
 from feedbax.runtime.state import CartesianState
@@ -134,19 +136,20 @@ def linear_state_space_output_prototype(
 ) -> dict[str, Any]:
     """Return LinearStateSpace effector/state prototypes from matrices and slices."""
 
-    a_matrix = jnp.asarray(params["A"], dtype=float)
-    b_matrix = jnp.asarray(params["B"])
+    dtype = jax.dtypes.canonicalize_dtype(float)
+    a_matrix = np.asarray(params["A"], dtype=dtype)
+    b_matrix = np.asarray(params["B"], dtype=dtype)
     state_dim = int(a_matrix.shape[0])
     pos_start, pos_stop = (int(value) for value in params.get("pos_slice", [0, 2]))
     vel_start, vel_stop = (int(value) for value in params.get("vel_slice", [2, 4]))
     force_dim = int(b_matrix.shape[1]) if b_matrix.ndim == 2 else 0
     return {
         "effector": CartesianState(
-            pos=jnp.zeros((pos_stop - pos_start,), dtype=a_matrix.dtype),
-            vel=jnp.zeros((vel_stop - vel_start,), dtype=a_matrix.dtype),
-            force=jnp.zeros((force_dim,), dtype=a_matrix.dtype),
+            pos=zeros_prototype((pos_stop - pos_start,), dtype),
+            vel=zeros_prototype((vel_stop - vel_start,), dtype),
+            force=zeros_prototype((force_dim,), dtype),
         ),
-        "state": jnp.zeros((state_dim,), dtype=a_matrix.dtype),
+        "state": zeros_prototype((state_dim,), dtype),
     }
 
 

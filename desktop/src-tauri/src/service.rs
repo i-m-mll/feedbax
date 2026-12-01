@@ -1,12 +1,14 @@
+use crate::opening::{State, Ticket};
 use block2::RcBlock;
 use objc2_foundation::{NSBundle, NSError, NSString};
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
-use serde::Deserialize;
+use reqwest::blocking::Client;
+use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    io::{BufReader, Read, Write},
     os::fd::{AsRawFd, FromRawFd, RawFd},
     os::unix::fs::MetadataExt,
     os::unix::process::CommandExt,
@@ -14,13 +16,19 @@ use std::{
     process::{self, Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc,
+        mpsc, Mutex, OnceLock,
     },
     thread,
     time::{Duration, Instant},
 };
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+const SERVICE_PROTOCOL: u32 = 1;
+const CONTROL: &str = "http://localhost/_desktop";
+/// Longer than the Service allows a project's packages to be prepared and its backend to answer.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(600);
+const START_TIMEOUT: Duration = Duration::from_secs(20);
 
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 
@@ -273,10 +281,12 @@ impl Release {
         format!("gui/{}/{}", unsafe { libc::getuid() }, self.agent)
     }
 
-    fn activate(&self) -> Result<&'static str> {
+    fn activate(&self, paths: &Paths) -> Result<&'static str> {
         let registered = self.registration_status() == "enabled";
         let status = self.register()?;
-        if registered && status == "enabled" && self.call("health", &[])?["status"] == "unavailable"
+        if registered
+            && status == "enabled"
+            && Control::new(self, paths)?.health()? == Health::Unavailable
         {
             let output = Command::new("/bin/launchctl")
                 .args(["kickstart", &self.agent_label()])
@@ -292,29 +302,6 @@ impl Release {
         Ok(status)
     }
 
-    pub fn connect(&self, ticket_args: &[&str]) -> Result<Value> {
-        let paths = self.paths()?;
-        let Some(_activation) = activation_lock(&paths)? else {
-            return Ok(json!({"status": "installing"}));
-        };
-        if paths.control.join("installation.json").exists() {
-            return Ok(json!({"status": "recovery_required"}));
-        }
-        let health = self.call("health", &[])?;
-        match health["status"].as_str() {
-            Some("ready") => return self.call("ticket", ticket_args),
-            Some("unavailable") => {}
-            _ => return Ok(health),
-        }
-        let status = self.activate()?;
-        if status != "enabled" {
-            return Ok(json!({"status": status}));
-        }
-        let mut wait = vec!["--wait", "20"];
-        wait.extend_from_slice(ticket_args);
-        self.call("ticket", &wait)
-    }
-
     pub fn quit_background(&self) -> Result<Value> {
         let paths = self.paths()?;
         let Some(_activation) = activation_lock(&paths)? else {
@@ -324,11 +311,6 @@ impl Release {
             return Ok(json!({"status": "recovery_required"}));
         }
         self.call("stop", &["--disposition", "checkpoint"])
-    }
-
-    pub fn activity_ticket(&self, paths: &Paths) -> Result<Value> {
-        let _guard = self.activity_activation(paths)?;
-        self.call("ticket", &["--activity"])
     }
 
     pub fn activity_activation(&self, paths: &Paths) -> Result<File> {
@@ -415,6 +397,223 @@ impl Release {
     }
 }
 
+#[derive(Deserialize)]
+struct HealthReply {
+    status: String,
+    release: String,
+    protocol: u32,
+    installed_path: PathBuf,
+}
+
+#[derive(Debug, PartialEq)]
+enum Health {
+    Ready,
+    Stopping,
+    Unavailable,
+    Mismatch,
+}
+
+/// The shell's client of the Service's owner-only socket.
+struct Control {
+    client: Client,
+    release: String,
+    contents: PathBuf,
+}
+
+impl Control {
+    fn new(release: &Release, paths: &Paths) -> Result<Self> {
+        Ok(Self {
+            client: Client::builder()
+                .unix_socket(paths.control.join("service.sock"))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()?,
+            release: paths.release.clone(),
+            contents: release.contents.clone(),
+        })
+    }
+
+    fn health(&self) -> Result<Health> {
+        let request = self
+            .client
+            .get(format!("{CONTROL}/health"))
+            .timeout(Duration::from_secs(1));
+        let Ok(response) = request.send() else {
+            return Ok(Health::Unavailable);
+        };
+        let reply: HealthReply = response.error_for_status()?.json()?;
+        Ok(
+            if reply.release != self.release
+                || reply.protocol != SERVICE_PROTOCOL
+                || reply.installed_path != self.contents
+            {
+                Health::Mismatch
+            } else if reply.status == "ready" {
+                Health::Ready
+            } else {
+                Health::Stopping
+            },
+        )
+    }
+
+    fn await_start(&self) -> Result<Health> {
+        let deadline = Instant::now() + START_TIMEOUT;
+        loop {
+            let health = self.health()?;
+            if health != Health::Unavailable || Instant::now() >= deadline {
+                return Ok(health);
+            }
+            thread::sleep(Duration::from_millis(150));
+        }
+    }
+}
+
+/// Why the Service cannot be asked for a ticket.
+#[derive(Debug)]
+pub enum Unready {
+    RequiresApproval,
+    Mismatch,
+    Installing,
+    RecoveryRequired,
+    Stopping,
+    Unavailable,
+    Failed(String),
+}
+
+impl std::fmt::Display for Unready {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::RequiresApproval => {
+                "Approve Feedbax Studio in System Settings under Login Items, then select Reconnect."
+            }
+            Self::Mismatch => {
+                "A different installed release owns the background service. Use coordinated package replacement."
+            }
+            Self::Installing => {
+                "A package replacement is in progress. Select Reconnect once it finishes."
+            }
+            Self::RecoveryRequired => {
+                "Complete the interrupted Studio installation recovery, then select Reconnect."
+            }
+            Self::Stopping => {
+                "The service is stopping. Select Reconnect once it has stopped."
+            }
+            Self::Unavailable | Self::Failed(_) => {
+                "The Studio service did not become ready. Inspect Service Logs and select Reconnect."
+            }
+        })
+    }
+}
+
+impl std::error::Error for Unready {}
+
+impl From<Box<dyn std::error::Error + Send + Sync>> for Unready {
+    fn from(error: Box<dyn std::error::Error + Send + Sync>) -> Self {
+        Self::Failed(error.to_string())
+    }
+}
+
+/// The installed release, read once for each launch of the app.
+pub struct Installed {
+    release: Release,
+    pub paths: Paths,
+    control: Control,
+}
+
+pub fn installed() -> Result<&'static Installed> {
+    static INSTALLED: OnceLock<Installed> = OnceLock::new();
+    static READING: Mutex<()> = Mutex::new(());
+    let _reading = READING.lock().unwrap();
+    if let Some(installed) = INSTALLED.get() {
+        return Ok(installed);
+    }
+    let release = Release::load()?;
+    let paths = release.paths()?;
+    let installed = Installed::new(release, paths)?;
+    Ok(INSTALLED.get_or_init(|| installed))
+}
+
+impl Installed {
+    fn new(release: Release, paths: Paths) -> Result<Self> {
+        let control = Control::new(&release, &paths)?;
+        Ok(Self {
+            release,
+            paths,
+            control,
+        })
+    }
+
+    /// Reaches the Service of this release, starting it when none is running.
+    pub fn connect(&self) -> std::result::Result<Connected<'_>, Unready> {
+        let activation = activation_lock(&self.paths)?.ok_or(Unready::Installing)?;
+        if self.paths.control.join("installation.json").exists() {
+            return Err(Unready::RecoveryRequired);
+        }
+        let mut health = self.control.health()?;
+        if health == Health::Unavailable {
+            match self.release.activate(&self.paths)? {
+                "enabled" => health = self.control.await_start()?,
+                "requires_approval" => return Err(Unready::RequiresApproval),
+                _ => return Err(Unready::Unavailable),
+            }
+        }
+        match health {
+            Health::Ready => Ok(Connected {
+                control: &self.control,
+                _activation: activation,
+            }),
+            Health::Stopping => Err(Unready::Stopping),
+            Health::Mismatch => Err(Unready::Mismatch),
+            Health::Unavailable => Err(Unready::Unavailable),
+        }
+    }
+
+    /// An Activity ticket from the running Service, which is never started for one.
+    pub fn activity_ticket(&self) -> Result<Ticket> {
+        let activation = self.release.activity_activation(&self.paths)?;
+        match self.control.health()? {
+            Health::Ready => Connected {
+                control: &self.control,
+                _activation: activation,
+            }
+            .page_ticket(&json!({"activity": true})),
+            health => Err(format!("The Studio service is not ready: {health:?}").into()),
+        }
+    }
+}
+
+/// The running Service of this release, which no installation can replace meanwhile.
+pub struct Connected<'a> {
+    control: &'a Control,
+    _activation: File,
+}
+
+impl Connected<'_> {
+    /// The Service's states for one ticket request, each as soon as it is sent.
+    pub fn states<T: DeserializeOwned + Send + 'static>(
+        &self,
+        request: &Value,
+    ) -> Result<impl Iterator<Item = serde_json::Result<State<T>>> + Send + 'static> {
+        let response = self
+            .control
+            .client
+            .post(format!("{CONTROL}/ticket"))
+            .timeout(OPEN_TIMEOUT)
+            .json(request)
+            .send()?
+            .error_for_status()?;
+        Ok(serde_json::Deserializer::from_reader(BufReader::new(response)).into_iter())
+    }
+
+    /// The ticket of a page that belongs to no project, which is ready at once.
+    pub fn page_ticket(&self, request: &Value) -> Result<Ticket> {
+        match self.states(request)?.next() {
+            Some(Ok(State::Ready(ticket))) => Ok(ticket),
+            Some(Ok(State::Refused { fault })) => Err(fault.to_string().into()),
+            answer => Err(format!("The Studio service sent no ticket: {answer:?}").into()),
+        }
+    }
+}
+
 pub fn run_background() -> Result<()> {
     Release::load_background()?.serve()
 }
@@ -422,7 +621,9 @@ pub fn run_background() -> Result<()> {
 fn read_manifest(contents: &Path) -> Result<Manifest> {
     let manifest: Manifest =
         serde_json::from_slice(&fs::read(contents.join("Resources/release.json"))?)?;
-    if manifest.schema != "feedbax.desktop.release.v1" || manifest.service_protocol != 1 {
+    if manifest.schema != "feedbax.desktop.release.v1"
+        || manifest.service_protocol != SERVICE_PROTOCOL
+    {
         return Err("Unsupported Studio release manifest or service protocol".into());
     }
     Ok(manifest)
@@ -547,8 +748,9 @@ pub fn cli(args: &[String]) -> Result<()> {
     let answer = match (action.as_str(), rest.as_slice()) {
         ("attest-machine", []) => return crate::authentication::attest_machine(),
         ("register", []) => {
-            let _lock = mutation_lock(&release.paths()?, descriptor)?;
-            json!({"status": release.activate()?})
+            let paths = release.paths()?;
+            let _lock = mutation_lock(&paths, descriptor)?;
+            json!({"status": release.activate(&paths)?})
         }
         ("unregister", []) => {
             let _lock = mutation_lock(&release.paths()?, descriptor)?;
@@ -576,4 +778,221 @@ pub fn cli(args: &[String]) -> Result<()> {
 pub fn fail(error: impl std::fmt::Display) -> ! {
     eprintln!("{error}");
     process::exit(1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::opening::{follow, Fault, Phase, ProjectTicket, Step};
+    use std::{
+        io::{BufRead, BufReader},
+        os::unix::net::{UnixListener, UnixStream},
+        sync::atomic::AtomicU64,
+    };
+
+    const OPENING: &str = r#"{"state":"opening","project":{"id":"p","title":"Reach"},"folder":{"path":"/projects/reach","identity":[1,2]}}"#;
+    const READY: &str = r#"{"state":"ready","origin":"http://127.0.0.1:41000","generation":"g","ticket":"token","project":{"id":"p","title":"Reach"},"folder":{"path":"/projects/reach","identity":[1,2]},"declaration":"/projects/reach/Reach.feedbax"}"#;
+
+    /// A Service that answers each connection once, sending each ticket state when the test releases it.
+    struct Service {
+        directory: PathBuf,
+        installed: Installed,
+        states: mpsc::Sender<&'static str>,
+    }
+
+    impl Service {
+        fn start() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let directory = std::env::temp_dir().join(format!(
+                "studio-{}-{}",
+                process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&directory).unwrap();
+            let listener = UnixListener::bind(directory.join("service.sock")).unwrap();
+            let (states, released) = mpsc::channel::<&'static str>();
+            let contents = directory.clone();
+            thread::spawn(move || {
+                for stream in listener.incoming() {
+                    answer(stream.unwrap(), &contents, &released);
+                }
+            });
+            // Starting any process from this release fails: its interpreter does not exist.
+            let release = Release {
+                contents: directory.clone(),
+                agent: "org.feedbax.studio.test".into(),
+                python: directory.join("absent"),
+                installer: directory.join("absent"),
+            };
+            let paths = Paths {
+                logs: directory.clone(),
+                control: directory.clone(),
+                projects: directory.clone(),
+                settings: directory.clone(),
+                storage_id: [0; 16],
+                release: "release".into(),
+            };
+            Self {
+                installed: Installed::new(release, paths).unwrap(),
+                directory,
+                states,
+            }
+        }
+
+        fn open(&self, grace: Duration, mut step: impl FnMut(&Step)) -> Vec<Step> {
+            let connected = self.installed.connect().unwrap();
+            let states = connected
+                .states::<ProjectTicket>(&json!({"project_id": "p"}))
+                .unwrap();
+            let mut steps = Vec::new();
+            follow(states, grace, |next| {
+                step(&next);
+                steps.push(next);
+                Ok(true)
+            })
+            .unwrap();
+            steps
+        }
+    }
+
+    impl Drop for Service {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.directory);
+        }
+    }
+
+    fn answer(mut stream: UnixStream, contents: &Path, states: &mpsc::Receiver<&'static str>) {
+        let mut request = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        request.read_line(&mut line).unwrap();
+        let health = line.starts_with("GET /_desktop/health ");
+        assert!(
+            health || line.starts_with("POST /_desktop/ticket "),
+            "{line}"
+        );
+        let mut length = 0;
+        loop {
+            line.clear();
+            request.read_line(&mut line).unwrap();
+            if line == "\r\n" {
+                break;
+            }
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap();
+            }
+        }
+        request.read_exact(&mut vec![0; length]).unwrap();
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        if health {
+            let reply = json!({
+                "status": "ready", "release": "release", "protocol": SERVICE_PROTOCOL,
+                "installed_path": contents,
+            });
+            stream.write_all(reply.to_string().as_bytes()).unwrap();
+            return;
+        }
+        while let Ok(state) = states.recv() {
+            if state.is_empty() || writeln!(stream, "{state}").is_err() {
+                return;
+            }
+        }
+    }
+
+    fn opening() -> crate::opening::Opening {
+        serde_json::from_str(OPENING).unwrap()
+    }
+
+    fn ready() -> ProjectTicket {
+        serde_json::from_str(READY).unwrap()
+    }
+
+    #[test]
+    fn a_slow_open_creates_one_window_before_its_backend_and_navigates_it() {
+        let service = Service::start();
+        service.states.send(OPENING).unwrap();
+        let steps = service.open(Duration::ZERO, |step| match step {
+            Step::Create(..) => service.states.send(r#"{"state":"preparing"}"#).unwrap(),
+            Step::Show(Phase::Preparing) => service.states.send(r#"{"state":"starting"}"#).unwrap(),
+            Step::Show(Phase::Starting) => service.states.send(READY).unwrap(),
+            _ => {}
+        });
+        assert_eq!(
+            steps,
+            [
+                Step::Create(opening(), Phase::Opening),
+                Step::Show(Phase::Preparing),
+                Step::Show(Phase::Starting),
+                Step::Navigate(ready()),
+            ]
+        );
+        assert_eq!(
+            ready().connection.connect_url(),
+            "http://127.0.0.1:41000/_desktop/connect#token"
+        );
+    }
+
+    #[test]
+    fn an_open_that_is_ready_at_once_creates_its_window_on_the_project() {
+        let service = Service::start();
+        for state in [OPENING, r#"{"state":"starting"}"#, READY] {
+            service.states.send(state).unwrap();
+        }
+        assert_eq!(
+            service.open(Duration::from_secs(30), |_| {}),
+            [Step::Open(ready())]
+        );
+    }
+
+    #[test]
+    fn a_refusal_reaches_the_window_of_the_open_it_ends() {
+        let stale = r#"{"state":"refused","fault":"lock_stale"}"#;
+        let problem = Phase::Refused(Fault::LockStale);
+
+        let service = Service::start();
+        service.states.send(OPENING).unwrap();
+        let shown = service.open(Duration::ZERO, |step| {
+            if matches!(step, Step::Create(..)) {
+                service.states.send(stale).unwrap();
+            }
+        });
+        assert_eq!(
+            shown,
+            [Step::Create(opening(), Phase::Opening), Step::Show(problem)]
+        );
+
+        let service = Service::start();
+        service.states.send(OPENING).unwrap();
+        service.states.send(stale).unwrap();
+        assert_eq!(
+            service.open(Duration::from_secs(30), |_| {}),
+            [Step::Create(opening(), problem)]
+        );
+
+        let service = Service::start();
+        service
+            .states
+            .send(r#"{"state":"refused","fault":"not_found"}"#)
+            .unwrap();
+        assert_eq!(
+            service.open(Duration::ZERO, |_| {}),
+            [Step::Refuse(Fault::NotFound)]
+        );
+    }
+
+    #[test]
+    fn a_service_that_stops_during_an_open_leaves_a_problem_on_its_window() {
+        let service = Service::start();
+        service.states.send(OPENING).unwrap();
+        let steps = service.open(Duration::ZERO, |step| {
+            if matches!(step, Step::Create(..)) {
+                service.states.send("").unwrap();
+            }
+        });
+        assert_eq!(
+            steps.last(),
+            Some(&Step::Show(Phase::Refused(Fault::Disconnected)))
+        );
+    }
 }

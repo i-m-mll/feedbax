@@ -8,6 +8,7 @@ import secrets
 import socket
 import time
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 
 from feedbax._private_json import read_private_json, write_private_json
@@ -21,6 +22,24 @@ class _ControlRefused(ValueError):
     def __init__(self, status: int, detail: str) -> None:
         self.status = status
         super().__init__(detail)
+
+
+class TicketFault(StrEnum):
+    LOCK_STALE = "lock_stale"
+    SYNC_FAILED = "sync_failed"
+    NO_FEEDBAX = "no_feedbax"
+    FEEDBAX_DIFFERS = "feedbax_differs"
+    HOST_DIFFERS = "host_differs"
+    NOT_FOUND = "not_found"
+    PROJECT_INVALID = "project_invalid"
+    BACKEND_FAILED = "backend_failed"
+    STOPPING = "stopping"
+
+
+class TicketRefused(ValueError):
+    def __init__(self, fault: TicketFault) -> None:
+        self.fault = fault
+        super().__init__(fault)
 
 
 @dataclass(frozen=True)
@@ -70,6 +89,25 @@ def call_control(path: Path, action: str, *, body: dict | None = None, timeout: 
         connection.close()
 
 
+def call_ticket(path: Path, body: dict, *, timeout: float) -> dict:
+    connection = _LocalConnection(path, timeout=timeout)
+    try:
+        connection.request(
+            "POST", f"{CONTROL_ROUTE}/ticket", body=json.dumps(body),
+            headers={"Content-Type": "application/json"},
+        )
+        with connection.getresponse() as response:
+            for line in response:
+                state = json.loads(line)
+                if state["state"] == "ready":
+                    return state
+                if state["state"] == "refused":
+                    raise TicketRefused(TicketFault(state["fault"]))
+        raise TicketRefused(TicketFault.BACKEND_FAILED)
+    finally:
+        connection.close()
+
+
 def bind_studio(paths: AppPaths, *, environment: Path | None = None) -> socket.socket:
     port_path = paths.control / _PORT
     try:
@@ -99,9 +137,6 @@ def bind_studio(paths: AppPaths, *, environment: Path | None = None) -> socket.s
 
 def connect(
     release: Release, paths: AppPaths, *, seconds: float, action: str, disposition: str,
-    project_folder: str | None = None, project_id: str | None = None, project_file: str | None = None,
-    folder_identity: tuple[int, int] | None = None,
-    activity: bool | None = None,
 ) -> dict:
     deadline = time.monotonic() + seconds
     while True:
@@ -118,23 +153,6 @@ def connect(
             or health["installed_path"] != str(release.contents)
         ):
             return {"status": "release_mismatch", "service": health}
-        if action == "ticket":
-            body = {key: value for key, value in (
-                ("project_folder", project_folder), ("project_id", project_id), ("project_file", project_file),
-                ("folder_identity", folder_identity), ("activity", activity),
-            ) if value is not None}
-            try:
-                result = call(paths, "ticket", body=body, timeout=600 if body and not activity else 5)
-            except _ControlRefused as error:
-                if error.status == 503:
-                    return {"status": "stopping"}
-                if error.status in (404, 422):
-                    return {"status": "project_refused", "detail": str(error)}
-                raise
-            except (FileNotFoundError, ConnectionError, TimeoutError):
-                return {"status": "unavailable"}
-            token = result.pop("ticket")
-            return {**health, **result, "url": f"{result['origin']}{CONTROL_ROUTE}/connect#{token}"}
         if action == "stop":
             return call(paths, "stop", body={"disposition": disposition}, timeout=50)
         return health

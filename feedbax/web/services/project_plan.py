@@ -4,29 +4,31 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from functools import cache, cached_property
+import gc
 from itertools import chain
 from math import isfinite, prod
 import json
 from mimetypes import guess_type
+from threading import Event, Lock
 from types import MappingProxyType
-from typing import NotRequired, TypedDict
+from typing import Any, NotRequired, TypedDict
 from urllib.parse import quote
 
 import numpy as np
 from pydantic import JsonValue
 from pydantic_core import to_json
 
-from feedbax.contracts.base import diagnostic_detail
+from feedbax.contracts.base import StrictModel, diagnostic_detail
 from feedbax.analysis.report_document import PLOTLY_SCRIPT_NAME, REPORT_HTML_NAME, report_content_security_policy
 from feedbax.execution.trial_resolution import evaluation_conditions
 from feedbax.contracts._request_codec import same_typed_value
 from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetDescriptor
 from feedbax.contracts.effective_success import (
-    Success, read_effective_request, read_success_request, success_content_ref,
+    Success, read_effective_request, success_content_ref,
 )
 from feedbax.contracts.expression_values import Expression
 from feedbax.contracts.execution_target import LOCAL_TARGET_ID, SessionTarget, TargetId
@@ -48,7 +50,18 @@ from feedbax.contracts.jobs import (
     JobStatus,
     RunAction,
     StudioBestRankGroup,
+    StudioPlanEdge,
+    StudioPlanElement,
+    StudioPlanElementRequest,
+    StudioPlanEvaluationRow,
+    StudioPlanInput,
+    StudioPlanMap,
+    StudioPlanMapRow,
     StudioPlanRequest,
+    StudioPlanStep,
+    StudioPlanStructure,
+    StudioPlanSubset,
+    StudioPlanTrainRow,
     StudioProjectWindowMap,
     StudioProjectWindowMapAxis,
     StudioProjectWindowMapCoordinate,
@@ -71,6 +84,7 @@ from feedbax.contracts.jobs import (
     StudioSavedEvaluationReplayRequest,
     StudioSavedEvaluationResult,
     StudioSavedEvaluationRow,
+    StudioStepTrials,
     StudioSavedLightHistory,
     StudioSavedLightResult,
     StudioSavedTrainAttempt,
@@ -98,7 +112,8 @@ from feedbax.contracts.studio_subset import (
 )
 from feedbax.contracts.project_io import project_declaration_name
 from feedbax.planner.project_plan import (
-    BlockedRow, ElementKey, PlannedAnalyzeRun, PlannedElement, PlannedInput, PlannedRow, PlannedRun, ProjectPlan, RunKey,
+    BlockedRow, ElementKey, PlannedAnalyzeRun, PlannedElement, PlannedInput, PlannedRow, PlannedRun, PlannedSubset,
+    ProjectPlan, RunKey,
     RunProblem,
     authored_request_change, common_train_metrics, planned_input_groups,
 )
@@ -117,16 +132,18 @@ from feedbax.contracts.run_rule import (
 )
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_refs import (
-    BatchMember, BatchSetMember, BestRank, ConditionalProduct, LastMember, ProductRef, RequestId, UpdateSeriesMember,
-    is_synthesized_model_product,
+    BatchMember, BatchSetMember, BestRank, ConditionalProduct, ContentRef, LastMember, ProductRef, RequestId,
+    UpdateSeriesMember, is_synthesized_model_product,
 )
 from feedbax.contracts.request_specs import (
     DocumentTrainingRequestSpec, EvaluationRequestSpec, RenderRequestSpec, SynthesisRequestSpec,
 )
+from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
 from feedbax.contracts.trial_clock import StudioSavedFigureMeanRequest
 from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.dataset import Dataset
 from feedbax.persistence.dataset import open_stored_dataset
+from feedbax.host import HostError
 from feedbax.host.plan_history import PlanRowRef, PlanSuccess, plan_run_key, settled_results
 from feedbax.host.job_completion import read_stored_training_binding
 from feedbax.host.light_jobs import dataset_member
@@ -134,6 +151,8 @@ from feedbax.jobs import (
     EVALUATION_SUBJECT_REQUIRED,
     JobConflict,
     JobNotFound,
+    StoreReads,
+    host_absent,
     JobService,
     PlanRunAdmission,
     PlanJobAttempt,
@@ -148,7 +167,7 @@ from feedbax.project_folder import SavedProjectPlans
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.store_damage import inspect_without_recording
-from feedbax.persistence.train_metrics import read_final_train_metrics
+from feedbax.result_accounts import ResultView
 from feedbax.persistence.canonical_evaluate import (
     EvaluationResult, decode_evaluation_request, decode_rollout_request, read_evaluation_objective,
 )
@@ -293,7 +312,7 @@ class ProjectPlanRead:
     @classmethod
     def without_history(cls, settled: SettledProjectPlan) -> ProjectPlanRead:
         jobs = PlanJobAttempts(0, {}, host_answered=False)
-        return cls(settled, jobs, {}, _train_history(settled, jobs), {}, (), {})
+        return cls(settled, jobs, {}, _train_history(settled, jobs, ResultView(settled.store_path)), {}, (), {})
 
     def response(
         self, *, include_window_map: bool, variants: tuple[str, ...] | None = None,
@@ -303,11 +322,8 @@ class ProjectPlanRead:
             revision=self.settled.revision,
             host_answered=self.jobs.host_answered,
             rows=[
-                StudioSavedTrainRow(
-                    key=StudioSavedTrainKey.model_validate(run.key, from_attributes=True),
-                    name=run.name,
-                    label=run.label,
-                    request_id=run.request_id,
+                _with_results(
+                    StudioSavedTrainRow, _planned_train(run),
                     attempts=[
                         StudioSavedTrainAttempt.model_validate(attempt, from_attributes=True)
                         for attempt in self.attempts_by_run.get(run.key, ())
@@ -350,319 +366,464 @@ class ProjectPlanRead:
         self, *, variants: tuple[str, ...] | None = None,
         evaluation_tasks: PythonTaskRegistry | None = None,
     ) -> StudioProjectWindowMap:
-        """Project authored steps and compiler facts from the acknowledged Plan."""
+        """Add what the results say to the plan's own map."""
         plan = self.settled.plan
-        document_ids: dict[tuple[str, str], dict[str, str]] = {}
-        document_uses: dict[tuple[str, str], set[str]] = defaultdict(set)
-        for row in plan.rows:
-            if not row.resolved:
-                continue
-            key = row.key.variant, row.key.step
-            document_uses[key].update(row.document_uses - row.followed_documents)
-            shared = document_ids.get(key)
-            document_ids[key] = (
-                dict(row.document_ids)
-                if shared is None
-                else {path: name for path, name in shared.items() if row.document_ids.get(path) == name}
-            )
+        planned = plan_map(self.settled, variants=variants, evaluation_tasks=evaluation_tasks)
         statuses = {item.key: item for row in self.status_rows() for item in row.flattened()}
-        elements = plan.elements.values()
-        conditions: dict[str, list[StudioTrialName] | None] = {}
-
-        def task_conditions(row: PlannedRow) -> list[StudioTrialName] | None:
-            if evaluation_tasks is None:
-                return None
-            if row.trial_names is not None:
-                return _named_trials(tuple(row.trial_names), row.trial_names)
-            task = row.train.task if row.train is not None else None
-            if isinstance(row, PlannedRun) and row.kind == "synthesize":
-                spec = decode_request(plan.requests[row.request_id], plan.documents.__getitem__).spec
-                if isinstance(spec, SynthesisRequestSpec):
-                    task = spec.trial_documents.task_source
-            if task is None:
-                return None
-            identity = to_json(task.model_dump(mode="json")).decode()
-            if identity not in conditions:
-                try:
-                    ids = evaluation_conditions(task, evaluation_tasks)
-                    conditions[identity] = _named_trials(ids, numbered_trial_parts(ids))
-                except ValueError:
-                    # An unresolved Task has no authorable trial domain.
-                    conditions[identity] = None
-            return conditions[identity]
 
         counts: dict[tuple[str, str], Counter[str]] = defaultdict(Counter)
         for key, status in statuses.items():
             if isinstance(key, RunKey) and status.status is not JobStatus.NOT_CHOSEN:
                 counts[key.variant, key.step][status.status.value] += 1
 
+        rule_metrics: dict[tuple[str, str], set[str]] = defaultdict(set)
+        for key, attempts in self.attempts_by_run.items():
+            for attempt in attempts:
+                rule_metrics[key.variant, key.step].update(attempt.metric_names)
+
         check_metric = _final_metric_check(self.settled, self.history)
 
-        def inputs(variant: str, step_id: str) -> Iterator[StudioProjectWindowMapInput]:
-            step = plan.steps[variant, step_id]
-            for role, binding in (step.inputs if step.inputs is not None else step.authored_inputs).items():
-                for input_id, reference in _step_references(role, binding):
-                    subset = plan.subsets.get((variant, step_id, input_id))
-                    members = subset.members if subset is not None else ()
-                    if subset is not None and (conditions := subset.metric_conditions) is not None:
-                        members = _settled_metric_members(members, lambda key: (
-                            check_metric(key, condition.request_id, condition.conditions)
-                            if (condition := conditions.get(key)) is not None else None
-                        ))
-                    axis = next((
-                        (name, item) for name, item in step.sweep.axes.items()
-                        if isinstance(item, CheckpointRuleAxis)
-                    ), None) if step.kind == "evaluate" and role == "subject" and step.sweep else None
-                    yield StudioProjectWindowMapInput(
-                        id=input_id,
-                        source_step_id=reference.step,
-                        checkpoint=(
-                            axis[1].checkpoint_rule if axis is not None
-                            else reference.checkpoint
-                        ),
-                        checkpoint_axis=axis[0] if axis is not None else None,
-                        can_sweep_checkpoint=input_id == "subject" and step.can_sweep_checkpoint,
-                        metric_names=sorted(common_train_metrics(
-                            row for source_variant in (
-                                plan.variant_projects if reference.variants == "all"
-                                else reference.variants or (variant,)
-                            ) for row in step_rows.get((source_variant, reference.step), ())
-                        )),
-                        subset=StudioProjectWindowMapSubset(
-                            terms=subset.terms, count=len(subset.ranks or members), total=subset.candidates,
-                            ranks=list(subset.ranks),
-                            rank_groups=[
-                                StudioBestRankGroup(coordinates=dict(group.coordinates), ranks=list(group.ranks))
-                                for group in subset.rank_groups if group.coordinates
-                            ],
-                            document=subset.document,
-                            members=[
-                                StudioSavedTrainKey.model_validate(member, from_attributes=True) for member in members
-                            ] if evaluation_tasks is not None and step.kind == "evaluate" and role == "subject" else None,
-                        ) if subset is not None else StudioProjectWindowMapSubset(
-                            terms=reference.where, count=0,
-                            total=len(step_rows.get((variant, reference.step), ())), document=None,
-                        ) if isinstance(reference.where, SubsetTerms) else None,
-                    )
+        def subset_of(step: StudioPlanStep, item: StudioPlanInput) -> StudioProjectWindowMapSubset | None:
+            if item.subset is None:
+                return None
+            subset = plan.subsets.get((step.variant, step.step_id, item.id))
+            if subset is None or (conditions := subset.metric_conditions) is None:
+                return _with_results(StudioProjectWindowMapSubset, item.subset)
+            members = _settled_metric_members(subset.members, lambda key: (
+                check_metric(key, condition.request_id, condition.conditions)
+                if (condition := conditions.get(key)) is not None else None
+            ))
+            return _with_results(StudioProjectWindowMapSubset, item.subset, **_subset_members(
+                subset, members,
+                listed=evaluation_tasks is not None and step.kind == "evaluate" and item.id.partition(".")[0] == "subject",
+            ))
 
-        def exceptions(variant: str, step_id: str) -> Iterator[StudioProjectWindowMapException]:
-            at = variant, step_id
-            step = plan.steps[at]
-            sweep = step.sweep
-            if sweep is None and (project := plan.variant_projects.get(variant)) is not None:
-                sweep = project.steps[step_id].sweep
-            if sweep is not None:
-                matches = plan.exception_matches.get(at, {})
-                for name, rule in sweep.exceptions.items():
-                    if rule is None:
-                        continue
-                    field_labels = {}
-                    for path, patch in rule.patches.items():
-                        if patch is None:
-                            continue
-                        if label := step.exception_field_labels.get(path):
-                            field_labels[path] = label
-                        elif (target := model_field_target(path)) is not None and isinstance(
-                            target.address.element, FieldElement,
-                        ):
-                            field = str(target.address.element.path[-1]).replace("_", " ")
-                            field_labels[path] = field[:1].upper() + field[1:]
-                    yield StudioProjectWindowMapException(
-                        id=name, count=len(matches.get(name, ())), rule=rule, field_labels=field_labels,
+        def row_results(row: StudioPlanMapRow) -> StudioProjectWindowMapRow:
+            key = RunKey(row.key.variant, row.key.step, row.key.row)
+            status, light, opening = statuses[key], self.light.get(key), self.openings.get(key)
+            return _with_results(
+                StudioProjectWindowMapRow, row,
+                status=status.status, on_run=status.on_run, reason=status.reason,
+                live_target=self.live_target(key, status),
+                opening_step=opening.opening_step if opening is not None else None,
+                collection_progress=next((
+                    attempt.collection_progress for attempt in reversed(self.attempts_by_run.get(key, ()))
+                    if attempt.status == JobStatus.COLLECTING
+                ), None),
+                light=StudioSavedLightHistory(result=light.result, previous=light.previous, changed=light.changed)
+                if light is not None else None,
+            )
+
+        def element_results(
+            planned: StudioPlanElement, requests: Sequence[PlannedElement],
+        ) -> StudioProjectWindowMapElement:
+            status = statuses[ElementKey(requests[0].key.run, planned.name)]
+            return _with_results(
+                StudioProjectWindowMapElement, planned, status=status.status, reason=status.reason,
+                requests=[
+                    _with_results(
+                        StudioProjectWindowMapRequest, request,
+                        status=statuses[element.key].status, reason=statuses[element.key].reason,
+                        **({"result": light.result, "previous": light.previous, "changed": light.changed}
+                           if (light := self.light.get(element.key)) is not None else {}),
                     )
+                    for request, element in zip(planned.requests, requests, strict=True)
+                ],
+            )
 
         def includes(variant: str | None) -> bool:
             return variants is None or variant is None or variant in variants
 
-        rule_metrics: dict[tuple[str, str], set[str]] = defaultdict(set)
-        step_rows: dict[tuple[str, str], list[PlannedRow]] = defaultdict(list)
-        for row in plan.rows:
-            at = row.key.variant, row.key.step
-            step_rows[at].append(row)
-            for attempt in self.attempts_by_run.get(row.key, ()):
-                rule_metrics[at].update(attempt.metric_names)
-        gathered = {at: gather_axes(rows) for at, rows in step_rows.items()}
-        axis_values = {
-            at: value for _, values in gathered.values() for at, value in values.items()
-        }
-
-        def axes(variant: str, step_id: str) -> list[StudioProjectWindowMapAxis]:
-            at = variant, step_id
-            projected = {axis.id: axis for axis in gathered.get(at, ([], {}))[0]}
-            step = plan.steps[at]
-            sweep = step.sweep
-            project = plan.variant_projects.get(variant)
-            if sweep is None and project is not None:
-                sweep = project.steps[step_id].sweep
-            if sweep is not None:
-                for number, (key, axis) in enumerate(sweep.axes.items(), 1):
-                    if axis is None:
-                        continue
-                    if key not in projected:
-                        title = step.unexpanded_axis_titles.get(key)
-                        if isinstance(axis, SetAxis) and project is not None:
-                            document = project.documents.get(axis.set)
-                            if document is not None and document.schema_id == SET_DOCUMENT_SCHEMA_ID:
-                                title = document.label
-                        projected[key] = StudioProjectWindowMapAxis(
-                            id=key, name=axis.label or title or authored_sweep_axis_name(axis, number), values=[],
-                        )
-                    elif axis.label is not None:
-                        projected[key] = projected[key].model_copy(update={"name": axis.label})
-            return list(projected.values())
-
-        def view_reference(
-            key: RunKey, element: str, outputs: Mapping[str, DatasetPort | PlotlyFigurePort | TablePort],
-        ) -> StepReference | None:
-            role = next((name for name, port in outputs.items() if isinstance(port, (PlotlyFigurePort, TablePort))), None)
-            if role is None:
-                return None
-            candidates = [
-                row.selection_coordinates
-                for row in step_rows[key.variant, key.step]
-            ]
-            row = plan.row(key)
-            assert row is not None
-            axes = {}
-            for axis, value in row.selection_coordinates.items():
-                others = [
-                    values for values in candidates if axis in values and values[axis].value_id == value.value_id
-                ]
-                if len(others) != len(candidates):
-                    axes[axis] = [SelectedAxisValue(id=value.value_id, label=sweep_value_name(value))]
-                    candidates = others
-            if len(candidates) != 1:
-                return None
-            return StepReference(
-                step=key.step, **({"where": SubsetTerms(clauses=[axes])} if axes else {}),
-                element=element, product=role,
-            )
-
-        problems = [
-            *(StudioProjectWindowMapProblem.from_diagnostic(
-                problem, declaration=project_declaration_name(self.settled.configuration.project),
-            ) for problem in plan.diagnostics if includes(problem.variant)),
-            *row_problems(plan, variants),
-            *(problem for problem in self.evaluation_problems if includes(problem.variant)),
-            *(StudioProjectWindowMapProblem(
-                code="undeclared_metric", path="method", detail=attempts[-1].metric_problem,
-                variant=row.key.variant, step=row.key.step, row=row.key.row,
-                place=definition_place(("method",), row.document_ids.get),
-            ) for row in plan.rows if includes(row.key.variant)
-                if (attempts := self.attempts_by_run.get(row.key)) and attempts[-1].metric_problem is not None),
-        ]
-        return StudioProjectWindowMap(
-            variants=[
-                StudioProjectWindowMapVariant(id=variant, label=plan.variant_labels[variant])
-                for variant in plan.variants if includes(variant)
-            ],
+        return _with_results(
+            StudioProjectWindowMap, planned,
             steps=[
-                StudioProjectWindowMapStep(
-                    variant=variant, step_id=step_id, label=step.label,
-                    kind=step.kind, group=step.group,
-                    inputs=list(inputs(variant, step_id)),
-                    document_ids=document_ids.get((variant, step_id), {}),
-                    document_uses=sorted(document_uses[variant, step_id]),
-                    exceptions=list(exceptions(variant, step_id)),
-                    status_counts=dict(counts[variant, step_id]),
-                    axes=axes(variant, step_id),
-                    rule_metrics=sorted(rule_metrics[variant, step_id]),
-                    editors=step_editors(
-                        project.steps.get(step_id) if (project := plan.variant_projects.get(variant)) else None,
-                        objective_required=any(
-                            isinstance(row, PlannedAnalyzeRun) and row.objective_required
-                            for row in step_rows.get((variant, step_id), ())
-                        ),
-                    ),
+                _with_results(
+                    StudioProjectWindowMapStep, step,
+                    inputs=[
+                        _with_results(StudioProjectWindowMapInput, item, subset=subset_of(step, item))
+                        for item in step.inputs
+                    ],
+                    status_counts=dict(counts[step.variant, step.step_id]),
+                    rule_metrics=sorted(rule_metrics[step.variant, step.step_id]),
                 )
-                for (variant, step_id), step in plan.steps.items() if includes(variant)
+                for step in planned.steps
             ],
-            rows=[
-                StudioProjectWindowMapRow(
-                    key=StudioSavedTrainKey.model_validate(row.key, from_attributes=True),
-                    name=row.name,
-                    label=row.label,
-                    status=statuses[row.key].status,
-                    on_run=statuses[row.key].on_run,
-                    live_target=self.live_target(row.key, statuses[row.key]),
-                    reason=statuses[row.key].reason,
-                    opening_step=opening.opening_step if (opening := self.openings.get(row.key)) is not None else None,
-                    collection_progress=next((
-                        attempt.collection_progress for attempt in reversed(self.attempts_by_run.get(row.key, ()))
-                        if attempt.status == JobStatus.COLLECTING
-                    ), None),
-                    light=StudioSavedLightHistory(result=light.result, previous=light.previous, changed=light.changed)
-                    if (light := self.light.get(row.key)) is not None else None,
-                    evaluation_conditions=task_conditions(row),
-                    origin=row.train.origin if row.train is not None else None,
-                    target_total=row.train.target_total if row.train is not None else None,
-                    resolved=row.resolved,
-                    member_key=producer_member_key(row.key.variant, row.key.row, gathers_variants=False)
-                    if row.kind in {"train", "evaluate", "synthesize"} else None,
-                    coordinates={
-                        axis: StudioProjectWindowMapCoordinate(
-                            value_id=coordinate.value_id, label=sweep_value_name(coordinate), value=coordinate.value,
-                            axis_value=axis_values[row.key, axis],
-                        )
-                        for axis, coordinate in axis_coordinates(row.coordinates, {}, row.kept_axes).items()
-                    },
-                    input_axes={
-                        axis: StudioProjectWindowMapInputAxis(
-                            value_id=member.value_id, label=member.label, carries=list(member.carries),
-                            axis_value=axis_values[row.key, axis],
-                        )
-                        for axis, member in row.input_axes.items()
-                    },
-                )
-                for row in plan.rows if includes(row.key.variant)
-            ],
+            rows=[row_results(row) for row in planned.rows],
             edges=[
-                StudioProjectWindowMapEdge(
-                    from_key=StudioSavedTrainKey.model_validate(producer, from_attributes=True),
-                    to_key=StudioSavedTrainKey.model_validate(consumer, from_attributes=True),
-                    settled=settled,
-                )
-                for consumer, upstream in self.upstream_edges.items() if includes(consumer.variant)
-                for producer, settled in upstream.items()
+                _with_results(StudioProjectWindowMapEdge, edge, settled=settled)
+                for edge, settled in zip(planned.edges, (
+                    settled for consumer, upstream in self.upstream_edges.items() if includes(consumer.variant)
+                    for settled in upstream.values()
+                ), strict=True)
             ],
-            problems=problems,
-            requests=[
-                StudioPlanRequest(**plan_request_address(request.key), request_id=request.request_id)
-                for request in chain(plan.runs, elements)
-                if includes(run_key(request.key).variant)
+            problems=[
+                *planned.problems,
+                *(problem for problem in self.evaluation_problems if includes(problem.variant)),
+                *(StudioProjectWindowMapProblem(
+                    code="undeclared_metric", path="method", detail=attempts[-1].metric_problem,
+                    variant=row.key.variant, step=row.key.step, row=row.key.row,
+                    place=definition_place(("method",), row.document_ids.get),
+                ) for row in plan.rows if includes(row.key.variant)
+                    if (attempts := self.attempts_by_run.get(row.key)) and attempts[-1].metric_problem is not None),
             ],
             evaluations=[row for row in self.evaluations.values() if includes(row.key.variant)],
             analysis_elements=[
-                StudioProjectWindowMapElement(
-                    key=StudioSavedTrainKey.model_validate(run, from_attributes=True),
-                    name=name, kind=requests[0].kind,
-                    status=statuses[ElementKey(run, name)].status, reason=statuses[ElementKey(run, name)].reason,
-                    view=view_reference(run, name, requests[0].outputs),
-                    requests=[
-                        StudioProjectWindowMapRequest(
-                            labels=dict(parse_labels(element.key.member or "")),
-                            request_id=element.request_id,
-                            status=statuses[element.key].status, reason=statuses[element.key].reason,
-                            **({"result": light.result, "previous": light.previous, "changed": light.changed}
-                               if (light := self.light.get(element.key)) is not None else {}),
-                        )
-                        for element in requests
-                    ],
-                )
-                for (run, name), requests in _by_element(elements).items()
-                if includes(run.variant)
+                element_results(element, requests)
+                for element, requests in zip(planned.analysis_elements, (
+                    requests for (run, _), requests in _by_element(plan.elements.values()).items() if includes(run.variant)
+                ), strict=True)
             ],
-            analysis_figures=[
-                StudioProjectWindowMapFigure(
-                    key=StudioSavedTrainKey.model_validate(row.key, from_attributes=True),
-                    name=name, caption=figure.caption,
-                    data=[StudioFigureRole(id=role, name=label) for role, label in figure_role_names(figure.data).items()],
-                )
-                for row in plan.rows if includes(row.key.variant) and isinstance(row, PlannedAnalyzeRun)
-                for name, figure in row.figures.items()
-            ],
-            regroup_refused=sorted(self.settled.regroup_refused),
         )
+
+
+def _with_results[T: StrictModel](kind: type[T], planned: StrictModel, **results: object) -> T:
+    """``planned`` as the ``kind`` that also states ``results``."""
+    return kind(**{name: getattr(planned, name) for name in planned.model_fields_set} | results)
+
+
+def _subset_members(subset: PlannedSubset, members: Sequence[RunKey], *, listed: bool) -> dict[str, Any]:
+    return {
+        "count": len(subset.ranks or members),
+        "members": [
+            StudioSavedTrainKey.model_validate(member, from_attributes=True) for member in members
+        ] if listed else None,
+    }
+
+
+def _planned_train(run: PlannedRun) -> StudioPlanTrainRow:
+    return StudioPlanTrainRow(
+        key=StudioSavedTrainKey.model_validate(run.key, from_attributes=True),
+        name=run.name, label=run.label, request_id=run.request_id,
+    )
+
+
+def _planned_evaluation(run: PlannedRun) -> StudioPlanEvaluationRow:
+    series = None
+    rule = None
+    planned = run.inputs.get("subject")
+    reference = planned.member.reference if planned is not None else None
+    if isinstance(reference, ProductRef):
+        match reference.select:
+            case UpdateSeriesMember(rule=rule, updates=updates):
+                assert planned is not None
+                series = StudioEvaluationCheckpointSeries(
+                    subject=StudioSavedTrainKey.model_validate(planned.producer, from_attributes=True),
+                    requested=list(updates),
+                )
+            case BatchMember(batch=batch):
+                rule = BatchCheckpoint(at=batch)
+            case LastMember():
+                rule = "last"
+    return StudioPlanEvaluationRow(
+        key=StudioSavedTrainKey.model_validate(run.key, from_attributes=True),
+        request_id=run.request_id, trials=len(run.evaluation_trials),
+        checkpoint_series=series, checkpoint_rule=rule,
+        subject_rank_key=planned.member.key if planned is not None and isinstance(reference, BestRank) and reference.group
+        else None,
+    )
+
+
+def plan_structure(
+    settled: SettledProjectPlan, *, evaluation_tasks: PythonTaskRegistry | None = None,
+) -> StudioPlanStructure:
+    """Project a compiled plan without reading its results."""
+    return StudioPlanStructure(
+        revision=settled.revision,
+        rows=[_planned_train(run) for run in settled.plan.runs if run.kind == "train"],
+        window_map=plan_map(settled, evaluation_tasks=evaluation_tasks),
+    )
+
+
+def plan_map(
+    settled: SettledProjectPlan, *, variants: tuple[str, ...] | None = None,
+    evaluation_tasks: PythonTaskRegistry | None = None,
+) -> StudioPlanMap:
+    """Project authored steps and compiler facts from the acknowledged Plan, without reading a result."""
+    plan = settled.plan
+    document_ids: dict[tuple[str, str], dict[str, str]] = {}
+    document_uses: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for row in plan.rows:
+        if not row.resolved:
+            continue
+        key = row.key.variant, row.key.step
+        document_uses[key].update(row.document_uses - row.followed_documents)
+        shared = document_ids.get(key)
+        document_ids[key] = (
+            dict(row.document_ids)
+            if shared is None
+            else {path: name for path, name in shared.items() if row.document_ids.get(path) == name}
+        )
+    elements = plan.elements.values()
+    conditions = _task_conditions(plan, evaluation_tasks)
+
+    def inputs(variant: str, step_id: str) -> Iterator[StudioPlanInput]:
+        step = plan.steps[variant, step_id]
+        for role, binding in (step.inputs if step.inputs is not None else step.authored_inputs).items():
+            for input_id, reference in _step_references(role, binding):
+                subset = plan.subsets.get((variant, step_id, input_id))
+                axis = next((
+                    (name, item) for name, item in step.sweep.axes.items()
+                    if isinstance(item, CheckpointRuleAxis)
+                ), None) if step.kind == "evaluate" and role == "subject" and step.sweep else None
+                yield StudioPlanInput(
+                    id=input_id,
+                    source_step_id=reference.step,
+                    checkpoint=(
+                        axis[1].checkpoint_rule if axis is not None
+                        else reference.checkpoint
+                    ),
+                    checkpoint_axis=axis[0] if axis is not None else None,
+                    can_sweep_checkpoint=input_id == "subject" and step.can_sweep_checkpoint,
+                    metric_names=sorted(common_train_metrics(
+                        row for source_variant in (
+                            plan.variant_projects if reference.variants == "all"
+                            else reference.variants or (variant,)
+                        ) for row in step_rows.get((source_variant, reference.step), ())
+                    )),
+                    subset=StudioPlanSubset(
+                        terms=subset.terms, total=subset.candidates,
+                        ranks=list(subset.ranks),
+                        rank_groups=[
+                            StudioBestRankGroup(coordinates=dict(group.coordinates), ranks=list(group.ranks))
+                            for group in subset.rank_groups if group.coordinates
+                        ],
+                        document=subset.document,
+                        **(_subset_members(
+                            subset, subset.members,
+                            listed=evaluation_tasks is not None and step.kind == "evaluate" and role == "subject",
+                        ) if subset.metric_conditions is None else {}),
+                    ) if subset is not None else StudioPlanSubset(
+                        terms=reference.where, count=0,
+                        total=len(step_rows.get((variant, reference.step), ())), document=None,
+                    ) if isinstance(reference.where, SubsetTerms) else None,
+                )
+
+    def exceptions(variant: str, step_id: str) -> Iterator[StudioProjectWindowMapException]:
+        at = variant, step_id
+        step = plan.steps[at]
+        sweep = step.sweep
+        if sweep is None and (project := plan.variant_projects.get(variant)) is not None:
+            sweep = project.steps[step_id].sweep
+        if sweep is not None:
+            matches = plan.exception_matches.get(at, {})
+            for name, rule in sweep.exceptions.items():
+                if rule is None:
+                    continue
+                field_labels = {}
+                for path, patch in rule.patches.items():
+                    if patch is None:
+                        continue
+                    if label := step.exception_field_labels.get(path):
+                        field_labels[path] = label
+                    elif (target := model_field_target(path)) is not None and isinstance(
+                        target.address.element, FieldElement,
+                    ):
+                        field = str(target.address.element.path[-1]).replace("_", " ")
+                        field_labels[path] = field[:1].upper() + field[1:]
+                yield StudioProjectWindowMapException(
+                    id=name, count=len(matches.get(name, ())), rule=rule, field_labels=field_labels,
+                )
+
+    def includes(variant: str | None) -> bool:
+        return variants is None or variant is None or variant in variants
+
+    step_rows: dict[tuple[str, str], list[PlannedRow]] = defaultdict(list)
+    for row in plan.rows:
+        step_rows[row.key.variant, row.key.step].append(row)
+    gathered = {at: gather_axes(rows) for at, rows in step_rows.items()}
+    axis_values = {
+        at: value for _, values in gathered.values() for at, value in values.items()
+    }
+
+    def axes(variant: str, step_id: str) -> list[StudioProjectWindowMapAxis]:
+        at = variant, step_id
+        projected = {axis.id: axis for axis in gathered.get(at, ([], {}))[0]}
+        step = plan.steps[at]
+        sweep = step.sweep
+        project = plan.variant_projects.get(variant)
+        if sweep is None and project is not None:
+            sweep = project.steps[step_id].sweep
+        if sweep is not None:
+            for number, (key, axis) in enumerate(sweep.axes.items(), 1):
+                if axis is None:
+                    continue
+                if key not in projected:
+                    title = step.unexpanded_axis_titles.get(key)
+                    if isinstance(axis, SetAxis) and project is not None:
+                        document = project.documents.get(axis.set)
+                        if document is not None and document.schema_id == SET_DOCUMENT_SCHEMA_ID:
+                            title = document.label
+                    projected[key] = StudioProjectWindowMapAxis(
+                        id=key, name=axis.label or title or authored_sweep_axis_name(axis, number), values=[],
+                    )
+                elif axis.label is not None:
+                    projected[key] = projected[key].model_copy(update={"name": axis.label})
+        return list(projected.values())
+
+    def view_reference(
+        key: RunKey, element: str, outputs: Mapping[str, DatasetPort | PlotlyFigurePort | TablePort],
+    ) -> StepReference | None:
+        role = next((name for name, port in outputs.items() if isinstance(port, (PlotlyFigurePort, TablePort))), None)
+        if role is None:
+            return None
+        candidates = [
+            row.selection_coordinates
+            for row in step_rows[key.variant, key.step]
+        ]
+        row = plan.row(key)
+        assert row is not None
+        axes = {}
+        for axis, value in row.selection_coordinates.items():
+            others = [
+                values for values in candidates if axis in values and values[axis].value_id == value.value_id
+            ]
+            if len(others) != len(candidates):
+                axes[axis] = [SelectedAxisValue(id=value.value_id, label=sweep_value_name(value))]
+                candidates = others
+        if len(candidates) != 1:
+            return None
+        return StepReference(
+            step=key.step, **({"where": SubsetTerms(clauses=[axes])} if axes else {}),
+            element=element, product=role,
+        )
+
+    problems = [
+        *(StudioProjectWindowMapProblem.from_diagnostic(
+            problem, declaration=project_declaration_name(settled.configuration.project),
+        ) for problem in plan.diagnostics if includes(problem.variant)),
+        *row_problems(plan, variants),
+    ]
+    return StudioPlanMap(
+        variants=[
+            StudioProjectWindowMapVariant(id=variant, label=plan.variant_labels[variant])
+            for variant in plan.variants if includes(variant)
+        ],
+        steps=[
+            StudioPlanStep(
+                variant=variant, step_id=step_id, label=step.label,
+                kind=step.kind, group=step.group,
+                inputs=list(inputs(variant, step_id)),
+                document_ids=document_ids.get((variant, step_id), {}),
+                document_uses=sorted(document_uses[variant, step_id]),
+                exceptions=list(exceptions(variant, step_id)),
+                axes=axes(variant, step_id),
+                editors=step_editors(
+                    project.steps.get(step_id) if (project := plan.variant_projects.get(variant)) else None,
+                    objective_required=any(
+                        isinstance(row, PlannedAnalyzeRun) and row.objective_required
+                        for row in step_rows.get((variant, step_id), ())
+                    ),
+                ),
+            )
+            for (variant, step_id), step in plan.steps.items() if includes(variant)
+        ],
+        rows=[
+            StudioPlanMapRow(
+                key=StudioSavedTrainKey.model_validate(row.key, from_attributes=True),
+                name=row.name,
+                label=row.label,
+                evaluation_conditions=len(stated) if (stated := conditions(row)) is not None else None,
+                origin=row.train.origin if row.train is not None else None,
+                target_total=row.train.target_total if row.train is not None else None,
+                resolved=row.resolved,
+                member_key=producer_member_key(row.key.variant, row.key.row, gathers_variants=False)
+                if row.kind in {"train", "evaluate", "synthesize"} else None,
+                coordinates={
+                    axis: StudioProjectWindowMapCoordinate(
+                        value_id=coordinate.value_id, label=sweep_value_name(coordinate), value=coordinate.value,
+                        axis_value=axis_values[row.key, axis],
+                    )
+                    for axis, coordinate in axis_coordinates(row.coordinates, {}, row.kept_axes).items()
+                },
+                input_axes={
+                    axis: StudioProjectWindowMapInputAxis(
+                        value_id=member.value_id, label=member.label, carries=list(member.carries),
+                        axis_value=axis_values[row.key, axis],
+                    )
+                    for axis, member in row.input_axes.items()
+                },
+            )
+            for row in plan.rows if includes(row.key.variant)
+        ],
+        edges=[
+            StudioPlanEdge(
+                from_key=StudioSavedTrainKey.model_validate(producer, from_attributes=True),
+                to_key=StudioSavedTrainKey.model_validate(consumer.key, from_attributes=True),
+            )
+            for consumer in plan.rows if includes(consumer.key.variant)
+            for producer in dict.fromkeys(source for binding in _run_inputs(consumer) for source in binding.sources)
+        ],
+        problems=problems,
+        requests=[
+            StudioPlanRequest(**plan_request_address(request.key), request_id=request.request_id)
+            for request in chain(plan.runs, elements)
+            if includes(run_key(request.key).variant)
+        ],
+        evaluations=[
+            _planned_evaluation(run) for run in plan.runs if run.kind == "evaluate" and includes(run.key.variant)
+        ],
+        analysis_elements=[
+            StudioPlanElement(
+                key=StudioSavedTrainKey.model_validate(run, from_attributes=True),
+                name=name, kind=requests[0].kind,
+                view=view_reference(run, name, requests[0].outputs),
+                requests=[
+                    StudioPlanElementRequest(
+                        labels=dict(parse_labels(element.key.member or "")),
+                        request_id=element.request_id,
+                    )
+                    for element in requests
+                ],
+            )
+            for (run, name), requests in _by_element(elements).items()
+            if includes(run.variant)
+        ],
+        analysis_figures=[
+            StudioProjectWindowMapFigure(
+                key=StudioSavedTrainKey.model_validate(row.key, from_attributes=True),
+                name=name, caption=figure.caption,
+                data=[StudioFigureRole(id=role, name=label) for role, label in figure_role_names(figure.data).items()],
+            )
+            for row in plan.rows if includes(row.key.variant) and isinstance(row, PlannedAnalyzeRun)
+            for name, figure in row.figures.items()
+        ],
+        regroup_refused=sorted(settled.regroup_refused),
+    )
+
+
+def _synthesis_task(plan: ProjectPlan, run: PlannedRun) -> TaskDocument | PythonTaskSelection | None:
+    spec = decode_request(plan.requests[run.request_id], plan.documents.__getitem__).spec
+    return spec.trial_documents.task_source if isinstance(spec, SynthesisRequestSpec) else None
+
+
+def _task_conditions(
+    plan: ProjectPlan, tasks: PythonTaskRegistry | None,
+) -> Callable[[PlannedRow], Collection[str] | None]:
+    """The ids of the trials a row's Task states: none when the Task samples its trials, and no answer when the row's
+    Task is unresolved."""
+    read: dict[str, Collection[str] | None] = {}
+
+    def conditions(row: PlannedRow) -> Collection[str] | None:
+        if tasks is None:
+            return None
+        if row.trial_names is not None:
+            return row.trial_names
+        task = row.train.task if row.train is not None else None
+        if isinstance(row, PlannedRun) and row.kind == "synthesize":
+            task = plan.once(("synthesis_task", row.key), lambda: _synthesis_task(plan, row))
+        if task is None:
+            return None
+        identity = to_json(task.model_dump(mode="json")).decode()
+        if identity not in read:
+            try:
+                read[identity] = evaluation_conditions(task, tasks)
+            except ValueError:
+                # An unresolved Task has no authorable trial domain.
+                read[identity] = None
+        return read[identity]
+
+    return conditions
+
 
 def row_problems(plan: ProjectPlan, variants: tuple[str, ...] | None = None) -> Iterator[StudioProjectWindowMapProblem]:
     """Each Problem that keeps a row of ``plan`` from running, once, at its own path."""
@@ -932,17 +1093,16 @@ def _analysis_status(
     return PlanStatusRow(key, label, JobStatus.SUCCEEDED, None, element_action=action)
 
 
-def _receipt_elements(view: ProjectPlanRead, receipt: Success) -> Iterator[PlannedElement]:
-    """The planned elements whose current or previous result is ``receipt``'s attempt."""
-    return (
-        element for key, element in view.settled.plan.elements.items()
-        if (history := view.light.get(key)) is not None
-        and any(result is not None and result.job_id == receipt.attempt for result in (history.result, history.previous))
-    )
+@dataclass(frozen=True)
+class _SavedLightReceipt:
+    plan: ProjectPlan
+    store: ImmutableArtifactBlobProvider
+    receipt: Success
+    elements: tuple[PlannedElement, ...]
+    """The planned elements whose current or previous result this is."""
 
-
-def _saved_view_names(view: ProjectPlanRead, receipt: Success) -> dict[str, FigureTaskNames]:
-    return dataset_view_names(view.settled.plan.row, _receipt_elements(view, receipt))
+    def view_names(self) -> dict[str, FigureTaskNames]:
+        return dataset_view_names(self.plan.row, self.elements)
 
 
 def _source_trial_names(plan: ProjectPlan, key: RunKey | ElementKey | None) -> dict[str, tuple[str, ...]]:
@@ -958,11 +1118,9 @@ def _source_trial_names(plan: ProjectPlan, key: RunKey | ElementKey | None) -> d
 
 
 def _labelled_operation_descriptor(
-    view: ProjectPlanRead, receipt: Success, descriptor: DatasetDescriptor,
+    plan: ProjectPlan, elements: Sequence[PlannedElement], descriptor: DatasetDescriptor,
 ) -> DatasetDescriptor:
     """The descriptor with each coordinate value the Plan names read as its name, and trials as their labels."""
-    plan = view.settled.plan
-    elements = tuple(_receipt_elements(view, receipt))
     names: dict[str, dict[str, str]] = {}
     for element in elements:
         for axis, values in element.names.items():
@@ -987,6 +1145,32 @@ def _labelled_operation_descriptor(
     return descriptor.model_copy(update={"coords": coords})
 
 
+_FIRST_READS = Lock()
+_first_reads = 0
+_usual_threshold = 0
+
+
+@contextmanager
+def collect_less_often() -> Iterator[None]:
+    """Collect garbage less often while a project is first read, because it keeps most of what that read makes.
+
+    Reads can overlap, and the last to end restores the process's threshold: with this one, memory grows over many edits.
+    """
+    global _first_reads, _usual_threshold
+    with _FIRST_READS:
+        if not _first_reads:
+            _usual_threshold = gc.get_threshold()[0]
+            gc.set_threshold(50_000)
+        _first_reads += 1
+    try:
+        yield
+    finally:
+        with _FIRST_READS:
+            _first_reads -= 1
+            if not _first_reads:
+                gc.set_threshold(_usual_threshold)
+
+
 class ProjectPlanService:
     def __init__(
         self, folders: ProjectFolderService, jobs: JobService,
@@ -997,52 +1181,145 @@ class ProjectPlanService:
         self.jobs = jobs
         self._remote_attempts = remote_attempts
         self._remote_openings = remote_openings
+        self._asked: set[str] = set()
 
     def read(
         self, project_id: str, *, revision: str, source_runs: Iterable[RunKey] = (),
         stopped_checkpoint_jobs: Sequence[str] = (), maintain_validity: bool = False,
     ) -> ProjectPlanRead:
         """Read one saved revision and its request-scoped attempt evidence."""
+        first = project_id not in self._asked
+        self._asked.add(project_id)
+        with collect_less_often() if first else nullcontext():
+            return self._read(
+                project_id, revision=revision, source_runs=source_runs,
+                stopped_checkpoint_jobs=stopped_checkpoint_jobs, maintain_validity=maintain_validity,
+            )
+
+    def _read(
+        self, project_id: str, *, revision: str, source_runs: Iterable[RunKey],
+        stopped_checkpoint_jobs: Sequence[str], maintain_validity: bool,
+    ) -> ProjectPlanRead:
         settled = self.folders.read_plan(project_id, revision=revision, source_runs=source_runs)
         remote = self._remote_attempts(settled) if self._remote_attempts is not None else ()
         openings = self._remote_openings(settled) if self._remote_openings is not None else None
+        reads = self.jobs.open_store(settled.store_path, settled.project_root)
         view = read_settled_project_plan(
-            settled, self.jobs, stopped_checkpoint_jobs=stopped_checkpoint_jobs, remote_attempts=remote, openings=openings,
+            settled, self.jobs, stopped_checkpoint_jobs=stopped_checkpoint_jobs,
+            remote_attempts=remote, openings=openings, reads=reads,
         )
-        if maintain_validity and self.jobs.maintain_plan_validity(self.folders, settled, view.jobs):
+        if maintain_validity and self.jobs.maintain_plan_validity(self.folders, settled, view.jobs, reads):
             view = read_settled_project_plan(
                 settled, self.jobs, stopped_checkpoint_jobs=stopped_checkpoint_jobs,
                 remote_attempts=remote, openings=openings,
             )
         return view
 
+    def structure(self, project_id: str, *, revision: str) -> StudioPlanStructure:
+        """Project one saved revision's plan, which needs its compile and none of its results."""
+        return plan_structure(
+            self.folders.read_plan(project_id, revision=revision), evaluation_tasks=self.jobs.registries.python_tasks,
+        )
+
+    def read_ahead(self, project_ids: Iterable[str], stopped: Event) -> None:
+        """Read each project's plan before a window asks, so that its requests find it read or join the read.
+
+        This writes nothing and answers no one: each request still reads what may change, which results are current
+        among it, and a project whose plan cannot be read is left for its window's own request to report. Once a window
+        has asked for a project's results, they are left to its request, which a second read would only slow.
+        """
+        for project_id in project_ids:
+            with suppress(Exception), collect_less_often():
+                settled = self.folders.read_plan(project_id, revision=None, publish_models=False)
+                if not stopped.is_set() and project_id not in self._asked:
+                    read_settled_project_plan(settled, self.jobs)
+            if stopped.is_set():
+                return
+
     def response(self, view: ProjectPlanRead, *, include_window_map: bool) -> StudioSavedTrainRuns:
         evaluation_tasks = self.jobs.registries.python_tasks
         return view.response(include_window_map=include_window_map, evaluation_tasks=evaluation_tasks)
 
-    def _saved_light_receipt(
-        self, project: str, revision: str, job_id: str, role: str,
-    ) -> tuple[ProjectPlanRead, ImmutableArtifactBlobProvider, Success]:
-        view = self.read(project, revision=revision)
-        visible = next((result for history in view.light.values() for result in (history.result, history.previous)
-                        if result is not None and result.job_id == job_id and role in result.products), None)
-        if visible is None:
+    def step_trials(self, project_id: str, *, revision: str, variant: str, step: str) -> StudioStepTrials:
+        settled = self.folders.read_plan(project_id, revision=revision)
+        rows = [row for row in settled.plan.rows if (row.key.variant, row.key.step) == (variant, step)]
+        evaluates = [row for row in rows if isinstance(row, PlannedRun) and row.kind == "evaluate"]
+        jobs = self.jobs.read_plan_attempts(
+            project=settled.project_id, store=settled.store_path,
+            requests={run.request_id for run in evaluates},
+            addresses={plan_attempt_key(run.key) for run in evaluates},
+        ) if evaluates else None
+        return step_trials(settled.plan, rows, jobs, self.jobs.registries.python_tasks)
+
+    def _saved_light_receipt(self, project: str, revision: str, job_id: str, role: str) -> _SavedLightReceipt:
+        """Read a result the saved Plan shows, without reading the Plan's other results."""
+        settled = self.folders.read_plan(project, revision=revision)
+        view = ResultView(settled.store_path)
+        ref = view.attempt_ref(job_id)
+        if ref is None:
             raise JobNotFound(job_id)
-        store = ImmutableArtifactBlobProvider(view.settled.store_path)
-        success = SuccessView(store)
-        ref = success.attempt_ref(job_id)
-        if ref is None or ref.sha256 != visible.receipt.manifest_sha256:
-            raise JobConflict("The saved result receipt could not be authenticated.")
         try:
-            return view, store, success.read_receipt(ref)
+            receipt = view.read_receipt(ref)
         except (OSError, TypeError, ValueError, KeyError) as error:
             raise JobConflict("The saved result receipt could not be authenticated.") from error
+        if role not in _light_products(receipt):
+            raise JobNotFound(job_id)
+        request = receipt.request.id
+        nodes = [node for node in settled.plan.light_requests.values() if node.request_id == request]
+        if nodes and view.authored_ref(request) == ref:
+            try:
+                account = view.account(request, ref)
+            except (ValueError, KeyError) as error:
+                raise JobNotFound(job_id) from error
+            if isinstance(account, str):
+                raise JobNotFound(job_id)
+        else:
+            nodes = self._nodes_showing(settled, receipt, view)
+            if not nodes:
+                raise JobNotFound(job_id)
+        return _SavedLightReceipt(
+            settled.plan, view.store, receipt, tuple(node for node in nodes if isinstance(node, PlannedElement)),
+        )
+
+    def _nodes_showing(
+        self, settled: SettledProjectPlan, receipt: Success, view: ResultView,
+    ) -> list[PlannedRun | PlannedElement]:
+        """The planned requests whose current or previous result is this earlier attempt."""
+        job_id = receipt.attempt
+        nodes = {plan_attempt_key(key): node for key, node in settled.plan.light_requests.items()}
+        try:
+            snapshot = self.jobs.host.jobs_snapshot(
+                project=settled.project_id, job_id=job_id, start_host=False,
+                attempt_addresses=(str(settled.store_path), list(nodes)),
+            )
+        except HostError as error:
+            if not host_absent(error):
+                raise
+            return []
+        shown = {
+            *snapshot.get("attempt_addresses", {}).get(job_id, ()),
+            *(job["data"].get("run_key") for job in snapshot["jobs"]),
+            *(address for address, node in nodes.items() if node.request_id == receipt.request.id),
+        }
+        nodes = {address: node for address, node in nodes.items() if address in shown}
+        if not nodes:
+            return []
+        attempts = self.jobs.read_plan_attempts(
+            project=settled.project_id, store=settled.store_path, addresses=nodes,
+            requests={node.request_id for node in nodes.values()}, reads=StoreReads(view, None),
+        )
+        return [
+            node for node in nodes.values()
+            if (history := _light_history(settled, attempts, node, view))
+            and any(result is not None and result.job_id == job_id for result in (history.result, history.previous))
+        ]
 
     def light_product(
         self, project: str, revision: str, job_id: str, role: str, member: str,
     ) -> SavedLightProduct:
         """Read a product of a current or previous result visible on the saved Plan."""
-        view, store, receipt = self._saved_light_receipt(project, revision, job_id, role)
+        saved = self._saved_light_receipt(project, revision, job_id, role)
+        store, receipt = saved.store, saved.receipt
         try:
             product, = receipt.products[role]
             content = success_content_ref(product.content)
@@ -1065,7 +1342,7 @@ class ProjectPlanService:
             if not isinstance(request.spec, RenderRequestSpec):
                 raise ValueError("Expected a saved view request.")
             document = request.spec.document
-            names = _saved_view_names(view, receipt)
+            names = saved.view_names()
             if role == TABLE_ROLE and isinstance(document, TableDocument):
                 from feedbax.analysis.table_document import project_table
 
@@ -1089,13 +1366,16 @@ class ProjectPlanService:
     def _operation_dataset(
         self, project: str, revision: str, job_id: str, role: str,
     ) -> Iterator[tuple[Dataset, DatasetDescriptor]]:
-        view, store, receipt = self._saved_light_receipt(project, revision, job_id, role)
+        saved = self._saved_light_receipt(project, revision, job_id, role)
+        store, receipt = saved.store, saved.receipt
         if not receipt.request.id.startswith(("analyze:", "synthesize:")):
             raise JobNotFound(job_id)
         try:
             product, = receipt.products[role]
             with open_stored_dataset(store, dataset_member(product)) as dataset:
-                yield dataset, _labelled_operation_descriptor(view, receipt, dataset.descriptor)
+                yield dataset, _labelled_operation_descriptor(
+                    saved.plan, saved.elements, dataset.descriptor,
+                )
         except (OSError, TypeError, ValueError, KeyError) as error:
             raise JobConflict("The saved operation product could not be authenticated.") from error
 
@@ -1125,11 +1405,12 @@ class ProjectPlanService:
     def figure_mean(self, project: str, body: StudioSavedFigureMeanRequest) -> SavedLightProduct:
         from feedbax.host.light_worker import render_saved_figure
 
-        view, store, receipt = self._saved_light_receipt(project, body.revision, body.job_id, PLOTLY_FIGURE_ROLE)
+        saved = self._saved_light_receipt(project, body.revision, body.job_id, PLOTLY_FIGURE_ROLE)
+        store, receipt = saved.store, saved.receipt
         try:
             request = read_effective_request(receipt, store.get_object)
             content = render_saved_figure(
-                store, request, receipt.inputs, mean=body.mean, task_names=_saved_view_names(view, receipt),
+                store, request, receipt.inputs, mean=body.mean, task_names=saved.view_names(),
             )
             return SavedLightProduct(content, "application/json")
         except CannotRun as error:
@@ -1160,11 +1441,12 @@ class ProjectPlanService:
         groups = {tuple(coordinates[id(row)][axis].value_id for axis in best.per) for row in chosen.rows} if best else ()
         members = chosen.rows
         if chosen.conditions:
+            reads = self.jobs.open_store(settled.store_path, settled.project_root)
             attempts = self.jobs.read_plan_attempts(
                 project=settled.project_id, store=settled.store_path, project_root=settled.project_root,
-                requests={row.request_id for row in members if isinstance(row, PlannedRun)},
+                requests={row.request_id for row in members if isinstance(row, PlannedRun)}, reads=reads,
             )
-            check_metric = _final_metric_check(settled, _train_history(settled, attempts))
+            check_metric = _final_metric_check(settled, _train_history(settled, attempts, reads.view), reads.view)
             members = _settled_metric_members(members, lambda row: (
                 check_metric(row.key, row.request_id, bind_metric_conditions(
                     body.rule, chosen.conditions, coordinates[id(row)],
@@ -1408,15 +1690,18 @@ class ProjectPlanService:
 
 
 def _final_metric_check(
-    settled: SettledProjectPlan, history: Mapping[RunKey, TrainRowHistory],
+    settled: SettledProjectPlan, history: Mapping[RunKey, TrainRowHistory], view: ResultView | None = None,
 ) -> Callable[[RunKey, RequestId, tuple[Expression, ...]], bool | None]:
     @cache
+    def open_view() -> ResultView:
+        return view or ResultView(settled.store_path)
+
+    @cache
     def read_metrics(job_id: str, request: RequestId) -> Callable[[str], float]:
-        view = SuccessView(ImmutableArtifactBlobProvider(settled.store_path))
-        evidence = view.attempt_ref(job_id)
+        evidence = open_view().attempt_ref(job_id)
         if evidence is None:
             raise ValueError("The Train result has no accepted Store receipt.")
-        return read_final_train_metrics(view.store, view.read_receipt(evidence), request)
+        return open_view().final_train_metrics(evidence, request)
 
     def check(key: RunKey, request: RequestId, conditions: tuple[Expression, ...]) -> bool | None:
         producer = history.get(key)
@@ -1445,9 +1730,11 @@ def _settled_metric_members[T](members: tuple[T, ...], check: Callable[[T], bool
 def read_settled_project_plan(
     settled: SettledProjectPlan, reader: PlanJobReader, *, stopped_checkpoint_jobs: Sequence[str] = (),
     remote_attempts: Sequence[StudioActivityJob] = (),
-    openings: Mapping[RunKey, ApprovedRowStatus] | None = None,
+    openings: Mapping[RunKey, ApprovedRowStatus] | None = None, reads: StoreReads | None = None,
 ) -> ProjectPlanRead:
     """Join one saved Plan to the verified Host evidence used by Studio."""
+    reads = reads or reader.open_store(settled.store_path, settled.project_root)
+    view = reads.view
     light = settled.plan.light_requests
     runs = settled.plan.runs
     requests = {run.request_id for run in runs} | {node.request_id for node in light.values()}
@@ -1455,7 +1742,7 @@ def read_settled_project_plan(
         project=settled.project_id, store=settled.store_path, requests=requests,
         stopped_checkpoint_jobs=stopped_checkpoint_jobs,
         addresses={plan_attempt_key(run.key) for run in runs} | {plan_attempt_key(key) for key in light},
-        project_root=settled.project_root,
+        project_root=settled.project_root, reads=reads,
     )
     if remote_attempts:
         by_request = dict(jobs.by_request)
@@ -1471,14 +1758,14 @@ def read_settled_project_plan(
                 target=observed.target,
             ))
         jobs = replace(jobs, by_request=MappingProxyType(by_request))
-    history = dict(_train_history(settled, jobs))
+    history = dict(_train_history(settled, jobs, view))
     conditional = {
         run.key: binding for run in runs for binding in run.inputs.values()
         if isinstance(binding.member.reference, ConditionalProduct)
     }
     decisions: dict[RunKey, tuple[JobStatus, str]] = {}
     if conditional:
-        check_metric = _final_metric_check(settled, history)
+        check_metric = _final_metric_check(settled, history, view)
         for key, binding in conditional.items():
             try:
                 reference = binding.member.reference
@@ -1497,7 +1784,7 @@ def read_settled_project_plan(
     evaluation_problems = []
     for run in runs:
         if run.kind == "evaluate":
-            row, problem = _evaluation_row(settled, run, jobs, reader, history)
+            row, problem = _evaluation_row(settled, run, jobs, reader, history, view)
             if (decision := decisions.get(run.key)) is not None:
                 status, reason = decision
                 row = row.model_copy(update={"status": status, "reason": reason, "can_run": False})
@@ -1508,6 +1795,8 @@ def read_settled_project_plan(
             evaluations[run.key] = row
             if problem is not None:
                 evaluation_problems.append(problem)
+    light_histories = _light_histories(settled, jobs, history, evaluations, view)
+    view.finish_project_read()
     return ProjectPlanRead(
         settled,
         jobs,
@@ -1519,7 +1808,7 @@ def read_settled_project_plan(
         MappingProxyType(history),
         MappingProxyType(evaluations),
         tuple(evaluation_problems),
-        _light_histories(settled, jobs, history, evaluations),
+        light_histories,
         openings or {},
     )
 
@@ -1557,6 +1846,7 @@ def _dependency_status(
 def _light_histories(
     settled: SettledProjectPlan, jobs: PlanJobAttempts,
     trains: Mapping[RunKey, TrainRowHistory], evaluations: Mapping[RunKey, StudioSavedEvaluationRow],
+    view: ResultView,
 ) -> Mapping[RunKey | ElementKey, LightHistory]:
     nodes = settled.plan.light_requests
     histories: dict[RunKey | ElementKey, LightHistory] = {}
@@ -1565,7 +1855,7 @@ def _light_histories(
         if key in histories:
             return histories[key]
         node = nodes[key]
-        row = _light_history(settled, jobs, node)
+        row = _light_history(settled, jobs, node, view)
         if row.status in {JobStatus.NOT_RUN, JobStatus.STALE, JobStatus.QUEUED}:
             inputs: dict[RunKey | ElementKey, JobStatus] = {}
             for bindings in planned_input_groups(node).values():
@@ -1588,7 +1878,7 @@ def _light_histories(
 
 
 def _light_history(
-    settled: SettledProjectPlan, jobs: PlanJobAttempts, node: PlannedRun | PlannedElement,
+    settled: SettledProjectPlan, jobs: PlanJobAttempts, node: PlannedRun | PlannedElement, view: ResultView,
 ) -> LightHistory:
     key = node.key
     plan = settled.plan
@@ -1604,9 +1894,7 @@ def _light_history(
     changed = None
     if prior is not None and not attempts:
         assert prior.light_success is not None
-        store = ImmutableArtifactBlobProvider(settled.store_path)
-        request = prior.light_success.request
-        old = SuccessView(store).read_request(request)
+        old = view.read_request(prior.light_success.request)
         new = decode_request(plan.requests[node.request_id], plan.documents.__getitem__)
         path, parts = authored_request_change(key, old, new)
         changed = StudioDefinitionChange(path=path, place=definition_place(
@@ -1646,24 +1934,28 @@ def _operation_value(value: bool | int | float | complex) -> JsonValue:
     return value
 
 
+def _light_products(success: Success) -> dict[str, str | None]:
+    """The roles of a result that Studio reads, each with its entry file unless it is a dataset."""
+    if success.request.id.startswith(("analyze:", "synthesize:")):
+        return {
+            role: None for role, members in success.products.items()
+            if len(members) == 1 and members[0].content.media_type == DATASET_MEDIA_TYPE
+        }
+    entries = {PLOTLY_FIGURE_ROLE: "figure.json", TABLE_ROLE: "table.json", "report": REPORT_HTML_NAME}
+    return {role: entry for role, entry in entries.items() if role in success.products}
+
+
 def _light_result(settled: SettledProjectPlan, attempt: PlanJobAttempt | None) -> StudioSavedLightResult | None:
     if attempt is None or attempt.light_success is None or attempt.successful_receipt is None:
         return None
     success = attempt.light_success
     project = f"/api/projects/{quote(settled.project_id, safe='')}"
     attempt_path = f"{settled.revision}/{attempt.job_id}"
-    if success.request.id.startswith(("analyze:", "synthesize:")):
-        products = {
-            role: f"{project}/operation-products/{attempt_path}/{quote(role, safe='')}"
-            for role, members in success.products.items()
-            if len(members) == 1 and members[0].content.media_type == DATASET_MEDIA_TYPE
-        }
-    else:
-        products = {
-            role: f"{project}/light-results/{attempt_path}/{role}/{entry}"
-            for role, entry in ((PLOTLY_FIGURE_ROLE, "figure.json"), (TABLE_ROLE, "table.json"), ("report", REPORT_HTML_NAME))
-            if role in success.products
-        }
+    products = {
+        role: f"{project}/operation-products/{attempt_path}/{quote(role, safe='')}" if entry is None
+        else f"{project}/light-results/{attempt_path}/{role}/{entry}"
+        for role, entry in _light_products(success).items()
+    }
     return StudioSavedLightResult(
         job_id=attempt.job_id, request_id=success.request.id, revision=attempt.revision, receipt=attempt.successful_receipt,
         products=products, validity=attempt.validity, provenance=attempt.provenance,
@@ -1675,43 +1967,71 @@ def _evaluation_params(settled: SettledProjectPlan, run: PlannedRun) -> Mapping[
     return spec.params if isinstance(spec, EvaluationRequestSpec) else None
 
 
+def _evaluation_subject(
+    plan: ProjectPlan, run: PlannedRun, reader: PlanJobReader,
+) -> ProductRef | BestRank | ContentRef | CannotRun:
+    """The Model the run's request reads, or why its request cannot run."""
+    try:
+        _, subject = reader.evaluation_parameters(plan, run)
+    except CannotRun as error:
+        return CannotRun(error.path, error.reason)
+    return subject
+
+
 def _named_trials(ids: Sequence[str], names: TrialNameParts) -> list[StudioTrialName]:
     labels = trial_labels(ids, names)
     return [StudioTrialName(id=id, name=labels.get(id)) for id in ids]
 
 
+def step_trials(
+    plan: ProjectPlan, rows: Sequence[PlannedRow], jobs: PlanJobAttempts | None, tasks: PythonTaskRegistry,
+) -> StudioStepTrials:
+    conditions = _task_conditions(plan, tasks)
+    first, *others = [tuple(conditions(row) or ()) for row in rows] or [()]
+    parts = rows[0].trial_names if rows else None
+    stated = [
+        trial for trial in _named_trials(first, parts or numbered_trial_parts(first))
+        if all(trial.id in other for other in others)
+    ]
+    recorded: list[list[StudioTrialName]] = []
+    indices: dict[tuple[tuple[str, str | None], ...], int] = {}
+    results = {}
+    for run in rows:
+        if jobs is None or not isinstance(run, PlannedRun) or run.kind != "evaluate":
+            continue
+        names = run.trial_names or numbered_trial_parts(run.evaluation_trials)
+        for attempt in _evaluation_successes(run, jobs):
+            if attempt is None:
+                continue
+            trials = _named_trials(attempt.trials, names)
+            index = indices.setdefault(tuple((trial.id, trial.name) for trial in trials), len(recorded))
+            if index == len(recorded):
+                recorded.append(trials)
+            results[attempt.job_id] = index
+    return StudioStepTrials(conditions=stated, recorded=recorded, results=results)
+
+
 def _evaluation_row(
     settled: SettledProjectPlan, run: PlannedRun, jobs: PlanJobAttempts, reader: PlanJobReader,
-    history: Mapping[RunKey, TrainRowHistory],
+    history: Mapping[RunKey, TrainRowHistory], view: ResultView,
 ) -> tuple[StudioSavedEvaluationRow, StudioProjectWindowMapProblem | None]:
-    key = StudioSavedTrainKey.model_validate(run.key, from_attributes=True)
-    series = None
-    rule = None
+    row = _planned_evaluation(run)
+    key = row.key
     planned = run.inputs.get("subject")
     reference = planned.member.reference if planned is not None else None
-    if isinstance(reference, ProductRef):
-        match reference.select:
-            case UpdateSeriesMember(rule=rule, updates=updates):
-                series = StudioEvaluationCheckpointSeries(
-                    subject=StudioSavedTrainKey.model_validate(planned.producer, from_attributes=True),
-                    requested=list(updates),
-                )
-            case BatchMember(batch=batch):
-                rule = BatchCheckpoint(at=batch)
-            case LastMember():
-                rule = "last"
     sources = planned.sources if planned is not None and planned.terminal is None else ()
     inputs: dict[RunKey | ElementKey, JobStatus] = {source: upstream.status for source in sources if (upstream := history.get(source)) is not None}
     if is_synthesized_model_product(reference):
         for source in sources:
             if (producer := settled.plan.light_requests.get(source)) is not None:
-                inputs[source] = _light_history(settled, jobs, producer).status
+                inputs[source] = _light_history(settled, jobs, producer, view).status
     dependency = _dependency_state(settled.plan, inputs)
-    trials = run.evaluation_trials
     problem = None
     can_run = False
     try:
-        _, subject = reader.evaluation_parameters(settled.plan, run)
+        subject = settled.plan.once(("evaluation_subject", run.key), lambda: _evaluation_subject(settled.plan, run, reader))
+        if isinstance(subject, CannotRun):
+            raise CannotRun(subject.path, subject.reason)
         match subject:
             case ProductRef(request_id=request) if planned is None or planned.terminal is None:
                 has_terminal = isinstance(subject.select, LastMember) and (
@@ -1758,21 +2078,15 @@ def _evaluation_row(
             variant=key.variant, step=key.step, row=key.row,
             place=definition_place(
                 path_parts(error.path), run.document_ids.get,
-                variation=variation_targets(_evaluation_params(settled, run)),
+                variation=settled.plan.once(
+                    ("evaluation_variation", run.key), lambda: variation_targets(_evaluation_params(settled, run)),
+                ),
             ),
         )
     attempts = jobs.by_request.get(run.request_id, ())
-    success = next((attempt for attempt in reversed(attempts) if (
-        attempt.successful_receipt is not None
-        and attempt.output_size_bytes is not None
-    )), None)
-    previous = next((attempt for attempt in reversed(jobs.by_address.get(plan_attempt_key(run.key), ())) if (
-        attempt.request_id != run.request_id and attempt.successful_receipt is not None
-        and attempt.output_size_bytes is not None
-    )), None)
-    names = run.trial_names or numbered_trial_parts(trials)
-    result = _saved_evaluation_result(success, planned, names)
-    prior = _saved_evaluation_result(previous, None, names)
+    success, previous = _evaluation_successes(run, jobs)
+    result = _saved_evaluation_result(success, planned)
+    prior = _saved_evaluation_result(previous, None)
     retained = bool(attempts and attempts[-1].collected_evaluate) or (
         success is not None and success.collected_evaluate
     )
@@ -1784,27 +2098,38 @@ def _evaluation_row(
     displayed_attempt = active_plan_attempt(attempts)
     if displayed_attempt is None and attempts:
         displayed_attempt = success if status is JobStatus.SUCCEEDED else attempts[-1]
-    return StudioSavedEvaluationRow(
-        key=key, request_id=run.request_id,
-        status=status, reason=reason,
-        can_run=can_run, trials=_named_trials(trials, names), result=result, previous=prior,
-        checkpoint_series=series, checkpoint_rule=rule,
-        checkpoint_attempt=displayed_attempt.checkpoint_attempt if series is not None and displayed_attempt else None,
-        subject_rank_key=planned.member.key if isinstance(reference, BestRank) and reference.group else None,
+    return _with_results(
+        StudioSavedEvaluationRow, row, status=status, reason=reason, can_run=can_run, result=result, previous=prior,
+        checkpoint_attempt=displayed_attempt.checkpoint_attempt
+        if row.checkpoint_series is not None and displayed_attempt else None,
         bound_subject=_planned_bound(attempts[-1].bound_subject, planned) if attempts else None,
     ), problem
 
 
+def _evaluation_successes(
+    run: PlannedRun, jobs: PlanJobAttempts,
+) -> tuple[PlanJobAttempt | None, PlanJobAttempt | None]:
+    """The run's saved result, and the latest one its address holds for another request."""
+    def latest(attempts: Sequence[PlanJobAttempt]) -> PlanJobAttempt | None:
+        return next((attempt for attempt in reversed(attempts) if (
+            attempt.successful_receipt is not None and attempt.output_size_bytes is not None
+        )), None)
+
+    return latest(jobs.by_request.get(run.request_id, ())), latest([
+        attempt for attempt in jobs.by_address.get(plan_attempt_key(run.key), ())
+        if attempt.request_id != run.request_id
+    ])
+
 
 def _saved_evaluation_result(
-    attempt: PlanJobAttempt | None, planned: PlannedInput | None, names: TrialNameParts,
+    attempt: PlanJobAttempt | None, planned: PlannedInput | None,
 ) -> StudioSavedEvaluationResult | None:
     if attempt is None:
         return None
     assert attempt.successful_receipt is not None and attempt.output_size_bytes is not None
     return StudioSavedEvaluationResult(
         job_id=attempt.job_id, request_id=attempt.request_id, revision=attempt.revision,
-        receipt=attempt.successful_receipt, trials=_named_trials(attempt.trials, names),
+        receipt=attempt.successful_receipt, trials=len(attempt.trials),
         checkpoint_source=attempt.checkpoint_source, size_bytes=attempt.output_size_bytes,
         checkpoint_sources=list(attempt.checkpoint_sources) or None,
         checkpoint_gaps=list(attempt.checkpoint_gaps) if attempt.checkpoint_gaps is not None else None,
@@ -1834,9 +2159,9 @@ def _planned_bound(bound: StudioBoundBestSubject | None, planned: PlannedInput |
 
 
 def _train_history(
-    settled: SettledProjectPlan, jobs: PlanJobAttempts
+    settled: SettledProjectPlan, jobs: PlanJobAttempts, view: ResultView,
 ) -> Mapping[RunKey, TrainRowHistory]:
-    ref_rows = _history_rows(settled, jobs)
+    ref_rows = _history_rows(jobs, view)
     successful = {
         request: tuple(
             attempt for attempt in attempts
@@ -1885,7 +2210,7 @@ def _train_history(
             key = (older.job_id, run.request_id)
             if key not in changes:
                 changes[key] = _definition_change(
-                    settled, run, older, by_attempt[older.request_id, older.job_id]
+                    settled, run, older, by_attempt[older.request_id, older.job_id], view,
                 )
             change = changes[key]
         status, reason = saved_request_status(
@@ -1896,13 +2221,12 @@ def _train_history(
     return MappingProxyType(history)
 
 
-def _history_rows(settled: SettledProjectPlan, jobs: PlanJobAttempts) -> Mapping[str, PlanRowRef]:
+def _history_rows(jobs: PlanJobAttempts, view: ResultView) -> Mapping[str, PlanRowRef]:
     ref = jobs.plan_ref
     if ref is None:
         return {}
     try:
-        store = ImmutableArtifactBlobProvider(settled.store_path)
-        plan = json.loads(store.get_object(ContentObjectRef.model_validate(ref["plan"])))
+        plan = json.loads(view.read_source(ContentObjectRef.model_validate(ref["plan"])))
         rows = ref["rows"]
         if plan["requests"] != {key: row["request_id"] for key, row in rows.items()}:
             raise ValueError("Authored Train Plan request map differs from its ref")
@@ -1936,19 +2260,18 @@ def _definition_change(
     run: PlannedRun,
     previous: StudioSavedTrainResult,
     attempt: PlanJobAttempt,
+    view: ResultView,
 ) -> StudioSavedTrainChange:
-    root = settled.store_path
     try:
         request = attempt.train_request
         if request is None:
             if attempt.binding_sha256 is None:
                 raise ValueError("Previous Train lacks a binding digest")
-            binding = read_stored_training_binding(root, attempt.job_id, attempt.binding_sha256)
+            binding = read_stored_training_binding(settled.store_path, attempt.job_id, attempt.binding_sha256)
             if binding.request_id != previous.request_id:
                 raise ValueError("Previous Train binding differs from its saved request")
             request = binding.request
-        store = ImmutableArtifactBlobProvider(root)
-        old = read_success_request(request, store.get_object)
+        old = view.read_request(request)
         if old.id != previous.request_id:
             raise ValueError("Previous Train object has a different request ID")
     except (OSError, ValueError, KeyError):

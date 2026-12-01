@@ -27,7 +27,8 @@ from feedbax.host import HostError, Job, Launch
 from feedbax.persistence.completion import CompletionFileError
 from feedbax.persistence.best_selection import rank_train_metric
 from feedbax.host.job_completion import verify_bound_training_completion, verify_training_model_product
-from feedbax.jobs import JobConflict, JobService
+from feedbax.jobs import JobConflict, JobService, _result_intact
+from feedbax.result_accounts import ResultView
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView, run_ref_name
 from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifest
@@ -158,7 +159,7 @@ def test_completed_short_train_metrics_plot_exact_updates(host, tmp_path, monkey
 
         before = fresh_read()
         assert read(client) == before
-        assert not jobs._receipt_matches(legacy_row)
+        assert not _result_intact(ResultView(store.root), legacy_row)
         assert fresh_read() == before
 
 

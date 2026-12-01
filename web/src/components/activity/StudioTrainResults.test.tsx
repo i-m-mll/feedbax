@@ -43,7 +43,7 @@ it('updates mounted Train Results in place from live points to their retained at
   }
   const evaluation: StudioSavedEvaluationRow = {
     key: { ...trainKey, step: 'evaluate' }, request_id: 'evaluate:series', status: 'queued', reason: null,
-    can_run: true, trials: [{ id: 'a', name: 'Reach 0' }], result: null,
+    can_run: true, trials: 1, result: null,
     checkpoint_series: { subject: trainKey, requested: [2, 4, 6] },
     checkpoint_attempt: {
       job_id: 'evaluation', placement: { location: 'live', reason: 'within_budget' },
@@ -74,7 +74,7 @@ it('updates mounted Train Results in place from live points to their retained at
   fetch.mockResolvedValueOnce({ ...live, receipt, points: [point(2), point(4), point(6)] });
   rerender(plot({
     ...evaluation, status: 'succeeded', checkpoint_attempt: undefined,
-    result: { job_id: live.job_id, receipt, checkpoint_source: null, size_bytes: 1 },
+    result: { job_id: live.job_id, receipt, trials: 1, checkpoint_source: null, size_bytes: 1 },
   }));
   expect(group.querySelectorAll('circle')).toHaveLength(2);
   await waitFor(() => expect(group.querySelectorAll('circle')).toHaveLength(3));

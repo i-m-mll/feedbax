@@ -21,6 +21,7 @@ import type {
 import { selectElement, type ElementSelectionStore } from '@/features/projectWindow/elementSelection';
 import { showProjectWindowView, type ProjectWindowState, type ProjectWindowView } from '@/features/projectWindow/projectWindowState';
 import { clockRun, type FigureClock } from './figureClock';
+import type { StepTrials } from './useStepTrials';
 import { drawnEvaluation, recordedTrials, useSavedEvaluationScene, type StoredModel } from './managedProjectDetails';
 import type { TrialView } from './StudioTrialAuthoring';
 import { modelRegistry } from './model/modelGraph';
@@ -47,6 +48,8 @@ interface TrialClockInputs {
   readonly run: StudioSavedTrainKey | undefined;
   readonly stored: StoredModel | undefined;
   readonly evaluation: StudioSavedEvaluationRow | undefined;
+  /** The trials of the evaluation's step. */
+  readonly trials: StepTrials;
   /** Whether a Scene is shown, which draws the samples a trial may be beside the one shown. */
   readonly sceneVisible: boolean;
   /** The view the shelf's open state is kept for: the main slot's. */
@@ -162,18 +165,19 @@ const frames = (steps: number, stepSeconds: number) => Array.from({ length: step
  * the time; with the bottom bar's clock group and the shelf on that time.
  */
 export function useTrialClock({
-  windowState, setWindowState, projectId, revision, planned, view, taskDocument, objectiveDocument, run, stored, evaluation, sceneVisible,
+  windowState, setWindowState, projectId, revision, planned, view, taskDocument, objectiveDocument, run, stored, evaluation, trials, sceneVisible,
   shelfView, elements, playhead,
 }: TrialClockInputs) {
   const clock = windowState.clock ?? defaultTrialClock;
-  const recorded = recordedTrials(evaluation);
+  const drawnResult = drawnEvaluation(evaluation);
+  const recorded = recordedTrials(evaluation, trials.data);
   const period = view?.period_seconds;
   const task = view && taskDocumentOf(view);
   const offer: TrialOffer = {
-    nominal: !!task && period != null, samples: task && period != null && stored && !view.reads_model ? view.batch_size ?? 0 : 0, recorded: recorded.ids.length,
+    nominal: !!task && period != null, samples: task && period != null && stored && !view.reads_model ? view.batch_size ?? 0 : 0, recorded: drawnResult?.result.trials ?? 0,
   };
   const pick = shownPick(clock, offer);
-  const replay = useSavedEvaluationScene(projectId, revision, evaluation,
+  const replay = useSavedEvaluationScene(projectId, revision, evaluation, trials,
     pick?.trials === 'recorded' ? pick.showing : undefined, { by: clock.mean.by && [...clock.mean.by], align: clock.mean.align }, playhead, clock.replicate);
   const meanOptions = replay.meanOptions && view && {
     by: replay.meanOptions.by.map(({ id }) => ({ id, label: referentName(view.variables.find((variable) => variable.id === id), id) })),
@@ -224,7 +228,7 @@ export function useTrialClock({
     : <span key={at} className="block">{problem.reason}</span>);
   const trails = pick?.trials === 'recorded' && <Button variant="ghost" pressed={clock.trails}
     onClick={() => change({ ...clock, trails: !clock.trails })}><StudioName id="trails" /></Button>;
-  const result = drawnEvaluation(evaluation)?.result.job_id;
+  const result = drawnResult?.result.job_id;
   const source: SceneTrial['source'] = pick?.trials === 'recorded' ? result === undefined ? undefined : { kind: 'recorded', result }
     : pick && run ? { kind: 'planned', run, selection: pick.trials === 'nominal' ? 'nominal' : 'sampled', seed: clock.seed } : undefined;
   const scene: SceneTrial = {
@@ -239,14 +243,14 @@ export function useTrialClock({
     ...pick?.trials === 'recorded' && replay.read.kind === 'failed' && { failure: replay.read },
   };
   const recordedPick = pick?.trials === 'recorded' ? pick : undefined;
-  const pickedTrial = recordedPick && recorded.ids[recordedPick.showing.index];
+  const pickedTrial = recordedPick && recorded?.[recordedPick.showing.index]?.id;
   const pickedKind = recordedPick?.showing.kind;
   /** Under Mean the time is measured from Align's epoch and no single trial is drawn. */
   const figure: FigureClock = {
     time, setTime, epoch: averaging ? clock.mean.align : null, step: timeline.step, run: recordedPick && clockRun(evaluation),
     picked: pickedTrial === undefined || !pickedKind || pickedKind === 'mean' ? undefined : { trial: pickedTrial, kind: pickedKind },
     pickTrial: (trial) => {
-      const index = recorded.ids.indexOf(trial);
+      const index = recorded?.findIndex(({ id }) => id === trial) ?? -1;
       const kind = pickedKind === 'all' ? 'all' : 'one';
       if (index >= 0) change({ ...clock, picked: { trials: 'recorded', showing: { kind, index } } });
     },
@@ -261,7 +265,8 @@ export function useTrialClock({
     trial: shown?.kind === 'problems' ? undefined : shown,
     /** The Mean every figure draws, while Mean is picked. */
     mean: meanSelection(clock),
-    clock: pick && <ClockGroup offer={offer} clock={clock} shown={pick} recordedNames={recorded.names} recordedOutOfDate={recorded.outOfDate} meanOptions={meanOptions} onChange={change}
+    clock: pick && <ClockGroup offer={offer} clock={clock} shown={pick} recordedNames={recorded?.map(({ name }) => name)}
+      recordedOutOfDate={drawnResult?.outOfDate} meanOptions={meanOptions} onChange={change}
       replicates={pick.trials === 'recorded' && replay.replicates
         ? { ...replay.replicates, onSelect: (replicate) => change({ ...clock, replicate }) } : undefined}
       timeline={timeline} time={time} onTimeChange={setTime} axis={axis} shelfOpen={open}

@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager, suppress
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
+from threading import Event, Thread
 
 from fastapi import FastAPI
 
@@ -95,9 +96,10 @@ def create_app(
             ),
             opened_location=opened_location,
         )
+        opened = []
         for folder, identity in opened_folders:
             try:
-                app.state.project_folders.open_native_folder(folder, identity)
+                opened.append(app.state.project_folders.open_native_folder(folder, identity)[1].project_id)
             except (OSError, ValueError):
                 service_log.warning("Could not open %s in place.", folder, exc_info=True)
         app.state.job_service = JobService(
@@ -124,9 +126,16 @@ def create_app(
                 "Could not refresh the machine activity.", remote_runs.refresh_seconds,
             )),
         )
+        # Shutdown does not wait for this daemon thread: closing the Host client ends a call in flight, and a compile
+        # ends with the process.
+        stopped = Event()
+        Thread(
+            target=app.state.project_plan.read_ahead, args=(opened, stopped), name="plan-read-ahead", daemon=True,
+        ).start()
         try:
             yield
         finally:
+            stopped.set()
             for task in maintenance:
                 task.cancel()
             for task in maintenance:

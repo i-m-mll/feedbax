@@ -5,6 +5,7 @@ from dataclasses import replace
 from hypothesis import given, strategies as st
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
@@ -92,6 +93,34 @@ def compiled(
     )
     assert isinstance(result, Compiled), result
     return result
+
+
+@pytest.mark.parametrize(("text", "base", "shape", "value", "dtype"), [
+    ("true", ValueBase.BOOLEAN, (), True, bool),
+    ("-2147483648", ValueBase.INTEGER, (), -(2**31), int),
+    ("2147483647", ValueBase.INTEGER, (), 2**31 - 1, int),
+    ("0.1", ValueBase.REAL, (), 0.1, float),
+    ("16777217", ValueBase.REAL, (), 16777217, float),
+    ("vector(linspace(0.1, 0.3, 2))", ValueBase.REAL, (2,), (0.1, 0.3), float),
+    ("vector(1..3)", ValueBase.INTEGER, (3,), (1, 2, 3), int),
+    ("choice(0.1, 0.2, weights=[3, 1])", ValueBase.REAL, (), [1.0, 1 / 3], None),
+])
+def test_execution_receives_the_literal_that_jax_makes(text, base, shape, value, dtype, functions):
+    """Caught: a literal changes type, weak type or rounding between its document and a rollout, so a result changes.
+
+    Execution first reads its literals inside a trace, and reads them again after the trace has ended.
+    """
+    tree = parse_stored_expression(text)
+    assert isinstance(tree, ParsedField), tree
+    code = compile_expression(
+        tree.value, site(base, shape=shape, level=Level.TRIAL), functions, field_address=("task", "target"),
+    )
+    assert isinstance(code, Compiled), code
+    jax.make_jaxpr(lambda: code.parameters)()
+    expected = jnp.asarray(value, dtype=dtype)
+    received = code.parameters[-1]
+    assert (received.dtype, received.weak_type) == (expected.dtype, expected.weak_type)
+    assert np.asarray(received).tobytes() == np.asarray(expected).tobytes()
 
 
 @pytest.mark.parametrize(

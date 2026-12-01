@@ -12,6 +12,7 @@ import jax.numpy as jnp
 from jax.typing import DTypeLike
 
 from feedbax.contracts.portable import InputPrototypeParameter
+from feedbax.runtime.prototypes import zeros_prototype
 
 _Vector = TypeVar("_Vector")
 _CONTROL_DTYPES = frozenset(
@@ -94,7 +95,7 @@ def _control_output_prototype(
     port: str,
 ) -> dict[str, Any]:
     proto = _control_vector(params, inputs.get(port), port=port)
-    return {"output": jnp.zeros(proto.shape, dtype=proto.dtype)}
+    return {"output": zeros_prototype(proto.shape, proto.dtype)}
 
 
 _CONTROL_INPUT_PROTOTYPE = InputPrototypeParameter(

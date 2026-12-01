@@ -177,6 +177,9 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
         assert planned.receipt == result.receipt
         assert planned.checkpoint_source is None
         assert [item.completed_updates for item in planned.checkpoint_sources] == coordinates
+        recorded = service.step_trials(project, revision=plan.revision, variant=by_step[name].key.variant, step=name)
+        trials = [trial.id for trial in recorded.recorded[recorded.results[row["id"]]]]
+        assert settled.evaluations[by_step[name].key].trials == planned.trials == len(trials)
         with result.open_states() as dataset:
             assert dataset.descriptor.dimensions["checkpoint"] == 2
             assert dataset.descriptor.dimensions["state_time"] == 81
@@ -184,10 +187,9 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
             np.testing.assert_array_equal(dataset.data(target)[0], dataset.data(target)[1])
             trajectories.append(dataset.data(position))
             np.testing.assert_array_equal(
-                dataset.select(position, labels={"checkpoint": 4, "trial": settled.evaluations[by_step[name].key].trials[0].id})[0],
+                dataset.select(position, labels={"checkpoint": 4, "trial": trials[0]})[0],
                 trajectories[-1][coordinates.index(4), 0, 0],
             )
-        trials = [trial.id for trial in settled.evaluations[by_step[name].key].trials]
         with pytest.raises(CannotRun, match="choose a retained checkpoint"):
             result.replay(ReplayTrial(kind="trial", id=trials[0]))
         with pytest.raises(CannotRun, match="absent from the retained set"):
@@ -401,7 +403,12 @@ def test_saved_exact_stopped_checkpoint_is_distinct_from_last(host, tmp_path, mo
     assert source.job_id == producer.job_id and source.completed_updates == 3
     with result.open_states() as dataset:
         assert dataset.data("checkpoint").tolist() == [3]
-    trial = settled.evaluations[by_step["exact"].key].trials[0].id
+    recorded = service.step_trials(
+        project, revision=plan.revision, variant=by_step["exact"].key.variant, step="exact",
+    )
+    trials = recorded.recorded[recorded.results[exact.job_id]]
+    assert settled.evaluations[by_step["exact"].key].trials == planned.trials == len(trials)
+    trial = trials[0].id
     assert result.replay(ReplayTrial(kind="trial", id=trial)).drawn.trials[0]["id"] == trial
 
     # A Train that finished without update 3: it ran outside the finite gate, which would hold it at 3, before

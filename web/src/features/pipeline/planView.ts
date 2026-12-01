@@ -40,9 +40,10 @@ export interface PlanRunView {
   readonly id: string;
   readonly label: string;
   readonly values: Readonly<Record<string, string>>;
-  readonly status: StudioRunStatusId;
+  /** Absent, with `state` and `onRun`, while the run's results are unread. */
+  readonly status?: StudioRunStatusId;
   /** The status with the results' validity folded in; what the run's mark draws. */
-  readonly state: StudioResultState;
+  readonly state?: StudioResultState;
   readonly results: readonly PlanResultView[];
   /** The problems that keep the run from running; each names its place. */
   readonly problems?: readonly StudioProjectWindowMapProblem[];
@@ -61,7 +62,7 @@ export interface PlanRunView {
   readonly record?: PlanEvaluationRecord;
   readonly variant?: string;
   /** What Run does with the run: start it, join its live attempt, keep its result, or nothing, as it cannot run. */
-  readonly onRun: RunAction;
+  readonly onRun?: RunAction;
   /** The rented machine the run's live attempt is on. */
   readonly liveTarget?: string;
 }
@@ -81,7 +82,8 @@ export interface PlanInputView {
   readonly sourceStepId?: string;
   readonly subset?: {
     readonly terms: readonly string[];
-    readonly count: number;
+    /** Absent while the producer's results, which decide it, are unread. */
+    readonly count?: number;
     readonly total: number;
     /** Whether the members are a lowest or highest term's ranks. */
     readonly ranked?: boolean;
@@ -106,7 +108,8 @@ export interface PlanStepView {
   readonly inputs: readonly PlanInputView[];
   readonly documentIds?: Readonly<Record<string, string>>;
   readonly documentUses?: readonly string[];
-  readonly statusCounts: Readonly<Partial<Record<StudioResultState, number>>>;
+  /** How many of the runs that count are in each state; absent while any run's results are unread. */
+  readonly statusCounts?: Readonly<Partial<Record<StudioResultState, number>>>;
   /** How a run rule reading the step writes each of its axes' values, by axis and value id. */
   readonly ruleAxes?: Readonly<Record<string, Readonly<Record<string, string>>>>;
   /** Why the last gesture on the step was refused; its problem mark carries it. */

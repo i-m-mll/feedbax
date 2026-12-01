@@ -1,5 +1,6 @@
 """Resolve exact typed Store roots to the objects they require."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
@@ -29,6 +30,21 @@ from feedbax.persistence.evidence import execution_evidence_objects, receipt_evi
 class SuccessClosure:
     receipts: tuple[tuple[ContentObjectRef, Success], ...]
     objects: tuple[ContentObjectRef, ...]
+
+
+def result_objects(
+    store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, receipt: Success,
+    evidence: Iterable[ContentObjectRef],
+) -> tuple[ContentObjectRef, ...]:
+    objects = [ref, receipt.request.object, *receipt.request.documents, *evidence]
+    if receipt.evaluation_manifest is not None:
+        objects.append(receipt.evaluation_manifest)
+    for group in receipt.products.values():
+        for product in group:
+            objects.extend(success_content_objects(store, product))
+    if receipt.continuation is not None:
+        objects.extend(continuation_objects(receipt.continuation))
+    return tuple(objects)
 
 
 class ReceiptClosure:
@@ -73,16 +89,7 @@ class ReceiptClosure:
     def owned_objects(self, ref: ContentObjectRef) -> tuple[ContentObjectRef, ...]:
         """Resolve evidence owned by the result, independent of previously read inputs."""
         receipt = self.receipt_at(ref)
-        objects = [ref, receipt.request.object, *receipt.request.documents]
-        objects.extend(receipt_evidence_objects(self.store, receipt))
-        if receipt.evaluation_manifest is not None:
-            objects.append(receipt.evaluation_manifest)
-        for group in receipt.products.values():
-            for product in group:
-                objects.extend(success_content_objects(self.store, product))
-        if receipt.continuation is not None:
-            objects.extend(continuation_objects(receipt.continuation))
-        return tuple(objects)
+        return result_objects(self.store, ref, receipt, receipt_evidence_objects(self.store, receipt))
 
     def walk(
         self, closure: StoreClosureRef, *, visitors: ClosureVisitors | None = None,

@@ -25,7 +25,8 @@ export interface GestureFailures {
 /** Identifies a projected problem across refreshes of the projection. */
 export const problemKey = (problem: object) => JSON.stringify(problem);
 
-function count(counts: PlanStepView['statusCounts'], state: StudioResultState, change: number) {
+function count(counts: PlanStepView['statusCounts'], state: StudioResultState | undefined, change: number) {
+  if (!counts || !state) return counts;
   const next = (counts[state] ?? 0) + change;
   const { [state]: _omitted, ...rest } = counts;
   return next > 0 ? { ...rest, [state]: next } : rest;
