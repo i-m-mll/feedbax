@@ -552,7 +552,7 @@ def _constant_key(
 ) -> tuple | None:
     """Everything a constant's value depends on, or None for one that also depends on its address or keeps state."""
     tree = code.checked.tree
-    if code.slots or any(isinstance(node, DrawValue) for _, node in walk(tree)):
+    if code.initial_state.slots or any(isinstance(node, DrawValue) for _, node in walk(tree)):
         return None
     return (
         to_json(tree, inf_nan_mode="constants"), expected.model_dump_json(), functions, period, nominal,

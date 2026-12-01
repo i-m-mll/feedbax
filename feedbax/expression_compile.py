@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
-from functools import cached_property, partial
+from dataclasses import InitVar, dataclass, field
+from functools import cached_property
 import json
 from math import isfinite
-from types import MappingProxyType
 from typing import Any, NamedTuple
 
 import jax
@@ -57,27 +56,29 @@ class State(NamedTuple):
     slots: dict[str, Any]
 
 
+def _parameters(compiled: Compiled) -> tuple[jax.Array, ...]:
+    # Execution can first read these inside a trace, and they are kept after it ends.
+    with jax.ensure_compile_time_eval():
+        return tuple(jnp.asarray(value) for value in compiled.literals)
+
+
 @dataclass(frozen=True)
 class Compiled:
-    checked: Checked
-    literals: tuple[Any, ...]
+    """A compiled expression. A result's recorded computation includes these fields, so none holds a value only Plan needs."""
+
+    literals: InitVar[tuple[Any, ...]]
     """NumPy arrays of the dtype JAX gives each declared type, or Python values whose type JAX infers."""
-    slots: Mapping[str, Callable[[], Any]]
+    checked: Checked
+    parameters: tuple[jax.Array, ...] = field(init=False, default=cached_property(_parameters))
+    """The literals as JAX arrays, made when they are first read."""
+    initial_state: State
     evaluate_run: Callable[[Inputs], dict[str, Any]]
     evaluate_trial: Callable[[Inputs, dict[str, Any]], dict[str, Any]]
     evaluate_step: Callable[[Inputs, State], tuple[Evaluation, State]]
     observe_points: Callable[[Inputs, State, tuple[NodePath, ...]], tuple[Evaluation, ...]]
 
-    @cached_property
-    def parameters(self) -> tuple[jax.Array, ...]:
-        # Execution can first read these inside a trace, and they are kept after it ends.
-        with jax.ensure_compile_time_eval():
-            return tuple(jnp.asarray(value) for value in self.literals)
-
-    @cached_property
-    def initial_state(self) -> State:
-        with jax.ensure_compile_time_eval():
-            return State({}, {slot: initial() for slot, initial in self.slots.items()})
+    def __post_init__(self, literals: tuple[Any, ...]) -> None:
+        object.__setattr__(self, "literals", literals)
 
     def with_trial(self, inputs: Inputs, run_values: dict[str, Any]) -> State:
         return State(self.evaluate_trial(inputs, run_values), self.initial_state.slots)
@@ -140,7 +141,7 @@ def compile_expression(
         )
 
     literals: list[Any] = []
-    slots: dict[str, Callable[[], Any]] = {}
+    slots: dict[str, Any] = {}
     problems: list[Problem] = []
     run_evaluators: list[tuple[str, Callable]] = []
     trial_evaluators: list[tuple[str, Callable]] = []
@@ -288,8 +289,9 @@ def compile_expression(
                 weight_index = None
             stateful = function.initial_state is not None
             if function.initial_state is not None:
-                slots[slot] = partial(function.initial_state, node_type.type)
+                slots[slot] = function.initial_state(node_type.type)
             resets = stateful and reset_on_epoch and function.info.reset == StateReset.EPOCH
+            initial = slots.get(slot)
 
             def evaluate(inputs, values, state):
                 source = inputs.run_key if node_type.level == Level.RUN else inputs.trial_key
@@ -304,7 +306,7 @@ def compile_expression(
                 if resets:
                     previous = jax.tree.map(
                         lambda start, old: jnp.where(inputs.epoch_entry, start, old),
-                        compiled.initial_state.slots[slot],
+                        initial,
                         previous,
                     )
                 positional = tuple(argument(inputs, values, state) for argument in args)
@@ -385,6 +387,4 @@ def compile_expression(
     def observe(inputs: Inputs, state: State, paths: tuple[NodePath, ...]) -> tuple[Evaluation, ...]:
         return tuple(point_evaluators[path](inputs, state.values, dict(state.slots)) for path in paths)
 
-    # Epoch resets read the initial state of this result, so the name is bound for them.
-    compiled = Compiled(checked, tuple(literals), MappingProxyType(slots), run, trial, step, observe)
-    return compiled
+    return Compiled(tuple(literals), checked, State({}, slots), run, trial, step, observe)

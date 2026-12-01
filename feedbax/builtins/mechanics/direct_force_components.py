@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Annotated, Any
 from functools import partial
 from equinox.nn import State
-import jax
 import jax.numpy as jnp
 from pydantic import Field
 from feedbax.contracts.component_presentation import PresentationOverride
@@ -22,8 +21,9 @@ from feedbax.contracts.portable import (
 )
 from feedbax.runtime.graph import Component, TrialStateProblem
 from feedbax.runtime.prototypes import zeros_prototype
-from feedbax.mechanics.mechanics import Mechanics
-from feedbax.mechanics.plant import DirectForceInput
+from feedbax.runtime.state import CartesianState
+from feedbax.mechanics.mechanics import Mechanics, MechanicsState
+from feedbax.mechanics.plant import DirectForceInput, PlantState
 from feedbax.mechanics.skeleton.arm import TwoLinkArm as ArmSkeleton
 from feedbax.mechanics.skeleton.pointmass import PointMass as PointMassSkeleton
 
@@ -193,10 +193,12 @@ def mechanics_state_output_prototype(owner_type, params, inputs):
 
 def point_mass_output_prototype(params, inputs):
     """Return the port trees of a point mass, whose state starts at zero."""
-    return jax.tree.map(
-        lambda leaf: zeros_prototype(leaf.shape, leaf.dtype),
-        jax.eval_shape(partial(mechanics_state_output_prototype, PointMass, params, inputs)),
-    )
+    zeros = zeros_prototype(2)
+    effector = CartesianState(pos=zeros, vel=zeros, force=zeros)
+    return {
+        "effector": effector,
+        "state": MechanicsState(plant=PlantState(skeleton=effector, muscles=None), effector=effector, solver=None),
+    }
 
 
 for _owner, _output_prototype in (
