@@ -98,6 +98,7 @@ async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket
 
     from feedbax.desktop.activity import register_activity
     from feedbax.desktop.backends import Backends
+    from feedbax.desktop.last_seen import register_last_seen
     from feedbax.desktop.preferences import register_preferences
     from feedbax.desktop.remote_runs import load_remote_runs
     from feedbax.desktop.transport import DesktopTransport
@@ -185,6 +186,7 @@ async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket
         rebind_arrangement=register_preferences(app, paths.settings / "studio.json"),
         backends=backends,
     )
+    register_last_seen(app, paths.last_seen)
     register_activity(app, release.digest)
 
     @app.get("/api/desktop/jobs")

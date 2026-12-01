@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, TypeAliasType, Union, get_args, get_origin, get_type_hints
 from uuid import UUID
 
-from pydantic import BaseModel, JsonValue, PlainSerializer
+from pydantic import AwareDatetime, BaseModel, JsonValue, PlainSerializer
 from pydantic.fields import FieldInfo
 from pydantic_core import PydanticUndefined
 
@@ -253,6 +253,8 @@ from feedbax.contracts.jobs import (
     StudioMachineQuote,
     StudioMachineQuoteRow,
     StudioPlanStructure,
+    StudioSeenRun,
+    StudioLastSeen,
     StudioPlanTrainRow,
     StudioSavedTrainRuns,
     StudioTrainCheckpointSource,
@@ -577,6 +579,8 @@ JOB_MODELS = (
     StudioMachineQuote,
     StudioMachineQuoteRow,
     StudioPlanStructure,
+    StudioSeenRun,
+    StudioLastSeen,
     StudioPlanTrainRow,
     StudioSavedTrainRuns,
     StudioPlanRequestAddress,
@@ -1249,7 +1253,7 @@ def ts_type(annotation: Any) -> str:
         return "JsonValue"
     if annotation is NONE_TYPE:
         return "null"
-    if annotation is str or annotation is UUID:
+    if annotation in (str, UUID, AwareDatetime):
         return "string"
     if annotation is int or annotation is float:
         return "number"
@@ -1371,6 +1375,8 @@ def zod_schema(
         return "z.null()"
     if annotation is UUID:
         return "z.string().uuid()"
+    if annotation is AwareDatetime:
+        return "z.string().datetime({ offset: true })"
     if annotation is str:
         return _apply_zod_constraints("z.string()", annotation, metadata, context=context)
     if annotation is int:
