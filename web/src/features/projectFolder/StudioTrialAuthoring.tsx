@@ -1,6 +1,6 @@
 import clsx from 'clsx';
 import { Fragment, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { queryOptions, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   authoringCatalogQuery, catalogEntries, drawTrialStructure, isExpiredTrialView, readStudioTrialAuthoring, readTrialExpressionMenu,
   useAuthoringCatalog,
@@ -44,7 +44,8 @@ import { addressKey } from './model/modelGraph';
 import { BatchTrace, TermTrace, TrialTrace } from './task/SignalTrace';
 import { epochBoundaries, signalAggregate, signalSteps, type TrialShown } from './task/trialSample';
 import { baseOf } from './documentPayload';
-import { projectRead, type ProjectEditController } from './projectEditController';
+import type { ProjectEditController } from './projectEditController';
+import { stepRead } from './stepReads';
 import { filesRemoval, type ConfirmRunRemoval } from './runRemoval';
 import { sendWithStore, type AskStore } from './storeChoice';
 import { SweepTargetItem, type SweepTarget } from './StudioTrainAuthoringForm';
@@ -106,15 +107,8 @@ const trialAuthoringQuery = (
   editor: ProjectEditController, project: string, revision: string, run: StudioSavedTrainKey | undefined,
 ) => queryOptions({
   queryKey: ['trial-authoring', project, revision, run] as const,
-  ...projectRead(editor, revision, (signal) => readStudioTrialAuthoring(project, { revision, run: run! }, signal)),
+  ...stepRead(editor, revision, (signal) => readStudioTrialAuthoring(project, { revision, run: run! }, signal)),
 });
-
-/** Reads the Trial authoring of `run` at `revision` before the step is selected. */
-export function prefetchTrialAuthoring(
-  queries: QueryClient, editor: ProjectEditController, project: string, revision: string, run: StudioSavedTrainKey,
-) {
-  void queries.prefetchQuery(trialAuthoringQuery(editor, project, revision, run));
-}
 
 export function useTrialAuthoring(
   editor: ProjectEditController, project: string, revision: string, run: StudioSavedTrainKey | undefined,

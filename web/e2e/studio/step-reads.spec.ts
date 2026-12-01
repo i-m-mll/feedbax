@@ -1,0 +1,46 @@
+import { expect, test } from './fixtures/studio';
+import { fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
+import { stepKeys } from './fixtures/stored';
+
+test.use({ viewport: { width: 1440, height: 900 } });
+
+// Catches editor reads of steps the window has not shown, whose cost grows with the project, and a step read again
+// each time it is shown.
+test('a step\'s editor is read when the step is first shown, and not again at the same revision', async ({ page, request }) => {
+  const { snapshot, projectPath } = await seedManagedProject(request, await fixture('hold-campaign-files'));
+  const reads: string[] = [];
+  let answered = 0;
+  const isRead = (url: string) => {
+    const path = new URL(url).pathname;
+    return path === `${projectPath}/authoring/trials` || path.startsWith(`${projectPath}/authoring/train/`);
+  };
+  page.on('request', (sent) => {
+    if (!isRead(sent.url())) return;
+    const [, step] = /\/authoring\/train\/([^/]+)/.exec(sent.url()) ?? [];
+    reads.push(step ?? (sent.postDataJSON() as { run: { step: string } }).run.step);
+  });
+  page.on('requestfinished', (sent) => { if (isRead(sent.url())) answered += 1; });
+  const definition = page.getByRole('complementary', { name: 'Inspector', exact: true })
+    .getByRole('region', { name: 'Definition', exact: true });
+  /** Waits for `step` to be shown with every read answered, since leaving a step abandons a read in flight. */
+  const shown = async (step: string) => {
+    await expect(mapStep(page, step)).toHaveAttribute('aria-current', 'step');
+    await expect(definition).toBeVisible();
+    await expect(page.locator('[aria-busy="true"]')).toHaveCount(0);
+    await expect.poll(() => reads.length - answered).toBe(0);
+  };
+
+  const [first, second] = stepKeys(snapshot);
+  await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
+  await shown(first);
+  expect(new Set(reads), 'Only the shown step is read on open').toEqual(new Set([first]));
+
+  await mapStep(page, second).click();
+  await expect.poll(() => new Set(reads)).toEqual(new Set([first, second]));
+  await shown(second);
+
+  const before = reads.length;
+  await mapStep(page, first).click();
+  await shown(first);
+  expect(reads.slice(before), 'A step shown again is not read again').toEqual([]);
+});
