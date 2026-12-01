@@ -269,7 +269,8 @@ runpy.run_module("feedbax.desktop.serve", run_name="__main__", alter_sys=True)
         control.listen()
         BackendRecord(
             port=listener.getsockname()[1], generation="fixture", session="fixture",
-            frontend=studio_root, preferences=studio_root / "preferences.json", folders=(),
+            frontend=studio_root, preferences=studio_root / "preferences.json",
+            last_seen=studio_root / "last-seen", folders=(),
         ).write(record)
         process = subprocess.Popen(
             [sys.executable, "-B", "-c", code, "desktop.serve", "--fd", str(listener.fileno()),

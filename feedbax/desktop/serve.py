@@ -25,6 +25,7 @@ def desktop_app() -> ASGIApp:
     from starlette.staticfiles import StaticFiles
 
     from feedbax.desktop.backends import BackendRecord
+    from feedbax.desktop.last_seen import register_last_seen
     from feedbax.desktop.preferences import register_preferences
     from feedbax.desktop.transport import DesktopTransport
     from feedbax.host import HostClient
@@ -35,6 +36,7 @@ def desktop_app() -> ASGIApp:
         rules=os.environ[RULES_VARIABLE], host=HostClient(interpreter=None),
         opened_folders=tuple((folder.path, folder.identity) for folder in record.folders),
     )
+    register_last_seen(app, record.last_seen)
     transport = DesktopTransport(app, Endpoint(record.port, record.generation), session=record.session)
     transport.register_ticket_route(
         lambda: False, rebind_arrangement=register_preferences(app, record.preferences),
