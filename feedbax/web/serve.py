@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 from feedbax.backends import stop_process
 
 from feedbax.host.platform import ProcessExit, end_with
-from feedbax.host.python import same_python_argv
+from feedbax.host.python import same_python_argv, save_bytecode
 from feedbax.plugins.bootstrap import installed_packages
 from feedbax.project_environment import editable_source
 from feedbax.web.launcher import BrowserBackendRecord, LAUNCHER_VARIABLE, LauncherChannel
@@ -130,6 +130,7 @@ class _Reload:
         self.factory = factory
         self.fds = tuple(listener.fileno() for listener in listeners)
         self.watched = watched
+        self._saving: subprocess.Popen | None = None
 
     def _sources(self) -> dict[Path, tuple[int, int]]:
         sources = {}
@@ -145,6 +146,15 @@ class _Reload:
             same_python_argv("-m", "feedbax.web.serve", "--worker", self.factory, *map(str, self.fds)),
             pass_fds=self.fds,
         )
+
+    def _save_bytecode(self) -> None:
+        """Save what the starting worker may compile, so that the next one loads it. Nothing waits for this."""
+        self._stop_saving()
+        self._saving = save_bytecode(Path(__file__).parents[1], *self.watched)
+
+    def _stop_saving(self) -> None:
+        if self._saving is not None:
+            stop_process(self._saving)
 
     def _changed(
         self, process: subprocess.Popen, stopped: int, known: dict[Path, tuple[int, int]],
@@ -176,17 +186,20 @@ class _Reload:
             known = self._sources()
             process = self._start()
             try:
+                self._save_bytecode()
                 while (sources := self._changed(process, stopped, known)) is not None:
                     known = sources
                     stop_process(process)
                     if stopping.is_set():
                         return
                     process = self._start()
+                    self._save_bytecode()
                 if stopping.is_set():
                     return
                 code = process.wait()
             finally:
                 stop_process(process)
+                self._stop_saving()
         finally:
             for signum, handler in handlers.items():
                 signal.signal(signum, handler)
