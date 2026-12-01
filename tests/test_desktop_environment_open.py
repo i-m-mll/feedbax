@@ -217,14 +217,14 @@ def test_opening_streams_before_backend_ready_and_syncs_only_after_an_edit(tmp_p
                 backend_ready.set()
                 connection.close()
 
-            assert calls.read_text().splitlines() == ["lock", "sync"]
+            assert calls.read_text().splitlines() == ["lock", "workspace", "sync"]
             call_ticket(address, body, timeout=HANG_SECONDS)
-            assert calls.read_text().splitlines() == ["lock", "sync"]
+            assert calls.read_text().splitlines() == ["lock", "workspace", "sync"]
 
             lock = folder.parent / "uv.lock"
             lock.write_bytes(lock.read_bytes() + b"\n")
             call_ticket(address, body, timeout=HANG_SECONDS)
-            assert calls.read_text().splitlines() == ["lock", "sync", "lock", "sync"]
+            assert calls.read_text().splitlines() == ["lock", "workspace", "sync"] * 2
 
             lock.write_bytes(lock.read_bytes() + b"\n")
             secret = "uv's internal diagnostic"

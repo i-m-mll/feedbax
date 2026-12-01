@@ -31,6 +31,7 @@ from feedbax.desktop.release import AppPaths
 from feedbax.host import HostClient, HostError, require_matching_host
 from feedbax.host.io import OWNER_ENV
 from feedbax.host.platform import end_with
+from feedbax.host.python import python_argv
 from feedbax.help import PENDING_FILE as HELP_PENDING_FILE, PENDING_VARIABLE as HELP_PENDING
 from feedbax.host.source import host_source
 from feedbax.project_environment import (
@@ -229,11 +230,11 @@ class BrowserBackends:
             )
             record.write(path)
             fd = listener.fileno()
-            command = [
-                str(runtime.interpreter), "-B", "-m", "feedbax.web.serve", "--owner", str(os.getpid()),
+            command = python_argv(
+                str(runtime.interpreter), "-m", "feedbax.web.serve", "--owner", str(os.getpid()),
                 "--app", self.app, "--frontend-port", str(port), "--launcher", str(self.channel),
                 "--rules", rules, "--browser-record", str(path), "--fd", str(fd),
-            ]
+            )
             fds = (fd,)
             if second is not None:
                 command.extend(("--also-fd", str(second.fileno())))

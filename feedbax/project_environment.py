@@ -11,6 +11,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
@@ -20,7 +21,7 @@ from urllib.request import url2pathname
 from feedbax._private_json import read_private_json, write_private_json
 from feedbax.contracts.base import feedbax_version
 from feedbax.contracts.strict_json import strict_json_loads
-from feedbax.host.python import python_argv
+from feedbax.host.python import BYTECODE_DIRECTORY, python_argv
 from feedbax.host.source import HostSource, host_source
 from feedbax.plugins.bootstrap import PackageLoadFailure
 from feedbax.plugins.declarations import DistributionSource, declaration_package
@@ -93,6 +94,7 @@ def environment_root(folder: Path) -> Path | None:
 
 
 _SYNC_RECORD = ".feedbax-studio-sync.json"
+_BYTECODE_RULE = "checked-hash-v1"
 
 
 def _uv_inputs(root: Path) -> dict[str, str]:
@@ -131,13 +133,15 @@ def _synced_environment(root: Path, inputs: dict[str, str]) -> tuple[Path, Path,
     configured = Path(os.environ.get("UV_PROJECT_ENVIRONMENT", ".venv"))
     directories = (root, *root.parents) if not configured.is_absolute() else (root,)
     for directory in directories:
+        environment = directory / configured
         try:
-            record = read_private_json(directory / configured / _SYNC_RECORD)
-            if record["inputs"] != inputs:
+            record = read_private_json(environment / _SYNC_RECORD)
+            if record.get("bytecode") != _BYTECODE_RULE or record["inputs"] != inputs:
                 continue
             state = record["environment"]
             interpreter, package = Path(state["interpreter"]), Path(state["package"])
-            if package.is_dir() and state == _environment_state(interpreter, package):
+            bytecode = interpreter.parent.parent / BYTECODE_DIRECTORY
+            if bytecode.is_dir(follow_symlinks=False) and package.is_dir() and state == _environment_state(interpreter, package):
                 return interpreter, package, record["version"]
         except (OSError, KeyError, TypeError, ValueError):
             continue
@@ -158,7 +162,6 @@ def _matching_environment(
 
 def project_environment(
     folder: Path, *, uv: str | None, feedbax: HostSource, preparing: Callable[[], None] | None = None,
-    pycache_prefix: str | None = None,
 ) -> ProjectEnvironment | EnvironmentFailure:
     """Sync the folder's uv project as locked and find its interpreter. Studio reuses a successful sync."""
     folder = folder.resolve()
@@ -194,7 +197,27 @@ def project_environment(
     if checked.returncode:
         return EnvironmentFailure(EnvironmentFault.LOCK_STALE, root, checked.stderr.strip())
     try:
-        synced = run("sync", "--locked", "--output-format", "json")
+        workspace = run("workspace", "dir")
+        if workspace.returncode:
+            return EnvironmentFailure(EnvironmentFault.SYNC_FAILED, root, workspace.stderr.strip())
+        workspace_path = Path(workspace.stdout.removesuffix("\n"))
+        if not workspace_path.is_absolute():
+            return EnvironmentFailure(EnvironmentFault.SYNC_FAILED, root, "uv did not report a workspace path.")
+        venv = (workspace_path / environment.get("UV_PROJECT_ENVIRONMENT", ".venv")).resolve()
+        bytecode = venv / BYTECODE_DIRECTORY
+        (venv / _SYNC_RECORD).unlink(missing_ok=True)
+        if bytecode.is_symlink():
+            raise OSError(f"Project bytecode path is a symlink: {bytecode}")
+        if bytecode.is_dir():
+            for entry in bytecode.iterdir():
+                if entry.is_dir(follow_symlinks=False):
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink()
+        environment.update(
+            PYTHONPYCACHEPREFIX=str(bytecode), PYC_INVALIDATION_MODE="CHECKED_HASH", PYTHONDONTWRITEBYTECODE="1",
+        )
+        synced = run("sync", "--locked", "--compile-bytecode", "--output-format", "json")
     except (OSError, subprocess.TimeoutExpired) as error:
         return EnvironmentFailure(EnvironmentFault.SYNC_FAILED, root, f"Could not sync the uv environment: {error}.")
     if synced.returncode:
@@ -204,8 +227,14 @@ def project_environment(
     except (KeyError, TypeError, ValueError):
         return EnvironmentFailure(EnvironmentFault.SYNC_FAILED, root, "uv did not report an interpreter.")
     try:
+        if interpreter.parent.parent.resolve() != venv:
+            return EnvironmentFailure(EnvironmentFault.SYNC_FAILED, root, "uv used a different project environment.")
+        bytecode.mkdir(exist_ok=True)
+    except OSError as error:
+        return EnvironmentFailure(EnvironmentFault.SYNC_FAILED, root, f"Could not prepare project bytecode: {error}.")
+    try:
         probe = subprocess.run(
-            python_argv(str(interpreter), "-I", "-c", _FEEDBAX_PROBE, pycache_prefix=pycache_prefix),
+            python_argv(str(interpreter), "-I", "-c", _FEEDBAX_PROBE),
             capture_output=True, text=True, timeout=10,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
@@ -220,6 +249,7 @@ def project_environment(
     if preparing is not None and inputs == _uv_inputs(root):
         write_private_json(interpreter.parent.parent / _SYNC_RECORD, {
             "inputs": inputs, "environment": _environment_state(interpreter, package), "version": version,
+            "bytecode": _BYTECODE_RULE,
         })
     return _matching_environment(root, interpreter, package, version, feedbax)
 
