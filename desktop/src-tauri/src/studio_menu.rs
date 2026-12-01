@@ -436,7 +436,7 @@ fn refresh(app: &AppHandle) -> tauri::Result<()> {
     let mut routing = state.routing.lock().unwrap();
     let closable = focused
         .as_ref()
-        .is_some_and(|window| routing.windows.contains_key(window.label()));
+        .is_some_and(|window| crate::closable(window.label()));
     state.close.set_enabled(closable)?;
     let target = focused.as_ref().and_then(|window| {
         let snapshot = routing.windows.get(window.label())?.snapshot.as_ref()?;

@@ -24,7 +24,7 @@ from feedbax.host.records import AdmissionItem
 from feedbax.web.app import create_app
 from tests.support import minimal_worker
 from tests.support.managed_train_fixture import managed_train_project
-from tests.test_desktop_project_open import _desktop_clients
+from tests.test_desktop_project_open import _desktop_clients, _ticket_result
 from tests.support.host import (
     HELD_UNTIL_STOPPED, admit, held_until_released, job_row, private_host as host_fixture, restart, reusing_host, run_job,
     wait_until,
@@ -83,10 +83,9 @@ def test_background_activity_lifecycle(host, tmp_path, monkeypatch):
         return item["job_id"]
 
     def exchange(client: TestClient, payload: dict, *, activity: bool = False) -> None:
-        ticket = control.post("/_desktop/ticket", json=payload)
-        assert ticket.status_code == 200, ticket.text
+        ticket = _ticket_result(control.post("/_desktop/ticket", json=payload))
         granted = client.post("/_desktop/exchange", headers={
-            **origin, "X-Feedbax-Ticket": ticket.json()["ticket"],
+            **origin, "X-Feedbax-Ticket": ticket["ticket"],
         })
         assert granted.status_code == 204, granted.text
         if activity:

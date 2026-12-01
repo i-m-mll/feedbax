@@ -1,0 +1,181 @@
+"""A generated project with saved results, for checks of what a request costs as a project grows.
+
+`populated_project` has the five kinds of step a project grows by, repeated. Its Evaluates run a Model that
+no Train makes, so every Evaluate, analysis, figure and Report has a real saved result and nothing trains;
+its Trains are never run. `saved_project` runs it on a Host of its own and keeps the folder, by what it was
+built from, for every later test run and for the browser tests.
+"""
+
+from copy import deepcopy
+from fcntl import LOCK_EX, flock
+from hashlib import sha256
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+from feedbax.contracts.project import Project
+from feedbax.contracts.project_io import ProjectConfiguration
+from feedbax.application.project_writer import dump_text_project
+from feedbax.examples import load_shipped_projects
+from feedbax.host.source import host_source
+
+SMALL, LARGE = 5, 40
+"""The two sizes, in steps, between which a cost that should not grow is compared."""
+
+NAME = "populated"
+_REPOSITORY = Path(__file__).resolve().parents[2]
+_BUILD_SECONDS = 600
+
+
+def populated_project(steps: int) -> Project:
+    """A project of `steps` steps: for every five, a Train, an Evaluate, two Analyzes and a Report."""
+    from tests.test_project_report_plan import _report_project
+
+    groups, rest = divmod(steps, 5)
+    if rest or not groups:
+        raise ValueError(f"The project grows by five steps at a time, not to {steps}.")
+    shipped = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
+    source = _report_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    train = shipped["steps"]["simple-reaches"]
+    trial = train["base"]["inline"]["trial_documents"]
+    documents = {trial[part]["document"]: shipped["documents"][trial[part]["document"]] for part in ("model", "task", "objective")}
+    task = documents[trial["task"]["document"]]["payload"]
+    task["fixed_steps"] = 8
+    task["epochs"]["move"]["end"]["length"] = "8 st"
+    for name in ("velocity-analysis", "velocity-figure", "velocity-report"):
+        documents[name] = source["documents"][name]
+    # A Model that no Train makes has no checkpoints for the figure to choose among.
+    del documents["velocity-figure"]["payload"]["layers"]["bounds"]["select"]
+    documents["wide-analysis"] = {
+        "schema": documents["velocity-analysis"]["schema"], "label": "Wide velocity analysis",
+        "base": {"document": "velocity-analysis"},
+        "differences": {"/operations/summarize/params/bounds_scale": {"value": 2.0}},
+    }
+
+    authored = {}
+    for group in range(groups):
+        fit = deepcopy(train) | {"label": f"Train {group}"}
+        fit["base"]["inline"]["seed"] = group
+        evaluate = f"evaluate-{group}"
+        authored |= {
+            f"train-{group}": fit,
+            evaluate: {
+                "label": f"Evaluate {group}",
+                "kind": "evaluate",
+                "base": {"inline": {"evaluation_type": "feedbax.rollout", "params": {
+                    "seed": group, "trial_policy": "paired", "variation": [],
+                    "trial_set": {"kind": "every_condition"}, "input_bindings": {"target_pos": "target_pos"},
+                }}},
+                "inputs": {
+                    "subject": {"kind": "initial_model", "source": {"document": trial["model"]["document"]}},
+                    "task": {"kind": "task", "source": {"document": trial["task"]["document"]}},
+                },
+            },
+            **{f"{document}-{group}": {
+                "label": f"{document} {group}", "kind": "analyze", "base": {"document": document},
+                "inputs": {"states": {"step": evaluate}},
+            } for document in ("velocity-analysis", "wide-analysis")},
+            f"report-{group}": source["steps"]["report"] | {
+                "label": f"Report {group}",
+                "inputs": {"velocity_summary": {
+                    "step": f"velocity-analysis-{group}", "element": "profile", "product": "figure",
+                }},
+            },
+        }
+    return Project.model_validate({"documents": documents, "steps": authored})
+
+
+def write_project(root: Path, steps: int) -> None:
+    for name, data in dump_text_project(
+        populated_project(steps), ProjectConfiguration(project=root.name, store="results"),
+    ).items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+
+def saved_project(steps: int, folder: Path) -> None:
+    """Copy the project of `steps` steps and its saved results to `folder`."""
+    _clone(_kept(steps), folder)
+
+
+def copy_results(steps: int, folder: Path) -> None:
+    """Give a project that `write_project` wrote in `folder` its saved results."""
+    _clone(_kept(steps) / "results", folder / "results")
+
+
+def _clone(source: Path, target: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "darwin":
+        subprocess.run(["cp", "-cRp", str(source), str(target)], check=True, timeout=60)
+    else:
+        shutil.copytree(source, target)
+
+
+def _kept(steps: int) -> Path:
+    """The run project of `steps` steps, run now unless it was run before from the same source."""
+    identity = sha256(host_source()["sha256"].encode())
+    for path in (Path(__file__), _REPOSITORY / "uv.lock"):
+        identity.update(path.read_bytes())
+    identity.update(populated_project(steps).model_dump_json().encode())
+    root = _REPOSITORY / ".cache" / "populated-project" / str(steps)
+    root.mkdir(parents=True, exist_ok=True)
+    kept = root / identity.hexdigest()
+    with (root / ".lock").open("w") as lock:
+        flock(lock, LOCK_EX)
+        if not kept.exists():
+            for other in root.iterdir():
+                if other.is_dir():
+                    shutil.rmtree(other)
+            with tempfile.TemporaryDirectory(dir=root) as staging:
+                built = subprocess.run(
+                    [sys.executable, "-m", __name__, staging, str(steps)],
+                    cwd=_REPOSITORY, capture_output=True, text=True, timeout=_BUILD_SECONDS,
+                )
+                if built.returncode:
+                    raise RuntimeError(built.stderr)
+                (Path(staging) / NAME).rename(kept)
+    return kept
+
+
+def _run_everything(root: Path, steps: int) -> None:
+    """Write the project in `root`, and run every step but the Trains on a Host that ends with this process."""
+    from fastapi.testclient import TestClient
+
+    from feedbax.desktop.release import AppPaths
+    from feedbax.host import HostClient
+    from feedbax.host.client import owned_host
+    from feedbax.web.app import create_app
+
+    write_project(root / NAME, steps)
+    with tempfile.TemporaryDirectory(prefix="feedbax-populated-") as home:
+        paths = AppPaths.resolve(instance_root=Path(home))
+        paths.configure_studio(desktop=False)
+        interpreter = Path(sys.executable)
+        # Studio closes the Host client it is given when it stops, so it gets its own.
+        with owned_host(paths.host, interpreter) as host, TestClient(create_app(
+            projects_dir=root, host=HostClient(paths.host, interpreter=interpreter), automatic_run="off",
+        )) as client:
+            url = f"/api/projects/{NAME}"
+            revision = client.get(url).json()["revision"]
+            submitted = client.post(f"{url}/train-runs", json={
+                "revision": revision, "token": "populate", "run_keys": [
+                    {"variant": "default", "step": step, "row": "default"}
+                    for step, definition in populated_project(steps).steps.items() if definition.kind != "train"
+                ],
+            })
+            if submitted.status_code != 202:
+                raise RuntimeError(submitted.text)
+            cursor = 0
+            while any(job["outcome"] is None for job in host.jobs()):
+                cursor = host.events(cursor, limit=1000, wait=1.0)["head"]
+            failed = [job["outcome"] for job in host.jobs() if job["state"] != "succeeded"]
+            if failed:
+                raise RuntimeError(json.dumps(failed, default=str))
+
+
+if __name__ == "__main__":
+    _run_everything(Path(sys.argv[1]), int(sys.argv[2]))

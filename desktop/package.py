@@ -321,6 +321,17 @@ def _unpack_python(resources: Path) -> Path:
     return resources.parent / PYTHON
 
 
+def compile_library(python: Path, library: Path) -> None:
+    """Compile every module to bytecode that Python loads without checking its source.
+
+    Unpacking an app changes file times, so timestamp-checked bytecode would be ignored. The sealed
+    inventory pairs each bytecode file with its source. Forcing replaces any timestamp-checked files
+    that earlier build steps wrote, and stripping keeps the build path out of them.
+    """
+    run(python, "-I", "-B", "-m", "compileall", "-q", "-f", "-j", "0",
+        "--invalidation-mode", "unchecked-hash", "-s", library, library)
+
+
 def _package_python(
     resources: Path, stage: Path, wheel_dir: Path, wheels: dict[str, dict], numerical: dict[str, str],
 ) -> dict:
@@ -353,6 +364,7 @@ def _package_python(
     run("uv", "pip", "check", "--python", python)
     if (site / "bin").exists():
         shutil.rmtree(site / "bin")
+    compile_library(python, site.parent)
     return {
         "schema": "feedbax.desktop.dependencies.v1",
         "profile": "mjx-cpu",
@@ -463,7 +475,8 @@ def _write_release_archive(
         for directory, _, _ in os.walk(app, followlinks=False):
             allow_owner_write(Path(directory))
     receipt = seal(app, manifest, signing_identity)
-    run("/usr/bin/ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", app, archive)
+    run("/usr/bin/ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", app, archive,
+        timeout=120)
     receipt["archive"] = {"name": archive.name, "sha256": sha256(archive), "bytes": archive.stat().st_size}
     return receipt
 

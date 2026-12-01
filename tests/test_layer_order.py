@@ -61,7 +61,7 @@ LAYERS: tuple[tuple[str, ...], ...] = (
     ("feedbax.application", "feedbax.help"),
     ("feedbax.planner",),
     ("feedbax.config",),
-    ("feedbax.persistence",),
+    ("feedbax.persistence", "feedbax.result_accounts"),
     ("feedbax.validity",),
     ("feedbax.host",),
     ("feedbax.studio",),

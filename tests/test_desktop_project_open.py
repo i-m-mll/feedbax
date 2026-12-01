@@ -1,6 +1,7 @@
 """Exercise native project tickets through the private and browser transports."""
 
 from base64 import b64encode
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -47,6 +48,13 @@ def _desktop_clients(app):
     return transport, control, browser
 
 
+def _ticket_result(response, *, state="ready"):
+    assert response.status_code == 200, response.text
+    terminal = json.loads(response.text.splitlines()[-1])
+    assert terminal["state"] == state, terminal
+    return terminal
+
+
 def test_native_entry_opens_start_and_project_windows(tmp_path, monkeypatch):
     projects = tmp_path / "projects"
     app = create_app(projects_dir=projects)
@@ -76,24 +84,23 @@ def test_native_entry_opens_start_and_project_windows(tmp_path, monkeypatch):
             headers={"Origin": endpoint.origin, "X-Feedbax-Ticket": token},
         )
 
-    for path, expected in (
-        (Path(first.project_id), 422),
-        (projects, 422),
-        (external, 422),
-        (projects / "alias", 422),
-        (projects / "empty", 422),
-        (projects / "missing", 404),
+    for path, fault in (
+        (Path(first.project_id), "project_invalid"),
+        (projects, "project_invalid"),
+        (external, "project_invalid"),
+        (projects / "alias", "project_invalid"),
+        (projects / "empty", "project_invalid"),
+        (projects / "missing", "not_found"),
     ):
-        assert control.post(ticket_url, json={"project_folder": str(path)}).status_code == expected
+        refused = control.post(ticket_url, json={"project_folder": str(path)})
+        assert _ticket_result(refused, state="refused")["fault"] == fault
     assert control.post(ticket_url, json={
         "project_id": second.project_id,
         "project_folder": str(first_location.path),
     }).status_code == 422
 
     before_start = set(projects.iterdir())
-    response = control.post(ticket_url, json={})
-    assert response.status_code == 200, response.text
-    default_ticket = response.json()
+    default_ticket = _ticket_result(control.post(ticket_url, json={}))
     assert "project" not in default_ticket
     default = exchange(default_ticket["ticket"])
     assert default.status_code == 204
@@ -113,9 +120,7 @@ def test_native_entry_opens_start_and_project_windows(tmp_path, monkeypatch):
         open_url = f"/api/projects/{location.path.name}/open"
         browser.cookies.clear()
         assert browser.get(open_url).status_code == 403
-        issued = control.post(ticket_url, json={"project_folder": str(location.path)})
-        assert issued.status_code == 200, issued.text
-        ticket = issued.json()
+        ticket = _ticket_result(control.post(ticket_url, json={"project_folder": str(location.path)}))
         assert ticket["project"] == {"id": project.project_id, "title": "same_title"}
         authenticated = exchange(ticket["ticket"])
         assert authenticated.status_code == 204
@@ -126,9 +131,7 @@ def test_native_entry_opens_start_and_project_windows(tmp_path, monkeypatch):
         assert opened.json()["snapshot"]["project_id"] == project.project_id
         assert opened.json()["configuration"]["project"] == "same_title"
 
-    renewed = control.post(ticket_url, json={"project_id": first_location.path.name})
-    assert renewed.status_code == 200, renewed.text
-    renewed_ticket = renewed.json()
+    renewed_ticket = _ticket_result(control.post(ticket_url, json={"project_id": first_location.path.name}))
     assert renewed_ticket["project"] == {"id": first.project_id, "title": "same_title"}
     ticket = transport.tickets[renewed_ticket["ticket"]]
     monkeypatch.setattr(desktop_transport, "time", SimpleNamespace(monotonic=lambda: ticket.expires))
@@ -177,9 +180,7 @@ def test_external_git_project_opens_saves_and_reopens_in_place(tmp_path, monkeyp
     ticket_url = "/_desktop/ticket"
 
     def select(path):
-        response = control.post(ticket_url, json={"project_folder": str(path)})
-        assert response.status_code == 200, response.text
-        return response.json()
+        return _ticket_result(control.post(ticket_url, json={"project_folder": str(path)}))
 
     def exchange(ticket):
         response = browser.post(
@@ -199,7 +200,7 @@ def test_external_git_project_opens_saves_and_reopens_in_place(tmp_path, monkeyp
             app.state.job_service, "read_plan_attempts", lambda **_scope: PlanJobAttempts(0, {}, host_answered=False),
         )
         local = app.state.project_folders.new("local").snapshot
-        created = control.post(ticket_url, json={"project_id": local.project_id}).json()
+        created = _ticket_result(control.post(ticket_url, json={"project_id": local.project_id}))
         exchange(created)
         created_id = created["project"]["id"]
         created_path = Path(created["folder"]["path"])
@@ -247,9 +248,8 @@ def test_external_git_project_opens_saves_and_reopens_in_place(tmp_path, monkeyp
         alternate_case = repo.with_name(repo.name.swapcase())
         if alternate_case.exists():
             assert select(alternate_case)["project"] == selected["project"]
-        renewed = control.post(ticket_url, json={"project_id": project_id})
-        assert renewed.status_code == 200, renewed.text
-        exchange(renewed.json())
+        renewed = _ticket_result(control.post(ticket_url, json={"project_id": project_id}))
+        exchange(renewed)
         assert browser.get(f"{url}/open").json()["snapshot"]["revision"] == new_revision
 
         other = tmp_path / "other" / repo.name
@@ -260,7 +260,8 @@ def test_external_git_project_opens_saves_and_reopens_in_place(tmp_path, monkeyp
         moved = repo.rename(tmp_path / "moved")
         assert select(moved)["project"] != selected["project"]
         repo.symlink_to(moved, target_is_directory=True)
-        assert control.post(ticket_url, json={"project_folder": str(repo)}).status_code == 422
+        refused = control.post(ticket_url, json={"project_folder": str(repo)})
+        assert _ticket_result(refused, state="refused")["fault"] == "project_invalid"
         assert browser.get(f"{url}/open").status_code in (404, 422)
         repo.unlink()
         _write_train(repo)
@@ -292,7 +293,7 @@ def test_replacement_after_grant_lookup_cannot_receive_a_write(tmp_path, monkeyp
     _write_train(repo)
     before = folders.open_selected_folder(repo).snapshot
     transport, control, browser = _desktop_clients(app)
-    ticket = control.post("/_desktop/ticket", json={"project_id": before.project_id}).json()["ticket"]
+    ticket = _ticket_result(control.post("/_desktop/ticket", json={"project_id": before.project_id}))["ticket"]
     origin = {"Origin": transport.endpoint.origin}
     assert browser.post("/_desktop/exchange", headers={**origin, "X-Feedbax-Ticket": ticket}).status_code == 204
     moved = tmp_path / "moved"
@@ -340,9 +341,7 @@ def test_external_replay_restores_exact_git_bytes(tmp_path):
     _write_train(repo)
     app = create_app(projects_dir=tmp_path / "projects")
     transport, control, browser = _desktop_clients(app)
-    response = control.post("/_desktop/ticket", json={"project_folder": str(repo)})
-    assert response.status_code == 200, response.text
-    selected = response.json()
+    selected = _ticket_result(control.post("/_desktop/ticket", json={"project_folder": str(repo)}))
     origin = {"Origin": transport.endpoint.origin}
     assert browser.post(
         "/_desktop/exchange", headers={**origin, "X-Feedbax-Ticket": selected["ticket"]},
@@ -384,9 +383,7 @@ def test_restore_revalidates_both_windows_after_a_service_restart(tmp_path):
         return control, browser, {"Origin": transport.endpoint.origin}
 
     def ticket(control, **body):
-        result = control.post("/_desktop/ticket", json=body)
-        assert result.status_code == 200, result.text
-        return result.json()
+        return _ticket_result(control.post("/_desktop/ticket", json=body))
 
     def exchange(browser, origin, issued):
         result = browser.post("/_desktop/exchange", headers={**origin, "X-Feedbax-Ticket": issued["ticket"]})
@@ -427,7 +424,8 @@ def test_restore_revalidates_both_windows_after_a_service_restart(tmp_path):
 
     control, browser, origin = desktop()
     external_id = opened[1]["project"]["id"]
-    assert control.post("/_desktop/ticket", json={"project_id": external_id}).status_code == 404
+    unknown = control.post("/_desktop/ticket", json={"project_id": external_id})
+    assert _ticket_result(unknown, state="refused")["fault"] == "not_found"
     browser.cookies.update(first_browser.cookies)
     for project_id in expected:
         assert browser.get(f"/api/desktop/preferences/windows/{project_id}").status_code == 403
@@ -450,23 +448,24 @@ def test_restore_revalidates_both_windows_after_a_service_restart(tmp_path):
     refused = control.post("/_desktop/ticket", json={
         "project_folder": str(repo), "folder_identity": opened[1]["folder"]["identity"],
     })
-    assert refused.status_code == 404, refused.text
+    assert _ticket_result(refused, state="refused")["fault"] == "not_found"
     assert not (repo / STUDIO_WRITE_LOCK_FILENAME).exists()
-    assert control.post("/_desktop/ticket", json={"project_id": external_id}).status_code == 404
+    unknown = control.post("/_desktop/ticket", json={"project_id": external_id})
+    assert _ticket_result(unknown, state="refused")["fault"] == "not_found"
 
 def test_recent_ticket_returns_the_latest_acknowledged_title(tmp_path):
     projects = tmp_path / "projects"
     transport, control, browser = _desktop_clients(create_app(projects_dir=projects))
     origin = {"Origin": transport.endpoint.origin}
-    start = control.post("/_desktop/ticket", json={}).json()
+    start = _ticket_result(control.post("/_desktop/ticket", json={}))
     assert browser.post(
         "/_desktop/exchange", headers={**origin, "X-Feedbax-Ticket": start["ticket"]},
     ).headers["x-feedbax-start"] == "1"
     created = browser.post("/api/projects", json={"name": "first_title"}, headers=origin)
     assert created.status_code == 201, created.text
-    issued = control.post("/_desktop/ticket", json={
+    issued = _ticket_result(control.post("/_desktop/ticket", json={
         "project_id": created.json()["snapshot"]["project_id"],
-    }).json()
+    }))
     project_id = issued["project"]["id"]
     location = issued["folder"]
     assert list(projects.iterdir()) == [Path(location["path"])]
@@ -479,10 +478,9 @@ def test_recent_ticket_returns_the_latest_acknowledged_title(tmp_path):
     assert renamed.status_code == 200, renamed.text
     request = {"project_folder": location["path"], "folder_identity": location["identity"]}
     assert browser.post("/_desktop/ticket", json=request, headers=origin).status_code == 403
-    reopened = control.post("/_desktop/ticket", json=request)
-    assert reopened.status_code == 200, reopened.text
-    assert reopened.json()["project"] == {"id": project_id, "title": "renamed"}
-    assert reopened.json()["folder"] == location
+    reopened = _ticket_result(control.post("/_desktop/ticket", json=request))
+    assert reopened["project"] == {"id": project_id, "title": "renamed"}
+    assert reopened["folder"] == location
     assert list(projects.iterdir()) == [Path(location["path"])]
 
 
@@ -500,7 +498,7 @@ def test_native_open_refuses_without_writing_to_selected_folder(tmp_path, entrie
 
     refused = control.post("/_desktop/ticket", json={"project_folder": str(repo)})
 
-    assert refused.status_code == 422, refused.text
+    assert _ticket_result(refused, state="refused")["fault"] == "project_invalid"
     assert {path.name: path.read_bytes() for path in repo.iterdir()} == entries
 
 
@@ -513,15 +511,13 @@ def test_native_declaration_entry_and_rename_preserve_folder_and_plan(tmp_path):
     origin = {"Origin": transport.endpoint.origin}
     declaration = repo / "same_title.feedbax"
     path_ticket = {"project_file": str(declaration)}
-    original = control.post("/_desktop/ticket", json=path_ticket)
-    assert original.status_code == 200, original.text
-    issued = original.json()
+    issued = _ticket_result(control.post("/_desktop/ticket", json=path_ticket))
     project_id = issued["project"]["id"]
     assert browser.post(
         "/_desktop/exchange", headers={**origin, "X-Feedbax-Ticket": issued["ticket"]},
     ).status_code == 204
     assert browser.post("/_desktop/ticket", json=path_ticket, headers=origin).status_code == 403
-    folder = control.post("/_desktop/ticket", json={"project_folder": str(repo)}).json()
+    folder = _ticket_result(control.post("/_desktop/ticket", json={"project_folder": str(repo)}))
     assert folder["project"] == issued["project"] and folder["folder"] == issued["folder"]
     url = f"/api/projects/{project_id}"
     snapshot = browser.get(f"{url}/open").json()["snapshot"]
@@ -539,7 +535,8 @@ def test_native_declaration_entry_and_rename_preserve_folder_and_plan(tmp_path):
     assert saved.json()["snapshot"]["semantic_root"] == snapshot["semantic_root"]
     assert saved.json()["snapshot"]["revision"] != snapshot["revision"]
     assert browser.post(f"{url}/rename", json=rename, headers=origin).status_code == 409
-    assert control.post("/_desktop/ticket", json=path_ticket).status_code == 422
+    refused_declaration = control.post("/_desktop/ticket", json=path_ticket)
+    assert _ticket_result(refused_declaration, state="refused")["fault"] == "project_invalid"
     assert _cli_request_id(repo) == request_id
 
     other = repo / "other.feedbax"
@@ -555,7 +552,8 @@ def test_native_declaration_entry_and_rename_preserve_folder_and_plan(tmp_path):
     assert reopened["snapshot"]["project_id"] == project_id
     assert _cli_request_id(repo) == request_id
     assert app.state.project_folders.read_plan(project_id, revision=None).plan == original_plan
-    assert control.post("/_desktop/ticket", json={"project_file": str(other)}).json()["project"] == {
+    reopened_ticket = _ticket_result(control.post("/_desktop/ticket", json={"project_file": str(other)}))
+    assert reopened_ticket["project"] == {
         "id": project_id, "title": "other",
     }
 
@@ -567,9 +565,7 @@ def test_represented_declaration_uses_the_private_window_binding(tmp_path):
     transport, control, browser = _desktop_clients(create_app(projects_dir=projects))
     origin = {"Origin": transport.endpoint.origin}
     original = repo / "same_title.feedbax"
-    opened = control.post("/_desktop/ticket", json={"project_file": str(original)})
-    assert opened.status_code == 200, opened.text
-    ticket = opened.json()
+    ticket = _ticket_result(control.post("/_desktop/ticket", json={"project_file": str(original)}))
     assert Path(ticket["declaration"]) == original
     binding = {
         "project_id": ticket["project"]["id"],
@@ -623,10 +619,10 @@ def test_represented_declaration_uses_the_private_window_binding(tmp_path):
     outside.unlink()
     outside.write_bytes(raw)
 
-    restored = control.post("/_desktop/ticket", json={
+    restored = _ticket_result(control.post("/_desktop/ticket", json={
         "project_folder": ticket["folder"]["path"], "folder_identity": binding["folder_identity"],
-    })
-    assert restored.status_code == 200 and Path(restored.json()["declaration"]) == outside
+    }))
+    assert Path(restored["declaration"]) == outside
     repo.rename(projects / "moved")
     _write_train(repo)
     assert represented() is None
