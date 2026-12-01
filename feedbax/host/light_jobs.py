@@ -9,7 +9,9 @@ from typing import TYPE_CHECKING
 
 from pydantic import Field, TypeAdapter, field_validator
 
-from feedbax.analysis.report_document import PLOTLY_SCRIPT_NAME, REPORT_HTML_NAME, render as render_report
+from feedbax.analysis.report_document import (
+    PLOTLY_SCRIPT_NAME, REPORT_HTML_NAME, figure_height, render as render_report,
+)
 from feedbax.contracts.artifact_custody import (
     ContentObjectRef,
     ContentRetentionTarget,
@@ -302,6 +304,7 @@ def report_artifacts(
     documents = {}
     script_digest = None
     figures = {}
+    figure_heights = {}
     tables = {}
     projected = {}
     view = SuccessView(store)
@@ -326,12 +329,13 @@ def report_artifacts(
             stored = StoredTableContent.model_validate(strict_json_loads(store.get_object(reference)))
             tables[role] = project_table(stored, request.document, names.get(request.document.dataset, FigureNames()))
             continue
+        ref = success_content_ref(content)
+        assert isinstance(ref, ContentObjectRef)  # PlotlyFigureProduct requires a blob.
+        original = store.get_object(ref)
+        figure_heights[role] = figure_height(original)
         if names:
             if request is None or not isinstance(request.document, FigureDocument):
                 raise ValueError("Expected a bound Figure request.")
-            ref = success_content_ref(content)
-            assert isinstance(ref, ContentObjectRef)
-            original = store.get_object(ref)
             labelled = project_figure_task_labels(original, request.document, names, base_names=request.names)
             if labelled != original:
                 digest = sha256(labelled).hexdigest()
@@ -344,7 +348,9 @@ def report_artifacts(
         script = get_plotlyjs().encode()
         documents[PLOTLY_SCRIPT_NAME] = script
         script_digest = sha256(script).hexdigest()
-    report = render_report(spec.document, figures, tables, plotly_script_sha256=script_digest)
+    report = render_report(
+        spec.document, figures, tables, figure_heights=figure_heights, plotly_script_sha256=script_digest,
+    )
     documents.update({REPORT_HTML_NAME: report.html.encode(), "report.md": report.markdown.encode()})
     assets = {}
     for path, content in report.figures.items():

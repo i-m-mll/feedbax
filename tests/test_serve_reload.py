@@ -1,16 +1,20 @@
 """Studio's backend restarts after any edit to a project package that its worker may not have loaded."""
 
 import os
-from types import SimpleNamespace
+from queue import Queue
+import shutil
+import subprocess
+from threading import Event, Thread
 
 import pytest
 
 from feedbax.web import serve
+from tests.support.hang import HANG_SECONDS
 
 
 @pytest.fixture
 def package(tmp_path):
-    directory = tmp_path / "package"
+    directory = tmp_path / "project" / "package"
     (directory / "inner").mkdir(parents=True)
     for name in ("known.py", "inner/nested.py"):
         path = directory / name
@@ -21,57 +25,60 @@ def package(tmp_path):
 
 @pytest.fixture
 def supervise(package, monkeypatch):
-    """Serve the package with fake workers, and give the events in order.
+    """Supervise real processes as the package's workers until the last one exits, and check how many there were.
 
-    Each of ``polls`` runs in place of the wait before one look at the package, and the supervisor is told to stop
-    after the last. Starting a worker runs the next of ``during_start``.
+    Each of ``edits`` runs once the reloader has nothing left to do but wait. Starting a worker runs the next of
+    ``during_start``.
     """
-    def run(events, polls, during_start=()):
-        remaining, starting = iter(polls), iter(during_start)
+    def run(edits=(), during_start=(), workers=1):
+        started, starting, waiting, done = Queue(), iter(during_start), Event(), Event()
+        any_ready = serve._any_ready
+        failures = []
 
-        class Worker:
-            def __init__(self, *_args, **_kwargs):
-                self.code = None
-                events.append("start")
-                next(starting, lambda: None)()
+        def start(_self):
+            waiting.clear()
+            process = subprocess.Popen(["cat"], stdin=subprocess.PIPE)
+            started.put(process)
+            if done.is_set():
+                process.stdin.close()
+            next(starting, lambda: None)()
+            return process
 
-            def poll(self):
-                return self.code
+        def observed(descriptors, timeout=None):
+            if timeout is None:
+                waiting.set()
+            return any_ready(descriptors, timeout)
 
-            def terminate(self):
-                self.code = 0
-                events.append("stop")
+        def drive():
+            process = None
+            remaining = iter(edits)
+            try:
+                for index in range(workers):
+                    process = started.get(timeout=HANG_SECONDS)
+                    if index >= len(during_start):
+                        assert waiting.wait(timeout=HANG_SECONDS)
+                        next(remaining, lambda: None)()
+                assert started.empty()
+            except BaseException as error:
+                failures.append(error)
+            finally:
+                done.set()
+                if process is not None:
+                    process.stdin.close()
+                while not started.empty():
+                    started.get().stdin.close()
 
-            def wait(self, timeout=None):
-                return self.code
-
-        class Stopping:
-            stopped = False
-
-            def set(self):
-                self.stopped = True
-
-            def is_set(self):
-                return self.stopped
-
-            def wait(self, _seconds):
-                if (poll := next(remaining, None)) is None:
-                    self.set()
-                else:
-                    poll()
-                return self.stopped
-
-        monkeypatch.setattr(serve, "project_package_sources", lambda: [package])
-        monkeypatch.setattr(serve, "subprocess", SimpleNamespace(Popen=Worker))
-        monkeypatch.setattr(serve, "Event", Stopping)
-        serve.serve("unused:app", [])
-        return events
+        monkeypatch.setattr(serve._Reload, "_start", start)
+        monkeypatch.setattr(serve, "_any_ready", observed)
+        driver = Thread(target=drive)
+        driver.start()
+        with pytest.raises(SystemExit) as ended:
+            serve._Reload("unused:app", [], [package]).run()
+        driver.join()
+        assert not failures, failures
+        assert ended.value.code == 0
 
     return run
-
-
-def _unchanged():
-    pass
 
 
 def _modify(package):
@@ -88,23 +95,39 @@ def _resize(package):
     os.utime(path, ns=(10**18, 10**18))
 
 
+def _save_atomically(package):
+    """A new file renamed over the old one, as many editors save."""
+    saved = package / "inner" / "nested.py.tmp"
+    saved.write_text("a = 1000\n")
+    saved.replace(package / "inner" / "nested.py")
+
+
+def _add_folder(package):
+    (package / "added").mkdir()
+    (package / "added" / "again.py").write_text("b = 1\n")
+
+
 @pytest.mark.parametrize("edit", [
     lambda package: (package / "inner" / "again.py").write_text("b = 1\n"),
     lambda package: (package / "inner" / "nested.py").unlink(),
     lambda package: (package / "known.py").rename(package / "renamed.py"),
+    lambda package: package.parent.rename(package.parent.with_name("moved")),
     _modify,
     _resize,
-], ids=["add", "delete", "rename", "modify", "resize"])
+    _save_atomically,
+    _add_folder,
+], ids=["add", "delete", "rename", "move-project", "modify", "resize", "atomic-save", "add-folder"])
 def test_each_edit_restarts_the_backend_once(supervise, package, edit):
-    """Caught: plans and catalogs that keep the old package after a file is added, removed, renamed or restored."""
-    events = []
+    """Caught: plans and catalogs that keep the old package after a file is added, removed, renamed, saved or restored."""
+    supervise([lambda: edit(package)], workers=2)
 
-    def edited():
-        events.append("edit")
-        edit(package)
 
-    supervise(events, [_unchanged, edited, _unchanged, _unchanged])
-    assert events == ["start", "edit", "stop", "start", "stop"]
+def test_a_package_folder_that_returns_restarts_the_backend(supervise, package):
+    """Caught: a package removed and put back, as by a branch switch, that Studio never loads again."""
+    kept = package.parent.with_name("kept")
+    shutil.copytree(package.parent, kept)
+    edits = [lambda: shutil.rmtree(package.parent), lambda: kept.rename(package.parent)]
+    supervise(edits, workers=3)
 
 
 def test_an_edit_made_while_a_worker_starts_restarts_it(supervise, package):
@@ -113,5 +136,4 @@ def test_an_edit_made_while_a_worker_starts_restarts_it(supervise, package):
         lambda: (package / "first.py").write_text("c = 1\n"),
         lambda: (package / "second.py").write_text("d = 1\n"),
     )
-    events = supervise([], [_unchanged] * 4, during_start)
-    assert events == ["start", "stop"] * 3
+    supervise(during_start=during_start, workers=3)

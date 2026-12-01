@@ -211,8 +211,10 @@ export function validTrialSet(rule: TrialSet, domain: TrialDomain | undefined): 
   if (rule.kind === 'sample') {
     return domain?.kind === 'sampler' && Number.isInteger(rule.count) && rule.count >= 1 && rule.count <= 10_000;
   }
-  return domain?.kind === 'fixed' && (rule.kind === 'every_condition' ||
-    (rule.ids.length > 0 && rule.ids.every((id) => domain.conditions?.some((trial) => trial.id === id))));
+  if (domain?.kind !== 'fixed') return false;
+  if (rule.kind === 'every_condition') return true;
+  const known = new Set(domain.conditions?.map(({ id }) => id));
+  return rule.ids.length > 0 && rule.ids.every((id) => known.has(id));
 }
 
 /** A selection of an Evaluate subject that Studio edits: its reference, its restriction, and where that is written. */

@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from feedbax.builtins.figure_templates import VelocitySummary, VelocitySummarySettings
 from feedbax.builtins.summary_operations import SummaryParameters
 from feedbax.application.composition import load_application
-from feedbax.analysis.report_document import render as render_report
+from feedbax.analysis.report_document import figure_height, render as render_report, report_content_security_policy
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, FieldDescriptor, TrialFigureTime
 from feedbax.contracts.effective_success import BoundMember, success_content_ref
 from feedbax.contracts.figure_document import (
@@ -276,6 +276,7 @@ def test_velocity_report_references_the_saved_band_with_condition_order_and_phys
     })
     result = render_report(
         report, {"velocity_summary": PlotlyFigureProduct(content=content)},
+        figure_heights={"velocity_summary": figure_height(figure_bytes)},
         plotly_script_sha256=sha256(get_plotlyjs().encode()).hexdigest(),
     )
     ((path, product),) = result.figures.items()
@@ -309,11 +310,12 @@ def test_report_shares_repeated_figure_content_and_checks_omissions_before_rende
         ),
     }
     script_digest = sha256(get_plotlyjs().encode()).hexdigest()
+    heights = dict.fromkeys(figures, 450)
     with pytest.raises(ValueError, match=r"comparison/baseline: No matched trials\."):
-        render_report(document, figures, plotly_script_sha256=script_digest)
+        render_report(document, figures, figure_heights=heights, plotly_script_sha256=script_digest)
 
     permissive = document.model_copy(update={"completeness": "allow_omissions"})
-    result = render_report(permissive, figures, plotly_script_sha256=script_digest)
+    result = render_report(permissive, figures, figure_heights=heights, plotly_script_sha256=script_digest)
     assert len(result.figures) == 1
     assert result.html.count(next(iter(result.figures))) == 1
     assert result.html.count('data-report-source="0"') == 2
@@ -325,7 +327,9 @@ def test_report_shares_repeated_figure_content_and_checks_omissions_before_rende
     assert "Omitted layer baseline: No matched trials." in result.markdown
     for report in (document, permissive):
         with pytest.raises(ValueError, match="Missing saved report figures: comparison"):
-            render_report(report, {"velocity": figures["velocity"]}, plotly_script_sha256=script_digest)
+            render_report(
+                report, {"velocity": figures["velocity"]}, figure_heights=heights, plotly_script_sha256=script_digest,
+            )
 
     with pytest.raises(ValidationError):
         ReportDocument.model_validate(
@@ -334,6 +338,12 @@ def test_report_shares_repeated_figure_content_and_checks_omissions_before_rende
                 "blocks": [{"markdown": "Text", "figure": "velocity"}],
             }
         )
+
+
+def test_the_policy_allows_the_drawing_script_of_reports_saved_before_it_changed():
+    """Caught: a changed drawing script whose digest replaces the old one, so Reports already saved show no figures."""
+    saved_before_figures_drew_on_scroll = "sha256-TCwTcopqEys0e+BMjBIqpsgu7PZ+SiMXwqXBHhBh+0Y="
+    assert f"'{saved_before_figures_drew_on_scroll}'" in report_content_security_policy("0" * 64)
 
 
 def test_unknown_band_channel_is_refused_against_the_operation_declaration():
