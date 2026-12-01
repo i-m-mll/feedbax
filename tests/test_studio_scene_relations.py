@@ -33,12 +33,12 @@ def project(tmp_path):
             "variant": "default", "step": "simple-reaches", "row": "default",
         }}
         geometry = client.post(f"{url}/scene/geometry", json={
-            "revision": snapshot["revision"], "document_id": "point-mass", "poses": [{}],
+            "revision": snapshot["revision"], "document_id": "point-mass", "draw": {"kind": "rest"},
         })
         assert geometry.is_success, geometry.text
-        frame, = geometry.json()["frames"]
+        frame = geometry.json()["drawn"]["frame"]
         anchor, = frame["anchors"]
-        mechanism, = frame["mechanisms"]
+        mechanism, = frame["geometry"].values()
         assert anchor["address"] == mechanism["point"]
         assert anchor["position"] == mechanism["position"]
         assert ModelAddress.model_validate(anchor["signal"]) == ModelAddress.at_state((), "plant", "effector/position")
@@ -150,7 +150,7 @@ def test_recorded_relation_uses_the_drawn_anchor_and_computed_point(project, tmp
     prepared = _prepare_initial_rollout(refs, params, registry=load_application().bundle, store=store)
     result = _rollouts(
         prepared, params, lambda: False, update_axis=None,
-        computation=EvaluationComputation(store), executables=RolloutExecutables(),
+        computation=EvaluationComputation(), executables=RolloutExecutables(),
     )
     assert result is not None
     saved = publish_dataset(store, result[0])

@@ -14,7 +14,7 @@ from threading import Lock
 
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.jobs import StudioMachineQuote
-from feedbax.desktop.control import _read_private_json, write_private_json
+from feedbax._private_json import read_private_json, write_private_json
 from feedbax.orchestration.session import SessionAuthorization, SessionError, SessionRequest
 
 _METHOD = "macos-touch-id"
@@ -51,7 +51,7 @@ class DesktopApproval:
         native_proof: Callable[[Path, str, str], str] = _native_proof,
     ) -> None:
         try:
-            record = _read_private_json(key_path)
+            record = read_private_json(key_path)
         except FileNotFoundError:
             record = {"key": secrets.token_hex(32)}
             write_private_json(key_path, record)

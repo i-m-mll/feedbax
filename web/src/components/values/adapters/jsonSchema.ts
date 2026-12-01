@@ -3,7 +3,7 @@ import { humanizeLabel } from '../humanizeLabel';
 import { withReset, type ChangeMark, type FieldModel, type FieldOption } from '../fieldModel';
 import { isRecord, rawField, type RawChange } from './raw';
 
-type Schema = Readonly<Record<string, JsonValue>>;
+export type Schema = Readonly<Record<string, JsonValue>>;
 
 /** Writes the value at a path below the form's root; answers with a reason when the source refuses. */
 export type SchemaWrite = (path: readonly string[], value: JsonValue) => ReturnType<RawChange>;
@@ -52,7 +52,7 @@ const without = (schema: Schema, ...keys: string[]) =>
  * Follows `$ref` into `$defs`. A definition's own title names its class, not the field, so the field's is kept unless
  * `own` asks for the class's.
  */
-function resolve(schema: JsonValue, root: JsonValue, own = false): Schema {
+export function resolve(schema: JsonValue, root: JsonValue, own = false): Schema {
   if (!isRecord(schema)) return {};
   const ref = schema.$ref;
   if (typeof ref !== 'string' || !ref.startsWith('#/$defs/') || !isRecord(root) || !isRecord(root.$defs)) return schema;
@@ -61,7 +61,7 @@ function resolve(schema: JsonValue, root: JsonValue, own = false): Schema {
 }
 
 /** A union's members other than null, a nested union's members in its place, and the property that tags them. */
-function unionOf(schema: Schema, root: JsonValue): { members: Schema[]; name?: string } | undefined {
+export function unionOf(schema: Schema, root: JsonValue): { members: Schema[]; name?: string } | undefined {
   const union = Array.isArray(schema.anyOf) ? schema.anyOf : Array.isArray(schema.oneOf) ? schema.oneOf : undefined;
   if (!union) return undefined;
   const discriminator = isRecord(schema.discriminator) ? schema.discriminator.propertyName : undefined;
@@ -105,7 +105,7 @@ function tag(members: readonly Schema[]) {
   return first?.find((name) => rest.every((names) => names.includes(name)));
 }
 
-function constOf(member: Schema, name: string) {
+export function constOf(member: Schema, name: string) {
   return fixed(isRecord(member.properties) ? member.properties[name] ?? null : null) ?? null;
 }
 

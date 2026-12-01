@@ -36,7 +36,7 @@ from feedbax.contracts.rollout import (
     ResolvedInitialRollout, ResolvedRolloutBinding, ResolvedRolloutMember, ResolvedSynthesizedRollout,
     resolve_trial_ids, rollout_objective_sha256, rollout_semantics,
 )
-from feedbax.contracts.rollout_dataset import UpdateAxis, rollout_coordinates, rollout_leading, rollout_update_axis
+from feedbax.contracts.rollout_dataset import UpdateAxis, rollout_leading, rollout_update_axis
 from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.persistence.completion import CompletionFileError, read_completion_bindings
@@ -66,7 +66,7 @@ from feedbax.persistence.canonical_evaluate import (
 )
 from feedbax.persistence.model_input import read_synthesized_model
 from feedbax.contracts.rollout import CannotRun
-from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput, train_input_driver
+from feedbax.persistence.canonical_train import ResolvedTrainBinding, train_input_driver
 from feedbax.host.training_worker import _Events, _Result, _error
 from feedbax.host.job_completion import read_host_completion_binding
 from feedbax.host.evaluate_computation import EvaluationComputation, RolloutExecutables, drive_replicas
@@ -115,37 +115,35 @@ class PreparedRollout:
 
 def _bound_native_subject(
     request: BoundEvaluationJobInput, binding: dict, params: RolloutParameters,
-) -> tuple[tuple[tuple[PublishedTrainingCheckpoint, BoundStudioTrainingJobInput], ...], RolloutParameters]:
+) -> tuple[tuple[tuple[PublishedTrainingCheckpoint, ResolvedTrainBinding], ...], RolloutParameters]:
     from feedbax.host.job_completion import (
         load_bound_checkpoint_selection,
         verify_bound_training_completion,
     )
 
+    from feedbax.persistence.completion import completion_checkpoint
+
     requested = request.canonical_request.checkpoint
     assert requested is not None
     if isinstance(requested, BestRank):
-        winner = requested.candidates[best_bound_rank(requested, binding, verify_metrics=True)]
+        winner = requested.candidates[best_bound_rank(requested, binding, root=request.manifest_root)]
         subject, params = winner.reference, params.for_best_candidate(winner.key)
     else:
-        subject = exact_evaluation_subject(requested, binding, verify_metrics=True)
+        subject = exact_evaluation_subject(requested, binding, root=request.manifest_root)
     if (coordinates := evaluation_checkpoint_coordinates(subject)) is not None:
         points = load_bound_checkpoint_selection(
             binding, root=request.manifest_root, producer_request=subject.request_id,
-            coordinates=coordinates, project=request.project_id,
+            coordinates=coordinates,
             allow_gaps=isinstance(subject.select, UpdateSeriesMember),
         )
         return points, params
     completion = binding["completion"]
-    if (
-        completion["project_id"] != request.project_id
-        or completion["request_id"] != subject.request_id
-        or completion["manifest_root"] != str(request.manifest_root)
-    ):
+    if completion["request_id"] != subject.request_id:
         raise CompletionFileError("Pinned completion differs from the authored Train subject.")
-    source = verify_bound_training_completion(completion)
+    source = verify_bound_training_completion(request.manifest_root, completion)
     if source.canonical_request is None:
         raise CompletionFileError("Pinned subject is missing its canonical Train request.")
-    checkpoint = PublishedTrainingCheckpoint.model_validate(completion["checkpoint"])
+    checkpoint = completion_checkpoint(request.manifest_root, completion["checkpoint"])
     return ((checkpoint, source),), params
 
 
@@ -167,9 +165,8 @@ def resolve_rollout(
 ) -> ResolvedRollout:
     import jax
 
-    from feedbax.objectives.document import ObjectiveUse
-    from feedbax.compiler.model_anchors import anchored_outputs
-    from feedbax.execution.trial_places import bind_trial_places
+    from feedbax.execution.trial_resolution import resolve_trial_objective
+    from feedbax.execution.evaluation_fields import rollout_places
     from feedbax.tasks.document import DocumentTask
     from feedbax.training.evaluation_variant import resolve_evaluation_variant, validate_evaluation_source
     from feedbax.host.rollout_scoring import RolloutScorer
@@ -180,7 +177,7 @@ def resolve_rollout(
     score_after_variation = objective_override is not None and (
         source_driver is not None or bool(params.variation) or varied_bindings != input_bindings
     )
-    chosen = objective if objective_override is None else objective_override
+    chosen, objective_use = resolve_trial_objective(objective_override, objective)
     base = prepare_model_task(
         initial, task, objective=None if score_after_variation else chosen, registry=registry, artifacts=model_assets,
         input_bindings=input_bindings, input_driver=source_driver,
@@ -203,7 +200,6 @@ def resolve_rollout(
     paired = source_pair
     if score_after_variation or source_driver is not None or variant.graph != source_graph or variant.task != task \
             or varied_bindings != input_bindings:
-        objective_use = ObjectiveUse.INHERITED if objective_override is None else ObjectiveUse.TRAIN
         varied = prepare_model_task(
             initial, variant.task, objective=chosen, objective_use=objective_use,
             input_bindings=varied_bindings, registry=registry, artifacts=model_assets, graph_override=variant.graph,
@@ -212,22 +208,24 @@ def resolve_rollout(
             raise objective_refusal(varied[0]) or variant.task_refusal(varied[0])
         paired = varied.paired
     try:
-        places = bind_trial_places(
-            paired.objective, paired.execution.task,
-            anchored_outputs(initial.document, registry.components, paired.signal_scope.leaves),
+        places = rollout_places(
+            paired.objective, paired.execution.task, initial.document, registry.components, paired.signal_scope,
         )
         task = paired.execution.task
         cohort = task if isinstance(task, DocumentTask) else paired.task_source
         trials = resolve_trial_ids(params.trial_set, cohort, python_conditions=task.condition_ids)
         assert isinstance(trials, tuple)
-        scorer = RolloutScorer(paired.execution, paired.objective, params.seed, trials, places=places)
+        execution = paired.execution
+        if params.retention == "observations":
+            execution = replace(execution, model_outputs=paired.rollout_outputs)
+        scorer = RolloutScorer(execution, paired.objective, params.seed, trials, places=places)
     except ValueError as error:
         raise CannotRun("/params/trial_set", str(error)) from error
     return ResolvedRollout(paired, variant, source_pair, scorer, chosen)
 
 
 def prepare_rollout(
-    source: BoundStudioTrainingJobInput, checkpoint: PublishedTrainingCheckpoint, params: RolloutParameters,
+    source: ResolvedTrainBinding, checkpoint: PublishedTrainingCheckpoint, params: RolloutParameters,
     *, objective_override: ObjectiveDocument | None = None,
 ) -> PreparedRollout:
     from feedbax.host.method_checkpoint import read_method_checkpoint
@@ -320,7 +318,7 @@ def _prepare_weighted_rollout(
             replica_ids=restored.replica_ids if replicas else (),
         )
     return _prepared_rollout(
-        resolved, restored.graphs[0], member, slot=slot, replicas=replicas,
+        resolved, restored.graphs[0], member, params, slot=slot, replicas=replicas,
     )
 
 
@@ -358,20 +356,23 @@ def _prepare_initial_rollout(
     member = ResolvedInitialRollout(
         initial_model=refs["subject"].sha256, model=model, task=effective_task, trials=resolved.scorer.trials,
     )
-    return _prepared_rollout(resolved, executable.graph, member)
+    return _prepared_rollout(resolved, executable.graph, member, params)
 
 
 def _prepared_rollout(
     resolved: ResolvedRollout, graph: Graph,
     member: ResolvedRolloutMember | ResolvedInitialRollout | ResolvedSynthesizedRollout,
-    *, slot: SemanticModelSlot | None = None,
+    params: RolloutParameters, *, slot: SemanticModelSlot | None = None,
     replicas: tuple[tuple[str, Graph], ...] = (),
 ) -> PreparedRollout:
     from feedbax.runtime.raw_state import StateLayoutError, bind_raw_state
 
     paired, variant = resolved.paired, resolved.variant
     try:
-        layout = bind_raw_state(graph, paired.executable.resolved.graph)
+        layout = bind_raw_state(
+            graph, paired.executable.resolved.graph,
+            selected=frozenset() if params.retention == "observations" else None,
+        )
     except StateLayoutError as error:
         raise CannotRun(error.path, str(error)) from error
     return PreparedRollout(
@@ -421,7 +422,9 @@ def rollout_dataset(
     import numpy as np
 
     from feedbax.contracts.authored_canonical import canonical_sha256
+    from feedbax.contracts.rollout_dataset import term_field
     from feedbax.dataset import Dataset, Variable
+    from feedbax.execution.evaluation_fields import declare_evaluation_fields
     from feedbax.persistence.evaluation_trial_records import trial_dataset_fields
     from feedbax.contracts.task_document import TaskDocument
 
@@ -429,31 +432,34 @@ def rollout_dataset(
     effective_graph = paired.executable.resolved.graph
     slot, layout = prepared.slot, prepared.layout
     assert evaluated.history is not None
-    history = jax.tree.map(np.asarray, evaluated.history)
-    n_trials = evaluated.trials.epochs.starts.shape[0]
-    trials = [jax.tree.map(lambda value: value[i], history) for i in range(n_trials)]
     leading = rollout_leading(update_axis)
-
-    def expand(value):
-        array = np.asarray(value)
-        return array.reshape((1,) * len(leading) + array.shape)
-
-    variables, state_coordinates = layout.dataset_fields(
-        trials, axes=(*leading, "trial"),
+    document = variant.task if isinstance(variant.task, TaskDocument) else None
+    declaration = declare_evaluation_fields(
+        paired.execution.task, params.states_schema, update_axis,
+        documented_task=document, trials=prepared.member.trials, objective=paired.objective,
+        places=prepared.scorer.places, scope=paired.signal_scope, raw_states=params.retention == "raw_states",
+        model_states=tuple(value.field for value in layout.values), model_outputs=paired.rollout_outputs,
     )
+
+    variables, state_coordinates = {}, {}
+    if layout.values:
+        history = jax.tree.map(np.asarray, evaluated.history)
+        n_trials = evaluated.trials.epochs.starts.shape[0]
+        trials = [jax.tree.map(lambda value: value[i], history) for i in range(n_trials)]
+        variables, state_coordinates = layout.dataset_fields(trials, axes=(*leading, "trial"))
     if evaluated.objective is not None:
         for name, term in evaluated.objective.terms.items():
             if not np.isfinite(term.value):
                 raise FloatingPointError(f"Nonfinite objective value at {name}")
-            path = json_pointer((name,))
-            variables["objective/terms" + path] = Variable(expand(term.value), leading)
-            variables["objective/coverage" + path] = Variable(expand(term.covered), leading)
-        variables["objective/total"] = Variable(expand(evaluated.objective.loss), leading)
-        variables["objective/trial_loss"] = Variable(expand(evaluated.objective.trial_losses), (*leading, "trial"))
-    document = variant.task if isinstance(variant.task, TaskDocument) else None
+            value, coverage = term_field("terms", name), term_field("coverage", name)
+            variables[value] = declaration.variable(value, term.value, leading)
+            variables[coverage] = declaration.variable(coverage, term.covered, leading)
+        variables["objective/total"] = declaration.variable("objective/total", evaluated.objective.loss, leading)
+        variables["objective/trial_loss"] = declaration.variable("objective/trial_loss", evaluated.objective.trial_losses, leading)
     trial_fields, trial_coordinates, record_layout = trial_dataset_fields(
-        paired.execution.task, evaluated, layout, leading=leading, document=document,
-        observation_origins=paired.execution.observation_origins,
+        paired.execution.task, evaluated, layout, declaration=declaration, leading=leading, document=document,
+        observation_origins=paired.execution.observation_origins if params.retention == "raw_states" else (),
+        model_outputs=prepared.scorer.execution.model_outputs,
         places=prepared.scorer.places,
     )
     variables.update(trial_fields)
@@ -492,15 +498,19 @@ def rollout_dataset(
         assert isinstance(prepared.member, ResolvedRolloutMember)
         coordinate_values[update_axis] = np.asarray([prepared.member.coordinate])
     coordinates = {
-        name: Variable.from_field(coordinate_values[name], descriptor, descriptor.dims)
-        for name, descriptor in rollout_coordinates(update_axis).items()
+        name: Variable.from_field(
+            coordinate_values[name], descriptor.model_copy(update={"dtype": None}), descriptor.dims,
+        )
+        for name, descriptor in declaration.clock.items()
     }
-    return Dataset.from_arrays(
+    dataset = Dataset.from_arrays(
         variables,
         coords=coordinates | state_coordinates,
         attrs=attrs,
         schema_id=params.states_schema,
     )
+    declaration.verify(dataset)
+    return dataset
 
 
 def _lower_rollouts[T](
@@ -746,6 +756,7 @@ def check_evaluate(delivery: ValidityCheckDelivery) -> ValidityCheckEvidence:
     from feedbax.contracts.computation_validity import ComputationDifferent, ComputationUnconfirmable
     from feedbax.contracts.receipt_validity import CheckOutcome, ValidityCheckEvidence
     from feedbax.persistence.effective_success import SuccessView
+    from feedbax.persistence.evidence import read_result_evidence
     from feedbax.validity.computation import UnrecordableArguments, compare_computation
 
     code = None
@@ -754,8 +765,9 @@ def check_evaluate(delivery: ValidityCheckDelivery) -> ValidityCheckEvidence:
         receipt = SuccessView(store).read_owned_success(delivery.receipt).receipt
         if receipt.request.id != delivery.request_id or not delivery.request_id.startswith("evaluate:"):
             raise ValueError("Validity check names a different Evaluate receipt")
-        former = receipt.trace.computation if receipt.trace is not None else None
-        present = EvaluationComputation(store)
+        evidence = read_result_evidence(store, receipt)
+        former = evidence.trace.computation if evidence is not None else None
+        present = EvaluationComputation()
         try:
             for prepared in _replay_preparations(receipt, store):
                 _lower_rollouts(prepared, lambda: False, consume=lambda _, call: present.observe(call))
@@ -797,7 +809,7 @@ def main(argv: Sequence[str]) -> int:
             Path(os.environ["FEEDBAX_HOST_INPUT"]).read_bytes()
         )
         store = ImmutableArtifactBlobProvider(request.manifest_root)
-        computation = EvaluationComputation(store)
+        computation = EvaluationComputation()
         record_computation(computation.snapshot)
         raw_request = store.get_object(request.canonical_request.request)
         _, params, subject = decode_rollout_request(request.request_id, raw_request)

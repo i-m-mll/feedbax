@@ -61,7 +61,7 @@ def retain_checkpoint_model(
 @contextmanager
 def bind_managed_inputs(
     view: SuccessView, request: RequestObject, *,
-    origins: Mapping[RequestId, ContentObjectRef | ExcludedProduct], checkpoint_bindings: Sequence[dict], project: str,
+    origins: Mapping[RequestId, ContentObjectRef | ExcludedProduct], checkpoint_bindings: Sequence[dict],
 ) -> Iterator[tuple[EffectiveBindingId, Bindings, ExcludedInputs]]:
     decoded = view.read_request(request)
     exact = exact_model_checkpoint_input(decoded)
@@ -81,7 +81,7 @@ def bind_managed_inputs(
     store = view.store
     ((checkpoint, launch),) = load_bound_checkpoint_selection(
         binding, root=store.root, producer_request=reference.request_id,
-        coordinates=(reference.select.batch,), project=project,
+        coordinates=(reference.select.batch,),
     )
     (publication,) = binding["checkpoint_selection"]["members"]
     producer = launch.request

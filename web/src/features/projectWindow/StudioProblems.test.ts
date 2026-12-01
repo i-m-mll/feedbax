@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { StudioProjectWindowMapProblem } from '@/generated/studioContracts';
+import { studioRunReason } from '@/components/activity/studioVocabulary';
 import { problemEntries, scopedProblems } from './StudioProblems';
 
 const missing = (step: string, row: string): StudioProjectWindowMapProblem => ({
@@ -21,5 +22,13 @@ describe('problemEntries', () => {
   it("lists a step's package Problem as the project's when only that step is shown", () => {
     const shown = scopedProblems([project, missing('hold', 'default'), missing('reach', 'default')], ({ step }) => step === 'hold');
     expect(problemEntries(shown)).toEqual([{ problem: project, runs: 1 }]);
+  });
+});
+
+describe('a change without values', () => {
+  // Catches the row reading a request path such as `inputs.target` where Studio names the input.
+  it('is named by its place and shows no path', () => {
+    const reason = studioRunReason({ change: { path: 'inputs.target', place: { part: 'input', role: 'target' } } });
+    expect(reason).not.toContain('inputs.');
   });
 });

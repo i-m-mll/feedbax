@@ -49,13 +49,22 @@ export const refusedException = seed('project-window-refused-exception', {
 });
 
 const blankTask = rootDocument('task', taskDocumentSchemaId, 'Task', blankStoredTask);
+/** A Task whose target has a place, which a Scene of its trials draws. */
+const targetTask = rootDocument('task', taskDocumentSchemaId, 'Task', {
+  ...blankStoredTask,
+  variables: { target: {
+    label: 'target',
+    type: { base: 'real', shape: [2], dimensions: { length: 1 }, space: 'point' },
+    value: '[0.3 m, 0.2 m]',
+  } },
+});
 const blankObjective = rootDocument('objective', objectiveDocumentSchemaId, 'Objective', { id: 'objective' });
 
 /** A Model with no ports and no interior, labelled `label`. */
 const emptyModel = (id: string, label: string) =>
   rootDocument(id, modelDocumentSchemaId, label, { step_seconds: '0.01 s', ports: {}, interior: {} });
 
-/** Trains, copies of the ordinary Train, each reading Model `model` with the blank Task and Objective. */
+/** Trains, copies of the ordinary Train, each reading Model `model` with the project's Task and the blank Objective. */
 function trainsOf(ordinary: readonly NamedFileCreation[], steps: readonly (readonly [id: string, label: string, model: string])[]) {
   const { train, inline } = ordinaryTrain(ordinary);
   return steps.map(([id, label, model]): NamedFileCreation => ({ ...train, id, step: { ...train.step, label, base: { inline: {
@@ -63,14 +72,14 @@ function trainsOf(ordinary: readonly NamedFileCreation[], steps: readonly (reado
   } } } }));
 }
 
-/** The scene geometry Models, an empty Model, Trains of each, a Train with no Task, and a Train based on nothing. */
+/** The scene geometry Models, an empty Model, a Task with a target, Trains of each, a Train with no Task, and a Train based on nothing. */
 export const sceneModels = seed('project-window-scene-models', {
   bases: () => [sceneFiles, canonical('ordinary-files', '2')],
   files: ([scene, ordinary]) => {
     const [single, chain] = thaw(scene!);
     if (single?.kind !== 'document' || chain?.kind !== 'document') throw new Error('The scene geometry has no two Models');
     return [
-      single, chain, blankTask, blankObjective, emptyModel('empty-model', 'Empty Model'),
+      single, chain, targetTask, blankObjective, emptyModel('empty-model', 'Empty Model'),
       ...trainsOf(thaw(ordinary!), [['train', 'Train', 'chain'], ['single', 'Single', 'single'], ['empty', 'Empty', 'empty-model']]),
       { kind: 'step', id: 'broken', step: { kind: 'train', label: 'Broken', base: { inline: { trial_documents: {
         model: { document: 'empty-model' }, task: { document: 'task' }, objective: { document: 'objective' },

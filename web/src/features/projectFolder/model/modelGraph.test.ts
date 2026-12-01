@@ -22,7 +22,7 @@ describe('holds', () => {
 
 describe('componentPorts', () => {
   const concatenate = {
-    name: 'test.Concatenate', headline: { text: 'Join' }, category: 'test', description: '',
+    name: 'test.Concatenate', headline: { text: 'Join' }, category: 'test',
     input_ports: ['in_0', 'in_1'], output_ports: ['output'], default_params: { n: 2 },
     port_types: { inputs: { in_0: { label: 'Part 1' }, in_1: { label: 'Part 2' } }, outputs: { output: { label: 'Joined' } } },
     dynamic_port_policy: {

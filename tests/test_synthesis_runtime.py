@@ -1,7 +1,9 @@
 """A synthesis method fills the shipped graph's declared model parameters."""
 
-from dataclasses import asdict, replace
 from base64 import b64decode
+from dataclasses import asdict, replace
+from pathlib import Path
+import sys
 
 import jax
 import numpy as np
@@ -26,6 +28,7 @@ from feedbax.contracts.training import lower_stored_trial_documents
 from feedbax.examples import load_shipped_projects
 from feedbax.host.synthesis import PreparedSynthesis, synthesize_model
 from feedbax.host import light_jobs, light_worker
+from feedbax.host.client import HostClient
 from feedbax.host.train_validity import recheck_train
 from feedbax.jobs import JobService
 from feedbax.persistence.array_container import decode_array_container
@@ -233,7 +236,7 @@ def test_saved_synthesize_model_runs_evaluation_train_start_and_export(host, tmp
         job if (job := job_row(host, rolled_out.job_id)) and job["outcome"] is not None else None
     ))
     assert job["state"] == "succeeded", job["outcome"]
-    result = jobs.read_evaluation_result(project=plan.project_id, store=plan.store_path, job_id=rolled_out.job_id)
+    result = jobs.read_evaluation_result(store=plan.store_path, job_id=rolled_out.job_id)
     manifest = result._manifest()
     assert manifest.model_origin == SynthesizedModelOrigin(
         kind="synthesized", key=ModelProductKey(variant="default", step="synthesize", row=synthesis.row),
@@ -275,6 +278,31 @@ def test_saved_synthesize_model_runs_evaluation_train_start_and_export(host, tmp
         assert archive.content[:2] == b"PK"
         assert archive.headers["content-disposition"] == 'attachment; filename="synthesize.feedbax-model"'
         assert client.post(export_url, json=body | {"completed_updates": 2}).status_code == 422
+
+
+def test_a_host_without_job_history_reuses_a_synthesize_and_its_evaluate(host, private_hosts, tmp_path):
+    registry = load_application().bundle
+    folders = ProjectFolderService(tmp_path / "projects")
+    project = "reused-synthesis"
+    _save_project(folders, project, Project.model_validate(synthesis_project()))
+    plan = folders.read_plan(project, revision=None)
+    synthesize = RunKey("default", "synthesize", "default")
+    evaluate = RunKey("default", "baseline", "default")
+    jobs = JobService(host, registry)
+    for key in (synthesize, evaluate):
+        (admitted,) = jobs.admit_plan(folders, plan, run_keys=(key,), token=token(key.step)).items
+        assert admitted.disposition == "admitted", admitted
+        job = wait_until(lambda: (
+            job if (job := job_row(host, admitted.job_id)) and job["outcome"] is not None else None
+        ))
+        assert job["state"] == "succeeded", job["outcome"]
+
+    empty = HostClient(private_hosts / "empty", interpreter=Path(sys.executable))
+    assert not empty.jobs()
+    items = JobService(empty, registry).admit_plan(
+        folders, plan, run_keys=(synthesize, evaluate), token=token("reuse"), reuse_completed=True,
+    ).items
+    assert [item.disposition for item in items] == ["reused", "reused"], items
 
 
 def test_synthesis_writes_one_replica_with_every_parameter(tmp_path):
@@ -380,7 +408,7 @@ def test_analyze_reads_a_declared_synthesis_dataset(tmp_path, monkeypatch):
     source, source_object = request(source_id)
     role, provider = light_jobs.validate_light_request(source, registry=light_worker.operation_application())
     with jax.enable_x64():
-        products = light_worker._compute_products(store, source, {}, "synthesized", role, provider, {})
+        products = light_worker._compute_products(store, source, {}, "synthesized", role, provider)
     published = light_jobs.publish_light_success(
         light_jobs.LightDelivery(
             project_id="test", manifest_root=store.root, request=source_object,

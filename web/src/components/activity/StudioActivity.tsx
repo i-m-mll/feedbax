@@ -6,7 +6,7 @@ import { closeStudioMachine } from '@/api/jobs';
 import { statusCounted, uncountedRun } from '@/components/ui/StatusMark';
 import type { StudioActivityJob, StudioRemoteSession } from '@/generated/studioContracts';
 import { StudioJobsProvider, useStudioJobActions, useStudioJobs, useStudioJobsProject, useStudioUnreadableJobs } from '@/hooks/useStudioJobs';
-import { StudioRegion, StudioRegionBoundary, studioRegionIssue, type StudioRegionState } from './StudioRegion';
+import { RegionSkeleton, StudioRegion, StudioRegionBoundary, studioRegionIssue, type StudioRegionState } from './StudioRegion';
 import { StudioRunInspector } from './StudioRunInspector';
 import { StudioCollectionProgress, StudioRunProgress, StudioRunReason, StudioRunStatus } from './StudioRunStatus';
 import {
@@ -21,6 +21,7 @@ export type ActivityRunName = (job: StudioActivityJob) => string | undefined;
 import { Button, IconButton } from '@/components/ui/Button';
 import { X } from 'lucide-react';
 import { Section } from '@/components/ui/Section';
+import { StudioName } from '@/help/StudioName';
 
 
 const liveStatuses = new Set<StudioRunStatusId>([
@@ -129,13 +130,13 @@ function ActivityRun({
       </time>
       {(client || machine) && (
         <dl className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-shell-muted">
-          {machine && <div className="flex gap-1"><dt>{studioName('machine')}</dt><dd>{machine}</dd></div>}
+          {machine && <div className="flex gap-1"><dt><StudioName id="machine" /></dt><dd>{machine}</dd></div>}
           {client && <div className="flex gap-1">
-            <dt>{studioName('client')}</dt>
-            <dd>{studioName(client.client)}</dd>
+            <dt><StudioName id="client" /></dt>
+            <dd><StudioName id={client.client} /></dd>
           </div>}
           {client?.label && <div className="flex min-w-0 gap-1">
-            <dt>{studioName('label')}</dt>
+            <dt><StudioName id="label" /></dt>
             <dd className="min-w-0 break-words">{client.label}</dd>
           </div>}
         </dl>
@@ -189,22 +190,22 @@ function ActivityMachine({ machine }: { machine: StudioRemoteSession }) {
     {machine.state === 'opening' && currentStep && <p className="text-shell-muted">{studioOpeningStep(currentStep.step)}</p>}
     {machine.opening_failure && <p className="text-shell-muted">{machine.opening_failure}</p>}
     <dl className="grid grid-cols-[auto_1fr] gap-x-3">
-      {machine.region && <><dt>{studioName('region')}</dt><dd>{machine.region}</dd></>}
-      <dt>{studioName('hourlyRate')}</dt><dd>{studioMoney(machine.hourly_microusd)}</dd>
-      <dt>{studioName(machine.billed_cost_microusd != null ? 'billedCost' : 'estimatedCost')}</dt>
+      {machine.region && <><dt><StudioName id="region" /></dt><dd>{machine.region}</dd></>}
+      <dt><StudioName id="hourlyRate" /></dt><dd>{studioMoney(machine.hourly_microusd)}</dd>
+      <dt><StudioName id={machine.billed_cost_microusd != null ? 'billedCost' : 'estimatedCost'} /></dt>
       <dd>{studioMoney(machine.billed_cost_microusd ?? machine.estimated_cost_microusd)}</dd>
-      <dt>{studioName('costCeiling')}</dt><dd>{studioMoney(machine.ceiling_microusd)}</dd>
-      <dt>{studioName('closesAt')}</dt><dd>{studioDateTime(machine.closes_at_ms)}</dd>
-      {machine.idle_since_ms !== null && <><dt>{studioName('idleSince')}</dt><dd>{studioDateTime(machine.idle_since_ms)}</dd></>}
+      <dt><StudioName id="costCeiling" /></dt><dd>{studioMoney(machine.ceiling_microusd)}</dd>
+      <dt><StudioName id="closesAt" /></dt><dd>{studioDateTime(machine.closes_at_ms)}</dd>
+      {machine.idle_since_ms !== null && <><dt><StudioName id="idleSince" /></dt><dd>{studioDateTime(machine.idle_since_ms)}</dd></>}
       {machine.state === 'unreachable' && machine.power_state && <>
-        <dt>{studioName('power')}</dt><dd>{studioMachinePower(machine.power_state)}</dd>
+        <dt><StudioName id="power" /></dt><dd>{studioMachinePower(machine.power_state)}</dd>
       </>}
       {machine.provider_observed_at_ms != null && <>
-        <dt>{studioName('providerChecked')}</dt><dd>{studioDateTime(machine.provider_observed_at_ms)}</dd>
+        <dt><StudioName id="providerChecked" /></dt><dd>{studioDateTime(machine.provider_observed_at_ms)}</dd>
       </>}
-      <dt>{studioName('runs')}</dt><dd>{machine.job_ids.length}</dd>
+      <dt><StudioName id="runs" /></dt><dd>{machine.job_ids.length}</dd>
     </dl>
-    {opening.length > 0 && <Section level="group" name={studioName('openingHistory')} defaultOpen={false}>
+    {opening.length > 0 && <Section level="group" name={studioName('openingHistory')} help={'openingHistory'} defaultOpen={false}>
       <ol className="list-disc ps-5">
         {opening.map(({ step, observed_at_ms }, index) => <li key={index}>
           {studioOpeningStep(step)} · {studioDateTime(observed_at_ms)}
@@ -212,7 +213,7 @@ function ActivityMachine({ machine }: { machine: StudioRemoteSession }) {
       </ol>
     </Section>}
     {error && <p role="alert">{error}</p>}
-    <Button disabled={!machine.can_close || busy} onClick={() => void close()}>{studioName('close')}</Button>
+    <Button disabled={!machine.can_close || busy} onClick={() => void close()}><StudioName id="close" /></Button>
   </section>;
 }
 
@@ -229,7 +230,7 @@ function ActivityCommand({
   const command = bindStudioCommand(name, onClick, { keyboard: false, instance: job });
   return (
     <Button {...commandAttributes(command)} disabled={!command.enabled} onClick={command.run}>
-      {studioName(name)}
+      <StudioName id={name} />
     </Button>
   );
 }
@@ -300,7 +301,7 @@ function ActivityContent({ projectNames, onOpenRun, onClose, standalone, resultS
   const machineByJob = new Map(remoteMachines.flatMap((session) => session.job_ids.map((id) => [id, session.name] as const)));
   const machineField = machine && (
     <dl className="flex justify-between rounded-md border border-shell-divider px-3 py-2 text-sm">
-      <dt className="font-medium">{studioName('thisMac')}</dt>
+      <dt className="font-medium"><StudioName id="thisMac" /></dt>
       <dd className="text-shell-muted">{studioMachineStatus(machine.state ?? 'open')}</dd>
     </dl>
   );
@@ -322,7 +323,7 @@ function ActivityContent({ projectNames, onOpenRun, onClose, standalone, resultS
   return (
     <StudioRegion
       state={state}
-      skeleton={<div className="h-20 motion-safe:animate-pulse rounded-md bg-shell-divider" />}
+      skeleton={<RegionSkeleton className="h-20" />}
       empty={(
         <>
           {machineField}

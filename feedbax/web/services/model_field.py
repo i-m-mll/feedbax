@@ -5,7 +5,9 @@ from dataclasses import dataclass, replace
 
 from pydantic import JsonValue
 
+from feedbax.contracts.base import diagnostic_detail
 from feedbax.application.stored_regions import compose_document
+from feedbax.builtins.runtime.components import DRAW_PARAMETER_DEFAULTS
 from feedbax.component_registry import ComponentRegistry
 from feedbax.compiler.model_attachment import resolve_effective_model
 from feedbax.compiler.model_document import model_tau_seconds
@@ -33,7 +35,7 @@ from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.project_sources import ValueSource, pointer
 from feedbax.contracts.project_sweep import NamedAxis, SetValue, model_field_path, model_field_target
 from feedbax.contracts.studio_field import (
-    FieldResetEdit, FieldTextEdit, ModelFieldRequest, ModelFieldResponse, ModelFieldView,
+    FieldResetEdit, FieldTextEdit, ModelFieldRequest, ModelFieldResponse, ModelFieldView, ModelDensity,
 )
 from feedbax.contracts.studio_project import AuthoredFileAddress, StudioProjectFilePatch
 from feedbax.contracts.studio_scope import StoreKind
@@ -46,7 +48,7 @@ from feedbax.studio.authoring_sweeps import SweepTarget, FieldSweeps
 from feedbax.studio.field_sites import FieldSiteIndex
 from feedbax.studio.numeric_fields import NumericField, prepare_numeric_field, project_numeric_field
 from feedbax.studio.selection import StoredEdit, merged_files
-from feedbax.studio.value_structure import value_structure
+from feedbax.studio.value_structure import draw_density, value_structure
 from feedbax.web.services.authored_scope import choose_prepared_edit, selected_edit_runs
 from feedbax.web.services.axis_values import axis_values
 from feedbax.web.services.value_sources import PlanSourceNames
@@ -230,11 +232,25 @@ def _fields(
                 Site(expected=ValueType(base=ValueBase.INTEGER), finest=Level.RUN, structural=True),
                 "substeps" in component.model_fields_set, substeps,
             ))
+        inside = (*owner.composites, owner.element.id)
+        for key, member in component.interior.components.items():
+            if member.exposed:
+                yield from _fields(
+                    model, ModelAddress(composites=inside, element=ComponentElement(kind="component", id=key)),
+                    components, names,
+                )
         return
     if not isinstance(component, LeafComponent) or not (definition := components.get(component.type)):
         return
     defaults = definition.params.default_params
     unstored = model_unstored_fields(component.type)
+    policy = definition.dynamic_port_policy
+    if policy is not None and policy.auto_resize_minimum is not None:
+        unstored |= {policy.count_param}
+    for schema in definition.param_schema:
+        if schema.option_fields:
+            chosen = component.fields.get(schema.name, defaults.get(schema.name))
+            unstored |= {name for names in schema.option_fields.values() for name in names} - set(schema.option_fields.get(chosen, ()))
     for schema in definition.param_schema:
         name = schema.name
         if name in unstored or name in component.port_counts or "." in name:
@@ -267,6 +283,36 @@ def _fields(
             Site(expected=ValueType(base=base), finest=Level.RUN, structural=True),
             name in component.fields and "fields" in component.model_fields_set, validate,
         ))
+
+
+def _densities(model: ModelDocument, owner: ModelAddress, functions: FunctionRegistry) -> list[ModelDensity]:
+    """The density of each Random sample the Inspector of ``owner`` shows: itself, or a composite's exposed members."""
+    branch: ModelDocument | CompositeComponent = model
+    for key in owner.composites:
+        child = branch.interior.components.get(key)
+        if not isinstance(child, CompositeComponent):
+            return []
+        branch = child
+    if not isinstance(owner.element, ComponentElement):
+        return []
+    component = branch.interior.components.get(owner.element.id)
+    if isinstance(component, CompositeComponent):
+        inside = (*owner.composites, owner.element.id)
+        return [
+            density
+            for key, member in component.interior.components.items() if member.exposed
+            for density in _densities(
+                model, ModelAddress(composites=inside, element=ComponentElement(kind="component", id=key)), functions,
+            )
+        ]
+    if not isinstance(component, LeafComponent) or component.type != "feedbax.RandomSample":
+        return []
+    function = functions.resolve(component.fields.get("family", "normal"))
+    args = tuple(component.fields.get(name, DRAW_PARAMETER_DEFAULTS[name]) for name in function.positional_names)
+    if any(type(arg) not in (int, float) for arg in args):
+        return []
+    density = draw_density(function, tuple(float(arg) for arg in args))
+    return [] if density is None else [ModelDensity(address=owner, density=density)]
 
 
 def _addressed(value: JsonValue) -> list[SetProjectValue]:
@@ -538,7 +584,9 @@ def model_fields(
         fields.append(view)
         targets[field_key] = replace(field, numeric=numeric), axis
     if body.edit is None:
-        return ModelFieldResponse(fields=fields, **sites.tables(fields))
+        return ModelFieldResponse(
+            fields=fields, densities=_densities(effective_model or model, body.owner, functions), **sites.tables(fields),
+        )
     if body.address is None or body.address.to_text() not in targets:
         raise ProjectFolderInvalid("Choose a supported field of the selected Model.")
     if body.run is None and (body.rows or body.axes or body.evaluate_scope is not None) or (
@@ -685,7 +733,7 @@ def model_fields(
             try:
                 changed = resolve_effective_model(model, components, (difference,), functions=functions)
             except ValueError as error:
-                raise ProjectFolderInvalid(str(error)) from error
+                raise ProjectFolderInvalid(diagnostic_detail(error)) from error
             edits = model_content_edits(document.payload, authored_model_payload(changed, components))
             narrowed = evaluation_document_write(project, plan, owner_name, edits, chosen_steps, "model", variant)
             alternatives.append(("selected_readers", "Selected Readers", variant, narrowed))

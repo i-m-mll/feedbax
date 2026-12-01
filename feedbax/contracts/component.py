@@ -171,6 +171,8 @@ class DynamicPortPolicy(BaseModel):
     dynamic_port_type: PortType
     auto_resize_minimum: int | None = Field(default=None, ge=0)
     concatenate_to_output: str | None = None
+    interchangeable: bool = False
+    """The generated ports are operands whose order means nothing, so Studio shows them without names."""
 
     def port_type_at(self, layout: DynamicPortLayout, direction: Literal["input", "output"], port: str) -> PortType:
         if self.count_mode == "names":
@@ -416,11 +418,14 @@ class ComponentDefinition(BaseModel):
     name: str
     headline: ComponentHeadline
     category: str
-    description: str
     param_schema: List[ParamSchema] = Field(default_factory=list)
     input_ports: List[str] = Field(default_factory=list)
     output_ports: List[str] = Field(default_factory=list)
     icon: str = "box"
+    library: bool = True
+    """Whether the Library offers the component to an author."""
+    replaced_by_input: Dict[str, str] = Field(default_factory=dict)
+    """Each field the signal on an input port replaces while that port is wired."""
     default_params: Dict[str, ParamValue] = Field(default_factory=dict)
     port_types: Optional[PortTypeSpec] = None
     dynamic_port_policy: Optional[DynamicPortPolicy] = None

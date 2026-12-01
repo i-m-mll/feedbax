@@ -7,7 +7,7 @@ import pytest
 from feedbax.analysis.induced_gain import stationary_gain, trajectory_gain
 from feedbax.analysis.linear_dataset import linearization_dataset
 from feedbax.builtins.linear_operations import PeakGainParameters, peak_gain
-from feedbax.linear import Linearization
+from feedbax.linear import Linearization, StateCoordinates
 
 
 def test_trajectory_gain_reverses_the_causal_state_and_feedthrough():
@@ -19,12 +19,26 @@ def test_trajectory_gain_reverses_the_causal_state_and_feedthrough():
     )
     response = np.array([[1, 0, 0], [8, -2, 0], [-5, 15, 3]])
     with jax.enable_x64(True):
-        result = trajectory_gain(A, B, C, D, rtol=1e-10, max_iterations=100)
+        result = trajectory_gain(A, B, C, D, rtol=1e-10, max_iterations=1)
     expected = np.linalg.svd(response, compute_uv=False)[0]
     assert result.gamma == pytest.approx(expected, rel=1e-11)
     assert result.residual <= 1e-10
+    assert result.iterations == 0
     assert np.linalg.norm(result.worst_input) == pytest.approx(1)
     assert np.linalg.norm(response @ result.worst_input) == pytest.approx(expected)
+
+
+def test_wide_gain_keeps_the_matrix_free_iteration():
+    width = 721
+    d = np.arange(1., width + 1).reshape((1, 1, width))
+    with jax.enable_x64(True):
+        result = trajectory_gain(
+            np.empty((1, 0, 0)), np.empty((1, 0, width)), np.empty((1, 1, 0)), d,
+            rtol=1e-10, max_iterations=10,
+        )
+    assert result.iterations > 0 and result.residual <= 1e-10
+    assert result.gamma == pytest.approx(np.linalg.norm(d), rel=1e-11)
+    np.testing.assert_allclose(result.worst_input, d[0] / np.linalg.norm(d), atol=1e-15, rtol=0)
 
 
 def test_stationary_and_long_hold_gain_match_the_first_order_transfer():
@@ -59,7 +73,7 @@ def test_peak_preserves_unstable_results_and_refuses_the_first_changed_step(chan
     matrix = np.ones((1, 1))
     model = Linearization(
         A=np.array([1.02, 1.10 if changed else 1.02]).reshape(2, 1, 1), B=matrix, C=matrix, D=matrix,
-        layout=(), states=np.zeros((2, 1)), outputs=np.zeros((2, 1)), steps=(4, 5), dt=0.1,
+        layout=(StateCoordinates("state", (1,), 0, 1),), states=np.zeros((2, 1)), outputs=np.zeros((2, 1)), steps=(4, 5), dt=0.1,
         input_coordinates=("Drive",), output_coordinates=("Response",),
     )
     data = linearization_dataset(model)

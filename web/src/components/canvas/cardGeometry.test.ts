@@ -56,7 +56,7 @@ describe('spread', () => {
     // Two return wires running under one card: the wider one, whose ends are further out, encloses the narrower.
     const inner = [{ x: 100, y: 0 }, { x: 110, y: 0 }, { x: 110, y: 50 }, { x: -10, y: 50 }, { x: -10, y: 0 }, { x: 0, y: 0 }];
     const outer = [{ x: 100, y: 10 }, { x: 130, y: 10 }, { x: 130, y: 50 }, { x: -30, y: 50 }, { x: -30, y: 10 }, { x: 0, y: 10 }];
-    const shown = spread(new Map([['inner', { net: 'a', points: inner }], ['outer', { net: 'b', points: outer }]]), 6, 10);
+    const shown = spread(new Map([['inner', { net: 'a', points: inner }], ['outer', { net: 'b', points: outer }]]), [], 6);
     const runY = (id: string) => shown.get(id)![2].y;
     expect(runY('outer')).toBeGreaterThan(runY('inner'));
     expect(runY('outer') - runY('inner')).toBe(6);
@@ -67,9 +67,29 @@ describe('spread', () => {
   it('keeps branches of one signal together', () => {
     const one = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 50 }, { x: 200, y: 50 }, { x: 200, y: 80 }, { x: 210, y: 80 }];
     const two = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 50 }, { x: 150, y: 50 }, { x: 150, y: 90 }, { x: 160, y: 90 }];
-    const shown = spread(new Map([['one', { net: 'a', points: one }], ['two', { net: 'a', points: two }]]), 6, 10);
+    const shown = spread(new Map([['one', { net: 'a', points: one }], ['two', { net: 'a', points: two }]]), [], 6);
     expect(shown.get('one')).toEqual(one);
     expect(shown.get('two')).toEqual(two);
+  });
+  it('spreads runs of different nets that lie a few pixels apart, keeping their order and staying off the cards', () => {
+    // Three wires climbing a 40 px corridor between two cards, on 100, 102 and 104: drawn as one line, they cannot be told apart.
+    const cards = [{ x: 0, y: 0, width: 80, height: 200 }, { x: 120, y: 0, width: 80, height: 200 }];
+    const climb = (x: number, net: string) => ({ net, points: [{ x: 60, y: 210 + x }, { x, y: 210 + x }, { x, y: -10 }, { x: 140, y: -10 }] });
+    const wires = new Map([['a', climb(100, 'a')], ['b', climb(102, 'b')], ['c', climb(104, 'c')]]);
+    const xs = [...spread(wires, cards, 6).values()].map((points) => points[1].x);
+    expect(xs[1] - xs[0]).toBeGreaterThanOrEqual(6);
+    expect(xs[2] - xs[1]).toBeGreaterThanOrEqual(6);
+    expect(xs[0]).toBeGreaterThanOrEqual(80 + 6);
+    expect(xs[2]).toBeLessThanOrEqual(120 - 6);
+  });
+
+  it('shares a corridor evenly among more wires than fit at the full gap', () => {
+    const cards = [{ x: 0, y: 0, width: 80, height: 200 }, { x: 100, y: 0, width: 80, height: 200 }];
+    const climb = (x: number, net: string) => ({ net, points: [{ x: 60, y: 210 + x }, { x, y: 210 + x }, { x, y: -10 }, { x: 140, y: -10 }] });
+    const wires = new Map(['a', 'b', 'c', 'd'].map((net, rank) => [net, climb(89 + rank, net)]));
+    const xs = [...spread(wires, cards, 6).values()].map((points) => points[1].x);
+    const steps = [80, ...xs, 100].slice(1).map((x, rank) => x - [80, ...xs][rank]);
+    for (const step of steps) expect(step).toBeCloseTo(4);
   });
 });
 

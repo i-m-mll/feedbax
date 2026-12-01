@@ -53,9 +53,8 @@ def rank_train_metric(
         raise BestMetricUnavailable(f"Train attempt {attempt}: {error}") from error
 
 
-def completion_score(completion: dict, metric: str) -> float:
+def completion_score(root: Path, completion: dict, metric: str) -> float:
     try:
-        root = Path(completion["manifest_root"])
         attempt = completion["producer_job_id"]
         receipt = JobReceipt.model_validate(completion["receipt"])
         path = canonical_manifest_path("TrainingRunManifest", receipt.manifest_id, root=root)

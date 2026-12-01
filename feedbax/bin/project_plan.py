@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 import os
 from pathlib import Path
+import sys
 from typing import TYPE_CHECKING
 
 from feedbax.application.stored_regions import project_holders
@@ -426,6 +427,8 @@ def run_status(args: argparse.Namespace, output: CommandOutput) -> int:
         output.response(view.response(include_window_map=True, variants=variants))
         return 2 if problems else 0
 
+    if not view.jobs.host_answered:
+        print("feedbax status: no Host answered, so only results in the Store are shown.", file=sys.stderr)
     named_problems: dict[tuple[str | None, str | None, str | None], list[str]] = defaultdict(list)
     for problem in view.window_map(variants=variants).problems:
         named_problems[problem.variant, problem.step, problem.row].append(problem.detail)

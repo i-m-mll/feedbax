@@ -21,6 +21,7 @@ from feedbax.orchestration.targets import TargetRegistry
 from feedbax.application.composition import compose_application
 from feedbax.validity.admission import QUICK_RECEIPT_DURATION
 from feedbax.project_environment import PackageAvailability, running_environment
+from feedbax.project_folder import ProjectFolderLocation
 
 from feedbax.web.api import (
     components,
@@ -29,6 +30,7 @@ from feedbax.web.api import (
     figures,
     folders,
     graphs,
+    help,
     inspection,
     jobs,
     penzai,
@@ -67,6 +69,9 @@ def create_app(
     quick_duration: timedelta = QUICK_RECEIPT_DURATION,
     launcher: StudioLauncher | None = None,
     rules: str | None = None,
+    host: HostClient | None = None,
+    opened_folders: tuple[tuple[Path, tuple[int, int] | None], ...] = (),
+    opened_location: Callable[[str], ProjectFolderLocation | None] | None = None,
 ) -> FastAPI:
     """Serve Studio; ``launcher`` holds the project folders opened in place, wherever they lie, and opens more, and
     ``rules`` is the origin of the rules process the Interface asks for structure draws."""
@@ -88,15 +93,15 @@ def create_app(
                 app.state.bootstrap_state.bundle.package_sources, app.state.bootstrap_state.failures,
                 running_environment(),
             ),
+            opened_location=opened_location,
         )
-        if launcher is not None:
-            for folder in launcher.folders().folders:
-                try:
-                    app.state.project_folders.open_native_folder(folder)
-                except (OSError, ValueError):
-                    service_log.warning("Could not open %s in place.", folder, exc_info=True)
+        for folder, identity in opened_folders:
+            try:
+                app.state.project_folders.open_native_folder(folder, identity)
+            except (OSError, ValueError):
+                service_log.warning("Could not open %s in place.", folder, exc_info=True)
         app.state.job_service = JobService(
-            HostClient(interpreter=Path(sys.executable)), app.state.bootstrap_state.bundle,
+            host if host is not None else HostClient(interpreter=Path(sys.executable)), app.state.bootstrap_state.bundle,
             targets=targets, submit_session=submit_session,
             automatic_run=automatic_run, quick_duration=quick_duration,
         )
@@ -172,6 +177,7 @@ def create_app(
     )
 
     app.include_router(figures.router, prefix="/api/figures", tags=["figures"])
+    app.include_router(help.router)
 
     return app
 
@@ -182,10 +188,16 @@ def create_studio_app(
     remote_runs: StudioRemoteRuns | None = None,
     launcher: StudioLauncher | None = None,
     rules: str | None = None,
+    host: HostClient | None = None,
+    opened_folders: tuple[tuple[Path, tuple[int, int] | None], ...] = (),
+    opened_location: Callable[[str], ProjectFolderLocation | None] | None = None,
 ) -> FastAPI:
     """Start a Studio Service on the same JAX cache as the workers it submits to."""
     jax_cache.install(jax_cache.directory_for_host(private_directory(default_root())))
-    return create_app(desktop_release=desktop_release, remote_runs=remote_runs, launcher=launcher, rules=rules)
+    return create_app(
+        desktop_release=desktop_release, remote_runs=remote_runs, launcher=launcher,
+        rules=rules, host=host, opened_folders=opened_folders, opened_location=opened_location,
+    )
 
 
 app = create_app()

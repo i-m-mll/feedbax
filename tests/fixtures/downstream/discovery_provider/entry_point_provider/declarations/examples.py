@@ -57,7 +57,10 @@ def ExternalMethod(state, ctx):
     return state, {}
 
 
-_PORT = DatasetInputPort(label="Series", schema_ids=("fixture.series.v1",), variables={"value": FieldDescriptor(dims=("step",))})
+_PORT = DatasetInputPort(
+    label="Series", schema_ids=("fixture.series.v1",),
+    variables={"value": FieldDescriptor(dims=("step",), dtype="float", label="Value")},
+)
 
 
 @operation(settings=Settings, renamed_from=("entry_point_provider.offset_series",))

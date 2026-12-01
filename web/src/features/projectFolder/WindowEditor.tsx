@@ -1,7 +1,7 @@
 import { holdsMissing, joinText, plainText, referentName, Shown, type ShownText } from '@/components/ui/ShownText';
 import clsx from 'clsx';
 import { ChevronDown, Plus, X } from 'lucide-react';
-import { studioAccessibleName, studioName } from '@/components/activity/studioVocabulary';
+import { studioAccessibleName, studioName, type StudioNameId } from '@/components/activity/studioVocabulary';
 import { IconButton } from '@/components/ui/Button';
 import { ChangeMark as ChangedMark } from '@/components/ui/ChangeMark';
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/components/ui/Menu';
@@ -16,6 +16,7 @@ import type {
   StoredWindowPosition as WindowPosition, StoredWindowRelativePosition as WindowRelativePosition, WindowEpoch, WindowEpochAnchor,
   WindowTrialAnchor,
 } from '@/generated/studioContracts';
+import { StudioName, studioLabel } from '@/help/StudioName';
 
 type Span = Window['spans'][number];
 type Anchor = WindowTrialAnchor | WindowEpochAnchor;
@@ -129,6 +130,8 @@ export function windowText(window: Window | null | undefined, host: Pick<WindowH
 }
 
 const kinds = ['epoch', 'interval', 'moment'] as const;
+/** The name of each position of a span, whose help a window's offset fields share. */
+export const positionNames = { start: 'intervalStart', end: 'intervalEnd', at: 'momentAt' } as const satisfies Record<OffsetSite[2], StudioNameId>;
 
 function PositionFields({ host, position, site, relative, disabled, set }: {
   host: WindowHost; position: WindowPosition | WindowRelativePosition; site: OffsetSite;
@@ -140,13 +143,13 @@ function PositionFields({ host, position, site, relative, disabled, set }: {
   const anchored = 'anchor' in position ? position.anchor : undefined;
   const label = studioName(site[2]);
   const places = [
-    { value: trialKey, label: studioName('trial') },
+    { value: trialKey, ...studioLabel('trialAnchor') },
     ...epochItems(host.epochs),
-    ...relative ? [{ value: lengthKey, label: studioName('length') }] : [],
+    ...relative ? [{ value: lengthKey, ...studioLabel('intervalLength') }] : [],
   ];
-  const edges = [{ value: 'start', label: studioName('start') }, { value: 'end', label: studioName('end') }] as const;
+  const edges = [{ value: 'start', ...studioLabel('anchorStart') }, { value: 'end', ...studioLabel('anchorEnd') }] as const;
   return <div role="group" aria-label={studioName(site[2])} className="flex min-w-0 flex-wrap items-center gap-1">
-    <span className="w-8 shrink-0 text-xs text-shell-muted">{label}</span>
+    <span className="w-8 shrink-0 text-xs text-shell-muted"><StudioName id={positionNames[site[2]]} /></span>
     <Select className="min-w-16 flex-1" aria-label={studioAccessibleName('anchor', label)} items={places} disabled={disabled}
       value={anchored ? anchorKey(anchored) : lengthKey}
       onValueChange={(key) => {
@@ -168,7 +171,7 @@ function SpanFields({ host, span, index, set, remove }: {
   return <li role="group" aria-label={studioAccessibleName('span', index + 1)} className="grid gap-1 border-b border-shell-divider pb-2 last:border-b-0 last:pb-0">
     <div className="flex min-w-0 items-center gap-1">
       <Select className="w-28 shrink-0" aria-label={studioAccessibleName('kind', name)} disabled={disabled}
-        items={kinds.map((kind) => ({ value: kind, label: studioName(kind), disabled: kind === 'epoch' && !host.epochs.length }))}
+        items={kinds.map((kind) => ({ value: kind, ...studioLabel(kind), disabled: kind === 'epoch' && !host.epochs.length }))}
         value={span.kind} onValueChange={(kind) => {
           const next = kind === span.kind ? undefined : spanOf(kind, host.epochs, span);
           if (next) set(next);
@@ -204,12 +207,12 @@ export function WindowEditor({ window, host, labelId }: { window: Window | null 
       {spans.map((span, index) => <SpanFields key={index} host={host} span={span} index={index}
         set={(next) => store(spans.map((old, position) => position === index ? next : old))}
         remove={() => store(spans.filter((_, position) => position !== index))} />)}
-    </ol> : <span className="text-shell-muted">{studioName('wholeTrial')}</span>}
+    </ol> : <span className="text-shell-muted"><StudioName id="wholeTrial" /></span>}
     {host.change && <Menu>
-      <MenuTrigger render={<IconButton size="mark" label={studioName('addSpan')} icon={<Plus />} />} />
+      <MenuTrigger render={<IconButton size="mark" {...studioLabel('addSpan')} icon={<Plus />} />} />
       <MenuContent aria-label={studioName('addSpan')}>
         {kinds.map((kind) => <MenuItem key={kind} disabled={kind === 'epoch' && !host.epochs.length} onClick={() => add(kind)}>
-          {studioName(kind)}
+          <StudioName id={kind} />
         </MenuItem>)}
       </MenuContent>
     </Menu>}
@@ -221,7 +224,7 @@ export function WindowCell({ window, host }: { window: Window | null | undefined
   const shown = windowText(window, host);
   const text = plainText(shown);
   const missing = holdsMissing(shown) || undefined;
-  const drawn = text ? <Shown text={shown} /> : <span className="font-sans text-shell-muted">{studioName('wholeTrial')}</span>;
+  const drawn = text ? <Shown text={shown} /> : <span className="font-sans text-shell-muted"><StudioName id="wholeTrial" /></span>;
   const { changed } = host;
   if (!host.change) return <span className="truncate px-control-inline font-mono text-xs" aria-invalid={missing}>{drawn}</span>;
   return <Popover>

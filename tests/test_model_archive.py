@@ -15,8 +15,10 @@ from pydantic import BaseModel
 
 from feedbax.analysis.operations import DatasetOutput, OperationDeclaration
 from feedbax.application.bundle import new_application_registry_bundle
+from feedbax.application.composition import build_application
 from feedbax.contracts.artifact_custody import ContentRetentionTarget, ContentRootRecord
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
+from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.effective_success import BoundMember
 from feedbax.contracts.graph import GraphSpec
 from feedbax.contracts.loaded_model import (
@@ -25,24 +27,24 @@ from feedbax.contracts.loaded_model import (
 from feedbax.contracts.model_checkpoint import ModelReplicaManifest
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.model_input import InitialModelSource, document_input_object, encode_document_input
-from feedbax.contracts.operation import DatasetPort, JaxOperation, ModelPort
+from feedbax.contracts.operation import DatasetInputPort, DatasetPort, JaxOperation, ModelPort
+from feedbax.contracts.rollout import RAW_STATES_SCHEMA, STATES_SCHEMA
 from feedbax.contracts.stored_model import StoredModelDocument
 from feedbax.contracts.task_document import StoredTaskDocument
 from feedbax.dataset import Dataset, Variable
 from feedbax.examples import load_shipped_projects
-from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
 from feedbax.host import model_archive
 from feedbax.host.model_archive import UnreadableModelArchive, export_model_archive, stage_model_archive
-from feedbax.host.model_checkpoint import SemanticModelSlot, SemanticModelWriter
+from feedbax.host.model_checkpoint import SemanticModelSlot
 from feedbax.host.model_input import ImportedModelWeights, ReconstructedModel, reconstruct_model
 from feedbax.host.operation_runtime import run_operation
 from feedbax.persistence.array_container import decode_array_container, encode_array_container
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.model_tree import MODEL_CHECKPOINT_STORE
 from feedbax.plugins.declarations import DistributionSource
 from feedbax.contracts.model_values import ModelFacts
 from feedbax.contracts.portable import Ports
 from feedbax.runtime.graph import Component, Graph
+from tests.support.native_model_archive import publish_model_archive
 
 
 @pytest.fixture(scope="module")
@@ -55,22 +57,16 @@ def native_archive(tmp_path_factory):
 
 
 def _publish_archive(model, task, registry, transaction):
-    trial = compile_trial_execution(
-        model, task, registry.components, registry.expression_functions, python_tasks=registry.python_tasks,
-        input_bindings={"target_pos": "target_pos"},
+    def edited(graph):
+        weight = graph.nodes["readout"].layer.weight
+        return eqx.tree_at(lambda model: model.nodes["readout"].layer.weight, graph, jnp.full_like(weight, 0.25))
+
+    result = publish_model_archive(
+        model, task, registry, transaction, input_bindings={"target_pos": "target_pos"}, second_replica=edited,
     )
-    assert isinstance(trial, PreparedTrialExecution), trial
-    template = trial.executable.graph
-    other = eqx.tree_at(lambda graph: graph.nodes["readout"].layer.weight, template,
-                        jnp.full_like(template.nodes["readout"].layer.weight, 0.25))
-    writer = SemanticModelWriter.for_graph(trial.executable.resolved.graph, None, registry.components)
-    assert writer is not None
-    checkpoint = writer.publish(transaction, (template, other), templates=(template, template), replica_ids=("a", "b"))
-    store = ImmutableArtifactBlobProvider(transaction / MODEL_CHECKPOINT_STORE)
-    archive = export_model_archive(store, checkpoint.tree, checkpoint.encoding)
-    assert isinstance(archive, bytes), archive
     rmtree(transaction)
-    return template, other, archive, checkpoint
+    return result
+
 
 
 def _delay_archive(root, *, x64):
@@ -241,15 +237,15 @@ def test_archive_fits_changed_noise_without_changing_learned_weights(tmp_path):
     project = load_shipped_projects()["point-mass-reaching"]
     raw = project.documents["point-mass"].payload
     raw["interior"]["components"]["motor-noise"] = {
-        "kind": "leaf", "label": "Motor noise", "type": "feedbax.Noise",
-        "fields": {"std": 0.5, "shape": [2]},
+        "kind": "leaf", "label": "Motor noise", "type": "feedbax.RandomSample",
+        "fields": {"sd": 0.5, "shape": [2]},
     }
     task = StoredTaskDocument.model_validate(project.documents["simple-reaches-task"].payload).lower()
     registry = new_application_registry_bundle()
     trained = StoredModelDocument.model_validate(raw).lower()
     first, second, archive, checkpoint = _publish_archive(trained, task, registry, tmp_path / "trained")
     noise = raw["interior"]["components"]["motor-noise"]["fields"]
-    noise["std"] = 0.0
+    noise["sd"] = 0.0
     selected = StoredModelDocument.model_validate(raw).lower()
 
     store = ImmutableArtifactBlobProvider(tmp_path / "loaded")
@@ -265,7 +261,7 @@ def test_archive_fits_changed_noise_without_changing_learned_weights(tmp_path):
         )
         assert isinstance(model, ReconstructedModel), model
         for original, restored in zip((first, second), model.graphs, strict=True):
-            assert restored.nodes["motor-noise"].std == 0.0
+            assert restored.nodes["motor-noise"].sd == 0.0
             np.testing.assert_array_equal(restored.nodes["readout"].layer.weight, original.nodes["readout"].layer.weight)
         assert export_model_archive(store, imported.weights, imported.encoding) == archive
 
@@ -276,6 +272,15 @@ def test_archive_fits_changed_noise_without_changing_learned_weights(tmp_path):
             problem.kind == "graph_mismatch" and problem.address.startswith("/graph/nodes/motor-noise/params/shape")
             for problem in rejected.problems
         )
+
+
+def _read_replicates(
+    states: Annotated[Dataset, DatasetInputPort(label="States", schema_ids=(RAW_STATES_SCHEMA, STATES_SCHEMA), replicates="all", variables={
+        "/v1/model/state/plant/effector~1velocity": FieldDescriptor(dims=("condition", "trial", "state_time", "xy")),
+    })],
+    params: _ReadoutSettings,
+) -> Annotated[Dataset, DatasetOutput("result", DatasetPort(schema_ids=("test.replicates.v1",)), label="Result")]:
+    raise AssertionError("This operation is planned and never run")
 
 
 def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archive, host, tmp_path, monkeypatch):
@@ -293,6 +298,17 @@ def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archi
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
+    application = build_application()
+    application.bundle.operations.register_declaration(
+        _read_replicates, OperationDeclaration(settings_model=_ReadoutSettings),
+        key="tests.read_replicates", source=DistributionSource("tests", "tests", "0"),
+    )
+    application.bundle.seal()
+
+    async def supply_application():
+        return application
+
+    monkeypatch.setattr("feedbax.web.app.compose_application", supply_application)
     _, _, _, _, archive, _ = native_archive
     raw = _report_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     example = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
@@ -398,6 +414,46 @@ def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archi
         rendered = expect(client.get(products["profile"]["figure"]))
         # The legend names each replicate by its place among them, not by its id.
         assert [trace["name"] for trace in rendered["data"] if trace.get("showlegend", True)] == ["1", "2"]
+
+        def add_reader(name, inputs):
+            return expect(client.patch(path, json={
+                "revision": revision, "address": {"kind": "document", "id": "velocity-analysis"},
+                "patches": [{"op": "add", "path": f"/payload/operations/{name}", "value": {
+                    "label": name, "operation": "tests.read_replicates", "params": {}, "inputs": inputs,
+                }}],
+            }))["revision"]
+
+        def plan_problems():
+            return expect(client.get(f"{path}/train-runs", params={
+                "revision": revision, "window_map": True,
+            }))["window_map"]["problems"]
+
+        def states_refusal(reply):
+            (verdict,) = (item for item in reply["sources"]["wired"]["states"] if item["source"] == {"input": "states"})
+            return verdict.get("refused")
+
+        revision = add_reader("wired", {"states": {"input": "states"}})
+        assert not plan_problems()
+        revision = add_reader("unwired", {})
+        catalog = expect(client.post(f"{path}/authoring/analyze", json={"revision": revision, "key": key("analyze")}))
+        assert catalog["states"]["variables"]["/v1/model/state/plant/effector~1velocity"]["dims"] == [
+            "replicate", "condition", "trial", "state_time", "xy",
+        ]
+        edit = client.post(f"{path}/authoring/analyze", json={
+            "revision": revision, "key": key("analyze"),
+            "change": {"kind": "wire", "element": "unwired", "role": "states", "source": {"input": "states"}},
+        })
+        refusals = {"offered": states_refusal(catalog), "wire": edit.json().get("detail")}
+        assert refusals == {"offered": None, "wire": None}, refusals
+        change = expect(edit)
+        assert not change["problems"]
+        saved = expect(client.patch(path, json={
+            "revision": revision, "files": change["files"], "created": change["created"],
+        }))
+        revision = saved["revision"]
+        operations = saved["project"]["documents"]["velocity-analysis"]["payload"]["operations"]
+        assert operations["unwired"]["inputs"] == {"states": {"input": "states"}}
+        assert not plan_problems()
 
 
 def test_archive_import_creates_a_named_document_at_the_guarded_revision(native_archive, tmp_path):

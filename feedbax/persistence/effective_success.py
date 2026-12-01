@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 import os
 from typing import TYPE_CHECKING
 
-from pydantic import JsonValue, TypeAdapter
+from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
@@ -24,6 +24,7 @@ from feedbax.contracts.effective_success import (
     Selection,
     Success,
     SuccessIndex,
+    UncommittedReceipt,
     decode_success_index,
     exact_model_checkpoint_input,
     read_committed_success,
@@ -49,6 +50,7 @@ from feedbax.contracts.request_refs import (
     RequestInputs,
 )
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef, read_store_closure_ref
+from feedbax.contracts.strict_json import StrictJsonError
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.checkpoint_publication import checkpoint_model_objects
 from feedbax.persistence.receipt_content import continuation_objects, verify_success_content
@@ -66,6 +68,10 @@ if TYPE_CHECKING:
 
 class PublicationConflict(ValueError):
     """The index generation moved before publication."""
+
+
+class ReceiptFormatError(ValueError):
+    """The retained receipt or its evidence fails the current format."""
 
 
 @dataclass(frozen=True)
@@ -152,6 +158,38 @@ class SuccessView:
 
     def read_receipt(self, ref: ContentObjectRef) -> Success:
         return read_committed_success(self._index, ref, self.store.get_object)
+
+    def read_current_format(self, ref: ContentObjectRef) -> Success:
+        """Read the receipt and its format-dependent evidence without opening product tensors."""
+        from feedbax.persistence.canonical_train import StoredTrainBinding
+        from feedbax.persistence.evidence import receipt_evidence_objects
+
+        try:
+            receipt = self.read_receipt(ref)
+            bindings = []
+            for members in receipt.inputs.values():
+                for member in members:
+                    if source := member.checkpoint_model:
+                        bindings.append(source.publication.train_binding)
+                    if subject := member.evaluation_subject:
+                        bindings.extend(item.train_binding for item in subject.checkpoints)
+                        bindings.extend(item.checkpoint.train_binding for item in subject.ranked_candidates)
+                        if subject.closure is not None:
+                            bindings.append(subject.closure.checkpoint.train_binding)
+            for binding in {ref.root: ref for ref in bindings}.values():
+                StoredTrainBinding.model_validate_json(self.store.get_object(binding))
+            tuple(receipt_evidence_objects(self.store, receipt))
+            if (manifest := receipt.evaluation_manifest) is not None:
+                from feedbax.contracts.jobs import JobReceipt
+                from feedbax.persistence.canonical_evaluate import decode_evaluation_manifest, evaluation_manifest_id
+
+                decode_evaluation_manifest(
+                    self.store, self.store.get_object(manifest), manifest, receipt.attempt, receipt.request.id,
+                    JobReceipt(manifest_id=evaluation_manifest_id(receipt.attempt), manifest_sha256=manifest.sha256),
+                )
+        except (ValidationError, StrictJsonError) as error:
+            raise ReceiptFormatError("Result evidence fails the current Store format.") from error
+        return receipt
 
     @staticmethod
     def _require_readable_train_metrics(receipt: Success) -> None:
@@ -308,7 +346,7 @@ class SuccessView:
         return PublishedSuccess(receipt_ref, receipt)
 
     def owned_damage(self, attempt: str, ref: ContentObjectRef) -> str | None:
-        """Check only this result's current read dependencies for known damage."""
+        """Say why this result's current read dependencies cannot be read, without rereading its product bytes."""
         from feedbax.persistence.receipt_closure import ReceiptClosure
         if self.attempt_ref(attempt) != ref:
             raise ValueError(f"Receipt differs from the indexed attempt {attempt!r}")
@@ -318,10 +356,9 @@ class SuccessView:
             self._require_readable_train_metrics(receipt)
             for member in closure.owned_objects(ref):
                 require_sound(self.store, member)
-        except KnownDamage as error:
+        except (OSError, KeyError, ValueError) as error:
             return str(error)
         return None
-
 
     def authored_ref(self, request_id: RequestId) -> ContentObjectRef | None:
         return self._index.authored.get(request_id)
@@ -337,6 +374,10 @@ class SuccessView:
 
     def attempt_ref(self, attempt: str) -> ContentObjectRef | None:
         return self._index.attempts.get(attempt)
+
+    def receipt_attempt(self, ref: ContentObjectRef) -> str | None:
+        """The attempt the index commits this receipt to, without reading the receipt."""
+        return next((attempt for attempt, held in self._index.attempts.items() if held == ref), None)
 
     def read_attempt(self, attempt: str) -> PublishedSuccess | None:
         ref = self.attempt_ref(attempt)
@@ -425,6 +466,12 @@ class SuccessView:
         if value is not None:
             current = _receipt_root(read_store_closure_ref(value)).receipt
             if current not in (receipt, previous):
+                try:
+                    SuccessView(self.store).read_current_format(current)
+                except ReceiptFormatError:
+                    return value  # A prior format can remain on disk after the new index commits.
+                except UncommittedReceipt:
+                    pass  # An imported receipt has a run ref and no index entry.
                 raise PublicationConflict(
                     f"Run {request_id} already has receipt {current.sha256}; incoming receipt is {receipt.sha256}"
                 )
@@ -501,19 +548,23 @@ class SuccessView:
                     raise ValueError("Published attempt has different request, bindings, or products")
                 verify_execution_replay(published.receipt, execution_evidence)
                 self.ensure_published_run_ref(existing, published.receipt)
+                if execution_evidence is not None:
+                    release_staged_evidence(self.store, attempt)
                 return published
-            evidence = None if execution_evidence is None else read_staged_evidence(
-                self.store, attempt, execution_evidence,
-            )
+            if execution_evidence is not None:
+                read_staged_evidence(self.store, attempt, execution_evidence)
             if bindings is None:
                 effective, inputs = self.bind(request)
             else:
                 effective = self.verify_bindings(request, bindings, excluded=exclusions)
                 inputs = bindings
             previous = self._index.authored.get(request.id)
+            supersedes = previous
             if previous is not None:
                 try:
-                    prior = self.read_receipt(previous)
+                    prior = self.read_current_format(previous)
+                except ReceiptFormatError:
+                    supersedes = None
                 except KnownDamage as error:
                     if error.observation.expected != previous:
                         raise
@@ -529,13 +580,12 @@ class SuccessView:
                 inputs=inputs,
                 excluded=exclusions,
                 products=products,
-                supersedes=previous,
+                supersedes=supersedes,
                 continuation=continuation,
                 recovery=recovery,
                 evaluation_manifest=evaluation_manifest,
                 provider=provider,
-                trace=evidence.trace if evidence is not None else None,
-                provenance=evidence.provenance if evidence is not None else None,
+                evidence=execution_evidence,
             )
             if evaluation_manifest is not None:
                 verify_evaluation_success_evidence(self.store, receipt)
@@ -551,7 +601,7 @@ class SuccessView:
                 if bindings is None else self.store.store_object(raw)
             )
             times = dict(self._index.supersession_times)
-            if previous is not None:
+            if supersedes is not None:
                 times[ref.sha256] = datetime.now(UTC)
             updated = SuccessIndex(
                 authored={**self._index.authored, request.id: ref},
@@ -562,7 +612,7 @@ class SuccessView:
             self._check_run_predecessor(request.id, ref, previous)
             self._commit_index(updated)
             self._publish_run_ref(request.id, StoreClosureRef(roots=(ReceiptRoot(receipt=ref),)), previous=previous)
-            if evidence is not None:
+            if execution_evidence is not None:
                 release_staged_evidence(self.store, attempt)
         return PublishedSuccess(ref, receipt)
 

@@ -4,6 +4,7 @@ import { FieldRow } from '@/components/ui/FieldRow';
 import { studioAccessibleName, studioName } from '@/components/activity/studioVocabulary';
 import { timeText, useTimeUnit } from '@/components/timeline/timeText';
 import { epochBoundaries, type Percentiles, type SignalAggregate, type SignalSteps, type TrialShown } from './trialSample';
+import { studioLabel } from '@/help/StudioName';
 
 const width = 240;
 const height = 64;
@@ -56,7 +57,7 @@ function Presence({ share }: { share: readonly number[] }) {
 /** The inspector's field of a plot: its label above, and the plot centred beneath it between gutters of equal width. */
 function PlotField({ children }: { children: ReactNode }) {
   const label = useId();
-  return <FieldRow label={studioName('plot')} labelId={label}>
+  return <FieldRow {...studioLabel('plot')} labelId={label}>
     <section aria-labelledby={label} className="grid gap-1">{children}</section>
   </FieldRow>;
 }

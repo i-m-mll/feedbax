@@ -8,16 +8,24 @@ export interface AxisSpan {
   readonly width: number;
 }
 
-/** The scrubber's track, which the shelf's time axis spans, so that a time is at one x in both. */
-export type TimeAxisStore = StoreApi<{ span?: AxisSpan }>;
+/**
+ * The scrubber's track, which the shelf's time axis spans, so that a time is at one x in both; and where the shelf's
+ * row names end, in viewport pixels, which the track starts no earlier than.
+ */
+interface TimeAxis {
+  readonly span?: AxisSpan;
+  readonly namesEnd?: number;
+}
+
+export type TimeAxisStore = StoreApi<TimeAxis>;
 
 export function useTimeAxisStore(): TimeAxisStore {
-  const [store] = useState(() => createStore<{ span?: AxisSpan }>(() => ({})));
+  const [store] = useState(() => createStore<TimeAxis>(() => ({})));
   return store;
 }
 
 /** A shelf drawn without a scrubber, which lays out its own axis. */
-const unmeasured: TimeAxisStore = createStore<{ span?: AxisSpan }>(() => ({}));
+const unmeasured: TimeAxisStore = createStore<TimeAxis>(() => ({}));
 
 /** Calls `measure` whenever `ref`'s element changes size or the window does. */
 function useMeasured(ref: RefObject<HTMLElement | null>, measure: (element: HTMLElement) => void) {
@@ -34,6 +42,28 @@ function useMeasured(ref: RefObject<HTMLElement | null>, measure: (element: HTML
       window.removeEventListener('resize', update);
     };
   });
+}
+
+/**
+ * Publishes the right edge of `ref`'s element, the shelf's row names at their own width: the scrubber's track starts
+ * no earlier. It stays when the shelf closes, so the scrubber does not move.
+ */
+export function usePublishedNamesEnd(store: TimeAxisStore | undefined, ref: RefObject<HTMLElement | null>) {
+  useMeasured(ref, (element) => {
+    const namesEnd = element.getBoundingClientRect().right;
+    if (store && store.getState().namesEnd !== namesEnd) store.setState({ namesEnd });
+  });
+}
+
+/** How far past `ref`'s element's left edge, the scrubber's line, the shelf's names end. */
+export function useNamesEndWithin(store: TimeAxisStore, ref: RefObject<HTMLElement | null>): number | undefined {
+  const namesEnd = useStore(store, (state) => state.namesEnd);
+  const [origin, setOrigin] = useState<number>();
+  useMeasured(ref, (element) => {
+    const left = element.getBoundingClientRect().left;
+    if (left !== origin) setOrigin(left);
+  });
+  return namesEnd !== undefined && origin !== undefined ? Math.ceil(namesEnd - origin) : undefined;
 }
 
 /** Publishes the extent of `ref`'s element, the scrubber's track, to `store`. */

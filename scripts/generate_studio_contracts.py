@@ -74,12 +74,26 @@ from feedbax.contracts.dataset import DatasetDescriptor
 from feedbax.contracts.studio_analyze import (
     StudioAnalyzeAuthoring, StudioAnalyzeRequest, StudioOperationDatasetPage,
 )
+from feedbax.contracts.rollout import RolloutSettings
 from feedbax.contracts.studio_scene import (
     SceneAnchorGeometry,
     SceneLinkGeometry,
     SceneMuscleGeometry,
     ScenePlanarGeometry,
     ScenePointGeometry,
+    SceneGeometryElement,
+    SceneGeometryCannotBeBuilt,
+    SceneGeometryMessage,
+    SceneModelProblemCause,
+    SceneStateNotRetained,
+    SceneRecordedElement,
+    SceneRestRequest,
+    ScenePlannedRequest,
+    SceneRecordedRequest,
+    SceneRest,
+    ScenePlanned,
+    SceneUnposed,
+    SceneRecorded,
     StudioSceneGeometryFrame,
     StudioSceneGeometryRequest,
     StudioSceneGeometryResponse,
@@ -158,6 +172,8 @@ from feedbax.contracts.array_values import (
 )
 from feedbax.contracts.studio_api import (
     StudioErrorReport,
+    StudioHelp,
+    StudioHelpEdit,
     ComponentDetailResponse,
     DomainListResponse,
     ComponentListPayload,
@@ -187,6 +203,9 @@ from feedbax.contracts.jobs import (
     StudioJobEvent,
     StudioJobEventHistory,
     StudioTrainMetricHistory,
+    StudioTrainMetricInterval,
+    StudioTrainMetricReading,
+    StudioTrainMetricReduction,
     StudioTrainMetricSeries,
     TrainMetricValue,
     StudioJobResumeRequest,
@@ -355,6 +374,10 @@ from feedbax.contracts.studio_refinements import (
     CROSS_FIELD_REFINEMENTS,
     REGISTERED_CONSTRAINT_VALIDATORS,
 )
+from feedbax.contracts.window_arrangement import (
+    ProjectWindowModelPath, ProjectWindowRun, ProjectWindowView, SlotPin, TrialClock, TrialClockMean, TrialPick, TrialShowing,
+    WindowArrangement,
+)
 from feedbax.contracts.trial_clock import (
     StudioSavedFigureMeanRequest,
     TrialBoundarySummary,
@@ -422,7 +445,7 @@ from feedbax.contracts.expression_site import ExpressionPartSite, SiteProjection
 from feedbax.contracts.project_sweep import RangeValues, SampleValues
 from feedbax.contracts.time_units import TimeValue
 from feedbax.contracts.studio_field import (
-    FieldKindEdit, FieldNameEdit, FieldResetEdit, FieldTextEdit, ModelFieldRequest, ModelFieldResponse, ModelFieldView,
+    FieldKindEdit, FieldNameEdit, FieldResetEdit, FieldTextEdit, ModelDensity, ModelFieldRequest, ModelFieldResponse, ModelFieldView,
     StudioFieldView, StudioSweepList, StudioSweepRange, StudioSweepSampler, StudioSweepValue,
     TrainFieldRequest, TrainFieldResponse, TrainFieldView,
 )
@@ -510,6 +533,9 @@ JOB_MODELS = (
     StudioEventWatermark,
     StudioJobEvent,
     StudioJobEventHistory,
+    StudioTrainMetricReduction,
+    StudioTrainMetricReading,
+    StudioTrainMetricInterval,
     StudioTrainMetricSeries,
     StudioTrainMetricHistory,
     StudioJobResumeRequest,
@@ -559,6 +585,7 @@ JOB_MODELS = (
 )
 
 AUTHORED_CONTRACT_MODELS = (
+    RolloutSettings,
     ReceiptValidity,
     ValidityAction,
     ValidityAcceptance,
@@ -659,8 +686,13 @@ AUTHORED_CONTRACT_MODELS = (
 )
 
 
+WINDOW_MODELS = (
+    ProjectWindowModelPath, SlotPin, ProjectWindowRun, TrialShowing, TrialPick, TrialClockMean, TrialClock, WindowArrangement,
+)
+
 MODEL_TYPES: list[type[BaseModel]] = [
     *JOB_MODELS,
+    *WINDOW_MODELS,
     ComponentPortEnd,
     ComponentPortAddress,
     InputBoundaryEnd,
@@ -766,6 +798,7 @@ MODEL_TYPES: list[type[BaseModel]] = [
     ModelTaskInput,
     ModelTaskSignal,
     ModelFieldRequest,
+    ModelDensity,
     ModelFieldResponse,
     FieldKindEdit,
     FieldNameEdit,
@@ -875,11 +908,26 @@ MODEL_TYPES: list[type[BaseModel]] = [
     SceneMuscleGeometry,
     ScenePlanarGeometry,
     ScenePointGeometry,
+    SceneGeometryElement,
+    SceneGeometryCannotBeBuilt,
+    SceneGeometryMessage,
+    SceneModelProblemCause,
+    SceneStateNotRetained,
+    SceneRecordedElement,
+    SceneRestRequest,
+    ScenePlannedRequest,
+    SceneRecordedRequest,
+    SceneRest,
+    ScenePlanned,
+    SceneUnposed,
+    SceneRecorded,
     StudioSceneGeometryFrame,
     StudioSceneGeometryRequest,
     StudioSceneGeometryResponse,
     DomainRegistryPayload,
     StudioErrorReport,
+    StudioHelp,
+    StudioHelpEdit,
     DomainCompileReport,
     ComponentHeadline,
     ComponentDefinition,
@@ -1047,6 +1095,7 @@ function arrayScalarInvalid(value: unknown, dtype: string, nonfinite: string): b
 
 CONTRACT_MODEL_NAMES = [
     *(model.__name__ for model in JOB_MODELS),
+    "WindowArrangement",
     "ModelAddress",
     "ModelDocument",
     "ModelEditRequest",
@@ -1073,6 +1122,8 @@ CONTRACT_MODEL_NAMES = [
     "StudioSceneGeometryRequest",
     "StudioSceneGeometryResponse",
     "StudioErrorReport",
+    "StudioHelp",
+    "StudioHelpEdit",
     "StudioTrialReplayResponse",
     "StudioSavedFigureMeanRequest",
     "FigureProduct",
@@ -1612,6 +1663,7 @@ def generate() -> str:
         f"export const analysisDocumentSchemaId = {json.dumps(ANALYSIS_SCHEMA)};\n"
         f"export const figureDocumentSchemaId = {json.dumps(STORED_FIGURE_DOCUMENT_SCHEMA_ID)};\n"
         f"export const loadedModelDocumentSchemaId = {json.dumps(LOADED_MODEL_SCHEMA_ID)};\n\n"
+        f"export const projectWindowViews = {json.dumps(get_args(ProjectWindowView.__value__))} as const;\n\n"
         f"export const firstTrainTask: Document = {json.dumps(first_train_task().model_dump(mode='json', by_alias=True), indent=2)};\n\n"
         f"{REFINEMENT_HELPERS}\n"
         f"{schemas}\n\n"

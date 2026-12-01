@@ -70,8 +70,8 @@ def _model(driven):
                 "sum": {"kind": "leaf", "name": "Sum", "type": "feedbax.Sum"},
             },
             "wires": {
-                "source": _wire("inputs.source", "sum.a"),
-                "offset-feed": _wire("offset.output", "sum.b"),
+                "source": _wire("inputs.source", "sum.in_0"),
+                "offset-feed": _wire("offset.output", "sum.in_1"),
                 "result": _wire("sum.output", "outputs.result"),
             },
         },
@@ -439,7 +439,7 @@ def test_placed_evaluate_uses_its_tasks_binding_of_a_defaulted_input(driven_port
     run = next(run for run in plan.runs if run.key == row.key)
     assert not run.admission_problem, run.admission_problem
     if source_binding == "loaded-model-defaulted":
-        assert run.request_id == "evaluate:e5ede7f1ed114a2b16359da2d361081c5e53954dd48eea033f9bab9bf011acba"
+        assert run.request_id == "evaluate:474114b40d56509ebee3a8d61905da9436b601679a42c8a096c6afe4937da9c4"
     decoded = decode_request(plan.requests[run.request_id], plan.documents.__getitem__)
     assert isinstance(decoded.spec, EvaluationRequestSpec)
     params = RolloutParameters.model_validate(decoded.spec.params)

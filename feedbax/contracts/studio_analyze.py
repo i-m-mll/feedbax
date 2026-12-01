@@ -6,10 +6,10 @@ from pydantic import Field, JsonValue
 
 from feedbax.contracts.analysis_document import DatasetSource
 from feedbax.contracts.base import StrictModel
-from feedbax.contracts.dataset import DimensionSize, Name
+from feedbax.contracts.dataset import DimensionSize, FieldDescriptor, Name
 from feedbax.contracts.figure_document import ContinuousPalette, OrdinalPalette, StoredFigureDocument, StoredFigureLayer
 from feedbax.contracts.jobs import StudioProjectWindowMapProblem, StudioSavedTrainKey
-from feedbax.contracts.operation import DatasetOutputPort, DatasetPort, OperationDefinition
+from feedbax.contracts.operation import DatasetOutputPort, DatasetPort, OperationDefinition, SelectorSetting
 from feedbax.contracts.project import DocumentEdit, Pointer, Sha256
 from feedbax.contracts.project_inputs import DocumentInputReference, NonemptyText, ProjectName, StepReference
 from feedbax.contracts.stored_members import StoredMemberKey
@@ -86,13 +86,19 @@ class StudioFigureLayerValues(StrictModel):
 
 
 class StudioFigureColorScaleValues(StrictModel):
+    name: NonemptyText
     legend: bool
     palette: ContinuousPalette | OrdinalPalette
+
+
+class StudioFigurePanelValues(StrictModel):
+    name: NonemptyText
 
 
 class StudioAnalyzeFigureValues(StrictModel):
     layers: dict[StoredMemberKey, StudioFigureLayerValues]
     color_scales: dict[Name, StudioFigureColorScaleValues]
+    panels: dict[StoredMemberKey, StudioFigurePanelValues]
 
 
 class StudioAnalyzeTableColumnValues(StrictModel):
@@ -104,6 +110,134 @@ class StudioAnalyzeTableValues(StrictModel):
     columns: list[StudioAnalyzeTableColumnValues]
 
 
+class StudioChoice(StrictModel):
+    value: JsonValue
+    label: NonemptyText
+
+
+class StudioNameChoices(StrictModel):
+    """The variables, dimensions or coordinates of the bound dataset, or the states of the bound Model, a setting may
+    name."""
+
+    kind: Literal[
+        "variable", "dimension", "dimensions", "coordinate", "coordinates", "model_states", "model_signals", "model_wires",
+    ]
+    choices: list[StudioChoice]
+
+
+class StudioListedValues(StrictModel):
+    kind: Literal["listed"]
+    values: list[StudioChoice]
+
+
+class StudioRunValues(StrictModel):
+    """Values whose membership can be checked only after the request runs."""
+
+    kind: Literal["at_run"]
+    dtype: Literal["integer", "real", "boolean", "id"]
+    units: str | None = Field(default=None, exclude_if=lambda unit: unit is None)
+
+
+class StudioCoordinateChoice(StrictModel):
+    value: Name
+    label: NonemptyText
+    values: Annotated[StudioListedValues | StudioRunValues, Field(discriminator="kind")]
+
+
+class StudioFigurePort(StrictModel):
+    """The fields and binding choices a figure can author on one planned dataset source."""
+
+    fields: dict[Name, FieldDescriptor]
+    dimensions: dict[Name, Name]
+    """The coordinate that names each selectable dimension."""
+    position: list[StudioChoice]
+    continuous_color: list[StudioChoice]
+    ordinal_color: list[StudioChoice]
+    line_dash: list[StudioChoice]
+    group: list[StudioChoice]
+    selection: list[StudioCoordinateChoice]
+    index_selection: list[StudioChoice]
+    """Coordinates that can also be selected by a zero-based position."""
+
+
+class StudioFigureCoordinateName(StrictModel):
+    kind: Literal["named"]
+    label: NonemptyText
+
+
+class StudioFigureCoordinateProblem(StrictModel):
+    kind: Literal["problem"]
+    detail: NonemptyText
+
+
+type StudioFigureSelectionCoordinate = Annotated[
+    StudioFigureCoordinateName | StudioFigureCoordinateProblem, Field(discriminator="kind"),
+]
+
+
+class _StudioFigureBinding(StrictModel):
+    coordinate: StudioFigureSelectionCoordinate | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The coordinate's own status when this binding stores a selection of one of its values."""
+
+
+class StudioFigureBindingName(_StudioFigureBinding):
+    kind: Literal["named"]
+    label: NonemptyText
+
+
+class StudioFigureBindingAtRun(_StudioFigureBinding):
+    kind: Literal["at_run"]
+
+
+class StudioFigureBindingProblem(_StudioFigureBinding):
+    kind: Literal["problem"]
+    detail: NonemptyText
+
+
+type StudioFigureBinding = Annotated[
+    StudioFigureBindingName | StudioFigureBindingAtRun | StudioFigureBindingProblem, Field(discriminator="kind"),
+]
+
+
+class StudioValueChoices(StrictModel):
+    """The coordinates of the bound dataset a setting may take a value of, with each one's values."""
+
+    kind: Literal["coordinate_value"]
+    coordinates: list[StudioCoordinateChoice]
+
+
+class StudioMemberChoices(StrictModel):
+    """The values of the one coordinate a setting takes several of."""
+
+    kind: Literal["coordinate_values"]
+    values: Annotated[StudioListedValues | StudioRunValues, Field(discriminator="kind")]
+
+
+type StudioDirectSettingChoices = Annotated[
+    StudioNameChoices | StudioValueChoices | StudioMemberChoices, Field(discriminator="kind"),
+]
+
+
+class StudioDependentChoices(StrictModel):
+    """The choices available for each name accepted by another setting."""
+
+    kind: Literal["by_setting"]
+    setting: SelectorSetting
+    by_value: dict[Name, StudioDirectSettingChoices]
+
+
+type StudioSettingChoices = Annotated[
+    StudioNameChoices | StudioValueChoices | StudioMemberChoices | StudioDependentChoices, Field(discriminator="kind"),
+]
+
+
+class SourceVerdict(StrictModel):
+    """An input or output a role could read, and why it does not fit when it does not."""
+
+    source: DatasetSource
+    refused: NonemptyText | None = Field(default=None, exclude_if=lambda reason: reason is None)
+
+
 class StudioAnalyzeAuthoring(StrictModel):
     revision: Sha256
     document: ProjectName
@@ -112,15 +246,13 @@ class StudioAnalyzeAuthoring(StrictModel):
     """The port of the step's ``states`` input, including the coordinates of its member stack."""
     operation_outputs: dict[ProjectName, dict[ProjectName, DatasetOutputPort]] = Field(default_factory=dict)
     """The ports of the run's operation outputs, by element and product, including carried or mapped stack coordinates."""
-    sources: dict[ProjectName, dict[ProjectName, list[DatasetSource]]]
-    """Compatible inputs and outputs of plannable operations, by receiving element and role."""
+    sources: dict[ProjectName, dict[ProjectName, list[SourceVerdict]]]
+    """Every input and output each role of a plannable element could read, with the reason for each that does not fit,
+    by receiving element and role."""
     input_names: dict[ProjectName, NonemptyText] = Field(default_factory=dict)
     """Each declared input's name: what the step binds it to, or its kind while it is unbound."""
-    variables: dict[str, dict[str, list[str]]]
-    """Each operation's parameter choices: the matching variables of a dataset selector, and the bound label
-    dimensions of a parameter that lists the dimensions a port takes whole."""
-    variable_names: dict[str, str] = Field(default_factory=dict)
-    """Display names for the dataset field IDs offered in ``variables``."""
+    choices: dict[ProjectName, dict[SelectorSetting, StudioSettingChoices]] = Field(default_factory=dict)
+    """Each operation element's choices for the settings its dataset inputs declare, from its planned input ports."""
     figure: StoredFigureDocument
     figure_values: dict[ProjectName, StudioAnalyzeFigureValues]
     """Layer names, span styles, and color scales of the Analysis document's inline views."""
@@ -128,6 +260,12 @@ class StudioAnalyzeAuthoring(StrictModel):
     """Each table's default column headings and formats, in authored column order."""
     figure_roles: dict[ProjectName, dict[Name, NonemptyText]] = Field(default_factory=dict)
     """Each view's data roles, in the figure's order, with the name Studio shows for each."""
+    figure_inputs: dict[ProjectName, StudioFigurePort] = Field(default_factory=dict)
+    """Figure authoring projections of the Analyze step's bound dataset inputs."""
+    figure_outputs: dict[ProjectName, dict[ProjectName, StudioFigurePort]] = Field(default_factory=dict)
+    """Figure authoring projections of the Analyze step's operation outputs, by element and product."""
+    figure_bindings: dict[ProjectName, dict[Pointer, StudioFigureBinding]] = Field(default_factory=dict)
+    """The status of each stored binding, by figure and pointer relative to its figure document."""
     created_layer: StoredMemberKey | None = Field(default=None, exclude_if=lambda key: key is None)
     changed: list[Pointer] = Field(default_factory=list)
     """The pointers at which the document's composed content differs from its base's."""

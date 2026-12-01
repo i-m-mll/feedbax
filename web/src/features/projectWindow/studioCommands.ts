@@ -7,6 +7,8 @@ import {
 } from 'lucide-react';
 import { studioAccessibleName, studioFormat, studioName, type StudioNameId } from '@/components/activity/studioVocabulary';
 import type { AppearanceCommandId } from '@/appearance/appearance';
+import { studioLabel } from '@/help/StudioName';
+import { helpAttributes } from '@/help/studioHelp';
 import { bindGesture, invokeGesture } from './heldGestures';
 import { projectWindowViews, type ProjectWindowView } from './projectWindowState';
 
@@ -68,14 +70,14 @@ const glyphs: Partial<Record<StudioCommandId, LucideIcon>> = {
 
 export type StudioCommandId = keyof typeof shortcuts | ProjectWindowView | AppearanceCommandId |
   'check' | 'accept' | 'newStep' | 'newSweep' | 'duplicateStep' | 'duplicateRun' | 'export' | 'removeValue' | 'addEntry' | 'split' | 'merge' | 'saveSet' | 'inlineSet' | 'toField' | 'toSweep' | 'openRun' | 'resume' | 'forceStop' | 'activity' | 'problems' | 'retry' |
-  'pivot' | 'pin' | 'dismiss' | 'connectPorts' | 'exposeOutput' |
+  'pivot' | 'pin' | 'dismiss' | 'connectPorts' |
   'flip' | 'arrange' | 'enter' | 'collapseAll' | 'lock' | 'portTypes' | 'addDelay' | 'addHold' | 'addIntervention' | 'addProbe' | 'addWaypoint' | 'removeWaypoint' |
   'addText' | 'addFigure' | 'addTable' | 'moveEarlier' | 'moveLater' | 'remove' |
-  'fitView' | 'zoomIn' | 'zoomOut' | 'rename' | 'projects';
+  'fitView' | 'zoomIn' | 'zoomOut' | 'rename' | 'projects' | 'editHelp';
 
 const selectionCommands = new Set<StudioCommandId>([
   'run', 'stop', 'forceStop', 'resume', 'openRun', 'check', 'accept', 'newStep', 'newSweep', 'pivot',
-  'addComponent', 'connectPorts', 'exposeOutput', 'addText', 'addFigure', 'addTable', 'moveEarlier', 'moveLater', 'remove',
+  'addComponent', 'connectPorts', 'addText', 'addFigure', 'addTable', 'moveEarlier', 'moveLater', 'remove',
   'flip', 'arrange', 'enter', 'leave', 'collapseAll', 'lock', 'addDelay', 'addHold', 'addIntervention', 'addProbe', 'addWaypoint', 'removeWaypoint',
   'renameStep', 'renameElement', 'duplicateStep', 'duplicateRun', 'split', 'merge', 'modelSelectAll', 'modelRemove', 'modelRename', 'modelDuplicate', 'modelGroup', 'modelUngroup',
   'modelCopy', 'modelCut', 'modelPaste',
@@ -89,7 +91,7 @@ const selectionCommands = new Set<StudioCommandId>([
 const viewCommands = new Set<StudioCommandId>([
   ...projectWindowViews, 'commandPalette', 'settings', 'showMap', 'showBoth', 'showDetails', 'showSteps', 'showDrawer',
   'showInspector', 'splitDetails', 'switchSlot', 'pin', 'back', 'forward', 'nextRegion', 'previousRegion', 'activity', 'problems',
-  'fitView', 'zoomIn', 'zoomOut', 'enter', 'leave', 'selectTool', 'relate', 'portTypes',
+  'fitView', 'zoomIn', 'zoomOut', 'enter', 'leave', 'selectTool', 'relate', 'portTypes', 'editHelp',
 ]);
 
 function commandShortcut(id: StudioCommandId): Shortcut | undefined {
@@ -101,12 +103,12 @@ function commandShortcut(id: StudioCommandId): Shortcut | undefined {
 /** Each command that has a key, by its shown name and key, once each: the views first, then the others. */
 export function studioShortcuts() {
   const ids = [...projectWindowViews, ...Object.keys(shortcuts) as (keyof typeof shortcuts)[]];
-  const rows = new Map<string, { name: string; keys: string }>();
+  const rows = new Map<string, ReturnType<typeof studioLabel> & { keys: string }>();
   for (const id of ids) {
     const shortcut = commandShortcut(id);
     if (!shortcut) continue;
-    const row = { name: studioName(id), keys: shortcutLabel(shortcut) };
-    rows.set(JSON.stringify(row), row);
+    const row = { ...studioLabel(id), keys: shortcutLabel(shortcut) };
+    rows.set(JSON.stringify([row.label, row.keys]), row);
   }
   return [...rows.values()];
 }
@@ -178,6 +180,7 @@ export function commandTipName(command: Pick<Command, 'title' | 'reason'>) {
 export function commandAttributes(command: StudioCommand, placement?: 'bottom' | 'right') {
   return {
     ...shellCommandAttributes(command, { placement, tip: commandTipName(command) }),
+    ...helpAttributes(command.name),
     'data-command-instance': command.instance,
   };
 }

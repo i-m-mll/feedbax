@@ -26,7 +26,7 @@ def project_onto_direction(
     # Calculate forward component (dot product)
     parallel = jnp.sum(var * direction_vec_norm, axis=-1)
 
-    # Calculate lateral component (cross product)
-    lateral = jnp.cross(direction_vec_norm, var)
+    # Positive lateral motion is counterclockwise from the reach direction.
+    lateral = direction_vec_norm[..., 0] * var[..., 1] - direction_vec_norm[..., 1] * var[..., 0]
 
     return jnp.stack([parallel, lateral], axis=-1)

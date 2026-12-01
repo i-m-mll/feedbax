@@ -80,15 +80,17 @@
     },
     {
       "kind": "analyze",
-      "source": "Velocity summary operation",
+      "source": "Trial speed summary operation",
       "spec": {
-        "analysis_type": "feedbax.summarize_velocity",
+        "analysis_type": "feedbax.summarize",
         "params": {
-          "bounds_scale": 2
+          "variable": "speed",
+          "over": ["trial"],
+          "ddof": 1
         }
       },
       "inputs": {},
-      "id": "analyze:6a17dd12615526fbcc68882b6e11d6ab2d0f76ceca937590fa1ed8db297e4c50"
+      "id": "analyze:1787fecea58969a613d1ef516cbe0fff67218929f9b0781229e4878926714d83"
     },
     {
       "kind": "render",

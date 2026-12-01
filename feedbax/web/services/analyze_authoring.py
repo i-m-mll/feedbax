@@ -1,7 +1,9 @@
 """Project registered operation controls and store the edits of an Analyze step's analysis document."""
 
 from collections.abc import Callable
+from dataclasses import dataclass
 
+from feedbax.contracts.base import diagnostic_detail
 from feedbax.application.stored_regions import compose_document
 from feedbax.analysis.operations import OperationRegistry
 from feedbax.builtins.figure_templates import VelocitySummary, VelocitySummarySettings
@@ -11,6 +13,7 @@ from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.figure_document import FigureDocument, FigureTemplateRef, StoredFigureDocument, StoredSpanLayer, VariableBinding, validate_figure_bindings
 from feedbax.contracts.jobs import StudioProjectWindowMapProblem
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
+from feedbax.contracts.member_stack import MEMBER
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
 from feedbax.contracts.operation import (
@@ -18,10 +21,7 @@ from feedbax.contracts.operation import (
     DatasetOutputPort,
     DatasetPort,
     ModelPort,
-    OperationDefinition,
     TaskPort,
-    WholeDimensions,
-    operation_input_port, require_dataset_fields,
     require_dataset_port,
 )
 from feedbax.contracts.project import (
@@ -33,7 +33,6 @@ from feedbax.contracts.project_inputs import StepReference
 from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCode
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.project_storage import stored_project_value
-from feedbax.contracts.semantic_values import model_state_address
 from feedbax.contracts.studio_analyze import (
     StudioAnalyzeAddFigureLayer,
     StudioAnalyzeAuthoring,
@@ -48,15 +47,19 @@ from feedbax.contracts.studio_analyze import (
     StudioAnalyzeWire,
     StudioFigureColorScaleValues,
     StudioFigureLayerValues,
+    StudioFigurePanelValues,
+    SourceVerdict,
 )
-from feedbax.contracts.studio_place import path_parts, task_start
+from feedbax.contracts.studio_place import path_parts
 from feedbax.contracts.table_document import table_default_format, table_field_dtype, table_header
 from feedbax.contracts.studio_project import AuthoredFileAddress, StudioProjectFilePatch
 from feedbax.jobs import JobConflict, JobNotFound
-from feedbax.planner.project_plan import EVALUATION_MODEL, PlannedAnalyzeRun, PlannedRun, ProjectPlan, RunKey, compile_project
+from feedbax.planner.project_plan import EVALUATION_MODEL, PlannedAnalyzeRun, ProjectPlan, RunKey, compile_project
 from feedbax.plot.templates import FigureTemplateRegistry
 from feedbax.project_members import figure_role_names, generated_name
+from feedbax.web.services.analyze_choices import setting_choices
 from feedbax.web.services.authored_scope import preview_plan
+from feedbax.web.services.figure_choices import authoring_dataset_port, figure_bindings, figure_port
 from feedbax.web.services.project_folder import ProjectFolderInvalid
 from feedbax.web.services.project_plan import ProjectPlanRead, ProjectPlanService
 from feedbax.studio.selection import StoredEdit
@@ -65,19 +68,32 @@ from feedbax.web.services.trial_scope import (
 )
 
 
+@dataclass(frozen=True, slots=True)
+class OfferedDataset:
+    """The port of a dataset a role could read, and whether an operation writes that dataset."""
+
+    port: DatasetPort
+    operation_output: bool
+
+
+def _require_offered(offered: OfferedDataset, expected: DatasetInputPort) -> None:
+    """Refuse what Plan refuses: the fields of an operation's output must match too."""
+    require_dataset_port(offered.port, expected, fields=offered.operation_output)
+
+
 def _port(
     source: DatasetSource,
     analysis: AnalysisDocument,
     registry: OperationRegistry,
-    states: DatasetPort | None,
-) -> DatasetPort:
+    states: OfferedDataset | None,
+) -> OfferedDataset:
     if isinstance(source, StepInput):
         if source.input != "states" or states is None:
             raise ValueError(f"Unknown Analyze input {source.input!r}.")
         return states
     try:
         operation = analysis.operations[source.element].operation
-        return registry.resolve(operation).value.definition.outputs[source.product]
+        return OfferedDataset(registry.resolve(operation).value.definition.outputs[source.product], True)
     except KeyError as error:
         raise ValueError(f"Unknown dataset output {source.element}.{source.product}.") from error
 
@@ -141,10 +157,11 @@ def _input_names(
 
 
 def _figure_layer_values(figure: StoredFigureDocument) -> dict[str, StudioFigureLayerValues]:
-    names = set()
+    authored = {key: label for key, layer in figure.layers.items() if (label := (layer.style.label or "").strip())}
+    names = set(authored.values())
     values = {}
     for key, layer in figure.layers.items():
-        name = generated_name(layer.mark.capitalize(), names.__contains__, separator=" ")
+        name = authored.get(key) or generated_name(layer.mark.capitalize(), names.__contains__, separator=" ")
         names.add(name)
         values[key] = StudioFigureLayerValues(
             name=name, fill_alpha=layer.style.fill_alpha if isinstance(layer, StoredSpanLayer) else None,
@@ -152,17 +169,28 @@ def _figure_layer_values(figure: StoredFigureDocument) -> dict[str, StudioFigure
     return values
 
 
+def _figure_authoring_values(figure: StoredFigureDocument) -> StudioAnalyzeFigureValues:
+    scales = {}
+    counts = {"ordinal": 0, "continuous": 0}
+    for key, scale in figure.color_scales.items():
+        counts[scale.kind] += 1
+        name = (scale.title or "").strip() or f"{scale.kind.capitalize()} {counts[scale.kind]}"
+        scales[key] = StudioFigureColorScaleValues(name=name, legend=scale.legend, palette=scale.palette)
+    return StudioAnalyzeFigureValues(
+        layers=_figure_layer_values(figure),
+        color_scales=scales,
+        panels={
+            key: StudioFigurePanelValues(name=(panel.title or "").strip() or f"Row {panel.row}, column {panel.col}")
+            for key, panel in figure.layout.items()
+        },
+    )
+
+
 def _figure_values(analysis: AnalysisDocument | None) -> dict[str, StudioAnalyzeFigureValues]:
     if analysis is None:
         return {}
     return {
-        key: StudioAnalyzeFigureValues(
-            layers=_figure_layer_values(figure),
-            color_scales={
-                name: StudioFigureColorScaleValues(legend=scale.legend, palette=scale.palette)
-                for name, scale in figure.color_scales.items()
-            },
-        )
+        key: _figure_authoring_values(figure)
         for key, view in analysis.views.items()
         if isinstance(view, FigureElement) and isinstance(figure := view.figure, StoredFigureDocument)
     }
@@ -219,11 +247,11 @@ def _resolved_figures(
 
 
 def _sources(
-    analysis: AnalysisDocument, registry: OperationRegistry, states: DatasetPort | None,
+    analysis: AnalysisDocument, registry: OperationRegistry, states: OfferedDataset | None,
     row: PlannedAnalyzeRun | None, templates: FigureTemplateRegistry,
-) -> dict[str, dict[str, list[DatasetSource]]]:
+) -> dict[str, dict[str, list[SourceVerdict]]]:
     operations = {}
-    ports: list[tuple[DatasetSource, DatasetPort]] = []
+    ports: list[tuple[DatasetSource, OfferedDataset]] = []
     if states is not None:
         ports.append((StepInput(input="states"), states))
     for name, operation in analysis.operations.items():
@@ -234,41 +262,53 @@ def _sources(
         operations[name] = definition
         if row is not None:
             ports.extend(
-                (OperationDataset(element=name, product=product), port)
+                (OperationDataset(element=name, product=product), OfferedDataset(port, True))
                 for product, port in row.dataset_outputs.get(name, {}).items()
             )
+    read = {source.input for source, _ in ports if isinstance(source, StepInput)}
+    readers = [(StepInput(input=name), declared.kind) for name, declared in analysis.inputs.items() if name not in read]
 
-    sources: dict[str, dict[str, list[DatasetSource]]] = {name: {} for name in analysis.operations | analysis.views}
+    def verdicts(element: str, fits: Callable[[OfferedDataset], None] | None, kind: str = "dataset") -> list[SourceVerdict]:
+        """Each source of ``element``'s role, refused where it is not of ``kind`` or ``fits`` raises."""
+        found = []
+        for source, offered in ports:
+            refused = None
+            if isinstance(source, OperationDataset) and source.element == element:
+                refused = "Its own output"
+            elif fits is None:
+                refused = f"Not a {kind}"
+            else:
+                try:
+                    fits(offered)
+                except ValueError:
+                    refused = "Not the data this input reads"
+            found.append(SourceVerdict(source=source, refused=refused))
+        found.extend(
+            SourceVerdict(source=source, refused=(
+                f"Not a {kind}" if declared != kind else "Its runs are not done" if kind == "dataset" else None
+            ))
+            for source, declared in readers
+        )
+        return found
+
+    sources: dict[str, dict[str, list[SourceVerdict]]] = {name: {} for name in analysis.operations | analysis.views}
     for name, definition in operations.items():
         for role, expected in definition.inputs.items():
-            if not isinstance(expected, DatasetPort):
-                continue
-            choices = sources[name][role] = []
-            for source, offered in ports:
-                if isinstance(source, OperationDataset) and source.element == name:
-                    continue
-                try:
-                    require_dataset_port(offered, expected)
-                except ValueError:
-                    continue
-                choices.append(source)
-
+            sources[name][role] = verdicts(name, None, expected.kind) if isinstance(expected, ModelPort | TaskPort) else verdicts(
+                name, lambda offered, expected=expected: _require_offered(offered, expected),
+            )
     for name, view in analysis.views.items():
         if isinstance(view, TableElement):
             (role,) = view.inputs
-            sources[name][role] = [source for source, _ in ports]
+            sources[name][role] = verdicts(name, lambda _: None)
     for name, figure in _resolved_figures(analysis, row, templates).items():
         for role in figure.data:
             use = figure.model_copy(update={
                 "data": (role,), "layers": tuple(layer for layer in figure.layers if layer.role == role),
             })
-            choices = sources[name][role] = []
-            for source, offered in ports:
-                try:
-                    validate_figure_bindings(use, {role: offered})
-                except ValueError:
-                    continue
-                choices.append(source)
+            sources[name][role] = verdicts(
+                name, lambda offered, use=use, role=role: validate_figure_bindings(use, {role: offered.port}),
+            )
     return sources
 
 
@@ -297,7 +337,7 @@ def _operation_port(analysis: AnalysisDocument, element: str, role: str, registr
 
 
 def _wire_edit(
-    analysis: AnalysisDocument, wire: StudioAnalyzeWire, registry: OperationRegistry, states: DatasetPort | None,
+    analysis: AnalysisDocument, wire: StudioAnalyzeWire, registry: OperationRegistry, states: OfferedDataset | None,
 ):
     family = "operations" if wire.element in analysis.operations else "views"
     if family == "operations":
@@ -307,7 +347,7 @@ def _wire_edit(
             if declared is None or declared.kind != expected.kind:
                 raise ValueError(f"Choose a {expected.kind} for {wire.role!r}.")
         else:
-            require_dataset_port(_port(wire.source, analysis, registry, states), expected)
+            _require_offered(_port(wire.source, analysis, registry, states), expected)
     elif wire.element not in analysis.views:
         raise ValueError(f"Unknown figure {wire.element!r}.")
     return family, SetProjectValue(
@@ -453,7 +493,7 @@ def analyze_edit(
     change: StudioAnalyzeWire | StudioAnalyzeDeclare | StudioAnalyzeEdit | StudioAnalyzeRemove | StudioAnalyzeReset,
     chosen: frozenset[str],
     registry: OperationRegistry,
-    states: DatasetPort | None,
+    states: OfferedDataset | None,
     *,
     compile_candidate: Callable[[Project], ProjectPlan] | None = None,
 ) -> tuple[StoredEdit, ProjectPlan]:
@@ -494,7 +534,7 @@ def analyze_edit(
     candidate = preview_stored(project, stored)
     reviewed = compile_candidate(candidate) if compile_candidate is not None else compile_project(candidate, operations=registry)
     if family is not None:
-        _review_wire(reviewed, key, analysis, family, change, states)
+        _review_wire(reviewed, key, analysis, family, change, states.port if states is not None else None)
     if declared is not None:
         _review_declaration(reviewed, key, declared, change)
     return stored, reviewed
@@ -521,30 +561,6 @@ def _add_figure_layer(
     return key, StudioAnalyzeEdit(kind="edit", edits=[edit])
 
 
-def _variable_choices(
-    definition: OperationDefinition, states: DatasetPort | None, dimensions: list[str],
-) -> dict[str, list[str]]:
-    """Each parameter's choices: the matching variables of a dataset selector, and the bound label dimensions of a
-    parameter that lists the dimensions a port takes whole."""
-    choices: dict[str, list[str]] = {}
-    for port in definition.inputs.values():
-        if isinstance(port, DatasetInputPort) and isinstance(port.takes, WholeDimensions):
-            choices[port.takes.parameter] = dimensions
-        if states is None or not isinstance(port, DatasetPort) or states.schema_ids[0] not in port.schema_ids:
-            continue
-        actual_port = operation_input_port(states, port)
-        for parameter, required in port.for_dimensions(actual_port.dimensions).selected_variables.items():
-            matching = []
-            for name, actual in actual_port.variables.items():
-                try:
-                    require_dataset_fields({name: actual}, {name: required})
-                except ValueError:
-                    continue
-                matching.append(name)
-            choices[parameter] = sorted(matching)
-    return choices
-
-
 def _common_fields(
     left: dict[str, FieldDescriptor], right: dict[str, FieldDescriptor],
 ) -> dict[str, FieldDescriptor]:
@@ -561,15 +577,16 @@ def _common_fields(
 
 def _states_port(
     service: ProjectPlanService, view: ProjectPlanRead, row: PlannedAnalyzeRun | None, key: RunKey, bound: bool,
-) -> DatasetPort | None:
-    """The dataset port common to the saved states of every Evaluate run the ``states`` input of ``key`` stacks, or
-    none when the step has no ``states`` input."""
+) -> OfferedDataset | None:
+    """The ``states`` port of ``key`` once every Evaluate run it stacks is saved, or none when the step has no
+    ``states`` input. Plan describes every field it declares. The saved states add the coordinate values Plan does not
+    list, and the fields they share that Plan does not declare."""
     if not bound or row is None:
         return None
     bindings = row.inputs.get("states", ())
     planned = row.dataset_inputs.get("states")
     if any(binding.producer_element is not None for binding in bindings):
-        return planned
+        return OfferedDataset(planned, True) if planned is not None else None
     members = [binding.producer for binding in bindings]
     if not members or any(member is None or member.variant != key.variant for member in members):
         return None
@@ -578,9 +595,7 @@ def _states_port(
         evaluation = view.evaluations.get(member)
         if evaluation is None or evaluation.result is None:
             return None
-        result = service.jobs.read_evaluation_result(
-            project=view.settled.project_id, store=view.settled.store_path, job_id=evaluation.result.job_id,
-        )
+        result = service.jobs.read_evaluation_result(store=view.settled.store_path, job_id=evaluation.result.job_id)
         if result.receipt != evaluation.result.receipt:
             raise ValueError("A selected Evaluate receipt changed.")
         with result.open_states() as dataset:
@@ -601,9 +616,23 @@ def _states_port(
                 coordinates=_common_fields(states.coordinates, descriptor.coords),
             )
     assert states is not None
-    return states.model_copy(update={
-        "coordinates": planned.coordinates | states.coordinates,
-    }) if planned is not None else states
+    if planned is None:
+        return OfferedDataset(states, False)
+    coordinates = {
+        name: field.model_copy(update={"inline_values": saved.inline_values})
+        if field.inline_values is None and (saved := states.coordinates.get(name)) is not None
+        and saved.dims == field.dims else field
+        for name, field in planned.coordinates.items()
+    }
+    declared = planned.variables.keys() | planned.coordinates.keys()
+    return OfferedDataset(planned.model_copy(update={
+        "variables": planned.variables | {
+            name: field for name, field in states.variables.items() if name not in declared
+        },
+        "coordinates": coordinates | {
+            name: field for name, field in states.coordinates.items() if name not in declared
+        },
+    }), False)
 
 
 def _state_models(
@@ -623,43 +652,6 @@ def _state_models(
         if not isinstance(document, ProjectDiagnostic) and document.schema_id == STORED_MODEL_DOCUMENT_SCHEMA_ID:
             models.append(StoredModelDocument.model_validate(document.payload).lower(components))
     return models
-
-
-def _task_names(plan: ProjectPlan, row: PlannedAnalyzeRun) -> dict[str, str]:
-    """The current Task labels common to the Evaluate members whose states the Analyze reads."""
-    names: dict[str, set[str | None]] = {}
-    members = dict.fromkeys(binding.producer for binding in row.inputs.get("states", ()))
-    for key in members:
-        if key is None or not isinstance(run := plan.row(key), PlannedRun) or run.dataset_port is None:
-            continue
-        for field, descriptor in run.dataset_port.variables.items():
-            if field.startswith("/v1/task/output/"):
-                names.setdefault(field, set()).add(descriptor.label)
-    return {
-        field: (next(iter(labels)) if len(labels) == 1 else None) or path_parts(field)[-1]
-        for field, labels in names.items()
-    }
-
-
-def _variable_names(
-    options: dict[str, dict[str, list[str]]], states: DatasetPort | None, models: list[ModelDocument],
-    task_names: dict[str, str],
-) -> dict[str, str]:
-    fields = states.variables if states is not None else {}
-    names = {}
-    for key in dict.fromkeys(key for selectors in options.values() for choices in selectors.values() for key in choices):
-        if key in task_names:
-            names[key] = task_names[key]
-            continue
-        field = fields.get(key)
-        if field is not None and key.startswith("/v1/model/state/"):
-            address = model_state_address(key)
-            labels = {task_start(model, address).name for model in models}
-            if len(labels) == 1:
-                names[key] = labels.pop()
-                continue
-        names[key] = (field.label or field.quantity if field is not None else None) or "Signal"
-    return names
 
 
 def analyze_authoring(
@@ -733,26 +725,50 @@ def analyze_authoring(
                 row = candidate if isinstance(candidate, PlannedAnalyzeRun) else None
         analysis = _catalog_analysis(project, saved_document)
         sources = _sources(analysis, registry, states, row, templates) if analysis is not None else {}
-        figure_roles = {
-            name: figure_role_names(figure.data) for name, figure in _resolved_figures(analysis, row, templates).items()
-        } | {
+        figures = _resolved_figures(analysis, row, templates) if analysis is not None else {}
+        figure_roles = {name: figure_role_names(figure.data) for name, figure in figures.items()} | {
             name: figure_role_names(view.inputs) for name, view in analysis.views.items() if isinstance(view, TableElement)
         } if analysis is not None else {}
-        dimensions = sorted({
-            label
-            for bindings in row.inputs.values() for binding in bindings for label in binding.member.labels
-        }) if row is not None else []
         problems.extend(
             problem for problem in plan.diagnostics
             if (problem.variant, problem.step, problem.row) == (key.variant, key.step, key.row)
             and problem.element is not None
-            and path_parts(problem.path)[3:4] in (("params",), ("inputs",), ("table",))
+            and path_parts(problem.path)[3:4] in (("params",), ("inputs",), ("table",), ("figure",))
         )
-        variables = {definition.key: _variable_choices(definition, states, dimensions) for definition in definitions}
-        models = _state_models(project, plan, row, service.folders.components) if row is not None and states is not None else []
-        task_names = _task_names(plan, row) if row is not None and states is not None else {}
+        choices = setting_choices(
+            analysis, registry, row,
+            _state_models(project, plan, row, service.folders.components),
+        ) if analysis is not None and row is not None else {}
     except (JobConflict, JobNotFound, KeyError, ValueError) as error:
-        raise ProjectFolderInvalid(str(error)) from error
+        raise ProjectFolderInvalid(diagnostic_detail(error)) from error
+    planned_states = row.dataset_inputs.get("states") if row is not None and states_available else None
+    member = planned_states.coordinates.get(MEMBER) if planned_states is not None else None
+    stack = planned_states if member is not None and member.dims else None
+    states = authoring_dataset_port(port) if (port := states.port if states is not None else stack) is not None else None
+    figure_inputs = {
+        name: figure_port(authoring_dataset_port(port))
+        for name, port in row.dataset_inputs.items()
+    } if row is not None else {}
+    binding_status = {}
+    if analysis is not None and row is not None:
+        for name, figure in figures.items():
+            schemas = {}
+            for role, source in analysis.views[name].inputs.items():
+                port = (
+                    row.dataset_inputs.get(source.input) if isinstance(source, StepInput)
+                    else row.dataset_outputs.get(source.element, {}).get(source.product)
+                )
+                if port is not None:
+                    schemas[role] = port
+            plan_problems = {
+                pointer(parts[4:]): problem.detail for problem in problems
+                if problem.element == name and (parts := path_parts(problem.path))[3:4] == ("figure",)
+            }
+            binding_status[name] = figure_bindings(figure, schemas, plan_problems=plan_problems)
+    outputs = {
+        name: {role: authoring_dataset_port(port) for role, port in ports.items()}
+        for name, ports in row.dataset_outputs.items()
+    } if row is not None else {}
     return StudioAnalyzeAuthoring(
         revision=snapshot.revision,
         document=saved_document,
@@ -760,15 +776,17 @@ def analyze_authoring(
         states=states,
         operation_outputs={
             name: {role: DatasetOutputPort.model_validate(port, from_attributes=True) for role, port in ports.items()}
-            for name, ports in row.dataset_outputs.items()
-        } if row is not None else {},
+            for name, ports in outputs.items()
+        },
         sources=sources,
-        variables=variables,
-        variable_names=_variable_names(variables, states, models, task_names),
+        choices=choices,
         figure=StoredFigureDocument.from_lowered(VelocitySummary(VelocitySummarySettings())),
         figure_values=_figure_values(analysis),
         table_values=_table_values(analysis, row),
         figure_roles=figure_roles,
+        figure_inputs=figure_inputs,
+        figure_outputs={name: {role: figure_port(port) for role, port in ports.items()} for name, ports in outputs.items()},
+        figure_bindings=binding_status,
         input_names=_input_names(project, key.step, analysis, registry),
         created_layer=created_layer if stored.files or stored.created else None,
         changed=changed_from_base(project, saved_document),

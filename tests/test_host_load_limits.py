@@ -77,7 +77,7 @@ def test_host_admits_a_light_job_with_edges_without_importing_jax(tmp_path, monk
     blobs = ImmutableArtifactBlobProvider(tmp_path / "products")
     schema = "fixture.series.v1"
     definition = OperationDefinition(
-        key="fixture.series", owner="fixture", owner_version="1", label="Series", description="Test input",
+        key="fixture.series", owner="fixture", owner_version="1", label="Series",
         param_schema=[], parameter_json_schema={},
         static_parameters=(), inputs={}, outputs={"series": DatasetOutputPort(label="Series", schema_ids=(schema,))},
     )

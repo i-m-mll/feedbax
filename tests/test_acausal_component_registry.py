@@ -166,7 +166,6 @@ def test_component_definition_v1_migration_defaults_legacy_ports_to_signal() -> 
         "schema_version": COMPONENT_DEFINITION_SCHEMA_VERSION_V1,
         "name": "feedbax.Gain",
         "category": "Math",
-        "description": "Legacy signal-only component.",
         "input_ports": ["input"],
         "output_ports": ["output"],
         "port_types": {

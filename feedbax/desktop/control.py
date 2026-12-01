@@ -4,15 +4,13 @@ from __future__ import annotations
 
 import http.client
 import json
-import os
 import secrets
 import socket
-import stat
-import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from feedbax._private_json import read_private_json, write_private_json
 from feedbax.desktop.release import SERVICE_PROTOCOL, AppPaths, Release
 
 CONTROL_ROUTE = "/_desktop"
@@ -23,45 +21,6 @@ class _ControlRefused(ValueError):
     def __init__(self, status: int, detail: str) -> None:
         self.status = status
         super().__init__(detail)
-
-
-def write_private_json(path: Path, value: object) -> None:
-    fd, filename = tempfile.mkstemp(prefix=".write-", dir=path.parent)
-    temporary = Path(filename)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(value, stream, separators=(",", ":"))
-            stream.flush()
-            os.fsync(stream.fileno())
-        temporary.replace(path)
-        directory = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
-def _read_private_json(path: Path, *, max_bytes: int = 8192) -> dict:
-    value = _read_private_json_value(path, max_bytes=max_bytes)
-    if not isinstance(value, dict):
-        raise ValueError(f"invalid desktop service record: {path}")
-    return value
-
-
-def _read_private_json_value(path: Path, *, max_bytes: int) -> object:
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if (
-            not stat.S_ISREG(info.st_mode)
-            or info.st_uid != os.getuid()
-            or info.st_mode & 0o077
-            or info.st_size > max_bytes
-        ):
-            raise PermissionError(f"invalid private desktop service record: {path}")
-        return json.load(stream)
 
 
 @dataclass(frozen=True)
@@ -90,7 +49,11 @@ class _LocalConnection(http.client.HTTPConnection):
 
 
 def call(paths: AppPaths, action: str, *, body: dict | None = None, timeout: float = 5) -> dict:
-    connection = _LocalConnection(paths.control / "service.sock", timeout=timeout)
+    return call_control(paths.control / "service.sock", action, body=body, timeout=timeout)
+
+
+def call_control(path: Path, action: str, *, body: dict | None = None, timeout: float = 5) -> dict:
+    connection = _LocalConnection(path, timeout=timeout)
     try:
         connection.request(
             "POST" if body is not None else "GET",
@@ -107,21 +70,27 @@ def call(paths: AppPaths, action: str, *, body: dict | None = None, timeout: flo
         connection.close()
 
 
-def bind_studio(paths: AppPaths) -> socket.socket:
+def bind_studio(paths: AppPaths, *, environment: Path | None = None) -> socket.socket:
     port_path = paths.control / _PORT
     try:
-        port = _read_private_json(port_path)["port"]
+        saved = read_private_json(port_path, max_bytes=128 * 1024)
     except FileNotFoundError:
-        port = 0
-    else:
-        if type(port) is not int or not 1024 <= port <= 65535:
-            raise ValueError("invalid saved desktop Studio port")
+        saved = {}
+    ports = saved if environment is None else saved.setdefault("environments", {})
+    key = "port" if environment is None else str(environment)
+    port = ports.get(key, 0)
+    if key in ports and (type(port) is not int or not 1024 <= port <= 65535):
+        raise ValueError("invalid saved desktop Studio port")
     server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        server_socket.bind(("127.0.0.1", port))
+        try:
+            server_socket.bind(("127.0.0.1", port))
+        except OSError as error:
+            raise OSError(f"Could not bind Studio port {port}: {error.strerror}") from error
         if not port:
-            write_private_json(port_path, {"port": server_socket.getsockname()[1]})
+            ports[key] = server_socket.getsockname()[1]
+            write_private_json(port_path, saved)
     except BaseException:
         server_socket.close()
         raise
@@ -155,7 +124,7 @@ def connect(
                 ("folder_identity", folder_identity), ("activity", activity),
             ) if value is not None}
             try:
-                result = call(paths, "ticket", body=body)
+                result = call(paths, "ticket", body=body, timeout=600 if body and not activity else 5)
             except _ControlRefused as error:
                 if error.status == 503:
                     return {"status": "stopping"}
@@ -165,7 +134,7 @@ def connect(
             except (FileNotFoundError, ConnectionError, TimeoutError):
                 return {"status": "unavailable"}
             token = result.pop("ticket")
-            return {**health, **result, "url": f"{health['origin']}{CONTROL_ROUTE}/connect#{token}"}
+            return {**health, **result, "url": f"{result['origin']}{CONTROL_ROUTE}/connect#{token}"}
         if action == "stop":
             return call(paths, "stop", body={"disposition": disposition}, timeout=50)
         return health

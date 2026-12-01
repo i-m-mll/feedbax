@@ -1,9 +1,11 @@
+import clsx from 'clsx';
 import { Component, useEffect, useState, type ErrorInfo, type ReactNode } from 'react';
 import { ApiRequestError } from '@/api/request';
 import { isStudioDefect, shownError, shownRenderFailure } from '@/api/shownErrors';
 import { studioName, studioReason, studioRunStatus, type StudioNameId, type StudioRunStatusId } from './studioVocabulary';
 import { Button } from '@/components/ui/Button';
 import { Section } from '@/components/ui/Section';
+import { StudioName } from '@/help/StudioName';
 
 export interface StudioRegionIssue {
   reason: string;
@@ -101,7 +103,17 @@ export function StudioRegion({
   }
 }
 
-const studioRegionSkeleton = <div className="h-20 rounded bg-shell-subtle motion-safe:animate-pulse" />;
+/** The loading look of every region: a block of the region's shape, `className` giving its size. */
+export function RegionSkeleton({ className }: { className?: string }) {
+  return <div className={clsx('rounded bg-shell-divider motion-safe:animate-pulse', className)} />;
+}
+
+/** The place of one name while it is read. */
+export function NameLoading() {
+  return <RegionLoading><RegionSkeleton className="h-4 w-24" /></RegionLoading>;
+}
+
+const studioRegionSkeleton = <RegionSkeleton className="h-20" />;
 
 function RegionLoading({ children }: { children: ReactNode }) {
   const [showSkeleton, setShowSkeleton] = useState(false);
@@ -125,10 +137,10 @@ function RegionFailure({ issue, retry, recoveryLabel = 'retry' }: {
           retry();
         }}
       >
-        {studioName(recoveryLabel)}
+        <StudioName id={recoveryLabel} />
       </Button>
       {issue.detail && issue.detail !== issue.reason && (
-        <Section level="field" name={studioName('details')} defaultOpen={false}>
+        <Section level="field" name={studioName('details')} help={'details'} defaultOpen={false}>
           <pre className="select-text whitespace-pre-wrap break-words text-xs text-shell-muted">{issue.detail}</pre>
         </Section>
       )}

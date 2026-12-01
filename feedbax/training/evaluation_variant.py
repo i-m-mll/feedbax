@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import TypeAdapter, ValidationError
 
+from feedbax.contracts.base import validation_failures
 from feedbax.contracts.expression_values import Problem
 from feedbax.contracts.graph import ComponentSpec, GraphSpec, WireSpec
 from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
@@ -113,7 +114,7 @@ def _replacement_task(patch, path):
     try:
         return _MANAGED_TASK.validate_python(patch.value)
     except ValidationError as error:
-        raise CannotRun(path, error.errors()[0]["msg"]) from error
+        raise CannotRun(path, validation_failures(error)[0].message) from error
 
 
 def _edit_task(task, patch, path, origins):
@@ -265,10 +266,10 @@ def resolve_evaluation_variant(
             raw["wires"] = list(raw["wires"].values())
         variant = GraphSpec.model_validate(payload["graph"])
     except ValidationError as error:
-        first = error.errors()[0]
-        tokens = ("graph", *map(str, first["loc"]))
+        failure = validation_failures(error)[0]
+        tokens = ("graph", *map(str, failure.loc))
         location = _edit_location(tokens, wire_ids, edit_origins) or "/inputs/subject" + pointer(tokens)
-        raise CannotRun(location, first["msg"]) from error
+        raise CannotRun(location, failure.message) from error
     required = {name for name in variant.input_bindings.keys() - graph.input_bindings.keys() if is_trial_binding(name)}
     present = {signal.id for signal in replacement.signals} if isinstance(replacement, TaskDocument) else set()
     if required - present:

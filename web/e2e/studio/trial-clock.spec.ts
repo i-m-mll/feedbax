@@ -46,9 +46,12 @@ test('one clock plays every picked trial, its scrubber on the shelf\'s axis, and
   const track = (await clock.locator('[data-clock-track]').boundingBox())!;
   expect(Math.abs(track.x - span.x)).toBeLessThan(1);
   expect(Math.abs(track.width - span.width)).toBeLessThan(1);
-  expect(track.width).toBeGreaterThan(0.6 * (await footer.boundingBox())!.width);
+  expect(track.width).toBeGreaterThan(0.3 * (await footer.boundingBox())!.width);
+  const middle = track.y + track.height / 2;
   for (const button of await footer.getByRole('button').all()) {
-    expect((await button.boundingBox())!.y).toBeGreaterThanOrEqual(track.y + track.height);
+    const { y, height } = (await button.boundingBox())!;
+    expect(middle).toBeGreaterThan(y);
+    expect(middle).toBeLessThan(y + height);
   }
 
   await showTrials(page, 'All');
@@ -103,4 +106,33 @@ test('the scrubber\'s bounds do not depend on the trial picker\'s label', async 
   const long = await pick('sample 2 of 4');
   expect(long.x).toBeCloseTo(short.x, 1);
   expect(long.width).toBeCloseTo(short.width, 1);
+});
+
+// Catches a bottom bar that wraps onto a second row, or whose clock overflows or clips a control, at the narrowest
+// window Studio opens (820 px); below about 980 px a very long shelf name is cut instead.
+test.describe('at the narrowest window', () => {
+  test.use({ viewport: { width: 820, height: 560 } });
+
+  test('the bottom bar is one row holding every clock control', async ({ page, request }) => {
+    const { snapshot } = await seedManagedProject(request, await fixture('delayed-reaches-files'));
+    const footer = page.locator('footer.studio-window-bottom');
+    const clock = footer.getByRole('group', { name: 'Clock', exact: true });
+    await page.goto(`/?project=${snapshot.project_id}`);
+    await mapStep(page, 'train').click();
+    await page.getByRole('tab', { name: 'Task', exact: true }).click();
+    await expect(page.getByRole('region', { name: 'Shelf', exact: true })).toBeVisible();
+    const bar = (await footer.boundingBox())!;
+    expect(bar.height).toBe(36);
+    expect(await footer.evaluate((node) => node.scrollWidth - node.clientWidth)).toBe(0);
+    expect(await clock.evaluate((node) => node.scrollWidth - node.clientWidth)).toBe(0);
+    const area = (await clock.boundingBox())!;
+    for (const button of await clock.getByRole('button').all()) {
+      const box = (await button.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(area.x);
+      expect(box.x + box.width).toBeLessThanOrEqual(area.x + area.width + 0.5);
+      expect(box.y).toBeGreaterThanOrEqual(bar.y);
+      expect(box.y + box.height).toBeLessThanOrEqual(bar.y + bar.height);
+    }
+    expect((await clock.locator('[data-clock-track]').boundingBox())!.width).toBeGreaterThanOrEqual(96);
+  });
 });

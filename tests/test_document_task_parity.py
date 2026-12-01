@@ -551,9 +551,11 @@ def test_batch_loss_is_the_mean_of_total_cost_per_trial(functions):
 
 
 def test_objective_family_reports_one_masked_sum_without_changing_the_loss(functions):
+    from feedbax.compiler.model_signals import ModelMeasureScope
     from feedbax.contracts.jobs import JobReceipt, StudioEvaluationCheckpoint
     from feedbax.contracts.objective_document import StoredObjectiveDocument
     from feedbax.dataset import Dataset, Variable as DatasetVariable
+    from feedbax.execution.evaluation_fields import declare_evaluation_fields
     from feedbax.execution.trial_execution import TrialEvaluation
     from feedbax.execution.trial_places import bind_trial_places
     from feedbax.persistence.canonical_evaluate import _objective_points
@@ -611,9 +613,13 @@ def test_objective_family_reports_one_masked_sum_without_changing_the_loss(funct
     signal = {"x": retained["x"][0]}
     assert family.trial_loss(signal, single, key, keys[0]) == explicit.trial_loss(signal, single, key, keys[0]) == 12
 
+    declaration = declare_evaluation_fields(
+        task, "states", "update", documented_task=None, trials=("first", "second", "third"), objective=family,
+        places=places, scope=ModelMeasureScope((), {}, {}), raw_states=False,
+    )
     fields, coords, layout = trial_dataset_fields(
         task, TrialEvaluation(result, trials, retained, None, traces), RawStateLayout(()),
-        leading=("update", "condition"), places=places,
+        declaration=declaration, leading=("update", "condition"), places=places,
     )
     for name_, summary in result.terms.items():
         fields[f"objective/terms/{name_}"] = DatasetVariable(np.asarray([[summary.value]]), ("update", "condition"))

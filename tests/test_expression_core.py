@@ -664,6 +664,24 @@ def test_backward_difference_has_trial_history_and_time_dimensions(functions):
     assert read_field("diff(x, n=x)", expected, functions)[0].path == ("kwargs", "n")
 
 
+@pytest.mark.parametrize(("spelling", "base", "dimensions", "values"), [
+    ("t < 1 st", ValueBase.BOOLEAN, None, [True, True, False, False]),
+    ("t >= 5 ms", ValueBase.BOOLEAN, None, [False, True, True, True]),
+    ("where(t < 2 st, 0 st, t - 2 st)", ValueBase.REAL, TIME, [0.0, 0.0, 0.0, 0.01]),
+])
+def test_whole_number_time_literals_can_branch_at_the_authored_time(
+    functions, spelling, base, dimensions, values,
+):
+    clock = ScopedValue(id="elapsed", name="t", type=ValueType(base=ValueBase.REAL, dimensions=TIME), level=Level.STEP)
+    expected = site(base, dimensions=dimensions, level=Level.STEP, names=(clock,))
+    form = compiled(spelling, expected, functions, period=0.01)
+    result = scan_expression(
+        form, {"elapsed": jnp.array([0.0, 0.005, 0.01, 0.03])}, jnp.array([True, False, False, False]),
+    )
+    assert result.defined.tolist() == [True, True, True, True]
+    assert result.value.tolist() == pytest.approx(values)
+
+
 def test_selected_branch_and_chained_temporal_validity(functions):
     numeric = ValueType(base=ValueBase.REAL)
     names = (ScopedValue(id="source", name="x", type=numeric, level=Level.STEP),)

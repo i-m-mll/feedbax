@@ -10,7 +10,8 @@ from pydantic import JsonValue
 
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import DatasetDescriptor, FieldDescriptor
-from feedbax.contracts.member_stack import MEMBER, StackLayout, stack_layout
+from feedbax.contracts.dataset_readers import DatasetInputNames, DatasetReader, omitted_field_errors
+from feedbax.contracts.member_stack import MEMBER, MemberFields, StackLayout, shared_member_fields, stack_layout
 from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputMember
 from feedbax.dataset import Dataset, Variable
 
@@ -73,17 +74,6 @@ def _label_coords(layout: StackLayout) -> dict[str, Variable]:
     return coords
 
 
-def _same_field(left: FieldDescriptor, right: FieldDescriptor) -> bool:
-    return left.model_copy(update={"inline_values": None, "label": None}) == right.model_copy(
-        update={"inline_values": None, "label": None},
-    ) and (left.inline_values is None) == (right.inline_values is None)
-
-
-def _member_label(fields: Sequence[FieldDescriptor]) -> str | None:
-    labels = {field.label for field in fields}
-    return fields[0].label if len(labels) == 1 else None
-
-
 def _spanning(values: np.ndarray, axes: tuple[str, ...]) -> tuple[np.ndarray, tuple[str, ...]]:
     """Values stacked on ``axes``, keeping only the stacking axes along which they vary."""
     kept = []
@@ -97,32 +87,22 @@ def _spanning(values: np.ndarray, axes: tuple[str, ...]) -> tuple[np.ndarray, tu
 
 
 def _member_coordinate(
-    name: str, datasets: Sequence[Dataset], shape: tuple[int, ...], axes: tuple[str, ...],
+    name: str, field: FieldDescriptor, datasets: Sequence[Dataset], shape: tuple[int, ...], axes: tuple[str, ...],
 ) -> Variable | None:
     """A dataset coordinate stacked on the stacking axes it varies along, or None when every member shares it."""
-    fields = [dataset.descriptor.coords[name] for dataset in datasets]
-    base = fields[0]
-    if any(not _same_field(base, other) for other in fields[1:]):
-        raise ValueError(f"Dataset members disagree on field {name!r}")
     arrays = [np.asarray(dataset.data(name)) for dataset in datasets]
     if all(array.dtype == arrays[0].dtype and np.array_equal(array, arrays[0]) for array in arrays[1:]):
         return None
     values, kept = _spanning(np.stack(arrays).reshape((*shape, *arrays[0].shape)), axes)
-    return Variable.from_field(
-        values, base.model_copy(update={"label": _member_label(fields)}), (*kept, *base.dims),
-    )
+    return Variable.from_field(values, field, (*kept, *field.dims))
 
 
-def _stacked(fields: Sequence[FieldDescriptor], axes: tuple[str, ...], name: str) -> FieldDescriptor:
-    prototype = fields[0]
-    if any(not _same_field(prototype, other) for other in fields[1:]):
-        raise ValueError(f"Dataset members disagree on field {name!r}")
-    return prototype.model_copy(update={
-        "dims": (*axes, *prototype.dims),
-        "label": _member_label(fields),
+def _stacked(field: FieldDescriptor, members: Sequence[FieldDescriptor], axes: tuple[str, ...]) -> FieldDescriptor:
+    return field.model_copy(update={
+        "dims": (*axes, *field.dims),
         "inline_values": (
-            tuple(value for field in fields for value in field.inline_values or ())
-            if prototype.inline_values is not None
+            tuple(value for member in members for value in member.inline_values or ())
+            if all(member.inline_values is not None for member in members)
             else None
         ),
     })
@@ -130,8 +110,9 @@ def _stacked(fields: Sequence[FieldDescriptor], axes: tuple[str, ...], name: str
 
 def stack_dataset_members(
     inputs: Sequence[tuple[SweepInputMember, Dataset]],
+    *, read: tuple[DatasetReader, str, DatasetInputNames] | None = None,
 ) -> Dataset:
-    """Stack equal-layout members along their labels without reading their variables.
+    """Stack the fields held alike by every member along their labels, without reading variables.
 
     Labels that vary over the members are the leading dimensions: one per label when
     the members are their complete product in order, else one ``member`` dimension.
@@ -149,13 +130,19 @@ def stack_dataset_members(
     shape = tuple(dimensions.values())
     descriptors = [dataset.descriptor for dataset in datasets]
     base = descriptors[0]
-    for descriptor in descriptors[1:]:
-        if (
-            descriptor.dimensions != base.dimensions or descriptor.schema_id != base.schema_id
-            or descriptor.variables.keys() != base.variables.keys()
-            or descriptor.coords.keys() != base.coords.keys()
+    if any(descriptor.schema_id != base.schema_id for descriptor in descriptors[1:]):
+        raise ValueError("Dataset members must use the same dataset schema.")
+    common = shared_member_fields([
+        MemberFields(descriptor.variables, descriptor.coords, descriptor.dimensions) for descriptor in descriptors
+    ])
+    kept_dims = {dim for field in (*common.variables.values(), *common.coordinates.values()) for dim in field.dims}
+    dataset_dims = {name: size for name, size in base.dimensions.items() if name in kept_dims}
+    if read is not None and common.omitted:
+        reader, role, names = read
+        for error in omitted_field_errors(
+            reader, role, kept_dims | dimensions.keys(), common.omitted, [member.key for member in members], names,
         ):
-            raise ValueError("Dataset members have different layouts or schema IDs")
+            raise error
 
     attrs = {}
     for name in dict.fromkeys(name for descriptor in descriptors for name in descriptor.attrs):
@@ -165,30 +152,25 @@ def stack_dataset_members(
         else:
             added[name] = Variable(*_spanning(_host_values(values, shape), axes))
     collisions = (set(dimensions) | added.keys()) & (
-        base.dimensions.keys() | base.variables.keys() | base.coords.keys()
+        dataset_dims.keys() | common.variables.keys() | common.coordinates.keys()
     )
     if collisions:
         raise ValueError(f"Member labels collide with dataset names: {sorted(collisions)}")
-    for name in base.coords:
-        if (stacked := _member_coordinate(name, datasets, shape, axes)) is not None:
+    for name, field in common.coordinates.items():
+        if (stacked := _member_coordinate(name, field, datasets, shape, axes)) is not None:
             added[name] = stacked
     label_data = Dataset.from_arrays({}, coords=added)
-    shared = base.coords.keys() - added.keys()
+    shared = common.coordinates.keys() - added.keys()
 
     descriptor = DatasetDescriptor(
-        dimensions={**dimensions, **base.dimensions},
+        dimensions={**dimensions, **dataset_dims},
         variables={
-            name: _stacked([item.variables[name] for item in descriptors], axes, name)
-            for name in base.variables
+            name: _stacked(field, [item.variables[name] for item in descriptors], axes)
+            for name, field in common.variables.items()
         },
         coords={
             **label_data.descriptor.coords,
-            **{
-                name: base.coords[name].model_copy(update={
-                    "label": _member_label([item.coords[name] for item in descriptors]),
-                })
-                for name in shared
-            },
+            **{name: common.coordinates[name] for name in shared},
         },
         schema_id=base.schema_id,
         attrs=attrs,

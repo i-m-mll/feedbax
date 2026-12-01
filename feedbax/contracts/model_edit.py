@@ -95,6 +95,7 @@ class ConnectSignal(StrictModel):
     graph: ModelAddress
     source: SignalSource
     target: SignalTarget
+    id: ModelElementId | None = None
     grow_source: bool = False
     grow_target: bool = False
 

@@ -12,7 +12,9 @@ test.use({ viewport: { width: 1440, height: 900 } });
 type PlotlyNode = Element & {
   data?: { meta?: { group?: { trial?: string } }; visible?: unknown; line?: { width?: number } }[];
   _fullData?: { x: ArrayLike<number>; y: ArrayLike<number>; meta: { group: { trial: string } } }[];
-  _fullLayout?: Record<'xaxis' | 'yaxis', { _offset: number; _length: number; l2p(value: number): number; p2l(pixel: number): number }>;
+  _fullLayout?: Record<'xaxis' | 'yaxis', {
+    _offset: number; _length: number; l2p(value: number): number; p2l(pixel: number): number; title: { text: string }; range: number[];
+  }>;
 };
 
 const panel = (page: Page, name: string) => page.getByRole('tabpanel', { name, exact: true });
@@ -221,4 +223,40 @@ test('a window reopened on the Figures view draws its figure on the clock withou
   await expect.poll(() => plot.evaluate((node) => (node as PlotlyNode).data?.length)).toBe(64);
   await expect(trialPicker(page)).toHaveText('trial 1 of 64');
   await expect(page.locator('[data-figure-playhead]')).toHaveCount(1);
+});
+
+/** The x axis's title as Plotly draws it and its range's end. */
+const timeAxis = (plot: Locator) => plot.evaluate((node) => {
+  const axis = (node as PlotlyNode)._fullLayout!.xaxis;
+  return { title: axis.title.text, end: axis.range[1] };
+});
+
+// Catches a Time or Steps choice that the figure ignores or asks the Service for again, a playhead left in seconds over
+// an axis read in steps, and a choice the window forgets on reopening.
+test('Steps relabels the figure time axis from the Step with no request, and the window keeps it', { tag: '@round' }, async ({ page, request, studio }) => {
+  await speedFigure(page, request, studio.home, 'figure-steps');
+  const plot = await showFigure(page);
+  await scrubber(page).press('End');
+  const end = Number(await scrubber(page).getAttribute('aria-valuenow'));
+  const seconds = await timeAxis(plot);
+  expect(seconds.title).toBe('Time (s)');
+
+  const requests: string[] = [];
+  page.on('request', (sent) => { if (new URL(sent.url()).pathname.startsWith('/api/')) requests.push(sent.url()); });
+  const unit = footer(page).getByRole('group', { name: 'Time Unit', exact: true });
+  await unit.getByRole('button', { name: 'Steps', exact: true }).click();
+  const readout = footer(page).getByRole('group', { name: 'Clock', exact: true }).getByText(/^\d+ st \/ \d+ st$/);
+  await expect(readout).toBeVisible();
+  const steps = Number((await readout.textContent())!.split('/')[1].trim().split(' ')[0]);
+  const step = end / steps;
+  await expect.poll(async () => (await timeAxis(plot)).title).toBe('Time (st)');
+  expect((await timeAxis(plot)).end).toBeCloseTo(seconds.end / step, 3);
+  await expect.poll(async () => { const { drawn, expected } = await playheadAt(plot, end / step); return Math.abs(drawn - expected); })
+    .toBeLessThan(1);
+  expect(requests.filter((url) => /figure|light-results/.test(url))).toEqual([]);
+
+  await page.reload();
+  const reopened = await drawnFigure(page);
+  await expect(unit.getByRole('button', { name: 'Steps', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(async () => (await timeAxis(reopened)).title).toBe('Time (st)');
 });

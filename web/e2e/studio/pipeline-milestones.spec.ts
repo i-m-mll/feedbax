@@ -2,14 +2,16 @@ import { expect, jobTimeout, test } from './fixtures/studio';
 import { type APIRequestContext, type Page } from '@playwright/test';
 import type {
   ModelFieldResponse, StudioActivityJob, StudioJobEventHistory, StudioJobSnapshot, StudioJobSubmission,
-  StudioProjectDocument, StudioProjectSnapshot, StudioSavedTrainKey, StudioSavedTrainRuns,
+  StudioProjectDocument, StudioProjectSnapshot, StudioSavedTrainKey, StudioSavedTrainRuns, StudioTrainMetricReduction,
 } from '../../src/generated/studioContracts';
+import { StudioTrainMetricIntervalSchema } from '../../src/generated/studioContracts';
 import { appendManagedFiles, authorLearningRateSweep, chooseSweepValue, enter, fixture, mapStep, openResultsSlot, runName, shownRunLabel, runProjectFixture, seedManagedProject, mapCard } from './fixtures/canonicalTrain';
 import { runPythonProcess } from './fixtures/python';
 import { pythonSeeds } from './fixtures/seeds/registry';
 import { mappedStep, submittedFor } from './fixtures/stored';
 import { pick } from './fixtures/controls';
 import { chooseStepKind, palette, startProject } from './fixtures/studioKeyboard';
+import { metricPlot } from './fixtures/metricPlot';
 
 const primary = (page: Page) => page.locator('[data-studio-focus-region="primary"]');
 const runs = (page: Page) => primary(page).getByRole('table', { name: 'Runs', exact: true });
@@ -79,7 +81,7 @@ test('M1 starts an ordinary run, watches loss, and resumes the checkpoint from A
     const jobId = item.job_id!;
     await runs(page).getByRole('button').first().click();
     await openResultsSlot(page);
-    const plot = page.getByRole('img', { name: 'Metric train_loss', exact: true });
+    const plot = metricPlot(page, 'train_loss').getByRole('img');
     await expect(plot.locator('path[data-attempt]').first()).toBeAttached({ timeout: jobTimeout });
 
     await page.getByRole('button', { name: /^Activity( \d+)?$/ }).click();
@@ -183,14 +185,10 @@ test('M1 runs only the selected row of a sweep authored in Studio', { tag: '@rou
   const { events } = await historyResponse.json() as StudioJobEventHistory;
   const intervals = events
     .filter((event) => event.kind === 'progress' && event.job_id === jobs[0].job_id)
-    .flatMap((event) => event.data.metric_interval ? [event.data.metric_interval] : []) as Array<{
-      start_exclusive: number;
-      end_inclusive: number;
-      metrics: { train_loss: { count: number; min: number; mean: number; max: number } };
-    }>;
+    .flatMap((event) => event.data.metric_interval ? [StudioTrainMetricIntervalSchema.parse(event.data.metric_interval)] : []);
   let end = 0;
   for (const interval of intervals) {
-    const loss = interval.metrics.train_loss;
+    const loss = interval.series.find(({ path }) => path.join('/') === 'train_loss')!.reduction as StudioTrainMetricReduction;
     expect(interval.start_exclusive).toBe(end);
     expect(loss.count).toBe(interval.end_inclusive - end);
     expect(loss.mean).toBeGreaterThanOrEqual(loss.min);

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { requestJson } from '@/api/request';
-import { StudioRegion, studioReadState } from '@/components/activity/StudioRegion';
+import { RegionSkeleton, StudioRegion, studioReadState } from '@/components/activity/StudioRegion';
 import { studioAccessibleName, studioFormat, studioName } from '@/components/activity/studioVocabulary';
 import { Button } from '@/components/ui/Button';
 import { Section } from '@/components/ui/Section';
@@ -11,6 +11,7 @@ import {
   parseContract, type DatasetDescriptor, type FieldDescriptor, type JsonValue, type StudioSavedLightHistory, type StudioSavedLightResult,
 } from '@/generated/studioContracts';
 import { LightResultChoice } from './SavedLightProducts';
+import { StudioName } from '@/help/StudioName';
 
 /** An Analyze operation whose current or previous result the Results read. */
 export interface OperationResult {
@@ -65,13 +66,14 @@ function FieldValues({ url, descriptor, field }: { url: string; descriptor: Data
   const labels = dims.map((dimension) => dimensionLabels(descriptor, dimension));
   const sizes = dims.map((dimension) => descriptor.dimensions[dimension]);
   const through = data ? data.offset + data.values.length : 0;
-  return <StudioRegion state={studioReadState('values', data, page.error, () => { void page.refetch(); })}>
+  return <StudioRegion state={studioReadState('values', data, page.error, () => { void page.refetch(); })}
+    skeleton={<RegionSkeleton className="h-60" />}>
     {data && <div className="grid gap-1">
       <div className="flex items-center gap-2">
         <Button disabled={data.offset === 0} onClick={() => setOffset(Math.max(0, data.offset - productPageSize))}>
-          {studioName('previousPage')}
+          <StudioName id="previousPage" />
         </Button>
-        <Button disabled={through >= data.total} onClick={() => setOffset(through)}>{studioName('nextPage')}</Button>
+        <Button disabled={through >= data.total} onClick={() => setOffset(through)}><StudioName id="nextPage" /></Button>
         <span className="tabular-nums text-shell-muted">{studioFormat('pageRange', {
           from: count.format(data.total ? data.offset + 1 : 0), through: count.format(through), total: count.format(data.total),
         })}</span>
@@ -107,9 +109,9 @@ function FieldTable({ name, fields, descriptor, selected, onSelect }: {
     .map((dimension) => `${humanizeLabel(dimension)} ${count.format(descriptor.dimensions[dimension])}`).join(' × ');
   return <Table aria-label={studioName(name)} held={1} columns={[columnBounds, columnBounds, columnBounds]}>
     <thead><tr>
-      <TableHeaderCell>{studioName(name)}</TableHeaderCell>
-      <TableHeaderCell>{studioName('dimensions')}</TableHeaderCell>
-      <TableHeaderCell>{studioName('units')}</TableHeaderCell>
+      <TableHeaderCell><StudioName id={name} /></TableHeaderCell>
+      <TableHeaderCell><StudioName id="dimensions" /></TableHeaderCell>
+      <TableHeaderCell><StudioName id="units" /></TableHeaderCell>
     </tr></thead>
     <tbody>{Object.entries(fields).map(([key, field]) => <TableRow key={key} selected={key === selected}>
       <TableRowHeader>
@@ -134,11 +136,14 @@ function ProductData({ role, url }: { role: string; url: string }) {
   const data = descriptor.data;
   const variables = Object.keys(data?.variables ?? {});
   const field = chosen && variables.includes(chosen) ? chosen : variables[0];
+  // A label without dimensions holds one value for the whole product and labels no column.
+  const labels = Object.fromEntries(Object.entries(data?.coords ?? {}).filter(([, coordinate]) => coordinate.dims.length > 0));
   return <Section level="field" name={humanizeLabel(role)} bodyClassName="grid gap-2">
-    <StudioRegion state={studioReadState('values', data, descriptor.error, () => { void descriptor.refetch(); })}>
+    <StudioRegion state={studioReadState('values', data, descriptor.error, () => { void descriptor.refetch(); })}
+      skeleton={<RegionSkeleton className="h-60" />}>
       {data && <>
         <FieldTable name="variables" fields={data.variables} descriptor={data} selected={field} onSelect={setChosen} />
-        {Object.keys(data.coords ?? {}).length > 0 && <FieldTable name="labels" fields={data.coords!} descriptor={data} />}
+        {Object.keys(labels).length > 0 && <FieldTable name="labels" fields={labels} descriptor={data} />}
         {field && <FieldValues key={field} url={url} descriptor={data} field={field} />}
       </>}
     </StudioRegion>

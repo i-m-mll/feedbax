@@ -14,7 +14,7 @@ from secrets import token_bytes
 from threading import Lock
 from typing import TYPE_CHECKING
 
-from feedbax.contracts.base import StrictModel, sha256_bytes
+from feedbax.contracts.base import StrictModel, diagnostic_detail, sha256_bytes
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.project import Differences, ProjectValueEdit, Sha256, apply_differences, diff
@@ -79,6 +79,7 @@ class ProjectFolderService(ProjectFolder):
         figure_templates: FigureTemplateRegistry | None = None,
         load_examples: Callable[[], Mapping[str, ShippedExample]] = dict,
         packages: PackageAvailability | None = None,
+        opened_location: Callable[[str], ProjectFolderLocation | None] | None = None,
     ) -> None:
         super().__init__(
             root, operations=operations, components=components, functions=functions,
@@ -90,6 +91,17 @@ class ProjectFolderService(ProjectFolder):
         self.trial_views = TrialViews()
         self._task_choice_problems: OrderedDict[tuple[object, ...], tuple[Problem, ...]] = OrderedDict()
         self._task_choice_lock = Lock()
+        self._opened_location = opened_location
+
+    def _folder(self, project_id: str) -> ProjectFolderLocation:
+        try:
+            return super()._folder(project_id)
+        except ProjectFolderNotFound:
+            location = self._opened_location(project_id) if self._opened_location is not None else None
+            if location is None:
+                raise
+            self._remember_location(location)
+            return location
 
     def task_choice_problems(
         self, key: tuple[object, ...], prepare: Callable[[], tuple[Problem, ...]],
@@ -114,16 +126,21 @@ class ProjectFolderService(ProjectFolder):
     def open_native_folder(
         self, folder: Path, expected_identity: tuple[int, int] | None = None,
     ) -> tuple[StudioProjectDocument, ProjectFolderLocation]:
-        return self._open_native_location(folder, expected_identity, declaration=None)
+        location = self.select_native_folder(folder, expected_identity)
+        return self.open_native_selection(location), location
 
     def open_native_document(self, file: Path) -> tuple[StudioProjectDocument, ProjectFolderLocation]:
+        location = self.select_native_document(file)
+        return self.open_native_selection(location, declaration=file.name), location
+
+    def select_native_document(self, file: Path, expected_identity: tuple[int, int] | None = None) -> ProjectFolderLocation:
         if not file.is_absolute() or ".." in file.parts or not file.name.endswith(PROJECT_DECLARATION_SUFFIX):
             raise ProjectFolderInvalid("Choose a .feedbax project declaration.")
-        return self._open_native_location(file.parent, None, declaration=file.name)
+        return self.select_native_folder(file.parent, expected_identity)
 
-    def _open_native_location(
-        self, folder: Path, expected_identity: tuple[int, int] | None, *, declaration: str | None,
-    ) -> tuple[StudioProjectDocument, ProjectFolderLocation]:
+    def select_native_folder(
+        self, folder: Path, expected_identity: tuple[int, int] | None = None,
+    ) -> ProjectFolderLocation:
         if not folder.is_absolute() or ".." in folder.parts:
             raise ProjectFolderInvalid("Choose an absolute Studio project folder.")
         try:
@@ -139,11 +156,19 @@ class ProjectFolderService(ProjectFolder):
             raise ProjectFolderNotFound("The saved project folder was replaced")
         if not os.access(location.path, os.R_OK | os.W_OK | os.X_OK):
             raise ProjectFolderInvalid("The selected project folder must be readable and writable.")
-        return self._open_folder(location, declaration=declaration), location
+        return location
+
+    def select_native_id(self, project_id: str) -> ProjectFolderLocation:
+        return self._folder(project_id)
+
+    def open_native_selection(
+        self, location: ProjectFolderLocation, *, declaration: str | None = None,
+    ) -> StudioProjectDocument:
+        return self._open_folder(location, declaration=declaration)
 
     def open_native_id(self, project_id: str) -> tuple[StudioProjectDocument, ProjectFolderLocation]:
-        location = self._folder(project_id)
-        return self._open_folder(location), location
+        location = self.select_native_id(project_id)
+        return self.open_native_selection(location), location
 
     def _base_readers(self, location: ProjectFolderLocation, text: TextProject) -> BaseReaders:
         if location.path.parent == self.root:
@@ -218,7 +243,7 @@ class ProjectFolderService(ProjectFolder):
                 ),
             )
         except ValueError as error:
-            raise ProjectFolderInvalid(str(error)) from error
+            raise ProjectFolderInvalid(diagnostic_detail(error)) from error
 
     def edit_model(
         self, project_id: str, body: ModelEditRequest, components: ComponentRegistry,

@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type SVGProps } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent, type SVGProps } from 'react';
 import { AudioWaveform, Axis3d, Boxes, Circle, Layers, MousePointer2, RectangleHorizontal, Spline, Variable, Waypoints } from 'lucide-react';
 import { commandAttributes, type StudioCommand } from '@/features/projectWindow/studioCommands';
 import { IconButton } from '@/components/ui/Button';
@@ -13,7 +13,7 @@ import { isModelAddress, type ElementAddress } from '@/features/projectWindow/el
 import type { Marker, StudioRelatePort } from '@/generated/studioContracts';
 import { Menu, MenuCheckboxItem, MenuContent, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger } from '@/components/ui/Menu';
 import { Select } from '@/components/ui/Select';
-import { StudioRegion, StudioRegionBoundary } from '@/components/activity/StudioRegion';
+import { RegionSkeleton, StudioRegion, StudioRegionBoundary } from '@/components/activity/StudioRegion';
 import { studioAccessibleName, studioName, studioUnit } from '@/components/activity/studioVocabulary';
 import { useElementSize } from '@/hooks/useElementSize';
 import { WORKSPACE_SVG_HEIGHT, WORKSPACE_SVG_WIDTH, fitScale, niceScaleLength, sceneBounds, shapePoints, type SceneBounds, type ScenePoint } from './planarProjection';
@@ -22,6 +22,7 @@ import {
   type Scene, type SceneCamera, type SceneElement, type SceneFit, type SceneEnd, type SceneEndPlace, type SceneLayer, type SceneMark, type SceneShape,
   type SceneTool, type SceneView,
 } from './sceneView';
+import { StudioName, studioLabel } from '@/help/StudioName';
 
 /** The window's selection as the Scene sees it: the key of the selected element, and a choice of one by its address. */
 interface SceneSelection {
@@ -29,15 +30,34 @@ interface SceneSelection {
   onSelect: (address: ElementAddress | null) => void;
 }
 
-function selectionHandlers(element: SceneElement, selected: string | null, onSelect: SceneSelection['onSelect']): SVGProps<SVGGElement> {
+/**
+ * The Scene element a click at the pointer chooses: the top one, or, on the element already selected, the next one
+ * drawn under the pointer, wrapping to the top.
+ */
+function clickedElement(event: MouseEvent<SVGGElement>, element: SceneElement, selected: string | null) {
+  if (element.key !== selected) return element.key;
+  const canvas = event.currentTarget.ownerSVGElement!;
+  const stack = [...new Set(document.elementsFromPoint(event.clientX, event.clientY)
+    .filter((node) => canvas.contains(node))
+    .map((node) => node.closest('[data-scene-element]')?.getAttribute('data-scene-element'))
+    .filter((key) => key != null))];
+  return stack[(stack.indexOf(element.key) + 1) % stack.length];
+}
+
+function selectionHandlers(element: SceneElement, selected: string | null, onSelect: SceneSelection['onSelect'],
+  addresses: ReadonlyMap<string, ElementAddress>): SVGProps<SVGGElement> & { 'data-scene-element': string } {
   return {
     role: 'button',
     tabIndex: 0,
     'aria-label': studioAccessibleName('select', element.name),
     'aria-pressed': element.key === selected,
+    'data-scene-element': element.key,
     className: 'cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-shell-accent',
     onPointerDown: (event) => event.stopPropagation(),
-    onClick: (event) => { event.stopPropagation(); onSelect(element.address); },
+    onClick: (event) => {
+      event.stopPropagation();
+      onSelect(addresses.get(clickedElement(event, element, selected))!);
+    },
     onKeyDown: (event) => {
       if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault();
@@ -222,6 +242,7 @@ function SceneDrawingCanvas({
   const drawn = sceneElements(scene)
     .filter((element) => elementPoints(element).length > 0 && !hiddenLayers.has(element.layer))
     .sort((left, right) => drawOrder[left.layer] - drawOrder[right.layer]);
+  const addresses = new Map(drawn.map((element) => [element.key, element.address]));
 
   const beginPan = (event: PointerEvent<SVGSVGElement>) => {
     if (event.button !== 0 || drag) return;
@@ -322,7 +343,7 @@ function SceneDrawingCanvas({
         const mark = element.problem && project(elementPoints(element)[0]);
         return (
           <g key={element.key} data-scene-layer={element.layer}>
-            <g {...selectionHandlers(element, selected, onSelect)}>
+            <g {...selectionHandlers(element, selected, onSelect, addresses)}>
               <ElementDrawing element={element} active={element.key === selected} project={project} />
             </g>
             {mark && <circle cx={mark[0]} cy={mark[1]} r={9} fill="none" stroke="var(--studio-status-failure)" strokeWidth={2} pointerEvents="none" />}
@@ -442,7 +463,7 @@ export function SceneCanvas({ view, ...drawing }: SceneDrawingProps & { view: Sc
     case 'empty':
     case 'failed':
       return (
-        <StudioRegion state={view} skeleton={<div className="h-full min-h-16 motion-safe:animate-pulse bg-shell-subtle" />}
+        <StudioRegion state={view} skeleton={<RegionSkeleton className="h-full min-h-16" />}
           empty={<div className="h-full min-h-16 bg-shell-subtle" />}>
           {null}
         </StudioRegion>
@@ -461,6 +482,12 @@ export function sceneContents(view: SceneView): { navigable: boolean; layers: re
   };
 }
 
+/** Whether the Scene draws anything: an element with a place, a track, a mean path or a faint pose. */
+export function sceneDraws(scene: Scene) {
+  return sceneElements(scene).some((element) => elementPoints(element).length > 0 || !!element.possible?.length) ||
+    scene.tracks.some((track) => track.points.length > 0) || scene.means.length > 0 || scene.rest.length > 0;
+}
+
 /** The strip's tools, of which the one in use is pressed. */
 export function SceneTools({ tool, commands }: { tool: SceneTool; commands: Readonly<Record<SceneTool, StudioCommand>> }) {
   const icons = { select: <MousePointer2 />, relate: <Spline /> } satisfies Record<SceneTool, unknown>;
@@ -470,7 +497,7 @@ export function SceneTools({ tool, commands }: { tool: SceneTool; commands: Read
 
 /** The strip's toggle of the Scene's axes, pressed while they are drawn. */
 export function SceneAxesToggle({ axes }: { axes: SceneAxes }) {
-  return <IconButton label={studioName('axes')} icon={<Axis3d />} tipPlacement="right" pressed={axes.shown}
+  return <IconButton {...studioLabel('axes')} icon={<Axis3d />} tipPlacement="right" pressed={axes.shown}
     onClick={() => axes.show(!axes.shown)} />;
 }
 
@@ -482,11 +509,11 @@ export function SceneLayers({ layers, hidden, onToggle }: {
   return (
     <Menu>
       <MenuTrigger disabled={!layers.length}
-        render={<IconButton label={studioName('layers')} icon={<Layers />} tipPlacement="right" />} />
+        render={<IconButton {...studioLabel('layers')} icon={<Layers />} tipPlacement="right" />} />
       <MenuContent side="right" aria-label={studioName('layers')}>
         {layers.map((layer) => (
           <MenuCheckboxItem key={layer} checked={!hidden.has(layer)} onCheckedChange={() => onToggle(layer)}>
-            {studioName(layer)}
+            <StudioName id={layer} />
           </MenuCheckboxItem>
         ))}
       </MenuContent>
@@ -539,15 +566,15 @@ function MarkerChoice({ element, marker, mark, choose }: {
   return <span className="contents" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}
     onKeyDown={(event) => event.stopPropagation()}>
     <Menu>
-      <MenuTrigger render={<IconButton size="mark" label={studioName('marker')} icon={<MarkerGlyph marker={marker} mark={mark} />} tipPlacement="right" />} />
+      <MenuTrigger render={<IconButton size="mark" {...studioLabel('marker')} icon={<MarkerGlyph marker={marker} mark={mark} />} tipPlacement="right" />} />
       <MenuContent side="right" aria-label={studioAccessibleName('marker', element.name)}>
         <MenuRadioGroup value={marker.shape} onValueChange={(shape: Marker['shape']) => change({ ...marker, shape })}>
           {markerShapes.map((shape) => <MenuRadioItem key={shape} value={shape}
-            glyph={<MarkerGlyph marker={{ shape, filled: marker.filled }} mark={mark} />}>{studioName(shape)}</MenuRadioItem>)}
+            glyph={<MarkerGlyph marker={{ shape, filled: marker.filled }} mark={mark} />}><StudioName id={shape} /></MenuRadioItem>)}
         </MenuRadioGroup>
         <MenuSeparator />
         <MenuCheckboxItem checked={marker.filled} closes onCheckedChange={(filled) => change({ ...marker, filled })}>
-          {studioName('filled')}
+          <StudioName id="filled" />
         </MenuCheckboxItem>
       </MenuContent>
     </Menu>
@@ -605,8 +632,8 @@ export function SceneDrawer({ sections, scene, selected, onSelect, checkpoints, 
   return (
     <Drawer sections={sections}>
       {checkpoints && (
-        <DrawerSection sections={sections} id="scene.checkpoint" name={studioName('checkpoint')} bodyClassName="grid gap-1 p-1">
-          <FieldRow label={studioName('checkpoint')} labelId={checkpointLabel}>
+        <DrawerSection sections={sections} id="scene.checkpoint" name={studioName('checkpoint')} help={'checkpoint'} bodyClassName="grid gap-1 p-1">
+          <FieldRow {...studioLabel('checkpoint')} labelId={checkpointLabel}>
             <Select aria-labelledby={checkpointLabel} value={String(checkpoints.selected)}
               items={checkpoints.choices.map((coordinate) => ({ value: String(coordinate), label: String(coordinate) }))}
               onValueChange={(value) => checkpoints.onSelect(Number(value))} />
@@ -614,7 +641,7 @@ export function SceneDrawer({ sections, scene, selected, onSelect, checkpoints, 
         </DrawerSection>
       )}
       {outline.nodes.length > 0 && (
-        <DrawerSection sections={sections} id="scene.outline" name={studioName('outline')}>
+        <DrawerSection sections={sections} id="scene.outline" name={studioName('outline')} help={'outline'}>
           <Tree key={outline.nodes.map(({ id }) => id).join(' ')} aria-label={studioName('outline')} nodes={outline.nodes}
             defaultExpanded={outline.nodes.map(({ id }) => id)}
             selected={selected && outline.addresses.has(selected) ? [selected] : []}
@@ -633,10 +660,10 @@ export function SceneElementInspector({ scene, selected }: { scene: Scene; selec
   if (!element) return null;
   return (
     <Inspector name={element.name}>
-      {'values' in element && element.values.map((value) => <ValueField key={value.label} model={rawField({
+      {'values' in element ? element.values.map((value) => <ValueField key={value.label} model={rawField({
         id: `${element.key}/${value.label}`, label: value.label, type: { kind: 'readOnly' }, unit: studioUnit('meter'),
         value: value.point.map((coordinate) => coordinateFormat.format(coordinate)).join(', '),
-      })} />)}
+      })} />) : element.problem && <p className="min-w-0 break-words">{element.problem}</p>}
     </Inspector>
   );
 }

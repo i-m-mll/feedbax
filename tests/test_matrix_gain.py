@@ -14,6 +14,7 @@ from feedbax.host.model_checkpoint import ModelParameterLayout
 from feedbax.linear import Linearization, linearize
 from feedbax.runtime.raw_state import bind_raw_state
 from feedbax.tasks.document import TaskParameters
+from tests.test_linearize import _trial
 
 
 def _compile(gain, steps=3):
@@ -144,7 +145,7 @@ def test_linearize_scheduled_gain_uses_the_matrix_at_each_nominal_step():
         )))
         for port in ("input", "output")
     )
-    result = linearize(built, inputs=[drive], outputs=[response])
+    result = linearize(built, _trial(built), inputs=[drive], outputs=[response])
     assert isinstance(result, Linearization), result
     assert not result.layout
     np.testing.assert_array_equal(result.D, gains)

@@ -2,48 +2,64 @@ import { expect, test, jobTimeout } from './fixtures/studio';
 import { type Locator } from '@playwright/test';
 import { mkdtemp, readFile, rename, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { type StudioJobSubmission, type StudioProjectSnapshot, type StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import { type StudioJobSubmission, type StudioProjectSnapshot, type StudioSavedTrainRuns, type StudioSceneGeometryRequest } from '../../src/generated/studioContracts';
 import {
   captureStudioWindow, chooseSweepValue, enter, fixture, mapStep, seedManagedProject, mapCard } from './fixtures/canonicalTrain';
+import { trialPicker } from './fixtures/controls';
 import { longReplicateNames, planarAndFlat, refusedException, sceneModels } from './fixtures/seeds/projectWindow';
 import { scanStudio } from './fixtures/studioAccessibility';
 import { tabTo } from './fixtures/studioKeyboard';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
-test('opens a readable project beside a malformed project folder', async ({ page, request, studio }, info) => {
-  const { snapshot, configuration } = await seedManagedProject(request, []);
-  const projectId = snapshot.project_id;
-  const projects = join(studio.home, 'state', 'web', 'projects');
-  const brokenFolder = await mkdtemp(join(projects, 'malformed-project-'));
-  const brokenId = basename(brokenFolder);
-  const declaration = brokenId + '.feedbax';
-  await writeFile(join(brokenFolder, declaration), '{', { flag: 'wx' });
+const rejectedDeclarations = [
+  { name: 'invalid JSON', content: '{', field: 'Expecting property name enclosed in double quotes' },
+  {
+    name: 'invalid Store field',
+    content: JSON.stringify({ schema_version: 'feedbax.project.v1', store: ['an invalid Store value'] }),
+    field: 'store:',
+    hidden: 'an invalid Store value',
+  },
+];
+for (const malformed of rejectedDeclarations) {
+  test(`opens a readable project beside a malformed project folder (${malformed.name})`, async ({ page, request, studio }) => {
+    const { snapshot, configuration } = await seedManagedProject(request, []);
+    const projectId = snapshot.project_id;
+    const projects = join(studio.home, 'state', 'web', 'projects');
+    const brokenFolder = await mkdtemp(join(projects, 'malformed-project-'));
+    const brokenId = basename(brokenFolder);
+    const declaration = brokenId + '.feedbax';
+    await writeFile(join(brokenFolder, declaration), malformed.content, { flag: 'wx' });
 
-  async function open(id: string) {
-    const opened = page.waitForResponse((response) => response.request().method() === 'GET'
-      && new URL(response.url()).pathname === `/api/projects/${encodeURIComponent(id)}/open`);
-    await page.goto(`/?project=${encodeURIComponent(id)}`);
-    return opened;
-  }
+    async function open(id: string) {
+      const opened = page.waitForResponse((response) => response.request().method() === 'GET'
+        && new URL(response.url()).pathname === `/api/projects/${encodeURIComponent(id)}/open`);
+      await page.goto(`/?project=${encodeURIComponent(id)}`);
+      return opened;
+    }
 
-  const heading = page.getByRole('heading', { name: configuration.project, exact: true, level: 1 });
-  expect((await open(projectId)).status()).toBe(200);
-  await expect(heading).toBeVisible();
+    const heading = page.getByRole('heading', { name: configuration.project, exact: true, level: 1 });
+    expect((await open(projectId)).status()).toBe(200);
+    await expect(heading).toBeVisible();
 
-  const refused = await open(brokenId);
-  expect(refused.status()).toBe(422);
-  const { detail } = await refused.json() as { detail: string };
-  expect(detail).toContain(declaration);
-  expect(detail).toContain('Expecting property name enclosed in double quotes');
-  const alert = page.getByRole('alert');
-  await expect(alert).toBeVisible();
-  await expect(alert).toHaveText(detail);
+    const refused = await open(brokenId);
+    expect(refused.status()).toBe(422);
+    const { detail } = await refused.json() as { detail: string };
+    expect(detail).toContain(declaration);
+    expect(detail).toContain(malformed.field);
+    if (malformed.hidden) {
+      expect(detail).not.toContain(malformed.hidden);
+      expect(detail).not.toContain('https://');
+    }
+    const alert = page.getByRole('alert');
+    await expect(alert).toBeVisible();
+    await expect(alert).toHaveText(detail);
 
-  expect((await open(projectId)).status()).toBe(200);
-  await expect(heading).toBeVisible();
-  await expect(alert.filter({ hasText: detail })).toHaveCount(0);
-});
+    expect((await open(projectId)).status()).toBe(200);
+    await expect(heading).toBeVisible();
+    await expect(alert.filter({ hasText: detail })).toHaveCount(0);
+  });
+}
 
 test('a failed Task read retries in its slot without disturbing Runs', async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
@@ -503,6 +519,12 @@ test('mounted Scene owns its drawer and inspector and Problems matches the saved
   expect(brokenProblems.length, JSON.stringify(window_map!.steps)).toBeGreaterThan(0);
   expect(window_map!.steps.find(({ step_id }) => step_id === 'broken')?.status_counts).toEqual({ cannot_run: 1 });
   expect(window_map!.rows.filter(({ key }) => key.step === 'rowless')).toHaveLength(0);
+  const answered = (trial: string) => page.waitForResponse((response) => {
+    if (new URL(response.url()).pathname !== `${projectPath}/scene/geometry`) return false;
+    const { draw } = response.request().postDataJSON() as StudioSceneGeometryRequest;
+    return draw.kind === 'planned' && draw.trial === trial;
+  });
+  const nominal = answered('nominal');
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
   await page.getByRole('button', { name: 'Split Details', exact: true }).click();
@@ -563,7 +585,35 @@ test('mounted Scene owns its drawer and inspector and Problems matches the saved
   await expect(primary.getByRole('heading', { name: 'Task', exact: true })).toBeVisible();
   await expect(primary.getByRole('button', { name: /^Task Document / })).toBeVisible();
   await expect(page.getByRole('complementary', { name: 'Inspector' }).getByText('upper.proximal')).toHaveCount(0);
+
+  // Catches a target or its samples drawn over a Model the trial does not pose. The Drawn value shows that the picked
+  // trial is read. Showing a sample reads them all, so back at nominal they could be drawn at once.
+  const drawnTarget = primary.getByRole('table', { name: 'Variables', exact: true })
+    .getByRole('cell', { name: '[0.3, 0.2]', exact: true });
+  const onlyModel = async () => {
+    await expect(drawnTarget).toHaveCount(1);
+    await expect(upper).toBeVisible();
+    await expect(drawing.getByRole('button', { name: 'Select target', exact: true })).toHaveCount(0);
+  };
+  const pickTrial = async (trial: string) => {
+    await trialPicker(page).click();
+    await page.getByRole('radio', { name: trial, exact: true }).click();
+    await expect(trialPicker(page)).toHaveText(trial);
+  };
+  expect((await nominal).ok()).toBe(true);
+  await onlyModel();
+  const sample = answered('trial:0');
+  await pickTrial('sample 1 of 4');
+  expect((await sample).ok()).toBe(true);
+  await onlyModel();
+  await pickTrial('nominal');
+  await onlyModel();
+
+  // Catches a Model drawn at rest for a trial that cannot pose it, with nothing on its row saying why.
+  const mechanics = drawer.getByRole('tree', { name: 'Outline' }).getByRole('treeitem', { name: /^Mechanics/ });
+  const [problem] = problems.filter(({ step }) => step === 'train');
   await scene.focus();
+  await expect(mechanics.getByRole('img', { name: problem.detail, exact: true })).toBeVisible();
   await expect(page.getByRole('complementary', { name: 'Inspector' })).toContainText('upper.proximal');
   await mapStep(page, 'single').click();
   await expect(scene.locator('header')).toContainText('Single');
@@ -672,7 +722,7 @@ test('a view with nothing to show is dimmed in the rail, and an open one gives w
   await expect(runs).toBeVisible();
   await expect(sceneTab).toHaveAttribute('aria-disabled', 'true');
   await sceneTab.hover();
-  await expect(page.getByRole('tooltip')).toHaveText('Scene · Model has no planar geometry');
+  await expect(page.getByRole('tooltip').locator('.app-hover-tip__name')).toHaveText('Scene · Model has no planar geometry');
   await sceneTab.click({ force: true });
   await expect(runsTab).toHaveAttribute('aria-selected', 'true');
   await expect(scene).toHaveCount(0);

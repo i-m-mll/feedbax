@@ -20,6 +20,7 @@ import { entryKey } from './taskModel';
 import type {
   EntryName, TaskSelection, TaskSetVariable, TaskVariable, UnstartedValue, VariableInitializes, WeightEdit, WeightSide,
 } from './taskModel';
+import { StudioName, studioLabel, studioTip } from '@/help/StudioName';
 
 /** A refusal of a variable's edit, or nothing once it is made. */
 type Made = Promise<string | undefined> | void;
@@ -43,7 +44,7 @@ export function variableType({ type, count }: Pick<TaskVariable, 'type' | 'count
 /** The mark of a variable read every step, because it reads `time` or the model. */
 export function LevelMark({ variable }: { variable: Pick<TaskVariable, 'level'> }) {
   if (variable.level !== 'step') return null;
-  return <span role="img" aria-label={studioName('perStep')} {...appTip(studioName('perStep'))}
+  return <span role="img" aria-label={studioName('perStep')} {...studioTip('perStep')}
     className="inline-flex shrink-0 text-shell-muted [&_svg]:size-[1em]"><Activity aria-hidden="true" /></span>;
 }
 
@@ -111,14 +112,14 @@ export function TaskVariables({ variables, sets = [], unstarted = [], selected, 
     renaming: renaming === variable.id, setRenaming: (editing: boolean) => setRenaming(editing ? variable.id : undefined),
   });
   return <Table aria-label={studioName('variables')} columns={[...columns, ...drawn ? [drawnColumn] : [], initializesColumn]} held={1}
-    addRow={edits.add && { label: studioName('addVariable'), onAdd: () => setAdding(true), disabled: adding }}
+    addRow={edits.add && { ...studioLabel('addVariable'), onAdd: () => setAdding(true), disabled: adding }}
     moveRow={move}>
     <thead><TableHeaderRow>
-      <TableHeaderCell scope="col">{studioName('name')}</TableHeaderCell>
-      <TableHeaderCell scope="col">{studioName('type')}</TableHeaderCell>
-      <TableHeaderCell scope="col">{studioName('value')}</TableHeaderCell>
-      {drawn && <TableHeaderCell scope="col">{studioName('drawn')}</TableHeaderCell>}
-      <TableHeaderCell scope="col">{studioName('initializes')}</TableHeaderCell>
+      <TableHeaderCell scope="col"><StudioName id="name" /></TableHeaderCell>
+      <TableHeaderCell scope="col"><StudioName id="type" /></TableHeaderCell>
+      <TableHeaderCell scope="col"><StudioName id="value" /></TableHeaderCell>
+      {drawn && <TableHeaderCell scope="col"><StudioName id="drawn" /></TableHeaderCell>}
+      <TableHeaderCell scope="col"><StudioName id="initializes" /></TableHeaderCell>
     </TableHeaderRow></thead>
     <tbody>{own.map((variable, index) => <VariableRow key={variable.id} {...row(variable)}
       order={move && { index, count: own.length, move }} />)}
@@ -156,14 +157,14 @@ function VariableRow({ variable, chosen, choose, renaming, setRenaming, refusal,
   return <TableRow selected={chosen} onPointerDown={pick} onFocusCapture={pick}
     sortable={move && { id: variable.id, label: studioAccessibleName('move', variable.name) }}
     menu={edits.remove && { label: studioAccessibleName('variable', variable.name), items: <>
-      <MenuItem onClick={() => setRenaming(true)}>{studioName('rename')}</MenuItem>
+      <MenuItem onClick={() => setRenaming(true)}><StudioName id="rename" /></MenuItem>
       {!grouped && <>
-        <MenuItem disabled={index === 0 || !move} onClick={() => move?.(variable.id, index - 1)}>{studioName('moveEarlier')}</MenuItem>
-        <MenuItem disabled={index === count - 1 || !move} onClick={() => move?.(variable.id, index + 1)}>{studioName('moveLater')}</MenuItem>
+        <MenuItem disabled={index === 0 || !move} onClick={() => move?.(variable.id, index - 1)}><StudioName id="moveEarlier" /></MenuItem>
+        <MenuItem disabled={index === count - 1 || !move} onClick={() => move?.(variable.id, index + 1)}><StudioName id="moveLater" /></MenuItem>
       </>}
       <MenuCheckboxItem checked={!!variable.count} disabled={!edits.list} closes
-        onCheckedChange={(list) => settle(variable.id, edits.list?.(variable.id, list))}>{studioName('list')}</MenuCheckboxItem>
-      <MenuItem onClick={() => settle(variable.id, edits.remove?.(variable.id))}>{studioName('remove')}</MenuItem>
+        onCheckedChange={(list) => settle(variable.id, edits.list?.(variable.id, list))}><StudioName id="listVariable" /></MenuCheckboxItem>
+      <MenuItem onClick={() => settle(variable.id, edits.remove?.(variable.id))}><StudioName id="remove" /></MenuItem>
     </> }}>
     <TableFieldCell header>
       <span className={clsx('flex h-full min-w-0 items-center', grouped && 'pl-3')}>
@@ -203,7 +204,7 @@ function SetRow({ set, drawn, selected }: {
   <TableRow menu={toSweep && { label: studioAccessibleName('variable', set.name), items:
     <MenuItem disabled={!toSweep.enabled} onClick={() => toSweep.run()}>{toSweep.title}</MenuItem> }}>
     <TableRowHeader className="font-mono">{set.name}</TableRowHeader>
-    <TableCell className="text-shell-muted">{studioName('set')}</TableCell>
+    <TableCell className="text-shell-muted"><StudioName id="set" /></TableCell>
     <TableCell>
       <ul aria-label={studioAccessibleName('values', set.name)} className="flex h-full min-w-0 items-center gap-x-3 overflow-x-auto">
         {set.entries.map(({ id, label, weight, members }) => {
@@ -227,7 +228,7 @@ function SetRow({ set, drawn, selected }: {
   </TableRow>
   {set.condition && <TableRow>
     <TableRowHeader><span className="sr-only">{set.name}</span></TableRowHeader>
-    <TableCell className="text-shell-muted">{studioName('condition')}</TableCell>
+    <TableCell className="text-shell-muted"><StudioName id="setCondition" /></TableCell>
     <TableFieldCell><ValueField form="cell" model={set.condition} /></TableFieldCell>
     {drawn && <TableCell />}
     <TableCell />

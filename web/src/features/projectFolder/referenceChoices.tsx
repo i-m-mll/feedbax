@@ -1,4 +1,5 @@
-import { studioName, studioStep } from '@/components/activity/studioVocabulary';
+import { studioStep } from '@/components/activity/studioVocabulary';
+import { studioLabel } from '@/help/StudioName';
 import type { ReferenceChoice, ReferenceGroup } from '@/components/values/ReferenceField';
 import type { PlanStepView } from '@/features/pipeline/planView';
 import { viewGlyphs } from '@/features/projectWindow/ProjectWindow';
@@ -37,7 +38,7 @@ type Project = Parameters<typeof documentsOfRole>[0];
 
 /** The project's documents of the kinds, as the Documents group of a reference field. */
 export function documentGroup(project: Project, kinds: DocumentKind | readonly DocumentKind[]): ReferenceGroup {
-  return { label: studioName('documents'), choices: [kinds].flat().flatMap((kind) =>
+  return { ...studioLabel('documents'), choices: [kinds].flat().flatMap((kind) =>
     documentsOfRole(project, kind).map((id) => documentChoice(project.documents ?? {}, kind, id))) };
 }
 
@@ -50,5 +51,5 @@ export function documentKind(project: Project, document: string, kinds: readonly
 
 /** Steps whose output a reference reads, as its Steps group. */
 export function stepGroup(steps: readonly Pick<PlanStepView, 'id' | 'label' | 'kind'>[]): ReferenceGroup {
-  return { label: studioName('steps'), choices: steps.map(stepChoice) };
+  return { ...studioLabel('steps'), choices: steps.map(stepChoice) };
 }

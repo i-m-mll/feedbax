@@ -9,7 +9,7 @@ from typing import Any
 
 from pydantic import Field, model_validator
 
-from feedbax.contracts.base import StrictModel
+from feedbax.contracts.base import StrictModel, diagnostic_detail
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.matrix_core import apply_override_patch_in_place
 
@@ -97,7 +97,7 @@ def apply_composition_deltas(
                 apply_patch(result, patch)
             except ValueError as error:
                 raise CompositionDeltaError(
-                    delta.layer_id, patch.path, f"/deltas/{delta.layer_id}: {error}"
+                    delta.layer_id, patch.path, f"/deltas/{delta.layer_id}: {diagnostic_detail(error)}"
                 ) from error
             written.add(patch.path)
             if patch.op == "add" and patch.path.endswith(".-"):

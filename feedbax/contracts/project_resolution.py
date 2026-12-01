@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, cast
 from pydantic import JsonValue, ValidationError
 from pydantic_core import to_json, to_jsonable_python
 
-from feedbax.contracts.base import sha256_bytes, validation_failures
+from feedbax.contracts.base import diagnostic_detail, sha256_bytes, validation_failures
 from feedbax.contracts.expression_values import TextSpan
 from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID, is_figure_document_pin
 from feedbax.contracts.model_document import ModelDocument
@@ -380,7 +380,7 @@ def _pack(value: Any, path: str, step: str | None) -> Any:
             try:
                 return DocumentReference.model_validate(value)
             except ValidationError as error:
-                raise _Problem(ResolutionCode.BAD_REFERENCE, path, str(error), step=step) from error
+                raise _Problem(ResolutionCode.BAD_REFERENCE, path, diagnostic_detail(error), step=step) from error
         return {key: _pack(item, f"{path}.{key}", step) for key, item in value.items()}
     if isinstance(value, list):
         return [_pack(item, f"{path}.{index}", step) for index, item in enumerate(value)]
@@ -636,7 +636,7 @@ class _Documents:
         try:
             check_typed_payload(document.schema_id, payload)
         except ValidationError as error:
-            raise problem(ResolutionCode.INVALID_DOCUMENT, "differences", str(error)) from error
+            raise problem(ResolutionCode.INVALID_DOCUMENT, "differences", diagnostic_detail(error)) from error
         self.composed[name] = payload
         self.chains[name] = (name, *self.chains[base_name])
         return payload
@@ -705,7 +705,7 @@ class _Documents:
                         draft = replay_stored_patch_copy(basis, physical)
                     except ValueError as error:
                         problem = _Problem(
-                            ResolutionCode.INVALID_SWEEP, item.step_path, str(error),
+                            ResolutionCode.INVALID_SWEEP, item.step_path, diagnostic_detail(error),
                             step=self.step, document=reference.document,
                             document_path=pointer(tuple(item.patch.path.split("."))),
                         )
@@ -725,11 +725,10 @@ class _Documents:
                 try:
                     pin = ExternalBase.model_validate(payload)
                 except ValidationError as error:
-                    issue = error.errors(include_url=False, include_input=False)[0]
-                    field_path = ".".join(map(str, issue["loc"]))
+                    failure = validation_failures(error)[0]
                     raise _Problem(
-                        ResolutionCode.BAD_REFERENCE, f"{path}.{field_path}", issue["msg"],
-                        step=self.step, document=name, document_path=f"payload.{field_path}",
+                        ResolutionCode.BAD_REFERENCE, failure.path(path), failure.message,
+                        step=self.step, document=name, document_path=failure.path("payload"),
                     ) from error
                 self.pinned[name] = (
                     pin, _read_external(pin, self.external, path, step=self.step, document=name),
@@ -1126,7 +1125,7 @@ class _Resolver:
                 raise _Problem(
                     ResolutionCode.INVALID_DELTA,
                     "deltas",
-                    str(error),
+                    diagnostic_detail(error),
                     step=name,
                     layer=layer.layer_id,
                 ) from error
@@ -1401,7 +1400,7 @@ class _Resolver:
                 payload = payload | {MODEL_ATTACHMENTS: batches | {batch: records}}
         except ValueError as error:
             problem = _Problem(
-                ResolutionCode.INVALID_SWEEP, path, str(error), step=name, layer=row.id,
+                ResolutionCode.INVALID_SWEEP, path, diagnostic_detail(error), step=name, layer=row.id,
                 document=model_document, model_address=address,
             )
             if path in row.patch_origins:
@@ -1458,7 +1457,8 @@ class _Resolver:
                 continue
             except ValidationError as error:
                 diagnostic = _Problem(
-                    ResolutionCode.INVALID_DOCUMENT, path, str(error), step=name, document=reference.document,
+                    ResolutionCode.INVALID_DOCUMENT, path, diagnostic_detail(error), step=name,
+                    document=reference.document,
                 )
                 if not partial_figures:
                     raise diagnostic from error

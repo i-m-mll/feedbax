@@ -13,6 +13,8 @@ from typing import (
 from pydantic import BaseModel, ValidationError
 
 from feedbax.contracts.acausal import AcausalGraphSpec
+from feedbax.contracts.base import validation_failures
+from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.component import (
     ComponentIdentity,
     ComponentMigrationInfo,
@@ -134,12 +136,8 @@ class ComponentParamContract:
         except ValidationError as exc:
             return ComponentParamValidation(
                 failures=tuple(
-                    ComponentParamFailure(
-                        tuple(item["loc"]),
-                        str(item["type"]),
-                        str(item["msg"]),
-                    )
-                    for item in exc.errors()
+                    ComponentParamFailure(failure.loc, failure.code, failure.message)
+                    for failure in validation_failures(exc)
                 )
             )
 
@@ -216,6 +214,7 @@ class ComponentCompilerFacet:
     output_prototype_fn: OutputPrototypeFn | None = None
     prototype_depends_on_connected_inputs: bool = False
     input_prototype_parameter: InputPrototypeParameter | None = None
+    replaced_by_input: Mapping[str, str] = field(default_factory=dict)
     # Bind runtime-only constructor parameters to resolved output ports.
     build_output_prototypes: Mapping[str, str] = field(default_factory=dict)
 
@@ -239,11 +238,11 @@ class ComponentAuthoringFacet:
 @dataclass(frozen=True)
 class ComponentStudioFacet:
     category: str
-    description: str
     icon: str = "box"
     template_ui_state: GraphUIState | None = None
     representation: RepresentationSpec | None = None
     headline_field: str | None = None
+    library: bool = True
     source: Path | None = field(default=None, compare=False)
 
     def __post_init__(self):
@@ -297,12 +296,12 @@ class DeclaredComponent:
         return self.studio.category if self.studio is not None else ""
 
     @property
-    def description(self) -> str:
-        return self.studio.description if self.studio is not None else ""
-
-    @property
     def icon(self) -> str:
         return self.studio.icon if self.studio is not None else "box"
+
+    @property
+    def library(self) -> bool:
+        return self.studio.library if self.studio is not None else True
 
     @property
     def headline_field(self) -> str | None:
@@ -410,14 +409,27 @@ class SettingsSchema:
     static_parameters: tuple[str, ...]
 
 
+def _order_any_of(value: Any) -> None:
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key not in {"default", "const", "enum", "examples"}:
+                _order_any_of(item)
+        if isinstance(alternatives := value.get("anyOf"), list):
+            alternatives.sort(key=canonical_json_v2_bytes)
+    elif isinstance(value, list):
+        for item in value:
+            _order_any_of(item)
+
+
 def settings_schema(model: type[BaseModel]) -> SettingsSchema:
-    field_schema = model.model_json_schema(by_alias=False)
-    fields = field_schema.get("properties", {})
-    schema = (
-        model.model_json_schema()
+    schema = model.model_json_schema(by_alias=True)
+    field_schema = (
+        model.model_json_schema(by_alias=False)
         if any(field.validation_alias is not None for field in model.model_fields.values())
-        else field_schema
+        else schema
     )
+    fields = field_schema.get("properties", {})
+    _order_any_of(schema)
     return SettingsSchema(
         param_schema=parameter_schema_from_model(model, properties=fields),
         parameter_json_schema=schema,

@@ -40,7 +40,7 @@ import { FieldRow } from '@/components/ui/FieldRow';
 import { labelOf, nameIn, shownDocuments, variantNames, type ShownDocuments, type VariantNames } from './memberLabels';
 import { Shown, type TextPart } from '@/components/ui/ShownText';
 import {
-  emptyPipelineSelection, selectRun, selectStep, selectSweepValue, selectedRuns, type MapWire, type PipelineSelection, type PipelineSelectionState,
+  coversStep, emptyPipelineSelection, selectRun, selectStep, selectSweepValue, selectedRuns, type MapWire, type PipelineSelection, type PipelineSelectionState,
 } from '@/features/pipeline/selection';
 import { ProjectWindow, type SlotPinning } from '@/features/projectWindow/ProjectWindow';
 import { ProjectSettingRows } from '@/features/projectWindow/StudioSettings';
@@ -83,7 +83,7 @@ import { createSynthesize, createTrain } from './createModelStep';
 import { runBlockReason, runExpansion, runReadiness } from './runReadiness';
 import { trainingDocumentId } from './trainingDocument';
 import {
-  authoredTrialDomain, checkpointLabel, createEvaluation, editableCheckpointRule, storedCheckpointRule, evaluateObjectiveEdits, evaluateSubject, statedObjective, evaluateSubjectEdits, exactCheckpoint,
+  authoredTrialDomain, checkpointLabel, createEvaluation, editableCheckpointRule, storedCheckpointRule, objectiveEdits, evaluateSubject, statedObjective, evaluateSubjectEdits, exactCheckpoint,
   managedTrialDomain, evaluationSubjects, authoredTrialSet, selectionCheckpoints, type CheckpointRange, type EditableCheckpointRule, type EvaluateSubject,
   type SelectionCheckpoint, type StoppedEvaluationSubject,
 } from './evaluateAuthoring';
@@ -123,12 +123,12 @@ import { viewName, stepReport, useManagedReport } from './useManagedReport';
 import { ScrollFade } from '@/components/ui/ScrollFade';
 import type { AxisMenu } from '@/components/pipeline/PipelineRunMarks';
 import { OfferedSets, setAuthoring } from './setAuthoring';
-import { useSceneGeometry } from '@/components/scene/useSceneGeometry';
-import type { SceneTrial, StateValues } from '@/components/scene/trialScene';
+import { atRest, useSceneGeometry } from '@/components/scene/useSceneGeometry';
+import type { SceneTrial } from '@/components/scene/trialScene';
+import { StudioName, studioLabel, studioTip } from '@/help/StudioName';
 
 type EditorSession = ReturnType<typeof bindProjectEditor>;
 /** The Model's own initial state, at which the Scene's geometry tells whether the Model has anything to draw. */
-const restPose: readonly StateValues[] = [{}];
 /** What a Scene draws of a step the clock does not read: its Model at rest. */
 const restTrial: SceneTrial = { picked: undefined, possible: [], reading: false, frame: 0, task: undefined, trails: false };
 const slots = ['primary', 'secondary'] as const;
@@ -217,7 +217,7 @@ export default function StudioProjectWorkspace({
   if (!load) return <main aria-busy="true" />;
   if ('error' in load) return (
     <main className="p-4"><p role="alert">{load.error}</p>
-      <Button onClick={() => setRetry((attempt) => attempt + 1)}>{studioName('retry')}</Button>
+      <Button onClick={() => setRetry((attempt) => attempt + 1)}><StudioName id="retry" /></Button>
     </main>
   );
   return <ManagedProjectWindow session={load.session} onNewStep={onNewStep} />;
@@ -434,9 +434,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     setWindowState((current) => current.focus?.stepId === focusStep && current.focus?.runId === focusRun ? current
       : { ...current, focus: focusStep === undefined || focusRun === undefined ? undefined : { stepId: focusStep, runId: focusRun } });
   }, [focusStep, focusRun, selection.edited, setWindowState]);
-  /** The step is selected whole: alone, or as the reader of a selected wire, whose editors write its definition. */
-  const singleStep = state.selection?.kind === 'steps' && state.selection.stepIds.length === 1 && state.selection.stepIds[0] === step?.id
-    || !state.selection && !!step && state.wire?.reader === step.id;
+  /** The step is selected whole: alone, by all of its runs, or as the reader of a selected wire, whose editors write its definition. */
+  const singleStep = !!step && (coversStep(step, state.selection) || !state.selection && state.wire?.reader === step.id);
   const wholeStep = singleStep && primaryVariant;
   /** The selected values as an edit names them; the runs an optional axis keeps are named by row. */
   const valueTerms = state.selection?.kind === 'values' && !state.selection.terms.some(({ valueIds }) => valueIds.includes(unvalued))
@@ -496,7 +495,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const viewing = viewedLoaded?.step === step?.id ? viewedLoaded?.document : undefined;
   const viewedModel = useStoredModel(editor, undefined, fittedModel(viewing ? saved.project.documents?.[viewing] : undefined));
   const loaded = viewing && viewedModel ? { document: viewing, model: viewedModel } : undefined;
-  const restGeometry = useSceneGeometry(saved.project_id, stored ? { document_id: stored.id, revision: saved.revision } : null, restPose)?.(0);
+  const restGeometry = useSceneGeometry(saved.project_id, stored ? { document_id: stored.id, revision: saved.revision } : null, atRest)?.at(0);
   const scoredBy = authored?.kind === 'evaluate' ? evaluateSubject(authored) : undefined;
   /** An Evaluate is scored by the Objective of the Train that made its checkpoint, or by the one it names itself. */
   const scored = authored?.kind !== 'evaluate' || scoredBy?.kind === 'steps' || scoredBy?.kind === 'document' && !!scoredBy.objective;
@@ -505,7 +504,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const views = !step ? noViews : viewOffer({
     step, trainingForm: !!trainingDocument && !!authoring, planRead: planHolds(shown, step.id), run: !namedRow ? 'none' : namedRow.resolved === false ? 'unresolved' : 'resolved',
     objective: scored, model: stored?.value,
-    scenePlaces: restGeometry?.kind === 'ready' ? restGeometry.geometry.mechanisms.length > 0 : undefined,
+    scenePlaces: restGeometry?.kind === 'ready' ? restGeometry.geometry.elements.length > 0 : undefined,
     runProblems: (namedRun && step.runs.find(({ id }) => id === savedRunId(namedRun))?.problems) ?? [],
     results: !!plans.error || !!shownResult.row || !!shownResult.evaluation?.checkpoint_series ||
       !!shownResult.evaluation?.result?.origin || operationProducts,
@@ -765,8 +764,9 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     (!problem.row || !namedRun || problem.step !== step?.id || problem.row === namedRun.row))
     .map((problem) => problem.package != null ? { ...problem, detail: packageReason(problem.package) } : problem);
   const axis = trialSelection && valueTerms?.length === 1 ? valueTerms[0] : undefined;
-  const trialScope = trialSelection && (state.selection?.kind === 'steps'
-    ? singleStep ? (primaryVariant ? { kind: 'step' } as const : { kind: 'variant', variant: namedRun.variant } as const) : undefined
+  const trialScope = trialSelection && (singleStep
+    ? primaryVariant ? { kind: 'step' } as const : { kind: 'variant', variant: namedRun.variant } as const
+    : state.selection?.kind === 'steps' ? undefined
     : axis?.valueIds.length === 1 ? { kind: 'axis_value', axis: axis.sweepId, value: axis.valueIds[0] } as const
       : selectedDefinitionRows.length ? { kind: 'rows', rows: selectedDefinitionRows.map(({ key }) => key.row) } as const
         : undefined);
@@ -840,13 +840,13 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const checkpointEditors: readonly SelectionCheckpoint[] | undefined = listedCheckpoints ??
     (unlisted ? [{ rule: unlisted, selections: [0] }] : undefined);
   const canSweepCheckpoint = Boolean(namedRun && subject?.can_sweep_checkpoint);
-  function saveElementPosition(document: string, node: string, position: PresentationPosition) {
+  function saveElementPositions(document: string, positions: Readonly<Record<string, PresentationPosition>>) {
     const { outside, saved } = editor.getSnapshot();
     const current = (outside ?? saved).presentation ?? {};
     const prior = current.documents?.[document];
     return session.savePresentation({
       ...current, documents: { ...current.documents, [document]: {
-        ...prior, positions: { ...prior?.positions, [node]: position },
+        ...prior, positions: { ...prior?.positions, ...positions },
       } },
     });
   }
@@ -866,7 +866,9 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       { kind: 'structure', changes: [{ op: 'set_variable_marker', id: variable, marker }] })),
   } : undefined, [trial.commit, taskDocument]);
   const detailInputs = {
-    editor, step, planSteps: plan.steps, stepId: step?.id ?? null, focus: state.focus, selection: state.selection, relate, marking,
+    editor, step, planSteps: plan.steps, stepId: step?.id ?? null, focus: state.focus, selection: state.selection, wholeStep: singleStep, relate, marking,
+    selectStep: (id: string) => selection.select(selectStep(latestState.current, id)),
+    restoreScope: (key: string) => setExcludedUsers(({ [key]: _restored, ...kept }) => kept),
     variantId: variant, evaluation: selectedEvaluation, sceneTrial: trialClock.scene, checkpoints: evaluationReplay.checkpoints,
     namedRun, documentScopes, planCurrent: plans.current, elements, trial: trial.view, valueEditing: !!selectedValue, evaluateScope: evaluateScope || undefined, stored, modelProblems, selectedSweepValues, confirmRunRemoval: runRemoval.confirm, askStore,
     drawerSections,
@@ -881,7 +883,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       });
       if (owner?.step) setPanel({ kind: 'problems', scope: { step: owner.step, variant, element }, opener });
     },
-    fieldRows: state.selection && state.selection.kind !== 'steps' ? selectedDefinitionRows.map(({ key }) => key.row) : undefined,
+    fieldRows: state.selection && !singleStep && state.selection.kind !== 'steps' ? selectedDefinitionRows.map(({ key }) => key.row) : undefined,
     fieldAxes: valueTerms && Object.fromEntries(valueTerms.map(({ sweepId, valueIds }) => [sweepId, [...valueIds]])),
     sourceNaming: { exceptions: exceptionMention },
   };
@@ -895,7 +897,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     const subject = held[slot];
     if (!subject.step && loaded) {
       return {
-        ...detailInputs, focus: null, selection: null, namedRun: undefined, documentScopes: { graph: undefined, task: undefined },
+        ...detailInputs, focus: null, selection: null, wholeStep: false, namedRun: undefined, documentScopes: { graph: undefined, task: undefined },
         valueEditing: false, evaluateScope: undefined, stored: loaded.model, modelProblems: [],
         selectedSweepValues: new Map<string, Set<string>>(), fieldRows: undefined, fieldAxes: undefined,
       };
@@ -905,7 +907,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     }
     const clocked = slot === clockSlot;
     return {
-      ...detailInputs, step: subject.step, stepId: subject.step.id, focus: null, selection: null, evaluation: subject.evaluation, relate: undefined, marking: undefined,
+      ...detailInputs, step: subject.step, stepId: subject.step.id, focus: null, selection: null, wholeStep: false, evaluation: subject.evaluation, relate: undefined, marking: undefined,
       sceneTrial: clocked ? trialClock.scene : restTrial, checkpoints: clocked ? evaluationReplay.checkpoints : undefined,
       namedRun: undefined, documentScopes: { graph: undefined, task: undefined }, valueEditing: false, evaluateScope: undefined,
       stored: subject.stored, modelProblems: [], selectedSweepValues: new Map<string, Set<string>>(), fieldRows: undefined,
@@ -923,14 +925,14 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const analyze = useManagedAnalyze({
     editor, key: step?.kind === 'analyze' ? namedRun : undefined, projection: shown, wholeStep,
     chosen: documentScopes.analysis?.lit,
-    focusedView: windowState.mode === 'map' || focusHeld ? null : focusView, reveal: revealed, savePosition: saveElementPosition, selection: elements,
+    focusedView: windowState.mode === 'map' || focusHeld ? null : focusView, reveal: revealed, savePositions: saveElementPositions, selection: elements,
     sections: drawerSections, steps: plan.steps, failures: stepFailures(step?.kind === 'analyze' ? step.id : undefined),
     selectStep: (source) => selection.select(selectStep(state, source)),
     mean: trialClock.mean,
   });
   const pinnedAnalyzeInputs = (slot: ProjectWindowSlot) => ({
     editor, key: held[slot].step?.kind === 'analyze' ? held[slot].namedRun : undefined, projection: shown, wholeStep: false,
-    savePosition: saveElementPosition, selection: elements, sections: drawerSections, steps: plan.steps,
+    savePositions: saveElementPositions, selection: elements, sections: drawerSections, steps: plan.steps,
     failures: stepFailures(undefined), selectStep: (source: string) => selection.select(selectStep(state, source)),
   });
   const pinnedAnalyze = {
@@ -1300,7 +1302,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const subjectSelection = (id: string) => !!evaluateInputs && (id === 'subject' || id.startsWith('subject.'));
   /** The steps this step reads, each a link, and the inputs no field of the step draws. */
   const listedInputs = step?.inputs.filter(({ id, sourceStepId }) => !subjectSelection(id) &&
-    (sourceStepId || !evaluateInputs || !['task', 'objective'].includes(id))) ?? [];
+    (sourceStepId || !(evaluateInputs ? ['task', 'objective'] : authored?.kind === 'analyze' ? ['objective'] : []).includes(id))) ?? [];
   /** An input's checkpoint and selection; where a rule field draws the selection, only the ranks it has bound. */
   function inputDetail({ id, subset }: PlanStepView['inputs'][number], ruled = false) {
     return <>
@@ -1350,7 +1352,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   /** An input's drafts belong to the runs they were made on, so its editor is remade for another selection. */
   const inputEditorKey = JSON.stringify([variant, selection.pipeline]);
   /** The step's Start or Subject input, or, with `only`, that one selection of it alone. */
-  const inputEditorOf = (only?: number) => step && (trainStart && startRole ? <InputEditor key={inputEditorKey} label={studioName('start')} role={startRole} only={only}
+  const inputEditorOf = (only?: number) => step && (trainStart && startRole ? <InputEditor key={inputEditorKey} {...studioLabel('trainStart')} role={startRole} only={only}
     binding={authored?.inputs?.checkpoint} self={step.id} steps={plan.steps} project={saved.project} documents={namedDocuments} picking={elements}
     absent={documentChoice(namedDocuments, 'model', trainStart)} refusal={refusedAt('input')}
     onReveal={(source) => selection.select(selectStep(state, source))}
@@ -1365,7 +1367,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       onSave: (rule) => onCurrentPlan('startTrain')({ ...startSelections[0], checkpoint: storedCheckpointRule(rule) }, 'checkpoint'),
     }}
     onChange={applies ? onCurrentPlan('changeTrainStart') : undefined} />
-    : evaluateInputs && subjectRole ? <InputEditor key={inputEditorKey} label={studioName('subject')} role={subjectRole} only={only}
+    : evaluateInputs && subjectRole ? <InputEditor key={inputEditorKey} {...studioLabel('subject')} role={subjectRole} only={only}
       binding={evaluateInputs.inputs?.subject} self={step.id} steps={plan.steps} project={saved.project} documents={namedDocuments} picking={elements}
       refusal={refusedAt('input')} onReveal={(source) => selection.select(selectStep(state, source))}
       selection={(index, reference) => {
@@ -1412,17 +1414,19 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   }
   const evaluatedSubject = evaluateInputs && evaluateSubject(evaluateInputs);
   const subjectDocuments = evaluatedSubject?.kind === 'document' ? evaluatedSubject : undefined;
-  const objectiveRole = stepInputs?.evaluate?.objective;
-  const producedObjective = evaluatedSubject?.kind === 'steps'
+  /** The Evaluate or Analyze whose Objective the step states, or else reads from the producer of its Model. */
+  const objectiveReader = authored?.kind === 'evaluate' || authored?.kind === 'analyze' ? authored : undefined;
+  const objectiveRole = objectiveReader && stepInputs?.[objectiveReader.kind]?.objective;
+  const producedObjective = !evaluateInputs ? analyzedObjective() : evaluatedSubject?.kind === 'steps'
     ? trainDocuments(evaluatedSubject.selections[0]?.step).objective : undefined;
-  const objectiveEditor = step && evaluateInputs && objectiveRole && editors.includes('objective') && <InputEditor key={`${inputEditorKey}:objective`} label={studioName('objective')}
-    role={objectiveRole} binding={evaluateInputs.inputs?.objective} self={step.id} steps={plan.steps} project={saved.project}
+  const objectiveEditor = step && objectiveReader && objectiveRole && editors.includes('objective') && <InputEditor key={`${inputEditorKey}:objective`} {...studioLabel('objective')}
+    role={objectiveRole} binding={objectiveReader.inputs?.objective} self={step.id} steps={plan.steps} project={saved.project}
     documents={namedDocuments} picking={elements} refusal={refusedAt('objective') ?? inputProblems('objective', 0)?.picker}
     absent={producedObjective === undefined ? undefined : documentChoice(namedDocuments, 'objective', producedObjective)}
     onChange={applies && wholeStep ? (gesture) => onCurrentPlan('chooseObjective')(
       gesture.kind === 'document' ? gesture.document : undefined) : undefined} />;
 
-  function editEvaluateSubject(name: string, patches: ProjectValueEdit[], reads: readonly string[], field: StepField = 'input') {
+  function editStepInputs(name: string, patches: ProjectValueEdit[], reads: readonly string[], field: StepField = 'input') {
     if (!step || !applies) return;
     const files = [{ address: { kind: 'step' as const, id: step.id }, patches }];
     const dependencies = reads.map((id) => ({ kind: saved.project.steps?.[id] ? 'step' as const : 'document' as const, id }));
@@ -1443,18 +1447,18 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       const produced = trainDocuments(current?.kind === 'steps' ? current.selections[0]?.step : undefined);
       const next: EvaluateSubject = current?.kind === 'document' ? { ...current, reads, document: gesture.document }
         : { kind: 'document', reads, document: gesture.document, ...produced, objective: statedObjective(evaluateInputs) ?? produced.objective };
-      return editEvaluateSubject(name, evaluateSubjectEdits(evaluateInputs, next),
+      return editStepInputs(name, evaluateSubjectEdits(evaluateInputs, next),
         [next.document, next.task, next.objective].filter((id): id is string => id !== undefined));
     }
     if (gesture.kind !== 'select') return;
     const selections = stepSelections(gesture.binding) ?? [];
     if (current?.kind === 'document') {
       const [first] = selections;
-      return first && editEvaluateSubject(name, evaluateSubjectEdits(evaluateInputs, {
+      return first && editStepInputs(name, evaluateSubjectEdits(evaluateInputs, {
         kind: 'step', step: first.step, reads: first.checkpoint == null ? 'model' : 'checkpoint',
       }), [first.step]);
     }
-    editEvaluateSubject(name, [
+    editStepInputs(name, [
       bindingEdit(evaluateInputs.inputs, 'subject', gesture.binding), ...selections.length > 1 ? subjectAxisEdits(evaluateInputs) : [],
     ], [...new Set(selections.map(({ step }) => step))]);
   }
@@ -1472,14 +1476,22 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     const current = evaluateInputs && evaluateSubject(evaluateInputs);
     if (current?.kind !== 'document') return;
     const next = { ...current, task: document };
-    editEvaluateSubject(studioName('task'), evaluateSubjectEdits(evaluateInputs!, next),
+    editStepInputs(studioName('task'), evaluateSubjectEdits(evaluateInputs!, next),
       [next.document, next.task, next.objective].filter((id): id is string => id !== undefined));
   }
 
-  /** States Objective `document` on the Evaluate, or none, so that it scores with its subject's producer's. */
+  /** The one Objective the Models an Analyze reads were trained with, which its operations read when it states none. */
+  function analyzedObjective() {
+    if (authored?.kind !== 'analyze') return undefined;
+    const producers = new Set(step?.inputs.flatMap(({ sourceStepId }) =>
+      plan.steps.find(({ id }) => id === sourceStepId)?.kind === 'train' ? [trainDocuments(sourceStepId).objective] : []));
+    return producers.size === 1 ? [...producers][0] : undefined;
+  }
+
+  /** States Objective `document` on the Evaluate or Analyze, or none, so that it reads its Model's producer's. */
   function chooseObjective(document: string | undefined) {
-    if (!evaluateInputs) return;
-    editEvaluateSubject(studioName('objective'), evaluateObjectiveEdits(evaluateInputs, document),
+    if (!objectiveReader) return;
+    editStepInputs(studioName('objective'), objectiveEdits(objectiveReader, document),
       document === undefined ? [] : [document], 'objective');
   }
 
@@ -2041,12 +2053,12 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
           presentation={presentation} onPresentationChange={changePresentation} />)}
         mapDrawer={renderMap(<StudioPipelineMapDrawer {...mapProps} />)}
         compactMap={renderMap(<StudioPipelineMap {...mapProps} mode="line" />)}
-        variant={(variants.length > 1 || missingVariant) && <Select aria-label={studioName('variant')}
+        variant={(variants.length > 1 || missingVariant) && <span className="flex min-w-0" {...studioTip('variant')}><Select aria-label={studioName('variant')}
           value={variant} disabled={!shown} onValueChange={selection.setVariant}
           items={[
             ...(missingVariant && variant ? [{ value: variant, label: variant, disabled: true }] : []),
             ...shown?.window_map?.variants.map(({ id, label }) => ({ value: id, label })) ?? [],
-          ]} />}
+          ]} /></span>}
         overlay={<>
           {rename && <Dialog ariaLabel={studioName('rename')} manageFocus
             onClose={() => { if (!busy) setRename(undefined); }}
@@ -2064,7 +2076,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
               }, (reason) => ({ kind: 'projectName', reason }));
             }}>
               <label className="grid gap-1">
-                {studioName('name')}
+                <StudioName id="name" />
                 <TextField data-dialog-autofocus value={rename.name} required
                   invalid={!!projectNameProblem}
                   aria-describedby={projectNameProblem ? projectNameProblemId : undefined}
@@ -2077,7 +2089,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                 ? <div role="alert">{studioReason('nameChangedDuringEdit', studioName('project'))}</div>
                 : projectNameProblem && <div id={projectNameProblemId} role="alert">{projectNameProblem}</div>}
               <Button type="submit" className="justify-self-end" disabled={!!outside || rename.revision !== saved.revision}>
-                {studioName('rename')}
+                <StudioName id="rename" />
               </Button>
             </form>
           </Dialog>}
@@ -2119,7 +2131,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
         failure={failure && <div role="alert" className="flex min-w-0 items-center gap-1">
           <span className="min-w-0 break-words">{failure}</span>
           {!isStudioDefect(failureCause) &&
-            <Button {...commandAttributes(retryCommand)} onClick={retryCommand.run}>{studioName('retry')}</Button>}
+            <Button {...commandAttributes(retryCommand)} onClick={retryCommand.run}><StudioName id="retry" /></Button>}
         </div>}
         problems={<StudioProblems command={problemCommand} count={problemCount} open={!!problemPanel}
           opener={problemPanel?.opener ?? null} onClose={() => setPanel(null)}
@@ -2149,7 +2161,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
           const withProblem = (body: ReactNode) => revealed?.view === view && slot === focusSlot && !fieldReveal
             ? <ProblemDestination reveal={revealed} action={graphRepair && <Button
               disabled={!applies} onClick={removeRefusedVariation}>
-              {studioName('removeVariation')}
+              <StudioName id="removeVariation" />
             </Button>}>{body}</ProblemDestination> : body;
           if (view === 'analysis' || view === 'figures') {
             const detail = analyze[view];
@@ -2314,7 +2326,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                 detail={selectedEvaluation?.checkpoint_series
                   ? <StudioEvaluationAttemptDetails evaluation={selectedEvaluation} stepName={stepLabel}
                     onShowStep={(stepId) => selection.select(selectStep(state, stepId))} /> : undefined}
-                fields={(authoring || inputEditor || trialsEditor || authored?.kind === 'synthesize') &&
+                fields={(authoring || inputEditor || trialsEditor || objectiveEditor || authored?.kind === 'synthesize') &&
                   <FocusedFields request={slot === focusSlot && fieldFocus?.step === step.id ? fieldFocus : undefined}
                     onFocused={() => setFieldFocus(undefined)}>
                     {authored?.kind === 'train' && ownFields}
@@ -2328,7 +2340,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                     {objectiveEditor}
                     {trialsEditor && trial.view && <TrialsEditor key={step.id} initial={trialsEditor.rule}
                       domain={trialsEditor.domain} disabled={!applies} refusal={refusedAt('trials')}
-                      count={ownFieldProps && <StudioStepField {...ownFieldProps} anchor={trialCount} label={studioName('count')} />}
+                      count={ownFieldProps && <StudioStepField {...ownFieldProps} anchor={trialCount} {...studioLabel('sampleCount')} />}
                       onSave={(rule) => onCurrentPlan('editEvaluation')('trials', studioName('trials'),
                         { op: 'replace', path: '/base/inline/params/trial_set', value: rule })} />}
                     {authored?.kind === 'evaluate' && ownFields}
@@ -2369,7 +2381,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                 className="flex items-center gap-2">
                 <h3 id={stoppedCheckpointId} className="font-semibold">{checkpointLabel(stoppedSubject.at)}</h3>
                 <Button {...commandAttributes(stoppedNewStep)}
-                  disabled={!stoppedNewStep.enabled} onClick={stoppedNewStep.run}>{studioName('newStep')}</Button>
+                  disabled={!stoppedNewStep.enabled} onClick={stoppedNewStep.run}><StudioName id="newStep" /></Button>
               </section>}
               onReplay={(update) => onCurrentPlan('replay')(update, slot)}
               stepLabel={stepLabel} onShowStep={(id) => selection.select(selectStep(state, id))} />,

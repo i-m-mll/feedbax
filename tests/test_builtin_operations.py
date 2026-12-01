@@ -9,12 +9,13 @@ from pydantic import ValidationError
 from feedbax.analysis.operations import DatasetOutput, OperationDeclaration, OperationRegistry
 from feedbax.builtins.operations import (
     AlignedVelocityParameters,
-    VelocitySummaryParameters,
     aligned_velocity,
-    summarize_velocity,
 )
+from feedbax.analysis.operation_inputs import OperationParametersInvalid, dataset_port
+from feedbax.builtins.summary_operations import DifferenceParameters, PeakParameters, SummaryParameters, difference, peak
 from feedbax.contracts.dataset import TrialFigureTime
-from feedbax.contracts.operation import DatasetPort
+from feedbax.contracts.operation import DatasetInputPort, DatasetPort
+from feedbax.host.operation_runtime import run_operation
 from feedbax.dataset import Dataset, Variable
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_dataset, publish_dataset
@@ -91,9 +92,11 @@ def test_registered_operations_publish_typed_products_from_saved_states(tmp_path
         velocity = run.defining_object(saved, run.value.parameter_model.model_validate(_PARAMETERS.model_dump()))
     np.testing.assert_allclose(velocity.data("parallel_velocity"), parallel, atol=1e-6)
     np.testing.assert_allclose(velocity.data("lateral_velocity"), lateral, atol=1e-6)
-    run = operations.resolve("feedbax.summarize_velocity")
+    run = operations.resolve("feedbax.summarize")
     for ddof, scale in ((0, 0.5), (1, 2.0)):
-        product = run.defining_object(velocity, run.value.parameter_model.model_validate({"ddof": ddof, "bounds_scale": scale}))
+        product = run.defining_object(velocity, SummaryParameters(
+            variable="parallel_velocity", over=("trial",), ddof=ddof, bounds_scale=scale,
+        ))
         result_ref = publish_dataset(store, product)
         with (
             store.open_owned_object(result_ref.object_ref) as path,
@@ -117,68 +120,168 @@ def test_velocity_uses_the_authored_reference_transition():
         aligned_velocity(states, first)
 
 
-def test_peak_velocity_summary_discards_time_and_trial_but_keeps_member_groups():
-    states, parallel, _ = _states()
-    velocity = aligned_velocity(states, _PARAMETERS)
-    descriptor = velocity.descriptor
-    parallel[..., 0, 1] = parallel[..., 0, 2]
-    stacked_parallel = np.stack([parallel, 2 * parallel])
-    # The first trial peaks at samples 1 and 2; the other two peak at sample 0.
-    # Different clocks make the two members report different mean peak times.
-    clocks = np.array([[0.0, 0.009, 0.021], [0.1, 0.12, 0.18]])
-    stacked = Dataset.from_arrays(
-        {
-            name: Variable.from_field(
-                stacked_parallel if name == "parallel_velocity" else np.stack([velocity.data(name)] * 2),
-                field,
-                ("member", *field.dims),
-            )
-            for name, field in descriptor.variables.items()
-        },
+def test_peak_uses_the_first_maximum_and_its_own_members_clock():
+    clock = TrialFigureTime(zero_epoch="go")
+    dataset = Dataset.from_arrays(
+        {"signal": Variable(
+            np.array([[[1., 4., 4.], [-6., -2., -4.]], [[8., 7., 6.], [1., 2., 3.]]]),
+            ("model", "trial", "sample"), units="m/s",
+        )},
         coords={
-            **{
-                name: Variable.from_field(velocity.data(name), field, field.dims)
-                for name, field in descriptor.coords.items()
-                if name != "state_time"
-            },
-            "state_time": Variable(
-                clocks, ("member", "state_time"), units="s", trial_time=TrialFigureTime(zero_epoch="go"),
-            ),
-            "member": Variable(np.asarray(["base", "double"]), ("member",)),
+            "model": Variable(np.array(["left", "right"]), ("model",)),
+            "sample": Variable(np.array([[0., .02, .07], [.1, .2, .35]]), ("model", "sample"), units="s", trial_time=clock),
         },
-        schema_id=descriptor.schema_id,
+        schema_id="tests.peak",
     )
-    operation = load_application().bundle.operations.resolve("feedbax.summarize_peak_velocity")
-    params = operation.value.parameter_model.model_validate({"ddof": 1, "bounds_scale": 1.5})
-    summary = operation.defining_object(stacked, params)
-
-    port = operation.value.definition.outputs["summary"]
-    assert port.variables["mean"].dims == ("checkpoint", "condition")
-    assert (port.variables["peak_time"].dims, port.variables["peak_time"].units) == (("checkpoint", "condition"), "s")
-    assert port.variables["peak_time"].trial_time == TrialFigureTime()
-    peaks = stacked_parallel.max(axis=-1)
-    mean = peaks.mean(axis=-1)
-    spread = 1.5 * peaks.std(axis=-1, ddof=1)
-    assert set(summary.descriptor.coords) == {"member", "checkpoint", "condition"}
-    for name in summary.descriptor.coords:
-        np.testing.assert_array_equal(summary.data(name), stacked.data(name))
-    for name, expected in (("mean", mean), ("lower", mean - spread), ("upper", mean + spread)):
-        field = summary.descriptor.variables[name]
-        assert (field.dims, field.units, field.frame) == (("member", "checkpoint", "condition"), "m/s", "reach-aligned")
-        np.testing.assert_allclose(summary.data(name), expected)
-    peak_time = summary.descriptor.variables["peak_time"]
-    assert (peak_time.dims, peak_time.units) == (("member", "checkpoint", "condition"), "s")
-    assert peak_time.trial_time == stacked.descriptor.coords["state_time"].trial_time
-    expected_time = (2 * clocks[:, 0] + clocks[:, 1]) / 3
-    np.testing.assert_allclose(summary.data("peak_time"), np.broadcast_to(expected_time[:, None, None], mean.shape))
+    result = peak(dataset, PeakParameters(variable="signal", over="sample"))
+    np.testing.assert_array_equal(result.data("peak"), [[4., -2.], [8., 3.]])
+    np.testing.assert_allclose(result.data("peak_at"), [[.02, .02], [.1, .35]])
+    field = result.descriptor.variables["peak_at"]
+    assert (field.dims, field.units, field.trial_time, field.dtype) == (("model", "trial"), "s", clock, "float")
+    np.testing.assert_array_equal(result.data("model"), ["left", "right"])
+    assert "sample" not in result.descriptor.dimensions
 
 
-def test_summary_refuses_invalid_parameters_and_sample_count():
+def test_peak_at_preserves_the_stored_text_member():
+    source = Dataset.from_arrays(
+        {"signal": Variable(np.array([1., 4., 2.]), ("case",))},
+        coords={"case": Variable(np.array(["carrier", "control", "offset"]), ("case",))},
+    )
+    result = peak(source, PeakParameters(variable="signal", over="case"))
+    assert result.data("peak_at").item() == "control"
+    assert result.descriptor.variables["peak_at"].dtype == "text"
+
+
+def test_registered_summary_resolves_each_producers_dimensions_and_units(tmp_path):
+    application = load_application().bundle
+    operation = application.operations.resolve("feedbax.summarize")
+    for schema, field, dims, units, values, over, result_dims, means in (
+        ("tests.speed", "velocity", ("time", "trial"), "m/s", [[2., 4.], [6., 10.]], "trial", ("time",), [3., 8.]),
+        ("tests.damage", "cost", ("sample",), "J", [1., 3., 8.], "sample", (), 4.),
+    ):
+        data = Dataset.from_arrays({field: Variable(np.asarray(values), dims, units=units)}, schema_id=schema)
+        params = SummaryParameters(variable=field, over=(over,), ddof=1)
+        planned = operation.value.resolve_output({"dataset": dataset_port(data)}, params)
+        assert isinstance(planned, DatasetPort)
+        assert set(planned.variables) == {"mean", "standard_deviation", "standard_error", "lower", "upper", "maximum", "count"}
+        output = run_operation(operation, params, {}, {"dataset": data}, registry=application,
+                               artifacts=ImmutableArtifactBlobProvider(tmp_path))
+        assert (planned.variables["mean"].dims, planned.variables["mean"].units) == (result_dims, units)
+        assert output.descriptor.variables["mean"] == planned.variables["mean"]
+        np.testing.assert_array_equal(output.data("mean"), means)
+
+
+def test_summary_pools_replicates_with_trials_and_preserves_empty_group_cells(tmp_path):
+    data = Dataset.from_arrays(
+        {"speed": Variable(np.array([[[5., 0., 2., 2.]], [[7., 4., 4., 6.]], [[9., 8., 6., 10.]]]),
+                           ("replicate", "condition", "trial"), units="m/s")},
+        coords={
+            "replicate": Variable(np.array(["r3", "r1", "r2"]), ("replicate",)),
+            "level": Variable(np.array([[2, 1, 2, 1]]), ("condition", "trial"), dtype="int", label="Level"),
+            "kind": Variable(np.array([[1, 0, 0, 0]]), ("condition", "trial")),
+            "condition": Variable(np.array(["authored-row"]), ("condition",)),
+        },
+        schema_id="tests.grouped",
+    )
+    application = load_application().bundle
+    operation = application.operations.resolve("feedbax.summarize")
+    params = SummaryParameters(variable="speed", over=("trial", "replicate"), by=("level", "kind"), ddof=1)
+    source = dataset_port(data)
+    level = source.coordinates["level"].model_copy(update={"inline_values": (2, 1, 2, 1)})
+    source = source.model_copy(update={"coordinates": source.coordinates | {"level": level}})
+    planned = operation.value.resolve_output({"dataset": source}, params)
+    assert isinstance(planned, DatasetPort)
+    assert (planned.coordinates["level"].label, planned.coordinates["level"].inline_values) == ("Level", (1, 2))
+    assert planned.coordinates["kind"].inline_values is None
+    output = run_operation(operation, params, {}, {"dataset": data}, registry=application,
+                           artifacts=ImmutableArtifactBlobProvider(tmp_path))
+    assert output.descriptor.variables["mean"].dims == ("condition", "level", "kind")
+    assert "replicate" not in output.descriptor.dimensions
+    np.testing.assert_array_equal(output.data("level"), [1, 2])
+    np.testing.assert_array_equal(output.data("kind"), [0, 1])
+    maximum = output.descriptor.variables["maximum"]
+    assert maximum == planned.variables["maximum"]
+    assert (maximum.dims, maximum.units, maximum.label) == (("condition", "level", "kind"), "m/s", "Maximum")
+    np.testing.assert_allclose(output.data("maximum"), [[[10., np.nan], [6., 9.]]])
+    np.testing.assert_array_equal(output.data("count"), [[[6, 0], [3, 3]]])
+    np.testing.assert_allclose(output.data("mean"), [[[5., np.nan], [4., 7.]]])
+    np.testing.assert_allclose(output.data("standard_deviation"), [[[np.sqrt(14.), np.nan], [2., 2.]]])
+    np.testing.assert_allclose(output.data("standard_error"), [[[np.sqrt(7. / 3), np.nan], [np.sqrt(4. / 3), np.sqrt(4. / 3)]]])
+
+
+def test_summary_maximum_ignores_missing_samples_and_preserves_negative_values():
+    dataset = Dataset.from_arrays(
+        {"signal": Variable(np.array([[-3., np.nan, -2.], [np.nan, np.nan, np.nan]]), ("model", "trial"))},
+        schema_id="tests.missing_samples",
+    )
+    operation = load_application().bundle.operations.resolve("feedbax.summarize")
+    params = SummaryParameters(variable="signal", over=("trial",), ddof=1)
+    result = operation.defining_object(dataset, params)
+    np.testing.assert_allclose(result.data("maximum"), [-2., np.nan])
+
+
+def test_summary_refuses_a_group_coordinate_that_varies_on_a_retained_axis():
+    dataset = Dataset.from_arrays(
+        {"speed": Variable(np.array([[3., 4.], [7., 10.]]), ("model", "trial"))},
+        coords={"level": Variable(np.array([[1, 2], [3, 4]]), ("model", "trial"), label="Level")},
+        schema_id="tests.varying_groups",
+    )
+    entry = load_application().bundle.operations.resolve("feedbax.summarize")
+    params = SummaryParameters(variable="speed", over=("trial",), by=("level",), ddof=0)
+    with pytest.raises(OperationParametersInvalid, match=r"params\.by.*Level.*model"):
+        entry.defining_object(dataset, params)
+
+
+def test_difference_pairs_every_member_with_its_own_level_baseline():
+    def observations(entries):
+        return Dataset.from_arrays(
+            {"cost": Variable(np.array([[12., 105., 2., 16., 100., 10., 110., 1., 4.],
+                                        [22., 205., 6., 26., 200., 20., 210., 5., 8.]]), ("replicate", "trial"), units="J")},
+            coords={
+                "entry": Variable(np.array(entries), ("trial",)),
+                "level": Variable(np.array([2, 3, 1, 2, 3, 2, 3, 1, 1]), ("trial",), label="Level"),
+            },
+            schema_id="tests.paired",
+        )
+
+    entries = ["left", "left", "left", "right", "nominal", "nominal", "right", "nominal", "right"]
+    params = DifferenceParameters(variable="cost", baseline={"coordinate": "entry", "value": "nominal"}, pair_by=("level",))
+    observed = difference(observations(entries), params)
+    np.testing.assert_array_equal(observed.data("difference"), [[2, 5, 1, 6, 0, 0, 10, 0, 3], [2, 5, 1, 6, 0, 0, 10, 0, 3]])
+    assert observed.descriptor.variables["difference"].units == "J"
+    with pytest.raises(OperationParametersInvalid, match=r"params\.pair_by.*3 baseline members"):
+        difference(observations(entries), params.model_copy(update={"pair_by": ()}))
+    entries[5] = "missing"
+    with pytest.raises(OperationParametersInvalid, match=r"params\.pair_by.*Level=2.*0 baseline"):
+        difference(observations(entries), params)
+
+
+def test_registering_any_schema_requires_a_declared_variable_selector():
+    port = DatasetInputPort(label="Whole dataset", schema_ids="any")
+
+    def operation(
+        dataset: Annotated[Dataset, port], params: SummaryParameters,
+    ) -> Annotated[Dataset, DatasetOutput("result", DatasetPort(schema_ids=("tests.result",)), label="Result")]:
+        return dataset
+
+    registry = OperationRegistry()
+    with pytest.raises(TypeError, match="must declare a selected variable"):
+        registry.register_declaration(
+            operation, OperationDeclaration(settings_model=SummaryParameters),
+            key="test.operation", source=DistributionSource("test", "test", "0"),
+        )
+
+
+def test_summary_distinguishes_missing_observations_from_estimated_variation():
+    dataset = Dataset.from_arrays(
+        {"value": Variable(np.array([[np.nan, 3.], [np.nan, np.nan]]), ("condition", "trial"))},
+        schema_id="tests.missing",
+    )
+    entry = load_application().bundle.operations.resolve("feedbax.summarize")
+    settings = {"variable": "value", "over": ["trial"]}
     with pytest.raises(ValidationError, match="ddof"):
-        VelocitySummaryParameters.model_validate({"ddof": -1})
-    with pytest.raises(ValidationError, match="bounds_scale"):
-        VelocitySummaryParameters.model_validate({"ddof": 1, "bounds_scale": float("nan")})
-    states, _, _ = _states()
-    velocity = aligned_velocity(states, _PARAMETERS)
-    with pytest.raises(ValueError, match="Trial count must exceed ddof"):
-        summarize_velocity(velocity, VelocitySummaryParameters(ddof=3))
+        SummaryParameters.model_validate(settings)
+    result = entry.defining_object(dataset, SummaryParameters(**settings, ddof=1))
+    np.testing.assert_array_equal(result.data("count"), [1, 0])
+    np.testing.assert_allclose(result.data("mean"), [3., np.nan])
+    np.testing.assert_allclose(result.data("standard_deviation"), [np.nan, np.nan])

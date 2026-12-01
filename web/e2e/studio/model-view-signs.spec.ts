@@ -1,9 +1,10 @@
 import { expect, test } from './fixtures/studio';
-import type { Locator, Page } from '@playwright/test';
-import type { ModelAddress, StudioProjectDocument } from '../../src/generated/studioContracts';
-import { mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
+import type { APIRequestContext, Locator, Page } from '@playwright/test';
+import type { ModelAddress, StudioProjectDocument, StudioProjectSnapshot } from '../../src/generated/studioContracts';
+import { modelDocumentSchemaId } from '../../src/generated/studioContracts';
+import { mapCard, mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
 import { modelViewDelayStart } from './fixtures/seeds/modelViewSigns';
-import { storedStep } from './fixtures/stored';
+import { payloadOf, storedStep } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -69,8 +70,8 @@ test('the Outline groups the root graph, a start value is a stub until selected,
     marks.every((mark) => getComputedStyle(mark).opacity === '1'))).toBe(true);
 });
 
-// Catches an Evaluate's Model shown without saying it cannot be edited there, or naming a step other than the Train whose
-// Model it is; and the Train's own Model marked as if it were read-only.
+// Catches an Evaluate's Model shown without saying it cannot be edited there, naming a step other than the Train whose
+// Model it is, or naming it without leading to it; and the Train's own Model marked as if it were read-only.
 test("a step's Model view says when the Model is another step's", async ({ page, request, studio }) => {
   const seeded = await seedManagedProject(request, []);
   await runProjectFixture('web.e2e.studio.fixtures.stored_model', studio.home, seeded.configuration.project, 'variant');
@@ -89,8 +90,89 @@ test("a step's Model view says when the Model is another step's", async ({ page,
   await expect(mark).toContainText(new RegExp(`\\b${storedStep(snapshot, 'train')!.label}$`));
   await expect(library).toHaveCount(0);
 
+  await mark.getByRole('button', { name: storedStep(snapshot, 'train')!.label, exact: true }).click();
+  await expect(library).toBeVisible();
+  await expect(mark).toHaveCount(0);
+});
+
+async function openStoredModel(request: APIRequestContext, home: string, scope: string) {
+  const seeded = await seedManagedProject(request, []);
+  await runProjectFixture('web.e2e.studio.fixtures.stored_model', home, seeded.configuration.project, scope);
+  const read = async () => {
+    const opened = await request.get(`${seeded.projectPath}/open`);
+    expect(opened.ok(), await opened.text()).toBe(true);
+    return (await opened.json() as StudioProjectDocument).snapshot;
+  };
+  return { snapshot: await read(), read };
+}
+
+const modelComponents = (snapshot: StudioProjectSnapshot) =>
+  Object.keys(payloadOf(snapshot, 'reach-model', modelDocumentSchemaId).interior.components ?? {});
+
+// Catches a Train's one run, selected from its run cell, leaving the Model's structure read-only (no Library, a component
+// added nowhere) although the run is the whole step.
+test("a selection of a step's every run edits its Model's structure", async ({ page, request, studio }) => {
+  const { snapshot, read } = await openStoredModel(request, studio.home, 'plain');
+  const drawer = page.getByRole('complementary', { name: 'Details Drawer', exact: true });
+  const before = modelComponents(snapshot);
+
+  await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
+  await mapCard(page, 'train').locator('[data-result-run]').click();
+  await page.getByRole('tab', { name: 'Model', exact: true }).click();
+  await expect(primaryModel(page).locator('.react-flow__node').first()).toBeVisible();
+  await expect(page.locator('[data-slot="primary"] [data-model-read-only]')).toHaveCount(0);
+  await drawer.getByRole('textbox', { name: 'Search Library', exact: true }).fill('Linear');
+  await drawer.getByRole('option', { name: 'Linear', exact: true }).first().dblclick();
+  await expect.poll(async () => modelComponents(await read()).length).toBe(before.length + 1);
+});
+
+// Catches one run of a swept Train refusing the Model's structure without saying so, a sign that does not lead to the
+// step, and a selection of all the step's runs kept read-only.
+test("a selection of some of a step's runs says where its Model's structure is edited", async ({ page, request, studio }) => {
+  const { snapshot } = await openStoredModel(request, studio.home, 'train-sweep');
+  const slot = page.locator('[data-slot="primary"]');
+  const mark = slot.locator('[data-model-read-only]');
+  const library = page.getByRole('complementary', { name: 'Details Drawer', exact: true }).getByRole('textbox', { name: 'Search Library', exact: true });
+  const runs = mapCard(page, 'train').locator('[data-result-run]');
+
+  await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
+  await expect(runs).toHaveCount(2);
+  await runs.first().click();
+  await page.getByRole('tab', { name: 'Model', exact: true }).click();
+  await expect(primaryModel(page).locator('.react-flow__node').first()).toBeVisible();
+  await expect(mark).toHaveCount(1);
+  await expect(library).toHaveCount(0);
+  await runs.last().click({ modifiers: ['Meta'] });
+  await expect(mark).toHaveCount(0);
+  await expect(library).toBeVisible();
+
+  await runs.first().click();
+  await mark.getByRole('button', { name: storedStep(snapshot, 'train')!.label, exact: true }).click();
+  await expect(mapStep(page, 'train')).toHaveAttribute('aria-current', 'step');
+  await expect(mark).toHaveCount(0);
+  await expect(library).toBeVisible();
+});
+
+// Catches a Model whose structure is refused because a step that uses it is taken out of the edit, with a sign that
+// points at the selected step (which changes nothing) instead of the step left out, or a sign whose control changes
+// the selection rather than putting the step back.
+test("a Model edit that leaves out one of its steps says which, and puts it back", async ({ page, request, studio }) => {
+  const { snapshot } = await openStoredModel(request, studio.home, 'two-trains');
+  const mark = page.locator('[data-slot="primary"] [data-model-read-only]');
+  const library = page.getByRole('complementary', { name: 'Details Drawer', exact: true }).getByRole('textbox', { name: 'Search Library', exact: true });
+  const second = mapStep(page, 'second');
+
+  await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'train').click();
   await page.getByRole('tab', { name: 'Model', exact: true }).click();
   await expect(library).toBeVisible();
+  await expect(second).toHaveAttribute('aria-pressed', 'true');
+  await second.click({ modifiers: ['Meta'] });
+  await expect(second).toHaveAttribute('aria-pressed', 'false');
+  await expect(library).toHaveCount(0);
+  await mark.getByRole('button', { name: storedStep(snapshot, 'second')!.label, exact: true }).click();
+  await expect(second).toHaveAttribute('aria-pressed', 'true');
+  await expect(library).toBeVisible();
   await expect(mark).toHaveCount(0);
+  await expect(mapStep(page, 'train')).toHaveAttribute('aria-current', 'step');
 });

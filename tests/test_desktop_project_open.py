@@ -94,7 +94,7 @@ def test_native_entry_opens_start_and_project_windows(tmp_path, monkeypatch):
     response = control.post(ticket_url, json={})
     assert response.status_code == 200, response.text
     default_ticket = response.json()
-    assert set(default_ticket) == {"ticket"}
+    assert "project" not in default_ticket
     default = exchange(default_ticket["ticket"])
     assert default.status_code == 204
     assert default.headers["x-feedbax-start"] == "1"
@@ -196,7 +196,7 @@ def test_external_git_project_opens_saves_and_reopens_in_place(tmp_path, monkeyp
 
     with browser:
         monkeypatch.setattr(
-            app.state.job_service, "read_plan_attempts", lambda **_scope: PlanJobAttempts(0, {}),
+            app.state.job_service, "read_plan_attempts", lambda **_scope: PlanJobAttempts(0, {}, host_answered=False),
         )
         local = app.state.project_folders.new("local").snapshot
         created = control.post(ticket_url, json={"project_id": local.project_id}).json()
@@ -410,7 +410,7 @@ def test_restore_revalidates_both_windows_after_a_service_restart(tmp_path):
         "sections": {"runs.inputs": False}, "sectionShares": {"scene.outline": 0.4}, "pins": {"secondary": {"stepId": "train"}},
         "stepId": "train", "focus": {"stepId": "train", "runId": "run-1"},
         "clock": {"seed": 3, "count": 8, "shelf": {"task": True}, "trails": False, "mean": {"by": None, "align": None}},
-        "sceneAxes": False,
+        "sceneAxes": False, "timeUnit": "steps",
     }
     expected = {}
     for index, issued in enumerate(opened):

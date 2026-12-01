@@ -2,65 +2,72 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Annotated
 
-import jax
-from jax.flatten_util import ravel_pytree
-from jax.tree_util import keystr
 import jax.numpy as jnp
 import numpy as np
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from feedbax.analysis.fp_finder import FixedPointFinder, fp_adam_optimizer
+from feedbax.analysis.operation_inputs import OperationParametersInvalid, SampledTask, dataset_port
 from feedbax.analysis.operations import DatasetOutput, operation
-from feedbax.contracts.base import StrictModel
-from feedbax.contracts.dataset import FieldDescriptor
-from feedbax.contracts.operation import DatasetInputPort, DatasetPort, JaxOperation, ModelPort, TaskPort
+from feedbax.contracts.base import StrictModel, ValidationFailure
+from feedbax.contracts.dataset import FieldDescriptor, REPLICATE_DIM, replica_coordinate
+from feedbax.contracts.operation import DatasetInputPort, DatasetPort, JaxOperation, ModelPort, TaskPort, carried_coordinates
+from feedbax.contracts.retained_state import STATE_FIELD, state_component_indices, state_field_descriptor
 from feedbax.contracts.rollout import RAW_STATES_SCHEMA
 from feedbax.contracts.rollout_dataset import rollout_coordinates
+from feedbax.contracts.semantic_values import model_state_key_parts
 from feedbax.dataset import Dataset, Variable
-from feedbax.execution.trial_execution import TrialExecution, sample_evaluation_trials
+from feedbax.execution.trial_resolution import PreparedTrialExecution
 from feedbax.pca import PCACentering, PCANormalization, fit_pca_samples
-from feedbax.runtime._graph_key_schedule import derive_key
+from feedbax.linear import equilibrium_samples
 from feedbax.runtime.graph import Graph
-from feedbax.tasks.document import TaskParameters
+from feedbax.runtime.raw_state import flatten_step_state, step_state_components
 
 
 _CPU = JaxOperation(backend="cpu", floating_point_bits=32)
 _ROLLOUT_AXES = ("checkpoint", "update", "condition", "trial", "state_time")
+_PCA_INPUT = DatasetInputPort(
+    label="States", schema_ids=(RAW_STATES_SCHEMA,), takes="one", selected_variables={"state": FieldDescriptor(dims=())},
+)
 _PCA = DatasetPort(
     schema_ids=("feedbax.analysis.hidden_state_pca.v1",),
     optional_dimensions=("replicate", "checkpoint", "update"),
     variables={
-        "basis": FieldDescriptor(dims=("component", "hidden_unit"), units="1"),
-        "mean": FieldDescriptor(dims=("hidden_unit",), units="1"),
-        "scale": FieldDescriptor(dims=("hidden_unit",), units="1"),
-        "explained_variance": FieldDescriptor(dims=("component",), units="1"),
-        "explained_variance_ratio": FieldDescriptor(dims=("component",), units="1"),
-        "scores": FieldDescriptor(dims=(*_ROLLOUT_AXES, "component"), units="1"),
+        "basis": FieldDescriptor(dims=("component", "hidden_unit"), units="1", dtype="float", label="Basis"),
+        "mean": FieldDescriptor(dims=("hidden_unit",), units="1", dtype="float", label="Mean"),
+        "scale": FieldDescriptor(dims=("hidden_unit",), units="1", dtype="float", label="Scale"),
+        "explained_variance": FieldDescriptor(dims=("component",), units="1", dtype="float", label="Explained variance"),
+        "explained_variance_ratio": FieldDescriptor(dims=("component",), units="1", dtype="float", label="Explained variance ratio"),
+        "scores": FieldDescriptor(dims=(*_ROLLOUT_AXES, "component"), units="1", dtype="float", label="Scores"),
     },
     coordinates={
-        name: FieldDescriptor(dims=(name,))
-        for name in ("replicate", "checkpoint", "update", "condition", "trial", "component", "hidden_unit")
+        name: field
+        for name, field in rollout_coordinates(None).items()
+        if name in ("condition", "trial", "state_time")
     } | {
-        "state_time": rollout_coordinates(None)["state_time"],
+        "replicate": replica_coordinate(),
+        **{axis: rollout_coordinates(axis)[axis] for axis in ("checkpoint", "update")},
+        "component": FieldDescriptor(dims=("component",), dtype="int", label="Component"),
+        "hidden_unit": FieldDescriptor(dims=("hidden_unit",), label="Hidden unit"),
     },
 )
-_FIXED_POINTS = DatasetPort(
+FIXED_POINTS = DatasetPort(
     schema_ids=("feedbax.analysis.fixed_points.v1",),
-    optional_dimensions=("replicate",),
     variables={
-        "fixed_points": FieldDescriptor(dims=("condition", "candidate", "state_component")),
-        "residual": FieldDescriptor(dims=("condition", "candidate"), label="Mean-square step residual"),
-        "finite": FieldDescriptor(dims=("condition", "candidate")),
-        "accepted": FieldDescriptor(dims=("condition", "candidate")),
-        "accepted_count": FieldDescriptor(dims=("condition",), units="1"),
+        "fixed_points": FieldDescriptor(dims=("condition", "candidate", "state_component"), dtype="float", label="Candidate state"),
+        "residual": FieldDescriptor(dims=("condition", "candidate"), dtype="float", label="Mean-square step residual"),
+        "finite": FieldDescriptor(dims=("condition", "candidate"), dtype="bool", label="Finite"),
+        "accepted": FieldDescriptor(dims=("condition", "candidate"), dtype="bool", label="Accepted"),
+        "accepted_count": FieldDescriptor(dims=("condition",), units="1", dtype="int", label="Accepted count"),
     },
     coordinates={
-        "replicate": FieldDescriptor(dims=("replicate",)),
-        "condition": FieldDescriptor(dims=("condition",)),
-        "candidate": FieldDescriptor(dims=("candidate",)),
-        "state_component": FieldDescriptor(dims=("state_component",)),
+        "condition": FieldDescriptor(dims=("condition",), dtype="text", label="Condition"),
+        "candidate": FieldDescriptor(dims=("candidate",), dtype="int", label="Candidate"),
+        "state_component": FieldDescriptor(dims=("state_component",), dtype="int", label="Component"),
+        STATE_FIELD: state_field_descriptor("state_component"),
     },
 )
 
@@ -72,18 +79,54 @@ class HiddenStatePCAParameters(StrictModel):
     normalization: PCANormalization = "none"
 
 
-@operation(settings=HiddenStatePCAParameters, label="Hidden-state PCA", numerical=_CPU)
+def _pca_state_problem(name: str, field: FieldDescriptor | None) -> str | None:
+    if field is not None and model_state_key_parts(name) and field.units == "1" and field.dtype in (None, "float"):
+        dims = tuple(dim for dim in field.dims if dim != REPLICATE_DIM)
+        samples = tuple(axis for axis in _ROLLOUT_AXES if axis in dims)
+        if samples[-1:] == ("state_time",) and dims[:-1] == samples:
+            return None
+    return "Choose a dimensionless vector Model state over recorded trial time."
+
+
+def _pca_port(
+    inputs: Mapping[str, DatasetPort], params: BaseModel,
+) -> DatasetPort | tuple[ValidationFailure, ...]:
+    assert isinstance(params, HiddenStatePCAParameters)
+    source = inputs["states"]
+    field = source.variables.get(params.state)
+    if (problem := _pca_state_problem(params.state, field)) is not None:
+        return (ValidationFailure(("state",), problem, "value_error"),)
+    assert field is not None
+    *axes, unit = field.dims
+    coordinate = source.coordinates.get(unit)
+    if coordinate is None or coordinate.dims != (unit,) or coordinate.dtype is None:
+        return (ValidationFailure(("state",), "Choose a state with a typed unit coordinate.", "value_error"),)
+    return _PCA.for_dimensions(axes).model_copy(update={
+        "coordinates": carried_coordinates(source.coordinates, axes) | {
+            "component": _PCA.coordinates["component"],
+            "hidden_unit": coordinate.model_copy(update={"dims": ("hidden_unit",), "label": coordinate.label or "Hidden unit"}),
+        },
+        "singleton_dimensions": tuple(dim for dim in source.singleton_dimensions if dim in axes),
+    })
+
+
+@operation(
+    settings=HiddenStatePCAParameters, label="Hidden-state PCA", numerical=_CPU,
+    variable_refusals={"state": _pca_state_problem},
+)
 def hidden_state_pca(
-    states: Annotated[Dataset, DatasetInputPort(label="States", schema_ids=(RAW_STATES_SCHEMA,), takes="one")],
+    states: Annotated[Dataset, _PCA_INPUT],
     params: HiddenStatePCAParameters,
-) -> Annotated[Dataset, DatasetOutput("pca", _PCA, label="Hidden-state PCA")]:
+) -> Annotated[Dataset, DatasetOutput(
+    "pca", _PCA, label="Hidden-state PCA", carries="states", resolve=_pca_port, resolved_dtypes=frozenset({"hidden_unit"}),
+)]:
     """Fit one basis on a saved rollout and project every retained trial into the same axes."""
-    descriptor = states.descriptor
-    if (field := descriptor.variables.get(params.state)) is None:
-        raise ValueError(f"Evaluate did not retain the state field {params.state!r}.")
-    axes = tuple(axis for axis in _ROLLOUT_AXES if axis in descriptor.dimensions)
-    if field.dims[:-1] != axes or not params.state.startswith("/v1/model/state/") or field.units != "1":
-        raise ValueError("PCA requires a dimensionless vector Model state over recorded trial time.")
+    field = states.descriptor.variables.get(params.state)
+    source = dataset_port(states, selected=(params.state,))
+    port = _pca_port({"states": source}, params)
+    if isinstance(port, tuple):
+        raise OperationParametersInvalid(port)
+    assert field is not None
     unit = field.dims[-1]
     values = jnp.asarray(states.data(params.state))
     fitted = fit_pca_samples(
@@ -92,7 +135,6 @@ def hidden_state_pca(
         centering=params.centering,
         normalization=params.normalization,
     )
-    port = _PCA.for_dimensions(descriptor.dimensions)
     arrays = {
         "basis": fitted.basis,
         "mean": fitted.mean,
@@ -103,11 +145,12 @@ def hidden_state_pca(
     }
     coordinates = {
         name: Variable.from_field(states.data(name), coordinate, coordinate.dims)
-        for name, coordinate in descriptor.coords.items()
-        if all(axis in axes for axis in coordinate.dims)
+        for name, coordinate in port.coordinates.items() if name not in ("component", "hidden_unit")
     }
-    coordinates["component"] = Variable(np.arange(1, params.n_components + 1), ("component",))
-    coordinates["hidden_unit"] = Variable(states.data(unit), ("hidden_unit",))
+    coordinates["component"] = Variable.from_field(
+        np.arange(1, params.n_components + 1), port.coordinates["component"], ("component",),
+    )
+    coordinates["hidden_unit"] = Variable.from_field(states.data(unit), port.coordinates["hidden_unit"], ("hidden_unit",))
     return Dataset.from_arrays(
         {name: Variable.from_field(arrays[name], out, out.dims) for name, out in port.variables.items()},
         coords=coordinates,
@@ -121,55 +164,45 @@ class FixedPointParameters(StrictModel):
     seed: int = Field(default=0, ge=0, lt=2**32, description="Random seed for the Task conditions.")
     max_updates: int = Field(default=1000, ge=1, le=10_000, description="Maximum optimizer updates per condition.")
     loss_tolerance: float = Field(default=1e-6, gt=0, allow_inf_nan=False, description="Maximum mean-square step residual.")
+    held_states: tuple[str, ...] = Field(default=(), description="Model state fields held at their candidate values.")
     merge_tolerance: float = Field(default=0.025, ge=0, allow_inf_nan=False, description="Distance for merging duplicate roots.")
 
 
-@operation(settings=FixedPointParameters, label="Fixed points", numerical=_CPU)
+@operation(settings=FixedPointParameters, label="Fixed points", numerical=JaxOperation(backend="cpu", floating_point_bits=64))
 def fixed_points(
-    model: Annotated[Graph, ModelPort(label="Model")],
-    task: Annotated[TrialExecution, TaskPort(label="Task")],
+    model: Annotated[Graph, ModelPort(label="Model", selectors={"held_states": "model_states"})],
+    task: Annotated[SampledTask[PreparedTrialExecution], TaskPort(label="Task", seed_parameter="seed")],
     params: FixedPointParameters,
-) -> Annotated[Dataset, DatasetOutput("roots", _FIXED_POINTS, label="Fixed points")]:
-    """Find equilibria of the Model's Step state with Task inputs and randomness held at one transition."""
-    if params.transition >= task.task.n_steps:
-        raise ValueError("The fixed-point transition is outside the Task.")
-    trial_ids = task.task.condition_ids or ("0",)
-    key = jax.random.key(params.seed)
-    trials, keys = sample_evaluation_trials(task.task, TaskParameters(), key=key, trial_ids=trial_ids)
-    _, history, evaluated = task.execute_batch(
-        model, trials, keys, capture_state=lambda state, carry: (state, carry or {}),
-    )
-    assert history is not None
-    # State sample k is the state immediately before transition k.
-    states = [jax.tree.map(lambda value: value[index, params.transition], history) for index in range(len(trial_ids))]
-    leaves = jax.tree.leaves_with_path(states[0])
-    if not leaves or any(not jnp.issubdtype(value.dtype, jnp.floating) for _, value in leaves):
-        raise ValueError("Fixed points require a Model with a nonempty floating-point Step state.")
-    labels = np.asarray([f"{keystr(path)}[{index}]" for path, leaf in leaves for index in range(leaf.size)])
-    candidates = jnp.stack([ravel_pytree(state)[0] for state in states])
+) -> Annotated[Dataset, DatasetOutput(
+    "roots", FIXED_POINTS, label="Fixed points", carries="task",
+    member_dimension="condition", model_state_dimension="state_component",
+)]:
+    """Find equilibria of the noiseless Model Step with Task inputs held at one transition."""
+    prepared = task.prepared
+    assert prepared.executable.graph is model
+    graph, samples = equilibrium_samples(prepared, params.transition, task.ids, task.trials, task.keys)
+    authored = prepared.executable.resolved.graph
+    layout, capture, restore, _ = flatten_step_state(graph, authored, samples[0].state, samples[0].carry)
+    candidates = jnp.stack([capture(sample.state, sample.carry) for sample in samples])
     if not candidates.shape[-1]:
-        raise ValueError("Fixed points require a nonempty Model Step state.")
+        raise ValueError("Fixed points require a nonempty floating-point Model Step state.")
+    components = step_state_components(layout)
+    free = state_component_indices(components, params.held_states, excluding=True)
+    if not free:
+        raise ValueError("At least one Model state must be free.")
+    free_coordinates = jnp.asarray(free) if params.held_states else None
     finder = FixedPointFinder(fp_adam_optimizer(), enable_log=False)
     fits = []
-    for index, state in enumerate(states):
-        if any(not bool(evaluated.present[signal][index, params.transition]) for _, signal in task.input_bindings):
-            raise ValueError(f"Task condition {trial_ids[index]!r} has no input at transition {params.transition}.")
-        held = {
-            port: evaluated.inputs[signal][index, params.transition]
-            for port, signal in task.input_bindings
-        }
-        _, unravel = ravel_pytree(state)
-        step_key = derive_key(keys[index], "trial-model")
-
+    for sample in samples:
         def advance(vector):
-            current, carry = unravel(vector)
-            _, after, carry = model.step(held, current, carry, key=step_key, t=params.transition)
-            return ravel_pytree((after, carry))[0]
+            current, recurrent = restore(sample.state, sample.carry, vector)
+            _, after, recurrent = graph.step(sample.inputs, current, recurrent, key=sample.key, t=params.transition)
+            return capture(after, recurrent)
 
         fits.append(finder.find_and_filter(
             advance, candidates, n_batches=params.max_updates,
             loss_tol=jnp.asarray(params.loss_tolerance, dtype=candidates.dtype),
-            unique_tol=params.merge_tolerance, key=step_key,
+            unique_tol=params.merge_tolerance, key=sample.key, free_coordinates=free_coordinates,
         ))
 
     points = jnp.stack([fit.fps for fit in fits])
@@ -184,12 +217,16 @@ def fixed_points(
         "accepted_count": jnp.sum(accepted, axis=-1),
     }
     return Dataset.from_arrays(
-        {name: Variable.from_field(arrays[name], out, out.dims) for name, out in _FIXED_POINTS.variables.items()},
+        {name: Variable.from_field(arrays[name], out, out.dims) for name, out in FIXED_POINTS.variables.items()},
         coords={
-            "condition": Variable(np.asarray(trial_ids), ("condition",)),
-            "candidate": Variable(np.arange(len(states)), ("candidate",)),
-            "state_component": Variable(labels, ("state_component",)),
+            "candidate": Variable.from_field(np.arange(len(samples)), FIXED_POINTS.coordinates["candidate"], ("candidate",)),
+            "state_component": Variable.from_field(
+                np.arange(len(components)), FIXED_POINTS.coordinates["state_component"], ("state_component",),
+            ),
+            STATE_FIELD: Variable.from_field(
+                np.asarray(components, dtype=str), FIXED_POINTS.coordinates[STATE_FIELD], ("state_component",),
+            ),
         },
         attrs={"transition": params.transition, "state_kind": "model_and_delay"},
-        schema_id=_FIXED_POINTS.schema_ids[0],
+        schema_id=FIXED_POINTS.schema_ids[0],
     )

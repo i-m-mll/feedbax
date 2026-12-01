@@ -21,3 +21,17 @@ export const shelfTermsFour = seed('shelf-terms-four', {
     return files;
   },
 });
+
+/** The delayed-reaches project whose Objectives gain a term with a label longer than the scrubber's default inset. */
+export const shelfTermLongLabel = seed('shelf-term-long-label', {
+  bases: () => [canonical('delayed-reaches-files')],
+  files: ([delayed]) => {
+    const files = thaw(delayed!);
+    for (const objective of objectivesOf(files)) {
+      objective.terms = { ...objective.terms,
+        steady: { label: 'stationary hand velocity', measure, measure_type: squared, window: epochs('hold') },
+      };
+    }
+    return files;
+  },
+});

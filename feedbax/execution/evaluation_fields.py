@@ -1,0 +1,218 @@
+"""The fields of a saved Evaluate, declared before its trials run."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from feedbax.compiler.model_anchors import anchored_outputs
+from feedbax.contracts.dataset import FieldDType, FieldDescriptor
+from feedbax.contracts.expression_units import canonical_unit
+from feedbax.contracts.expression_values import Level, ValueType
+from feedbax.contracts.model_attachment import is_trial_binding
+from feedbax.contracts.operation import DatasetPort, with_coordinate_value_labels
+from feedbax.contracts.rollout_dataset import (
+    XY, XY_NAMES, RolloutModelOutput, UpdateAxis, intervention_key, point_field, rollout_coordinates,
+    rollout_leading, rollout_signal_field, task_field, term_field, trial_variable_key, value_dtype,
+)
+from feedbax.contracts.semantic_values import model_state_address, semantic_key
+from feedbax.contracts.task_document import TaskDocument
+from feedbax.execution.trial_places import TrialPlacePlan, bind_trial_places
+from feedbax.execution.trial_resolution import objective_observation_sources
+from feedbax.trial_dataset_coordinates import planned_trial_variable_fields
+
+if TYPE_CHECKING:
+    from numpy.typing import ArrayLike
+    from feedbax.compiler.model_signals import ModelMeasureScope
+    from feedbax.component_registry import ComponentRegistry
+    from feedbax.contracts.model_document import ModelDocument
+    from feedbax.contracts.retained_state import RetainedStateField
+    from feedbax.dataset import Dataset, Variable
+    from feedbax.objectives.document import ObjectiveExecutor
+    from feedbax.tasks.document import TrialSource
+
+
+def rollout_places(
+    objective: ObjectiveExecutor | None, task: TrialSource, model: ModelDocument,
+    components: ComponentRegistry, scope: ModelMeasureScope,
+) -> TrialPlacePlan:
+    return bind_trial_places(objective, task, anchored_outputs(model, components, scope.leaves))
+
+
+@dataclass(frozen=True)
+class EvaluationFields:
+    port: DatasetPort
+    stored_variables: Mapping[str, FieldDescriptor]
+    clock: Mapping[str, FieldDescriptor]
+    source: str
+
+    def variable(self, key: str, values: ArrayLike, leading: tuple[str, ...]) -> Variable:
+        """Place one emitted field on its declared axes, preserving its existing stored metadata."""
+        import numpy as np
+
+        from feedbax.dataset import Variable
+
+        if (field := self.stored_variables.get(key)) is None:
+            raise ValueError(f"Evaluate of {self.source} writes undeclared field {key!r}.")
+        array = np.asarray(values)
+        return Variable.from_field(array.reshape((1,) * len(leading) + array.shape), field, field.dims)
+
+    def verify(self, result: Dataset) -> None:
+        """Reject a writer that emits a different field set, axes, or dtype from its declaration."""
+        descriptor = result.descriptor
+        for declared, saved in ((self.port.variables, descriptor.variables), (self.port.coordinates, descriptor.coords)):
+            if extra := saved.keys() - declared.keys():
+                raise ValueError(f"Evaluate of {self.source} writes undeclared field {min(extra)!r}.")
+            if missing := declared.keys() - saved.keys():
+                raise ValueError(f"Evaluate of {self.source} does not write declared field {min(missing)!r}.")
+            for key, field in declared.items():
+                found = saved[key]
+                if found.dims != field.dims:
+                    raise ValueError(
+                        f"Evaluate of {self.source} field {key!r} uses dimensions {found.dims}, declared {field.dims}."
+                    )
+                if field.dtype is not None and (dtype := result.field_dtype(key)) not in (field.dtype, None):
+                    raise ValueError(f"Evaluate of {self.source} field {key!r} has dtype {dtype}, declared {field.dtype}.")
+
+
+def _axes(key: str, shape: tuple[int, ...], leading: tuple[str, ...]) -> tuple[str, ...]:
+    return (*leading, *(f"{key}:axis{index}" for index in range(len(shape))))
+
+
+def declare_evaluation_fields(
+    task: TrialSource, schema: str, update_axis: UpdateAxis | None, *,
+    documented_task: TaskDocument | None,
+    trials: tuple[str, ...],
+    objective: ObjectiveExecutor | None,
+    places: TrialPlacePlan,
+    scope: ModelMeasureScope,
+    raw_states: bool,
+    model_states: tuple[RetainedStateField, ...] = (),
+    model_outputs: tuple[RolloutModelOutput, ...] = (),
+    signal_labels: Mapping[str, str | None] | None = None,
+    intervention_labels: Mapping[str, str] | None = None,
+    variable_labels: Mapping[str, str] | None = None,
+    objective_labels: Mapping[str, str] | None = None,
+    objective_units: Mapping[str, str | None] | None = None,
+    output_labels: Mapping[str, str] | None = None,
+    value_labels: Mapping[str, Mapping[str, str]] | None = None,
+) -> EvaluationFields:
+    leading = rollout_leading(update_axis)
+    trial = (*leading, "trial")
+    transition = (*trial, "transition")
+    stored = {}
+    variables = {}
+    def member_label(name: str, authored: str | None, kind: str, number: int) -> str:
+        label = authored or name
+        return f"{kind} {number}" if is_trial_binding(label) else label
+
+    signal_names = {
+        signal.id: member_label(signal.name, (signal_labels or {}).get(signal.id), "Task signal", number)
+        for number, signal in enumerate(task.interface.signals, 1)
+    }
+    signal_name_set = set(signal_names.values())
+    task_names = {}
+    for number, variable in enumerate(task.interface.variables, 1):
+        label = member_label(variable.name, (variable_labels or {}).get(variable.id), "Task variable", number)
+        task_names[variable.id] = f"{label} · Variable" if label in signal_name_set else label
+
+    def add(key: str, field: FieldDescriptor, saved: FieldDescriptor | None = None) -> None:
+        variables[key] = field
+        stored[key] = FieldDescriptor(dims=field.dims) if saved is None else saved
+
+    def simple(key: str, dims: tuple[str, ...], dtype: FieldDType, label: str, units: str | None = None) -> None:
+        add(key, FieldDescriptor(dims=dims, dtype=dtype, label=label, units=units))
+
+    def typed(key: str, dims: tuple[str, ...], type_: ValueType, label: str, *, list_count: int | None = None) -> None:
+        shape = type_.shape if list_count is None else (list_count, *type_.shape)
+        simple(key, _axes(key, shape, dims), value_dtype(type_), label, canonical_unit(type_.dimensions))
+
+    for key, label in (("epoch_start", "Epoch start"), ("epoch_end", "Epoch end"), ("epoch_outcome", "Epoch outcome")):
+        simple(key, (*trial, "epoch"), "int", label)
+
+    by_variable = {variable.id: variable for variable in task.interface.variables}
+    for address, name in task.interface.links:
+        variable = by_variable[name]
+        typed(task_field("initial", address), trial, variable.type, f"{task_names[name]} · Initial value",
+              list_count=variable.list_count)
+
+    for signal in task.interface.signals:
+        key, saved = rollout_signal_field(signal.id, signal.type, leading)
+        label = signal_names[signal.id]
+        add(key, saved.model_copy(update={"label": label, "units": canonical_unit(signal.type.dimensions)}),
+            saved.model_copy(update={"dtype": None}))
+        simple(task_field("presence", signal.id), transition, "bool", f"{label} · Present")
+
+    trial_coordinates = planned_trial_variable_fields(
+        task, trial, task=documented_task, trials=trials, labels=task_names,
+    )
+    for variable in task.interface.variables:
+        key = trial_variable_key(variable.id)
+        label = task_names[variable.id]
+        if key not in trial_coordinates:
+            dims = transition if variable.level == Level.STEP else trial
+            typed(key, dims, variable.type, label, list_count=variable.list_count)
+        if variable.level == Level.STEP:
+            simple(task_field("variable_defined", variable.id), transition, "bool", f"{label} · Defined")
+
+    if documented_task is not None:
+        declared_signals = {signal.id for signal in task.interface.signals}
+        for signal in documented_task.signals:
+            if signal.id in declared_signals and (address := intervention_key(signal)) is not None:
+                label = (intervention_labels or {}).get(signal.id, signal_names[signal.id])
+                key = task_field("intervention_window", address)
+                simple(key, _axes(key, signal.type.shape, transition), "bool", f"{label} · Intervention window")
+
+    if objective is not None:
+        simple("objective/total", leading, "float", "Objective total")
+        simple("objective/trial_loss", trial, "float", "Trial loss")
+        for key, trace in objective.recorded_terms(places.observations).items():
+            label = (objective_labels or {}).get(key, "Objective term")
+            unit = (objective_units or {}).get(key)
+            simple(term_field("terms", key), leading, "float", f"{label} · Value", unit)
+            simple(term_field("coverage", key), leading, "int", f"{label} · Covered trials")
+            simple(term_field("steps", key), transition, "bool", f"{label} · Scored step")
+            if trace.samples:
+                simple(term_field("values", key), transition, "float", f"{label} · Step value", unit)
+            if trace.weights:
+                simple(term_field("weights", key), transition, "float", f"{label} · Weight")
+                simple(term_field("weight_defined", key), transition, "bool", f"{label} · Weight defined")
+            simple(term_field("trial_coverage", key), trial, "bool", f"{label} · Trial covered")
+            simple(term_field("trial_values", key), trial, "float", f"{label} · Trial value", unit)
+            for ordinal in range(trace.points):
+                field = FieldDescriptor(dims=(*transition, "xy"), dtype="float", units="m", frame="world",
+                                        label=f"{label} · Observed point {ordinal + 1}")
+                add(point_field(key, ordinal, "values"), field, field.model_copy(update={"dtype": None, "label": None}))
+                simple(point_field(key, ordinal, "defined"), transition, "bool", f"{label} · Point {ordinal + 1} defined")
+        if raw_states:
+            state_addresses = {model_state_address(field.key).to_text() for field in model_states
+                               if field.key.startswith("/v1/model/state/")}
+            for operand, _, origin, _ in objective_observation_sources(objective, scope, model_outputs):
+                key = semantic_key("model", "output", (), origin)
+                if origin not in state_addresses and key not in variables:
+                    typed(key, transition, operand.type, operand.name)
+
+    for state in model_states:
+        descriptor = state.descriptor(trial)
+        add(state.key, descriptor.model_copy(update={"dtype": state.dtype}), descriptor)
+    if not raw_states:
+        for output in model_outputs:
+            descriptor = output.descriptor(leading)
+            label = ".".join(((output_labels or {}).get(output.port, output.port), *map(str, output.path)))
+            add(output.key, descriptor.model_copy(update={"label": label}), descriptor)
+
+    clock = rollout_coordinates(update_axis)
+    coordinates = clock | trial_coordinates | {
+        axis: FieldDescriptor(dims=(axis,), dtype="int", label=f"Component {number}")
+        for state in model_states for number, axis in enumerate(state.axes, 1) if axis != "xy"
+    }
+    coordinates["trial"] = clock["trial"].model_copy(update={"inline_values": trials})
+    names = dict(value_labels or {})
+    if any("xy" in field.dims for field in variables.values()):
+        coordinates["xy"] = XY
+        names["xy"] = XY_NAMES
+    port = DatasetPort(schema_ids=(schema,), variables=variables, coordinates=coordinates,
+                       singleton_dimensions=("condition",))
+    source = documented_task.id if documented_task is not None else type(task).__name__
+    return EvaluationFields(with_coordinate_value_labels(port, names), stored, clock, source)

@@ -2,7 +2,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { LoaderCircle } from "lucide-react";
 import { appTip } from "@window-shell/browser/tooltip";
 import type { RuleChoice } from "@/features/projectWindow/elementSelection";
-import { StudioRegion, StudioRegionBoundary, useRegionPending, type StudioRegionState } from "@/components/activity/StudioRegion";
+import { RegionSkeleton, StudioRegion, StudioRegionBoundary, useRegionPending, type StudioRegionState } from "@/components/activity/StudioRegion";
 import { StudioRunStatus } from "@/components/activity/StudioRunStatus";
 import {
   studioAccessibleName, studioChangeDetail, studioCountOf, studioEnvironmentNotice, studioMentionReason, studioName, studioPlaceName, studioProblemName,
@@ -32,6 +32,7 @@ import { StudioRunTable, type RunSelectionProps } from "./StudioRunTable";
 import { focusRing } from "@/components/ui/styles";
 import { CommandContextMenu, type RunMenu, type StepMenu } from "./CommandContextMenu";
 import type { AxisMenu } from "./PipelineRunMarks";
+import { StudioName } from '@/help/StudioName';
 
 interface StudioRunsProps extends RunSelectionProps {
   plan: PlanView;
@@ -71,7 +72,7 @@ function StudioRunLineage({
       return <li key={`${name}:${step.id}`}>
         <InspectorRow aria-label={studioAccessibleName("select", `${studioName(name)} ${step.label} ${summary}`)}
           onClick={() => onChoose(step.id)}>
-          <span className="text-shell-muted">{studioName(name)}</span>{" · "}{step.label}{" · "}
+          <span className="text-shell-muted"><StudioName id={name} /></span>{" · "}{step.label}{" · "}
           <span className="tabular-nums text-shell-muted">{summary}</span>
         </InspectorRow>
         {single && step.runs.length > 1 && <ul className="ps-4 text-shell-muted">
@@ -127,12 +128,12 @@ function StudioRunPivot({ step, state, onSelectionChange, rows, related, runMenu
     <div className="space-y-2">
       <div className="flex flex-wrap gap-2">
         <label className="flex items-center gap-2">
-          {studioName("rows")}
+          <StudioName id="rows" />
           <Select aria-label={studioName("rows")} value={y.id} onValueChange={setRowId}
             items={step.sweeps.map(({ id, label }) => ({ value: id, label }))} />
         </label>
         <label className="flex items-center gap-2">
-          {studioName("columns")}
+          <StudioName id="columns" />
           <Select aria-label={studioName("columns")} value={x.id} onValueChange={setColumnId}
             items={step.sweeps.filter(({ id }) => id !== y.id).map(({ id, label }) => ({ value: id, label }))} />
         </label>
@@ -367,7 +368,7 @@ export function StudioRuns(props: StudioRunsProps) {
       <StudioRegionBoundary name="runs">
         <StudioRegion
           state={props.region}
-          skeleton={<div className="h-28 motion-safe:animate-pulse rounded-surface bg-shell-divider" />}
+          skeleton={<RegionSkeleton className="h-28" />}
           empty={<div className="h-12 rounded-surface border border-dashed border-shell-divider" />}
         >
           <RunsContent key={props.step.id} {...props} />

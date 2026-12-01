@@ -62,7 +62,7 @@ from feedbax.contracts.artifact_custody import (
     ContentTreeRef,
     ImmutableArtifactBlobProviderSpec,
 )
-from feedbax.contracts.base import ArtifactRef, default_manifest_root
+from feedbax.contracts.base import ArtifactRef, default_manifest_root, diagnostic_detail
 from feedbax.contracts.canonical_json import canonical_json_v1_bytes, canonical_json_v2_bytes
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.persistence._store_metadata import sync_directory, write_store_metadata
@@ -821,21 +821,14 @@ class ImmutableArtifactBlobProvider:
         with self._exclusive_lock():
             return self._ensure_store_id_locked()
 
-    def _ensure_store_id_locked(self) -> str:
+    def read_store_id(self) -> str | None:
+        """Read the persistent identity of an existing Store without creating it."""
         path = self.root / "store.json"
         record = _read_store_document(path)
         if record is None:
             if os.path.lexists(self.root / "refs"):
                 raise ArtifactBlobIntegrityError(f"store identity is missing: {path}")
-            store_id = str(uuid.uuid4())
-            write_store_metadata(
-                self.root,
-                path,
-                _encode_store_document({"id": store_id}),
-                error_factory=ArtifactBlobContainmentError,
-            )
-            return store_id
-
+            return None
         _, document = record
         store_id = document.get("id")
         if len(document) == 1 and isinstance(store_id, str):
@@ -845,6 +838,18 @@ class ImmutableArtifactBlobProvider:
             except ValueError:
                 pass
         raise ArtifactBlobIntegrityError(f"invalid store identity: {path}")
+
+    def _ensure_store_id_locked(self) -> str:
+        if (store_id := self.read_store_id()) is not None:
+            return store_id
+        store_id = str(uuid.uuid4())
+        write_store_metadata(
+            self.root,
+            self.root / "store.json",
+            _encode_store_document({"id": store_id}),
+            error_factory=ArtifactBlobContainmentError,
+        )
+        return store_id
 
     def _ref_path(self, name: str) -> Path:
         parts = name.split("/")
@@ -1894,7 +1899,7 @@ def open_immutable_artifact_blob_provider(
                 "current_version="
                 f"{IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_VERSION!r}, "
                 f"kind={IMMUTABLE_ARTIFACT_BLOB_PROVIDER_KIND!r}, "
-                f"storage_backend={IMMUTABLE_ARTIFACT_BLOB_STORAGE_BACKEND!r}: {exc}"
+                f"storage_backend={IMMUTABLE_ARTIFACT_BLOB_STORAGE_BACKEND!r}: {diagnostic_detail(exc)}"
             ) from exc
     else:
         raise ArtifactBlobReferenceError(

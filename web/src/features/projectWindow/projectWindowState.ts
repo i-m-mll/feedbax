@@ -1,12 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { shellHost } from '@window-shell/browser/titlebar';
-import type { RunAddress } from '@/features/pipeline/planView';
-import { trialClockOf, type TrialClock } from '@/components/timeline/trialClock';
 import { leaveJobStream } from '@/jobs/studioJobStream';
+import { parseContract, projectWindowViews, type SlotPin, type WindowArrangement } from '@/generated/studioContracts';
 
-export const projectWindowViews = [
-  'runs', 'model', 'task', 'objective', 'training', 'scene', 'results', 'analysis', 'figures', 'document',
-] as const;
+export { projectWindowViews, type SlotPin };
 
 export type ProjectWindowView = typeof projectWindowViews[number];
 export type ProjectWindowSlot = 'primary' | 'secondary';
@@ -20,40 +17,8 @@ export interface ViewOffer {
 
 export const noViews: ViewOffer = { available: [], absent: {} };
 
-/** A pinned slot's step, which it keeps while another is selected, and the run of it the slot shows. */
-export interface SlotPin {
-  readonly stepId: string;
-  readonly runId?: string;
-}
-
-export interface ProjectWindowState {
-  mode: ProjectWindowMode;
-  primaryView: ProjectWindowView;
-  secondaryView: ProjectWindowView | null;
-  focusedSlot: ProjectWindowSlot;
-  mapDrawerOpen: boolean;
-  detailsDrawerOpen: boolean;
-  inspectorOpen: boolean;
-  mapHeight: number;
-  mapDrawerWidth: number;
-  detailsDrawerWidth: number;
-  inspectorWidth: number;
-  secondaryWidth: number;
-  modelPaths?: Partial<Record<ProjectWindowSlot, { document: string; path: string[] }>>;
-  sections?: Partial<Record<ProjectWindowSection, boolean>>;
-  /** The share of its drawer's height each section keeps once a boundary in that drawer has been dragged. */
-  sectionShares?: Partial<Record<ProjectWindowSection, number>>;
-  /** The pinned slots of a split. */
-  pins?: Partial<Record<ProjectWindowSlot, SlotPin>>;
-  /** The selected step, which the window opens on when no run is in focus. */
-  stepId?: string;
-  /** The run in focus, which the Results show. */
-  focus?: RunAddress;
-  /** The clock's picked trial, the seed and count it samples with, and whether its shelf is open. */
-  clock?: TrialClock;
-  /** Present when the Scene's axes are hidden; they are drawn by default. */
-  sceneAxes?: false;
-}
+/** A window's arrangement, and the slot in focus, which the window does not keep. */
+export type ProjectWindowState = WindowArrangement & { focusedSlot: ProjectWindowSlot };
 
 /** A drawer section, named by its view. */
 export type ProjectWindowSection = `${ProjectWindowView}.${string}`;
@@ -139,74 +104,14 @@ export function projectWindowSlotView(
   return availableViews.includes(preferred) ? preferred : availableViews[0] ?? null;
 }
 
-function isView(value: unknown): value is ProjectWindowView {
-  return typeof value === 'string' && projectWindowViews.some((view) => view === value);
+function windowArrangement(saved: unknown): ProjectWindowState {
+  return saved === null
+    ? { ...defaultProjectWindowState }
+    : { ...parseContract('WindowArrangement', saved), focusedSlot: 'primary' };
 }
 
-function windowArrangement(value: unknown): ProjectWindowState {
-  if (!value || typeof value !== 'object') return { ...defaultProjectWindowState };
-  const prefs = value as Partial<ProjectWindowState>;
-  const secondaryView = isView(prefs.secondaryView) ? prefs.secondaryView : null;
-  function preferredSize(key: 'mapDrawerWidth' | 'detailsDrawerWidth' | 'inspectorWidth' | 'secondaryWidth' | 'mapHeight') {
-    const size = prefs[key];
-    return typeof size === 'number' && Number.isFinite(size) && size > 0
-      ? size
-      : defaultProjectWindowState[key];
-  }
-  function drawer(key: 'mapDrawerOpen' | 'detailsDrawerOpen' | 'inspectorOpen') {
-    return typeof prefs[key] === 'boolean' ? prefs[key] : defaultProjectWindowState[key];
-  }
-  const modelPaths: NonNullable<ProjectWindowState['modelPaths']> = {};
-  for (const slot of ['primary', 'secondary'] as const) {
-    const entry = prefs.modelPaths?.[slot];
-    if (entry && typeof entry.document === 'string' && Array.isArray(entry.path) &&
-        entry.path.every((id) => typeof id === 'string')) modelPaths[slot] = entry;
-  }
-  const sections: NonNullable<ProjectWindowState['sections']> = {};
-  for (const [key, open] of Object.entries(prefs.sections ?? {})) {
-    if (typeof open === 'boolean' && isView(key.split('.')[0])) sections[key as ProjectWindowSection] = open;
-  }
-  const sectionShares: NonNullable<ProjectWindowState['sectionShares']> = {};
-  for (const [key, share] of Object.entries(prefs.sectionShares ?? {})) {
-    if (typeof share === 'number' && share > 0 && share <= 1 && isView(key.split('.')[0])) sectionShares[key as ProjectWindowSection] = share;
-  }
-  const pins: NonNullable<ProjectWindowState['pins']> = {};
-  for (const slot of secondaryView ? ['primary', 'secondary'] as const : []) {
-    const pin = prefs.pins?.[slot];
-    if (pin && typeof pin.stepId === 'string') {
-      pins[slot] = { stepId: pin.stepId, ...typeof pin.runId === 'string' && { runId: pin.runId } };
-    }
-  }
-  const focus = prefs.focus && typeof prefs.focus.stepId === 'string' && typeof prefs.focus.runId === 'string'
-    ? { stepId: prefs.focus.stepId, runId: prefs.focus.runId } : undefined;
-  const clock = trialClockOf(prefs.clock);
-  return {
-    mode: prefs.mode === 'map' || prefs.mode === 'details' ? prefs.mode : 'both',
-    primaryView: isView(prefs.primaryView) ? prefs.primaryView : defaultProjectWindowState.primaryView,
-    secondaryView,
-    focusedSlot: 'primary',
-    mapDrawerOpen: drawer('mapDrawerOpen'),
-    detailsDrawerOpen: drawer('detailsDrawerOpen'),
-    inspectorOpen: drawer('inspectorOpen'),
-    mapHeight: preferredSize('mapHeight'),
-    mapDrawerWidth: preferredSize('mapDrawerWidth'),
-    detailsDrawerWidth: preferredSize('detailsDrawerWidth'),
-    inspectorWidth: preferredSize('inspectorWidth'),
-    secondaryWidth: preferredSize('secondaryWidth'),
-    modelPaths,
-    sections,
-    ...(Object.keys(sectionShares).length && { sectionShares }),
-    pins,
-    ...(typeof prefs.stepId === 'string' && { stepId: prefs.stepId }),
-    ...(focus && { focus }),
-    ...(clock && { clock }),
-    ...(prefs.sceneAxes === false && { sceneAxes: false }),
-  };
-}
-
-function arrangementPayload(state: ProjectWindowState) {
-  const { focusedSlot: _focusedSlot, ...payload } = windowArrangement(state);
-  return JSON.stringify(payload);
+function arrangementPayload({ focusedSlot: _focusedSlot, ...arrangement }: ProjectWindowState) {
+  return JSON.stringify(parseContract('WindowArrangement', arrangement));
 }
 
 /** Where a window's arrangement is kept: the native shell's preferences, or this browser's storage. */

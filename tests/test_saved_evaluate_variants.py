@@ -264,7 +264,7 @@ def test_timed_intervention_uses_the_exact_trained_checkpoint(host, tmp_path):
                for row in settled[1:])
     velocities = {}
     for name, item in zip(names[1:], started[1:], strict=True):
-        result = jobs.read_evaluation_result(project=reviewed.project_id, store=reviewed.store_path, job_id=item.job_id)
+        result = jobs.read_evaluation_result(store=reviewed.store_path, job_id=item.job_id)
         with result.open_states() as states:
             velocities[name] = states.data("/v1/model/state/plant/effector~1velocity")[0, 0, 0]
             if name in addresses:
@@ -339,7 +339,7 @@ def test_saved_task_field_preserves_each_selected_train_task(host, tmp_path, mon
         ).spec.trial_documents.task
         x, y = (arg.value for arg in next(item for item in inherited.variables if item.id == "target").value.args)
         assert x == 0.1
-        result = jobs.read_evaluation_result(project=plan.project_id, store=plan.store_path, job_id=item.job_id)
+        result = jobs.read_evaluation_result(store=plan.store_path, job_id=item.job_id)
         with result.open_states() as states:
             actual = states.data("/v1/task/output/target_pos")
             np.testing.assert_allclose(actual[..., 0], 0.4)
@@ -413,8 +413,7 @@ def test_saved_task_replacement_and_scale_use_one_exact_trained_checkpoint(host,
 
     trained = settled(train.job_id)
     assert trained["state"] == "succeeded", trained["outcome"]
-    completion = trained["outcome"]["completion"]
-    checkpoint = PublishedTrainingCheckpoint.model_validate(completion["checkpoint"])
+    checkpoint = PublishedTrainingCheckpoint.model_validate(trained["checkpoint"])
     position = "/v1/model/state/plant/effector~1position"
     velocity = "/v1/model/state/plant/effector~1velocity"
     carry = "/v1/model/carry/wrapper/controller/carry/carry"
@@ -433,7 +432,7 @@ def test_saved_task_replacement_and_scale_use_one_exact_trained_checkpoint(host,
             assert "receipt" not in row["outcome"]
             continue
         assert row["state"] == "succeeded", row["outcome"]
-        result = jobs.read_evaluation_result(project=reviewed.project_id, store=reviewed.store_path, job_id=item.job_id)
+        result = jobs.read_evaluation_result(store=reviewed.store_path, job_id=item.job_id)
         results[name] = result
         assert result._manifest().provenance.parents[0].id == checkpoint.pointer.transaction_id
         with result.open_states() as states:

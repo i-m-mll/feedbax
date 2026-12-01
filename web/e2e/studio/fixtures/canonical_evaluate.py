@@ -26,6 +26,8 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from feedbax.contracts.project_sweep import model_field_path
 from tests.test_document_train_pair import authored_documents, document_project
+from tests.test_linearize import _port
+from tests.test_managed_dynamics_operations import _dynamics_project
 from tests.support.browser_seed_actions import FileSeed, HomeSeed, NonSeed, print_action
 
 
@@ -107,6 +109,38 @@ def seed_stated_objectives(home: str, project_id: str):
     return _seed(home, project_id, raw)
 
 
+def seed_analyze_objective(home: str, project_id: str):
+    """The point-mass project with two Analyze steps whose linearization reads the Objective: `Trained` reads the
+    Train's Model, and `Initial` reads the Model document, whose only Problem is that nothing states its Objective."""
+    raw = _dynamics_project()
+    documents = raw["steps"]["train"]["base"]["inline"]["trial_documents"]
+    objective = raw["documents"][documents["objective"]["document"]]
+    objective["label"] = "Objective"
+    raw["documents"]["score"] = deepcopy(objective) | {"label": "Score"}
+    analysis = raw["documents"]["dynamics-analysis"]["payload"]
+    analysis.pop("views")
+    analysis["inputs"].pop("states")
+    analysis["operations"] = {"scored": {
+        "label": "Scored",
+        "operation": "feedbax.linearize",
+        "inputs": {"model": {"input": "model"}, "task": {"input": "task"}},
+        "params": {
+            "inputs": [_port("plant", "force", "input").model_dump(mode="json")],
+            "outputs": ["objective"],
+        },
+    }}
+    del raw["steps"]["rollout"]
+    analyze = raw["steps"].pop("analyze")
+    for name, label, model in (
+        ("trained", "Trained", {"step": "train", "checkpoint": "last"}),
+        ("initial", "Initial", {"kind": "initial_model", "source": documents["model"]}),
+    ):
+        raw["steps"][name] = analyze | {
+            "label": label, "inputs": {"model": model, "task": analyze["inputs"]["task"]},
+        }
+    return _seed(home, project_id, raw)
+
+
 def seed_eight_trials(home: str, project_id: str):
     """The evaluation project with a task of eight validation trials, which the baseline records every one of."""
     raw = _evaluation_project()
@@ -172,6 +206,24 @@ def seed_mean_conditions(home: str, project_id: str):
 
 def seed_mean_figure(home: str, project_id: str):
     """The two-condition project with an Analyze of the baseline that draws Speed by trial."""
+    return _seed(home, project_id, _mean_figure_project())
+
+
+def seed_selected_figure(home: str, project_id: str):
+    """The Speed by trial Analyze reading the first four trials of the baseline through a Select."""
+    raw = _mean_figure_project()
+    analysis = raw["documents"]["analysis"]["payload"]
+    analysis["operations"] = {"select": {
+        "label": "Select",
+        "operation": "feedbax.select",
+        "params": {"dimension": "trial", "selection": {"kind": "position", "to": 4}},
+        "inputs": {"dataset": {"input": "states"}},
+    }} | analysis["operations"]
+    analysis["operations"]["speed"]["inputs"] = {"states": {"element": "select", "product": "dataset"}}
+    return _seed(home, project_id, raw)
+
+
+def _mean_figure_project():
     raw = _mean_conditions_project()
     raw["documents"]["analysis"] = {"schema": ANALYSIS_SCHEMA, "label": "Analysis", "payload": {
         "inputs": {"states": {"kind": "dataset"}},
@@ -191,6 +243,40 @@ def seed_mean_figure(home: str, project_id: str):
         "kind": "analyze", "label": "Analyze", "base": {"document": "analysis"},
         "inputs": {"states": {"step": "baseline"}},
     }
+    return raw
+
+
+def seed_member_figure(home: str, project_id: str):
+    """An Analyze that stacks two Evaluates, labelled apart from their keys, and draws their positions in one layer."""
+    raw = _mean_conditions_project()
+    raw["steps"] = {
+        "train": raw["steps"]["train"],
+        "first": _evaluation_step("Quiet room"),
+        "second": _evaluation_step("Loud room"),
+        "analyze": {
+            "kind": "analyze", "label": "Analyze", "base": {"document": "analysis"},
+            "inputs": {"states": [{"step": "first"}, {"step": "second"}]},
+        },
+    }
+    raw["documents"]["analysis"] = {"schema": ANALYSIS_SCHEMA, "label": "Analysis", "payload": {
+        "inputs": {"states": {"kind": "dataset"}},
+        "views": {"positions": {
+            "label": "Positions",
+            "inputs": {"trials": {"input": "states"}},
+            "figure": {
+                "data": ["trials"],
+                "layout": {"hand": {"row": 1, "col": 1}},
+                "layers": {"line": {
+                    "role": "trials", "panel": "hand", "mark": "line",
+                    "group": ["member", "trial"], "select": {"checkpoint": {"index": 0}},
+                    "encode": {"x": "state_time", "y": {
+                        "variable": "/v1/model/state/plant/effector~1position", "select": {"xy": "x"},
+                    }},
+                    "style": {"label": "Position"},
+                }},
+            },
+        }},
+    }}
     return _seed(home, project_id, raw)
 
 
@@ -331,15 +417,17 @@ def seed_series_variants(home: str):
 
 
 def train_measures(home: str, project: str, metric: str, *attempts: str):
-    host = HostClient(AppPaths.resolve(instance_root=Path(home)).host, interpreter=None)
+    paths = AppPaths.resolve(instance_root=Path(home))
+    host = HostClient(paths.host, interpreter=None)
+    store = ProjectFolderService(paths.web / "projects").read_plan(project, revision=None).store_path
     jobs = {job["id"]: job for job in host.jobs_snapshot(project=project, start_host=False)["jobs"]}
     values = {}
     for attempt in attempts:
         completion = jobs[attempt]["outcome"]["completion"]
-        verify_bound_training_completion(completion)
+        verify_bound_training_completion(store, completion)
         manifest = load_manifest(canonical_manifest_path(
             "TrainingRunManifest", completion["receipt"]["manifest_id"],
-            root=Path(completion["manifest_root"]),
+            root=store,
         ))
         values[attempt] = manifest.summary_metrics[metric]
     return values
@@ -366,7 +454,7 @@ def observe(home: str, project: str, revision: str, trial_index: str):
         if row.result is None:
             continue
         result = jobs.read_evaluation_result(
-            project=project, store=view.settled.store_path, job_id=row.result.job_id,
+            store=view.settled.store_path, job_id=row.result.job_id,
         )
         assert result.receipt == row.result.receipt
         assert result.size_bytes == row.result.size_bytes
@@ -422,6 +510,7 @@ def observe(home: str, project: str, revision: str, trial_index: str):
 
 ACTIONS = {
     "seed": HomeSeed(seed),
+    "seed-analyze-objective": HomeSeed(seed_analyze_objective),
     "seed-eight-trials": HomeSeed(seed_eight_trials),
     "seed-stated-objectives": HomeSeed(seed_stated_objectives),
     "seed-own-trials": HomeSeed(seed_own_trials),
@@ -429,6 +518,8 @@ ACTIONS = {
     "seed-two-replicates": HomeSeed(seed_two_replicates),
     "seed-mean-conditions": HomeSeed(seed_mean_conditions),
     "seed-mean-figure": HomeSeed(seed_mean_figure),
+    "seed-selected-figure": HomeSeed(seed_selected_figure),
+    "seed-member-figure": HomeSeed(seed_member_figure),
     "seed-step-rename": HomeSeed(seed_step_rename),
     "observe": NonSeed(observe, "reads evaluated trial results from the Host"),
     "walkthrough-files": FileSeed(walkthrough_files, cases=((), ("2",))),

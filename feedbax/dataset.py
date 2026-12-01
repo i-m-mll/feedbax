@@ -10,7 +10,9 @@ import jax
 import numpy as np
 from pydantic import JsonValue
 
-from feedbax.contracts.dataset import DatasetDescriptor, FieldDescriptor, TrialFigureTime
+from feedbax.contracts.expression_values import SignalSpace
+from feedbax.contracts.dataset import DatasetDescriptor, FieldDType, FieldDescriptor, TrialFigureTime
+from feedbax.contracts.operation import carried_coordinates
 
 
 type Array = jax.Array | np.ndarray
@@ -27,17 +29,19 @@ class Variable:
 
     data: Array
     dims: Dimensions
+    dtype: FieldDType | None = field(default=None, kw_only=True)
     units: str | None = field(default=None, kw_only=True)
     quantity: str | None = field(default=None, kw_only=True)
     label: str | None = field(default=None, kw_only=True)
     frame: str | None = field(default=None, kw_only=True)
+    space: SignalSpace | None = field(default=None, kw_only=True)
     trial_time: TrialFigureTime | None = field(default=None, kw_only=True)
 
     @classmethod
     def from_field(cls, data: Array, field: FieldDescriptor, dims: Dimensions) -> Variable:
         return cls(
-            data, dims, units=field.units, quantity=field.quantity, label=field.label, frame=field.frame,
-            trial_time=field.trial_time,
+            data, dims, dtype=field.dtype, units=field.units, quantity=field.quantity, label=field.label, frame=field.frame,
+            space=field.space, trial_time=field.trial_time,
         )
 
 
@@ -58,6 +62,17 @@ class Projection:
 
 def _is_numeric(data: Array) -> bool:
     return jax.dtypes.issubdtype(data.dtype, np.number) or data.dtype == np.dtype(np.bool_)
+
+
+def semantic_dtype(dtype: np.dtype) -> FieldDType:
+    """Translate the concrete dtype of an array or a compiled state leaf."""
+    for concrete, semantic in (
+        (np.floating, "float"), (np.integer, "int"), (np.bool_, "bool"), (np.complexfloating, "complex"),
+        (np.str_, "text"),
+    ):
+        if jax.dtypes.issubdtype(dtype, concrete):
+            return semantic
+    raise ValueError(f"Unsupported dataset dtype {dtype}.")
 
 
 def _selected_shape(shape: tuple[int, ...], index: Index) -> tuple[int, ...]:
@@ -140,10 +155,12 @@ class Dataset:
                 raise ValueError(f"field {name!r} has unsupported dtype {data.dtype}")
             descriptions[name] = FieldDescriptor(
                 dims=variable.dims,
+                dtype=variable.dtype,
                 units=variable.units,
                 quantity=variable.quantity,
                 label=variable.label,
                 frame=variable.frame,
+                space=variable.space,
                 trial_time=variable.trial_time,
                 inline_values=inline_values,
             )
@@ -176,6 +193,45 @@ class Dataset:
     def descriptor(self) -> DatasetDescriptor:
         """Return a metadata snapshot for inspection or serialization."""
         return self._descriptor.model_copy(deep=True)
+
+    def field_dtype(self, name: str) -> FieldDType | None:
+        """The semantic type of the stored values, without consulting their declared type."""
+        field = self._descriptor.field(name)
+        if field.inline_values is not None:
+            types = {type(value) for value in field.inline_values if value is not None}
+            if types == {str}:
+                return "text"
+            if types == {bool}:
+                return "bool"
+            if types <= {int, float}:
+                return "float" if float in types else "int" if types else None
+            raise ValueError(f"Dataset field {name!r} has no single scalar dtype.")
+        index = tuple(0 if size else slice(None) for size in self._descriptor.shape(name))
+        try:
+            return semantic_dtype(self.data(name, index).dtype)
+        except ValueError as error:
+            raise ValueError(f"Dataset field {name!r} has an unsupported dtype.") from error
+
+    def inherit_coordinates(self, source: Dataset, *, attrs: Mapping[str, JsonValue] | None = None) -> Dataset:
+        """Bind surviving coordinates lazily, giving local fields precedence."""
+        output = self._descriptor
+        inherited = carried_coordinates(source._descriptor.coords, output.dimensions)
+        inherited = {name: field for name, field in inherited.items()
+                     if name not in output.coords and name not in output.variables}
+        if not inherited and not attrs:
+            return self
+        for name in inherited:
+            if source._descriptor.shape(name) != tuple(output.dimensions[dim] for dim in inherited[name].dims):
+                raise ValueError(f"Carried coordinate {name!r} differs in size from the operation result")
+        descriptor = output.model_copy(update={
+            "coords": output.coords | inherited,
+            "attrs": output.attrs | dict(attrs or {}),
+        })
+        return Dataset.bind(
+            descriptor,
+            tensor_shapes={name: descriptor.shape(name) for name in descriptor.tensor_names},
+            load_tensor=lambda name, index: (source if name in inherited else self).data(name, index),
+        )
 
     def data(self, name: str, index: Index = ()) -> Array:
         """Read a field or a leading slice, forwarding the selection to its loader."""

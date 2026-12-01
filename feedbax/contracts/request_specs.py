@@ -11,6 +11,7 @@ from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.report_document import ReportDocument
 from feedbax.contracts.request_refs import Name
 from feedbax.contracts.request_identity_guard import IdentityUntaggedFamily
+from feedbax.contracts.studio_figure import FigureNames
 from feedbax.contracts.table_document import TableDocument
 from feedbax.contracts.training import TrialDocuments as TrialDocuments
 from feedbax.plugins.declarations import validate_declaration_key
@@ -120,8 +121,13 @@ class AnalysisRequestSpec(RequestSpec):
 class RenderRequestSpec(RequestSpec):
     document: Annotated[FigureDocument | TableDocument, IdentityUntaggedFamily(FigureDocument)]
     names: dict[Name, dict[Name, str]] = Field(default_factory=dict)
-    """The printed name of each value ID of the step-valued labels the figure splits or selects by."""
+    """Names of step-valued labels that the view uses during evaluation."""
+
+
+type ReportPrintedNames = dict[Name, dict[Name, FigureNames]]
 
 
 class ReportRequestSpec(RequestSpec):
     document: ReportDocument
+    printed_names: ReportPrintedNames = Field(default_factory=dict, exclude_if=lambda names: not names)
+    """Printed headings and member names by Report input role and view dataset role."""

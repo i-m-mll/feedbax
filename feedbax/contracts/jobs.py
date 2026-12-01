@@ -587,6 +587,7 @@ class StudioProjectWindowMap(StrictModel):
 
 class StudioSavedTrainRuns(StrictModel):
     revision: str
+    host_answered: bool
     rows: list[StudioSavedTrainRow]
     window_map: StudioProjectWindowMap | None = None
     review: list[StudioPlanReviewEntry] | None = None
@@ -789,8 +790,34 @@ type TrainMetricValue = int | FiniteFloat | None | list[TrainMetricValue]
 MAX_TRAIN_METRIC_INTERVALS = 1024
 
 
+class StudioTrainMetricReduction(StrictModel):
+    count: int = Field(gt=0)
+    mean: FiniteFloat
+    min: FiniteFloat
+    max: FiniteFloat
+    last: FiniteFloat
+
+
+class StudioTrainMetricReading(StrictModel):
+    """One labelled metric over one interval of a Train's progress: a scalar's reduction, or a vector's per element in
+    row-major order; none where no value was finite."""
+
+    path: list[str] = Field(min_length=1)
+    label: str
+    reduction: StudioTrainMetricReduction | list[StudioTrainMetricReduction | None] | None
+
+
+class StudioTrainMetricInterval(StrictModel):
+    """The ``metric_interval`` of a Train's progress event: its declared metrics in the order Studio shows them."""
+
+    start_exclusive: int = Field(ge=0)
+    end_inclusive: int = Field(gt=0)
+    series: list[StudioTrainMetricReading]
+
+
 class StudioTrainMetricSeries(StrictModel):
     path: list[str] = Field(min_length=1)
+    label: str
     mean: list[TrainMetricValue]
     min: list[TrainMetricValue]
     max: list[TrainMetricValue]
@@ -798,7 +825,8 @@ class StudioTrainMetricSeries(StrictModel):
 
 
 class StudioTrainMetricHistory(StrictModel):
-    """Checkpoint-bounded intervals of a successful Train attempt's retained metrics."""
+    """Checkpoint-bounded intervals of a successful Train attempt's retained metrics, its declared metrics in the
+    order Studio shows them."""
 
     job_id: str
     start_exclusive: int = Field(ge=0)

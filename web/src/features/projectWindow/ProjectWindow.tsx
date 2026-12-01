@@ -8,7 +8,9 @@ import {
   createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState,
   type CSSProperties, type Dispatch, type ReactNode, type SetStateAction,
 } from 'react';
-import { appTip, installTooltips } from '@window-shell/browser/tooltip';
+import { appTip } from '@window-shell/browser/tooltip';
+import { HelpEditor } from '@/help/HelpEditor';
+import { helpEditing, installStudioTooltips, setHelpEditing, useStudioHelp } from '@/help/studioHelp';
 import { installShortcuts } from '@window-shell/browser/commands';
 import { shellHost } from '@window-shell/browser/titlebar';
 import { CommandPalette } from '@window-shell/react/palette';
@@ -22,6 +24,7 @@ import { SegmentedControl } from '@/components/ui/SegmentedControl';
 import { StudioRegion, StudioRegionBoundary } from '@/components/activity/StudioRegion';
 import { studioName, studioReasonedName } from '@/components/activity/studioVocabulary';
 import { FieldGroups } from '@/components/values/fieldGroups';
+import { TimeUnitContext, type TimeUnit } from '@/components/timeline/timeText';
 import { useElementSize } from '@/hooks/useElementSize';
 import {
   compactMapHeight, fitProjectWindow, projectRailWidth, type PreferredWindowSize, type ProjectWindowSizePreview,
@@ -43,6 +46,7 @@ import { nativeOwnsShortcut, useStudioNativeMenu } from './studioNativeMenu';
 import { useStudioTitleBar } from './studioTitleBar';
 import { appearanceCommands } from '@/appearance/appearanceCommands';
 import './projectWindow.css';
+import { StudioName, studioLabel, studioTip } from '@/help/StudioName';
 
 export interface ProjectWindowViewRegion {
   body: ReactNode;
@@ -191,7 +195,7 @@ export function ProjectWindow({
   const pointerTransition = useRef<{ slot: ProjectWindowSlot }>(undefined);
   const handledFocusRequest = useRef(focusRequest);
   const moveFocus = (region: WindowRegion) => setRequestedFocus({ region });
-  useLayoutEffect(() => installTooltips(), []);
+  useLayoutEffect(() => installStudioTooltips(), []);
 
   const offers = {
     primary: pins?.primary?.pinned?.views ?? views,
@@ -380,6 +384,7 @@ export function ProjectWindow({
     setPaletteScope((open) => open ? null : scope);
   });
   const settings = bindStudioCommand('settings', toggleSettings);
+  const editHelp = useStudioHelp().editable ? bindStudioCommand('editHelp', () => setHelpEditing(!helpEditing())) : undefined;
   /** In a browser the start page is the project list; the desktop app opens projects from its own start window. */
   const projects = projectName && shellHost() !== 'native'
     ? bindStudioCommand('projects', () => window.location.assign(window.location.pathname)) : undefined;
@@ -393,7 +398,7 @@ export function ProjectWindow({
     back, forward, ...tabCommands,
     bindStudioCommand('nextRegion', () => cycleRegion(1)),
     bindStudioCommand('previousRegion', () => cycleRegion(-1)),
-    settings, ...projects ? [projects] : [], ...appearanceCommands(),
+    settings, ...projects ? [projects] : [], ...editHelp ? [editHelp] : [], ...appearanceCommands(),
   ];
   const shortcutCommands = useRef({ palette, paletteCommands, paletteScope });
   shortcutCommands.current = { palette, paletteCommands, paletteScope };
@@ -406,10 +411,12 @@ export function ProjectWindow({
   useLayoutEffect(() => installShortcuts<StudioCommand>(window, {
     commands() {
       const { palette, paletteCommands } = shortcutCommands.current;
-      const all = [palette, ...paletteCommands];
-      if (!document.activeElement?.closest('[data-studio-activity-panel]')) return all;
-      // The activity panel keeps the keys of selection commands from the page, and runs none of them.
-      return all.map((command) => command.selectionScoped ? { ...command, enabled: false, reason: undefined } : command);
+      // A key is a gesture: it is held like any other while the workspace settles, and runs then if its command
+      // applies, so every key is handed on whether or not its command applies now. The activity panel keeps the keys
+      // of selection commands from the page, and runs none of them.
+      const activity = !!document.activeElement?.closest('[data-studio-activity-panel]');
+      return [palette, ...paletteCommands].map((command) => activity && command.selectionScoped
+        ? { ...command, enabled: false, reason: undefined } : { ...command, enabled: true, reason: undefined });
     },
     applies(command, event) {
       if (command.id === 'addComponent' && !(event.target instanceof Element &&
@@ -446,7 +453,9 @@ export function ProjectWindow({
     </div>
   );
 
+  const timeUnit: TimeUnit = state.timeUnit ?? 'second';
   return (
+    <TimeUnitContext.Provider value={timeUnit}>
     <div ref={root} className="shell-frame studio-project-window" style={frameStyle}
       onFocusCapture={(event) => {
         if (!event.target.closest('dialog, [role="dialog"]')) {
@@ -486,6 +495,7 @@ export function ProjectWindow({
             close={() => setPaletteScope(null)} label={studioName('commandPalette')} placeholder={studioName('findCommand')}
             empty={studioName('noCommands')} tip={commandTipName} />}
           {overlay}
+          <HelpEditor />
         </div>
       </header>
       <main ref={panel} className="shell-frame__content studio-window-panel" style={{ gridTemplateRows: panelRows }}>
@@ -574,8 +584,8 @@ export function ProjectWindow({
               <div key={slot} className="studio-window-slot" data-slot={slot} style={{ width: slotWidth(slot) }}>
                 {isFolded && (
                   <Button variant="ghost" className="studio-window-slot__strip" aria-label={studioName(view)}
-                    onClick={() => { focusSlot(slot); moveFocus(slot); }} {...appTip(studioName(view), 'right')}>
-                    {studioName(view)}
+                    onClick={() => { focusSlot(slot); moveFocus(slot); }} {...studioTip(view, 'right')}>
+                    <StudioName id={view} />
                   </Button>
                 )}
                 <section id={ids[slot]} role="tabpanel" aria-labelledby={tabId(view)} data-studio-focus-region={slot} className="studio-window-slot__view" tabIndex={0}
@@ -633,7 +643,7 @@ export function ProjectWindow({
               event.preventDefault();
               closeSettings();
             }}>
-            <h2 className="sr-only">{studioName('settings')}</h2>
+            <h2 className="sr-only"><StudioName id="settings" /></h2>
             <StudioSettings project={projectSettings} />
           </section>
         )}
@@ -647,6 +657,12 @@ export function ProjectWindow({
             <WindowButton command={drawer} pressed={detailsDrawerVisible} controls={ids.detailsDrawer} />
           </div>
           <div className="studio-window-bottom__clock">{clock}</div>
+          <div className="studio-window-bottom__unit">
+            <SegmentedControl<TimeUnit> aria-label={studioName('timeUnit')} value={timeUnit}
+              items={[{ value: 'second', ...studioLabel('time') }, { value: 'steps', ...studioLabel('timeSteps') }]}
+              onValueChange={(unit) => onStateChange(({ timeUnit: _unit, ...current }) =>
+                unit === 'steps' ? { ...current, timeUnit: 'steps' } : current)} />
+          </div>
           <div className="studio-window-bottom__notice">
             <StudioConnectionStatus />
             {failure}
@@ -659,6 +675,7 @@ export function ProjectWindow({
         </StudioRegionBoundary>
       </footer>
     </div>
+    </TimeUnitContext.Provider>
   );
 }
 

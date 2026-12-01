@@ -14,14 +14,17 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from feedbax.host.operation_runtime import run_operation
-from feedbax.analysis.table_document import render_table
+from feedbax.analysis.operation_inputs import OperationParametersInvalid
+from feedbax.analysis.table_document import evaluate_table
 from feedbax.contracts.artifact_custody import ContentRootRecord
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetProductRef
+from feedbax.contracts.dataset_readers import DatasetInputNames, DatasetReader, OmittedDatasetField, OperationReads
 from feedbax.contracts.effective_success import Bindings, BoundMember, Product, Products, success_content_ref
-from feedbax.contracts.figure_document import PLOTLY_MEDIA_TYPE, FigureDocument
+from feedbax.contracts.figure_document import PLOTLY_MEDIA_TYPE, FigureBindingError, FigureDocument
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE
-from feedbax.contracts.operation import DatasetPort
+from feedbax.contracts.operation import DatasetInputPort
+from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_identity import DecodedRequest
 from feedbax.contracts.model_input import read_document_input
 from feedbax.contracts.request_refs import ContentRef
@@ -33,6 +36,7 @@ from feedbax.contracts.request_specs import (
 )
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.studio_figure import FigureRun, FigureTaskNames
+from feedbax.contracts.studio_place import path_parts
 from feedbax.contracts.trial_clock import TrialMeanOptions, TrialMeanSelection
 from feedbax.contracts.table_document import TABLE_MEDIA_TYPE, TableDocument
 from feedbax.dataset import Dataset
@@ -92,6 +96,8 @@ def _dataset_inputs(
     request: DecodedRequest,
     bindings: Bindings,
     stack: ExitStack,
+    readers: Mapping[str, DatasetReader] = MappingProxyType({}),
+    input_names: Mapping[str, DatasetInputNames] = MappingProxyType({}),
 ) -> dict[str, Dataset]:
     """Each role's dataset: its labelled members, and the labelled entries of those that are stacks, stacked by their
     labels; or its one unlabelled member."""
@@ -113,9 +119,18 @@ def _dataset_inputs(
         if len(inputs) == 1 and not inputs[0][0].coordinates:
             ((_, datasets[role]),) = inputs
         else:
-            datasets[role] = stack_dataset_members(
-                [entry for member, dataset in inputs for entry in dataset_entries(member, dataset)]
-            )
+            names = input_names.get(role) or DatasetInputNames()
+            entries, printed = [], dict(names.members)
+            for member, dataset in inputs:
+                expanded = dataset_entries(member, dataset)
+                entries.extend(expanded)
+                if (name := names.members.get(member.key)) is not None:
+                    for entry, _ in expanded:
+                        printed.setdefault(entry.key, name)
+            reader = readers.get(role)
+            datasets[role] = stack_dataset_members(entries, read=(
+                reader, role, names.model_copy(update={"members": printed}),
+            ) if reader is not None else None)
     return datasets
 
 
@@ -171,13 +186,16 @@ def render_saved_figure(
     *,
     mean: TrialMeanSelection | None = None,
     task_names: Mapping[str, FigureTaskNames] = MappingProxyType({}),
+    input_names: Mapping[str, DatasetInputNames] = MappingProxyType({}),
 ) -> bytes:
     """Draw directly from exact bound datasets, with no publication or job submission."""
     spec = request.spec
     if not isinstance(spec, RenderRequestSpec) or not isinstance(spec.document, FigureDocument):
         raise ValueError("Expected a saved figure request.")
     with ExitStack() as stack:
-        datasets = _dataset_inputs(store, request, bindings, stack)
+        datasets = _dataset_inputs(
+            store, request, bindings, stack, dict.fromkeys(bindings, spec.document), input_names,
+        )
         success = SuccessView(store)
         recorded = None
         if mean is not None:
@@ -186,10 +204,11 @@ def render_saved_figure(
         figure = render_figure(
             spec.document, datasets, names=spec.names, mean=mean, recorded_trials=recorded,
             runs=figure_source_runs(success, bindings), task_names=task_names,
+            binding_labels={role: names.fields for role, names in input_names.items()},
         )
         document = figure.to_json()
         assert document is not None
-        return project_figure_task_labels(document.encode(), spec.document, task_names)
+        return project_figure_task_labels(document.encode(), spec.document, task_names, base_names=spec.names)
 
 
 def _retain_staged_object(
@@ -245,7 +264,7 @@ def _compute(
     attempt: str,
     role: str,
     operation: ResolvedDeclaration[RegisteredOperation] | None,
-    report_figure_names: Mapping[str, Mapping[str, FigureTaskNames]] = MappingProxyType({}),
+    input_names: Mapping[str, DatasetInputNames] = MappingProxyType({}),
 ) -> Product:
     spec = request.spec
     if operation is not None:
@@ -254,14 +273,16 @@ def _compute(
         parameters = operation.value.parameter_model.model_validate(spec.params)
         if parameters.model_dump(mode="json") != spec.params:
             raise ValueError(f"Operation {operation.key!r} settings differ from their validated values")
-        dataset_bindings = {
-            name: bindings[name]
+        readers = {
+            name: OperationReads(port, parameters, operation.value.setting_paths)
             for name, port in operation.value.definition.inputs.items()
-            if isinstance(port, DatasetPort)
+            if isinstance(port, DatasetInputPort)
         }
+        dataset_bindings = {name: bindings[name] for name in readers}
         with ExitStack() as stack:
+            datasets = _dataset_inputs(store, request, dataset_bindings, stack, readers, input_names)
             dataset = run_operation(
-                operation, parameters, bindings, _dataset_inputs(store, request, dataset_bindings, stack),
+                operation, parameters, bindings, datasets,
                 registry=registry, artifacts=store,
             )
             with store._exclusive_lock():
@@ -274,12 +295,14 @@ def _compute(
     if isinstance(spec, RenderRequestSpec):
         if isinstance(spec.document, TableDocument):
             with ExitStack() as stack:
-                datasets = _dataset_inputs(store, request, bindings, stack)
-                table = render_table(spec.document, datasets[spec.document.dataset], names=spec.names)
+                datasets = _dataset_inputs(
+                    store, request, bindings, stack, {spec.document.dataset: spec.document}, input_names,
+                )
+                table = evaluate_table(spec.document, datasets[spec.document.dataset], names=spec.names)
             raw = canonical_json_v2_bytes(table.model_dump(mode="json"))
             media_type = TABLE_MEDIA_TYPE
         else:
-            raw = render_saved_figure(store, request, bindings)
+            raw = render_saved_figure(store, request, bindings, input_names=input_names)
             media_type = PLOTLY_MEDIA_TYPE
         with store._exclusive_lock():
             ref = store.store_object(raw)
@@ -289,7 +312,7 @@ def _compute(
             _retain_staged_object(store, content, attempt)
         return Product(name=role, content=content)
     if isinstance(spec, ReportRequestSpec):
-        documents, members = report_artifacts(store, spec, bindings, report_figure_names)
+        documents, members = report_artifacts(store, spec, bindings)
         with store._exclusive_lock():
             members.update({path: store.store_object(raw) for path, raw in documents.items()})
             tree, _ = store.publish_rooted_tree(
@@ -310,14 +333,12 @@ def check_light_environment(
     bindings: Bindings,
     products: Products,
     attempt: str,
-    *,
-    report_figure_names: Mapping[str, Mapping[str, FigureTaskNames]] = MappingProxyType({}),
 ) -> bool:
     """Replay the ordinary operation without publishing a successful receipt."""
     from feedbax.validity.light_products import light_product_matches
 
     role, operation = validate_light_request(request, registry=operation_application())
-    candidate = _compute_products(store, request, bindings, attempt, role, operation, report_figure_names)
+    candidate = _compute_products(store, request, bindings, attempt, role, operation)
     try:
         return candidate.keys() == products.keys() and all(
             len(products[name]) == 1 and light_product_matches(store, products[name][0], items[0])
@@ -330,10 +351,10 @@ def check_light_environment(
 def _compute_products(
     store: ImmutableArtifactBlobProvider, request: DecodedRequest, bindings: Bindings,
     attempt: str, role: str, operation: LightDeclaration | None,
-    report_figure_names: Mapping[str, Mapping[str, FigureTaskNames]] = MappingProxyType({}),
+    input_names: Mapping[str, DatasetInputNames] = MappingProxyType({}),
 ) -> Products:
     if not isinstance(spec := request.spec, SynthesisRequestSpec):
-        return {role: (_compute(store, request, bindings, attempt, role, operation, report_figure_names),)}
+        return {role: (_compute(store, request, bindings, attempt, role, operation, input_names),)}
 
     from feedbax.host.synthesis import synthesize_model
 
@@ -380,10 +401,26 @@ def main(_argv: list[str]) -> int:
     if operation is not None:
         assert delivery.declaration is not None
         delivery.declaration.require_resolved(operation)
-    with bind_managed_inputs(
-        view, delivery.request, origins=exact.origins, checkpoint_bindings=exact.bindings, project=delivery.project_id,
-    ) as (_, bindings, _):
-        products = _compute_products(store, request, bindings, attempt, role, operation, delivery.report_figure_names)
+    try:
+        with bind_managed_inputs(
+            view, delivery.request, origins=exact.origins, checkpoint_bindings=exact.bindings,
+        ) as (_, bindings, _):
+            products = _compute_products(store, request, bindings, attempt, role, operation, delivery.input_names)
+    except OmittedDatasetField as error:
+        append(log, "result", {"outcome": "failed", "error": {
+            "code": "omitted_dataset_field", "path": error.path, "message": str(error),
+        }}, sync=True)
+        return 1
+    except FigureBindingError as error:
+        append(log, "result", {"outcome": "failed", "error": {
+            "code": "cannot_run", "path": pointer(path_parts(error.path)), "message": str(error),
+        }}, sync=True)
+        return 1
+    except OperationParametersInvalid as error:
+        append(log, "result", {"outcome": "failed", "error": {
+            "code": "operation_parameters_invalid", "message": str(error),
+        }}, sync=True)
+        return 1
     result = {"outcome": "succeeded", "products": {
         name: [product.model_dump(mode="json") for product in items] for name, items in products.items()
     }}

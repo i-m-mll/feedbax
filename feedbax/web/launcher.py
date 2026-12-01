@@ -9,11 +9,15 @@ from __future__ import annotations
 import json
 import socket
 from pathlib import Path
-from typing import Annotated, Literal, Protocol
+from typing import Annotated, Literal, Protocol, TYPE_CHECKING
 
 from pydantic import Field, TypeAdapter
 
 from feedbax.contracts.base import StrictModel
+from feedbax._private_json import read_private_json, write_private_json
+
+if TYPE_CHECKING:
+    from feedbax.project_folder import ProjectFolderLocation
 
 LAUNCHER_VARIABLE = "FEEDBAX_STUDIO_LAUNCHER"
 
@@ -46,6 +50,35 @@ class OpenedFolders(StrictModel):
     """The folders opened in place."""
     dialog: bool
     """Whether the launcher can show the system's folder dialog."""
+    locations: dict[str, str]
+    """Window URLs by project id, including home projects."""
+
+
+class BrowserFolder(StrictModel):
+    path: Path
+    identity: tuple[int, int]
+    listed: bool
+
+    @property
+    def location(self) -> ProjectFolderLocation:
+        from feedbax.project_folder import ProjectFolderLocation
+
+        return ProjectFolderLocation(self.path, self.identity)
+
+
+class BrowserBackendRecord(StrictModel):
+    root: Path | None
+    port: int
+    backend_port: int
+    frontend: Path | None
+    folders: tuple[BrowserFolder, ...]
+
+    @classmethod
+    def read(cls, path: Path) -> BrowserBackendRecord:
+        return cls.model_validate(read_private_json(path, max_bytes=1024 * 1024))
+
+    def write(self, path: Path) -> None:
+        write_private_json(path, self.model_dump(mode="json"))
 
 
 class Chosen(StrictModel):
@@ -79,7 +112,7 @@ class StudioLauncher(Protocol):
     def choose(self) -> Chosen | Refused: ...
 
     def add(self, folder: Path, *, listed: bool) -> Opened | Refused:
-        """Open ``folder`` in place, in its own environment; the backend is replaced when that environment differs."""
+        """Open ``folder`` in place, returning its own environment's project window."""
         ...
 
     def remove(self, folder: Path) -> Done: ...

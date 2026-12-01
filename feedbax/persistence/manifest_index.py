@@ -122,6 +122,7 @@ def index_manifest(
     path: Path | str,
 ) -> None:
     """Update one manifest projection in the caller's transaction."""
+    path = _relative_locator(path)
     prov = manifest.provenance
     conn.execute(
         """
@@ -162,11 +163,12 @@ def index_manifest_file(
     root: Path | str | None = None,
     db_path: Path | str | None = None,
 ) -> None:
-    path = Path(manifest_path)
-    conn_path = Path(db_path) if db_path is not None else default_index_path(root)
+    root_path = Path(root) if root is not None else default_manifest_root()
+    path = Path(manifest_path).resolve()
+    conn_path = Path(db_path) if db_path is not None else default_index_path(root_path)
     with closing(connect_index(conn_path)) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
-        index_manifest(conn, load_manifest(path), path=path)
+        index_manifest(conn, load_manifest(path), path=path.relative_to(root_path.resolve()))
 
 
 def find_manifest_paths_by_id(
@@ -181,21 +183,32 @@ def find_manifest_paths_by_id(
     if not conn_path.exists():
         return []
     with closing(connect_index(conn_path)) as conn:
-        return query_manifest_paths_by_id(conn, manifest_id)
+        return query_manifest_paths_by_id(conn, manifest_id, root=root_path)
 
 
-def query_manifest_paths_by_id(conn: sqlite3.Connection, manifest_id: str) -> list[Path]:
+def query_manifest_paths_by_id(
+    conn: sqlite3.Connection, manifest_id: str, *, root: Path | str | None = None,
+) -> list[Path]:
     """Return locator paths using the caller's connection and snapshot."""
+    root_path = Path(root) if root is not None else default_manifest_root()
     rows = conn.execute(
         "SELECT path FROM manifests WHERE id = ? ORDER BY path",
         (manifest_id,),
     ).fetchall()
-    return [Path(row[0]) for row in rows]
+    return [root_path / _relative_locator(row[0]) for row in rows]
 
 
-def _record_with_payload(row: tuple[str, str, str]) -> dict[str, Any]:
-    manifest_id, kind, path = row
-    manifest = load_manifest(Path(path))
+def _relative_locator(path: Path | str) -> Path:
+    locator = Path(path)
+    if locator.is_absolute() or not locator.parts or ".." in locator.parts:
+        raise ValueError("Manifest index location must be relative to its Store root")
+    return locator
+
+
+def _record_with_payload(row: tuple[str, str, str], root: Path) -> dict[str, Any]:
+    manifest_id, kind, locator = row
+    path = root / _relative_locator(locator)
+    manifest = load_manifest(path)
     if (manifest.id, manifest.kind) != (manifest_id, kind):
         raise ValueError(
             "manifest index identity disagrees with canonical file: "
@@ -208,7 +221,7 @@ def _record_with_payload(row: tuple[str, str, str]) -> dict[str, Any]:
         "provider_version": manifest.provider_version,
         "created_at": manifest.created_at.isoformat(),
         "status": manifest.status,
-        "path": path,
+        "path": str(path),
         "payload": manifest.model_dump(mode="json", exclude_none=True),
     }
 
@@ -238,7 +251,7 @@ def get_indexed_manifest_record(
         conn.close()
     if row is None:
         return None
-    return _record_with_payload(row)
+    return _record_with_payload(row, root_path)
 
 
 def iter_indexed_manifest_records_by_kind(
@@ -265,7 +278,7 @@ def iter_indexed_manifest_records_by_kind(
     finally:
         conn.close()
     return sorted(
-        (_record_with_payload(row) for row in rows),
+        (_record_with_payload(row, root_path) for row in rows),
         key=lambda record: (record["created_at"], record["path"]),
         reverse=True,
     )
@@ -309,7 +322,7 @@ def iter_indexed_manifest_paths_by_kind(
         ).fetchall()
     finally:
         conn.close()
-    return [Path(row[0]) for row in rows]
+    return [root_path / _relative_locator(row[0]) for row in rows]
 
 
 def iter_manifest_files(root: Path | str | None = None) -> list[Path]:
@@ -338,7 +351,7 @@ def rebuild_manifest_index(
                     f"duplicate manifest ID {manifest.id!r}: {seen[manifest.id]} and {path}"
                 )
             seen[manifest.id] = path
-            index_manifest(conn, manifest, path=path)
+            index_manifest(conn, manifest, path=path.relative_to(root_path))
     return conn_path
 
 

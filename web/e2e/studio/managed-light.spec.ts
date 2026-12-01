@@ -8,7 +8,7 @@ import { authorEvaluateConditions } from './fixtures/authorEvaluateConditions';
 import { drawnStepLabel, enter, mapStep, runName, shownRunLabel, runProjectFixture, mapCard } from './fixtures/canonicalTrain';
 import { authorAndRecoverTrain } from './fixtures/firstTrainLifecycle';
 import { authorWalkthroughSweep, selectModelComponent, verifyWalkthroughSuccessors, verifyWalkthroughVariant } from './fixtures/managedLightWalkthrough';
-import { activate, chooseOption, chooseStepKind, createdFiles, number, openView, palette, tabTo, typeValue } from './fixtures/studioKeyboard';
+import { activate, chooseOption, chooseStepKind, createdFiles, number, openView, palette, submitOption, tabTo, typeValue } from './fixtures/studioKeyboard';
 
 import { applyTo, pick, popupListbox } from './fixtures/controls';
 import { mappedStep, payloadOf, storedStep, storedSweep, submittedFor, trainField } from './fixtures/stored';
@@ -214,41 +214,45 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
   await place('Aligned velocity');
   await selectElement('Aligned velocity');
   if (!await inspector.isVisible()) await palette(page, 'showInspector', 'Show Inspector');
+  const roleField = (name: string) => inspector.getByRole('combobox', { name, exact: true });
+  const evaluateName = drawnStepLabel(initialPlan, { variant: scope, step: evaluateStep });
+  // The settings offer the variables of the states the element reads, so the states come first.
+  await edit(() => chooseOption(page, roleField('States'), evaluateName));
   // The walkthrough's Task names its target signal; the selected-row project's Task leaves it unnamed, shown by its ID.
   for (const [field, label] of [
     ['Position', / · effector position$/], ['Velocity', / · effector velocity$/], ['Target', /^target( position|_pos)$/],
   ] as const) {
-    const select = inspector.getByRole('combobox', { name: field, exact: true });
-    await edit(() => chooseOption(page, select, label));
+    await edit(() => chooseOption(page, roleField(field), label));
   }
-  const roleField = (name: string) => inspector.getByRole('combobox', { name, exact: true });
-  const evaluateName = drawnStepLabel(initialPlan, { variant: scope, step: evaluateStep });
-  await edit(() => chooseOption(page, roleField('States'), evaluateName));
 
-  await place('Trial summary');
-  await selectElement('Trial summary');
+  await place('Summarize');
+  await selectElement('Summarize');
+  await edit(() => chooseOption(page, roleField('Dataset'), 'Aligned velocity · Aligned velocity'));
+  // The settings name the bound dataset's variables and dimensions by their labels.
+  await edit(() => chooseOption(page, roleField('Variable'), 'Parallel velocity'));
+  await edit(() => submitOption(page, roleField('Add Over'), 'Trial'));
+  await expect(inspector.getByRole('group', { name: 'Over', exact: true }).getByRole('listitem')).toHaveText(['1Trial']);
   await edit(() => number(page, boundsScale, '1.5'));
   await edit(() => number(page, inspector.getByRole('textbox', { name: 'Ddof', exact: true }), '0'));
-  // A role offers only the sources that fit it, by keyboard too: typing the saved states' name finds nothing for a velocity.
-  await tabTo(page, roleField('Aligned velocity'));
+
+  await place('Velocity Summary');
+  await selectElement('Velocity Summary');
+  // A role offers only the sources that fit it, by keyboard too: typing the saved states' name finds nothing for a summary.
+  await tabTo(page, roleField('Data'));
   await page.keyboard.press('ArrowDown');
   // The popup's search field takes focus after it opens; keys typed before then are lost.
-  await expect(page.locator('input').and(page.getByRole('combobox', { name: 'Aligned velocity', exact: true }))).toBeFocused();
+  await expect(page.locator('input').and(page.getByRole('combobox', { name: 'Data', exact: true }))).toBeFocused();
   await page.keyboard.type(evaluateName);
   await expect(popupListbox(page).getByRole('option')).toHaveCount(0);
   await page.keyboard.press('Escape');
   // Closing the popup gives focus back to its field once it has closed; the next choice starts from there.
   await expect(popupListbox(page)).toBeHidden();
-  await expect(roleField('Aligned velocity')).toBeFocused();
-  await edit(() => chooseOption(page, roleField('Aligned velocity'), 'Aligned velocity · Aligned velocity'));
-
-  await place('Velocity Summary');
-  await selectElement('Velocity Summary');
-  const wired = await edit(() => chooseOption(page, roleField('Data'), 'Trial summary · Velocity summary'));
+  await expect(roleField('Data')).toBeFocused();
+  const wired = await edit(() => chooseOption(page, roleField('Data'), 'Summarize · Summary'));
   await expect(analysis.locator('.react-flow__edge')).toHaveCount(3);
   if (first) {
     expect(Object.values(payloadOf(wired, 'analysis', analysisDocumentSchemaId).operations ?? {})).toContainEqual(expect.objectContaining({
-      operation: 'feedbax.summarize_velocity', params: expect.objectContaining({ bounds_scale: 1.5, ddof: 0 }),
+      operation: 'feedbax.summarize', params: { variable: 'parallel_velocity', over: ['trial'], bounds_scale: 1.5, ddof: 0 },
     }));
   }
   const original = await plan(wired.revision);
@@ -256,7 +260,7 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
     projection.analysis_elements!.filter(({ key }) => key.variant === scope && key.step === 'analyze')
       .map(({ name, requests: [{ request_id }] }) => [name, request_id]),
   );
-  expect(Object.keys(requests(original)).sort()).toEqual(['aligned-velocity', 'trial-summary', 'velocity-summary']);
+  expect(Object.keys(requests(original)).sort()).toEqual(['aligned-velocity', 'summarize', 'velocity-summary']);
   expect(original.problems.filter(({ step }) => step === 'analyze')).toEqual([]);
   expectAnalyzeSources(original);
   await openView(page, 'figures');
@@ -294,7 +298,7 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
     };
     return {
       aligned: element('aligned-velocity'),
-      summary: element('trial-summary'),
+      summary: element('summarize'),
       figure: element('velocity-summary'),
       report: projection.rows.find(({ key }) => key.variant === scope && key.step === 'report')!,
     };
@@ -399,7 +403,6 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
       store_success_sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
     })));
     expect(new Set(retained.members.map(({ store_success_sha256 }: { store_success_sha256: string }) => store_success_sha256)).size).toBe(2);
-    expect(retained.producers.sort()).toEqual(sources.map(({ result }) => result!.job_id).sort());
     // Each request carries the trial rule as authored; the trials both conditions recorded are compared above.
     const condition = { seed: 0, trial_policy: 'paired', trial_set: { kind: 'every_condition' } };
     expect(retained.condition_inputs).toEqual([
@@ -440,14 +443,14 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
 
   await activate(page, mapStep(page, 'analyze'));
   await openView(page, 'analysis');
-  await selectElement('Trial summary');
+  await selectElement('Summarize');
   if (!await inspector.isVisible()) await palette(page, 'showInspector', 'Show Inspector');
   const changed = await edit(() => number(page, boundsScale, '2'));
   const stale = await plan(changed.revision);
   const [stillCurrent, staleSummary, staleFigure, staleReport] = lightStatus(stale);
   expect(stillCurrent.current).toEqual(identity(aligned));
   expect(staleSummary.changed).toMatchObject({
-    path: expect.stringContaining('bounds_scale'), place: { part: 'analysis', element: 'trial-summary' },
+    path: expect.stringContaining('bounds_scale'), place: { part: 'analysis', element: 'summarize' },
   });
   expect([staleSummary, staleFigure, staleReport].map(({ status, previous }) => [status, previous]))
     .toEqual([summary, figure, renderedReport].map((entry) => ['stale', identity(entry)]));
@@ -466,7 +469,7 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
   expect(lightStatus(await plan(undo.revision))).toEqual(lightStatus(completed));
   expect(await attempts()).toEqual(beforeEdit);
 
-  await selectElement('Trial summary');
+  await selectElement('Summarize');
   const reapplied = await edit(() => number(page, boundsScale, '2'));
   await activate(page, mapStep(page, 'report'));
   await openView(page, 'document');

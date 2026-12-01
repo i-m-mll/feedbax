@@ -6,9 +6,10 @@ from fastapi.testclient import TestClient
 
 from feedbax.cli import main
 from feedbax.contracts.jobs import JobStatus, StudioJobSubmission
-from feedbax.contracts.manifest import canonical_manifest_path
 from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.project_io import read_text_project_snapshot
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.effective_success import SuccessView
 from feedbax.planner.project_plan import RunKey
 from feedbax.application.composition import load_application
 from feedbax.planner.project_plan_io import load_plan_requests
@@ -22,6 +23,7 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.host import job_row, token, wait_until
+from tests.support.store_damage import writable_store_object
 from tests.test_portable_loaded_model import _check_plan, _expect, _load, _loaded, _seed, archive_bundle as archive_bundle
 from tests.test_text_project_plan_cli import _edit, _files, _write_walkthrough
 
@@ -46,13 +48,11 @@ def _retain_train(host, folders, reviewed, registries, key):
     )
     assert finished["state"] == "succeeded", finished
     store = reviewed.store_path
-    receipt = finished["outcome"]["receipt"]
-    manifest = canonical_manifest_path("TrainingRunManifest", receipt["manifest_id"], root=store)
     plan_key = plan_ref_key(reviewed.project_id, str(store))
     snapshot = host.jobs_snapshot(
         project=reviewed.project_id, start_host=False, record_keys=(plan_key,), include_launch=True,
     )
-    return snapshot, plan_key, manifest
+    return snapshot, plan_key
 
 
 def test_cli_reads_and_plans_a_portable_loaded_model(host, tmp_path, monkeypatch, capsys, archive_bundle):
@@ -118,18 +118,25 @@ def test_cli_and_studio_verify_saved_status_and_authored_history(host, tmp_path,
     folders = ProjectFolderService(root.parent, operations=registries.operations)
     reviewed = folders.read_plan(root.name, revision=None)
     key = RunKey("default", "train", "default")
-    snapshot, plan_key, manifest = _retain_train(host, folders, reviewed, registries, key)
-    receipt = manifest.read_bytes()
+    snapshot, plan_key = _retain_train(host, folders, reviewed, registries, key)
+    store = ImmutableArtifactBlobProvider(reviewed.store_path)
+    receipt = store.object_path(SuccessView(store).attempt_ref(snapshot["jobs"][0]["id"]))
     absent_host = tmp_path / "absent-host"
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(absent_host))
+    before = _files(root)
+    assert main(["status", str(root)]) == 0
+    without_host = capsys.readouterr()
+    assert without_host.err and _status_table(without_host.out)["train"][1] == "succeeded"
+    assert _files(root) == before and not absent_host.exists()
 
     def snapshot_rpc(
         self, *, project, start_host, record_keys, include_launch, checkpoint_progress_root, checkpoint_admission,
-        attempt_addresses,
+        attempt_addresses, live_store_id,
     ):
         assert project == reviewed.project_id
         assert not start_host and record_keys == (plan_key,)
         assert include_launch and checkpoint_progress_root == str(root / "results")
+        assert live_store_id == store.read_store_id() is not None
         scope, addresses = attempt_addresses
         assert scope == checkpoint_progress_root
         assert plan_attempt_key(key) in addresses
@@ -142,7 +149,11 @@ def test_cli_and_studio_verify_saved_status_and_authored_history(host, tmp_path,
     def compare(state):
         before = _files(root)
         assert main(["status", "--variant", "default"]) == 0
-        table = _status_table(capsys.readouterr().out)
+        output = capsys.readouterr()
+        assert not output.err
+        table = _status_table(output.out)
+        assert main(["status", "--json"]) == 0
+        assert json.loads(capsys.readouterr().out)["host_answered"] is True
         assert _files(root) == before
         assert not absent_host.exists()
         saved = read_text_project_snapshot(root)
@@ -174,9 +185,11 @@ def test_cli_and_studio_verify_saved_status_and_authored_history(host, tmp_path,
         return history
 
     assert compare(JobStatus.SUCCEEDED).result is not None
-    manifest.write_bytes(receipt + b" ")
-    assert compare(JobStatus.CORRUPT).result is None
-    manifest.write_bytes(receipt)
+    with writable_store_object(receipt):
+        raw = receipt.read_bytes()
+        receipt.write_bytes(raw[:-1] + b" ")
+        assert compare(JobStatus.CORRUPT).result is None
+        receipt.write_bytes(raw)
 
     attempts = snapshot["jobs"]
     attempts.append(
@@ -250,8 +263,10 @@ def test_status_displays_failed_element_with_valid_siblings(tmp_path, monkeypatc
     assert step.status_counts == {"cannot_run": 1}
     assert any(
         (problem.place, problem.document_path)
-        == (StudioAnalysisPlace(part="analysis", element="bad", name="Saved comparison"),
-            "payload.layers.bounds.style.band_alpha")
+        == (StudioAnalysisPlace(
+            part="analysis", element="bad", name="Saved comparison",
+            field="/figure/layers/bounds/style/band_alpha",
+        ), "payload.layers.bounds.style.band_alpha")
         for problem in mounted.problems
     )
     assert any(element.name == "profile" and element.status == "waiting" for element in mounted.analysis_elements)
@@ -262,8 +277,12 @@ def test_status_does_not_start_a_missing_host(tmp_path, monkeypatch, capsys):
     _, files = _write_walkthrough(root)
     host_root = tmp_path / "host"
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host_root))
-    assert main(["status", str(root)]) == 2
+    assert main(["status", str(root)]) == 0
     output = capsys.readouterr()
-    assert "saved result history is unavailable" in output.err and not output.out
+    assert output.err.splitlines() == ["feedbax status: no Host answered, so only results in the Store are shown."]
+    assert _status_table(output.out)["train"][1] == "not_run"
+    assert main(["status", str(root), "--json"]) == 0
+    output = capsys.readouterr()
+    assert not output.err and json.loads(output.out)["host_answered"] is False
     assert not host_root.exists()
     assert _files(root) == files

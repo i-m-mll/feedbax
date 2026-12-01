@@ -2,16 +2,125 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from itertools import product
 from math import prod
 
-from feedbax.contracts.dataset import FieldDescriptor
-from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputMember, sweep_value_identity_bytes
+from pydantic import JsonValue
+
+from feedbax.contracts.dataset import FieldDescriptor, FieldDType
+from feedbax.contracts.operation import DatasetPort, common_coordinate_value_labels, with_coordinate_value_labels
+from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputMember, sweep_axis_name, sweep_value_identity_bytes
 from feedbax.contracts.request_refs import InputMember
 
 MEMBER = "member"
+COMPARED_MEMBERS = ("dims", "dtype", "units", "quantity", "space", "frame", "trial_time")
+"""The descriptor members that, with a field's name, kind and shape, make members' fields alike."""
+PRESENTATION_MEMBERS = ("label", "inline_values", "stack_kind")
+"""The descriptor members a stack does not compare."""
+STEP_IDENTITY_COORDINATES = frozenset(("source", "model"))
+
+
+def _axis_value_dtype(values: Sequence[JsonValue]) -> FieldDType:
+    kinds = {type(value) for value in values}
+    if kinds == {int}:
+        return "int"
+    if kinds == {bool}:
+        return "bool"
+    return "float" if kinds <= {int, float} else "text"
+
+
+@dataclass(frozen=True)
+class MemberFields:
+    variables: Mapping[str, FieldDescriptor]
+    coordinates: Mapping[str, FieldDescriptor]
+    sizes: Mapping[str, int] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class OmittedField:
+    label: str | None
+    missing: tuple[int, ...]
+    groups: tuple[tuple[int, ...], ...]
+
+
+@dataclass(frozen=True)
+class SharedFields:
+    variables: dict[str, FieldDescriptor]
+    coordinates: dict[str, FieldDescriptor]
+    omitted: dict[str, OmittedField]
+
+
+def joined_label(labels: Iterable[str | None]) -> str | None:
+    """The label Plan shows for a field its members may label differently, in member order.
+
+    It changes when any member is relabelled, so stacked data never holds it.
+    """
+    return " / ".join(dict.fromkeys(label for label in labels if label)) or None
+
+
+def shared_member_fields(members: Sequence[MemberFields]) -> SharedFields:
+    """Match fields on scientific metadata and dimensions whose sizes are available.
+
+    A field keeps a label, or any other presentation member, only where every member that holds it agrees.
+    """
+    variables: dict[str, FieldDescriptor] = {}
+    coordinates: dict[str, FieldDescriptor] = {}
+    omitted = {}
+    names = dict.fromkeys(name for member in members for name in (*member.variables, *member.coordinates))
+    for name in names:
+        groups: dict[tuple[object, ...], list[int]] = {}
+        held = []
+        missing = []
+        for index, member in enumerate(members):
+            is_coordinate = name in member.coordinates
+            fields = member.coordinates if is_coordinate else member.variables
+            if (descriptor := fields.get(name)) is None:
+                missing.append(index)
+                continue
+            held.append(descriptor)
+            description = tuple(getattr(descriptor, attribute) for attribute in COMPARED_MEMBERS)
+            shape = tuple(member.sizes.get(dim) for dim in descriptor.dims)
+            groups.setdefault((is_coordinate, description, shape), []).append(index)
+        differing = {
+            attribute: None for attribute in PRESENTATION_MEMBERS
+            if any(getattr(field, attribute) != getattr(held[0], attribute) for field in held[1:])
+        }
+        if missing or len(groups) != 1:
+            label = None if "label" in differing else held[0].label
+            omitted[name] = OmittedField(label, tuple(missing), tuple(tuple(group) for group in groups.values()))
+            continue
+        destination = coordinates if name in members[0].coordinates else variables
+        destination[name] = held[0].model_copy(update=differing)
+    return SharedFields(variables, coordinates, omitted)
+
+
+def shared_dataset_port(ports: Sequence[DatasetPort]) -> tuple[DatasetPort, dict[str, OmittedField]]:
+    """The published fields Plan knows across the selected ports, with the labels it shows for them."""
+    if len(ports) == 1:
+        return ports[0], {}
+    common = shared_member_fields([MemberFields(port.variables, port.coordinates) for port in ports])
+
+    def shown(name: str) -> str | None:
+        fields = (port.variables.get(name) or port.coordinates.get(name) for port in ports)
+        return joined_label(field.label for field in fields if field is not None)
+
+    def labelled(fields: Mapping[str, FieldDescriptor]) -> dict[str, FieldDescriptor]:
+        return {name: field.model_copy(update={"label": shown(name)}) for name, field in fields.items()}
+
+    port = DatasetPort(
+        schema_ids=tuple(dict.fromkeys(schema for port in ports for schema in port.schema_ids)),
+        variables=labelled(common.variables),
+        coordinates=labelled(common.coordinates),
+    )
+    port = port.model_copy(update={"singleton_dimensions": tuple(
+        dim for dim in ports[0].singleton_dimensions
+        if dim in port.dimensions and all(dim in other.singleton_dimensions for other in ports[1:])
+    )})
+    labels = common_coordinate_value_labels(source.value_labels for source in ports)
+    omitted = {name: replace(absence, label=shown(name)) for name, absence in common.omitted.items()}
+    return with_coordinate_value_labels(port, labels), omitted
 
 
 def _same(left: SweepCoordinate, right: SweepCoordinate) -> bool:
@@ -45,12 +154,35 @@ class StackLayout:
         return (label,) if self.values else (MEMBER,)
 
     def fields(self) -> dict[str, FieldDescriptor]:
-        """The coordinates the stack adds, by name, without their values."""
-        fields = {MEMBER: FieldDescriptor(dims=self.dims(MEMBER))}
-        for label in (*self.varying, *self.constant):
-            fields[label] = FieldDescriptor(dims=self.dims(label))
-            if any(label in member.coordinates and member.coordinates[label].value is not None for member in self.members):
-                fields[f"{label}.value"] = FieldDescriptor(dims=self.dims(label))
+        """The coordinates the stack adds, including its known ordered member IDs."""
+        fields = {MEMBER: FieldDescriptor(
+            dims=self.dims(MEMBER), dtype="text", label="Member", stack_kind="member",
+            inline_values=tuple(member.key for member in self.members),
+        )}
+        for name in (*self.varying, *self.constant):
+            dims = self.dims(name)
+            axis = (
+                (self.constant[name],) if name in self.constant else self.values[name] if self.values else
+                tuple(member.coordinates.get(name) for member in self.members)
+            )
+            if name in STEP_IDENTITY_COORDINATES:
+                fields[name] = FieldDescriptor(dims=dims, dtype="text", stack_kind="step_identity")
+                continue
+            known = [coordinate for coordinate in axis if coordinate is not None]
+            label = sweep_axis_name(known) if any(coordinate.axis_label for coordinate in known) else (
+                name.replace("_", " ").replace("-", " ").capitalize()
+            )
+            fields[name] = FieldDescriptor(
+                dims=dims, dtype="text", label=label, stack_kind="axis",
+                inline_values=tuple(coordinate.value_id if coordinate is not None else None for coordinate in axis),
+            )
+            values = tuple(coordinate.value if coordinate is not None else None for coordinate in axis)
+            if any(value is not None for value in values):
+                units = {coordinate.unit for coordinate in known if coordinate.value is not None}
+                fields[f"{name}.value"] = FieldDescriptor(
+                    dims=dims, dtype=_axis_value_dtype(values), label=label, stack_kind="axis_value",
+                    units=units.pop() if len(units) == 1 else None, inline_values=values,
+                )
         return fields
 
 

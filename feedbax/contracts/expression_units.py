@@ -33,3 +33,11 @@ UNITS = MappingProxyType(
         "": Unit(DIMENSIONLESS),
     }
 )
+
+
+def canonical_unit(dimensions: Dimensions) -> str | None:
+    """The registered spelling for a value already expressed in canonical magnitudes."""
+    return next((
+        name for name, unit in UNITS.items()
+        if name and name != "st" and unit.scale == 1 and unit.dimensions == dimensions
+    ), None)

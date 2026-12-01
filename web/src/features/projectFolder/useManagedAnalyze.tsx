@@ -1,8 +1,10 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { HelpText } from '@/help/HelpText';
+import { declarationHelpId, helpAttributes } from '@/help/studioHelp';
 import { baseChain, baseOf, documentPayload, stepDocument } from './documentPayload';
 import { ChartLine, Database, Sigma, Table2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { StudioRegion, studioRegionIssue, type StudioRegionState } from '@/components/activity/StudioRegion';
+import { StudioRegion, StudioRegionBoundary, studioRegionIssue, type StudioRegionState } from '@/components/activity/StudioRegion';
 import { readStudioAnalyze } from '@/api/studioAnalyze';
 import { studioAccessibleName, studioName, studioRunStatus } from '@/components/activity/studioVocabulary';
 import { CanvasStrip } from '@/components/canvas/CanvasStrip';
@@ -16,22 +18,24 @@ import { humanizeLabel } from '@/components/values/humanizeLabel';
 import { SettingsForm } from '@/components/values/SettingsForm';
 import { setIn } from '@/components/values/adapters/jsonSchema';
 import { fromParamSchema } from '@/components/values/adapters/paramSchema';
+import { isRecord } from '@/components/values/adapters/raw';
+import { declaredSettingKinds, settingChoiceField } from '@/components/values/adapters/settingChoices';
 import { Drawer, DrawerSection, type DrawerSections } from '@/features/projectWindow/DrawerForms';
 import { LibraryList, type LibraryItem } from '@/features/projectWindow/LibraryList';
 import { bindStudioCommand } from '@/features/projectWindow/studioCommands';
 import {
   AnalysisDocumentSchema, type AnalysisDocument, type InputBinding, type JsonPrimitive, type JsonValue, type OperationElement,
-  type ParamSchema, type PresentationPosition, type StudioAnalyzeAuthoring, type StudioAnalyzeChange, type StudioAnalyzeDeclare, type StudioProjectSnapshot,
-  type StudioSavedTrainKey, type StudioSavedTrainRuns, type SubsetTerms, type TrialMeanSelection,
+  type ParamSchema, type PresentationPosition, type StudioAnalyzeChange, type StudioAnalyzeDeclare, type StudioProjectSnapshot, type StudioProjectWindowMapProblem,
+  type StudioDirectSettingChoices, type StudioSavedTrainKey, type StudioSavedTrainRuns, type SubsetTerms, type TrialMeanSelection,
 } from '@/generated/studioContracts';
 import { authoredPointer } from './authoredEdits';
-import { ManagedDocumentCanvas, type CanvasNode } from './ManagedDocumentCanvas';
+import { ManagedDocumentCanvas, type CanvasNode, type PortEnd, type Verdict } from './ManagedDocumentCanvas';
 import {
   choosePick, useNamedSelection, usePick, type ElementSelectionStore,
 } from '@/features/projectWindow/elementSelection';
 import { outputName, type PlanStepView } from '@/features/pipeline/planView';
 import { labelOf, shownDocuments } from './memberLabels';
-import { AnalyzeElementInputs, roleReaders } from './AnalyzeReferences';
+import { AnalyzeElementInputs, roleReaders, sourceId } from './AnalyzeReferences';
 import { SelectionRule } from './SelectionRule';
 import { changedSelections, selectionProblems, stepSelections, withSubsetTerms } from './selectionEdits';
 import { documentBinding, InputEditor } from './InputEditor';
@@ -42,11 +46,13 @@ import { savedRunId, stepSourceRows } from './projectWindowPlan';
 import { placeElement, placedField, type Reveal } from './projectWindowProblems';
 import { ProblemRow } from '@/features/projectWindow/StudioProblems';
 import { SavedFigureResult } from './SavedLightProducts';
-import { FigureLayers, offeredFields, type FigureMemberEdit, type RoleFields } from './FigureLayers';
+import { heldBindings, heldPartNames } from './figureNames';
+import { FigureLayers, type FigureMemberEdit } from './FigureLayers';
 import { holdsProducts, OperationProducts } from './OperationProducts';
-import { newTable, SavedTableResult, TableFields, tableHeaders, tablePlaces } from './TableView';
+import { newTable, SavedTableResult, TableFields, tableHeaders, tablePlaces, type RoleFields } from './TableView';
 import { ElementRequests, requestMember } from './ElementRequests';
 import type { GestureFailures } from './refusals';
+import { StudioName } from '@/help/StudioName';
 
 type Source = OperationElement['inputs'][string];
 type View = NonNullable<AnalysisDocument['views']>[string];
@@ -55,15 +61,28 @@ type TableView = Extract<View, { table: unknown }>;
 const isTable = (view: View): view is TableView => 'table' in view;
 
 /**
- * What the step's authoring catalog depends on: the step's shape (its base, sweep, deltas and states input, which the
- * operations and their choices depend on) and the saved project revision, since its Changed marks, input sources and
- * variable names read the document, its bases and the Task upstream.
+ * The job of the result of each Evaluate run wired into the run `id`, in the order of the Evaluate runs' ids: null where
+ * it has no result.
  */
-function catalogBasis({ saved, draft }: Pick<ProjectEditSnapshot, 'saved' | 'draft'>, stepId: string | undefined) {
+function evaluateResults(map: StudioSavedTrainRuns['window_map'], id: string | undefined) {
+  const wired = new Set(map?.edges.filter(({ to_key }) => savedRunId(to_key) === id).map(({ from_key }) => savedRunId(from_key)));
+  return (map?.evaluations ?? []).map(({ key, result }) => ({ run: savedRunId(key), job: result?.job_id ?? null }))
+    .filter(({ run }) => wired.has(run)).sort((a, b) => a.run < b.run ? -1 : 1).map(({ job }) => job);
+}
+
+/**
+ * What the step's authoring catalog depends on: the step's shape (its base, sweep, deltas and states input, which the
+ * operations and their choices depend on), the saved project revision, since its Changed marks, input sources and
+ * variable names read the document, its bases and the Task upstream, and `results`, the results of the Evaluate runs it
+ * reads, whose saved states the input sources are checked against.
+ */
+function catalogBasis(
+  { saved, draft }: Pick<ProjectEditSnapshot, 'saved' | 'draft'>, stepId: string | undefined, results: readonly (string | null)[],
+) {
   const step = stepId ? draft.steps?.[stepId] : undefined;
   if (step?.kind !== 'analyze') return { shape: undefined, basis: JSON.stringify([]) };
   const shape = JSON.stringify([step.base, step.sweep, step.deltas, step.inputs?.states]);
-  return { shape, basis: JSON.stringify([shape, saved.revision]) };
+  return { shape, basis: JSON.stringify([shape, saved.revision, results]) };
 }
 type RefusalPlace = 'dialog' | readonly [string, string];
 
@@ -90,7 +109,7 @@ const tablePlace = '/table';
 const summaryTemplate = 'feedbax.VelocitySummary';
 
 export function useManagedAnalyze({
-  editor, key, projection, wholeStep, chosen, focusedView, reveal, savePosition, selection, sections, steps, failures, selectStep, mean,
+  editor, key, projection, wholeStep, chosen, focusedView, reveal, savePositions, selection, sections, steps, failures, selectStep, mean,
 }: {
   /** The clock's Mean, which every figure draws while it is picked. */
   mean?: TrialMeanSelection;
@@ -110,7 +129,8 @@ export function useManagedAnalyze({
   reveal?: Reveal;
   /** Selects a step, which a blocked input links to. */
   selectStep(step: string): void;
-  savePosition(document: string, node: string, position: PresentationPosition): Promise<unknown>;
+  /** Stores where the cards of `document` are placed. */
+  savePositions(document: string, positions: Readonly<Record<string, PresentationPosition>>): Promise<unknown>;
 }) {
   const { saved, draft, outside } = useSyncExternalStore(editor.subscribe, editor.getSnapshot);
   const step = key ? draft.steps?.[key.step] : undefined;
@@ -134,24 +154,22 @@ export function useManagedAnalyze({
   /** The operation or figure whose label is being edited on its canvas card. */
   const [naming, setNaming] = useState<{ scope: string; element: string }>();
   const cursor = useRef<{ scope: string; point: PresentationPosition }>(undefined);
-  const { shape: catalogShape, basis } = catalogBasis({ saved, draft }, key?.step);
-  /** The catalog an edit's own review answered with, which describes the document after the edit. */
-  const edited = useRef<{ landed: Promise<string>; value: { shape?: string; review: StudioAnalyzeAuthoring } }>(undefined);
+  const results = useMemo(() => evaluateResults(projection?.window_map, id), [projection?.window_map, id]);
+  const { shape: catalogShape, basis } = catalogBasis({ saved, draft }, key?.step, results);
   const authoring = useQuery({
     queryKey: ['studio-analyze', saved.project_id, id, basis],
     queryFn: async ({ signal }) => {
-      const pending = edited.current;
-      if (pending && await pending.landed === basis) return pending.value;
-      return {
-        shape: catalogShape,
-        review: await readStudioAnalyze(saved.project_id, { revision: saved.revision, key: key! }, signal),
-      };
+      const review = await readStudioAnalyze(saved.project_id, { revision: saved.revision, key: key! }, signal);
+      const read = AnalysisDocumentSchema.safeParse(documentPayload(saved.project.documents, saved.composed, review.document));
+      return { run: id, shape: catalogShape, review, analysis: read.success ? read.data : undefined };
     },
     enabled: !!document && !!key && key.variant === projection?.window_map?.variants[0]?.id,
     placeholderData: keepPreviousData,
     staleTime: 30_000,
   });
   const catalog = authoring.data?.review;
+  /** The document the catalog is of, as its revision stores it. */
+  const catalogAnalysis = authoring.data?.analysis;
   /** Whether its commands apply; a gesture made while the workspace is unsettled waits for it. */
   const bindApplies = !!step && wholeStep && !outside;
   const catalogReady = !!catalog && catalog.document === document && authoring.data?.shape === catalogShape;
@@ -227,11 +245,16 @@ export function useManagedAnalyze({
     choose: (id: string) => { choosePick(selection, { kind: 'element', address: { document, element: { kind: 'named', id } } }); },
   } : null, [armed, document, selection]);
   /** The plan's Problems, with those the card's own read adds, such as a states input that reads no Evaluate runs. */
-  const cardProblems = useMemo(() => {
+  const cardProblems = (() => {
     const planned = projection?.window_map?.problems ?? [];
     const seen = new Set(planned.map((problem) => JSON.stringify(problem)));
-    return [...planned, ...(catalog?.problems ?? []).filter((problem) => !seen.has(JSON.stringify(problem)))];
-  }, [projection?.window_map?.problems, catalog?.problems]);
+    const current = (problem: StudioProjectWindowMapProblem) => {
+      const name = placeElement(problem.place);
+      const view = name ? analysis?.views?.[name] : undefined;
+      return !view || isTable(view) || JSON.stringify(view) === JSON.stringify(catalogAnalysis?.views?.[name!]);
+    };
+    return [...planned, ...(catalog?.problems ?? []).filter((problem) => current(problem) && !seen.has(JSON.stringify(problem)))];
+  })();
   const diagnostics = cardProblems.filter((problem) => id &&
     problem.variant === key?.variant && problem.step === key?.step && problem.row === key?.row);
   const planned = new Map(projection?.window_map?.analysis_elements?.filter(({ key }) => savedRunId(key) === id)
@@ -260,7 +283,7 @@ export function useManagedAnalyze({
 
   /**
    * Store `change` of the shown document for the chosen steps, as the service computes it, as one Undo entry, and give
-   * the Service's review of it.
+   * the Service's review of it. The review is of this edit alone: the catalog is read again for the revision it saves.
    */
   async function save(current: StudioProjectSnapshot, label: string, change: StudioAnalyzeChange) {
     if (!key || liveScope.current !== scope) throw new ProjectEditConflictError();
@@ -268,20 +291,12 @@ export function useManagedAnalyze({
       revision: current.revision, key, change, chosen_steps: [...chosen ?? []],
     });
     if (!reviewed.files?.length && !reviewed.created?.length) return reviewed;
-    let land!: (basis: string) => void;
-    edited.current = { landed: new Promise((resolve) => { land = resolve; }), value: { shape: undefined, review: reviewed } };
-    try {
-      const stored = editor.storeEdit(label, { files: reviewed.files ?? [], created: reviewed.created ?? [] }, {
-        reviewedRevision: current.revision,
-      });
-      await editor.flush();
-      const settled = await stored;
-      if (settled.status === 'refused') throw settled.error;
-    } finally {
-      const after = catalogBasis(editor.getSnapshot(), key.step);
-      edited.current.value.shape = after.shape;
-      land(after.basis);
-    }
+    const stored = editor.storeEdit(label, { files: reviewed.files ?? [], created: reviewed.created ?? [] }, {
+      reviewedRevision: current.revision,
+    });
+    await editor.flush();
+    const settled = await stored;
+    if (settled.status === 'refused') throw settled.error;
     return reviewed;
   }
   const ensured = (path: readonly string[]) => path.map((_, index) => ({
@@ -327,7 +342,7 @@ export function useManagedAnalyze({
       }
       // A narrowed edit leaves the step reading the document it created.
       const now = key && editor.getSnapshot().draft.steps?.[key.step]?.base;
-      if (point) await savePosition(now && 'document' in now ? now.document : document!, name, point);
+      if (point) await savePositions(now && 'document' in now ? now.document : document!, { [name]: point });
       stored = !!point;
     }, canEdit, opened ? 'dialog' : undefined).finally(() => setPlacing((now) => now?.made !== adding.made ? now
       : stored ? { ...now, stored } : undefined));
@@ -420,49 +435,87 @@ export function useManagedAnalyze({
     splitCommand(chosenElements.includes(name) ? chosenElements : [name]),
   ];
   const problemOf = (name: string) => diagnostics.find((item) => placeElement(item.place) === name)?.detail;
+  /** The rows of an operation's or figure's card: the roles it reads, then the products it gives. */
+  function elementPorts(name: string): CanvasNode['ports'] {
+    const reader = operations[name];
+    const roles = reader ? Object.entries(definitions.get(reader.operation)?.inputs ?? {}).map(([role, port]) => [role, port.label] as const)
+      : Object.entries(figureRoles(name));
+    return [
+      ...roles.map(([id, label]) => ({ id, name: label, direction: 'input' as const })),
+      ...reader ? products(reader.operation).map(({ product, label }) => ({ id: product, name: label, direction: 'output' as const })) : [],
+    ];
+  }
   const items: CanvasNode[] = [
-    ...Object.keys(declarations).map((name) => ({ id: name, selectionId: name, name: inputName(name), glyph: <Database /> })),
+    ...Object.keys(declarations).map((name) => ({ id: name, selectionId: name, name: inputName(name), glyph: <Database />, source: true })),
     ...[...Object.keys(operations).map((name) => [name, <Sigma />] as const),
       ...Object.entries(views).map(([name, view]) => [name, isTable(view) ? <Table2 /> : <ChartLine />] as const)].map(([name, glyph]): CanvasNode => ({
-      id: name, selectionId: name, name: shown(name), glyph, problem: problemOf(name), status: planned.get(name)?.status,
+      id: name, selectionId: name, name: shown(name), glyph, ports: elementPorts(name), problem: problemOf(name), status: planned.get(name)?.status,
       menu: () => elementCommands(name),
       naming: namingNow?.element === name ? {
         commit: (text) => renameElement(name, text), end: () => setNaming(undefined),
       } : undefined,
     })),
   ];
+  /** The source a wire dragged from `from` reads: a declared input, or an operation's product. */
+  const draggedSource = ({ node, handle }: PortEnd): Source | undefined => node in declarations ? { input: node }
+    : operations[node] && handle !== null ? { element: node, product: handle } : undefined;
+  const connect = canEdit && catalog?.document === document ? {
+    verdict: (from: PortEnd, to: PortEnd): Verdict => {
+      const source = draggedSource(from);
+      const found = source && to.handle !== null
+        ? catalog.sources[to.node]?.[to.handle]?.find((verdict) => sourceId(verdict.source) === sourceId(source)) : undefined;
+      return found && !found.refused ? { fits: true } : { fits: false, reason: found?.refused ?? undefined };
+    },
+    make: (from: PortEnd, to: PortEnd) => {
+      const source = draggedSource(from);
+      const wired = (operations[to.node] ?? views[to.node])?.inputs[to.handle ?? ''];
+      if (source && to.handle !== null && !(wired && sourceId(wired) === sourceId(source))) wire(to.node, to.handle, source);
+    },
+  } : undefined;
+  /** Cards dropped where they were dragged, drawn there until the presentation holds them. */
+  const [moved, setMoved] = useState<{ scope: string; positions: Readonly<Record<string, PresentationPosition>> }>();
+  const move = canEdit && document ? (positions: Readonly<Record<string, PresentationPosition>>) => {
+    setMoved({ scope, positions });
+    savePositions(document, positions).catch((cause: unknown) => {
+      setMoved((now) => now?.positions === positions ? undefined : now);
+      failures.fail(cause);
+    });
+  } : undefined;
   const canvas = useRef<CanvasViewport>(null);
   /** A based document is laid out as its base is, where it does not place an element itself. */
   const storedPositions: Record<string, PresentationPosition> | undefined = document ? Object.assign({}, ...[...baseChain(draft.documents, document)].reverse()
     .map((name) => saved.presentation?.documents?.[name]?.positions)) : undefined;
   const placedAt = placed?.point && !storedPositions?.[placed.id] ? placed.point : undefined;
-  const positions = placedAt ? { ...storedPositions, [placed!.id]: placedAt } : storedPositions;
+  const movedNow = moved?.scope === scope ? moved.positions : undefined;
+  const positions = placedAt || movedNow ? { ...storedPositions, ...placedAt && { [placed!.id]: placedAt }, ...movedNow } : storedPositions;
+  useEffect(() => {
+    if (movedNow && Object.entries(movedNow).every(([id, at]) => storedPositions?.[id]?.x === at.x && storedPositions[id].y === at.y)) {
+      setMoved(undefined);
+    }
+  }, [movedNow, storedPositions]);
   // An added element's place is drawn from the presentation once the presentation holds it.
   useEffect(() => {
     if (placing?.stored && !placedAt) setPlacing(undefined);
   }, [placing, placedAt]);
   const viewport = canvasViewportCommands(() => canvas.current, !!document);
   const connections = [...Object.entries(operations), ...Object.entries(views)].flatMap(([target, value]) =>
-    Object.entries(value.inputs).map(([role, source]) => {
-      const from = 'input' in source ? source.input : source.element;
-      const roleName = roleLabel(target, role);
-      const sourceOperation = 'input' in source ? undefined : operations[source.element];
-      const productLabel = 'input' in source ? inputName(source.input)
-        : sourceOperation && definitions.get(sourceOperation.operation)?.outputs[source.product]?.label;
-      const label = !roleName || !productLabel ? undefined
-        : 'input' in source ? roleName === productLabel ? undefined : `${productLabel} → ${roleName}`
-        : productLabel === roleName ? roleName : `${productLabel} → ${roleName}`;
-      return { id: JSON.stringify([target, role]), source: from, target, label };
-    }));
-  /** The fields the data bound to the selected view's `role` offers. */
-  function roleFields(role: string, view: View | undefined = figure): RoleFields {
-    const source = view?.inputs[role];
-    const port = !source ? undefined : 'input' in source ? source.input === 'states' ? catalog?.states ?? undefined : undefined
-      : source.product ? catalog?.operation_outputs?.[source.element]?.[source.product] : undefined;
-    return port ? offeredFields(port) : {};
+    Object.entries(value.inputs).map(([role, source]) => ({
+      id: JSON.stringify([target, role]), target, targetHandle: role,
+      ...'input' in source ? { source: source.input } : { source: source.element, sourceHandle: source.product },
+    })));
+  /** What the data bound to the selected figure's `role` offers it. */
+  function figurePort(role: string) {
+    const source = figure?.inputs[role];
+    return !source ? undefined : 'input' in source ? catalog?.figure_inputs?.[source.input]
+      : source.product ? catalog?.figure_outputs?.[source.element]?.[source.product] : undefined;
   }
   /** The fields a table reads from its one input. */
-  const fieldsOf = (view: TableView) => roleFields(Object.keys(view.inputs)[0], view);
+  function fieldsOf(view: TableView): RoleFields {
+    const source = Object.values(view.inputs)[0];
+    const port = !source ? undefined : 'input' in source ? source.input === 'states' ? catalog?.states : undefined
+      : source.product ? catalog?.operation_outputs?.[source.element]?.[source.product] : undefined;
+    return { ...port?.variables, ...port?.selected_variables, ...port?.coordinates };
+  }
   const tableFields: RoleFields = table ? fieldsOf(table) : {};
   const landed = refusal?.scope === scope ? refusal : undefined;
   const elementProblems = diagnostics.filter((item) => selected && placeElement(item.place) === selected);
@@ -478,8 +531,11 @@ export function useManagedAnalyze({
       : element === selected ? fieldProblem(authoredPointer(['inputs', role])) : undefined;
   const selectedCommands = selected && (operation || figure || table) ? elementCommands(selected)
     : chosenElements.length ? [splitCommand(chosenElements)] : [];
+  /** A field the inspector draws, or a part of a parameter, which the parameter's field draws on that part. */
+  const drawn = (field: string) => drawnFields.has(field) ||
+    (definition?.param_schema ?? []).some(({ name }) => field.startsWith(authoredPointer(['params', name]) + '/'));
   /** The selected element's Problems that are not drawn on one of its fields. */
-  const selectedProblems = elementProblems.filter((item) => !drawnFields.has(placedField(item) ?? ''));
+  const selectedProblems = elementProblems.filter((item) => !drawn(placedField(item) ?? ''));
   const selectedElement = selected ? planned.get(selected) : undefined;
   const mapped = selectedElement && selectedElement.requests.length > 1;
   const chosenMember = chosenRequest?.scope === scope && chosenRequest.element === selected ? chosenRequest.member : undefined;
@@ -501,6 +557,16 @@ export function useManagedAnalyze({
     const history = planOf(name, name === selected ? chosenMember : undefined) ?? planned.get(name)?.requests.find(holdsProducts);
     return history && holdsProducts(history) ? [{ name, label: shown(name), history }] : [];
   });
+  /**
+   * The choices the Service offers the selected operation's setting: those under the value of the setting they depend
+   * on, and none while it is unset.
+   */
+  function settingChoices(setting: string): StudioDirectSettingChoices | undefined {
+    const choices = selected ? catalog?.choices?.[selected]?.[setting] : undefined;
+    if (choices?.kind !== 'by_setting') return choices;
+    const chosen = operation?.params?.[choices.setting];
+    return typeof chosen === 'string' ? choices.by_value[chosen] : undefined;
+  }
   function writeParameter(path: readonly string[], value: JsonValue) {
     if (!operation || !selected) return;
     const [name, ...rest] = path;
@@ -508,9 +574,18 @@ export function useManagedAnalyze({
     void perform((current) => save(current, humanizeLabel(name), set(['operations', selected, 'params', name], next)));
   }
   const authoredFigure = figure && 'data' in figure.figure ? figure.figure : undefined;
-  const figureValues = selected ? catalog?.figure_values[selected] : undefined;
-  const layers = selected && authoredFigure && figureValues && <FigureLayers key={JSON.stringify([scope, selected])}
-    figure={authoredFigure} values={figureValues} roles={figureRoles(selected)} fields={roleFields} refusal={roleRefusal(selected, layersPlace)}
+  const figureValues = (selected ? catalog?.figure_values[selected] : undefined) ?? { layers: {}, color_scales: {}, panels: {} };
+  const catalogView = selected && catalogReady && authoring.data?.run === id ? catalogAnalysis?.views?.[selected] : undefined;
+  const catalogFigure = catalogView && 'figure' in catalogView && 'data' in catalogView.figure
+    ? { figure: catalogView.figure, inputs: catalogView.inputs } : undefined;
+  const layers = selected && authoredFigure && catalog && <StudioRegionBoundary key={JSON.stringify([scope, selected])} name="layers"><FigureLayers
+    figure={authoredFigure} values={figureValues} roles={figureRoles(selected)} port={figurePort}
+    bound={figure && catalogFigure
+      ? heldBindings(catalog?.figure_bindings?.[selected] ?? {}, catalogFigure, { figure: authoredFigure, inputs: figure.inputs })
+      : () => undefined}
+    named={catalogFigure ? heldPartNames(figureValues, catalogFigure.figure, authoredFigure) : { layers: {}, scales: {}, panels: {} }}
+    refusal={roleRefusal(selected, layersPlace)}
+    reason={(path) => fieldProblem(authoredPointer(['figure', ...path]))}
     edit={canEdit ? (label, edits) => void perform(
       (current) => save(current, label, atFigure(['views', selected, 'figure'], edits)), canEdit, [selected, layersPlace],
     ) : undefined}
@@ -520,7 +595,7 @@ export function useManagedAnalyze({
         created = (await save(current, label, { kind: 'add_figure_layer', view: selected, layer }))?.created_layer ?? undefined;
       }, canEdit, [selected, layersPlace]);
       return created;
-    } : undefined} />;
+    } : undefined} /></StudioRegionBoundary>;
   const tableEditor = selected && table && <TableFields key={JSON.stringify([scope, selected])} table={table.table} fields={tableFields}
     values={catalog?.table_values[selected]}
     refusal={roleRefusal(selected, tablePlace)}
@@ -530,7 +605,8 @@ export function useManagedAnalyze({
     ) : undefined} />;
   const viewElement = figure ?? table;
   const inspector = selected && (operation || viewElement || selectedInput) && <Inspector name={operation || viewElement ? shown(selected) : inputName(selected)}
-    type={operation ? definition?.label ?? operation.operation : figure ? studioName('figures') : table ? studioName('table')
+    type={operation ? <span {...helpAttributes(declarationHelpId(operation.operation))}>{definition?.label ?? operation.operation}</span>
+      : figure ? <StudioName id="figures" /> : table ? <StudioName id="table" />
       : humanizeLabel(selectedInput!.kind ?? 'dataset')}
     attachments={layers || tableEditor}>
     {selected && selectedInput && key && inputRole && <InputEditor label={humanizeLabel(selected)} role={inputRole}
@@ -576,21 +652,32 @@ export function useManagedAnalyze({
     {mapped && selected && <ElementRequests requests={selectedElement.requests} selected={chosenMember}
       onSelect={(member) => setChosenRequest(member === undefined ? undefined : { scope, element: selected, member })} />}
     {operation && definition && key && <div className="grid gap-1">
-      <SettingsForm key={selected} schema={definition.parameter_json_schema} value={operation.params ?? {}}
+      <SettingsForm key={selected} schema={definition.parameter_json_schema} value={operation.params ?? {}} declaration={definition.key}
         projected={(path) => {
           // A parameter reads as authored: an unset one is drawn unset, not as its declared default.
           const schema = path.length === 1 && definition.param_schema.find(({ name }) => name === path[0]);
           if (!schema) return undefined;
-          const variables = catalog?.variables[definition.key]?.[schema.name];
-          return fromParamSchema(schema, operation.params?.[schema.name], canEdit ? (value) => writeParameter(path, value) : undefined,
-            variables ? { options: variables.map((option) => ({ value: option, label: catalog?.variable_names?.[option] ?? option })) } : {});
+          const value = operation.params?.[schema.name];
+          const change = canEdit ? (next: JsonValue) => writeParameter(path, next) : undefined;
+          const kinds = declaredSettingKinds(definition.inputs);
+          const kind = kinds[schema.name];
+          const within = Object.keys(kinds).some((setting) => setting.startsWith(schema.name + '.'));
+          const root = definition.parameter_json_schema;
+          const declared = isRecord(root.properties) ? root.properties[schema.name] ?? null : null;
+          return kind || within ? settingChoiceField({
+            // A draft is held by field id, so it stays with this element.
+            id: JSON.stringify([scope, selected, schema.name]), label: humanizeLabel(schema.name), kind, several: schema.type === 'array', value, change,
+            choices: settingChoices(schema.name), nested: (part) => settingChoices([schema.name, ...part].join('.')),
+            schema: { property: declared, root },
+            reason: (part) => fieldProblem(authoredPointer(['params', schema.name, ...part])),
+          }) : fromParamSchema(schema, value, change, { declaration: definition.key });
         }}
         changed={(path) => changedAt(['operations', selected, 'params', ...path])}
         reason={(path) => fieldProblem(authoredPointer(['params', ...path]))}
         write={canEdit ? writeParameter : undefined} />
     </div>}
     {figure && selected && selectedFigure && <label className="grid gap-1">
-      {studioName('caption')}
+      <StudioName id="caption" />
       <TextField key={JSON.stringify([saved.revision, selected, selectedFigure.caption])}
         defaultValue={selectedFigure.caption ?? ''} disabled={!canEdit || !inlineFigure}
         onBlur={({ currentTarget }) => {
@@ -604,16 +691,17 @@ export function useManagedAnalyze({
   </Inspector>;
   const library = useMemo((): LibraryItem[] => catalog ? [
     ...catalog.operations.map((entry) => ({
-      id: entry.key, name: entry.label, group: studioName('operations'), glyph: <Sigma />, terms: entry.key,
+      id: entry.key, name: entry.label, group: studioName('operations'), groupHelp: 'operations' as const, glyph: <Sigma />, terms: entry.key,
       about: {
-        description: entry.description, inputs: Object.keys(entry.inputs), outputs: Object.keys(entry.outputs),
+        help: declarationHelpId(entry.key), inputs: Object.keys(entry.inputs), outputs: Object.keys(entry.outputs),
         parameters: entry.param_schema.map(({ name }) => name),
       },
     })),
-    { id: figureItem, name: humanizeLabel(figureItem), group: studioName('figures'), glyph: <ChartLine /> },
-    { id: tableItem, name: studioName('table'), group: studioName('figures'), glyph: <Table2 /> },
+    { id: figureItem, name: humanizeLabel(figureItem), group: studioName('figures'), groupHelp: 'figures' as const, glyph: <ChartLine /> },
+    { id: tableItem, name: studioName('table'), group: studioName('figures'), groupHelp: 'figures' as const, glyph: <Table2 /> },
     ...figureTemplates.map((entry) => ({
-      id: entry.key, name: entry.label, group: studioName('figures'), glyph: <ChartLine />, terms: entry.key,
+      id: entry.key, name: entry.label, group: studioName('figures'), groupHelp: 'figures' as const, glyph: <ChartLine />, terms: entry.key,
+      about: { help: declarationHelpId(entry.key), inputs: [], outputs: [], parameters: [] },
     })),
   ] : [], [catalog, figureTemplates]);
   function selectElement(id: string | null, extend = false) {
@@ -630,14 +718,14 @@ export function useManagedAnalyze({
       if (template) add('views', template.label, { figure: { template: id }, inputs: {} }, point);
     }
   }
-  const libraryInspector = shownItem && <Inspector name={shownItem.name} type={shownItem.group}>
-    {definitions.get(shownItem.id)?.description && <p className="text-shell-muted">{definitions.get(shownItem.id)!.description}</p>}
+  const libraryInspector = shownItem && <Inspector name={shownItem.name} type={<span {...helpAttributes(shownItem.groupHelp)}>{shownItem.group}</span>}>
+    {(definitions.has(shownItem.id) || figureTemplates.some(({ key }) => key === shownItem.id)) && <HelpText id={declarationHelpId(shownItem.id)} />}
     {canEdit && <Button className="justify-self-start" onClick={() => place(shownItem.id)}>
       {studioAccessibleName('add', shownItem.name)}
     </Button>}
   </Inspector>;
   const drawer = <Drawer sections={sections}>
-    <LibraryList sections={sections} section="analysis.library" name={studioName('library')} searchName="searchLibrary"
+    <LibraryList sections={sections} section="analysis.library" name={<StudioName id="library" />} searchName="searchLibrary"
       state={catalogState} items={library} selected={shownItem?.id} carried={canEdit ? operationCarry : undefined}
       onInspect={(id) => setInspected({ scope, id })}
       onPlace={canEdit ? (id) => place(id) : undefined} />
@@ -660,7 +748,7 @@ export function useManagedAnalyze({
     analysis: {
       body: <CanvasStrip viewport={viewport}><div className="min-h-0 flex-1">
         <ManagedDocumentCanvas key={scope} selectedIds={element.selectedIds} onSelect={selectElement} items={items} connections={connections} viewportRef={canvas}
-          positions={positions} pick={canvasPick}
+          positions={positions} pick={canvasPick} move={move} connect={connect}
           openAt={canEdit ? (point) => open('add', point) : undefined} placing={!!opened?.point}
           drop={canEdit ? { kind: operationCarry, place } : undefined}
           rememberPoint={(point) => { cursor.current = point ? { scope, point } : undefined; }} />
@@ -685,7 +773,7 @@ export function useManagedAnalyze({
       {catalog?.operations.filter(({ label }) => label.toLowerCase().includes(query.toLowerCase()))
         .map((entry) => <Button key={entry.key} variant="ghost" align="start" disabled={!canEdit}
           onClick={() => addOperation(entry.key, opened.point)}>
-          {entry.label}
+          <span {...helpAttributes(declarationHelpId(entry.key))}>{entry.label}</span>
         </Button>)}
     </Dialog>,
   };

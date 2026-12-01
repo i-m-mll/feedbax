@@ -261,12 +261,12 @@ def test_wrong_or_ambiguous_figure_ref_is_refused_and_text_report_needs_no_regis
                         "values": {
                             "one": {
                                 "patches": {
-                                    "operations.summarize.params.bounds_scale": {"value": 1}
+                                    "operations.summarize.params.bounds_scale": {"op": "add", "value": 1}
                                 }
                             },
                             "two": {
                                 "patches": {
-                                    "operations.summarize.params.bounds_scale": {"value": 2}
+                                    "operations.summarize.params.bounds_scale": {"op": "add", "value": 2}
                                 }
                             },
                         }
@@ -323,7 +323,7 @@ def test_table_requires_an_explicit_choice_for_every_dimension_outside_rows():
     missing = _compile(project, operations)
     (problem,) = missing.diagnostics
     assert problem.path == "payload.views.values.table.columns.1.value"
-    assert "checkpoint" in problem.detail
+    assert "Checkpoint" in problem.detail
     key = ElementKey(_ANALYZE, "values")
     assert key not in missing.elements
     assert _PROFILE in missing.elements

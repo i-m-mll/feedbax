@@ -31,7 +31,7 @@ def _view(label: str, role: str, source: dict, panel: str, layer: dict):
         "inputs": {role: source},
         "figure": {
             "data": [role],
-            "layout": {panel: {"row": 1, "col": 1, "axes_labels": {"x": "Time (s)", "y": "Position (m)"}}},
+            "layout": {panel: {"row": 1, "col": 1, "axes_labels": {"y": "Position (m)"}}},
             "layers": {"line": {"role": role, "panel": panel, "mark": "line"} | layer},
         },
     }

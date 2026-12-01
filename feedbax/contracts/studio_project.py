@@ -211,6 +211,8 @@ class StudioProjectListEntry(StrictModel):
     place: Literal["home", "opened"]
     """A home project lies in Studio's data home and can be deleted; an opened one was opened in place and is only
     listed."""
+    location: str | None = None
+    """The browser-served project window URL, when the launcher assigns its origin."""
 
 
 class StudioProjectList(StrictModel):

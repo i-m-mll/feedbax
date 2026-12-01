@@ -86,7 +86,9 @@ def read_damage(store: ImmutableArtifactBlobProvider, digest: str) -> DamageObse
     from feedbax.persistence.artifact_custody import _read_store_document
 
     path = _path(store, digest)
-    if not os.path.lexists(store.root / "integrity"):
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
         return None
     record = _read_store_document(path)
     if record is None:

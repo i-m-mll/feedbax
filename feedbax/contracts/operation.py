@@ -1,9 +1,11 @@
 """Portable discovery of operations and their typed ports."""
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from typing import Annotated, Literal
 
-from pydantic import Field, JsonValue
+from pydantic import BaseModel, Field, JsonValue
+
+from feedbax.contracts._request_codec import same_typed_value
 
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, replicate_axis_index
@@ -17,8 +19,12 @@ class DatasetPort(StrictModel):
     variables: dict[str, FieldDescriptor] = Field(default_factory=dict)
     selected_variables: dict[str, FieldDescriptor] = Field(default_factory=dict)
     coordinates: dict[str, FieldDescriptor] = Field(default_factory=dict)
+    value_labels: dict[str, dict[str, str]] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """Current display labels by coordinate and stable member ID. Only planned ports supply them."""
     optional_dimensions: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     """Declared scientific axes preserved when present in the bound dataset."""
+    singleton_dimensions: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
+    """Axes Plan knows contain exactly one member."""
 
     @property
     def dimensions(self) -> frozenset[str]:
@@ -66,14 +72,51 @@ class DatasetPort(StrictModel):
                 for name, field in fields.items()
             }
 
-        return self.model_copy(update={
+        return with_coordinate_value_labels(self.model_copy(update={
             "variables": fitted(self.variables),
             "selected_variables": fitted(self.selected_variables),
             "coordinates": fitted({
                 name: field for name, field in self.coordinates.items()
                 if not field.dims or not absent.issuperset(field.dims)
             }),
-        })
+            "singleton_dimensions": tuple(dim for dim in self.singleton_dimensions if dim not in absent),
+        }), {})
+
+
+def with_coordinate_value_labels[P: DatasetPort](
+    port: P, candidates: Mapping[str, Mapping[str, str]],
+) -> P:
+    """Project names to the members of the coordinates this port exposes."""
+    labels = {}
+    for name, names in (port.value_labels | dict(candidates)).items():
+        if not names or (field := port.coordinates.get(name)) is None:
+            continue
+        if field.inline_values is None:
+            labels[name] = dict(names)
+        else:
+            members = {str(value) for value in field.inline_values}
+            if selected := {key: label for key, label in names.items() if key in members}:
+                labels[name] = selected
+    return port.model_copy(update={"value_labels": labels})
+
+
+def common_coordinate_value_labels(
+    candidates: Iterable[Mapping[str, Mapping[str, str]]],
+) -> dict[str, dict[str, str]]:
+    """Keep agreed member names in the first source's member order."""
+    sources = iter(candidates)
+    first = next(sources, {})
+    others = tuple(sources)
+    common = {}
+    for field, members in first.items():
+        other_members = [source.get(field, {}) for source in others]
+        agreed = {
+            key: label for key, label in members.items()
+            if all(names.get(key) == label for names in other_members)
+        }
+        if agreed:
+            common[field] = agreed
+    return common
 
 
 class WholeDimensions(StrictModel):
@@ -88,27 +131,87 @@ type Takes = Literal["all", "one"] | WholeDimensions
 one element of."""
 
 
+class CoordinateValues(StrictModel):
+    """A setting selects values of one declared dataset coordinate."""
+
+    kind: Literal["coordinate_value"] = "coordinate_value"
+    coordinate: str = Field(min_length=1)
+
+
+type DirectDatasetSelector = Literal["dimension", "dimensions", "coordinate", "coordinates", "coordinate_value"]
+type SelectorSetting = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_-]*(\.[A-Za-z0-9_][A-Za-z0-9_-]*)*$")]
+
+
+class DependentDatasetSelector(StrictModel):
+    """A selector whose choices depend on another named setting of the operation."""
+
+    kind: Literal["by_setting"] = "by_setting"
+    setting: SelectorSetting
+    selector: DirectDatasetSelector
+
+
+type DatasetSelector = DirectDatasetSelector | CoordinateValues | DependentDatasetSelector
+"""What a setting of a dataset port names: one dimension, several dimensions, several coordinates, a coordinate and
+one of its values, or values of one fixed coordinate."""
+
+
 class DatasetInputPort(DatasetPort):
+    schema_ids: Annotated[tuple[str, ...], Field(min_length=1)] | Literal["any"]
     label: str = Field(pattern=r"\S")
     kind: Literal["dataset"] = "dataset"
     takes: Takes = "all"
+    replicates: Literal["map", "all"] = Field(default="map", exclude_if=lambda value: value == "map")
+    selectors: dict[SelectorSetting, DatasetSelector] = Field(
+        default_factory=dict, exclude_if=lambda value: not value,
+    )
+    """Settings that select dimensions, coordinates or a coordinate member of this port."""
+
+    @property
+    def uses_replicate_axis(self) -> bool:
+        return self.replicates == "all" or super().uses_replicate_axis
 
 
 class DatasetOutputPort(DatasetPort):
+    schema_ids: Annotated[tuple[str, ...], Field(min_length=1)] | Literal["input"]
+    """An unresolved restriction inherits the concrete schema of its carried dataset."""
     label: str = Field(pattern=r"\S")
     carries: str | None = Field(default=None, exclude_if=lambda value: value is None)
-    """The input role whose labelled entries the output carries, when roles it takes whole carry different ones."""
+    """The input role whose surviving coordinates and labelled entries this output carries."""
+    member_dimension: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The output dimension that indexes a carried Task's trials."""
+    model_state_dimension: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The output dimension partitioned by the bound Model's independent state fields."""
+
+
+type ModelSelector = Literal["model_states", "model_signals", "model_wires"]
+
+
+class ModelLiteralChoice(StrictModel):
+    value: str | int | float | bool
+    label: str = Field(pattern=r"\S")
 
 
 class ModelPort(StrictModel):
     label: str = Field(pattern=r"\S")
     kind: Literal["model"] = "model"
+    selectors: dict[str, ModelSelector] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    literal_choices: dict[str, tuple[ModelLiteralChoice, ...]] = Field(default_factory=dict, exclude_if=lambda value: not value)
+
+
+class ObjectiveWhen(StrictModel):
+    """A validated setting that must equal or contain the given value to read the Objective."""
+
+    parameter: str = Field(min_length=1)
+    value: str | int | float | bool
 
 
 class TaskPort(StrictModel):
     label: str = Field(pattern=r"\S")
     kind: Literal["task"] = "task"
     task_key: str | None = None
+    objective: Literal["always"] | ObjectiveWhen | None = Field(default=None, exclude_if=lambda value: value is None)
+    seed_parameter: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    seed_input: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 OperationInputPort = Annotated[DatasetInputPort | ModelPort | TaskPort, Field(discriminator="kind")]
@@ -135,13 +238,32 @@ class OperationDefinition(StrictModel):
     owner_version: str
     renamed_from: tuple[str, ...] = ()
     label: str
-    description: str
     param_schema: list[ParamSchema]
     parameter_json_schema: dict[str, JsonValue]
     static_parameters: tuple[str, ...]
     inputs: dict[str, OperationInputPort]
     outputs: dict[str, DatasetOutputPort]
     numerical: JaxOperation | None = None
+
+    @property
+    def objective_requirement(self) -> Literal["always"] | ObjectiveWhen | None:
+        return next((port.objective for port in self.inputs.values() if isinstance(port, TaskPort)), None)
+
+    def requires_objective(self, parameters: BaseModel) -> bool:
+        requirement = self.objective_requirement
+        if not isinstance(requirement, ObjectiveWhen):
+            return requirement == "always"
+        value = getattr(parameters, requirement.parameter)
+        values = value if isinstance(value, (list, tuple)) else (value,)
+        return any(same_typed_value(item, requirement.value) for item in values)
+
+
+
+def carried_coordinates(
+    coordinates: Mapping[str, FieldDescriptor], dimensions: Collection[str],
+) -> dict[str, FieldDescriptor]:
+    """Inherit fields whose dimensions all survive in the product."""
+    return {name: field for name, field in coordinates.items() if all(dim in dimensions for dim in field.dims)}
 
 def operation_input_port(actual: DatasetPort, expected: DatasetPort) -> DatasetPort:
     """The input visible to one invocation after any implicit replica mapping."""
@@ -150,8 +272,32 @@ def operation_input_port(actual: DatasetPort, expected: DatasetPort) -> DatasetP
     return actual._without_dimensions({REPLICATE_DIM})
 
 
+def require_restricted_output(input_port: DatasetPort, output: DatasetPort) -> None:
+    detail = "The operation's restricted output must preserve its input schema and fields."
+    if (
+        input_port.schema_ids != output.schema_ids
+        or input_port.optional_dimensions != output.optional_dimensions
+        or not set(input_port.singleton_dimensions) <= set(output.singleton_dimensions) <= input_port.dimensions
+    ):
+        raise ValueError(detail)
+    for before, after in ((input_port.variables, output.variables), (input_port.coordinates, output.coordinates)):
+        if before.keys() != after.keys():
+            raise ValueError(detail)
+        for name, narrowed in after.items():
+            original = before[name]
+            if original.model_copy(update={"inline_values": None}) != narrowed.model_copy(update={"inline_values": None}):
+                raise ValueError(detail)
+            if narrowed.inline_values is not None:
+                known = iter(original.inline_values or ())
+                if not all(any(same_typed_value(value, candidate) for candidate in known) for value in narrowed.inline_values):
+                    raise ValueError("The operation's restricted output must preserve the order of known values.")
+    if any(input_port.value_labels.get(name, {}).get(value) != label
+           for name, labels in output.value_labels.items() for value, label in labels.items()):
+        raise ValueError(detail)
+
+
 def require_dataset_port(actual: DatasetPort, expected: DatasetPort, *, fields: bool = True) -> DatasetPort:
-    if not set(actual.schema_ids) <= set(expected.schema_ids):
+    if expected.schema_ids != "any" and not set(actual.schema_ids) <= set(expected.schema_ids):
         raise ValueError(f"Requires dataset schemas {expected.schema_ids}, got {actual.schema_ids}.")
     actual = operation_input_port(actual, expected)
     if fields:

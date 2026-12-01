@@ -27,6 +27,7 @@ from feedbax.persistence.dataset import open_stored_dataset, publish_dataset
 from feedbax.persistence.effective_success import SuccessView, store_request
 from feedbax.web.api.components import router as component_router
 from feedbax.web.api.figures import router as figure_router
+from feedbax.web.api.help import router as help_router
 from feedbax.web.api.projects import router
 from feedbax.application.composition import load_application
 from tests.support.installed_package import install_discovery_fixture
@@ -52,6 +53,7 @@ def test_installed_package_appears_in_cli_and_studio_catalogs(installed_site, mo
     app.include_router(router)
     app.include_router(component_router, prefix="/api/components")
     app.include_router(figure_router, prefix="/api/figures")
+    app.include_router(help_router)
     app.state.bootstrap_state = state
     app.state.rules = None
 
@@ -103,6 +105,10 @@ def test_installed_package_appears_in_cli_and_studio_catalogs(installed_site, mo
     increments = metadata["settings_schema"]["properties"]["increments"]
     assert (increments["type"], increments["items"]["type"]) == ("array", "integer")
 
+    catalogue = client.get("/api/help").json()["catalogue"]
+    assert catalogue["entry_point_provider.ExternalGain/inputs/input"] == "Fixture signal."
+    assert "feedbax.Activation" in catalogue
+
     resolved = state.bundle.operations.resolve("entry_point_provider.offset_series")
     from entry_point_provider.declarations.examples import shift_series
 
@@ -116,7 +122,7 @@ def _shift_delivery(installed_site, tmp_path, declaration=None):
     """An Analyze delivery of the installed operation over a stored source series, and how to run its worker."""
     store = ImmutableArtifactBlobProvider(tmp_path / "store")
     dataset = Dataset.from_arrays(
-        {"value": Variable(np.array([2, 4]), ("step",))}, schema_id="fixture.series.v1",
+        {"value": Variable(np.array([2.0, 4.0]), ("step",))}, schema_id="fixture.series.v1",
     )
     source = publish_dataset(store, dataset)
     producer = store_request(store, encode_request(AnalysisRequestSpec(analysis_type="fixture.source"), {}))

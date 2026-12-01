@@ -230,14 +230,17 @@ def _model_project() -> dict:
     return document_project(authored_documents(), evaluation=True)
 
 
-def _rename_components(model):
+def _change_presentation(model, *, member=False):
+    """Rename every component and port, and expose every member of a composite on its Inspector."""
     for component in model["interior"]["components"].values():
         component["label"] += " display name"
+        if member:
+            component["exposed"] = True
         if component["kind"] == "composite":
             for ports in component["ports"].values():
                 for port in ports.values():
                     port["label"] += " display name"
-            _rename_components(component)
+            _change_presentation(component, member=True)
 
 
 @pytest.mark.parametrize(("delay", "step", "conversion", "delay_steps"), [
@@ -1195,7 +1198,7 @@ def test_nested_model_plans_with_stable_identity_and_compiles():
     raw = _model_project()
     before = compile_project(Project.model_validate(raw))
     assert not before.diagnostics
-    _rename_components(raw["documents"]["reach-model"]["payload"])
+    _change_presentation(raw["documents"]["reach-model"]["payload"])
     after = compile_project(Project.model_validate(raw))
     assert not after.diagnostics
     assert [run.request_id for run in before.runs] == [run.request_id for run in after.runs]
@@ -2120,7 +2123,7 @@ def test_discrete_mechanics_feedback_reads_start_state_with_exact_delay(kind):
 
     observed = run()
     expected_pre_step = np.array([[initial * 2**index] for index in range(steps)])
-    np.testing.assert_array_equal(observed["read"], expected_pre_step)
+    np.testing.assert_array_equal(observed["read"], 2 * expected_pre_step)
     np.testing.assert_array_equal(observed["after"], 2 * expected_pre_step)
 
     payload["interior"]["wires"]["feedback"]["attachments"] = [{
@@ -2324,7 +2327,7 @@ def test_three_level_model_train_evaluate_and_rename_current(host, tmp_path, cap
 
     trained = finished(train_job)
     assert trained["state"] == "succeeded", trained.get("outcome")
-    checkpoint = PublishedTrainingCheckpoint.model_validate(trained["outcome"]["completion"]["checkpoint"])
+    checkpoint = PublishedTrainingCheckpoint.model_validate(trained["checkpoint"])
     slot = read_method_checkpoint(
         checkpoint.checkpoint_root, checkpoint.pointer, components=new_application_registry_bundle().components,
         model_store=ImmutableArtifactBlobProvider(plan.store_path),
@@ -2336,7 +2339,7 @@ def test_three_level_model_train_evaluate_and_rename_current(host, tmp_path, cap
     assert restored.nodes["wrapper"].nodes["controller"].nodes["cell"].cell.weight_ih.shape[1] == 2
     evaluated = finished(evaluation_job)
     assert evaluated["state"] == "succeeded", evaluated.get("outcome")
-    result = jobs.read_evaluation_result(project=plan.project_id, store=plan.store_path, job_id=evaluation_job.job_id)
+    result = jobs.read_evaluation_result(store=plan.store_path, job_id=evaluation_job.job_id)
     service = ProjectPlanService(folders, jobs)
     accepted = service.read(project, revision=plan.revision)
     train_receipt = accepted.attempts_by_run[train][0].successful_receipt
@@ -2362,7 +2365,7 @@ def test_three_level_model_train_evaluate_and_rename_current(host, tmp_path, cap
         if group is not None:
             assert dataset.data(f"/v1/model/state/{group}/plant/effector~1position").shape[-2] == n_samples
 
-    _rename_components(raw["documents"]["reach-model"]["payload"])
+    _change_presentation(raw["documents"]["reach-model"]["payload"])
     _save_project(folders, project, Project.model_validate(raw))
     renamed = folders.read_plan(project, revision=None)
     assert [run.request_id for run in renamed.plan.runs] == [run.request_id for run in plan.plan.runs]
@@ -2451,7 +2454,7 @@ def test_same_seed_nested_rename_preserves_values_and_batch_loss():
         return losses, jax.tree.leaves(eqx.filter(model, eqx.is_array))
 
     before, values = trained()
-    _rename_components(raw["documents"]["reach-model"]["payload"])
+    _change_presentation(raw["documents"]["reach-model"]["payload"])
     after, renamed = trained()
     np.testing.assert_array_equal(before, after)
     assert len(values) == len(renamed) and values

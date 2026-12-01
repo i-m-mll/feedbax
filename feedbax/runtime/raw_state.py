@@ -8,16 +8,18 @@ from operator import attrgetter
 
 from equinox.nn import State, StateIndex
 import jax
+import jax.numpy as jnp
 from jax.tree_util import DictKey, GetAttrKey, KeyPath, SequenceKey, keystr
 import numpy as np
 from pydantic import ValidationError
 
+from feedbax.contracts.dataset import FieldDType
 from feedbax.contracts.graph import GraphSpec
 from feedbax.contracts.model_delay import ModelDelayCarry
 from feedbax.contracts.project_sources import pointer
-from feedbax.contracts.retained_state import RetainedStateField, owner_state_field
+from feedbax.contracts.retained_state import RetainedStateField, delay_state_field, owner_state_field
 from feedbax.contracts.semantic_values import semantic_key
-from feedbax.dataset import Variable
+from feedbax.dataset import Variable, semantic_dtype
 from feedbax.runtime.delay import DelayLeaf
 from feedbax.runtime.graph import Graph, _nested_cycle_key, init_state_from_component
 
@@ -137,7 +139,10 @@ def _bind_owner(
             relative = fields[len(root):]
             suffix = f"/{keystr(relative, separator='/')}" if relative else ""
             try:
-                field = owner_state_field((*scope, name), leaf, leaves[fields].shape, suffix=suffix)
+                array = leaves[fields]
+                field = owner_state_field(
+                    (*scope, name), leaf, array.shape, dtype=semantic_dtype(array.dtype), suffix=suffix,
+                )
             except ValueError as error:
                 raise StateLayoutError(path, str(error)) from error
             if selected is None or field.key in selected:
@@ -178,19 +183,9 @@ def _delay_reader(target, scope, wire_id: str, leaf: DelayLeaf, steps: int, inde
     return read
 
 
-def _delay_dimensions(
-    delay: ModelDelayCarry, scope: tuple[str, ...], leaf: DelayLeaf, steps: int,
-) -> tuple[str, ...] | None:
-    name = "/".join((*scope, delay.model_wire_id, delay.model_delay_id))
-    history = (f"{name}:history",) if steps > 1 else ()
-    field = name + pointer(leaf.path) if leaf.path else name
-    signal = (field,) if len(leaf.shape) == 1 else tuple(
-        f"{field}:axis{axis}" for axis in range(len(leaf.shape))
-    )
-    return (*history, *signal) or None
-
-
-def _bind_carries(graph: Graph, authored: GraphSpec, scope: tuple[str, ...]) -> tuple[BoundStateValue, ...]:
+def _bind_carries(
+    graph: Graph, authored: GraphSpec, scope: tuple[str, ...], owner_dtypes: Mapping[str, FieldDType],
+) -> tuple[BoundStateValue, ...]:
     """Bind explicit model delays and recurrent reads of declared reset state."""
     path = "/inputs/subject/graph/wires"
     expected = {}
@@ -254,13 +249,10 @@ def _bind_carries(graph: Graph, authored: GraphSpec, scope: tuple[str, ...]) -> 
         layout = actual[target].delay_layout
         if layout is None:
             raise StateLayoutError(f"{path}/{delay.model_wire_id}", "delay has no resolved raw carry layout")
-        base = semantic_key("model", "carry", scope, delay.model_delay_id, wire=delay.model_wire_id)
         for index, leaf in enumerate(layout.leaves):
+            field = delay_state_field(scope, delay, leaf.path, leaf.shape, semantic_dtype(leaf.dtype))
             delays.append(BoundStateValue(
-                RetainedStateField(
-                    base + pointer(leaf.path) if leaf.path else base,
-                    _delay_dimensions(delay, scope, leaf, layout.steps) or (), None if leaf.path else delay.units,
-                ),
+                field,
                 _delay_reader(target, scope, delay.model_wire_id, leaf, layout.steps, index),
                 scope,
                 (delay.model_wire_id, delay.model_delay_id),
@@ -269,7 +261,8 @@ def _bind_carries(graph: Graph, authored: GraphSpec, scope: tuple[str, ...]) -> 
         BoundStateValue(
             RetainedStateField(
                 semantic_key("model", "carry", scope, state.symbol, wire=f"{node}:{port}"),
-                (f"{'/'.join((*scope, node))}:{state.axis}",), state.units, space=state.space,
+                (f"{'/'.join((*scope, node))}:{state.axis}",), state.units,
+                owner_dtypes[semantic_key("model", "state", (*scope, node), state.symbol)], space=state.space,
             ),
             _carry_reader((node, port), scope),
             (*scope, node),
@@ -281,12 +274,15 @@ def _bind_carries(graph: Graph, authored: GraphSpec, scope: tuple[str, ...]) -> 
 def bind_raw_state(
     graph: Graph, authored: GraphSpec, *, selected: frozenset[str] | None = None,
 ) -> RawStateLayout:
-    """Require one declaration for each qualified runtime state leaf and carry."""
+    """Bind the selected state leaves, or the complete raw layout if selection is absent."""
+    if selected == frozenset():
+        return RawStateLayout(())
     initial = init_state_from_component(graph)
 
     def bind(current: Graph, spec: GraphSpec, scope: tuple[str, ...]):
         if current.nodes.keys() != spec.nodes.keys() or current.nodes.keys() != current.component_bindings.keys():
             raise StateLayoutError("/inputs/subject/graph/nodes", "runtime occurrences differ from declared owners")
+        owner_dtypes = {}
         for name in current.nodes:
             child = (spec.subgraphs or {}).get(name)
             if isinstance(child, GraphSpec):
@@ -295,11 +291,87 @@ def bind_raw_state(
                     raise StateLayoutError("/inputs/subject/graph/nodes", "runtime composite is missing")
                 yield from bind(runtime, child, (*scope, name))
             else:
-                yield from _bind_owner(name, current, spec, initial, selected=selected, scope=scope)
+                values = _bind_owner(name, current, spec, initial, selected=selected, scope=scope)
+                owner_dtypes.update((value.field.key, value.field.dtype) for value in values)
+                yield from values
         if selected is None:
-            yield from _bind_carries(current, spec, scope)
+            yield from _bind_carries(current, spec, scope, owner_dtypes)
 
     values = tuple(bind(graph, authored, ()))
     if selected is not None and selected != {value.field.key for value in values}:
         raise StateLayoutError("/params/retention", "selected observations are unavailable")
     return RawStateLayout(values)
+
+
+@dataclass(frozen=True)
+class StateCoordinates:
+    """The flat coordinates belonging to one declared Model state or delay leaf."""
+
+    key: str
+    shape: tuple[int, ...]
+    start: int
+    stop: int
+
+
+def step_state_components(layout: tuple[StateCoordinates, ...]) -> tuple[str, ...]:
+    return tuple(
+        part.key for part in layout for _ in range(part.stop - part.start)
+    )
+
+
+def _state_samples(graph: Graph, state, carry):
+    """State-only reads are aliases of component storage, not independent dynamics."""
+    result = dict(carry)
+    for wire in graph.wires:
+        initializer = wire.recurrent_initializer or {}
+        if initializer.get("model_state_sample") is not True:
+            continue
+        node = graph.nodes[initializer["source_node"]]
+        output = node.initial_outputs(node.state_view(state))[initializer["source_port"]]
+        result[wire.target_node, wire.target_port] = output
+    for name, node in graph.nodes.items():
+        nested = _nested_cycle_key(name)
+        if isinstance(node, Graph) and nested in result:
+            result[nested] = _state_samples(node, state, result[nested])
+    return result
+
+
+def flatten_step_state(graph: Graph, authored: GraphSpec, state, carry, *, excluding=()):
+    """Capture and restore floating-point Model state and independent Delay carry."""
+    raw = bind_raw_state(graph, authored)
+    values = tuple(
+        item for item in raw.values
+        if not item.field.configuration and (not excluding or item.owner[:len(excluding)] != excluding)
+    )
+
+    # Distinct leaf objects identify storage slots without depending on private
+    # Equinox State keys or a second declaration of component/Delay layouts.
+    leaves, structure = jax.tree.flatten((state, carry))
+    tagged = [jnp.array(leaf, copy=True) for leaf in leaves]
+    locations = {id(leaf): index for index, leaf in enumerate(tagged)}
+    tagged_state, tagged_carry = structure.unflatten(tagged)
+    parts, indexes, size = [], [], 0
+    for item in values:
+        value = item.read(tagged_state, tagged_carry)
+        if not jnp.issubdtype(value.dtype, jnp.floating):
+            continue
+        if id(value) not in locations:
+            raise StateLayoutError("/inputs/model", f"State {item.field.key!r} is not a stored coordinate.")
+        width = value.size
+        parts.append(StateCoordinates(item.field.key, value.shape, size, size + width))
+        indexes.append((item, locations[id(value)]))
+        size += width
+
+    def capture(state, carry):
+        if not indexes:
+            return jnp.zeros((0,), dtype=float)
+        return jnp.concatenate([item.read(state, carry).reshape(-1) for item, _ in indexes])
+
+    def replace(state, carry, vector):
+        leaves, structure = jax.tree.flatten((state, carry))
+        for part, (_, index) in zip(parts, indexes, strict=True):
+            leaves[index] = jnp.asarray(vector[part.start:part.stop].reshape(part.shape), dtype=leaves[index].dtype)
+        state, carry = structure.unflatten(leaves)
+        return state, _state_samples(graph, state, carry)
+
+    return tuple(parts), capture, replace, tuple(item for item, _ in indexes)

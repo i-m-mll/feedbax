@@ -6,6 +6,7 @@ import type {
 } from '../../src/generated/studioContracts';
 import { fixture, mapStep, runName, shownRunLabel, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
 import { pick, popupListbox } from './fixtures/controls';
+import { metricPlot } from './fixtures/metricPlot';
 
 test.use({ studioBackend: 'remote' });
 // Every test here needs a Studio of its own kind, which is why each is in the round tier; they share one worker.
@@ -150,7 +151,7 @@ test('Machine approval reviews the saved selection and collects the remote resul
   await mapStep(page, 'train').click();
   await runs.getByRole('rowheader', { name: runName('Train') }).getByRole('button').click();
   await page.getByRole('button', { name: 'Open Run', exact: true }).click();
-  await expect(page.getByRole('img', { name: 'Metric train_loss', exact: true }).locator(`path[data-attempt="${attempt.job_id}"]`).first())
+  await expect(metricPlot(page, 'train_loss').getByRole('img').locator(`path[data-attempt="${attempt.job_id}"]`).first())
     .toBeAttached();
 });
 

@@ -19,8 +19,8 @@ LAYERS: tuple[tuple[str, ...], ...] = (
     (
         # The root facade's exports are lazy, so it imports nothing at load.
         "feedbax", "feedbax._atomic", "feedbax._distribution_provenance", "feedbax._immutable_snapshot",
-        "feedbax._interpolation", "feedbax._ode", "feedbax._secure_fs", "feedbax._vendor",
-        "feedbax.checkpoint_coordinates", "feedbax.plugins", "feedbax.registry_errors", "feedbax.revision",
+        "feedbax._interpolation", "feedbax._ode", "feedbax._private_json", "feedbax._secure_fs", "feedbax._vendor",
+        "feedbax.backends", "feedbax.checkpoint_coordinates", "feedbax.plugins", "feedbax.registry_errors", "feedbax.revision",
         # The Host bootstrap loads these from the installed files without the rest of Feedbax.
         "feedbax.host.io", "feedbax.host.jax_cache", "feedbax.host.launcher", "feedbax.host.process",
         "feedbax.host.protocol", "feedbax.host.python", "feedbax.host.source_roster", "feedbax.host.watchdog",
@@ -48,7 +48,7 @@ LAYERS: tuple[tuple[str, ...], ...] = (
     ("feedbax.builtins.templates",),
     ("feedbax.mechanics.templates",),
     ("feedbax.models",),
-    ("feedbax.tasks",),
+    ("feedbax.tasks", "feedbax.trial_dataset_coordinates"),
     ("feedbax.objectives",),
     ("feedbax.execution",),
     ("feedbax.linear",),
@@ -58,7 +58,7 @@ LAYERS: tuple[tuple[str, ...], ...] = (
     ("feedbax.plot",),
     ("feedbax.builtins",),
     ("feedbax.lowering",),
-    ("feedbax.application",),
+    ("feedbax.application", "feedbax.help"),
     ("feedbax.planner",),
     ("feedbax.config",),
     ("feedbax.persistence",),

@@ -8,6 +8,7 @@ import pytest
 from tests.support.store_damage import writable_store_object
 
 from feedbax.contracts.artifact_custody import ArtifactBlobIntegrityError, ContentObjectRef
+from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.effective_success import INDEX_REF, success_content_ref
 from feedbax.contracts.request_identity import encode_request
 from feedbax.contracts.request_refs import (
@@ -19,7 +20,7 @@ from feedbax.contracts.request_refs import (
 )
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.effective_success import PublicationConflict, SuccessView, store_request
+from feedbax.persistence.effective_success import PublicationConflict, SuccessView, run_ref_name, store_request
 from feedbax.persistence.reachability import measure_store
 from feedbax.persistence.store_sync import collect_success, collect_success_evidence, sync_store
 from scripts.proofs.effective_binding_witness import document_product, report_request
@@ -42,6 +43,49 @@ def _interrupt_after_clone(
         closure,
         destination_ref="packets/ancestry",
     )
+
+
+def test_recomputed_receipt_exports_after_an_old_format_and_interrupted_publication(tmp_path, monkeypatch):
+    source = ImmutableArtifactBlobProvider(tmp_path / "source")
+    destination = ImmutableArtifactBlobProvider(tmp_path / "destination")
+    request = store_request(source, encode_request(report_request("current-format"), {}))
+    product = document_product(source, "report", b'{"kind":"report"}')
+    products = {"report": (product,)}
+    original = SuccessView(source).publish(request, attempt="old", products=products)
+    old_bytes = canonical_json_v2_bytes(original.receipt.model_dump(mode="json") | {
+        "schema_version": "feedbax.proof.effective-success.v1",
+    })
+    old_ref = source.store_object(old_bytes)
+    locator = run_ref_name(request.id)
+    old_index = source.read_ref(INDEX_REF)
+    encoded = old_ref.model_dump(mode="json")
+    assert source.compare_and_swap_ref(INDEX_REF, expected=old_index, replacement=old_index | {
+        "authored": {request.id: encoded}, "attempts": {"old": encoded},
+        "effective": {original.receipt.effective: encoded},
+    })
+    assert source.compare_and_swap_ref(
+        locator, expected=source.read_ref(locator),
+        replacement=StoreClosureRef(roots=(ReceiptRoot(receipt=old_ref),)).model_dump(mode="json"),
+    )
+
+    compare_and_swap = ImmutableArtifactBlobProvider.compare_and_swap_ref
+
+    def interrupt_run_ref(store, name, **mutation):
+        if name == locator:
+            raise InterruptedError("Run ref publication interrupted")
+        return compare_and_swap(store, name, **mutation)
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(ImmutableArtifactBlobProvider, "compare_and_swap_ref", interrupt_run_ref)
+        with pytest.raises(InterruptedError):
+            SuccessView(source).publish_bound(request, attempt="new", products=products, bindings={})
+
+    result = SuccessView(source).publish_bound(request, attempt="new", products=products, bindings={})
+    assert source.get_object(old_ref) == old_bytes
+    assert source.read_ref(locator) == StoreClosureRef(roots=(ReceiptRoot(receipt=result.ref),)).model_dump(mode="json")
+    collected = collect_success(source, destination, result.ref, attempt="new", request_id=request.id)
+    assert collected.receipt.products == products
+    assert destination.get_object(success_content_ref(collected.receipt.products["report"][0].content)) == b'{"kind":"report"}'
 
 
 def test_selected_receipt_sync_survives_interruption(tmp_path):

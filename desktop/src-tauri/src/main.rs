@@ -19,8 +19,10 @@ use std::{
     process::Command,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Mutex,
+        Arc, Mutex,
     },
+    thread,
+    time::Duration,
 };
 use tauri::{
     menu::{MenuItem, Submenu},
@@ -728,26 +730,53 @@ fn connect_reserved(app: &AppHandle, entry: Entry) {
     let reconnect = matches!(entry, Entry::Reconnect(..));
     let request = entry.clone();
     let retry = entry.clone();
+    let completed = Arc::new(AtomicBool::new(false));
+    if !matches!(entry, Entry::Start) {
+        let completed = Arc::clone(&completed);
+        let app = app.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(1));
+            if completed.load(Ordering::Acquire) {
+                return;
+            }
+            let ui = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                let windows = ui.state::<Mutex<Windows>>();
+                let status_visible = windows.lock().unwrap().status.is_some();
+                if !completed.load(Ordering::Acquire) && !status_visible {
+                    if let Err(error) = status(&ui, "Opening Studio project…", "") {
+                        eprintln!("{error}");
+                    }
+                }
+            });
+        });
+    }
     run_reserved_operation(
         app,
         move || {
-            let release = service::Release::load()?;
-            let args = match &request {
-                Entry::Start => Vec::new(),
-                Entry::Project(id) => vec!["--project-id".into(), id.clone()],
-                Entry::Folder(folder) => vec!["--project-folder".into(), path_argument(folder)?],
-                Entry::Document(file) => vec!["--project-file".into(), path_argument(file)?],
-                Entry::Restore(_, saved) | Entry::Reconnect(_, saved) => {
-                    folder_arguments(&saved.folder)?
-                }
-                Entry::Recent(recent) => folder_arguments(&recent.folder)?,
-            };
-            let arguments: Vec<_> = args.iter().map(String::as_str).collect();
-            let paths = release.paths()?;
-            let answer = release.connect(&arguments).unwrap_or_else(
-                |error| json!({"status": "connect_failed", "detail": error.to_string()}),
-            );
-            Ok((answer, paths))
+            let result = (|| {
+                let release = service::Release::load()?;
+                let args = match &request {
+                    Entry::Start => Vec::new(),
+                    Entry::Project(id) => vec!["--project-id".into(), id.clone()],
+                    Entry::Folder(folder) => {
+                        vec!["--project-folder".into(), path_argument(folder)?]
+                    }
+                    Entry::Document(file) => vec!["--project-file".into(), path_argument(file)?],
+                    Entry::Restore(_, saved) | Entry::Reconnect(_, saved) => {
+                        folder_arguments(&saved.folder)?
+                    }
+                    Entry::Recent(recent) => folder_arguments(&recent.folder)?,
+                };
+                let arguments: Vec<_> = args.iter().map(String::as_str).collect();
+                let paths = release.paths()?;
+                let answer = release.connect(&arguments).unwrap_or_else(
+                    |error| json!({"status": "connect_failed", "detail": error.to_string()}),
+                );
+                Ok((answer, paths))
+            })();
+            completed.store(true, Ordering::Release);
+            result
         },
         move |app, answer, paths| {
             if answer["url"].is_string() && entry == Entry::Start {

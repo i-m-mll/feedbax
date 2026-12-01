@@ -299,49 +299,38 @@
   position: relative;
   z-index: 3;
   display: grid;
-  grid-template-columns: var(--shell-rail-width) auto minmax(0, 1fr) auto auto;
-  grid-template-rows: auto auto;
-  align-items: end;
+  grid-template-columns: var(--shell-rail-width) auto minmax(0, 1fr) auto auto auto;
+  align-items: center;
   min-height: 36px;
   padding-block: var(--space-1);
   font-size: var(--text-sm);
+  container: studio-bottom / inline-size;
 }
 
-.studio-window-bottom__corner,
-.studio-window-bottom__left,
-.studio-window-bottom__notice,
-.studio-window-bottom__right {
-  grid-row: 2;
-}
-
-/* The clock's lines are the bar's: its scrubber line spans the bar above every button, its controls follow Drawer. */
-.studio-window-bottom__clock,
-.studio-clock {
+.studio-window-bottom__clock {
   display: contents;
 }
 
-/* The track starts where the shelf's names end and ends before the readout, so the shelf's axis can span it. */
-.studio-clock__line {
-  grid-row: 1;
-  grid-column: 2 / -1;
-  display: grid;
-  grid-template-columns: 9rem minmax(0, 1fr) auto;
-  align-items: center;
-  padding-inline-end: var(--space-2);
-}
-
-.studio-clock__line > [data-clock-track] {
-  grid-column: 2;
-}
-
-.studio-clock__controls {
-  grid-row: 2;
+/* The clock fills the bar's free width, which its track takes; the readout keeps only the time when the bar is narrow. */
+.studio-clock {
   grid-column: 3;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1) var(--space-2);
   min-width: 0;
+  overflow-x: clip;
+  overflow-clip-margin: 4px;
+}
+
+.studio-clock__track {
+  flex: 1 1 0;
+  min-width: 6rem;
+}
+
+@container studio-bottom (max-width: 1000px) {
+  .studio-clock__total {
+    display: none;
+  }
 }
 
 .studio-window-bottom__corner {
@@ -351,6 +340,11 @@
 
 .studio-window-bottom__left {
   padding-inline-start: var(--space-1);
+}
+
+.studio-window-bottom__unit {
+  grid-column: 4;
+  padding-inline-start: var(--space-2);
 }
 
 .studio-window-shelf {
@@ -381,6 +375,7 @@
 }
 
 .studio-window-bottom__notice {
+  grid-column: 5;
   min-width: 0;
 }
 
@@ -403,6 +398,7 @@
 }
 
 .studio-window-bottom__right {
+  grid-column: 6;
   padding-inline: var(--space-1) var(--space-2);
 }
 

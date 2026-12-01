@@ -32,6 +32,7 @@ uv run --no-project --with packaging==26.3 python desktop/package.py native
 uv run --no-project --with packaging==26.3 python desktop/package.py bundle \
   --output .desktop-build/candidate --build-number 1 --fixture-name <name> \
   --numerical-manifest "$STUDIO_NUMERICAL_MANIFEST" --runpod-uv "$STUDIO_RUNPOD_UV" \
+  --studio-uv "$STUDIO_MACOS_UV" \
   --signing-identity "$STUDIO_SIGNING_IDENTITY"
 STUDIO_UNPACK_DIR="$(mktemp -d)"
 ditto -x -k .desktop-build/candidate/Feedbax-Studio-macos-arm64.zip "$STUDIO_UNPACK_DIR"

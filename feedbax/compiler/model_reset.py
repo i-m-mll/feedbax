@@ -151,13 +151,8 @@ class ModelResetPlan:
     def _by_address(self) -> Mapping[str, _ResetBinding]:
         return MappingProxyType({item.field.address.to_text(): item for item in self._bindings})
 
-    def prepare(
-        self, graph: Graph, inits: Mapping[str, Any], *,
-        key: PRNGKeyArray,
-        inputs: dict[str, PyTree] | Callable[[dict[str, PyTree]], dict[str, PyTree]] | None = None,
-        input_series: bool = False, reset_values: Mapping[str, PyTree] | None = None,
-    ) -> PreparedModelReset:
-        """Apply a single trial's values and seed reset outputs and cycle carry."""
+    def reset_state(self, graph: Graph, inits: Mapping[str, Any], *, key: PRNGKeyArray) -> State:
+        """Apply trial writes and reconcile the Model's owned reset state."""
         writes = []
         for address in sorted(inits):
             value = inits[address]
@@ -209,8 +204,19 @@ class ModelResetPlan:
                     state = eqx.error_if(state, invalid, f"{address.to_text()}: {reason}", on_error="raise")
                 elif bool(invalid):
                     raise ModelResetError(address, reason)
-        state = graph.state_consistency_update(state)
+        return graph.state_consistency_update(state)
+
+    def prepare(
+        self, graph: Graph, inits: Mapping[str, Any], *,
+        key: PRNGKeyArray,
+        inputs: dict[str, PyTree] | Callable[[dict[str, PyTree]], dict[str, PyTree]] | None = None,
+        input_series: bool = False, reset_values: Mapping[str, PyTree] | None = None,
+    ) -> PreparedModelReset:
+        """Apply a single trial's values and seed reset outputs and cycle carry."""
+        state = self.reset_state(graph, inits, key=key)
         outputs = graph.initial_outputs(graph.state_view(state))
+        if graph.state_output_projection is not None:
+            outputs.update(graph.state_output_projection.read(graph, state, key))
         seed_inputs = inputs(outputs) if callable(inputs) else inputs
         carry = graph.initial_cycle_port_values(
             state, inputs=seed_inputs, key=reset_key(key), input_series=input_series, reset_values=reset_values,

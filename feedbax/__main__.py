@@ -12,6 +12,7 @@ from feedbax.bin import project_commands
 
 _STANDALONE_COMMANDS = {
     "matrix-harness": ("feedbax.analysis.harness", "Execute an evaluation matrix."),
+    "help": ("feedbax.bin.help", "List Studio help ids without help text, or catalogue entries that name nothing."),
     "check-project-science-surface": (
         "feedbax.governance.science_surface",
         "Verify production Python against the policy on a protected baseline ref.",

@@ -7,6 +7,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Query, Request, Response
 
+from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.authored_arrays import AuthoredArrayBudgetError
 from feedbax.contracts.canonical_json import CanonicalJsonError
 from feedbax.contracts.expression_site import ExpressionPartSite
@@ -160,7 +161,7 @@ def read_train_authoring(
                 class_sweep=body.class_sweep, reset=body.reset,
             )
         except ValueError as error:
-            raise ProjectFolderInvalid(str(error)) from error
+            raise ProjectFolderInvalid(diagnostic_detail(error)) from error
         stored = train_edit_store(folders, project_id, snapshot.project, step_id, body, projection.stored)
         settled = folders.read_plan(project_id, revision=snapshot.revision)
         plan = settled.plan
@@ -218,7 +219,7 @@ def project_train_numeric_fields(
                 lambda keys: folders.read_plan(project_id, revision=body.revision, source_runs=keys).plan,
             )
         except ValueError as error:
-            raise ProjectFolderInvalid(str(error)) from error
+            raise ProjectFolderInvalid(diagnostic_detail(error)) from error
         stored = train_edit_store(
             folders, project_id, snapshot.project, step_id, body, StoredEdit(projection.files, tuple(projection.created)),
             new_rows_for_selection=selection.values is not None,
@@ -344,18 +345,43 @@ def read_analyze_authoring(
 def read_scene_geometry(
     project_id: ProjectName, body: StudioSceneGeometryRequest, request: Request, response: Response,
 ) -> StudioSceneGeometryResponse:
-    from feedbax.studio.scene_geometry import prepare_scene_geometry
+    from feedbax.contracts.studio_scene import ScenePlannedRequest, SceneRecordedRequest
+    from feedbax.jobs import JobConflict, JobNotFound
+    from feedbax.planner.project_plan import RunKey
+    from feedbax.studio.scene_geometry import planned_scene_pose, prepare_scene_geometry
+    from feedbax.web.services.trial_authoring import read_run_trial_sample
 
     def prepare() -> StudioSceneGeometryResponse:
-        snapshot = request.app.state.project_folders.read(project_id)
+        folders = request.app.state.project_folders
+        snapshot = folders.read(project_id)
         if snapshot.revision != body.revision:
             raise ProjectRevisionConflict("project", snapshot.revision)
-        frames = prepare_scene_geometry(
-            snapshot.project, body.document_id, body.poses,
-            request.app.state.bootstrap_state.bundle.components,
-        )
+        bundle = request.app.state.bootstrap_state.bundle
+        planned = retained = None
+        try:
+            if isinstance(body.draw, SceneRecordedRequest):
+                saved = folders.read_plan(project_id, revision=body.revision)
+                result = request.app.state.job_service.read_evaluation_result(store=saved.store_path, job_id=body.draw.result)
+                retained = result.recorded_pose_addresses(bundle.components)
+            elif isinstance(body.draw, ScenePlannedRequest):
+                run = body.draw.run
+                documents, graph = read_run_trial_sample(
+                    folders, project_id, body.revision, RunKey(run.variant, run.step, run.row), bundle,
+                )
+                try:
+                    planned = planned_scene_pose(documents, graph, body.draw, bundle)
+                except ValueError as error:
+                    planned = diagnostic_detail(error)
+            drawn = prepare_scene_geometry(
+                snapshot.project, body.document_id, body.draw, bundle.components,
+                planned=planned, retained=retained,
+            )
+        except JobNotFound as error:
+            raise HTTPException(404, detail="No retained Evaluate result for this Scene.", headers=_NO_STORE) from error
+        except (ValueError, JobConflict) as error:
+            raise ProjectFolderInvalid(diagnostic_detail(error)) from error
         return StudioSceneGeometryResponse(
-            project_id=project_id, revision=body.revision, document_id=body.document_id, frames=frames,
+            project_id=project_id, revision=body.revision, document_id=body.document_id, drawn=drawn,
         )
 
     return _project_response(response, prepare)
@@ -487,7 +513,7 @@ def read_evaluate_model(
             ).state,
         )
     except (KeyError, ValueError) as error:
-        raise HTTPException(422, detail=str(error), headers=_NO_STORE) from error
+        raise HTTPException(422, detail=diagnostic_detail(error), headers=_NO_STORE) from error
 
 
 @router.put("/{project_id}/presentation", response_model_exclude_unset=True)
@@ -506,9 +532,16 @@ def put_project_presentation(
 def list_projects(request: Request, response: Response) -> StudioProjectList:
     launcher = request.app.state.launcher
     opened = launcher.folders() if launcher is not None else None
-    return _project_response(response, lambda: request.app.state.project_folders.list_projects(
+    projects = _project_response(response, lambda: request.app.state.project_folders.list_projects(
         opened.folders if opened is not None else (), open_folder=opened is not None and opened.dialog,
     ))
+    if opened is not None:
+        projects.projects = [
+            entry.model_copy(update={"location": opened.locations[entry.project_id]})
+            if entry.project_id in opened.locations else entry
+            for entry in projects.projects
+        ]
+    return projects
 
 
 @router.post("", status_code=201, response_model_exclude_unset=True)

@@ -189,14 +189,14 @@ class TrainCapture:
 
 def archive_checkpoint_validity(store: ImmutableArtifactBlobProvider) -> ContentTreeRef | None:
     """Encode current immutable evidence for the checkpoint's Store closure."""
-    from feedbax.persistence.evidence import evidence_objects
+    from feedbax.persistence.evidence import execution_evidence_objects, store_execution_evidence
     from feedbax.validity.recording import snapshot_execution
 
     evidence = snapshot_execution(store)
     if evidence is None:
         return None
-    record = store.store_object(canonical_json_v2_bytes(evidence.model_dump(mode="json")))
-    objects = {ref.sha256: ref for ref in evidence_objects(store, evidence.trace)}
+    record = store_execution_evidence(store, evidence)
+    objects = {ref.sha256: ref for ref in execution_evidence_objects(store, record) if ref != record}
     return store.store_tree(ContentTree(
         directories=("objects",) if objects else (),
         files=(
@@ -350,7 +350,7 @@ def recheck_train(delivery: ValidityCheckDelivery, registries: ApplicationRegist
     from feedbax.contracts.receipt_validity import CheckOutcome, ValidityCheckEvidence
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.persistence.effective_success import SuccessView
-    from feedbax.persistence.evidence import read_execution_evidence
+    from feedbax.persistence.evidence import read_execution_evidence, read_result_evidence
 
     store = ImmutableArtifactBlobProvider(delivery.store_root)
     receipt = SuccessView(store).read_receipt(delivery.receipt)
@@ -358,7 +358,8 @@ def recheck_train(delivery: ValidityCheckDelivery, registries: ApplicationRegist
         raise ValueError("Train recheck receipt differs from the selected request")
 
     def outcomes():
-        trace = receipt.trace
+        evidence = read_result_evidence(store, receipt)
+        trace = evidence.trace if evidence is not None else None
         owner = receipt.attempt
         while trace is not None:
             previous = trace.computation

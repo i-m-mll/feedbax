@@ -11,7 +11,6 @@ import pytest
 from feedbax.contracts.jobs import ReplayTrial
 from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.code_validity import ReceiptEvidence
 from feedbax.contracts.dataset import DatasetProductRef
 from feedbax.contracts.effective_success import INDEX_REF
 from feedbax.contracts.model_address import ModelAddress
@@ -36,7 +35,7 @@ from feedbax.tasks.document import TaskParameters
 from feedbax.host import evaluate_worker
 from feedbax.host.method_checkpoint import read_method_checkpoint
 from feedbax.runtime._graph_key_schedule import model_initialization_key
-from feedbax.persistence.evidence import stage_evidence
+from feedbax.persistence.evidence import read_result_evidence, stage_evidence
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService, admit_run_selection, read_settled_project_plan
 from tests.support.trial_replay import trial_rows
@@ -151,7 +150,7 @@ def test_saved_evaluate_scores_its_own_objective_on_the_train_checkpoint(host, t
     completed = wait_until(lambda: job_row(host, check.job_id, "succeeded") or job_row(host, check.job_id, "failed"))
     assert completed["state"] == "succeeded", completed.get("outcome")
 
-    checkpoint = PublishedTrainingCheckpoint.model_validate(trained["outcome"]["completion"]["checkpoint"])
+    checkpoint = PublishedTrainingCheckpoint.model_validate(trained["checkpoint"])
     slot = read_method_checkpoint(
         checkpoint.checkpoint_root, checkpoint.pointer, components=registry.components,
         model_store=ImmutableArtifactBlobProvider(plan.store_path),
@@ -170,7 +169,7 @@ def test_saved_evaluate_scores_its_own_objective_on_the_train_checkpoint(host, t
         slot.restore(paired.executable.graph), paired.objective, TaskParameters(),
         key=jax.random.PRNGKey(731), trial_ids=documents.task_source.condition_ids,
     )
-    result = jobs.read_evaluation_result(project=plan.project_id, store=plan.store_path, job_id=check.job_id)
+    result = jobs.read_evaluation_result(store=plan.store_path, job_id=check.job_id)
     with result.open_states() as dataset:
         np.testing.assert_allclose(dataset.data("objective/trial_loss")[0, 0], reference.objective.trial_losses, atol=1e-7)
         assert {"objective/terms/check-effort", "objective/coverage/check-effort"} <= dataset.descriptor.variables.keys()
@@ -296,7 +295,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     assert settled_plan.documents == plan.plan.documents
     cold_plan = ProjectFolderService(folders.root).read_plan(project, revision=None).plan
     assert cold_plan.requests == settled_plan.requests and cold_plan.documents == settled_plan.documents
-    checkpoint = PublishedTrainingCheckpoint.model_validate(trained["outcome"]["completion"]["checkpoint"])
+    checkpoint = PublishedTrainingCheckpoint.model_validate(trained["checkpoint"])
     slot = read_method_checkpoint(
         checkpoint.checkpoint_root, checkpoint.pointer, components=registry.components,
         model_store=ImmutableArtifactBlobProvider(plan.store_path),
@@ -342,7 +341,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
         (edge,) = row["edges"]
         assert edge["job_id"] == source.job_id and edge["authenticated_completion"]
         assert edge["binding"]["terminal"]["receipt"] == trained["outcome"]["store_success"]
-        outcomes[key] = jobs.read_evaluation_result(project=plan.project_id, store=root, job_id=item.job_id)
+        outcomes[key] = jobs.read_evaluation_result(store=root, job_id=item.job_id)
 
     joined = ProjectPlanService(folders, jobs).read(project, revision=plan.revision)
     outcomes[copy] = outcomes[baseline]
@@ -499,12 +498,13 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     (edge,) = observation_job["edges"]
     assert edge["job_id"] == source.job_id
     assert edge["binding"]["terminal"]["receipt"] == trained["outcome"]["store_success"]
-    observation_result = jobs.read_evaluation_result(project=plan.project_id, store=root, job_id=observation_attempt.job_id)
+    observation_result = jobs.read_evaluation_result(store=root, job_id=observation_attempt.job_id)
     assert observation_result.size_bytes > 0
     with observation_result.open_states() as dataset:
         assert dataset.descriptor.schema_id == STATES_SCHEMA
         assert "source_graph_sha256" not in dataset.descriptor.attrs
-        np.testing.assert_array_equal(dataset.data(position)[0, 0], base_pos)
+        assert not any(name.startswith(("/v1/model/state/", "/v1/model/carry/")) for name in dataset.descriptor.variables)
+        assert any(name.startswith("/v1/model/output/") for name in dataset.descriptor.variables)
 
     (raw_attempt,) = host.jobs(job_id=submitted_items[0].job_id, include_launch=True)
     view = SuccessView(store)
@@ -519,9 +519,8 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
         "artifacts": observation_result._manifest().artifacts,
     })
     wrong_ref = store.bind_manifest(wrong_manifest.kind, wrong_manifest.id, wrong_manifest.model_dump_json().encode())
-    evidence = stage_evidence(store, ReceiptEvidence(
-        attempt=attempt, trace=raw_success.receipt.trace, provenance=raw_success.receipt.provenance,
-    ))
+    source_evidence = read_result_evidence(store, raw_success.receipt)
+    evidence = stage_evidence(store, source_evidence.model_copy(update={"attempt": attempt}))
     before = store.read_ref(INDEX_REF)
     with pytest.raises(ValueError, match="states differ from accepted checkpoint coverage or trials"):
         publish_evaluate_success(
@@ -578,7 +577,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
         with writable_store_object(manifest_path):
             manifest_path.write_bytes(raw + b"\n")
         with pytest.raises(JobConflict, match="cannot be authenticated|Cannot authenticate"):
-            jobs.read_evaluation_result(project=plan.project_id, store=root, job_id=submitted_items[0].job_id)
+            jobs.read_evaluation_result(store=root, job_id=submitted_items[0].job_id)
     finally:
         with writable_store_object(manifest_path):
             manifest_path.write_bytes(raw)

@@ -920,6 +920,14 @@ def model_content_edits(
     before: Payload, after: Payload, base: Payload | None = None, *, components=None,
 ) -> list[DocumentEdit]:
     target = _in_form_of(before, after, base)
+    for path, change in diff(before, target).items():
+        parts = json_pointer_parts(path)
+        if (
+            isinstance(change, SetDocumentValue) and change.value is False and parts[-3:-2] == ("components",)
+            and parts[-1] == "exposed" and (base is None or _member(base, parts) is _ABSENT)
+        ):
+            # A member that is not exposed stores no exposure.
+            del _member(target, parts[:-1])["exposed"]
     if base is not None:
         restored = [
             parts for path, change in diff(before, target).items()

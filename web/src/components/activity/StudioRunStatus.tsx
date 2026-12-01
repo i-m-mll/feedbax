@@ -11,6 +11,7 @@ import {
   studioRunStatus,
   type StudioResultState,
 } from './studioVocabulary';
+import { StudioName } from '@/help/StudioName';
 
 const integer = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
 
@@ -37,11 +38,16 @@ export function StudioCollectionProgress({ progress }: { progress?: StoreTransfe
   return <div className="space-y-1">
     <progress aria-label={studioRunStatus('collecting')} value={progress?.verified_bytes} max={progress?.total_bytes} />
     {progress && <div className="text-xs text-shell-muted">
-      {studioName('verifiedBytes')} {studioFormat('ofCount', {
+      <StudioName id="verifiedBytes" /> {studioFormat('ofCount', {
         count: studioBytes(progress.verified_bytes), total: studioBytes(progress.total_bytes),
       })}
     </div>}
   </div>;
+}
+
+/** A finished run's progress: the updates it completed. */
+export function StudioRunCompleted({ progress }: { progress: NonNullable<StudioActivityJob['progress']> }) {
+  return <span className="text-xs tabular-nums text-shell-muted">{integer.format(progress.completed_updates)}</span>;
 }
 
 export function StudioRunProgress({

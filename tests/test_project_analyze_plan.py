@@ -144,7 +144,7 @@ def test_text_and_studio_compile_the_same_saved_evaluate_element_plan(tmp_path):
     assert align.inputs["states"][0].reference == ProductRef(
         request_id=evaluate.request_id, role="states"
     )
-    assert summary.inputs["velocity"][0].reference == ProductRef(
+    assert summary.inputs["dataset"][0].reference == ProductRef(
         request_id=align.id, role="velocity"
     )
     assert figure.inputs["summary"][0].reference == ProductRef(
@@ -171,7 +171,7 @@ def test_speed_template_plans_in_studio_and_labels_evaluate_conditions(host, tmp
         "base": {"document": "point-mass"},
         "differences": {"/interior/components/plant/fields/mass": {"value": 2}},
     })
-    evaluate = managed_evaluation_step("train")
+    evaluate = managed_evaluation_step("train") | {"label": "Heavy check"}
     evaluate["base"]["inline"]["trial_documents"] = {"model": {"document": "heavy-model"}}
     project.steps["baseline"] = Step.model_validate(evaluate)
     analysis = project.documents["velocity-analysis"].payload
@@ -200,7 +200,7 @@ def test_speed_template_plans_in_studio_and_labels_evaluate_conditions(host, tmp
     spec = decode_request(plan.requests[rollout.request_id], plan.documents.__getitem__).spec
     condition = RolloutParameters.model_validate(spec.params).condition_id()
     figure = _decode(plan, "profile")
-    assert figure.spec.names["condition"] == {condition: "plant.mass=2"}
+    assert figure.spec.names["condition"] == {condition: "Heavy check"}
     assert figure.inputs["speed"][0].reference == ProductRef(request_id=_decode(plan, "speed").id, role="speed")
     project.documents["velocity-analysis"].label = "Movement analysis"
     root = tmp_path / "reach"
@@ -283,13 +283,17 @@ def test_snapshot_names_follow_authored_edits_and_variant_overrides(tmp_path):
     assert after.variant_names["compare"].documents["velocity-analysis"] == "Comparison analysis"
 
 
+def fitting(catalog: dict, element: str, role: str) -> list:
+    return [verdict["source"] for verdict in catalog["sources"][element][role] if "refused" not in verdict]
+
+
 def test_analyze_authoring_returns_the_sources_and_changes_of_a_narrowed_edit(host, tmp_path, monkeypatch):
     project = _project()
     analysis = project.documents["velocity-analysis"].payload
     velocity = analysis["operations"]["align"]["params"]["velocity"]
     analysis["views"]["profile"] = {"label": "Profile", "figure": {"template": "feedbax.SpeedByTrial"}, "inputs": {}}
     summary = analysis["operations"]["summarize"]
-    summary.pop("params")
+    summary["params"].pop("ddof")
     analysis["views"]["summary"] = {
         "label": "Summary",
         "figure": {"template": "feedbax.VelocitySummary"}, "inputs": {},
@@ -315,9 +319,15 @@ def test_analyze_authoring_returns_the_sources_and_changes_of_a_narrowed_edit(ho
         assert {role: port["label"] for role, port in roots["inputs"].items()} == {"model": "Model", "task": "Task"}
         assert before["operation_outputs"]["align"]["velocity"]["label"] == "Aligned velocity"
         assert before["states"] is None
-        assert before["sources"]["profile"]["speed"] == []
-        assert before["sources"]["summarize"]["velocity"] == [{"element": "align", "product": "velocity"}]
-        assert before["sources"]["summary"]["summary"] == []
+        assert fitting(before, "profile", "speed") == []
+        assert {"element": "align", "product": "velocity"} in fitting(before, "summarize", "dataset")
+        assert fitting(before, "summary", "summary") == []
+        assert [
+            (verdict["source"], verdict["refused"]) for verdict in before["sources"]["profile"]["speed"] if verdict.get("refused")
+        ] == [
+            ({"element": "align", "product": "velocity"}, "Not the data this input reads"),
+            ({"input": "states"}, "Its runs are not done"),
+        ]
         assert {problem["path"]: problem["place"]["field"] for problem in before["problems"]} == {
             "payload.operations.summarize.params.ddof": "/params/ddof",
             "payload.views.profile.inputs.speed": "/inputs/speed",
@@ -337,9 +347,9 @@ def test_analyze_authoring_returns_the_sources_and_changes_of_a_narrowed_edit(ho
         after = edit.json()
         assert after["document"] == after["created"][0]["id"] != before["document"]
         assert "/operations/trial_speed" in after["changed"]
-        assert after["created"][0]["document"]["differences"]["/operations/summarize/params"] == {"value": {"ddof": 0}}
-        assert after["sources"]["profile"]["speed"] == [{"element": "trial_speed", "product": "speed"}]
-        assert after["sources"]["summary"]["summary"] == [{"element": "summarize", "product": "summary"}]
+        assert after["created"][0]["document"]["differences"]["/operations/summarize/params/ddof"] == {"value": 0}
+        assert fitting(after, "profile", "speed") == [{"element": "trial_speed", "product": "speed"}]
+        assert fitting(after, "summary", "summary") == [{"element": "summarize", "product": "summary"}]
         assert {problem["place"]["field"] for problem in after["problems"]} == {"/inputs/speed", "/inputs/summary"}
         assert client.get(url).json()["revision"] == revision
 
@@ -412,8 +422,9 @@ def test_analyze_projects_effective_styles_without_adding_them_to_the_figure(hos
         assert values == {
             "layers": {"bounds": {"name": "Band"}, "hold": {"name": "Span", "fill_alpha": 0.15},
                        "hidden": {"name": "Span 2", "fill_alpha": 0}},
-            "color_scales": {"speed": {"legend": True, "palette": "viridis"},
-                             "group": {"legend": False, "palette": "category10"}},
+            "color_scales": {"speed": {"name": "Continuous 1", "legend": True, "palette": "viridis"},
+                             "group": {"name": "Ordinal 1", "legend": False, "palette": "category10"}},
+            "panels": {"velocity": {"name": "Row 1, column 1"}},
         }
 
         prepared = client.post(f"{url}/authoring/analyze", json=body | {
@@ -432,12 +443,10 @@ def test_analyze_projects_effective_styles_without_adding_them_to_the_figure(hos
 
 
 def test_managed_wire_review_uses_plan_ports_without_writing_a_draft():
-    import pytest
-
     from feedbax.contracts.operation import DatasetPort
     from feedbax.contracts.studio_analyze import StudioAnalyzeWire
     from feedbax.project_folder import preview_authored_files
-    from feedbax.web.services.analyze_authoring import analyze_edit
+    from feedbax.web.services.analyze_authoring import OfferedDataset, analyze_edit
 
     project = _project()
     registry = _operations()
@@ -448,7 +457,7 @@ def test_managed_wire_review_uses_plan_ports_without_writing_a_draft():
     (draft_row,) = (row for row in compile_project(project, operations=registry).rows if isinstance(row, PlannedAnalyzeRun))
     assert draft_row.inputs["states"][0].producer == RunKey("default", "baseline", "default")
     states_port = registry.resolve("feedbax.aligned_velocity").value.definition.inputs["states"]
-    states = DatasetPort(schema_ids=(states_port.schema_ids[0],))
+    states = OfferedDataset(DatasetPort(schema_ids=(states_port.schema_ids[0],)), operation_output=False)
 
     def review(element, role, source):
         plan = compile_project(project, operations=registry)
@@ -456,15 +465,15 @@ def test_managed_wire_review_uses_plan_ports_without_writing_a_draft():
         stored, _ = analyze_edit(project, plan, _KEY, "velocity-analysis", wire, frozenset(), registry, states)
         return stored.files
 
-    with pytest.raises(ValueError, match="Requires dataset schemas"):
-        review("summarize", "velocity", {"input": "states"})
-    result = review("summarize", "velocity", {"element": "align", "product": "velocity"})
+    # The generic operation can be wired to any dataset while its settings are incomplete.
+    assert review("summarize", "dataset", {"input": "states"})
+    result = review("summarize", "dataset", {"element": "align", "product": "velocity"})
     wired = preview_authored_files(project, result).documents["velocity-analysis"].payload
-    assert wired["operations"]["summarize"]["inputs"] == {"velocity": {"element": "align", "product": "velocity"}}
+    assert wired["operations"]["summarize"]["inputs"] == {"dataset": {"element": "align", "product": "velocity"}}
     assert summary["inputs"] == {}
     assert "ddof" not in summary["params"]
-    summary["inputs"]["velocity"] = {"element": "align", "product": "velocity"}
-    assert not review("summarize", "velocity", {"element": "align", "product": "velocity"})
+    summary["inputs"]["dataset"] = {"element": "align", "product": "velocity"}
+    assert not review("summarize", "dataset", {"element": "align", "product": "velocity"})
 
     summary["params"]["ddof"] = ddof
     view = document["views"]["profile"]
@@ -694,11 +703,11 @@ def test_element_aliases_share_identity_and_refusals_name_the_authored_element()
     original = compile_project(project, operations=operations)
     document = project.documents["velocity-analysis"].payload
     document["operations"]["alias"] = deepcopy(document["operations"]["align"])
-    document["operations"]["summarize"]["inputs"]["velocity"]["element"] = "alias"
+    document["operations"]["summarize"]["inputs"]["dataset"]["element"] = "alias"
     changed = compile_project(project, operations=operations)
     assert changed.requests == original.requests
     assert changed.elements[ElementKey(_KEY, "alias")].request_id == _decode(original, "align").id
-    assert changed.elements[ElementKey(_KEY, "summarize")].inputs["velocity"][0].element == ElementKey(
+    assert changed.elements[ElementKey(_KEY, "summarize")].inputs["dataset"][0].element == ElementKey(
         _KEY, "alias"
     )
 
@@ -709,6 +718,129 @@ def test_element_aliases_share_identity_and_refusals_name_the_authored_element()
         ("profile", "payload.views.profile.inputs.summary", "velocity-analysis"),
     }
     assert set(refused.elements) == {ElementKey(_KEY, "align"), ElementKey(_KEY, "alias")}
+
+
+def test_figure_plans_stacked_member_keys_and_refuses_a_display_name_at_selection(host, tmp_path, monkeypatch):
+    project = _project()
+    project.steps["other"] = Step.model_validate(managed_evaluation_step("train") | {"label": "Other rollout"})
+    project.steps["analyze"].inputs["states"] = [StepReference(step="baseline"), StepReference(step="other")]
+    profile = project.documents["velocity-analysis"].payload["views"]["profile"]
+    profile["inputs"]["summary"] = {"input": "states"}
+    layers = project.documents["velocity-figure"].payload["layers"]
+    layers["bounds"] = {
+        "mark": "line", "role": "summary", "panel": "velocity", "group": ["member", "trial"],
+        "select": {"member": "baseline/default", "checkpoint": {"index": 0}},
+        "encode": {"x": "state_time", "y": {
+            "variable": "/v1/model/state/plant/effector~1position", "select": {"xy": "x"},
+        }}, "style": {"label": "{member}"},
+    }
+    operations = _operations()
+    plan = compile_project(project, operations=operations)
+    assert not plan.diagnostics
+    analyzed = plan.row(_KEY)
+    assert isinstance(analyzed, PlannedAnalyzeRun)
+    states = analyzed.dataset_inputs["states"]
+    assert states.coordinates["member"].inline_values == ("baseline/default", "other/default")
+    assert states.value_labels["member"] == {"baseline/default": "Baseline", "other/default": "Other rollout"}
+    assert _decode(plan, "profile").spec.names["member"] == states.value_labels["member"]
+
+    layers["bounds"]["select"]["member"] = "Baseline"
+    refused = compile_project(project, operations=operations)
+    assert ElementKey(_KEY, "profile") not in refused.elements
+    (problem,) = refused.diagnostics
+    assert problem.path == "payload.views.profile.figure.layers.bounds.select.member"
+    assert "Member" in problem.detail
+    for name, content in dump_text_project(project, ProjectConfiguration(project="reach", store="results")).items():
+        path = tmp_path / "reach" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    url = "/api/projects/reach"
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        revision = client.get(url).json()["revision"]
+        catalog = client.post(f"{url}/authoring/analyze", json={
+            "revision": revision, "key": {"variant": "default", "step": "analyze", "row": "default"},
+        })
+        assert catalog.status_code == 200, catalog.text
+        body = catalog.json()
+        assert body["states"]["value_labels"]["member"] == states.value_labels["member"]
+        assert set(body["states"]["coordinates"]).isdisjoint({"source", "model"})
+        figure_port = body["figure_inputs"]["states"]
+        assert figure_port["dimensions"]["source"] == "member"
+        members, = [choice for choice in figure_port["selection"] if choice["value"] == "member"]
+        assert members["values"]["values"] == [
+            {"value": "baseline/default", "label": "Baseline"},
+            {"value": "other/default", "label": "Other rollout"},
+        ]
+        assert "checkpoint" in [choice["value"] for choice in figure_port["index_selection"]]
+        assert body["figure_bindings"]["profile"]["/layers/bounds/encode/y/select/xy"] == {
+            "kind": "named", "label": "X",
+            "coordinate": {"kind": "named", "label": "Cartesian component"},
+        }
+        assert body["figure_bindings"]["profile"]["/layers/bounds/select/member"]["kind"] == "problem"
+        (refusal,) = body["problems"]
+        assert refusal["place"]["field"] == "/figure/layers/bounds/select/member"
+
+
+def test_figure_catalog_matches_plan_for_sweeps_and_shared_color_scales(host, tmp_path, monkeypatch):
+    project = _project()
+    project.steps["conditions"] = _conditions()
+    project.steps["conditions"].sweep.axes["mass"].label = "Arm mass"
+    project.steps["analyze"].inputs["states"] = StepReference(step="conditions")
+    profile = project.documents["velocity-analysis"].payload["views"]["profile"]
+    profile["inputs"]["summary"] = {"input": "states"}
+    figure = project.documents["velocity-figure"].payload
+    figure["color_scales"] = {"mass": {"kind": "ordinal"}}
+    layer = {
+        "mark": "line", "role": "summary", "panel": "velocity", "group": ["mass"], "select": {"mass": "heavy"},
+        "encode": {"x": "mass.value", "y": "/v1/model/state/plant/effector~1position",
+                   "color": {"field": "mass", "scale": "mass"}},
+    }
+    figure["layers"] = {"first": layer, "second": deepcopy(layer)}
+    operations = _operations()
+    valid = compile_project(project, operations=operations)
+    assert not valid.diagnostics, valid.diagnostics
+    assert ElementKey(_KEY, "profile") in valid.elements
+
+    figure["color_scales"]["mass"]["kind"] = "continuous"
+    refused = compile_project(project, operations=operations)
+    assert {problem.path for problem in refused.diagnostics} == {
+        f"payload.views.profile.figure.layers.{name}.encode.color.field" for name in ("first", "second")
+    }
+    assert ElementKey(_KEY, "profile") not in refused.elements
+
+    for name, content in dump_text_project(project, ProjectConfiguration(project="reach", store="results")).items():
+        path = tmp_path / "reach" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    url = "/api/projects/reach"
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        revision = client.get(url).json()["revision"]
+        response = client.post(f"{url}/authoring/analyze", json={
+            "revision": revision, "key": {"variant": "default", "step": "analyze", "row": "default"},
+        })
+    assert response.status_code == 200, response.text
+    catalog = response.json()
+    offered = catalog["figure_inputs"]["states"]
+    assert offered["fields"]["mass"]["dtype"] == "text"
+    assert offered["fields"]["mass.value"]["dtype"] == "int"
+    assert offered["dimensions"]["mass"] == "mass"
+    for kind, expected in (("position", "mass.value"), ("continuous_color", "mass.value"),
+                           ("group", "mass"), ("ordinal_color", "mass"), ("line_dash", "mass")):
+        assert [choice["value"] for choice in offered[kind] if choice["label"] == "Arm mass"] == [expected]
+    statuses = catalog["figure_bindings"]["profile"]
+    assert statuses["/layers/first/encode/x"] == {"kind": "named", "label": "Arm mass"}
+    assert statuses["/layers/first/encode/color/field"]["kind"] == "problem"
+
+    first = figure["layers"]["first"]
+    first["group"] = ["source"]
+    first["select"] = {"source": "digest"}
+    first["encode"]["x"] = "source"
+    rejected = compile_project(project, operations=operations)
+    assert {p.path.split("layers.first.", 1)[1] for p in rejected.diagnostics if "layers.first." in p.path} == {
+        "group.0", "select.source", "encode.x", "encode.color.field",
+    }
 
 
 def test_figure_binding_fails_closed():
@@ -722,7 +854,7 @@ def test_figure_binding_fails_closed():
         "profile",
         "payload.views.profile.figure.layers.bounds.encode.upper",
     )
-    assert "upper" in problem.detail and "unknown_upper" in problem.detail
+    assert "unknown_upper" not in problem.detail
     assert len(refused.elements) == 2
 
 def test_analyze_collects_static_rows_in_each_named_variant():

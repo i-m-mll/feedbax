@@ -269,7 +269,9 @@ def _checker(
             if node.unit is not None and (node.unit not in UNITS or base == ValueBase.BOOLEAN):
                 problem(node, ProblemCode.UNIT_MISMATCH, f"Invalid literal unit {node.unit!r}.", at)
                 return None
-            if requested == ValueBase.REAL and base == ValueBase.INTEGER:
+            if base == ValueBase.INTEGER and (
+                requested == ValueBase.REAL or (requested != ValueBase.INTEGER and node.unit is not None)
+            ):
                 base = ValueBase.REAL
             unit = (
                 UNITS[node.unit].dimensions

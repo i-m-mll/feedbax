@@ -15,10 +15,16 @@
         }
       },
       "peaks": {
-        "operation": "feedbax.summarize_peak_velocity",
+        "operation": "feedbax.peak",
+        "label": "Peak velocity",
+        "inputs": {"dataset": {"element": "aligned", "product": "velocity"}},
+        "params": {"variable": "parallel_velocity", "over": "state_time"}
+      },
+      "summary": {
+        "operation": "feedbax.summarize",
         "label": "Summarize peak velocity",
-        "inputs": {"velocity": {"element": "aligned", "product": "velocity"}},
-        "params": {"ddof": 1}
+        "inputs": {"dataset": {"element": "peaks", "product": "peak"}},
+        "params": {"variable": "peak", "over": ["trial"], "ddof": 1}
       }
     },
     "views": {
@@ -34,7 +40,7 @@
           "select": {"checkpoint": {"index": 0}}
         },
         "label": "Peak velocity by kick",
-        "inputs": {"summary": {"element": "peaks", "product": "summary"}}
+        "inputs": {"summary": {"element": "summary", "product": "summary"}}
       }
     }
   }

@@ -125,12 +125,13 @@ def test_a_dimensions_parameter_plans_a_request_per_other_label_and_a_figure_spl
     assert len(summary.entries) == 8
 
     figure = base["documents"]["velocity-figure"]["payload"]["layers"]["bounds"]
-    figure["group"] = ["source", "model", "nothing"]
+    figure["group"] = ["member", "nothing"]
     (problem,) = (problem for problem in _compile(base).diagnostics if problem.step == "analyze")
-    assert "nothing" in problem.detail
+    assert problem.path == "payload.views.profile.figure.layers.bounds.group.1"
+    assert problem.detail == "Choose a field of this dataset."
 
     align["params"]["whole"] = ["nothing"]
-    figure["group"] = ["source", "model", "mass"]
+    figure["group"] = ["member"]
     (problem,) = (problem for problem in _compile(base).diagnostics if problem.element == "align")
     assert problem.path == "payload.operations.align.params.whole"
 
@@ -151,7 +152,7 @@ def _two_cards():
     steps["pair"] = {"label": "Pair", "kind": "analyze", "base": {"document": "pair-analysis"}, "inputs": {
         "left": {"step": "conditions"}, "right": {"step": "conditions_b"},
     }}
-    analysis["operations"]["summarize"]["inputs"]["velocity"] = {"input": "states"}
+    analysis["operations"]["summarize"]["inputs"]["dataset"] = {"input": "states"}
     steps["analyze"]["inputs"]["states"] = [
         {"step": "pair", "element": f"align_{side}", "product": "velocity"} for side in ("a", "b")
     ]
@@ -216,7 +217,7 @@ def test_mapped_and_listed_outputs_stack_by_their_labels_when_run(request, probe
     pair["align_over"]["params"]["whole"] = ["model"]
     pair["align_each"] = deepcopy(pair["align_b"]) | {"operation": "map_probe.align_each"}
     for name in ("over", "each"):
-        pair[f"summarize_{name}"] = deepcopy(summarize) | {"inputs": {"velocity": {
+        pair[f"summarize_{name}"] = deepcopy(summarize) | {"inputs": {"dataset": {
             "element": f"align_{name}", "product": "velocity",
         }}}
     del definition["steps"]["report"]

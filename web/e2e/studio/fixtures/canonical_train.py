@@ -22,6 +22,7 @@ from feedbax.host.plan_history import plan_run_key
 from feedbax.host.job_completion import verify_bound_training_completion
 from feedbax.jobs import JobService
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.completion import completion_checkpoint
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifest
 from feedbax.application.bundle import new_application_registry_bundle
@@ -100,34 +101,19 @@ def hold_campaign_archive() -> str:
     import base64
     import tempfile
 
-    from feedbax.compiler.model_document import complete_model_fields
     from feedbax.contracts.stored_model import StoredModelDocument
     from feedbax.contracts.task_document import StoredTaskDocument
-    from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
-    from feedbax.host.model_archive import export_model_archive
-    from feedbax.host.model_checkpoint import SemanticModelWriter
-    from feedbax.persistence.model_tree import MODEL_CHECKPOINT_STORE
+    from tests.support.native_model_archive import publish_model_archive
 
     documents = {file["id"]: file["document"] for file in hold_campaign_files() if file["kind"] == "document"}
     registry = new_application_registry_bundle()
-    # Lowered as Load lowers the Model it fits an archive to, so that its root ports are its keys.
-    model = complete_model_fields(StoredModelDocument.model_validate(documents[HOLD_CAMPAIGN_MODEL]["payload"]).lower(
-        registry.components).with_keyed_root_ports(), registry.components)
+    model = StoredModelDocument.model_validate(documents[HOLD_CAMPAIGN_MODEL]["payload"]).lower(registry.components)
     task = StoredTaskDocument.model_validate(documents[HOLD_CAMPAIGN_TASK]["payload"]).lower()
-    trial = compile_trial_execution(
-        model, task, registry.components, registry.expression_functions, python_tasks=registry.python_tasks,
-        input_bindings={"target_pos": "target_pos"},
-    )
-    assert isinstance(trial, PreparedTrialExecution), trial
-    graph = trial.executable.graph
-    writer = SemanticModelWriter.for_graph(trial.executable.resolved.graph, None, registry.components)
-    assert writer is not None
     with tempfile.TemporaryDirectory() as transaction:
-        checkpoint = writer.publish(Path(transaction), (graph, graph), templates=(graph, graph), replica_ids=("a", "b"))
-        archive = export_model_archive(
-            ImmutableArtifactBlobProvider(Path(transaction) / MODEL_CHECKPOINT_STORE), checkpoint.tree, checkpoint.encoding,
+        _, _, archive, _ = publish_model_archive(
+            model, task, registry, Path(transaction),
+            input_bindings={"target_pos": "target_pos"}, second_replica=lambda graph: graph,
         )
-    assert isinstance(archive, bytes), archive
     return base64.b64encode(archive).decode()
 
 
@@ -200,14 +186,16 @@ def write_project(home: str, project_id: str, project: Project) -> str:
     return ProjectFolderService(root.parent).open(project_id).snapshot.project_id
 
 
-def last_train_interval(events, attempt: str):
-    return next(
+def last_train_loss(events, attempt: str):
+    """The train loss reduction of an attempt's last progress interval."""
+    interval = next(
         event["data"]["metric_interval"]
         for event in reversed(events)
         if event["job_id"] == attempt
         and event["kind"] == "progress"
         and "metric_interval" in event["data"]
     )
+    return next(series["reduction"] for series in interval["series"] if series["path"] == ["train_loss"])
 
 
 def train_success(job, store):
@@ -245,7 +233,7 @@ def observe(
         for ref in launch.canonical_request.documents
     )
     completion = job["outcome"]["completion"]
-    verify_bound_training_completion(completion)
+    verify_bound_training_completion(launch.manifest_root, completion)
     assert completion["request_id"] == launch.request_id
     assert completion["producer_job_id"] == attempt
     (joined,) = view.attempts_by_run[train]
@@ -266,7 +254,7 @@ def observe(
     assert edge["binding"] == {"dependency_job_id": attempt, "completion": completion}
     assert stopped["edges"] == child_job["edges"]
     child_completion = child_job["outcome"]["completion"]
-    child_binding = verify_bound_training_completion(child_completion)
+    child_binding = verify_bound_training_completion(store.root, child_completion)
     assert child_completion["producer_job_id"] == successor_attempt
     assert child_completion["request_id"] == child.request_id
     joined_stopped, joined_child = view.attempts_by_run[successor]
@@ -276,7 +264,7 @@ def observe(
     assert joined_child.successful_receipt.model_dump(mode="json") == child_completion["receipt"]
     assert view.history[successor].result.receipt == joined_child.successful_receipt
 
-    predecessor = PublishedTrainingCheckpoint.model_validate(completion["checkpoint"])
+    predecessor = completion_checkpoint(store.root, completion["checkpoint"])
     stopped_checkpoint = PublishedTrainingCheckpoint.model_validate(stopped["checkpoint"])
     assert child_binding.spec.checkpoint_initialization == "initialize_from"
     assert child_binding.checkpoint_input is not None
@@ -301,7 +289,7 @@ def observe(
             plan_run_key(key.variant, key.step, key.row): row.request_id for key, row in rows.items()
         },
     }
-    terminal_loss = last_train_interval(
+    terminal_loss = last_train_loss(
         host.events(projects=(project,), limit=1024)["events"], successor_attempt,
     )
     return {
@@ -333,9 +321,11 @@ def history_files():
 
 
 def observe_swept(home: Path, project: str, successors: list[str]):
-    host = HostClient(AppPaths.resolve(instance_root=home).host, interpreter=None)
+    paths = AppPaths.resolve(instance_root=home)
+    host = HostClient(paths.host, interpreter=None)
     jobs = {job["id"]: job for job in host.jobs_snapshot(project=project, start_host=False)["jobs"]}
     events = host.events(projects=(project,), limit=1024)["events"]
+    root = ProjectFolderService(paths.web / "projects").read_plan(project, revision=None).store_path
     result = {}
     for attempt in successors:
         job = jobs[attempt]
@@ -346,22 +336,22 @@ def observe_swept(home: Path, project: str, successors: list[str]):
         assert source == jobs[producer]["outcome"]["completion"]
         completion = job["outcome"]["completion"]
         assert (completion["producer_job_id"], completion["request_id"]) == (attempt, job["request"])
-        verify_bound_training_completion(source)
-        binding = verify_bound_training_completion(completion)
+        verify_bound_training_completion(root, source)
+        binding = verify_bound_training_completion(root, completion)
         policy = binding.spec.continuation
         assert policy is not None and binding.checkpoint_input is not None
-        predecessor = PublishedTrainingCheckpoint.model_validate(source["checkpoint"])
+        predecessor = completion_checkpoint(root, source["checkpoint"])
         assert binding.checkpoint_input.checkpoint == predecessor
         assert policy.source_completed_updates == predecessor.completed_updates
-        store = ImmutableArtifactBlobProvider(binding.manifest_root)
+        store = ImmutableArtifactBlobProvider(root)
         source_ref, _ = train_success(jobs[producer], store)
         _, receipt = train_success(job, store)
         (selected,) = receipt.inputs["checkpoint"]
         assert selected.selection is not None and selected.selection.receipt == source_ref
-        checkpoint = PublishedTrainingCheckpoint.model_validate(completion["checkpoint"])
+        checkpoint = completion_checkpoint(root, completion["checkpoint"])
         manifest = read_method_checkpoint_manifest(checkpoint.checkpoint_root, checkpoint.pointer)
         assert manifest.clock.segment_start == predecessor.completed_updates
-        interval = last_train_interval(events, attempt)
+        loss = last_train_loss(events, attempt)
         result[attempt] = {
             "producer": producer,
             "receipt": completion["receipt"],
@@ -373,7 +363,7 @@ def observe_swept(home: Path, project: str, successors: list[str]):
             },
             "schedule_origin": manifest.clock.schedule_origin,
             "initialization": policy.model_dump(mode="json"),
-            "last_loss": interval["metrics"]["train_loss"]["last"],
+            "last_loss": loss["last"],
         }
     return result
 
@@ -394,7 +384,7 @@ def observe_history(home: Path, project: str, revision: str):
             continue
         job = jobs[result.job_id]
         completion = job["outcome"]["completion"]
-        verify_bound_training_completion(completion)
+        verify_bound_training_completion(view.settled.store_path, completion)
         assert completion["request_id"] == result.request_id
         assert completion["producer_job_id"] == result.job_id
         assert completion["receipt"] == result.receipt.model_dump(mode="json")

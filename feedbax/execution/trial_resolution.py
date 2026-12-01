@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
 
@@ -22,9 +24,11 @@ from feedbax.compiler.model_document import (
 )
 from feedbax.compiler.model_document import declared_model_input_prototypes as declared_model_input_prototypes
 from feedbax.compiler.model_reset import ModelResetField
-from feedbax.compiler.model_signals import ModelMeasureScope, ResolvedSignalLeaf, boundary_signal_port, model_measure_scope
+from feedbax.compiler.model_signals import (
+    ModelMeasureScope, ResolvedSignalLeaf, boundary_signal_port, model_measure_scope, wire_label,
+)
 from feedbax.compiler.resolution import ParameterResolutionError, ParameterResolutionErrors
-from feedbax.contracts.retained_state import RetainedStateField
+from feedbax.contracts.retained_state import RetainedStateField, RetainedStateLayout
 from feedbax.contracts.graph import GraphSpec
 from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.artifact_custody import ArtifactBlobProvider
@@ -38,11 +42,12 @@ from feedbax.contracts.model_document import GraphInterior, ModelDocument, Signa
 from feedbax.contracts.model_occurrence import graph_leaf_specs
 from feedbax.contracts.model_values import component_model_facts
 from feedbax.contracts.project import json_pointer_parts
+from feedbax.contracts.rollout_dataset import RolloutModelOutput
 from feedbax.contracts.task_document import PythonTaskSelection
 from feedbax.contracts.trial_bindings import TrainingInputDriver, selected_signal_id
 from feedbax.contracts.expression_registry import FunctionRegistry
 from feedbax.objectives.document import ObjectiveDocument, ObjectiveExecutor, ObjectiveUse, compile_objective
-from feedbax.runtime.graph import GraphTraceRequest
+from feedbax.runtime.graph import GraphTraceRequest, InitialOrderError
 from feedbax.execution.trial_execution import TrialExecution, TrialModelOutput
 from feedbax.tasks.document import TaskDocument, TrialSource, bind_task_inputs, compile_task, delay_initial_problems
 from feedbax.tasks.registry import (
@@ -50,6 +55,12 @@ from feedbax.tasks.registry import (
     PythonTaskTemplate,
     resolve_python_task_instance,
 )
+
+
+def resolve_trial_objective(
+    bound: ObjectiveDocument | None, producer: ObjectiveDocument | None,
+) -> tuple[ObjectiveDocument | None, ObjectiveUse]:
+    return (producer, ObjectiveUse.INHERITED) if bound is None else (bound, ObjectiveUse.TRAIN)
 
 
 @dataclass(frozen=True)
@@ -61,6 +72,8 @@ class PreparedTrialExecution:
     task_source: TaskDocument | PythonTaskSelection
     resolution: GraphResolution
     signal_scope: ModelMeasureScope
+    retained_state: RetainedStateLayout
+    rollout_outputs: tuple[RolloutModelOutput, ...]
 
 
 @dataclass(frozen=True)
@@ -71,7 +84,13 @@ class ResolvedTrialExecution:
     lowered: LoweredModelDocument
     task_source: TaskDocument | PythonTaskSelection
     signal_scope: ModelMeasureScope
-    retained_state_fields: tuple[RetainedStateField, ...]
+    retained_state: RetainedStateLayout
+    rollout_outputs: tuple[RolloutModelOutput, ...]
+    model: ModelDocument
+
+    @property
+    def retained_state_fields(self) -> tuple[RetainedStateField, ...]:
+        return self.retained_state.fields
 
     def realize(
         self,
@@ -84,9 +103,10 @@ class ResolvedTrialExecution:
                 self.graph, initialization_key=initialization_key, artifact_provider=artifact_provider,
             )
         except GraphCompilationError as error:
-            return _graph_problems(error)
+            return _graph_problems(error, self.model)
         return PreparedTrialExecution(
-            executable, self.execution, self.objective, self.lowered, self.task_source, self.graph, self.signal_scope,
+            executable, self.execution, self.objective, self.lowered, self.task_source, self.graph,
+            self.signal_scope, self.retained_state, self.rollout_outputs,
         )
 
 
@@ -176,6 +196,10 @@ def _driven_defaults(
     return tuple(defaults), tuple(problems)
 
 
+if TYPE_CHECKING:
+    from feedbax.compiler.set_fields import TaskFieldLabels
+
+
 def pair_trial_source(
     model: ModelDocument,
     task: TaskDocument | PythonTaskSelection,
@@ -190,6 +214,7 @@ def pair_trial_source(
     nominal: bool = False,
     keyed_root_ports: bool = False,
     input_driver: TrainingInputDriver | None = None,
+    task_labels: TaskFieldLabels | None = None,
 ) -> TrialPair | tuple[Problem, ...]:
     """The Model and Task paired for execution, or the Problems that refuse them. ``task_sites`` receives the Task's
     field sites, and ``reset_fields`` the Model fields a trial starts from, once the Model resolves."""
@@ -216,7 +241,7 @@ def pair_trial_source(
             if recorded:
                 task = task.model_copy(update={"signals": tuple(signal for signal in task.signals if signal.id not in recorded)})
         try:
-            model, task = lower_trial_interventions(model, task, components)
+            model, task = lower_trial_interventions(model, task, components, labels=task_labels)
         except ModelCompilationProblem as error:
             return model_compilation_problems(error)
         except ValueError as error:
@@ -514,6 +539,17 @@ def compile_trial_objective(
     return compile_objective(objective, names, functions, task=task, use=use, nominal=nominal)
 
 
+def objective_observation_sources(
+    scorer: ObjectiveExecutor, signals: ModelMeasureScope, outputs: tuple[RolloutModelOutput, ...],
+) -> Iterator[tuple[ScopedValue, ResolvedSignalLeaf, str, bool]]:
+    """The model samples a compiled Objective reads, under their stored origin addresses."""
+    projected = {output.address for output in outputs if output.projected}
+    for operand in scorer.names:
+        if (leaf := signals.leaves.get(operand.id)) is not None:
+            is_projected = operand.id in projected
+            yield operand, leaf, operand.id if is_projected else (leaf.origin or leaf.address).to_text(), is_projected
+
+
 def resolve_trial_execution(
     model: ModelDocument,
     task: TaskDocument | PythonTaskSelection,
@@ -558,21 +594,20 @@ def resolve_trial_execution(
             )
             if not isinstance(scorer, ObjectiveExecutor):
                 return scorer
-            for operand in scorer.names:
-                leaf = signal_scope.leaves.get(operand.id)
-                if leaf is None:
-                    continue
-                origin = (leaf.origin or leaf.address).to_text()
+            for operand, leaf, origin, projected in objective_observation_sources(scorer, signal_scope, interface.rollout_outputs):
+                if projected:
+                    request = GraphTraceRequest("graph_output", origin, port=leaf.name, leaf=leaf.path)
+                else:
+                    request = _signal_trace(leaf, origin, pairing.lowered.graph, components)
                 origins.append((operand.id, origin))
-                if origin not in observations:
-                    observations[origin] = _signal_trace(leaf, origin, pairing.lowered.graph, components)
+                observations.setdefault(origin, request)
         graph = resolve_graph(
             GraphDocument(graph=pairing.lowered.graph), components, pairing.prototypes,
         )
     except ModelCompilationProblem as error:
         return model_compilation_problems(error)
     except GraphCompilationError as error:
-        return _graph_problems(error)
+        return _graph_problems(error, model)
     task_reads = tuple(
         TrialModelOutput(name.id, leaf.name, leaf.path, name.type)
         for name in compiled_task.interface.model_outputs
@@ -588,7 +623,9 @@ def resolve_trial_execution(
         pairing.lowered,
         pairing.task_source,
         signal_scope,
-        interface.retained_state_fields,
+        interface.retained_state,
+        interface.rollout_outputs,
+        model,
     )
 
 
@@ -604,7 +641,21 @@ def model_compilation_problems(error: ModelCompilationProblem) -> tuple[Problem,
     )
 
 
-def _graph_problems(error: GraphCompilationError) -> tuple[Problem, ...]:
+def _graph_problems(error: GraphCompilationError, model: ModelDocument) -> tuple[Problem, ...]:
+    if isinstance(error.__cause__, InitialOrderError) and error.__cause__.delays:
+        delays = error.__cause__.delays
+        labels = " and ".join(f"the Delay on {_wire_label(model, scope, wire)}" for scope, wire, _ in delays)
+        scope, wire, delay = delays[0]
+        address = ModelAddress.model_validate({
+            "composites": list(scope),
+            "element": {"kind": "field", "path": ["initial_source"], "parent": {
+                "kind": "attachment", "parent": {"kind": "wire", "id": wire}, "id": delay,
+            }},
+        })
+        return (Problem(
+            code=ProblemCode.STRUCTURE, reason=f"The Initials of {labels} read each other's first values.",
+            path=("model", *address.stored_path()), model_address=address,
+        ),)
     return tuple(
         Problem(
             code=ProblemCode.STRUCTURE,
@@ -613,3 +664,10 @@ def _graph_problems(error: GraphCompilationError) -> tuple[Problem, ...]:
         )
         for item in error.record.diagnostics
     )
+
+
+def _wire_label(model: ModelDocument, scope: tuple[str, ...], wire: str) -> str:
+    owner = model
+    for composite in scope:
+        owner = owner.interior.components[composite]
+    return wire_label(owner, wire)

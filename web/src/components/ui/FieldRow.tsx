@@ -1,9 +1,12 @@
 import clsx from 'clsx';
 import type { ReactNode } from 'react';
+import { helpAttributes, type HelpId } from '@/help/studioHelp';
 import './fieldRow.css';
 
 export interface FieldRowProps {
   label: ReactNode;
+  /** The id of the help the label shows. */
+  help?: HelpId;
   /** The id of the control the label names. Without it the label is text beside a group of controls. */
   htmlFor?: string;
   /** The label's own id, for controls that name themselves by `aria-labelledby`. */
@@ -17,9 +20,9 @@ export interface FieldRowProps {
 }
 
 /** An inspector row: a small muted label above its field. */
-export function FieldRow({ label, htmlFor, labelId, children, actions, below, className }: FieldRowProps) {
-  const name = htmlFor ? <label id={labelId} htmlFor={htmlFor} className="field-row-label">{label}</label>
-    : <span id={labelId} className="field-row-label">{label}</span>;
+export function FieldRow({ label, help, htmlFor, labelId, children, actions, below, className }: FieldRowProps) {
+  const name = htmlFor ? <label id={labelId} htmlFor={htmlFor} className="field-row-label" {...helpAttributes(help)}>{label}</label>
+    : <span id={labelId} className="field-row-label" {...helpAttributes(help)}>{label}</span>;
   return (
     <div className={clsx('field-row', className)}>
       <div className="field-row-grid">

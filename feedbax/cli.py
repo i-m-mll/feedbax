@@ -119,7 +119,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(usage(), file=sys.stderr)
         return EXIT_USAGE
     name, rest = args[0], args[1:]
-    if name in _HELP_FLAGS:
+    if name in _HELP_FLAGS and not (name == "help" and rest):
         print(usage())
         return 0
     if name in PROJECT_COMMANDS:

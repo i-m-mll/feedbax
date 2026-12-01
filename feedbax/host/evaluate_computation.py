@@ -3,20 +3,19 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from hashlib import sha256
 from typing import TYPE_CHECKING
 from weakref import WeakKeyDictionary
 
 from feedbax.contracts.code_validity import ComputationUnavailable
 from feedbax.contracts.computation_validity import (
-    ComputationStart, ComputationTrace, EvaluateOutput, EvaluatePrefix, ProgramIdentity,
+    ComputationStart, ComputationTrace, EvaluateLeaf, EvaluateOutput, EvaluatePrefix, ProgramIdentity,
 )
 from feedbax.contracts.live_evaluate import EVALUATE_DRIVER, EVALUATE_PREFIX_STEPS, rollout_slot
 
 if TYPE_CHECKING:
     import jax
 
-    from feedbax.persistence.array_container import EncodedArrayContainer
-    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.execution.trial_execution import TrialEvaluation
     from feedbax.host.rollout_scoring import LoweredRollout
 
@@ -56,13 +55,13 @@ class RolloutExecutables:
 
 
 class EvaluationComputation:
-    def __init__(self, store: ImmutableArtifactBlobProvider):
-        self.store = store
+    def __init__(self):
         self.slots: list[str] = []
         self.unavailable: str | None = None
         self.starts: list[ComputationStart] = []
         self.programs: list[ProgramIdentity] = []
-        self.outputs: list[tuple[str, EncodedArrayContainer | EvaluateOutput]] = []
+        self.output_layout: tuple[EvaluateLeaf, ...] = ()
+        self.outputs: list[EvaluateOutput] = []
 
     def observe(self, call: LoweredRollout) -> None:
         self.slots.append(call.slot)
@@ -79,20 +78,25 @@ class EvaluationComputation:
         import jax
         import numpy as np
 
-        from feedbax.persistence.array_container import SUPPORTED_DTYPES, encode_array_container
+        from feedbax.validity.computation import _array_bytes, _array_payload
 
-        arrays, metadata = {}, []
-        for index, (path, value) in enumerate(jax.tree.leaves_with_path(evaluated)):
-            dtype = str(value.dtype)
-            if jax.dtypes.issubdtype(value.dtype, jax.dtypes.prng_key):
-                value = jax.random.key_data(value)
-            array = np.asarray(value)
-            metadata.append({"path": jax.tree_util.keystr(path), "dtype": dtype, "shape": list(array.shape)})
-            if array.dtype.name not in SUPPORTED_DTYPES:
-                array = np.asarray(array.reshape(-1), dtype=array.dtype.newbyteorder("<"), order="C").view(np.uint8)
-            arrays[str(index)] = array
-        encoded = encode_array_container(arrays, metadata=metadata)
-        self.outputs.append((slot, encoded))
+        layout, digests = [], []
+        for path, value in jax.tree.leaves_with_path(evaluated):
+            array = np.asarray(_array_payload(value))
+            layout.append(EvaluateLeaf(path=jax.tree_util.keystr(path), dtype=str(value.dtype), shape=array.shape))
+            if array.dtype == np.dtype("bool"):
+                array = np.not_equal(array, False)
+            digests.append(sha256(_array_bytes(array)).hexdigest())
+        self._record_outputs(tuple(layout), (EvaluateOutput(slot=slot, leaf_sha256=tuple(digests)),))
+
+    def _record_outputs(self, layout: tuple[EvaluateLeaf, ...], outputs: tuple[EvaluateOutput, ...]) -> None:
+        retained = outputs[:EVALUATE_PREFIX_STEPS - len(self.outputs)]
+        if not retained:
+            return
+        if self.outputs and layout != self.output_layout:
+            raise ValueError("Evaluate prefix slots have different output layouts")
+        self.output_layout = layout
+        self.outputs.extend(retained)
 
     def inherit(self, computation: ComputationTrace | ComputationUnavailable) -> None:
         if isinstance(computation, ComputationUnavailable):
@@ -104,8 +108,7 @@ class EvaluationComputation:
         self.starts.extend(computation.starts)
         self.programs.extend(computation.programs)
         if isinstance(computation.prefix, EvaluatePrefix):
-            for output in computation.prefix.outputs[:EVALUATE_PREFIX_STEPS - len(self.outputs)]:
-                self.outputs.append((output.slot, output))
+            self._record_outputs(computation.prefix.layout, computation.prefix.outputs)
 
     def snapshot(self) -> ComputationTrace | ComputationUnavailable | None:
         if not self.slots:
@@ -116,16 +119,12 @@ class EvaluationComputation:
                 detail=self.unavailable,
             )
         outputs = []
-        for start, (slot, value) in zip(self.starts, self.outputs):
-            if start.slot != slot:
+        for start, output in zip(self.starts, self.outputs):
+            if start.slot != output.slot:
                 break
-            if not isinstance(value, EvaluateOutput):
-                value = EvaluateOutput(
-                    slot=slot, values=self.store.store_object(value.data),
-                    descriptor_sha256=value.descriptor_sha256,
-                )
-            outputs.append(value)
+            outputs.append(output)
         return ComputationTrace(
             driver=EVALUATE_DRIVER, starts=tuple(self.starts), programs=tuple(self.programs),
-            completed_steps=len(self.starts), prefix=EvaluatePrefix(outputs=tuple(outputs)) if outputs else None,
+            completed_steps=len(self.starts),
+            prefix=EvaluatePrefix(layout=self.output_layout, outputs=tuple(outputs)) if outputs else None,
         )

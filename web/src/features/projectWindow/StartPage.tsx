@@ -17,6 +17,7 @@ import {
   StudioProjectNewSchema, type StudioProjectExample, type StudioProjectListEntry,
 } from '@/generated/studioContracts';
 import { ProjectlessWindow } from './ProjectWindow';
+import { StudioName } from '@/help/StudioName';
 
 const projectsKey = ['studio-home-projects'];
 
@@ -50,7 +51,7 @@ type StartAction = { name: StudioNameId; glyph: ReactNode; disabled?: boolean } 
 
 function ActionButton({ action }: { action: StartAction }) {
   const button = <Button variant="ghost" align="start" className="w-full gap-2" disabled={action.disabled}
-    onClick={'invoke' in action ? action.invoke : undefined}>{action.glyph}{studioName(action.name)}</Button>;
+    onClick={'invoke' in action ? action.invoke : undefined}>{action.glyph}<StudioName id={action.name} /></Button>;
   if ('invoke' in action) return button;
   return <Menu>
     <MenuTrigger render={button} />
@@ -86,7 +87,7 @@ function NameDialog({ naming, onChange, onClose }: { naming: Naming; onChange(na
       create.mutate(naming);
     }}>
       <label className="grid gap-1">
-        {studioName('name')}
+        <StudioName id="name" />
         <TextField value={naming.name} required data-dialog-autofocus disabled={busy}
           invalid={!!problem} aria-describedby={problem ? problemId : undefined}
           onValueChange={(name) => {
@@ -96,7 +97,7 @@ function NameDialog({ naming, onChange, onClose }: { naming: Naming; onChange(na
           }} />
       </label>
       {problem && <p id={problemId} role="alert">{problem}</p>}
-      <Button type="submit" variant="primary" className="justify-self-end" disabled={busy}>{label}</Button>
+      <Button type="submit" variant="primary" className="justify-self-end" disabled={busy}><StudioName id="newProject" /></Button>
     </form>
   </Dialog>;
 }
@@ -117,9 +118,9 @@ function DeleteDialog({ project, onClose }: { project: StudioProjectListEntry; o
     <p className="text-shell-muted"><FolderPath folder={project.folder} /></p>
     {remove.isError && <p role="alert">{shownError(remove.error)}</p>}
     <div className="flex justify-end gap-2">
-      <Button onClick={onClose} disabled={remove.isPending}>{studioName('cancel')}</Button>
+      <Button onClick={onClose} disabled={remove.isPending}><StudioName id="cancel" /></Button>
       <Button variant="primary" data-dialog-autofocus disabled={remove.isPending}
-        onClick={() => remove.mutate()}>{studioName('delete')}</Button>
+        onClick={() => remove.mutate()}><StudioName id="delete" /></Button>
     </div>
   </Dialog>;
 }
@@ -182,24 +183,24 @@ export function StartPage() {
           value={filter} onValueChange={setFilter} data-dialog-autofocus />
         {projects.isError ? <div className="grid content-start justify-items-start gap-2">
           <p role="alert">{shownError(projects.error)}</p>
-          <Button onClick={() => void projects.refetch()}>{studioName('retry')}</Button>
+          <Button onClick={() => void projects.refetch()}><StudioName id="retry" /></Button>
         </div> : (
           <Table aria-label={studioName('projects')} held={1} aria-busy={projects.isPending || undefined}
             columns={[{ least: '10rem' }, { least: '9rem' }, { least: '4rem' }, { least: '8rem', greatest: '20rem' }]}>
             <thead><tr>
-              <TableHeaderCell scope="col">{studioName('name')}</TableHeaderCell>
-              <TableHeaderCell scope="col">{studioName('modified')}</TableHeaderCell>
-              <TableHeaderCell scope="col" className="text-right">{studioName('steps')}</TableHeaderCell>
-              <TableHeaderCell scope="col">{studioName('folder')}</TableHeaderCell>
+              <TableHeaderCell scope="col"><StudioName id="name" /></TableHeaderCell>
+              <TableHeaderCell scope="col"><StudioName id="modified" /></TableHeaderCell>
+              <TableHeaderCell scope="col" className="text-right"><StudioName id="steps" /></TableHeaderCell>
+              <TableHeaderCell scope="col"><StudioName id="folder" /></TableHeaderCell>
             </tr></thead>
             <tbody>{rows.map((project) => (
               <TableRow key={project.project_id} menu={{
                 label: studioAccessibleName('project', project.name),
                 items: project.place === 'home'
-                  ? <MenuItem onClick={() => setDeleting(project)}>{studioName('delete')}</MenuItem>
+                  ? <MenuItem onClick={() => setDeleting(project)}><StudioName id="delete" /></MenuItem>
                   : <MenuItem onClick={() => unlist.mutate(project)}>{studioFormat('removeFrom', { name: studioName('list') })}</MenuItem>,
               }}>
-                <TableRowHeader><a href={projectHref(project.project_id)} className="block truncate">{project.name}</a></TableRowHeader>
+                <TableRowHeader><a href={project.location ?? projectHref(project.project_id)} className="block truncate">{project.name}</a></TableRowHeader>
                 <TableCell className="tabular-nums text-shell-muted">{studioDateTime(Date.parse(project.modified))}</TableCell>
                 <TableCell className="text-right tabular-nums text-shell-muted">{project.step_count}</TableCell>
                 <TableCell className="text-shell-muted"><FolderPath folder={project.folder} /></TableCell>

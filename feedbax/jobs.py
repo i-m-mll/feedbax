@@ -25,6 +25,7 @@ from feedbax._secure_fs import (
 )
 from feedbax.checkpoint_coordinates import finite_coordinates
 from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
+from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import AttemptProvenance
 from feedbax.contracts.dataset import REPLICATE_DIM, DatasetProductRef
@@ -90,6 +91,7 @@ from feedbax.host.records import DeferredReuse, JobsSnapshot, TerminalReuse
 from feedbax.orchestration.session import SessionError
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.evidence import read_result_provenance
 from feedbax.persistence.store_damage import inspect_without_recording
 from feedbax.application.bundle import ApplicationRegistryBundle
 from feedbax.validity.admission import QUICK_RECEIPT_DURATION, validity_reason
@@ -262,6 +264,8 @@ class PlanJobAttempt:
     provenance: AttemptProvenance | None = None
     metric_names: tuple[str, ...] = ()
     """The numeric summary metrics a successful Train attempt reports, which a lowest or highest term can rank by."""
+    metric_problem: str | None = None
+    """What a Train attempt's method reports and does not declare, which Studio does not chart."""
     request_id: RequestId | None = None
     revision: str | None = None
     trials: tuple[str, ...] = ()
@@ -277,6 +281,8 @@ class PlanJobAttempts:
 
     cursor: int
     by_request: Mapping[RequestId, tuple[PlanJobAttempt, ...]]
+    host_answered: bool
+    """Whether a Host answered; without one, only results the Store holds are known."""
     plan_ref: AuthoredTrainPlanRef | None = None
     checkpoint_producers: frozenset[RequestId] = frozenset()
     checkpoint_catalogs: Mapping[RequestId, tuple[int, ...]] = field(default_factory=dict)
@@ -351,14 +357,24 @@ class PlanJobReader:
     ) -> PlanJobAttempts:
         """Read saved Plan attempts and authenticate any selected stopped checkpoints."""
         manifest_root = str(store)
+        provider = ImmutableArtifactBlobProvider(store)
+        store_id = provider.read_store_id()
         key = plan_ref_key(project, manifest_root)
         include_producers = any(request.startswith("evaluate:") for request in requests)
-        snapshot = self.host.jobs_snapshot(
-            project=project, start_host=False, record_keys=(key,), include_launch=include_producers,
-            checkpoint_progress_root=manifest_root if include_producers else None,
-            checkpoint_admission=(manifest_root, sorted(requests)),
-            attempt_addresses=(manifest_root, sorted(addresses)) if addresses else None,
-        )
+        host_answered = True
+        try:
+            snapshot = self.host.jobs_snapshot(
+                project=project, start_host=False, record_keys=(key,), include_launch=include_producers,
+                checkpoint_progress_root=manifest_root if include_producers else None,
+                checkpoint_admission=(manifest_root, sorted(requests)),
+                attempt_addresses=(manifest_root, sorted(addresses)) if addresses else None,
+                live_store_id=store_id,
+            )
+        except HostError as error:
+            if not isinstance(error.__cause__, (FileNotFoundError, ConnectionRefusedError)):
+                raise
+            host_answered = False
+            snapshot = JobsSnapshot(cursor=0, oldest_cursor=0, jobs=[])
         plan_ref = cast(AuthoredTrainPlanRef | None, snapshot.get("records", {}).get(key))
         wanted = set(requests)
         if plan_ref is not None:
@@ -371,6 +387,7 @@ class PlanJobReader:
         by_id = {
             job["id"]: job for job in cast(list[dict[str, Any]], snapshot["jobs"])
             if job["data"].get("manifest_root") == manifest_root
+            or (store_id is not None and job.get("store_id") == store_id and job["state"] in _LIVE_STATES)
         }
         catalogs = {
             request: tuple(by_id[anchor]["launch"]["payload"].get("checkpoint_catalog", ()))
@@ -378,7 +395,7 @@ class PlanJobReader:
         }
         from feedbax.persistence.effective_success import SuccessView
 
-        success_view = None
+        success_view = SuccessView(provider)
         observer = (
             self._validity_observer(project_root)
             if project_root is not None and self._validity_registries is not None else None
@@ -406,15 +423,12 @@ class PlanJobReader:
             damage = None
             metric_names: tuple[str, ...] = ()
             if succeeded:
-                if success_view is None:
-                    success_view = SuccessView(ImmutableArtifactBlobProvider(store))
                 damage = _owned_result_damage(success_view, job)
             if damage is not None:
                 receipt = None
             elif evaluate:
                 receipt = None
                 if succeeded:
-                    assert success_view is not None
                     result = _verified_evaluation_result(job, success_view)
                     if result is not None:
                         try:
@@ -426,7 +440,6 @@ class PlanJobReader:
                             if result.checkpoint_source is not None:
                                 checkpoint_source = result.checkpoint_source
             elif succeeded and (light or collected_train):
-                assert success_view is not None
                 verified = _verified_store_result(success_view, job)
                 receipt, store_success = verified if verified is not None else (None, None)
                 if collected_train and store_success is not None:
@@ -435,14 +448,14 @@ class PlanJobReader:
                 verified_train = _verified_training_receipt(job, store) if succeeded else None
                 receipt, metric_names = verified_train if verified_train is not None else (None, ())
             validity = provenance = None
-            if observer is not None and receipt is not None and success_view is not None:
+            if observer is not None and receipt is not None:
                 from feedbax.persistence.effective_success import PublishedSuccess
 
                 ref = success_view.attempt_ref(job["id"])
                 if ref is not None:
                     try:
                         published = PublishedSuccess(ref, store_success or success_view.read_receipt(ref))
-                        provenance = published.receipt.provenance
+                        provenance = read_result_provenance(success_view.store, published.receipt)
                         validity = observer.inspect(
                             success_view, published, checkpoint_differences=_checkpoint_differences(snapshot, job["id"]),
                         ).decision
@@ -453,9 +466,7 @@ class PlanJobReader:
                 completion.get("binding_sha256")
                 if receipt is not None
                 and completion.get("request_id") == request_id
-                and completion.get("project_id") == project
                 and completion.get("producer_job_id") == job["id"]
-                and completion.get("manifest_root") == manifest_root
                 and completion.get("receipt") == receipt.model_dump(mode="json")
                 else None
             )
@@ -488,6 +499,7 @@ class PlanJobReader:
                 train_request=store_success.request if collected_train and store_success is not None else None,
                 collected_evaluate=collected_evaluate, validity=validity, provenance=provenance,
                 metric_names=metric_names if receipt is not None else (),
+                metric_problem=(job.get("progress") or {}).get("metric_problem"),
                 request_id=request_id, revision=job["data"].get("revision"),
                 trials=result.trials if result is not None else (),
                 loaded_model=result.loaded_model if result is not None else None,
@@ -498,9 +510,30 @@ class PlanJobReader:
             attempts.setdefault(request_id, []).append(attempt)
             for address in known:
                 addressed_attempts.setdefault(address, []).append(attempt)
+        for request in wanted:
+            ref = success_view.authored_ref(request)
+            if ref is None:
+                if request in attempts:
+                    attempts[request] = [row for row in attempts[request] if row.status is not JobStatus.SUCCEEDED]
+                continue
+            history = attempts.setdefault(request, [])
+            if any(
+                row.successful_receipt is not None and success_view.attempt_ref(row.job_id) == ref
+                for row in history
+            ):
+                continue
+            current = _retained_plan_attempt(success_view, request, ref, observer)
+            if current is None:
+                history[:] = [row for row in history if row.status not in {JobStatus.SUCCEEDED, JobStatus.CORRUPT}]
+                continue
+            history[:] = [
+                row for row in history if row.job_id != current.job_id or row.status in _ACTIVE_PLAN_STATUSES
+            ]
+            history.append(current)
         return PlanJobAttempts(
             snapshot["cursor"],
             MappingProxyType({request: tuple(rows) for request, rows in attempts.items()}),
+            host_answered,
             plan_ref,
             frozenset(catalogs),
             MappingProxyType(catalogs),
@@ -734,6 +767,16 @@ class JobService(PlanJobReader):
                         reviewed_terminal = old.inputs["subject"].terminal
                         if reviewed_terminal is not None and reviewed_terminal != terminal:
                             raise ValueError("/inputs/subject: the reviewed terminal Train receipt changed")
+                        if (
+                            terminal is None and isinstance(checkpoint, ProductRef)
+                            and not is_synthesized_model_product(checkpoint)
+                            and isinstance(checkpoint.select, LastMember)
+                            and planned.producer not in names_by_key
+                            and self._checkpoint_producer(project, current.store_path, checkpoint.request_id) is None
+                        ):
+                            from feedbax.persistence.effective_success import terminal_train_subject
+
+                            terminal = terminal_train_subject(store, checkpoint.request_id)
                         item = self._evaluation_item(
                             project, run.request_id, current.plan.requests[run.request_id], data, store,
                             checkpoint, params, terminal=terminal, documents=current.plan.documents,
@@ -775,7 +818,7 @@ class JobService(PlanJobReader):
                         store, registries=self.registries,
                     )
                 except (ValueError, KeyError) as error:
-                    items[name] = _rejected(name, str(error))
+                    items[name] = _rejected(name, diagnostic_detail(error))
                     continue
                 catalog = checkpoint_catalog
                 requested = current_catalogs.get(run.request_id)
@@ -931,13 +974,19 @@ class JobService(PlanJobReader):
 
     def _product_anchor(
         self, project: str, store: ImmutableArtifactBlobProvider, request: RequestId, candidate: AdmissionItem | None,
+        *, include_success: bool = True,
     ) -> str | None:
         if candidate is not None:
             return candidate.job.id if candidate.job is not None and candidate.job.request == request else None
-        anchors = cast(list[dict[str, Any]], self.host.jobs(project=project, request=request))
+        store_id = store.read_store_id()
+        anchors = self.host.jobs_snapshot(project=project, request=request, live_store_id=store_id)["jobs"]
         return next((job["id"] for job in reversed(anchors) if (
-            job["data"].get("manifest_root") == str(store.root)
-            and (job["state"] in _LIVE_STATES | {"not_chosen"} or (job["state"] == "succeeded" and self._receipt_matches(job)))
+            (job["data"].get("manifest_root") == str(store.root) or (
+                store_id is not None and job.get("store_id") == store_id and job["state"] in _LIVE_STATES
+            ))
+            and (job["state"] in _LIVE_STATES | {"not_chosen"} or (
+                include_success and job["state"] == "succeeded" and self._receipt_matches(job)
+            ))
         )), None)
 
     def _light_item(
@@ -946,9 +995,7 @@ class JobService(PlanJobReader):
     ) -> AdmissionItem:
         from feedbax.host.light_jobs import AdmittedDeclaration, LightDelivery, validate_light_request
         from feedbax.contracts.model_input import decode_document_input
-        from feedbax.contracts.request_specs import ReportRequestSpec
-        from feedbax.persistence.effective_success import store_document_inputs, store_request
-        from feedbax.planner.figure_names import figure_task_names
+        from feedbax.persistence.effective_success import SuccessView, store_document_inputs, store_request
 
         if isinstance(row, (PlannedRun, PlannedAnalyzeRun)) and row.requires:
             raise ValueError("/requires: unresolved capabilities.")
@@ -965,6 +1012,8 @@ class JobService(PlanJobReader):
             raise ValueError("The saved request bytes do not match the Plan identity.")
         parents = {}
         excluded = {}
+        retained = {}
+        view = SuccessView(store)
         for role, bindings in planned_input_groups(node).items():
             for binding in bindings:
                 reference = binding.member.reference
@@ -976,8 +1025,11 @@ class JobService(PlanJobReader):
                 if candidate is None and exact_checkpoint:
                     anchor = self._checkpoint_producer(project, store.root, reference.request_id)
                 else:
-                    anchor = self._product_anchor(project, store, reference.request_id, candidate)
+                    anchor = self._product_anchor(project, store, reference.request_id, candidate, include_success=False)
                 if anchor is None:
+                    if not exact_checkpoint and candidate is None and (ref := view.authored_ref(reference.request_id)) is not None:
+                        retained[reference.request_id] = ref
+                        continue
                     absent = excluded.get(reference.request_id)
                     if absent is None and not exact_checkpoint:
                         absent = self._planned_metric_exclusion(plan, store, reference.request_id)
@@ -992,17 +1044,10 @@ class JobService(PlanJobReader):
         if isinstance(node, PlannedElement):
             data["label"] = f"{data['label']} · {node.label or node.key.name}"
         store_document_inputs(store, decoded.inputs, plan.documents.__getitem__)
-        report_figure_names = {}
-        if isinstance(decoded.spec, ReportRequestSpec):
-            elements = plan.elements
-            report_figure_names = {
-                role: figure_task_names(plan, (elements[element],))
-                for role, (binding,) in planned_input_groups(node).items()
-                if (element := binding.element) is not None
-            }
         payload = LightDelivery(
-            report_figure_names=report_figure_names,
+            input_names=dict(node.input_names) if isinstance(node, PlannedElement) else {},
             project_id=project, manifest_root=Path(store.root), request=store_request(store, encoded), excluded=excluded,
+            retained=retained,
             declaration=AdmittedDeclaration.of(operation) if operation is not None else None,
         )
         profile = self._light_worker
@@ -1092,57 +1137,42 @@ class JobService(PlanJobReader):
         )
 
     def read_train_metric_history(
-        self, *, project: str, job_id: str, intervals: int,
+        self, *, store: Path, job_id: str, intervals: int,
     ) -> TrainMetricIntervalHistory:
         """Read the retained metric product of one successful Train attempt."""
+        from feedbax.contracts.effective_success import read_success_request
         from feedbax.persistence.effective_success import SuccessView
         from feedbax.persistence.train_metric_intervals import metric_interval_history
         from feedbax.persistence.train_metrics import read_metric_prefix, train_metrics_ref
 
-        rows = self.host.jobs_snapshot(job_id=job_id, project=project, start_host=False)["jobs"]
-        if not rows:
-            raise JobNotFound(job_id)
-        (job,) = rows
-        if job["project"] != project or job["state"] != "succeeded" or not job["request"].startswith("train:"):
-            raise JobNotFound(job_id)
         try:
-            store = ImmutableArtifactBlobProvider(Path(job["data"]["manifest_root"]))
-            view = SuccessView(store)
-            accepted = ContentObjectRef.model_validate(job["outcome"]["store_success"])
-            if view.attempt_ref(job_id) != accepted:
-                raise ValueError("Train metrics belong to a different attempt.")
-            receipt = view.read_receipt(accepted)
-            if (
-                receipt.attempt != job_id or receipt.request.id != job["request"]
-                or receipt.target != attempt_target(job["data"].get("target"))
-            ):
-                raise ValueError("Train metrics differ from the accepted result.")
-            if not receipt.products.get("metrics"):
+            provider = ImmutableArtifactBlobProvider(store)
+            view = SuccessView(provider)
+            ref = view.attempt_ref(job_id)
+            if ref is None:
+                raise JobNotFound(job_id)
+            receipt = view.read_receipt(ref)
+            if receipt.attempt != job_id or not receipt.request.id.startswith("train:") or not receipt.products.get("metrics"):
                 raise JobNotFound(job_id)
             if receipt.continuation is None:
                 raise ValueError("The exact Train receipt has no final update coordinate")
             clock = receipt.continuation.clock
             history = read_metric_prefix(
-                store, train_metrics_ref(receipt), completed=clock.completed_updates, origin=clock.segment_start,
+                provider, train_metrics_ref(receipt), completed=clock.completed_updates, origin=clock.segment_start,
             )
-            return metric_interval_history(store, history, job_id=job_id, intervals=intervals)
+            spec = read_success_request(receipt.request, provider.get_object).spec
+            if not isinstance(spec, DocumentTrainingRequestSpec):
+                raise ValueError("A Train receipt names a request that is not a Train.")
+            labels = self.registries.training_methods.resolve(spec.method).metric_labels(spec.trial_documents.objective)
+            return metric_interval_history(provider, history, job_id=job_id, intervals=intervals, labels=labels)
         except (KeyError, OSError, TypeError, ValueError) as exc:
             raise JobConflict("The completed Train metric history is unreadable.") from exc
 
-    def read_evaluation_result(self, *, project: str, store: Path, job_id: str) -> EvaluationResult:
-        """Locate an authenticated Evaluate result by exact project and attempt."""
-        rows = self.host.jobs_snapshot(job_id=job_id, project=project, start_host=False)["jobs"]
-        if not rows:
-            raise JobNotFound(job_id)
-        (job,) = rows
-        if (
-            job["project"] != project or job["data"].get("manifest_root") != str(store)
-            or not job["request"].startswith("evaluate:") or job["state"] != "succeeded"
-        ):
-            raise JobNotFound(job_id)
+    def read_evaluation_result(self, *, store: Path, job_id: str) -> EvaluationResult:
+        """Locate an authenticated Evaluate result by exact Store and attempt."""
         from feedbax.persistence.effective_success import SuccessView
 
-        return self._retained_evaluation(job, SuccessView(ImmutableArtifactBlobProvider(store)))
+        return self._retained_store_evaluation(job_id, SuccessView(ImmutableArtifactBlobProvider(store)))
 
     @inspect_without_recording()
     def read_saved_evaluation_result(
@@ -1150,6 +1180,13 @@ class JobService(PlanJobReader):
     ) -> EvaluationResult:
         """Read a current request's result or the latest readable prior result for this row."""
         from feedbax.persistence.effective_success import SuccessView
+
+        view = SuccessView(ImmutableArtifactBlobProvider(plan.store_path))
+        if (ref := view.attempt_ref(job_id)) is not None and ref == view.authored_ref(run.request_id):
+            try:
+                return self._retained_store_evaluation(job_id, view)
+            except JobConflict as error:
+                raise JobNotFound(job_id) from error
 
         store = str(plan.store_path)
         address = plan_attempt_key(run.key)
@@ -1164,7 +1201,6 @@ class JobService(PlanJobReader):
         ]
         if (selected := next((job for job in candidates if job["id"] == job_id), None)) is None:
             raise JobNotFound(job_id)
-        view = SuccessView(ImmutableArtifactBlobProvider(plan.store_path))
         if selected["request"] == run.request_id:
             try:
                 return self._retained_evaluation(selected, view)
@@ -1214,6 +1250,29 @@ class JobService(PlanJobReader):
         return LiveEvaluationObservation.model_validate(evidence)
 
     @staticmethod
+    def _retained_store_evaluation(job_id: str, view: SuccessView) -> EvaluationResult:
+        from feedbax.persistence.canonical_evaluate import EvaluationResult
+
+        ref = view.attempt_ref(job_id)
+        if ref is None:
+            raise JobNotFound(job_id)
+        try:
+            success = view.read_receipt(ref)
+            if success.attempt != job_id or not success.request.id.startswith("evaluate:"):
+                raise JobNotFound(job_id)
+            if (damage := view.owned_damage(job_id, ref)) is not None:
+                raise JobConflict(damage)
+            result = _stored_evaluation(view, success)
+            assert result is not None
+            _evaluation_replicates(view.store, result.states)
+        except (OSError, TypeError, ValueError, KeyError) as error:
+            raise JobConflict(f"The completed Evaluate receipt cannot be authenticated: {error}") from error
+        return EvaluationResult(
+            view.store.root, job_id, success.request.id, result.receipt, manifest_object=result.manifest_object,
+            subject_input=result.subject_input,
+        )
+
+    @staticmethod
     def _retained_evaluation(job: dict[str, Any], view: SuccessView) -> EvaluationResult:
         from feedbax.persistence.canonical_evaluate import EvaluationResult
 
@@ -1226,7 +1285,7 @@ class JobService(PlanJobReader):
         try:
             _evaluation_replicates(view.store, result.states)
         except (OSError, ValueError) as error:
-            raise JobConflict(str(error)) from error
+            raise JobConflict(diagnostic_detail(error)) from error
         return EvaluationResult(
             view.store.root, job["id"], job["request"], result.receipt, manifest_object=result.manifest_object,
             subject_input=result.subject_input,
@@ -1280,12 +1339,11 @@ class JobService(PlanJobReader):
         self, plan: SettledProjectPlan, request: RequestId,
     ) -> tuple[SuccessView, ProjectValidity, PublishedSuccess, ObservedReceiptValidity] | None:
         from feedbax.persistence.effective_success import SuccessView
-        from feedbax.persistence.store_damage import KnownDamage
 
         view = SuccessView(ImmutableArtifactBlobProvider(plan.store_path))
         try:
             published = view.authored(request)
-        except (KnownDamage, FileNotFoundError):
+        except (OSError, KeyError, ValueError):
             return None
         if published is None:
             return None
@@ -1471,10 +1529,7 @@ class JobService(PlanJobReader):
         terminal_inputs = {}
         for item in candidates:
             job = item.job
-            if (
-                job is not None and job.request.startswith("evaluate:")
-                and (reuse_completed or job.request not in directly_selected)
-            ):
+            if job is not None and job.request.startswith("evaluate:"):
                 binding = EvaluationRequestBinding.model_validate(job.launch.payload["canonical_request"])
                 checkpoint = binding.checkpoint
                 if isinstance(checkpoint, ProductRef) and isinstance(checkpoint.select, LastMember):
@@ -1484,17 +1539,23 @@ class JobService(PlanJobReader):
 
         requested = sorted({item.job.request for item in candidates if item.job is not None})
         for attempt in range(3):
+            store = ImmutableArtifactBlobProvider(current.store_path)
+            store_id = store.read_store_id()
             snapshot = self.host.jobs_snapshot(
                 project=record["project"], terminal_train=terminal_train,
                 checkpoint_admission=(str(current.store_path), requested),
+                live_store_id=store_id,
             )
-            view = SuccessView(ImmutableArtifactBlobProvider(current.store_path))
+            view = SuccessView(store)
             observer = self._validity_observer(current.project_root)
             terminal_receipts = snapshot.get("terminal_train_receipts", {})
             history: dict[str, list[dict[str, Any]]] = {}
             attempts: dict[str, dict[str, Any]] = {}
             for row in cast(list[dict[str, Any]], snapshot["jobs"]):
-                if _is_studio_job(row) and row["data"].get("manifest_root") == record["command"]["store"]:
+                if _is_studio_job(row) and (
+                    row["data"].get("manifest_root") == record["command"]["store"]
+                    or (store_id is not None and row.get("store_id") == store_id and row["state"] in _LIVE_STATES)
+                ):
                     history.setdefault(row["request"], []).append(row)
                     attempts[row["id"]] = row
             chosen = []
@@ -1506,11 +1567,31 @@ class JobService(PlanJobReader):
                 if item.job is None:
                     chosen.append(item)
                     continue
-                job = replace(item.job, edges=tuple(
-                    replace(edge, job_id=(checkpoint_roots if edge.authenticated_completion else reused).get(
-                        edge.job_id, edge.job_id,
-                    ))
-                    for edge in item.job.edges
+                job = item.job
+                reused_parents = {
+                    result.receipt.attempt: result
+                    for edge in job.edges if not edge.authenticated_completion
+                    if (result := reused.get(edge.job_id)) is not None
+                }
+                if job.launch.warm_entrypoint == LIGHT_ENTRYPOINT:
+                    pinned = {
+                        result.receipt.request.id: result.ref.model_dump(mode="json")
+                        for result in reused_parents.values()
+                    }
+                    if pinned:
+                        payload = job.launch.payload
+                        job = replace(
+                            job, launch=replace(job.launch, payload=payload | {
+                                "retained": payload.get("retained", {}) | pinned,
+                            }),
+                            edges=tuple(edge for edge in job.edges
+                                        if edge.authenticated_completion or edge.job_id not in reused),
+                        )
+                job = replace(job, edges=tuple(
+                    replace(edge, job_id=checkpoint_roots.get(edge.job_id, edge.job_id)
+                            if edge.authenticated_completion
+                            else reused[edge.job_id].receipt.attempt if edge.job_id in reused else edge.job_id)
+                    for edge in job.edges
                 ))
                 selected = job.request in directly_selected
                 eligible = reuse_completed or not selected
@@ -1518,20 +1599,31 @@ class JobService(PlanJobReader):
                 receipt = None
                 anchor = None
                 if terminal is not None:
-                    _, pin = terminal
+                    producer_request, pin = terminal
                     if pin is not None:
                         receipt = pin.receipt
                     else:
                         (edge,) = job.edges
-                        anchor = edge.job_id
-                        receipt = terminal_receipts.get(anchor)
+                        if (producer := reused.get(edge.job_id)) is not None:
+                            from feedbax.persistence.evaluation_subject import terminal_train_subject_at
+
+                            pin = terminal_train_subject_at(view.store, producer.ref, producer_request)
+                            payload = job.launch.payload
+                            canonical = payload["canonical_request"] | {"terminal": pin.model_dump(mode="json")}
+                            job = replace(
+                                job, edges=(), launch=replace(job.launch, payload=payload | {"canonical_request": canonical}),
+                            )
+                            receipt = producer.ref
+                        else:
+                            anchor = edge.job_id
+                            receipt = terminal_receipts.get(anchor)
                 reusable = None
                 if eligible:
                     policy = "prerequisite" if not selected and unconfirmed_trains is None else "automatic" if automatic else "selected"
                     reusable = self._reusable(
                         job, history.get(job.request, ()), view=view, observer=observer,
                         attempts=attempts, snapshot=snapshot, policy=policy,
-                        terminal_receipt=receipt,
+                        reused_parents=reused_parents, terminal_receipt=receipt,
                         requires_terminal_receipt=terminal is not None,
                     )
                 if automatic and selected and reusable is None:
@@ -1541,11 +1633,12 @@ class JobService(PlanJobReader):
                     if latest is None or not is_quick(view.read_receipt(latest), self._quick_duration, view.store):
                         chosen.append(_rejected(item.run_key, "This request requires explicit Run."))
                         continue
-                if isinstance(reusable, str):
+                if reusable is not None and not isinstance(reusable, DeferredReuse):
                     reused[job.id] = reusable
-                    if job.request.startswith("train:"):
+                    retained = reusable.receipt.attempt
+                    if job.request.startswith("train:") and retained in attempts:
                         # The Host authenticates checkpoint selections through the original Train attempt.
-                        root = attempts[reusable]
+                        root = attempts[retained]
                         while root["continues"] is not None:
                             root = attempts[root["continues"]]
                         checkpoint_roots[job.id] = root["id"]
@@ -1553,7 +1646,8 @@ class JobService(PlanJobReader):
                         run_key=item.run_key, disposition="reused", checked_through=snapshot["cursor"],
                         terminal_reuse=TerminalReuse(receipt, anchor) if receipt is not None else None,
                     ))
-                    runs[item.run_key]["reused_job_id"] = reusable
+                    runs[item.run_key]["reused_job_id"] = retained
+                    runs[item.run_key]["reused_receipt"] = reusable.ref.model_dump(mode="json")
                 else:
                     if (
                         unconfirmed_trains is not None and item.run_key in unconfirmed_trains
@@ -2122,9 +2216,9 @@ class JobService(PlanJobReader):
     def _reusable(
         self, candidate: Job, jobs: Sequence[dict[str, Any]], *, view: SuccessView, observer: ProjectValidity,
         attempts: Mapping[str, dict[str, Any]], snapshot: JobsSnapshot, policy: ReusePolicy,
-        terminal_receipt: ContentObjectRef | None = None,
+        reused_parents: Mapping[str, PublishedSuccess], terminal_receipt: ContentObjectRef | None = None,
         requires_terminal_receipt: bool = False,
-    ) -> str | DeferredReuse | None:
+    ) -> PublishedSuccess | DeferredReuse | None:
         from feedbax.persistence.effective_success import PublishedSuccess
         from feedbax.validity.project_admission import is_quick, reuse_disposition
 
@@ -2133,49 +2227,70 @@ class JobService(PlanJobReader):
         pending = any(
             (parent := attempts.get(edge.job_id)) is None or parent["state"] in _LIVE_STATES
             for edge in candidate.edges
+            if edge.authenticated_completion or edge.job_id not in reused_parents
         )
-        origins = {key: ExcludedProduct.model_validate(value)
-                   for key, value in candidate.launch.payload.get("excluded", {}).items()}
+        payload = candidate.launch.payload
+        origins = {
+            key: ExcludedProduct.model_validate(value) for key, value in payload.get("excluded", {}).items()
+        } | {key: ContentObjectRef.model_validate(value) for key, value in payload.get("retained", {}).items()}
+        origins.update({result.receipt.request.id: result.ref for result in reused_parents.values()})
         for edge in parents:
+            if edge.job_id in reused_parents:
+                continue
             if (parent := attempts.get(edge.job_id)) is not None and parent["state"] == "reused":
                 parent = attempts.get(parent["outcome"]["retained_attempt"])
             if parent is not None and parent["state"] == "succeeded" and (ref := view.attempt_ref(parent["id"])) is not None:
                 origins[parent["request"]] = ref
             elif parent is not None and parent["state"] == "not_chosen":
                 origins[parent["request"]] = ExcludedProduct.model_validate(parent["outcome"]["excluded_product"])
-        for job in reversed(jobs):
-            if job["state"] in _LIVE_STATES:
+        ref = view.authored_ref(candidate.request)
+        if ref is None or any(job["state"] in _LIVE_STATES for job in jobs):
+            return None
+        try:
+            retained = view.read_current_format(ref)
+            if retained.request.id != candidate.request or view.owned_damage(retained.attempt, ref) is not None:
                 return None
-            if job["state"] != "succeeded":
-                continue
-            ref = view.attempt_ref(job["id"])
-            if ref is None or view.authored_ref(candidate.request) != ref or not self._receipt_matches(
-                job, terminal_receipt=terminal_receipt,
-            ):
+            if (evaluation := _stored_evaluation(view, retained)) is not None:
+                _evaluation_replicates(view.store, evaluation.states)
+        except (OSError, KeyError, ValueError):
+            return None
+        job = attempts.get(retained.attempt)
+        if pending:
+            return DeferredReuse(retained.attempt, ref, policy, self._quick_duration.total_seconds()) if job else None
+        if requires_terminal_receipt and terminal_receipt is None:
+            return None
+        if terminal_receipt is not None:
+            from feedbax.persistence.evaluation_subject import terminal_train_subject_at
+
+            try:
+                (subject,) = retained.inputs["subject"]
+                if subject.evaluation_subject is None or not EvaluationSubjectValue.model_validate(
+                    subject.descriptor,
+                ).matches_terminal_model(terminal_train_subject_at(
+                    view.store, terminal_receipt, subject.evaluation_subject.producer.id,
+                ).model.content):
+                    return None
+            except (OSError, KeyError, ValueError):
                 return None
-            if pending:
-                return DeferredReuse(job["id"], ref, policy, self._quick_duration.total_seconds())
-            if requires_terminal_receipt and terminal_receipt is None:
-                return None
+        if job is not None:
             old_parents = {edge["job_id"] for edge in job["edges"] if not edge.get("authenticated_completion")}
             if (
                 terminal_receipt is None and old_parents != parent_ids
                 and (not _is_light_request(candidate.request) or len(origins) < len(parents))
             ):
                 return None
-            retained = view.read_receipt(ref)
-            result = observer.inspect(
-                view, PublishedSuccess(ref, retained), origins=origins,
-                checkpoint_differences=_checkpoint_differences(snapshot, job["id"]),
-            ).decision
-            match reuse_disposition(result, policy, quick=lambda: is_quick(retained, self._quick_duration, view.store)):
-                case "reuse":
-                    return job["id"]
-                case "check":
-                    raise JobConflict("The result changed during admission. Check the current result and retry Run.")
-                case "explicit_run" | "execute":
-                    return None
-        return None
+        published = PublishedSuccess(ref, retained)
+        result = observer.inspect(
+            view, published, origins=origins,
+            checkpoint_differences=_checkpoint_differences(snapshot, retained.attempt),
+        ).decision
+        match reuse_disposition(result, policy, quick=lambda: is_quick(retained, self._quick_duration, view.store)):
+            case "reuse":
+                return published
+            case "check":
+                raise JobConflict("The result changed during admission. Check the current result and retry Run.")
+            case "explicit_run" | "execute":
+                return None
 
     def _receipt_matches(
         self, job: dict[str, Any], *, terminal_receipt: ContentObjectRef | None = None,
@@ -2474,14 +2589,102 @@ def _planned_checkpoint_catalogs(plan: ProjectPlan) -> dict[RequestId, set[int]]
     return catalogs
 
 
+def _read_result(view: SuccessView, request: RequestId, ref: ContentObjectRef) -> Success | str:
+    """Read a result's receipt, or say why something the result owns cannot be read.
+
+    Raises ValueError or KeyError when the receipt is not a valid current receipt of the request.
+    """
+    from feedbax.contracts.artifact_custody import ArtifactBlobIntegrityError
+
+    try:
+        success = view.read_current_format(ref)
+    except (OSError, ArtifactBlobIntegrityError) as error:
+        return str(error)
+    if success.request.id != request:
+        raise ValueError("The Store receipt names a different request.")
+    return view.owned_damage(success.attempt, ref) or success
+
+
 def _owned_result_damage(view: SuccessView, job: dict[str, Any]) -> str | None:
     from feedbax.contracts.artifact_custody import ContentObjectRef
 
     try:
         ref = ContentObjectRef.model_validate(job["outcome"]["store_success"])
-        return view.owned_damage(job["id"], ref)
-    except (OSError, ValueError, KeyError) as error:
+        result = _read_result(view, job["request"], ref)
+    except (ValueError, KeyError) as error:
         return f"Cannot authenticate the committed result: {error}"
+    if isinstance(result, str):
+        return result
+    if result.attempt != job["id"]:
+        return "Cannot authenticate the committed result: its receipt names another attempt."
+    return None
+
+
+def _retained_plan_attempt(
+    view: SuccessView, request: RequestId, ref: ContentObjectRef, observer: ProjectValidity | None,
+) -> PlanJobAttempt | None:
+    """Project the Store's current result, or None when its receipt is not valid for the request."""
+    from feedbax.persistence.effective_success import PublishedSuccess
+
+    def corrupt(attempt: str, reason: str) -> PlanJobAttempt:
+        return PlanJobAttempt(attempt, JobStatus.CORRUPT, None, None, reason, None, request_id=request)
+
+    try:
+        success = _read_result(view, request, ref)
+    except (ValueError, KeyError):
+        return None
+    if isinstance(success, str):
+        return corrupt(view.receipt_attempt(ref) or ref.sha256, success)
+    attempt = success.attempt
+    try:
+        evaluation = _stored_evaluation(view, success)
+        replicates = None
+        if evaluation is not None:
+            try:
+                replicates = _evaluation_replicates(view.store, evaluation.states)
+            except (OSError, ValueError) as error:
+                return corrupt(attempt, f"Cannot read the retained Evaluate state descriptor: {error}")
+        clock = success.continuation.clock if success.continuation is not None else None
+        progress = JobProgress(
+            completed_updates=clock.completed_updates, total_updates=clock.completed_updates,
+        ) if clock is not None else None
+        validity = observer.inspect(view, PublishedSuccess(ref, success)).decision if observer is not None else None
+        return PlanJobAttempt(
+            attempt, JobStatus.SUCCEEDED, None, progress, None,
+            evaluation.receipt if evaluation is not None else JobReceipt(
+                manifest_id=attempt, manifest_sha256=ref.sha256,
+            ),
+            checkpoint_source=evaluation.checkpoint_source if evaluation is not None else (
+                _collected_train_checkpoint_source(view, success) if clock is not None else None
+            ),
+            checkpoint_sources=evaluation.checkpoint_sources if evaluation is not None else (),
+            output_size_bytes=evaluation.states.content.size if evaluation is not None else None,
+            checkpoint_gaps=evaluation.checkpoint_gaps if evaluation is not None else None,
+            evaluation_placement=evaluation.placement if evaluation is not None else None,
+            bound_subject=evaluation.bound_subject if evaluation is not None else None,
+            light_success=success if _is_light_request(request) else None,
+            train_request=success.request if clock is not None else None,
+            collected_evaluate=evaluation is not None,
+            validity=validity, provenance=read_result_provenance(view.store, success), request_id=request,
+            trials=evaluation.trials if evaluation is not None else (),
+            loaded_model=evaluation.loaded_model if evaluation is not None else None,
+            model_origin=evaluation.model_origin if evaluation is not None else None,
+            replicates=replicates,
+            target=success.target,
+        )
+    except (OSError, KeyError, ValueError) as error:
+        return corrupt(attempt, f"Cannot assess the committed result: {error}")
+
+
+def _stored_evaluation(view: SuccessView, success: Success) -> _VerifiedEvaluation | None:
+    from feedbax.persistence.canonical_evaluate import evaluation_manifest_id
+
+    if (manifest := success.evaluation_manifest) is None:
+        if success.request.id.startswith("evaluate:"):
+            raise ValueError("Evaluate result has no committed manifest.")
+        return None
+    receipt = JobReceipt(manifest_id=evaluation_manifest_id(success.attempt), manifest_sha256=manifest.sha256)
+    return _verify_stored_evaluation(view.store, success, receipt, manifest)
 
 
 def _is_collected_train(job: dict[str, Any]) -> bool:
@@ -2574,7 +2777,7 @@ def _verified_evaluation_result(
 
         binding, = _pinned_dependencies(job)
         manifest, _, subject = verify_evaluation_receipt(
-            view.store.root, attempt=job["id"], request_id=job["request"], project=job["project"],
+            view.store.root, attempt=job["id"], request_id=job["request"],
             receipt=receipt, binding=binding, manifest_object=manifest_object,
         )
         if success.products != {"states": (states_product(manifest),)}:
@@ -2781,7 +2984,7 @@ def _verified_training_receipt(job: dict[str, Any], store: Path) -> tuple[JobRec
 
 
 def _train_checkpoint_source(
-    job: dict[str, Any], by_id: Mapping[str, dict[str, Any]]
+    job: dict[str, Any], by_id: Mapping[str, dict[str, Any]],
 ) -> StudioTrainCheckpointSource | None:
     """Project the producer completion pinned to this attempt, including copied Resume edges."""
     for binding in _pinned_dependencies(job):
@@ -2792,9 +2995,7 @@ def _train_checkpoint_source(
         if (
             producer is not None
             and producer["state"] == "succeeded"
-            and producer["project"] == completion["project_id"] == job["project"]
             and producer["request"] == completion["request_id"]
-            and producer["data"]["manifest_root"] == completion["manifest_root"]
             and producer["outcome"]["completion"] == completion
         ):
             return StudioTrainCheckpointSource(

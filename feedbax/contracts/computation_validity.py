@@ -103,15 +103,27 @@ class TrainPrefix(ReferenceValue):
     parameters_descriptor_sha256: Sha256
 
 
+class EvaluateLeaf(ReferenceValue):
+    path: Name
+    dtype: Name
+    shape: tuple[NonNegativeInt, ...]
+
+
 class EvaluateOutput(ReferenceValue):
     slot: Name
-    values: ContentObjectRef
-    descriptor_sha256: Sha256
+    leaf_sha256: tuple[Sha256, ...]
 
 
 class EvaluatePrefix(ReferenceValue):
     kind: Literal["evaluate"] = "evaluate"
+    layout: tuple[EvaluateLeaf, ...] = Field(min_length=1)
     outputs: tuple[EvaluateOutput, ...] = Field(min_length=1, max_length=5)
+
+    @model_validator(mode="after")
+    def _output_layout(self) -> EvaluatePrefix:
+        if any(len(output.leaf_sha256) != len(self.layout) for output in self.outputs):
+            raise ValueError("Each Evaluate output must name one digest per layout leaf")
+        return self
 
 
 type ComputationPrefix = Annotated[TrainPrefix | EvaluatePrefix, Field(discriminator="kind")]
@@ -163,8 +175,6 @@ class ComputationTrace(ComputationPrograms):
         )
         if isinstance(self.prefix, TrainPrefix):
             refs.append(self.prefix.parameters)
-        elif isinstance(self.prefix, EvaluatePrefix):
-            refs.extend(output.values for output in self.prefix.outputs)
         return tuple(
             {
                 (

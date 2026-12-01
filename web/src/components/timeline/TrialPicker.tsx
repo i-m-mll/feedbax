@@ -14,6 +14,8 @@ import {
   aggregates, averages, offeredPicks, pickText, samePick, sampleCount, setSize, type TrialClock, type TrialOffer, type TrialPick,
   type TrialSet, type TrialShowing,
 } from './trialClock';
+import { StudioName, studioLabel } from '@/help/StudioName';
+import { helpAttributes, type HelpId } from '@/help/studioHelp';
 
 export interface TrialPickerProps {
   readonly offer: TrialOffer;
@@ -29,11 +31,11 @@ export interface TrialPickerProps {
 }
 
 /** A whole number, committed when its edit ends; a value outside `least` to `most` is brought within them. */
-function WholeField({ label, value, least, most, onCommit }: {
-  label: string; value: number; least: number; most: number; onCommit(value: number): void;
+function WholeField({ label, help, value, least, most, onCommit }: {
+  label: string; help?: HelpId; value: number; least: number; most: number; onCommit(value: number): void;
 }) {
   const [draft, setDraft] = useState<number | null>(value);
-  return <FieldRow label={label}>
+  return <FieldRow label={label} help={help}>
     <NumberField aria-label={label} value={draft} min={least} max={most} step={1} onValueChange={setDraft}
       onValueCommitted={(next) => {
         const whole = next === null || !Number.isFinite(next) ? value : Math.min(most, Math.max(least, Math.round(next)));
@@ -113,12 +115,12 @@ export function TrialPicker({ offer, clock, shown, recordedNames, recordedOutOfD
       const all: TrialPick = { trials, showing: { kind: 'all', index: trials === shown.trials ? shown.showing.index : 0 } };
       return <Entry key={trials} role="radio" checked={trials === shown.trials} onClick={() => pick(all)}>
         <span className={primaryText}>{text(all)}</span>
-        <span className={secondaryText}>{studioName(trials === 'samples' ? 'sampledTrials' : 'recordedTrials')}</span>
+        <span className={secondaryText}><StudioName id={trials === 'samples' ? 'sampledTrials' : 'recordedTrials'} /></span>
       </Entry>;
     }))
       : meanOptions && <>
         <div role="group" aria-label={studioName('meanBy')} className="grid grid-cols-[minmax(0,1fr)]">
-        <span aria-hidden="true" className={sectionLabel}>{studioName('meanBy')}</span>
+        <span aria-hidden="true" className={sectionLabel}><StudioName id="meanBy" /></span>
         {meanOptions.by.map(({ id, label }) => {
           const chosen = !clock.mean.by || clock.mean.by.includes(id);
           return <Entry key={id} role="checkbox" checked={chosen} onClick={() => {
@@ -130,17 +132,17 @@ export function TrialPicker({ offer, clock, shown, recordedNames, recordedOutOfD
         </div>
         <div role="radiogroup" aria-label={studioName('meanAlign')}
           className="mt-1 grid grid-cols-[minmax(0,1fr)] border-t border-shell-divider pt-1">
-          <span aria-hidden="true" className={sectionLabel}>{studioName('meanAlign')}</span>
+          <span aria-hidden="true" className={sectionLabel}><StudioName id="meanAlign" /></span>
           {[{ id: null, label: studioName('trialStart') as ShownText }, ...meanOptions.align].map(({ id, label }) =>
             <Entry key={id ?? ''} role="radio" checked={clock.mean.align === id}
               onClick={() => onChange({ ...clock, mean: { ...clock.mean, align: id } })}>
-              <span className={primaryText}><Shown text={label} /></span>
+              <span className={primaryText} {...helpAttributes(id === null ? 'trialStart' : undefined)}><Shown text={label} /></span>
             </Entry>)}
         </div>
       </>;
   const sampled = offer.samples > 0 && (kind === 'one' || shown.trials === 'samples');
   return <Popover open={open} onOpenChange={setOpen}>
-    <PopoverTrigger render={<Button variant="ghost" className="w-44 shrink-0 gap-1 px-1 tabular-nums" />}
+    <PopoverTrigger render={<Button variant="ghost" className="w-44 min-w-24 !shrink gap-1 px-1 tabular-nums" />}
       aria-label={`${studioName('trial')} ${shownText}`} aria-description={outOfDate ? studioRunStatus('stale') : undefined}>
       {outOfDate && <StatusMark status="stale" />}
       <span className="grow truncate text-left">{shownText}</span>
@@ -150,16 +152,16 @@ export function TrialPicker({ offer, clock, shown, recordedNames, recordedOutOfD
       className="grid w-72 grid-cols-[minmax(0,1fr)] gap-1 !p-1 [&>*+*]:border-t [&>*+*]:border-shell-divider [&>*+*]:pt-1">
       {second && <div>{second}</div>}
       {sampled && <div className="grid gap-1 px-1">
-        <WholeField label={studioName('seed')} value={clock.seed} least={Number.MIN_SAFE_INTEGER} most={Number.MAX_SAFE_INTEGER}
+        <WholeField {...studioLabel('seed')} value={clock.seed} least={Number.MIN_SAFE_INTEGER} most={Number.MAX_SAFE_INTEGER}
           onCommit={(seed) => onChange({ ...clock, seed })} />
-        <WholeField label={studioName('count')} value={count} least={1} most={offer.samples}
+        <WholeField {...studioLabel('sampleCount')} value={count} least={1} most={offer.samples}
           onCommit={(count) => onChange({ ...clock, count })} />
       </div>}
       <div><SegmentedControl aria-label={studioName('trials')} value={kind} className="w-full [&>*]:flex-1"
         items={[
-          { value: 'one', label: studioName('oneTrial') },
-          { value: 'all', label: studioName('allTrials'), disabled: !aggregated.length },
-          { value: 'mean', label: studioName('mean'), disabled: !sets.some((trials) => averages(trials) && setSize(trials, clock, offer) > 0) },
+          { value: 'one', ...studioLabel('oneTrial') },
+          { value: 'all', ...studioLabel('allTrials'), disabled: !aggregated.length },
+          { value: 'mean', ...studioLabel('trialMean'), disabled: !sets.some((trials) => averages(trials) && setSize(trials, clock, offer) > 0) },
         ]}
         onValueChange={showAs} /></div>
     </PopoverContent>

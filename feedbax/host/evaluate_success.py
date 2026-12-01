@@ -14,7 +14,7 @@ from feedbax.contracts.live_evaluate import (
 )
 from feedbax.contracts.manifest import canonical_manifest_path
 from feedbax.contracts.request_refs import ContentRef, ProductRef, UpdateSeriesMember, is_synthesized_model_product
-from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
+from feedbax.persistence.completion import completion_checkpoint
 from feedbax.persistence.checkpoint_selection import verify_dependency_files
 from feedbax.host.model_checkpoint_input import retain_checkpoint, retain_checkpoint_model
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -54,7 +54,7 @@ def publish_evaluate_success(
             if manifest_object is None:
                 raise ValueError("Published Evaluate attempt lacks its accepted worker receipt")
         manifest, params, subject = verify_evaluation_receipt(
-            root, attempt=attempt, request_id=request_id, project=project, receipt=worker_receipt, binding=binding,
+            root, attempt=attempt, request_id=request_id, receipt=worker_receipt, binding=binding,
             manifest_object=manifest_object,
         )
         if (
@@ -132,7 +132,7 @@ def publish_evaluate_success(
             publications = selected["members"]
             if settled := selected.get("closure"):
                 data = settled["product"]
-                checkpoint = PublishedTrainingCheckpoint.model_validate(data["checkpoint"])
+                checkpoint = completion_checkpoint(root, data["checkpoint"])
                 closure = EvaluationClosure(
                     kind=settled["kind"], checkpoint=retain_checkpoint(store, checkpoint, data),
                     receipt=_retain_train_receipt(store, data) if settled["kind"] == "completion" else None,
@@ -140,13 +140,13 @@ def publish_evaluate_success(
         else:
             completion = binding["completion"]
             terminal_receipt = _retain_train_receipt(store, completion)
-            checkpoint = PublishedTrainingCheckpoint.model_validate(completion["checkpoint"])
+            checkpoint = completion_checkpoint(root, completion["checkpoint"])
             coordinates = (checkpoint.completed_updates,)
             publications = (completion,)
             selected = {}
         if terminal_checkpoint is None:
-            verify_dependency_files(binding)
-            exact_evaluation_subject(subject, binding, verify_metrics=True)
+            verify_dependency_files(root, binding)
+            exact_evaluation_subject(subject, binding, root=root)
         value = EvaluationSubjectValue(
             axis="update" if isinstance(subject, ProductRef) and isinstance(subject.select, UpdateSeriesMember) else "checkpoint",
             requested=coordinates, gaps=selected.get("gaps", ()), resolved=read_resolved_evaluation(store, manifest),
@@ -173,7 +173,7 @@ def publish_evaluate_success(
                 raise ValueError("Evaluate states differ from accepted checkpoint coverage or trials")
 
         for publication in publications:
-            checkpoint = PublishedTrainingCheckpoint.model_validate(publication["checkpoint"])
+            checkpoint = completion_checkpoint(root, publication["checkpoint"])
             pinned = retain_checkpoint(store, checkpoint, publication)
             current = _producer(store, publication, pinned.train_binding)
             if producer is not None and current != producer:
@@ -195,7 +195,7 @@ def publish_evaluate_success(
         ranked_candidates = []
         for claim in binding.get("best_rank", {}).get("candidates", ()):
             completion = claim["completion"]
-            checkpoint = PublishedTrainingCheckpoint.model_validate(completion["checkpoint"])
+            checkpoint = completion_checkpoint(root, completion["checkpoint"])
             source = retain_checkpoint(store, checkpoint, completion)
             ranked_candidates.append(BestCandidateEvidence(
                 attempt=completion["producer_job_id"],
@@ -231,13 +231,15 @@ def publish_evaluate_success(
 
 
 def _release_adopted_points(store: ImmutableArtifactBlobProvider, receipt: Success, binding: dict) -> None:
-    trace = receipt.trace
-    if trace is None or not trace.prefixes:
+    from feedbax.persistence.evidence import read_result_evidence
+
+    evidence = read_result_evidence(store, receipt)
+    if evidence is None or not evidence.trace.prefixes:
         return
     for raw in binding.get("live_evaluation_points", ()):
         point = BoundLiveEvaluationPoint.model_validate(raw)
         if point.evaluation_job_id == receipt.attempt and isinstance(point.result, ScoredEvaluationPoint) and (
-            point.result.evidence in trace.prefixes
+            point.result.evidence in evidence.trace.prefixes
         ):
             release_staged_evidence(store, receipt.attempt, scope=point.root_id)
 
@@ -257,8 +259,6 @@ def _files(publication: dict) -> dict[str, tuple[str, int]]:
 
 def _producer(store: ImmutableArtifactBlobProvider, publication: dict, ref: ContentObjectRef) -> RequestObject:
     binding = StoredTrainBinding.model_validate_json(store.get_object(ref))
-    if (binding.request_id, binding.project_id, str(store.root)) != (
-        publication["request_id"], publication["project_id"], publication["manifest_root"],
-    ):
+    if binding.request_id != publication["request_id"]:
         raise ValueError("Checkpoint lacks its canonical Train request")
     return binding.request

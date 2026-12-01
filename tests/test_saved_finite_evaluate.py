@@ -155,7 +155,7 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
             event["data"] for event in events
             if event["job_id"] == row["id"] and event["kind"] == "dependency_bound"
         ] == [row["edges"][0]["binding"]]
-        result = jobs.read_evaluation_result(project=plan.project_id, store=plan.store_path, job_id=row["id"])
+        result = jobs.read_evaluation_result(store=plan.store_path, job_id=row["id"])
         receipt = result._manifest()
         effective = read_resolved_evaluation(ImmutableArtifactBlobProvider(plan.store_path), receipt)
         assert effective is not None
@@ -165,13 +165,13 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
         assert receipt.input_training_runs == []
         assert receipt.provenance.metadata["checkpoint_selection"]["lineage_tip"] == resumed.job_id
         assert [item.id for item in receipt.provenance.parents] == [
-            item["checkpoint"]["pointer"]["transaction_id"] for item in binding["members"]
+            item["checkpoint"]["transaction_id"] for item in binding["members"]
         ]
         assert [item.metadata["publication_cursor"] for item in receipt.provenance.parents] == [
             item["publication_cursor"] for item in binding["members"]
         ]
         assert [item.metadata["manifest_sha256"] for item in receipt.provenance.parents] == [
-            item["checkpoint"]["pointer"]["manifest_sha256"] for item in binding["members"]
+            item["checkpoint"]["manifest_sha256"] for item in binding["members"]
         ]
         planned = settled.evaluations[by_step[name].key].result
         assert planned.receipt == result.receipt
@@ -345,7 +345,7 @@ def test_saved_exact_stopped_checkpoint_is_distinct_from_last(host, tmp_path, mo
     selection = binding["checkpoint_selection"]
     (member,) = selection["members"]
     assert selection["requested"] == [3] and selection["lineage"] == [producer.job_id]
-    assert member["checkpoint"] == checkpoint
+    assert member["checkpoint"] == checkpoint["pointer"]
     assert member["producer_job_id"] == producer.job_id
     assert evaluated["delivery"] == 1
     restart(host)
@@ -376,7 +376,7 @@ def test_saved_exact_stopped_checkpoint_is_distinct_from_last(host, tmp_path, mo
     final = terminal(last.job_id, "succeeded")
     bound_terminal = final["edges"][0]["binding"]["terminal"]
     assert bound_terminal["receipt"] == completed["outcome"]["store_success"]
-    last_result = jobs.read_evaluation_result(project=plan.project_id, store=plan.store_path, job_id=last.job_id)
+    last_result = jobs.read_evaluation_result(store=plan.store_path, job_id=last.job_id)
     with last_result.open_states() as states:
         assert states.data("checkpoint").tolist() == [6]
     assert released["requested"] == [4]
@@ -387,7 +387,7 @@ def test_saved_exact_stopped_checkpoint_is_distinct_from_last(host, tmp_path, mo
     assert job_row(host, exact.job_id)["edges"][0]["binding"] == binding
     assert job_row(host, last.job_id)["edges"][0]["binding"]["terminal"] == bound_terminal
 
-    result = jobs.read_evaluation_result(project=plan.project_id, store=plan.store_path, job_id=exact.job_id)
+    result = jobs.read_evaluation_result(store=plan.store_path, job_id=exact.job_id)
     receipt = result._manifest()
     assert receipt.input_training_runs == []
     (parent,) = receipt.provenance.parents

@@ -1,5 +1,11 @@
 {
   "intervals": 3,
+  "labels": [
+    [["loss"], "Fixture loss"],
+    [["diagnostic", "signal.with.dot"], "Fixture signal"],
+    [["count"], "Fixture count"],
+    [["absent"], "Fixture absent"]
+  ],
   "segments": [
     {
       "start_exclusive": 5,
@@ -9,7 +15,8 @@
         "diagnostic": {
           "signal.with.dot": [[1, "NaN"], [3, "Infinity"], ["-Infinity", "NaN"], [-2, 4], [2, 8]]
         },
-        "loss": [1.1, "NaN", 3.3, 5.5, 7.7]
+        "loss": [1.1, "NaN", 3.3, 5.5, 7.7],
+        "undeclared": [0, 0, 0, 0, 0]
       }
     },
     {
@@ -18,7 +25,8 @@
       "metrics": {
         "count": [12],
         "diagnostic": {"signal.with.dot": [[9, "-Infinity"]]},
-        "loss": ["Infinity"]
+        "loss": ["Infinity"],
+        "undeclared": [0]
       }
     }
   ],
@@ -27,15 +35,16 @@
     "start_exclusive": 5,
     "ends": [8, 10, 11],
     "metrics": [
-      {"path": ["count"], "mean": [4, 1.5, 12], "min": [2, 1, 12], "max": [6, 2, 12], "final": 12},
+      {"path": ["loss"], "label": "Fixture loss", "mean": [2.2, 6.6, null], "min": [1.1, 5.5, null], "max": [3.3, 7.7, null], "final": null},
       {
         "path": ["diagnostic", "signal.with.dot"],
+        "label": "Fixture signal",
         "mean": [[2, null], [0, 6], [9, null]],
         "min": [[1, null], [-2, 4], [9, null]],
         "max": [[3, null], [2, 8], [9, null]],
         "final": [9, null]
       },
-      {"path": ["loss"], "mean": [2.2, 6.6, null], "min": [1.1, 5.5, null], "max": [3.3, 7.7, null], "final": null}
+      {"path": ["count"], "label": "Fixture count", "mean": [4, 1.5, 12], "min": [2, 1, 12], "max": [6, 2, 12], "final": 12}
     ]
   }
 }

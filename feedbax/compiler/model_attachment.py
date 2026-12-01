@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from feedbax.component_registry import ComponentRegistry
 from feedbax.compiler.model_document import (
@@ -274,6 +275,10 @@ def _graph_edits(before: GraphSpec, after: GraphSpec, path=("graph",)):
         yield from _graph_edits(child, new_child, (*path, "subgraphs", name))
 
 
+if TYPE_CHECKING:
+    from feedbax.compiler.set_fields import TaskFieldLabels
+
+
 @dataclass(frozen=True)
 class LoweredEvaluateAttachments:
     before: LoweredModelDocument
@@ -290,6 +295,7 @@ def lower_evaluate_attachments(
     source_graph: GraphSpec | None = None,
     trained_task: TaskDocument | None = None, evaluated_task: TaskDocument | None = None,
     sets: tuple[Mapping[str, TrialSetField], Callable[[str], Document | None]] | None = None,
+    labels: TaskFieldLabels | None = None,
 ) -> LoweredEvaluateAttachments:
     """Derive the scoped wire/port variation that turns ``trained`` into ``evaluated`` with ``differences``.
 
@@ -313,9 +319,10 @@ def lower_evaluate_attachments(
         assert evaluated_task is not None and functions is not None
         resolved, evaluated_task, condition_origins = lower_trial_sets(
             resolved, evaluated_task, fields, read_document, components, functions=functions,
+            pair_listed_trials=True, labels=labels,
         )
     elif evaluated_task is not None:
-        resolved, evaluated_task = lower_trial_interventions(resolved, evaluated_task, components)
+        resolved, evaluated_task = lower_trial_interventions(resolved, evaluated_task, components, labels=labels)
     # Placement edits apply before Evaluate pairs the defaulted relays with its own Task.
     supplied = frozenset(
         name for name in source_graph.input_bindings if not is_trial_binding(name)

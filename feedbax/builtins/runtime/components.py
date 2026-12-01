@@ -16,13 +16,14 @@ from equinox import Module, field
 from equinox.nn import State, StateIndex
 from jax.flatten_util import ravel_pytree
 from jaxtyping import Array, PRNGKeyArray, PyTree
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, create_model, model_validator
 from pydantic import Field as ConfigField
 
 from feedbax.contracts.component_history import Change, History
 from feedbax.contracts.component import DynamicPortPolicy, PortType
 from feedbax.contracts.component_presentation import PresentationOverride
 from feedbax.contracts.model_values import ModelFacts, ModelValue, StateReset, StateValue
+from feedbax.expression_builtins import builtin_functions, sample_draw, scalar_draws
 from feedbax.contracts.portable import (
     ComponentOptions,
     ConfigBinding,
@@ -183,26 +184,32 @@ def step_source_output_prototype(
     return {"output": _proto_from_value(params.get("amplitude", params.get("slope", 1.0)))}
 
 
-def noise_output_prototype(
+def random_sample_output_prototype(
     params: Mapping[str, Any],
     inputs: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Return a random-noise sample prototype from the configured shape."""
+    """Return the sample's prototype: the shape of ``like`` when it is wired, else of ``shape``."""
 
-    return {"output": jnp.zeros(tuple(int(dim) for dim in params.get("shape", [1])))}
+    sample = RandomSample(**params)
+    return {"output": jax.eval_shape(lambda like: sample.draw(like, jr.PRNGKey(0)), inputs.get("like"))}
+
+
+def _product_inputs(values):
+    total, *rest = values
+    for value in rest:
+        total = jt.map(jnp.multiply, total, value)
+    return total
 
 
 def multiply_output_prototype(
     params: Mapping[str, Any],
     inputs: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Infer the same broadcast shape and dtype as the product."""
-    a, b = inputs.get("a"), inputs.get("b")
-    if a is None and b is None:
-        raise MissingPrototypeInput("Multiply output prototype requires input prototype 'a' or 'b'")
-    if a is None or b is None:
-        return {"output": b if a is None else a}
-    return {"output": jax.eval_shape(lambda a, b: jt.map(jnp.multiply, a, b), a, b)}
+    """Infer the broadcast shape and dtype of the product of the connected inputs."""
+    values = tuple(inputs[port] for port in _operand_ports(params) if port in inputs)
+    if not values:
+        raise MissingPrototypeInput("Multiply output prototype requires at least one input prototype")
+    return {"output": jax.eval_shape(_product_inputs, values)}
 
 
 def input_node_output_prototype(
@@ -242,7 +249,7 @@ def sum_output_prototype(
     inputs: Mapping[str, Any],
 ) -> dict[str, Any]:
     """Infer the broadcast result of the connected inputs."""
-    values = tuple(inputs[port] for port in ("a", "b", "c", "d") if port in inputs)
+    values = tuple(inputs[port] for port in _operand_ports(params) if port in inputs)
     if not values:
         raise MissingPrototypeInput("Sum output prototype requires at least one input prototype")
     return {"output": jax.eval_shape(_sum_inputs, values)}
@@ -471,11 +478,15 @@ class Input(Component):
             output_name_params=("output_port",),
             dynamic_port_type=PortType(label="Output", dtype="any"),
         ),
+        output_leaves=lambda params: {
+            (str(params.get("output_port", "output")),): PassedSignal(("input",), "identity"),
+        },
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         instantaneous=True,
         output_prototype_fn=input_node_output_prototype
     )
+    component_presentation = PresentationOverride(library=False)
 
     output_port: str = field(static=True)
 
@@ -486,19 +497,36 @@ class Input(Component):
         return {self.output_port: inputs["input"]}, state
 
 
+class _OperandsConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    n_inputs: int = ConfigField(default=2, ge=1)
+
+
+def _operand_ports(params: Mapping[str, Any]) -> tuple[str, ...]:
+    return tuple(f"in_{index}" for index in range(int(params.get("n_inputs", 2))))
+
+
+_OPERANDS = DynamicPortPolicy(
+    count_param="n_inputs",
+    count_mode="integer",
+    direction="input",
+    fixed_output_ports=("output",),
+    generated_name_template="in_{index}",
+    dynamic_port_type=PortType(label="Operand", dtype="any"),
+    auto_resize_minimum=2,
+    interchangeable=True,
+)
+
+
 class Sum(Component):
-    """Sum present inputs."""
+    """Sum the connected inputs."""
 
     model_facts = ModelFacts()
+    config: ClassVar[type[BaseModel]] = _OperandsConfig
 
     ports: ClassVar[Ports] = Ports(
-        inputs={
-            "a": PortType(label="Operand A", dtype="any"),
-            "b": PortType(label="Operand B", dtype="any"),
-            "c": PortType(label="Operand C", dtype="any"),
-            "d": PortType(label="Operand D", dtype="any"),
-        },
-        outputs={"output": PortType(label="Output", dtype="any")},
+        inputs={}, outputs={"output": PortType(label="Output", dtype="any")}, dynamic=_OPERANDS,
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         instantaneous=True,
@@ -506,8 +534,13 @@ class Sum(Component):
         prototype_depends_on_connected_inputs=True,
     )
 
+    n_inputs: int = field(static=True)
+
+    def __init__(self, n_inputs: int = _OperandsConfig.model_fields["n_inputs"].default):
+        self.n_inputs = int(n_inputs)
+
     def __call__(self, inputs: dict[str, PyTree], state: State, *, key: PRNGKeyArray):
-        values = [inputs[port] for port in self.input_ports if port in inputs]
+        values = [inputs[port] for port in _operand_ports({"n_inputs": self.n_inputs}) if inputs.get(port) is not None]
         if not values:
             raise ValueError("Sum requires at least one input")
         return {"output": _sum_inputs(values)}, state
@@ -533,13 +566,13 @@ class Subtract(Component):
 
 
 class Multiply(Component):
-    """Element-wise product of two inputs."""
+    """Element-wise product of the connected inputs."""
 
     model_facts = ModelFacts()
+    config: ClassVar[type[BaseModel]] = _OperandsConfig
 
     ports: ClassVar[Ports] = Ports(
-        inputs={"a": PortType(label="Operand A", dtype="any"), "b": PortType(label="Operand B", dtype="any")},
-        outputs={"output": PortType(label="Output", dtype="any")},
+        inputs={}, outputs={"output": PortType(label="Output", dtype="any")}, dynamic=_OPERANDS,
     )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
         instantaneous=True,
@@ -547,9 +580,16 @@ class Multiply(Component):
         prototype_depends_on_connected_inputs=True,
     )
 
+    n_inputs: int = field(static=True)
+
+    def __init__(self, n_inputs: int = _OperandsConfig.model_fields["n_inputs"].default):
+        self.n_inputs = int(n_inputs)
+
     def __call__(self, inputs: dict[str, PyTree], state: State, *, key: PRNGKeyArray):
-        output = jt.map(lambda a, b: a * b, inputs["a"], inputs["b"])
-        return {"output": output}, state
+        values = [inputs[port] for port in _operand_ports({"n_inputs": self.n_inputs}) if inputs.get(port) is not None]
+        if not values:
+            raise ValueError("Multiply requires at least one input")
+        return {"output": _product_inputs(values)}, state
 
 
 class _ReshapeConfig(BaseModel):
@@ -1066,46 +1106,85 @@ class Pulse(_StepSource, Component):
         return {"output": output}, state
 
 
-class _NoiseConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+_DRAWS = {function.info.id: function for function in scalar_draws(builtin_functions())}
+DRAW_PARAMETER_DEFAULTS = {"mean": 0.0, "sd": 1.0, "low": 0.0, "high": 1.0, "probability": 0.5}
+_DRAW_PARAMETER_LABELS = {
+    parameter.name: parameter.label for function in _DRAWS.values() for parameter in function.info.parameters
+}
+_DRAW_PARAMETERS = tuple(_DRAW_PARAMETER_LABELS)
+assert set(_DRAW_PARAMETERS) == set(DRAW_PARAMETER_DEFAULTS), _DRAW_PARAMETERS
 
-    mean: float = ConfigField(default=0.0)
-    std: float = ConfigField(default=1.0)
-    shape: Any = ConfigField(default=[1], json_schema_extra={"feedbax": {"type": "array"}})
+
+def _check_family_fields(config: BaseModel) -> BaseModel:
+    function = _DRAWS[config.family]
+    own = function.positional_names
+    for name in _DRAW_PARAMETERS:
+        if name not in own and getattr(config, name) != DRAW_PARAMETER_DEFAULTS[name]:
+            raise ValueError(f"{function.info.label} has no parameter {name}")
+    return config
 
 
-class Noise(Component):
-    """Random noise source."""
+_RandomSampleConfig = create_model(
+    "_RandomSampleConfig",
+    __config__=ConfigDict(extra="forbid", strict=True),
+    __validators__={"family_fields": model_validator(mode="after")(_check_family_fields)},
+    family=(Literal[tuple(_DRAWS)], ConfigField(
+        default="normal",
+        json_schema_extra={"feedbax": {
+            "option_labels": {key: draw.info.label for key, draw in _DRAWS.items()},
+            "option_fields": {key: list(draw.positional_names) for key, draw in _DRAWS.items()},
+        }},
+    )),
+    shape=(Any, ConfigField(default=[1], json_schema_extra={"feedbax": {"type": "array"}})),
+    **{name: (float, ConfigField(default=DRAW_PARAMETER_DEFAULTS[name], title=_DRAW_PARAMETER_LABELS[name]))
+       for name in _DRAW_PARAMETERS},
+)
 
-    model_facts = ModelFacts(values=(
-        ModelValue("mean", "mean", "source"),
-        ModelValue("std", "std", "source"),
-    ))
 
-    config: ClassVar[type[BaseModel]] = _NoiseConfig
+class RandomSample(Component):
+    """A sample of a draw family each step, shaped like the signal on ``like`` when it is wired."""
 
-    ports: ClassVar[Ports] = Ports(inputs={}, outputs={"output": PortType(label="Output", dtype="any")})
+    model_facts = ModelFacts(values=tuple(ModelValue(name, name, "source") for name in _DRAW_PARAMETERS))
+
+    config: ClassVar[type[BaseModel]] = _RandomSampleConfig
+
+    ports: ClassVar[Ports] = Ports(
+        inputs={"like": PortType(label="Like", dtype="any")},
+        outputs={"output": PortType(label="Output", dtype="any")},
+    )
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
-        output_prototype_fn=noise_output_prototype
+        output_prototype_fn=random_sample_output_prototype,
+        prototype_depends_on_connected_inputs=True,
+        replaced_by_input={"shape": "like"},
     )
 
-    mean: float
-    std: float
+    family: str = field(static=True)
     shape: tuple[int, ...] = field(static=True)
+    noise_enabled: bool
+    mean: float
+    sd: float
+    low: float
+    high: float
+    probability: float
 
-    def __init__(
-        self,
-        mean: float = _NoiseConfig.model_fields["mean"].default,
-        std: float = _NoiseConfig.model_fields["std"].default,
-        shape: Sequence[int] = _NoiseConfig.model_fields["shape"].default,
-    ):
-        self.mean = float(mean)
-        self.std = float(std)
+    def __init__(self, family: str = "normal", shape: Sequence[int] = (1,), **parameters: float):
+        self.family = family
         self.shape = tuple(int(x) for x in shape)
+        self.noise_enabled = True
+        for name in _DRAW_PARAMETERS:
+            setattr(self, name, float(parameters.get(name, DRAW_PARAMETER_DEFAULTS[name])))
+
+    def configuration_values(self) -> dict[str, Any]:
+        return {"family": self.family, "shape": list(self.shape), **{name: getattr(self, name) for name in _DRAW_PARAMETERS}}
+
+    def draw(self, like: PyTree | None, key: PRNGKeyArray) -> Array:
+        shape = self.shape if like is None else jnp.shape(like)
+        function = _DRAWS[self.family]
+        return sample_draw(function, key, shape, *(getattr(self, name) for name in function.positional_names))
 
     def __call__(self, inputs: dict[str, PyTree], state: State, *, key: PRNGKeyArray):
-        sample = jax.random.normal(key, self.shape) * self.std + self.mean
-        return {"output": sample}, state
+        output = self.draw(inputs.get("like"), key)
+        return {"output": output if self.noise_enabled else jnp.zeros_like(output)}, state
 
 
 class Spring(Component):

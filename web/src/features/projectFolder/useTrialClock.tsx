@@ -21,13 +21,14 @@ import type {
 import { selectElement, type ElementSelectionStore } from '@/features/projectWindow/elementSelection';
 import { showProjectWindowView, type ProjectWindowState, type ProjectWindowView } from '@/features/projectWindow/projectWindowState';
 import { clockRun, type FigureClock } from './figureClock';
-import { recordedTrials, useSavedEvaluationScene, type StoredModel } from './managedProjectDetails';
+import { drawnEvaluation, recordedTrials, useSavedEvaluationScene, type StoredModel } from './managedProjectDetails';
 import type { TrialView } from './StudioTrialAuthoring';
 import { modelRegistry } from './model/modelGraph';
 import { batchRows, meanRows, nominalRows, trialRows, trialTermRows, type ShelfTask } from './task/shelfRows';
 import { shelfTask, taskDocumentOf, useNominalTrial, useTaskBatch, useTaskSamples, type SampledRun } from './task/taskTrials';
 import type { TrialShown, TrialsUnavailable } from './task/trialSample';
 import { hasMember } from './memberKeys';
+import { StudioName } from '@/help/StudioName';
 
 interface TrialClockInputs {
   readonly windowState: ProjectWindowState;
@@ -222,9 +223,13 @@ export function useTrialClock({
       onClick={() => choose(problem)}>{problem.reason}</Button>
     : <span key={at} className="block">{problem.reason}</span>);
   const trails = pick?.trials === 'recorded' && <Button variant="ghost" pressed={clock.trails}
-    onClick={() => change({ ...clock, trails: !clock.trails })}>{studioName('trails')}</Button>;
+    onClick={() => change({ ...clock, trails: !clock.trails })}><StudioName id="trails" /></Button>;
+  const result = drawnEvaluation(evaluation)?.result.job_id;
+  const source: SceneTrial['source'] = pick?.trials === 'recorded' ? result === undefined ? undefined : { kind: 'recorded', result }
+    : pick && run ? { kind: 'planned', run, selection: pick.trials === 'nominal' ? 'nominal' : 'sampled', seed: clock.seed } : undefined;
   const scene: SceneTrial = {
     picked,
+    source,
     possible,
     reading,
     trails: clock.trails,
@@ -238,7 +243,7 @@ export function useTrialClock({
   const pickedKind = recordedPick?.showing.kind;
   /** Under Mean the time is measured from Align's epoch and no single trial is drawn. */
   const figure: FigureClock = {
-    time, setTime, epoch: averaging ? clock.mean.align : null, run: recordedPick && clockRun(evaluation),
+    time, setTime, epoch: averaging ? clock.mean.align : null, step: timeline.step, run: recordedPick && clockRun(evaluation),
     picked: pickedTrial === undefined || !pickedKind || pickedKind === 'mean' ? undefined : { trial: pickedTrial, kind: pickedKind },
     pickTrial: (trial) => {
       const index = recorded.ids.indexOf(trial);

@@ -64,6 +64,13 @@ _ROOT_SIGNAL_INTERFACE = CrossFieldRefinement(
     "Object.keys(value.ports.physical ?? {}).length > 0",
 )
 
+_ROOT_MEMBERS_UNEXPOSED = CrossFieldRefinement(
+    "model-root.unexposed-members",
+    "a component at the model root is in no composite to show its parameters",
+    lambda value: any(component.exposed for component in value.interior.components.values()),
+    "Object.values(value.interior.components ?? {}).some((component) => component.exposed === true)",
+)
+
 
 _ONE_TRIAL_SOURCE = CrossFieldRefinement(
     "trial-source.exclusive",
@@ -73,7 +80,47 @@ _ONE_TRIAL_SOURCE = CrossFieldRefinement(
 )
 
 
+def _scene_geometry_coverage(value: Any) -> bool:
+    keys = {element.address.to_text(): element.diagnostic for element in value.elements}
+    if len(keys) != len(value.elements):
+        return True
+    drawn = {key for key, diagnostic in keys.items() if diagnostic is None}
+    frames = value.frames if value.kind == "recorded" else (value.frame,)
+    return any(frame.geometry.keys() != drawn for frame in frames) or (
+        value.kind == "recorded" and value.initial is not None and not value.initial.geometry.keys() <= drawn
+    )
+
+
+def _scene_geometry_rule(*, recorded: bool = False) -> CrossFieldRefinement:
+    frames = "value.frames" if recorded else "[value.frame]"
+    initial = (
+        " || (value.initial != null && Object.keys(value.initial.geometry).some((key) => !drawn.has(key)))"
+        if recorded else ""
+    )
+    return CrossFieldRefinement(
+        "scene-geometry.element-coverage",
+        "Every Scene element needs its geometry or one diagnostic.",
+        _scene_geometry_coverage,
+        """(() => {
+          const addressKey = (address: ModelAddress) => JSON.stringify(
+            { ...address, composites: address.composites ?? [] },
+            (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
+              ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item,
+          );
+          const keys = new Set(value.elements.map(({ address }) => addressKey(address)));
+          if (keys.size !== value.elements.length) return true;
+          const drawn = new Set(value.elements.flatMap(({ address, diagnostic }) => diagnostic ? [] : [addressKey(address)]));
+          return SCENE_FRAMES.some(({ geometry }) => Object.keys(geometry).length !== drawn.size ||
+            Object.keys(geometry).some((key) => !drawn.has(key)))SCENE_INITIAL;
+        })()""".replace("SCENE_FRAMES", frames).replace("SCENE_INITIAL", initial),
+    )
+
+
 CROSS_FIELD_REFINEMENTS: dict[str, tuple[CrossFieldRefinement, ...]] = {
+    "SceneRest": (_scene_geometry_rule(),),
+    "ScenePlanned": (_scene_geometry_rule(),),
+    "SceneUnposed": (_scene_geometry_rule(),),
+    "SceneRecorded": (_scene_geometry_rule(recorded=True),),
     "StudioTrainMetricHistory": (
         CrossFieldRefinement(
             "train-metric-history.ordered-ends",
@@ -140,8 +187,8 @@ CROSS_FIELD_REFINEMENTS: dict[str, tuple[CrossFieldRefinement, ...]] = {
     "StoredPhysicalInterior": (_INTERIOR_IDS,),
     "CompositeComponent": (_COMPOSITE_PHYSICAL_INTERFACE,),
     "StoredCompositeComponent": (_COMPOSITE_PHYSICAL_INTERFACE,),
-    "ModelDocument": (_ROOT_SIGNAL_INTERFACE,),
-    "StoredModelDocument": (_ROOT_SIGNAL_INTERFACE,),
+    "ModelDocument": (_ROOT_SIGNAL_INTERFACE, _ROOT_MEMBERS_UNEXPOSED),
+    "StoredModelDocument": (_ROOT_SIGNAL_INTERFACE, _ROOT_MEMBERS_UNEXPOSED),
     "AdditiveGraphChannelTargetSpec": (
         CrossFieldRefinement(
             "additive-target.edge-source",
@@ -544,6 +591,10 @@ CROSS_FIELD_REFINEMENTS.update(
 
 
 REGISTERED_CONSTRAINT_VALIDATORS: dict[str, frozenset[str]] = {
+    "SceneRest": frozenset({"_validate_element_coverage"}),
+    "ScenePlanned": frozenset({"_validate_element_coverage"}),
+    "SceneUnposed": frozenset({"_validate_element_coverage"}),
+    "SceneRecorded": frozenset({"_validate_element_coverage"}),
     "StudioTrainMetricHistory": frozenset({"_intervals"}),
     "StudioSetFieldEntry": frozenset({"_entry_label"}),
     "PlaceCard": frozenset({"_places"}),

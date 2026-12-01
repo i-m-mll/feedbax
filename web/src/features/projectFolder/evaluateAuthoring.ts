@@ -310,14 +310,14 @@ export function evaluateSubject(step: Step): AuthoredSubject | undefined {
 const documentReference = (kind: SubjectDocumentKind | 'task' | 'objective', document: string) =>
   ({ kind, source: { document } }) as const;
 
-/** The Objective document an Evaluate step states, whatever its subject. */
+/** The Objective document an Evaluate or Analyze step states, whatever its subject. */
 export function statedObjective(step: Step): string | undefined {
   const binding = step.inputs?.objective as { kind?: string; source?: { document?: unknown } } | null | undefined;
   return binding?.kind === 'objective' && typeof binding.source?.document === 'string' ? binding.source.document : undefined;
 }
 
-/** The edits that make an Evaluate step state Objective `document`, or state none and score as its subject's producer does. */
-export function evaluateObjectiveEdits(step: Step, document: string | undefined): ProjectValueEdit[] {
+/** The edits that make a step state Objective `document`, or state none and read its Model's producer's. */
+export function objectiveEdits(step: Step, document: string | undefined): ProjectValueEdit[] {
   const present = 'objective' in (step.inputs ?? {});
   if (document === undefined) return present ? [{ op: 'remove', path: '/inputs/objective' }] : [];
   if (statedObjective(step) === document) return [];

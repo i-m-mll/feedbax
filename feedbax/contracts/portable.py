@@ -390,6 +390,8 @@ class ComponentOptions:
     output_prototype_fn: Any = None
     prototype_depends_on_connected_inputs: bool = False
     input_prototype_parameter: InputPrototypeParameter | None = None
+    replaced_by_input: Mapping[str, str] = dataclass_field(default_factory=dict)
+    """Fields an author leaves unset while the named input is wired, since its signal gives them."""
     build_output_prototypes: Mapping[str, str] | None = None
     build_context_fields: tuple[str, ...] = ()
     trainable_by_default: bool = False
@@ -463,6 +465,12 @@ class GraphTemplate(ComponentOwner, ABC):
     model_input_defaults: ClassVar[Mapping[str, JsonValue]] = {}
     input_port_labels: ClassVar[Mapping[str, str]] = {}
     output_port_labels: ClassVar[Mapping[str, str]] = {}
+    member_labels: ClassVar[Mapping[str, str]] = {}
+    """Labels of the components of the Model composite the template places, by node id."""
+    exposed_members: ClassVar[tuple[str, ...]] = ()
+    """Nodes whose fields the placed composite's Inspector shows."""
+    boundary_wire_ids: ClassVar[Mapping[str, str]] = {}
+    """Ids of the placed composite's wires that bind its boundary ports, by port."""
 
     @classmethod
     @abstractmethod
