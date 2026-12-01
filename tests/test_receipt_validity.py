@@ -250,9 +250,10 @@ def test_an_expensive_prefix_cannot_make_a_short_resume_eligible_for_automatic_r
     attempt = case.original.receipt.attempt
     evidence = ReceiptEvidence(attempt=attempt, trace=trace, provenance=suffix)
     initial = case.original.receipt.model_copy(update={"evidence": store_execution_evidence(store, evidence)})
-    assert is_quick(initial, timedelta(seconds=2), store)
+    view = SuccessView(store)
+    assert is_quick(initial, timedelta(seconds=2), view)
     prefix = store_execution_evidence(store, before)
     resumed_evidence = evidence.model_copy(update={"trace": trace.model_copy(update={"prefixes": (prefix,)})})
     resumed = initial.model_copy(update={"evidence": store_execution_evidence(store, resumed_evidence)})
-    assert not is_quick(resumed, timedelta(seconds=2), store)
-    assert is_quick(resumed, timedelta(seconds=4), store)
+    assert not is_quick(resumed, timedelta(seconds=2), view)
+    assert is_quick(resumed, timedelta(seconds=4), view)

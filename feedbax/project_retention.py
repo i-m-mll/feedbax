@@ -29,12 +29,11 @@ from feedbax.persistence.completion import completion_checkpoint, completion_fil
 from feedbax.host.plan_history import plan_ref_key
 from feedbax.host.protocol import LIVE_STATES
 from feedbax.host.records import JobsSnapshot
-from feedbax.jobs import _verified_evaluation_result, _verified_training_receipt
+from feedbax.jobs import _verified_training_receipt
 from feedbax.persistence.artifact_custody import (
     ImmutableArtifactBlobProvider,
     content_object_relative_path,
 )
-from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evaluation_subject import read_terminal_train_subject
 from feedbax.persistence.receipt_content import success_content_objects
 from feedbax.persistence.reachability import (
@@ -54,6 +53,7 @@ from feedbax.persistence.method_checkpoint import method_checkpoint_files
 from feedbax.persistence.checkpoint_errors import CheckpointCustodyError
 from feedbax.persistence.project_subject import imported_model_reader
 from feedbax.persistence.train_metrics import read_metric_prefix
+from feedbax.result_accounts import ResultView
 
 
 @dataclass(frozen=True)
@@ -354,22 +354,17 @@ def inspect_project_retention(text: TextProject, host: HostClient) -> ProjectRet
         elif any(job["request"].startswith("train:") for job in jobs.values()):
             gaps.append("admitted Train Plan root is unavailable")
         successes = set()
-        success_view = None
+        view = ResultView(store.root)
         for job in reversed(jobs.values()):
             request = job["request"]
             if job["state"] == "succeeded":
                 if request.startswith("train:"):
-                    verified = _verified_training_receipt(job, store.root)
+                    available = _verified_training_receipt(job, view) is not None
                 elif request.startswith("evaluate:"):
-                    try:
-                        if success_view is None:
-                            success_view = SuccessView(store)
-                        verified = _verified_evaluation_result(job, success_view)
-                    except (OSError, TypeError, ValueError, KeyError):
-                        verified = None
+                    available = not isinstance(view.job_account(job), str)
                 else:
-                    verified = None
-                if verified is None:
+                    available = False
+                if not available:
                     gaps.append(f"job:{job['id']}: successful receipt authority is unavailable")
                 elif request in successes:
                     gaps.append(

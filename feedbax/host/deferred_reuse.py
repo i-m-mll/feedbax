@@ -180,7 +180,7 @@ class DeferredAdmissions:
         threshold = timedelta(seconds=pending["quick_seconds"])
 
         def quick() -> bool:
-            return is_quick(published.receipt, threshold, view.store)
+            return is_quick(published.receipt, threshold, view)
 
         try:
             origins, bindings = self._input_authority(row, launch, view)
@@ -202,7 +202,7 @@ class DeferredAdmissions:
         projection = AdmissionProjection.model_validate_json(projection_json[0])
         root = Path(launch["project_root"])
         try:
-            traces = receipt_traces(view.store, published.receipt)
+            traces = receipt_traces(view, published.receipt)
             if projection.current(traces):
                 observer = ProjectValidity(root, projection, quick_duration=threshold)
                 validity = observer.inspect(view, published, origins=origins).decision

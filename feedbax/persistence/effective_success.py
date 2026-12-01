@@ -62,6 +62,7 @@ from feedbax.persistence.evaluation_subject import (
 from feedbax.persistence.store_damage import KnownDamage, require_sound
 
 if TYPE_CHECKING:
+    from feedbax.contracts.code_validity import ExecutionEvidenceRef, ReceiptEvidence
     from feedbax.contracts.effective_success import TerminalTrainSubject
     from feedbax.plugins.declarations import DistributionSource
 
@@ -93,7 +94,12 @@ def _receipt_root(selection: StoreClosureRef) -> ReceiptRoot:
 _REQUEST_ID = TypeAdapter(RequestId)
 
 
-def terminal_train_subject(store: ImmutableArtifactBlobProvider, run: str) -> TerminalTrainSubject | None:
+type TerminalReader = Callable[[ContentObjectRef, RequestId, ProductRef | None], TerminalTrainSubject]
+
+
+def terminal_train_subject(
+    store: ImmutableArtifactBlobProvider, run: str, *, read: TerminalReader | None = None,
+) -> TerminalTrainSubject | None:
     """Read an exact terminal model using the authoritative run ref."""
     request_id = _REQUEST_ID.validate_python(run)
     if not request_id.startswith("train:"):
@@ -106,6 +112,8 @@ def terminal_train_subject(store: ImmutableArtifactBlobProvider, run: str) -> Te
         if value is None:
             return None
         root = _receipt_root(read_store_closure_ref(value))
+        if read is not None:
+            return read(root.receipt, request_id, root.product)
         return terminal_train_subject_at(store, root.receipt, request_id, selection=root.product)
 
 
@@ -159,10 +167,38 @@ class SuccessView:
     def read_receipt(self, ref: ContentObjectRef) -> Success:
         return read_committed_success(self._index, ref, self.store.get_object)
 
+    def read_result_evidence(self, receipt: Success) -> ReceiptEvidence | None:
+        from feedbax.persistence.evidence import read_result_evidence
+
+        return read_result_evidence(self.store, receipt)
+
+    def read_execution_evidence(self, ref: ExecutionEvidenceRef) -> ReceiptEvidence:
+        from feedbax.persistence.evidence import read_execution_evidence
+
+        return read_execution_evidence(self.store, ref)
+
+    def read_source(self, ref: ContentObjectRef) -> bytes:
+        return self.store.get_object(ref)
+
+    def terminal_train_subject(self, run: RequestId) -> TerminalTrainSubject | None:
+        return terminal_train_subject(self.store, run)
+
+    def evidence_objects(self, receipt: Success) -> tuple[ContentObjectRef, ...]:
+        from feedbax.persistence.evidence import receipt_evidence_objects
+
+        return tuple(receipt_evidence_objects(self.store, receipt))
+
+    def owned_objects(self, ref: ContentObjectRef, receipt: Success) -> tuple[ContentObjectRef, ...]:
+        from feedbax.persistence.receipt_closure import result_objects
+
+        return result_objects(self.store, ref, receipt, self.evidence_objects(receipt))
+
+    def require_sound(self, ref: ContentObjectRef) -> None:
+        require_sound(self.store, ref)
+
     def read_current_format(self, ref: ContentObjectRef) -> Success:
         """Read the receipt and its format-dependent evidence without opening product tensors."""
         from feedbax.persistence.canonical_train import StoredTrainBinding
-        from feedbax.persistence.evidence import receipt_evidence_objects
 
         try:
             receipt = self.read_receipt(ref)
@@ -178,7 +214,7 @@ class SuccessView:
                             bindings.append(subject.closure.checkpoint.train_binding)
             for binding in {ref.root: ref for ref in bindings}.values():
                 StoredTrainBinding.model_validate_json(self.store.get_object(binding))
-            tuple(receipt_evidence_objects(self.store, receipt))
+            self.evidence_objects(receipt)
             if (manifest := receipt.evaluation_manifest) is not None:
                 from feedbax.contracts.jobs import JobReceipt
                 from feedbax.persistence.canonical_evaluate import decode_evaluation_manifest, evaluation_manifest_id
@@ -347,15 +383,15 @@ class SuccessView:
 
     def owned_damage(self, attempt: str, ref: ContentObjectRef) -> str | None:
         """Say why this result's current read dependencies cannot be read, without rereading its product bytes."""
-        from feedbax.persistence.receipt_closure import ReceiptClosure
         if self.attempt_ref(attempt) != ref:
             raise ValueError(f"Receipt differs from the indexed attempt {attempt!r}")
-        closure = ReceiptClosure(self.store, self._index)
         try:
-            _, receipt = closure.receipt_for_attempt(attempt)
+            receipt = self.read_receipt(ref)
+            if receipt.attempt != attempt:
+                raise ValueError(f"Receipt differs from the indexed attempt {attempt!r}")
             self._require_readable_train_metrics(receipt)
-            for member in closure.owned_objects(ref):
-                require_sound(self.store, member)
+            for member in self.owned_objects(ref, receipt):
+                self.require_sound(member)
         except (OSError, KeyError, ValueError) as error:
             return str(error)
         return None

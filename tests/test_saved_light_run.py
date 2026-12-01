@@ -209,15 +209,16 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_p
 
         # Supply an authentic old dataset header after the usual receipt check.
         # The Plan can diagnose that record without decoding it or reusing it.
-        from feedbax import jobs as jobs_module
+        from feedbax import result_accounts
 
-        authenticate = jobs_module._verify_stored_evaluation
+        read_evaluation = result_accounts._read_evaluation
 
-        def with_legacy_states(store, success, receipt, manifest):
-            result = authenticate(store, success, receipt, manifest)
+        def with_legacy_states(store, success):
+            result = read_evaluation(store, success)
             return replace(result, states=legacy) if success.attempt == source["job_id"] else result
 
-        monkeypatch.setattr(jobs_module, "_verify_stored_evaluation", with_legacy_states)
+        monkeypatch.setattr(result_accounts, "_read_evaluation", with_legacy_states)
+        result_accounts._store_accounts.cache_clear()
         (unreadable,) = window()["evaluations"]
         assert unreadable["status"] == "corrupt"
         assert unreadable["result"] is None and unreadable["can_run"]

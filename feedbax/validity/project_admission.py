@@ -21,13 +21,12 @@ from feedbax.persistence.receipt_validity import read_validity_records
 from feedbax.validity.admission import QUICK_RECEIPT_DURATION, decide_validity, observe_differences
 from feedbax.validity.admission_projection import AdmissionProjection
 from feedbax.validity.environment import InstalledInventory, read_environment
-from feedbax.persistence.evidence import execution_evidence_identity, read_execution_evidence, read_result_evidence
+from feedbax.persistence.evidence import walk_evidence
 from feedbax.validity.registry import snapshot_registry
 from feedbax.validity.source import SourceCatalog, admission_source_catalog
 
 if TYPE_CHECKING:
     from feedbax.host.protocol import ReusePolicy
-    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
     from feedbax.application.bundle import ApplicationRegistryBundle
 
@@ -121,11 +120,11 @@ class ProjectValidity:
                 published.ref, conditions=conditions, has_trace=False, input_differences=inputs,
             ), conditions)
 
-        traces = receipt_traces(view.store, receipt)
+        traces = receipt_traces(view, receipt)
 
         conditions, files = observe_differences(
             traces, catalog=self._catalog, registry=self._registry, environment=self._environment,
-            read_object=view.store.get_object,
+            read_object=view.read_source,
         )
         computations = tuple(trace.computation for trace in traces)
         opaque = next((trace.computation_unavailable for trace in traces if trace.computation_unavailable), None)
@@ -136,7 +135,7 @@ class ProjectValidity:
         code_checkable = code_unavailable is None and all(computation is not None for computation in computations)
         environment_checkable = (
             all(computation is not None and computation.prefix is not None for computation in computations)
-            or (receipt.request.id.partition(":")[0] in ("analyze", "render", "report") and is_quick(receipt, self.quick_duration, view.store))
+            or (receipt.request.id.partition(":")[0] in ("analyze", "render", "report") and is_quick(receipt, self.quick_duration, view))
         )
         records = read_validity_records(view.store, receipt.request.id, published.ref)
         return ObservedReceiptValidity(decide_validity(
@@ -163,39 +162,28 @@ def _unavailable_computation(computations: tuple[ComputationTrace | None, ...]) 
     return None
 
 
-def receipt_traces(store: ImmutableArtifactBlobProvider, receipt: Success) -> tuple[CodeTrace, ...]:
-    evidence = read_result_evidence(store, receipt)
-    if evidence is None:
-        return ()
-    return (evidence.trace, *(prefix.trace for prefix in _prefixes(store, evidence.trace)))
+def receipt_traces(view: SuccessView, receipt: Success) -> tuple[CodeTrace, ...]:
+    return tuple(evidence.trace for evidence in _receipt_evidence(view, receipt))
 
 
-def _prefixes(store: ImmutableArtifactBlobProvider, trace: CodeTrace) -> Iterator[ReceiptEvidence]:
-    pending = list(trace.prefixes)
-    visited = set()
-    while pending:
-        ref = pending.pop()
-        identity = execution_evidence_identity(ref)
-        if identity in visited:
-            continue
-        visited.add(identity)
-        evidence = read_execution_evidence(store, ref)
+def _receipt_evidence(view: SuccessView, receipt: Success) -> Iterator[ReceiptEvidence]:
+    evidence = view.read_result_evidence(receipt)
+    if evidence is not None:
         yield evidence
-        pending.extend(evidence.trace.prefixes)
+        yield from walk_evidence(
+            evidence.trace.prefixes, view.read_execution_evidence, lambda prefix: prefix.trace.prefixes,
+        )
 
 
-def is_quick(receipt: Success, duration: timedelta, store: ImmutableArtifactBlobProvider) -> bool:
-    evidence = read_result_evidence(store, receipt)
-    if evidence is None:
+def is_quick(receipt: Success, duration: timedelta, view: SuccessView) -> bool:
+    if receipt.evidence is None:
         return False
-    elapsed = evidence.provenance.ended_at - evidence.provenance.started_at
-    if elapsed > duration:
-        return False
-    for prefix in _prefixes(store, evidence.trace):
-        elapsed += prefix.provenance.ended_at - prefix.provenance.started_at
+    elapsed = timedelta()
+    for evidence in _receipt_evidence(view, receipt):
+        elapsed += evidence.provenance.ended_at - evidence.provenance.started_at
         if elapsed > duration:
             return False
-    return elapsed <= duration
+    return True
 
 
 def current_input_differences(
@@ -243,9 +231,7 @@ def current_input_differences(
             content: ContentRef | None = None
             descriptor = None
             if origin is None and bound.evaluation_subject is not None:
-                from feedbax.persistence.effective_success import terminal_train_subject
-
-                terminal = terminal_train_subject(view.store, reference.request_id)
+                terminal = view.terminal_train_subject(reference.request_id)
                 if terminal is not None:
                     content = terminal.model.content
             elif origin is not None:
