@@ -24,6 +24,7 @@ from feedbax.desktop.control import call
 from feedbax.desktop.release import AppPaths
 from feedbax.host import HostClient
 from feedbax.host.io import OWNER_ENV
+from feedbax.persistence import paths
 from feedbax.web.app import create_app
 from tests.support.environment_project import environment_project
 from tests.support.hang import HANG_SECONDS
@@ -51,8 +52,10 @@ def _best(read) -> float:
 def test_a_repeated_plan_and_a_report_file_are_read_within_budget(tmp_path, monkeypatch):
     """Caught: an open project's map, or an open Report, takes seconds to answer."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
-    saved_project(LARGE, tmp_path / NAME)
-    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+    monkeypatch.setattr(paths, "STUDIO_DATA_ROOT", tmp_path / "home")
+    projects = tmp_path / "projects"
+    saved_project(LARGE, projects / NAME)
+    with TestClient(create_app(projects_dir=projects, automatic_run="off")) as client:
         revision = client.get(f"/api/projects/{NAME}").json()["revision"]
 
         def plan():
