@@ -1,6 +1,8 @@
 """Bind an authored Report to saved figure elements through the pure Plan."""
 
+from contextlib import nullcontext
 from copy import deepcopy
+from dataclasses import replace
 import json
 from pathlib import Path
 
@@ -8,12 +10,15 @@ from fastapi.testclient import TestClient
 import pytest
 
 from feedbax.application.project_writer import dump_text_project
+from feedbax.compiler import model_document
 from feedbax.contracts.figure_document import PlotlyFigurePort
-from feedbax.contracts.project import BasedDocument, RootDocument, Project, Step
+from feedbax.contracts.project import BasedDocument, RootDocument, Project, SetDocumentValue, Step
 from feedbax.contracts.project_inputs import StepReference
-from feedbax.contracts.project_io import ProjectConfiguration
+from feedbax.contracts.project_io import ProjectConfiguration, load_text_project
 from feedbax.contracts.report_document import REPORT_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.table_document import TablePort
+from feedbax.contracts.project_resolution import BaseReaders
+from feedbax.planner import project_plan
 from feedbax.planner.project_plan import (
     ElementChange,
     ElementKey,
@@ -25,6 +30,7 @@ from feedbax.planner.project_plan import (
 )
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_refs import ProductRef
+from feedbax.project_folder import SavedPlanMemo, compile_saved_project
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanRead
@@ -367,3 +373,88 @@ def test_report_table_refuses_figures_at_the_block(role_collision):
     assert problem.path == f"payload.blocks.{index}.table"
     assert problem.document == "velocity-report"
     assert all(run.kind != "report" for run in plan.runs)
+
+
+@pytest.fixture
+def compile_forty_step_project(tmp_path):
+    project = _report_project()
+    analysis = project.steps["analyze"]
+    project.documents["edited-analysis"] = BasedDocument(
+        label="Edited analysis", schema=project.documents["velocity-analysis"].schema_id,
+        base={"document": "velocity-analysis"}, differences={},
+    )
+    for index in range(36):
+        project.steps[f"analyze-{index}"] = Step.model_validate(
+            analysis.model_dump(mode="json", exclude_unset=True) | {
+                "label": f"Analyze {index}",
+                "base": {"document": "velocity-analysis" if index else "edited-analysis"},
+            },
+        )
+    operations = _operations()
+    memo = SavedPlanMemo()
+
+    def save():
+        for name, content in dump_text_project(
+            project, ProjectConfiguration(project="reaching", store="results"),
+        ).items():
+            path = tmp_path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        return load_text_project(tmp_path)
+
+    def read(text, *source_runs):
+        return compile_saved_project(
+            text, project_id="reaching", store=text.store_path, readers=BaseReaders(),
+            operations=operations, memo=memo, source_runs=source_runs,
+        ).plan
+
+    return project, operations, save, read
+
+
+def test_analyze_edit_only_lowers_the_edited_steps_rows(compile_forty_step_project, monkeypatch):
+    project, operations, save, read = compile_forty_step_project
+    read(save())
+    lowered = []
+    lower = project_plan._Compiler.lower_analyze_row
+
+    def count(self, template, key, *args, **kwargs):
+        lowered.append(key)
+        return lower(self, template, key, *args, **kwargs)
+
+    monkeypatch.setattr(project_plan._Compiler, "lower_analyze_row", count)
+    edited = project.documents["edited-analysis"]
+    assert isinstance(edited, BasedDocument)
+    edited.differences["/operations/summarize/params/bounds_scale"] = SetDocumentValue(value=2.0)
+    text = save()
+    key = RunKey("default", "analyze-0", "default")
+    revised = read(text, key)
+    assert lowered == [key]
+
+    with monkeypatch.context() as unmemoized:
+        unmemoized.setattr(model_document, "share_model_lowering", nullcontext)
+        expected = compile_project(text.project, operations=operations, source_runs=(key,))
+    assert len(revised.steps) == 40
+    assert not expected.diagnostics
+    assert replace(revised, requests={}, documents={}) == replace(expected, requests={}, documents={})
+    assert revised.requests.keys() == expected.requests.keys()
+
+
+def test_saved_plan_projects_a_new_run_without_lowering_rows(compile_forty_step_project, monkeypatch):
+    _, _, save, read = compile_forty_step_project
+    text = save()
+    read(text, _ANALYZE)
+    projected = []
+    project_definition = project_plan._Compiler.project_definition
+
+    def count(self, key, *args, **kwargs):
+        projected.append(key)
+        return project_definition(self, key, *args, **kwargs)
+
+    def unexpected_lowering(*args, **kwargs):
+        pytest.fail("A definition request lowered a row of the revision's existing plan.")
+
+    monkeypatch.setattr(project_plan._Compiler, "project_definition", count)
+    monkeypatch.setattr(project_plan._Compiler, "lower_analyze_row", unexpected_lowering)
+    monkeypatch.setattr(project_plan._Compiler, "lower_row", unexpected_lowering)
+    assert set(read(text, _REPORT).selected_definitions) == {_REPORT}
+    assert projected == [_REPORT]
