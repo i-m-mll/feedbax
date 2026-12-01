@@ -26,7 +26,7 @@ from pathlib import Path
 from tempfile import mkdtemp
 from typing import BinaryIO
 
-from feedbax.backends import BackendProcess, BackendSupervisor, stop_process
+from feedbax.backends import BackendProcess, BackendSupervisor, rules_process, stop_process
 from feedbax.desktop.release import AppPaths
 from feedbax.host import HostClient, HostError, require_matching_host
 from feedbax.host.io import OWNER_ENV
@@ -39,7 +39,6 @@ from feedbax.project_environment import (
 from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web import launcher
 from feedbax.web.origin import frontend_origins
-from feedbax.web.rules import rules_process
 from feedbax.web.serve import STUDIO_APP
 
 ROOT = Path(__file__).resolve().parents[1]

@@ -1,25 +1,29 @@
 """An installed Studio binds native windows to the right environment."""
 
+from contextlib import contextmanager
 from http.cookiejar import CookieJar
 import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event, Thread
 from types import SimpleNamespace
 from urllib.error import URLError
-from urllib.parse import urldefrag
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
+import uvicorn
 
+from feedbax.backends import end_group, rules_process
 from feedbax.desktop import backends
 from feedbax.desktop.backends import BackendRecord, Backends
-from feedbax.desktop.control import Endpoint, call, connect
+from feedbax.desktop.control import Endpoint, _LocalConnection, call, call_ticket
 from feedbax.desktop.release import AppPaths
 from feedbax.desktop.transport import DesktopTransport
 from feedbax.host import HostClient
@@ -30,6 +34,7 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.environment_project import OPERATION, PACKAGE_SOURCE, analysis_step, environment_project
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
+from tests.test_run_project_runtime import _fake_uv, _interpreter, _uv_project
 
 
 @pytest.fixture
@@ -78,20 +83,26 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
         def close(self):
             pass
 
-    def respond(path, action, *, body, timeout):
+    def represented(path, action, *, body, timeout):
         record = BackendRecord.read(path.with_suffix(".json"))
-        if action == "represented-project":
-            (match,) = (value for value in expected.values() if value.project_id == body["project_id"])
-            assert body["generation"] == record.generation
-            return {"declaration": str(match.path / (match.path.name + ".feedbax"))}
-        folder_path = Path(body["project_folder"]) if "project_folder" in body else Path(body["project_file"]).parent
-        assert folder_path in {folder.path for folder in record.folders}
-        return {"ticket": "issued", "origin": f"http://127.0.0.1:{record.port}", "generation": record.generation}
+        (match,) = (value for value in expected.values() if value.project_id == body["project_id"])
+        assert body["generation"] == record.generation
+        return {"declaration": str(match.path / (match.path.name + ".feedbax"))}
+
+    def respond(path, body, *, timeout):
+        record = BackendRecord.read(path.with_suffix(".json"))
+        declaration = Path(body["project_file"])
+        assert declaration.parent in {folder.path for folder in record.folders}
+        return {
+            "state": "ready", "ticket": "issued", "origin": f"http://127.0.0.1:{record.port}",
+            "generation": record.generation,
+        }
 
     monkeypatch.setattr(backends, "project_environment", resolve)
     monkeypatch.setattr(backends, "require_matching_host", lambda host: None)
     monkeypatch.setattr(backends, "BackendProcess", Process)
-    monkeypatch.setattr(backends, "call_control", respond)
+    monkeypatch.setattr(backends, "call_control", represented)
+    monkeypatch.setattr(backends, "call_ticket", respond)
     supervisor = Backends(paths, release, lambda _: None)
     app = FastAPI()
     app.state.project_folders = ProjectFolderService(tmp_path / "projects")
@@ -109,15 +120,19 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
 
             a, b, c = (open_folder(path) for path in (first, second, other))
             assert [reply.status_code for reply in (a, b, c)] == [200, 200, 200]
-            aa, bb, cc = (reply.json() for reply in (a, b, c))
+            def terminal(reply):
+                return json.loads(reply.text.splitlines()[-1])
+
+            aa, bb, cc = (terminal(reply) for reply in (a, b, c))
             assert aa["origin"] == bb["origin"]
             assert len({aa["origin"], cc["origin"], endpoint.origin}) == 3
             reopened = client.post("/_desktop/ticket", json={"project_id": expected["first"].project_id})
-            assert reopened.status_code == 200 and reopened.json()["origin"] == aa["origin"]
+            assert reopened.status_code == 200 and terminal(reopened)["origin"] == aa["origin"]
             opened_file = client.post("/_desktop/ticket", json={"project_file": str(second / "second.feedbax")})
-            assert opened_file.status_code == 200 and opened_file.json()["origin"] == aa["origin"]
+            assert opened_file.status_code == 200 and terminal(opened_file)["origin"] == aa["origin"]
             refused = open_folder(stale)
-            assert refused.status_code == 422 and reason in refused.json()["detail"]
+            assert refused.status_code == 200
+            assert terminal(refused) == {"state": "refused", "fault": "lock_stale"}
             assert started == [first.parent, other.parent]
             represented = client.post("/_desktop/represented-project", json={
                 "project_id": expected["first"].project_id, "folder_identity": expected["first"].identity,
@@ -128,6 +143,149 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
         supervisor.close()
 
 
+@contextmanager
+def _ticket_socket(path: Path, transport: DesktopTransport):
+    server = uvicorn.Server(uvicorn.Config(transport, lifespan="off", access_log=False))
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        listener.bind(str(path))
+        listener.listen()
+        thread = Thread(target=server.run, kwargs={"sockets": [listener]})
+        thread.start()
+        try:
+            yield
+        finally:
+            server.should_exit = True
+            thread.join(HANG_SECONDS)
+
+
+def test_opening_streams_before_backend_ready_and_syncs_only_after_an_edit(tmp_path, studio_root, monkeypatch):
+    paths = AppPaths.resolve(instance_root=studio_root)
+    paths.control.mkdir(parents=True, mode=0o700)
+    folder = _uv_project(tmp_path / "repository")
+    interpreter = _interpreter(folder.parent / ".venv")
+    calls = tmp_path / "calls"
+    fake_uv = _fake_uv(tmp_path / "bin", interpreter, calls=calls)
+    monkeypatch.delenv("UV_PROJECT_ENVIRONMENT", raising=False)
+    release = SimpleNamespace(resource={"studio": tmp_path, "python": Path(sys.executable), "uv": fake_uv / "uv"}.__getitem__)
+    backend_ready = Event()
+    host_ready = Event()
+
+    class Process:
+        def __init__(self, _spawn, _root):
+            host_ready.set()
+
+        def wait(self):
+            return None
+
+        def close(self):
+            pass
+
+    def check_host(_host):
+        assert host_ready.wait(HANG_SECONDS)
+
+    def respond(_control, _body, *, timeout):
+        assert backend_ready.wait(HANG_SECONDS)
+        return {"state": "ready", "ticket": "issued"}
+
+    monkeypatch.setattr(backends, "require_matching_host", check_host)
+    monkeypatch.setattr(backends, "BackendProcess", Process)
+    monkeypatch.setattr(backends, "call_ticket", respond)
+    supervisor = Backends(paths, release, lambda _: None)
+    app = FastAPI()
+    app.state.project_folders = ProjectFolderService(tmp_path / "projects")
+    transport = DesktopTransport(app, Endpoint.create(32111))
+    transport.register_ticket_route(lambda: False, backends=supervisor)
+    address = paths.control / "service.sock"
+    body = {"project_folder": str(folder)}
+
+    try:
+        with _ticket_socket(address, transport):
+            connection = _LocalConnection(address, timeout=HANG_SECONDS)
+            try:
+                connection.request(
+                    "POST", "/_desktop/ticket", body=json.dumps(body), headers={"Content-Type": "application/json"},
+                )
+                with connection.getresponse() as response:
+                    assert response.status == 200
+                    opening = json.loads(response.readline())
+                    assert opening["state"] == "opening"
+                    assert opening["project"]["title"] == "managed"
+                    assert opening["folder"]["path"] == str(folder.resolve())
+                    backend_ready.set()
+                    assert [json.loads(line)["state"] for line in response] == ["preparing", "starting", "ready"]
+            finally:
+                backend_ready.set()
+                connection.close()
+
+            assert calls.read_text().splitlines() == ["lock", "sync"]
+            call_ticket(address, body, timeout=HANG_SECONDS)
+            assert calls.read_text().splitlines() == ["lock", "sync"]
+
+            lock = folder.parent / "uv.lock"
+            lock.write_bytes(lock.read_bytes() + b"\n")
+            call_ticket(address, body, timeout=HANG_SECONDS)
+            assert calls.read_text().splitlines() == ["lock", "sync", "lock", "sync"]
+
+            lock.write_bytes(lock.read_bytes() + b"\n")
+            secret = "uv's internal diagnostic"
+            (fake_uv / "sync-error").write_text(secret)
+            connection = _LocalConnection(address, timeout=HANG_SECONDS)
+            try:
+                connection.request(
+                    "POST", "/_desktop/ticket", body=json.dumps(body), headers={"Content-Type": "application/json"},
+                )
+                with connection.getresponse() as response:
+                    text = response.read().decode()
+                    assert secret not in text
+                    assert json.loads(text.splitlines()[-1]) == {"state": "refused", "fault": "sync_failed"}
+            finally:
+                connection.close()
+    finally:
+        supervisor.close()
+
+
+def test_project_backend_parent_starts_workers_without_importing_their_applications(studio_root):
+    address = studio_root / "backend.sock"
+    record = studio_root / "backend.json"
+    code = """
+import runpy
+import sys
+from feedbax.web.serve import _Reload
+
+start_worker = _Reload._start
+def start(self):
+    assert 'feedbax.web.app' not in sys.modules
+    assert 'feedbax.web.rules' not in sys.modules
+    return start_worker(self)
+
+_Reload._start = start
+sys.argv.pop(0)
+runpy.run_module("feedbax.desktop.serve", run_name="__main__", alter_sys=True)
+"""
+    with socket.socket() as listener, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as control:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        control.bind(str(address))
+        control.listen()
+        BackendRecord(
+            port=listener.getsockname()[1], generation="fixture", session="fixture",
+            frontend=studio_root, preferences=studio_root / "preferences.json", folders=(),
+        ).write(record)
+        process = subprocess.Popen(
+            [sys.executable, "-B", "-c", code, "desktop.serve", "--fd", str(listener.fileno()),
+             "--control-fd", str(control.fileno()), "--owner", str(os.getpid()), "--desktop-record", str(record)],
+            pass_fds=(listener.fileno(), control.fileno()), process_group=0,
+            env=os.environ | {
+                "FEEDBAX_HOST_ROOT": str(studio_root / "host"),
+                "FEEDBAX_WEB_DATA": str(studio_root / "web"),
+            },
+        )
+    try:
+        assert call_ticket(address, {}, timeout=HANG_SECONDS)["ticket"]
+    finally:
+        end_group(process)
+
+
 def _serve_fixture(root: Path, uv: Path) -> None:
     import asyncio
 
@@ -135,7 +293,6 @@ def _serve_fixture(root: Path, uv: Path) -> None:
     from feedbax.desktop import remote_runs
     from feedbax.desktop.__main__ import _serve
     from feedbax.desktop.control import bind_studio
-    from feedbax.web.rules import rules_process
 
     contents = Path(sys.executable).resolve().parent.parent
     release = SimpleNamespace(
@@ -163,7 +320,6 @@ def test_desktop_project_backend_runs_its_package_and_keeps_the_open_window_thro
     """Caught: a packaged window uses bundled declarations, or an editable package save disconnects the window."""
     folder = environment_project(tmp_path / "repository")
     paths = AppPaths.resolve(instance_root=studio_root)
-    release = SimpleNamespace(contents=Path(sys.executable).resolve().parent.parent, digest="fixture")
     (studio_root / "studio").mkdir()
     (studio_root / "studio/index.html").write_text("<!doctype html>")
     (studio_root / "dependencies").write_text("{}")
@@ -189,12 +345,10 @@ def test_desktop_project_backend_runs_its_package_and_keeps_the_open_window_thro
         try:
             wait_until(lambda: health() or service.poll() is not None)
             assert service.poll() is None, log_path.read_text()
-            ticket = connect(release, paths, seconds=1, action="ticket", disposition="defer", project_folder=str(folder))
-            assert ticket["status"] == "ready", (ticket, log_path.read_text())
+            ticket = call_ticket(paths.control / "service.sock", {"project_folder": str(folder)}, timeout=HANG_SECONDS)
             origin = ticket["origin"]
             assert origin != health()["origin"]
-            _, token = urldefrag(ticket["url"])
-            assert ticket["url"].startswith(f"{origin}/")
+            token = ticket["ticket"]
             exchange = Request(f"{origin}/_desktop/exchange", method="POST",
                                headers={"Origin": origin, "X-Feedbax-Ticket": token})
             with client.open(exchange, timeout=HANG_SECONDS) as response:

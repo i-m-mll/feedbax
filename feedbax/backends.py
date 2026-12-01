@@ -5,13 +5,16 @@ from __future__ import annotations
 import logging
 import os
 import signal
+import socket
 import subprocess
 import time
-from collections.abc import Callable
-from contextlib import ExitStack, suppress
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from threading import Lock, Thread
 from typing import Protocol
+
+from feedbax.host.python import same_python_argv
 
 _LOG = logging.getLogger("uvicorn.error")
 
@@ -24,6 +27,27 @@ def stop_process(process: subprocess.Popen) -> None:
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
+
+
+@contextmanager
+def rules_process(origins: Iterable[str]) -> Iterator[str]:
+    """Queue requests on an inherited listener while the rules application starts in its own process."""
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
+        fd = listener.fileno()
+        process = subprocess.Popen(
+            same_python_argv(
+                "-m", "feedbax.web.rules", "--fd", str(fd), "--owner", str(os.getpid()),
+                *(argument for each in sorted(origins) for argument in ("--origin", each)),
+            ),
+            pass_fds=(fd,),
+        )
+    try:
+        yield origin
+    finally:
+        stop_process(process)
 
 
 def end_group(process: subprocess.Popen) -> None:
@@ -99,15 +123,22 @@ class BackendSupervisor[Backend: _ManagedBackend]:
         with self._lock:
             return tuple(self._active.values())
 
-    def watch(self, process: BackendProcess, name: str) -> None:
+    def watch(
+        self, process: BackendProcess, name: str, *, before_exit: Callable[[], None] | None = None,
+    ) -> None:
         def run() -> None:
+            result: int | Exception | None
             try:
-                code = process.wait()
+                result = process.wait()
             except Exception as error:
-                self._exited(error)
-            else:
-                if code is not None:
-                    self._exited(code)
+                result = error
+            if result is not None:
+                try:
+                    if before_exit is not None:
+                        before_exit()
+                except Exception as error:
+                    result = error
+                self._exited(result)
 
         Thread(target=run, name=name, daemon=True).start()
 
