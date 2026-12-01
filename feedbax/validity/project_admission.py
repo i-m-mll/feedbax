@@ -23,7 +23,7 @@ from feedbax.validity.admission_projection import AdmissionProjection
 from feedbax.validity.environment import InstalledInventory, read_environment
 from feedbax.persistence.evidence import walk_evidence
 from feedbax.validity.registry import snapshot_registry
-from feedbax.validity.source import SourceCatalog, admission_source_catalog
+from feedbax.validity.source import RequestSources, SourceCatalog, admission_source_catalog
 
 if TYPE_CHECKING:
     from feedbax.host.protocol import ReusePolicy
@@ -65,7 +65,7 @@ class ProjectValidity:
         self.quick_duration = quick_duration
 
     def refresh(self) -> ProjectValidity:
-        return ProjectValidity(self.root, self.registries, quick_duration=self.quick_duration)
+        return type(self)(self.root, self.registries, quick_duration=self.quick_duration)
 
     @cached_property
     def projection(self) -> AdmissionProjection:
@@ -99,6 +99,10 @@ class ProjectValidity:
             return SourceCatalog(self.registries.roots)
         return admission_source_catalog(self.root, self._owners)
 
+    @property
+    def _sources(self) -> SourceCatalog:
+        return self._catalog
+
     @cached_property
     def _environment(self):
         installed = (
@@ -123,7 +127,7 @@ class ProjectValidity:
         traces = receipt_traces(view, receipt)
 
         conditions, files = observe_differences(
-            traces, catalog=self._catalog, registry=self._registry, environment=self._environment,
+            traces, catalog=self._sources, registry=self._registry, environment=self._environment,
             read_object=view.read_source,
         )
         computations = tuple(trace.computation for trace in traces)
@@ -144,6 +148,14 @@ class ProjectValidity:
             code_checkable=code_checkable, code_unavailable=code_unavailable,
             environment_checkable=environment_checkable,
         ), conditions)
+
+
+class RequestValidity(ProjectValidity):
+    """A Service request's observation, which looks at each source file once."""
+
+    @cached_property
+    def _sources(self) -> SourceCatalog:
+        return RequestSources(self._catalog)
 
 
 def _unavailable_computation(computations: tuple[ComputationTrace | None, ...]) -> str | None:

@@ -125,6 +125,22 @@ class SourceCatalog:
         return compare_source(path, read_archived(), before, current, entered)
 
 
+class RequestSources(SourceCatalog):
+    """A catalog's files, each looked at once, for comparing many results in one request."""
+
+    def __init__(self, catalog: SourceCatalog):
+        self.roots = catalog.roots
+        self._files = catalog._files
+        self._digests = catalog._digests
+        self._seen: dict[tuple[str, str], SourceFile | None] = {}
+
+    def read(self, source: SourcePath) -> SourceFile | None:
+        key = source.scope, source.path
+        if key not in self._seen:
+            self._seen[key] = super().read(source)
+        return self._seen[key]
+
+
 @lru_cache(maxsize=1)
 def plugin_packages() -> dict[str, str]:
     """Read declared plugin package owners without importing their packages."""

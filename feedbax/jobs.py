@@ -324,10 +324,10 @@ class PlanJobReader:
         self._quick_duration = QUICK_RECEIPT_DURATION
 
     def _validity_observer(self, root: Path) -> ProjectValidity:
-        from feedbax.validity.project_admission import ProjectValidity
+        from feedbax.validity.project_admission import RequestValidity
 
         assert self._validity_registries is not None
-        return ProjectValidity(root, self._validity_registries, quick_duration=self._quick_duration)
+        return RequestValidity(root, self._validity_registries, quick_duration=self._quick_duration)
 
     def evaluation_parameters(
         self, plan: ProjectPlan, run: PlannedRun,
