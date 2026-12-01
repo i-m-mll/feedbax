@@ -65,7 +65,7 @@ export interface SeenRun {
 
 /**
  * The place of one mark while its status is unread, with the glyph of the status it was last seen with; a checked
- * status's mark has another fill. `label` is its tooltip; omit it where the mark's control has one.
+ * status's mark has another fill, and no dashed outline. `label` is its tooltip; omit it where the mark's control has one.
  */
 export function SeenStatusMark({ status, label }: { status: SeenRun['status']; label?: string }) {
   const [, fill, path] = marks[status];
@@ -74,7 +74,7 @@ export function SeenStatusMark({ status, label }: { status: SeenRun['status']; l
       data-status-seen={status} className="relative inline-flex size-4 shrink-0 text-shell-muted">
       <UnreadStatus />
       <span className={clsx('absolute inset-0 flex items-center justify-center rounded-sm',
-        fill === 'hollow' && 'border-[1.5px] border-current')}><StatusGlyph path={path} /></span>
+        fill === 'hollow' && 'border border-dashed border-current')}><StatusGlyph path={path} /></span>
     </span>
   );
 }
