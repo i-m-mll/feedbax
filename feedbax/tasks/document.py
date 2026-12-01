@@ -854,7 +854,7 @@ def compile_task(
             except ValueError as error:
                 problem(ProblemCode.STRUCTURE, str(error), path)
                 steps = 0
-            field = replace(field, code=replace(field.code, parameters=(jnp.asarray(steps),)), length_in_steps=True)
+            field = replace(field, code=replace(field.code, literals=(steps,)), length_in_steps=True)
             if bound is None:
                 bound = steps
             elif steps > bound:
@@ -863,7 +863,7 @@ def compile_task(
         if discrete:
             field = replace(field, length_in_steps=True)
         if discrete and all(isinstance(arg, LiteralValue) for arg in length.args):
-            low, high = map(int, field.code.parameters)
+            low, high = map(int, field.code.literals)
             if not 0 <= low <= high:
                 problem(
                     ProblemCode.STRUCTURE, "Length draw needs ordered nonnegative bounds.", path

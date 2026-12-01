@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from functools import cached_property, partial
 import json
 from math import isfinite
 from typing import Any, NamedTuple
@@ -11,6 +12,7 @@ from typing import Any, NamedTuple
 import jax
 import jax.numpy as jnp
 import jax.random as random
+import numpy as np
 
 from feedbax.contracts.expression_units import UNITS
 from feedbax.contracts.expression_values import (
@@ -57,15 +59,33 @@ class State(NamedTuple):
 @dataclass(frozen=True)
 class Compiled:
     checked: Checked
-    parameters: tuple[jax.Array, ...]
-    initial_state: State
+    literals: tuple[Any, ...]
+    """NumPy arrays of the dtype JAX gives each declared type, or Python values whose type JAX infers."""
+    slots: Mapping[str, Callable[[], Any]]
     evaluate_run: Callable[[Inputs], dict[str, Any]]
     evaluate_trial: Callable[[Inputs, dict[str, Any]], dict[str, Any]]
     evaluate_step: Callable[[Inputs, State], tuple[Evaluation, State]]
     observe_points: Callable[[Inputs, State, tuple[NodePath, ...]], tuple[Evaluation, ...]]
 
+    @cached_property
+    def parameters(self) -> tuple[jax.Array, ...]:
+        # Execution can first read these inside a trace, and they are kept after it ends.
+        with jax.ensure_compile_time_eval():
+            return tuple(jnp.asarray(value) for value in self.literals)
+
+    @cached_property
+    def initial_state(self) -> State:
+        with jax.ensure_compile_time_eval():
+            return State({}, {slot: initial() for slot, initial in self.slots.items()})
+
     def with_trial(self, inputs: Inputs, run_values: dict[str, Any]) -> State:
         return State(self.evaluate_trial(inputs, run_values), self.initial_state.slots)
+
+
+def _literal(value, dtype: type) -> np.ndarray:
+    literal = np.array(value, dtype=jax.dtypes.canonicalize_dtype(dtype))
+    literal.flags.writeable = False
+    return literal
 
 
 def _path_key(path: NodePath) -> str:
@@ -118,8 +138,8 @@ def compile_expression(
             Problem(code=ProblemCode.STRUCTURE, reason="A field address is required.", path=path),
         )
 
-    parameters: list[jax.Array] = []
-    slots: dict[str, Any] = {}
+    literals: list[Any] = []
+    slots: dict[str, Callable[[], Any]] = {}
     problems: list[Problem] = []
     run_evaluators: list[tuple[str, Callable]] = []
     trial_evaluators: list[tuple[str, Callable]] = []
@@ -153,8 +173,8 @@ def compile_expression(
                     path=(*path, *at),
                 ))
                 values = ()
-            index = len(parameters)
-            parameters.append(jnp.asarray(values, dtype=dtype))
+            index = len(literals)
+            literals.append(_literal(values, dtype))
 
             def evaluate(inputs, _values, _slots):
                 return Evaluation(inputs.parameters[index], True)
@@ -195,8 +215,8 @@ def compile_expression(
                     )
                 )
                 value = 0
-            index = len(parameters)
-            parameters.append(jnp.asarray(value, dtype=dtype))
+            index = len(literals)
+            literals.append(_literal(value, dtype))
 
             def evaluate(inputs, _values, _slots):
                 return Evaluation(inputs.parameters[index], True)
@@ -260,16 +280,15 @@ def compile_expression(
                 if name != "T" or "over" not in kwargs
             }
             if isinstance(node, DrawValue) and node.weights is not None:
-                weight_index = len(parameters)
+                weight_index = len(literals)
                 largest = max(node.weights)
-                parameters.append(jnp.asarray([weight / largest for weight in node.weights]))
+                literals.append([weight / largest for weight in node.weights])
             else:
                 weight_index = None
             stateful = function.initial_state is not None
             if function.initial_state is not None:
-                slots[slot] = function.initial_state(node_type.type)
+                slots[slot] = partial(function.initial_state, node_type.type)
             resets = stateful and reset_on_epoch and function.info.reset == StateReset.EPOCH
-            initial = slots.get(slot)
 
             def evaluate(inputs, values, state):
                 source = inputs.run_key if node_type.level == Level.RUN else inputs.trial_key
@@ -284,7 +303,7 @@ def compile_expression(
                 if resets:
                     previous = jax.tree.map(
                         lambda start, old: jnp.where(inputs.epoch_entry, start, old),
-                        initial,
+                        compiled.initial_state.slots[slot],
                         previous,
                     )
                 positional = tuple(argument(inputs, values, state) for argument in args)
@@ -365,4 +384,6 @@ def compile_expression(
     def observe(inputs: Inputs, state: State, paths: tuple[NodePath, ...]) -> tuple[Evaluation, ...]:
         return tuple(point_evaluators[path](inputs, state.values, dict(state.slots)) for path in paths)
 
-    return Compiled(checked, tuple(parameters), State({}, slots), run, trial, step, observe)
+    # Epoch resets read the initial state of this result, so the name is bound for them.
+    compiled = Compiled(checked, tuple(literals), slots, run, trial, step, observe)
+    return compiled
