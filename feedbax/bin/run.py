@@ -32,6 +32,7 @@ def _enter_project_environment(root: Path, args: argparse.Namespace, output: Com
     """
     import shutil
 
+    from feedbax.host.python import python_argv
     from feedbax.host.source import host_source
     from feedbax.project_environment import (
         ENVIRONMENT_VARIABLE, EnvironmentFailure, StudioRuntime, environment_root, project_environment,
@@ -53,7 +54,7 @@ def _enter_project_environment(root: Path, args: argparse.Namespace, output: Com
     ]
     interpreter = str(environment.interpreter)
     os.execve(
-        interpreter, [interpreter, "-B", "-m", "feedbax.cli", *argv],
+        interpreter, python_argv(interpreter, "-m", "feedbax.cli", *argv),
         os.environ | {ENVIRONMENT_VARIABLE: str(environment.root)},
     )
 

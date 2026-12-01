@@ -119,7 +119,6 @@ class Backends:
         self._paths = paths
         self._uv = str(release.resource("uv"))
         self._frontend = release.resource("studio")
-        self._pycache = str(paths.cache / "pycache")
         self._host = HostClient(paths.host, interpreter=release.resource("python"))
         self._source = host_source()
         self._supervisor = BackendSupervisor[_Backend](on_exit)
@@ -142,7 +141,7 @@ class Backends:
             return None
         with self._supervisor.gate(root):
             environment = project_environment(
-                location.path, uv=self._uv, feedbax=self._source, preparing=preparing, pycache_prefix=self._pycache,
+                location.path, uv=self._uv, feedbax=self._source, preparing=preparing,
             )
             if isinstance(environment, EnvironmentFailure):
                 _LOG.info("%s", environment)
@@ -194,16 +193,13 @@ class Backends:
 
             def spawn() -> subprocess.Popen:
                 fd, private_fd = listener.fileno(), channel.fileno()
-                env = os.environ | {
-                    ENVIRONMENT_VARIABLE: str(environment.root), "PYTHONPYCACHEPREFIX": self._pycache,
-                }
+                env = os.environ | {ENVIRONMENT_VARIABLE: str(environment.root)}
                 env.pop("FEEDBAX_DESKTOP_RELEASE_ROOT", None)
-                env.pop("PYTHONDONTWRITEBYTECODE", None)
                 return subprocess.Popen(
                     python_argv(
                         str(environment.interpreter), "-I",
                         "-m", "feedbax.desktop.serve", "--fd", str(fd), "--owner", str(os.getpid()),
-                        "--desktop-record", str(record_path), "--control-fd", str(private_fd), pycache_prefix=self._pycache,
+                        "--desktop-record", str(record_path), "--control-fd", str(private_fd),
                     ),
                     env=env, cwd=environment.root, pass_fds=(fd, private_fd), process_group=0,
                 )
