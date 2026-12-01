@@ -9,6 +9,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import ShapeDtypeStruct
@@ -1110,7 +1111,7 @@ def _scoped_ports(
     return tuple(results)
 
 
-type _ModelLoweringKey = tuple[ComponentRegistry, str, str | None, frozenset[str]]
+type _ModelLoweringKey = tuple[ComponentRegistry, str, str | None, frozenset[str], bool]
 type _ModelLowering = LoweredModelDocument | tuple[ModelGraphProblem, ...]
 _model_lowerings: ContextVar[dict[_ModelLoweringKey, _ModelLowering] | None] = ContextVar(
     "model_lowerings", default=None,
@@ -1119,7 +1120,7 @@ _model_lowerings: ContextVar[dict[_ModelLoweringKey, _ModelLowering] | None] = C
 
 @contextmanager
 def share_model_lowering() -> Iterator[None]:
-    """Share lowered graphs among rows of one project compile."""
+    """Share lowered graphs among rows of one project compile. A graph states the precision it was lowered at."""
     token = _model_lowerings.set({})
     try:
         yield
@@ -1138,7 +1139,7 @@ def lower_model_document(
         return _lower_model_document(model, components, task, supplied_inputs)
     key = (
         components, model.model_dump_json(round_trip=True), task.model_dump_json() if task is not None else None,
-        supplied_inputs,
+        supplied_inputs, jax.config.jax_enable_x64,
     )
     if (cached := memo.get(key)) is None:
         try:

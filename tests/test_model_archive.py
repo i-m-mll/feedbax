@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from feedbax.analysis.operations import DatasetOutput, OperationDeclaration
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.application.composition import build_application
+from feedbax.compiler.model_document import share_model_lowering
 from feedbax.contracts.artifact_custody import ContentRetentionTarget, ContentRootRecord
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import FieldDescriptor
@@ -99,6 +100,15 @@ def _readout(
     return Dataset.from_arrays({
         "kernel": Variable(np.asarray(model.nodes["readout"].layer.weight), ("output", "hidden")),
     }, schema_id="test.readout.v1")
+
+
+def test_float32_archive_fits_its_model_while_an_x64_project_compiles(float32_delay_archive, tmp_path):
+    model, registry, _, _, raw, _ = float32_delay_archive
+    store = ImmutableArtifactBlobProvider(tmp_path / "loaded")
+    with jax.enable_x64(True), share_model_lowering(), stage_model_archive(
+        raw, model, store, components=registry.components,
+    ) as imported:
+        assert isinstance(imported, ImportedModelSource), imported
 
 
 def test_float32_archive_restores_exactly_in_an_x64_model_operation(float32_delay_archive, tmp_path):
