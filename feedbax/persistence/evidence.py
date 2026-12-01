@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from typing import TYPE_CHECKING
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 from pydantic import TypeAdapter
 
@@ -112,22 +113,70 @@ def _resolve_checkpoint(
     return endpoint, generations, computation
 
 
-def read_execution_evidence(store: ImmutableArtifactBlobProvider, ref: ExecutionEvidenceRef) -> ReceiptEvidence:
+@dataclass(frozen=True)
+class EvidenceSegment:
+    """One execution's decoded evidence, without the executions it continues from."""
+
+    attempt: str
+    provenance: AttemptProvenance
+    objects: tuple[ContentObjectRef, ...]
+    trace: Mapping[str, Any]
+    """The fields of its CodeTrace."""
+
+    @property
+    def prefixes(self) -> tuple[ExecutionEvidenceRef, ...]:
+        return self.trace["prefixes"]
+
+    def evidence(self) -> ReceiptEvidence:
+        return ReceiptEvidence(attempt=self.attempt, provenance=self.provenance, trace=CodeTrace(**self.trace))
+
+
+def read_evidence_segment(
+    store: ImmutableArtifactBlobProvider, ref: ExecutionEvidenceRef,
+) -> EvidenceSegment:
     if isinstance(ref, ContentObjectRef):
-        return _materialize_evidence(store, _stored_evidence(store, ref))
+        return _record_segment(store, ref, _stored_evidence(store, ref))
     endpoint, generations, computation = _resolve_checkpoint(store, ref)
-    sources = {}
+    objects = [ref.evidence]
+    rosters = []
     observations = {}
+    for generation_ref, generation in generations:
+        roster = _read_sources(store, generation.sources)
+        rosters.append(roster)
+        objects.extend((
+            generation_ref, *((generation.sources,) if generation.sources is not None else ()),
+            *(source.content for source in roster),
+        ))
+    sources = {item.path: item for roster in reversed(rosters) for item in roster}
     for _, generation in reversed(generations):
-        sources.update((item.path, item) for item in _read_sources(store, generation.sources))
         observations.update((key, value) for key in _OBSERVED_FIELDS if (value := getattr(generation, key)) is not None)
-    return ReceiptEvidence(attempt=endpoint.attempt, provenance=endpoint.provenance, trace=CodeTrace(
-        sources=tuple(sorted(sources.values(), key=lambda item: (item.path.scope, item.path.path))),
+    if isinstance(endpoint.computation, CheckpointComputation):
+        objects.append(endpoint.computation.programs)
+    return EvidenceSegment(endpoint.attempt, endpoint.provenance, tuple(objects), {
+        "sources": tuple(sorted(sources.values(), key=lambda item: (item.path.scope, item.path.path))),
         **observations,
-        computation=computation,
-        computation_unavailable=endpoint.computation if isinstance(endpoint.computation, ComputationUnavailable) else None,
-        prefixes=endpoint.prefixes,
-    ))
+        "computation": computation,
+        "computation_unavailable": (
+            endpoint.computation if isinstance(endpoint.computation, ComputationUnavailable) else None
+        ),
+        "prefixes": endpoint.prefixes,
+    })
+
+
+def _record_segment(
+    store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, record: StoredReceiptEvidence,
+) -> EvidenceSegment:
+    roster = record.trace.sources
+    sources = _read_sources(store, roster)
+    return EvidenceSegment(
+        record.attempt, record.provenance,
+        (ref, *((roster,) if roster is not None else ()), *(source.content for source in sources)),
+        dict(record.trace) | {"sources": sources},
+    )
+
+
+def read_execution_evidence(store: ImmutableArtifactBlobProvider, ref: ExecutionEvidenceRef) -> ReceiptEvidence:
+    return read_evidence_segment(store, ref).evidence()
 
 
 def execution_evidence_objects(
@@ -155,39 +204,44 @@ def _computation_objects(
                 yield reference
 
 
+def segment_objects(store: ImmutableArtifactBlobProvider, segment: EvidenceSegment) -> Iterator[ContentObjectRef]:
+    """The objects one execution's evidence needs, apart from its prefixes."""
+    yield from segment.objects
+    yield from _computation_objects(store, segment.trace["computation"])
+
+
+def walk_evidence[T](
+    refs: tuple[ExecutionEvidenceRef, ...], read: Callable[[ExecutionEvidenceRef], T],
+    prefixes: Callable[[T], tuple[ExecutionEvidenceRef, ...]],
+) -> Iterator[T]:
+    """Read each distinct execution reachable from ``refs`` once."""
+    pending = list(refs)
+    visited = set()
+    while pending:
+        ref = pending.pop()
+        identity = execution_evidence_identity(ref)
+        if identity in visited:
+            continue
+        visited.add(identity)
+        item = read(ref)
+        yield item
+        pending.extend(prefixes(item))
+
+
 def _prefix_objects(
     store: ImmutableArtifactBlobProvider, prefixes: tuple[ExecutionEvidenceRef, ...],
     *, record: StoredReceiptEvidence | None = None,
 ) -> Iterator[ContentObjectRef]:
-    pending = list(prefixes)
-    seen_prefixes = set()
-    while pending:
-        ref = pending.pop()
-        identity = execution_evidence_identity(ref)
-        if identity in seen_prefixes:
-            continue
-        seen_prefixes.add(identity)
-        if isinstance(ref, CheckpointEvidenceRoot):
-            yield ref.evidence
-            endpoint, generations, computation = _resolve_checkpoint(store, ref)
-            for generation_ref, generation in generations:
-                yield generation_ref
-                if generation.sources is not None:
-                    yield generation.sources
-                    yield from (source.content for source in _read_sources(store, generation.sources))
-            if isinstance(endpoint.computation, CheckpointComputation):
-                yield endpoint.computation.programs
-            yield from _computation_objects(store, computation)
-            pending.extend(endpoint.prefixes)
-        else:
-            yield ref
-            segment = (record if record is not None else _stored_evidence(store, ref)).trace
-            record = None
-            if segment.sources is not None:
-                yield segment.sources
-                yield from (source.content for source in _read_sources(store, segment.sources))
-            yield from _computation_objects(store, segment.computation)
-            pending.extend(segment.prefixes)
+    def read(ref: ExecutionEvidenceRef) -> EvidenceSegment:
+        nonlocal record
+        if record is None:
+            return read_evidence_segment(store, ref)
+        assert isinstance(ref, ContentObjectRef)
+        held, record = record, None
+        return _record_segment(store, ref, held)
+
+    for segment in walk_evidence(prefixes, read, lambda segment: segment.prefixes):
+        yield from segment_objects(store, segment)
 
 
 def _staged_ref(attempt: str) -> str:

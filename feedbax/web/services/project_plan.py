@@ -26,7 +26,7 @@ from feedbax.contracts._request_codec import same_typed_value
 from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetDescriptor
 from feedbax.contracts.effective_success import (
-    Success, read_effective_request, read_success_request, success_content_ref,
+    Success, read_effective_request, success_content_ref,
 )
 from feedbax.contracts.expression_values import Expression
 from feedbax.contracts.execution_target import LOCAL_TARGET_ID, SessionTarget, TargetId
@@ -127,6 +127,7 @@ from feedbax.contracts.trial_clock import StudioSavedFigureMeanRequest
 from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.dataset import Dataset
 from feedbax.persistence.dataset import open_stored_dataset
+from feedbax.host import HostError
 from feedbax.host.plan_history import PlanRowRef, PlanSuccess, plan_run_key, settled_results
 from feedbax.host.job_completion import read_stored_training_binding
 from feedbax.host.light_jobs import dataset_member
@@ -134,6 +135,8 @@ from feedbax.jobs import (
     EVALUATION_SUBJECT_REQUIRED,
     JobConflict,
     JobNotFound,
+    StoreReads,
+    host_absent,
     JobService,
     PlanRunAdmission,
     PlanJobAttempt,
@@ -148,7 +151,7 @@ from feedbax.project_folder import SavedProjectPlans
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.store_damage import inspect_without_recording
-from feedbax.persistence.train_metrics import read_final_train_metrics
+from feedbax.result_accounts import ResultView
 from feedbax.persistence.canonical_evaluate import (
     EvaluationResult, decode_evaluation_request, decode_rollout_request, read_evaluation_objective,
 )
@@ -293,7 +296,7 @@ class ProjectPlanRead:
     @classmethod
     def without_history(cls, settled: SettledProjectPlan) -> ProjectPlanRead:
         jobs = PlanJobAttempts(0, {}, host_answered=False)
-        return cls(settled, jobs, {}, _train_history(settled, jobs), {}, (), {})
+        return cls(settled, jobs, {}, _train_history(settled, jobs, ResultView(settled.store_path)), {}, (), {})
 
     def response(
         self, *, include_window_map: bool, variants: tuple[str, ...] | None = None,
@@ -932,17 +935,16 @@ def _analysis_status(
     return PlanStatusRow(key, label, JobStatus.SUCCEEDED, None, element_action=action)
 
 
-def _receipt_elements(view: ProjectPlanRead, receipt: Success) -> Iterator[PlannedElement]:
-    """The planned elements whose current or previous result is ``receipt``'s attempt."""
-    return (
-        element for key, element in view.settled.plan.elements.items()
-        if (history := view.light.get(key)) is not None
-        and any(result is not None and result.job_id == receipt.attempt for result in (history.result, history.previous))
-    )
+@dataclass(frozen=True)
+class _SavedLightReceipt:
+    plan: ProjectPlan
+    store: ImmutableArtifactBlobProvider
+    receipt: Success
+    elements: tuple[PlannedElement, ...]
+    """The planned elements whose current or previous result this is."""
 
-
-def _saved_view_names(view: ProjectPlanRead, receipt: Success) -> dict[str, FigureTaskNames]:
-    return dataset_view_names(view.settled.plan.row, _receipt_elements(view, receipt))
+    def view_names(self) -> dict[str, FigureTaskNames]:
+        return dataset_view_names(self.plan.row, self.elements)
 
 
 def _source_trial_names(plan: ProjectPlan, key: RunKey | ElementKey | None) -> dict[str, tuple[str, ...]]:
@@ -958,11 +960,9 @@ def _source_trial_names(plan: ProjectPlan, key: RunKey | ElementKey | None) -> d
 
 
 def _labelled_operation_descriptor(
-    view: ProjectPlanRead, receipt: Success, descriptor: DatasetDescriptor,
+    plan: ProjectPlan, elements: Sequence[PlannedElement], descriptor: DatasetDescriptor,
 ) -> DatasetDescriptor:
     """The descriptor with each coordinate value the Plan names read as its name, and trials as their labels."""
-    plan = view.settled.plan
-    elements = tuple(_receipt_elements(view, receipt))
     names: dict[str, dict[str, str]] = {}
     for element in elements:
         for axis, values in element.names.items():
@@ -1006,10 +1006,12 @@ class ProjectPlanService:
         settled = self.folders.read_plan(project_id, revision=revision, source_runs=source_runs)
         remote = self._remote_attempts(settled) if self._remote_attempts is not None else ()
         openings = self._remote_openings(settled) if self._remote_openings is not None else None
+        reads = self.jobs.open_store(settled.store_path, settled.project_root)
         view = read_settled_project_plan(
-            settled, self.jobs, stopped_checkpoint_jobs=stopped_checkpoint_jobs, remote_attempts=remote, openings=openings,
+            settled, self.jobs, stopped_checkpoint_jobs=stopped_checkpoint_jobs,
+            remote_attempts=remote, openings=openings, reads=reads,
         )
-        if maintain_validity and self.jobs.maintain_plan_validity(self.folders, settled, view.jobs):
+        if maintain_validity and self.jobs.maintain_plan_validity(self.folders, settled, view.jobs, reads):
             view = read_settled_project_plan(
                 settled, self.jobs, stopped_checkpoint_jobs=stopped_checkpoint_jobs,
                 remote_attempts=remote, openings=openings,
@@ -1020,29 +1022,75 @@ class ProjectPlanService:
         evaluation_tasks = self.jobs.registries.python_tasks
         return view.response(include_window_map=include_window_map, evaluation_tasks=evaluation_tasks)
 
-    def _saved_light_receipt(
-        self, project: str, revision: str, job_id: str, role: str,
-    ) -> tuple[ProjectPlanRead, ImmutableArtifactBlobProvider, Success]:
-        view = self.read(project, revision=revision)
-        visible = next((result for history in view.light.values() for result in (history.result, history.previous)
-                        if result is not None and result.job_id == job_id and role in result.products), None)
-        if visible is None:
+    def _saved_light_receipt(self, project: str, revision: str, job_id: str, role: str) -> _SavedLightReceipt:
+        """Read a result the saved Plan shows, without reading the Plan's other results."""
+        settled = self.folders.read_plan(project, revision=revision)
+        view = ResultView(settled.store_path)
+        ref = view.attempt_ref(job_id)
+        if ref is None:
             raise JobNotFound(job_id)
-        store = ImmutableArtifactBlobProvider(view.settled.store_path)
-        success = SuccessView(store)
-        ref = success.attempt_ref(job_id)
-        if ref is None or ref.sha256 != visible.receipt.manifest_sha256:
-            raise JobConflict("The saved result receipt could not be authenticated.")
         try:
-            return view, store, success.read_receipt(ref)
+            receipt = view.read_receipt(ref)
         except (OSError, TypeError, ValueError, KeyError) as error:
             raise JobConflict("The saved result receipt could not be authenticated.") from error
+        if role not in _light_products(receipt):
+            raise JobNotFound(job_id)
+        request = receipt.request.id
+        nodes = [node for node in settled.plan.light_requests.values() if node.request_id == request]
+        if nodes and view.authored_ref(request) == ref:
+            try:
+                account = view.account(request, ref)
+            except (ValueError, KeyError) as error:
+                raise JobNotFound(job_id) from error
+            if isinstance(account, str):
+                raise JobNotFound(job_id)
+        else:
+            nodes = self._nodes_showing(settled, receipt, view)
+            if not nodes:
+                raise JobNotFound(job_id)
+        return _SavedLightReceipt(
+            settled.plan, view.store, receipt, tuple(node for node in nodes if isinstance(node, PlannedElement)),
+        )
+
+    def _nodes_showing(
+        self, settled: SettledProjectPlan, receipt: Success, view: ResultView,
+    ) -> list[PlannedRun | PlannedElement]:
+        """The planned requests whose current or previous result is this earlier attempt."""
+        job_id = receipt.attempt
+        nodes = {plan_attempt_key(key): node for key, node in settled.plan.light_requests.items()}
+        try:
+            snapshot = self.jobs.host.jobs_snapshot(
+                project=settled.project_id, job_id=job_id, start_host=False,
+                attempt_addresses=(str(settled.store_path), list(nodes)),
+            )
+        except HostError as error:
+            if not host_absent(error):
+                raise
+            return []
+        shown = {
+            *snapshot.get("attempt_addresses", {}).get(job_id, ()),
+            *(job["data"].get("run_key") for job in snapshot["jobs"]),
+            *(address for address, node in nodes.items() if node.request_id == receipt.request.id),
+        }
+        nodes = {address: node for address, node in nodes.items() if address in shown}
+        if not nodes:
+            return []
+        attempts = self.jobs.read_plan_attempts(
+            project=settled.project_id, store=settled.store_path, addresses=nodes,
+            requests={node.request_id for node in nodes.values()}, reads=StoreReads(view, None),
+        )
+        return [
+            node for node in nodes.values()
+            if (history := _light_history(settled, attempts, node, view))
+            and any(result is not None and result.job_id == job_id for result in (history.result, history.previous))
+        ]
 
     def light_product(
         self, project: str, revision: str, job_id: str, role: str, member: str,
     ) -> SavedLightProduct:
         """Read a product of a current or previous result visible on the saved Plan."""
-        view, store, receipt = self._saved_light_receipt(project, revision, job_id, role)
+        saved = self._saved_light_receipt(project, revision, job_id, role)
+        store, receipt = saved.store, saved.receipt
         try:
             product, = receipt.products[role]
             content = success_content_ref(product.content)
@@ -1065,7 +1113,7 @@ class ProjectPlanService:
             if not isinstance(request.spec, RenderRequestSpec):
                 raise ValueError("Expected a saved view request.")
             document = request.spec.document
-            names = _saved_view_names(view, receipt)
+            names = saved.view_names()
             if role == TABLE_ROLE and isinstance(document, TableDocument):
                 from feedbax.analysis.table_document import project_table
 
@@ -1089,13 +1137,16 @@ class ProjectPlanService:
     def _operation_dataset(
         self, project: str, revision: str, job_id: str, role: str,
     ) -> Iterator[tuple[Dataset, DatasetDescriptor]]:
-        view, store, receipt = self._saved_light_receipt(project, revision, job_id, role)
+        saved = self._saved_light_receipt(project, revision, job_id, role)
+        store, receipt = saved.store, saved.receipt
         if not receipt.request.id.startswith(("analyze:", "synthesize:")):
             raise JobNotFound(job_id)
         try:
             product, = receipt.products[role]
             with open_stored_dataset(store, dataset_member(product)) as dataset:
-                yield dataset, _labelled_operation_descriptor(view, receipt, dataset.descriptor)
+                yield dataset, _labelled_operation_descriptor(
+                    saved.plan, saved.elements, dataset.descriptor,
+                )
         except (OSError, TypeError, ValueError, KeyError) as error:
             raise JobConflict("The saved operation product could not be authenticated.") from error
 
@@ -1125,11 +1176,12 @@ class ProjectPlanService:
     def figure_mean(self, project: str, body: StudioSavedFigureMeanRequest) -> SavedLightProduct:
         from feedbax.host.light_worker import render_saved_figure
 
-        view, store, receipt = self._saved_light_receipt(project, body.revision, body.job_id, PLOTLY_FIGURE_ROLE)
+        saved = self._saved_light_receipt(project, body.revision, body.job_id, PLOTLY_FIGURE_ROLE)
+        store, receipt = saved.store, saved.receipt
         try:
             request = read_effective_request(receipt, store.get_object)
             content = render_saved_figure(
-                store, request, receipt.inputs, mean=body.mean, task_names=_saved_view_names(view, receipt),
+                store, request, receipt.inputs, mean=body.mean, task_names=saved.view_names(),
             )
             return SavedLightProduct(content, "application/json")
         except CannotRun as error:
@@ -1160,11 +1212,12 @@ class ProjectPlanService:
         groups = {tuple(coordinates[id(row)][axis].value_id for axis in best.per) for row in chosen.rows} if best else ()
         members = chosen.rows
         if chosen.conditions:
+            reads = self.jobs.open_store(settled.store_path, settled.project_root)
             attempts = self.jobs.read_plan_attempts(
                 project=settled.project_id, store=settled.store_path, project_root=settled.project_root,
-                requests={row.request_id for row in members if isinstance(row, PlannedRun)},
+                requests={row.request_id for row in members if isinstance(row, PlannedRun)}, reads=reads,
             )
-            check_metric = _final_metric_check(settled, _train_history(settled, attempts))
+            check_metric = _final_metric_check(settled, _train_history(settled, attempts, reads.view), reads.view)
             members = _settled_metric_members(members, lambda row: (
                 check_metric(row.key, row.request_id, bind_metric_conditions(
                     body.rule, chosen.conditions, coordinates[id(row)],
@@ -1408,15 +1461,18 @@ class ProjectPlanService:
 
 
 def _final_metric_check(
-    settled: SettledProjectPlan, history: Mapping[RunKey, TrainRowHistory],
+    settled: SettledProjectPlan, history: Mapping[RunKey, TrainRowHistory], view: ResultView | None = None,
 ) -> Callable[[RunKey, RequestId, tuple[Expression, ...]], bool | None]:
     @cache
+    def open_view() -> ResultView:
+        return view or ResultView(settled.store_path)
+
+    @cache
     def read_metrics(job_id: str, request: RequestId) -> Callable[[str], float]:
-        view = SuccessView(ImmutableArtifactBlobProvider(settled.store_path))
-        evidence = view.attempt_ref(job_id)
+        evidence = open_view().attempt_ref(job_id)
         if evidence is None:
             raise ValueError("The Train result has no accepted Store receipt.")
-        return read_final_train_metrics(view.store, view.read_receipt(evidence), request)
+        return open_view().final_train_metrics(evidence, request)
 
     def check(key: RunKey, request: RequestId, conditions: tuple[Expression, ...]) -> bool | None:
         producer = history.get(key)
@@ -1445,9 +1501,11 @@ def _settled_metric_members[T](members: tuple[T, ...], check: Callable[[T], bool
 def read_settled_project_plan(
     settled: SettledProjectPlan, reader: PlanJobReader, *, stopped_checkpoint_jobs: Sequence[str] = (),
     remote_attempts: Sequence[StudioActivityJob] = (),
-    openings: Mapping[RunKey, ApprovedRowStatus] | None = None,
+    openings: Mapping[RunKey, ApprovedRowStatus] | None = None, reads: StoreReads | None = None,
 ) -> ProjectPlanRead:
     """Join one saved Plan to the verified Host evidence used by Studio."""
+    reads = reads or reader.open_store(settled.store_path, settled.project_root)
+    view = reads.view
     light = settled.plan.light_requests
     runs = settled.plan.runs
     requests = {run.request_id for run in runs} | {node.request_id for node in light.values()}
@@ -1455,7 +1513,7 @@ def read_settled_project_plan(
         project=settled.project_id, store=settled.store_path, requests=requests,
         stopped_checkpoint_jobs=stopped_checkpoint_jobs,
         addresses={plan_attempt_key(run.key) for run in runs} | {plan_attempt_key(key) for key in light},
-        project_root=settled.project_root,
+        project_root=settled.project_root, reads=reads,
     )
     if remote_attempts:
         by_request = dict(jobs.by_request)
@@ -1471,14 +1529,14 @@ def read_settled_project_plan(
                 target=observed.target,
             ))
         jobs = replace(jobs, by_request=MappingProxyType(by_request))
-    history = dict(_train_history(settled, jobs))
+    history = dict(_train_history(settled, jobs, view))
     conditional = {
         run.key: binding for run in runs for binding in run.inputs.values()
         if isinstance(binding.member.reference, ConditionalProduct)
     }
     decisions: dict[RunKey, tuple[JobStatus, str]] = {}
     if conditional:
-        check_metric = _final_metric_check(settled, history)
+        check_metric = _final_metric_check(settled, history, view)
         for key, binding in conditional.items():
             try:
                 reference = binding.member.reference
@@ -1497,7 +1555,7 @@ def read_settled_project_plan(
     evaluation_problems = []
     for run in runs:
         if run.kind == "evaluate":
-            row, problem = _evaluation_row(settled, run, jobs, reader, history)
+            row, problem = _evaluation_row(settled, run, jobs, reader, history, view)
             if (decision := decisions.get(run.key)) is not None:
                 status, reason = decision
                 row = row.model_copy(update={"status": status, "reason": reason, "can_run": False})
@@ -1508,6 +1566,8 @@ def read_settled_project_plan(
             evaluations[run.key] = row
             if problem is not None:
                 evaluation_problems.append(problem)
+    light_histories = _light_histories(settled, jobs, history, evaluations, view)
+    view.finish_project_read()
     return ProjectPlanRead(
         settled,
         jobs,
@@ -1519,7 +1579,7 @@ def read_settled_project_plan(
         MappingProxyType(history),
         MappingProxyType(evaluations),
         tuple(evaluation_problems),
-        _light_histories(settled, jobs, history, evaluations),
+        light_histories,
         openings or {},
     )
 
@@ -1557,6 +1617,7 @@ def _dependency_status(
 def _light_histories(
     settled: SettledProjectPlan, jobs: PlanJobAttempts,
     trains: Mapping[RunKey, TrainRowHistory], evaluations: Mapping[RunKey, StudioSavedEvaluationRow],
+    view: ResultView,
 ) -> Mapping[RunKey | ElementKey, LightHistory]:
     nodes = settled.plan.light_requests
     histories: dict[RunKey | ElementKey, LightHistory] = {}
@@ -1565,7 +1626,7 @@ def _light_histories(
         if key in histories:
             return histories[key]
         node = nodes[key]
-        row = _light_history(settled, jobs, node)
+        row = _light_history(settled, jobs, node, view)
         if row.status in {JobStatus.NOT_RUN, JobStatus.STALE, JobStatus.QUEUED}:
             inputs: dict[RunKey | ElementKey, JobStatus] = {}
             for bindings in planned_input_groups(node).values():
@@ -1588,7 +1649,7 @@ def _light_histories(
 
 
 def _light_history(
-    settled: SettledProjectPlan, jobs: PlanJobAttempts, node: PlannedRun | PlannedElement,
+    settled: SettledProjectPlan, jobs: PlanJobAttempts, node: PlannedRun | PlannedElement, view: ResultView,
 ) -> LightHistory:
     key = node.key
     plan = settled.plan
@@ -1604,9 +1665,7 @@ def _light_history(
     changed = None
     if prior is not None and not attempts:
         assert prior.light_success is not None
-        store = ImmutableArtifactBlobProvider(settled.store_path)
-        request = prior.light_success.request
-        old = SuccessView(store).read_request(request)
+        old = view.read_request(prior.light_success.request)
         new = decode_request(plan.requests[node.request_id], plan.documents.__getitem__)
         path, parts = authored_request_change(key, old, new)
         changed = StudioDefinitionChange(path=path, place=definition_place(
@@ -1646,24 +1705,28 @@ def _operation_value(value: bool | int | float | complex) -> JsonValue:
     return value
 
 
+def _light_products(success: Success) -> dict[str, str | None]:
+    """The roles of a result that Studio reads, each with its entry file unless it is a dataset."""
+    if success.request.id.startswith(("analyze:", "synthesize:")):
+        return {
+            role: None for role, members in success.products.items()
+            if len(members) == 1 and members[0].content.media_type == DATASET_MEDIA_TYPE
+        }
+    entries = {PLOTLY_FIGURE_ROLE: "figure.json", TABLE_ROLE: "table.json", "report": REPORT_HTML_NAME}
+    return {role: entry for role, entry in entries.items() if role in success.products}
+
+
 def _light_result(settled: SettledProjectPlan, attempt: PlanJobAttempt | None) -> StudioSavedLightResult | None:
     if attempt is None or attempt.light_success is None or attempt.successful_receipt is None:
         return None
     success = attempt.light_success
     project = f"/api/projects/{quote(settled.project_id, safe='')}"
     attempt_path = f"{settled.revision}/{attempt.job_id}"
-    if success.request.id.startswith(("analyze:", "synthesize:")):
-        products = {
-            role: f"{project}/operation-products/{attempt_path}/{quote(role, safe='')}"
-            for role, members in success.products.items()
-            if len(members) == 1 and members[0].content.media_type == DATASET_MEDIA_TYPE
-        }
-    else:
-        products = {
-            role: f"{project}/light-results/{attempt_path}/{role}/{entry}"
-            for role, entry in ((PLOTLY_FIGURE_ROLE, "figure.json"), (TABLE_ROLE, "table.json"), ("report", REPORT_HTML_NAME))
-            if role in success.products
-        }
+    products = {
+        role: f"{project}/operation-products/{attempt_path}/{quote(role, safe='')}" if entry is None
+        else f"{project}/light-results/{attempt_path}/{role}/{entry}"
+        for role, entry in _light_products(success).items()
+    }
     return StudioSavedLightResult(
         job_id=attempt.job_id, request_id=success.request.id, revision=attempt.revision, receipt=attempt.successful_receipt,
         products=products, validity=attempt.validity, provenance=attempt.provenance,
@@ -1682,7 +1745,7 @@ def _named_trials(ids: Sequence[str], names: TrialNameParts) -> list[StudioTrial
 
 def _evaluation_row(
     settled: SettledProjectPlan, run: PlannedRun, jobs: PlanJobAttempts, reader: PlanJobReader,
-    history: Mapping[RunKey, TrainRowHistory],
+    history: Mapping[RunKey, TrainRowHistory], view: ResultView,
 ) -> tuple[StudioSavedEvaluationRow, StudioProjectWindowMapProblem | None]:
     key = StudioSavedTrainKey.model_validate(run.key, from_attributes=True)
     series = None
@@ -1705,7 +1768,7 @@ def _evaluation_row(
     if is_synthesized_model_product(reference):
         for source in sources:
             if (producer := settled.plan.light_requests.get(source)) is not None:
-                inputs[source] = _light_history(settled, jobs, producer).status
+                inputs[source] = _light_history(settled, jobs, producer, view).status
     dependency = _dependency_state(settled.plan, inputs)
     trials = run.evaluation_trials
     problem = None
@@ -1834,9 +1897,9 @@ def _planned_bound(bound: StudioBoundBestSubject | None, planned: PlannedInput |
 
 
 def _train_history(
-    settled: SettledProjectPlan, jobs: PlanJobAttempts
+    settled: SettledProjectPlan, jobs: PlanJobAttempts, view: ResultView,
 ) -> Mapping[RunKey, TrainRowHistory]:
-    ref_rows = _history_rows(settled, jobs)
+    ref_rows = _history_rows(jobs, view)
     successful = {
         request: tuple(
             attempt for attempt in attempts
@@ -1885,7 +1948,7 @@ def _train_history(
             key = (older.job_id, run.request_id)
             if key not in changes:
                 changes[key] = _definition_change(
-                    settled, run, older, by_attempt[older.request_id, older.job_id]
+                    settled, run, older, by_attempt[older.request_id, older.job_id], view,
                 )
             change = changes[key]
         status, reason = saved_request_status(
@@ -1896,13 +1959,12 @@ def _train_history(
     return MappingProxyType(history)
 
 
-def _history_rows(settled: SettledProjectPlan, jobs: PlanJobAttempts) -> Mapping[str, PlanRowRef]:
+def _history_rows(jobs: PlanJobAttempts, view: ResultView) -> Mapping[str, PlanRowRef]:
     ref = jobs.plan_ref
     if ref is None:
         return {}
     try:
-        store = ImmutableArtifactBlobProvider(settled.store_path)
-        plan = json.loads(store.get_object(ContentObjectRef.model_validate(ref["plan"])))
+        plan = json.loads(view.read_source(ContentObjectRef.model_validate(ref["plan"])))
         rows = ref["rows"]
         if plan["requests"] != {key: row["request_id"] for key, row in rows.items()}:
             raise ValueError("Authored Train Plan request map differs from its ref")
@@ -1936,19 +1998,18 @@ def _definition_change(
     run: PlannedRun,
     previous: StudioSavedTrainResult,
     attempt: PlanJobAttempt,
+    view: ResultView,
 ) -> StudioSavedTrainChange:
-    root = settled.store_path
     try:
         request = attempt.train_request
         if request is None:
             if attempt.binding_sha256 is None:
                 raise ValueError("Previous Train lacks a binding digest")
-            binding = read_stored_training_binding(root, attempt.job_id, attempt.binding_sha256)
+            binding = read_stored_training_binding(settled.store_path, attempt.job_id, attempt.binding_sha256)
             if binding.request_id != previous.request_id:
                 raise ValueError("Previous Train binding differs from its saved request")
             request = binding.request
-        store = ImmutableArtifactBlobProvider(root)
-        old = read_success_request(request, store.get_object)
+        old = view.read_request(request)
         if old.id != previous.request_id:
             raise ValueError("Previous Train object has a different request ID")
     except (OSError, ValueError, KeyError):
