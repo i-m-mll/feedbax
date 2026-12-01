@@ -15,6 +15,7 @@ from markdown_it import MarkdownIt
 from feedbax.contracts.figure_document import PlotlyFigureProduct
 from feedbax.contracts.report_document import ReportDocument, ReportTable, ReportText
 from feedbax.contracts.request_refs import ContentRef
+from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.table_document import TableContent
 
 
@@ -113,7 +114,7 @@ class ReportRender:
 
 def figure_height(figure: bytes) -> float:
     """The height in pixels at which Plotly draws a saved figure."""
-    height = json.loads(figure).get("layout", {}).get("height")
+    height = strict_json_loads(figure).get("layout", {}).get("height")
     return height if isinstance(height, int | float) else _DEFAULT_FIGURE_HEIGHT
 
 
