@@ -12,7 +12,7 @@ import { CommandContextMenu } from '@/components/pipeline/CommandContextMenu';
 import { useCarryTarget, type CarryKind } from '@/components/ui/carry';
 import { Card, CardHead } from '@/components/ui/Card';
 import { InlineEdit } from '@/components/ui/InlineEdit';
-import { StatusMark } from '@/components/ui/StatusMark';
+import { StatusMark, UnreadStatus } from '@/components/ui/StatusMark';
 import { extendsSelection } from '@/features/pipeline/selection';
 import type { LibraryItem } from '@/features/projectWindow/LibraryList';
 import type { StudioCommand } from '@/features/projectWindow/studioCommands';
@@ -33,7 +33,8 @@ export type CanvasNode = {
   source?: boolean;
   problem?: string;
   /** The element's planned status: a mapped element's is the summary of its requests'. */
-  status?: StudioProjectWindowMapElement['status'];
+  /** Its status in the plan, null while that is unread. */
+  status?: StudioProjectWindowMapElement['status'] | null;
   /** The element's context menu. */
   menu?: () => readonly StudioCommand[];
   /** The name is being edited in place: `commit` takes the new text, `end` leaves the edit. */
@@ -62,7 +63,7 @@ const ElementCard = memo(function ElementCard({ id, data }: NodeProps<Node<Eleme
         onCommit={(name) => { data.naming?.commit(name); }} />
         : <span className="min-w-0 flex-1 whitespace-nowrap font-medium">{data.name}</span>}
       {data.problem ? <StatusMark status="cannot_run" label={data.problem} />
-        : data.status && <StatusMark status={data.status} label={studioRunStatus(data.status)} />}
+        : data.status === null ? <UnreadStatus /> : data.status && <StatusMark status={data.status} label={studioRunStatus(data.status)} />}
       {data.source && <Handle type="source" position={Position.Right} isConnectable={data.connectable} isConnectableEnd={false}
         aria-label={studioAccessibleName('port', data.name)} className="studio-analysis-handle nodrag" />}
     </CardHead>

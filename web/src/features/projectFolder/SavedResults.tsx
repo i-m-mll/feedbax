@@ -1,11 +1,12 @@
 import { useState, type ReactNode } from 'react';
+import { resultsRead, type ShownPlan } from './shownPlan';
 import { StudioRegion, useRegionPending, type StudioRegionState } from '@/components/activity/StudioRegion';
 import { StudioTrainResults, type TrainMetricResult } from '@/components/activity/StudioTrainResults';
 import { studioName, studioReason } from '@/components/activity/studioVocabulary';
 import { Button } from '@/components/ui/Button';
 import { Section } from '@/components/ui/Section';
-import type { ModelOrigin, StudioSavedTrainRuns } from '@/generated/studioContracts';
-import { savedRunId, type SavedTrainRow as SavedRow } from './projectWindowPlan';
+import type { ModelOrigin, StudioSavedTrainRow as SavedRow } from '@/generated/studioContracts';
+import { savedRunId } from './projectWindowPlan';
 import { StudioEvaluationResults } from './StudioEvaluationResults';
 import { ChangeRow } from '@/features/projectWindow/StudioProblems';
 import { StudioName } from '@/help/StudioName';
@@ -31,17 +32,21 @@ function ResultDetail({ name, result }: { name: 'currentResult' | 'previousResul
 
 /**
  * The run the Results show, read from one plan: the focused row of the step, or its only row, with its chosen or
- * latest attempt, the step's evaluations among the targeted runs, and the one of them in focus.
+ * latest attempt, the step's evaluations among the targeted runs, and the one of them in focus. While the results of
+ * the run in focus are unread, `unread` says so and it has no row or evaluation.
  */
-export function focusedResult(source: StudioSavedTrainRuns | undefined, stepId: string | undefined, focusRunId: string | null | undefined,
+export function focusedResult(source: ShownPlan | undefined, stepId: string | undefined, focusRunId: string | null | undefined,
   runIds: ReadonlySet<string>, chosen: { runId: string; jobId: string } | undefined) {
   const rows = source?.rows.filter(({ key }) => key.step === stepId) ?? [];
-  const row = rows.find(({ key }) => savedRunId(key) === focusRunId) ?? (rows.length === 1 ? rows[0] : undefined);
+  const trained = rows.find(({ key }) => savedRunId(key) === focusRunId) ?? (rows.length === 1 ? rows[0] : undefined);
+  const row = trained && resultsRead(trained) ? trained : undefined;
   const selectedAttempt = row && chosen?.runId === savedRunId(row.key)
     ? row.attempts.find(({ job_id }) => job_id === chosen.jobId) : undefined;
   const scene = source?.window_map?.evaluations?.filter(({ key }) => key.step === stepId && runIds.has(savedRunId(key))) ?? [];
-  const evaluation = scene.find(({ key }) => savedRunId(key) === focusRunId) ?? (scene.length === 1 ? scene[0] : undefined);
-  return { row, attempt: selectedAttempt ?? row?.attempts.at(-1), scene, evaluation };
+  const evaluated = scene.find(({ key }) => savedRunId(key) === focusRunId) ?? (scene.length === 1 ? scene[0] : undefined);
+  const evaluation = evaluated && resultsRead(evaluated) ? evaluated : undefined;
+  const unread = !!trained && !row || !!evaluated && !evaluation;
+  return { row, attempt: selectedAttempt ?? row?.attempts.at(-1), scene, evaluation, unread };
 }
 
 function TrainResults({ row, attempt, ...plot }: Omit<Parameters<typeof StudioTrainResults>[0], 'selection'> & {
@@ -88,7 +93,7 @@ function ModelOriginHeader({ origin, stepLabel, onShowStep }: {
  */
 export function SavedResults({ shown, current, failure, result, project, stopped, onReplay, stepLabel, onShowStep }: {
   /** The plan on screen, which is of an earlier revision while the shown revision's plan is read. */
-  shown: StudioSavedTrainRuns | undefined;
+  shown: ShownPlan | undefined;
   /** Whether `shown` is the plan of the shown revision. */
   current: boolean;
   failure?: StudioRegionState;
@@ -102,7 +107,7 @@ export function SavedResults({ shown, current, failure, result, project, stopped
 }) {
   const region = useRegionPending(!!shown && !current);
   if (failure) return <StudioRegion state={failure} />;
-  if (!shown) return <StudioRegion state={{ kind: 'loading' }} />;
+  if (!shown || result.unread) return <StudioRegion state={{ kind: 'loading' }} />;
   const { row, attempt, evaluation } = result;
   const origin = evaluation?.result?.origin;
   const header = origin && <ModelOriginHeader origin={origin} stepLabel={stepLabel} onShowStep={onShowStep} />;
@@ -115,7 +120,7 @@ export function SavedResults({ shown, current, failure, result, project, stopped
   return <div {...region}>
     {stopped}
     <TrainResults key={savedRunId(row.key)} project={project} revision={shown.revision}
-      evaluations={shown.window_map?.evaluations ?? []} mapRows={shown.window_map?.rows ?? []}
-      rows={shown.rows} row={row} attempt={attempt} stepName={stepLabel} />
+      evaluations={shown.window_map?.evaluations?.filter(resultsRead) ?? []} mapRows={shown.window_map?.rows.filter(resultsRead) ?? []}
+      rows={shown.rows.filter(resultsRead)} row={row} attempt={attempt} stepName={stepLabel} />
   </div>;
 }

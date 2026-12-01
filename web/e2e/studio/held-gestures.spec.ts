@@ -1,5 +1,6 @@
 import { expect, test } from './fixtures/studio';
 import type { StudioProjectSnapshot } from '../../src/generated/studioContracts';
+import { isPlan } from './fixtures/heldRequest';
 import { mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
 import type { Page } from '@playwright/test';
 import { stepKeys } from './fixtures/stored';
@@ -143,7 +144,7 @@ test('New Step chosen in the palette while the plan of an edit loads opens once 
   await mapStep(page, 'train').click();
   await expect(page.getByRole('table', { name: 'Runs', exact: true }).getByText('Not run', { exact: true }).first()).toBeVisible();
   // The plan of the duplicate's revision does not arrive until released.
-  const release = await holdRequests(page, (url, method) => url.pathname === `${projectPath}/train-runs` && method !== 'POST');
+  const release = await holdRequests(page, (url, method) => isPlan(projectPath)(url.pathname) && method !== 'POST');
   const saved = page.waitForResponse((response) => new URL(response.url()).pathname === `${projectPath}/members/command`);
   await page.getByRole('button', { name: 'Command Palette', exact: true }).click();
   await page.getByRole('dialog', { name: 'Command Palette' }).getByRole('option', { name: /^Duplicate Step Train\b/ }).click();

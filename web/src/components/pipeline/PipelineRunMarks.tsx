@@ -2,7 +2,7 @@ import clsx from 'clsx';
 import { Check } from 'lucide-react';
 import { memo, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
 import { appTip } from '@window-shell/browser/tooltip';
-import { StatusMark, statusCounted, statusTone, uncountedRun } from '@/components/ui/StatusMark';
+import { StatusMark, statusCounted, statusTone, UnreadStatus, uncountedRun, unreadFill } from '@/components/ui/StatusMark';
 import {
   studioAccessibleName,
   studioCountOf,
@@ -178,7 +178,8 @@ function MapAxisLabel({
 interface MarkPresentation {
   mark: RunMark;
   label: string;
-  statuses: readonly [StudioResultState, number][];
+  /** How many of its runs are in each state, undefined being those whose results are unread. */
+  statuses: readonly [StudioResultState | undefined, number][];
 }
 
 /** Toggles runs among those picked for a rule, in place of selecting them. */
@@ -232,8 +233,8 @@ function MarkButton({
     relatedCount && mark.kind === 'group' ? studioCountOf(relatedCount, runs.length) : '',
   ].filter(Boolean).join(' · ');
   const status = mark.kind === 'run'
-    ? studioRunStatus(mark.run.state)
-    : statuses.map(([state, count]) => `${count} ${studioRunStatus(state)}`).join(' · ');
+    ? mark.run.state && studioRunStatus(mark.run.state)
+    : statuses.flatMap(([state, count]) => state ? `${count} ${studioRunStatus(state)}` : []).join(' · ');
   const share = selectedCount && mark.kind === 'group'
     ? studioCountOf(selectedCount, runs.length)
     : null;
@@ -271,10 +272,11 @@ function MarkButton({
       style={{ width: size.mark, height: size.mark }}
       {...choose}
     >
-      {shaped ? <StatusMark status={statuses[0][0]} /> : (
+      {shaped ? statuses[0][0] ? <StatusMark status={statuses[0][0]} /> : <UnreadStatus /> : (
         <span aria-hidden="true" className={clsx('flex size-full overflow-hidden', markRadius[size.id])}>
           {statuses.map(([state, count]) => (
-            <span key={state} className={clsx('h-full min-w-0 basis-0 bg-current', statusTone(state))} style={{ flexGrow: count }} />
+            <span key={state ?? ''} data-status-unread={state ? undefined : ''}
+              className={clsx('h-full min-w-0 basis-0', state ? ['bg-current', statusTone(state)] : unreadFill)} style={{ flexGrow: count }} />
           ))}
         </span>
       )}
@@ -369,7 +371,7 @@ export const PipelineRunMarks = memo(function PipelineRunMarks({
       if (mark.kind === 'run') return { mark, label: mark.run.label, statuses: [[mark.run.state, 1]] };
       const scope = (mark.terms ?? []).map(({ sweepId, valueIds }) =>
         valueIds.map((id) => valuesBySweep.get(sweepId)?.get(id) ?? id).join(', '));
-      const counts = new Map<StudioResultState, number>();
+      const counts = new Map<StudioResultState | undefined, number>();
       for (const run of mark.runs) counts.set(run.state, (counts.get(run.state) ?? 0) + 1);
       return { mark, label: [...scope, `${mark.runs.length} ${studioName('runs')}`].join(' · '), statuses: [...counts] };
     };

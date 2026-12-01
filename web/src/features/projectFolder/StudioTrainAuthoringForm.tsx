@@ -42,8 +42,13 @@ interface Props {
   readonly stepId: string;
   readonly selection?: PipelineSelection;
   readonly run?: StudioSavedTrainKey;
-  /** The plan of the saved revision is still loading, so `run` is not yet known and the fields wait for it. */
+  /**
+   * The plan of the saved revision is still to be read. With a `run` of the plan before it, the fields wait for it;
+   * with none, they are the step's as its author wrote them.
+   */
   readonly runPending?: boolean;
+  /** Gives the run an edit of the whole of a step is made for, once the saved revision's plan is drawn. */
+  readonly plannedRun?: (step: string) => Promise<StudioSavedTrainKey | undefined>;
   readonly fieldRows?: readonly string[];
   /** The selected sweep values, when the selection is values: the rows are then stored by them where they are exactly their runs. */
   readonly fieldAxes?: Readonly<Record<string, readonly string[]>>;
@@ -168,20 +173,33 @@ export function jsonPointerPath(id: string) {
   return id.split('/').slice(1).map((part) => part.replace(/~1/g, '/').replace(/~0/g, '~')).join('.');
 }
 
+/** The editors offered for an authored step, read before a plan says them. */
+export function useStepEditors(editor: ProjectEditController, stepId: string | undefined) {
+  const { project_id: projectId, revision } = useSyncExternalStore(editor.subscribe, editor.getSnapshot).saved;
+  return useQuery({
+    ...trainAuthoringQuery(editor, projectId, stepId, revision, {}),
+    enabled: stepId !== undefined,
+    select: ({ editors }) => editors ?? [],
+  });
+}
+
+/** Makes an edit with the runs it is for, once they are known. */
+type ForScope = (edit: (scope: RunSelection) => Promise<string | undefined>) => Promise<string | undefined>;
+
 /** The step's numeric fields as the server projects them, and the edit that applies one through the run confirmation. */
 function useTrainFields(
-  editor: ProjectEditController, stepId: string, selection: RunSelection = {}, runPending = false,
+  editor: ProjectEditController, stepId: string, selection: RunSelection, forScope: ForScope, runPending = false,
 ) {
   const { outside } = useSyncExternalStore(editor.subscribe, editor.getSnapshot);
-  const { body, fields } = useTrainFieldsQuery(editor, stepId, selection, runPending);
+  const { fields } = useTrainFieldsQuery(editor, stepId, selection, runPending);
   const confirmRemoval = useRunRemoval();
   const askStore = useAskStore();
   function edit(field: string, change: ProjectedEdit | FieldResetEdit): Promise<string | undefined> {
     const from = document.activeElement;
-    return editor.command(async (saved) => {
+    return forScope((scope) => editor.command(async (saved) => {
       const answer = await sendWithStore(askStore, () => editedElement(from, from), () => editor.flush(),
         (store_choice) => projectTrainFields(
-          saved.project_id, stepId, { ...body, revision: saved.revision, field, edit: change, store_choice }, editor.signal),
+          saved.project_id, stepId, { ...scope, revision: saved.revision, field, edit: change, store_choice }, editor.signal),
         (projected) => projected.store_choices);
       if (!answer) return undefined;
       const { problems = [], files = [], created = [], dependencies = [], removed_values: removedValues } = answer;
@@ -197,7 +215,7 @@ function useTrainFields(
         if (settled.status === 'refused') return shownError(settled.error);
       }
       return undefined;
-    }).catch(shownError);
+    })).catch(shownError);
   }
   return { fields, edit: outside ? undefined : edit };
 }
@@ -278,17 +296,23 @@ function useTrainForm(props: Props) {
   const methodChangeId = useId();
   const [methodReason, setMethodReason] = useState<string>();
   const scope = runSelection(props.run, props.fieldRows, props.fieldAxes, props.chosen, props.step);
+  /** A run of an earlier plan says which values to show, and only the next plan says what it has become. */
+  const waits = !!props.runPending && !!props.run;
+  /** The fields are drawn before the plan that says which run they are read from. */
+  const unplanned = !!props.runPending && !props.run && !!props.plannedRun;
+  /** Makes an edit now, for the runs shown, or before the plan, for the whole step once the plan is drawn. */
+  const forScope: ForScope = (edit) => unplanned ? props.plannedRun!(stepId).then((run) => edit(runSelection(run))) : edit(scope);
   const shows = (id: string) => !props.trainingDocument || inTrainingDocument(id);
   const queries = useQueryClient();
   const definition = useQuery({
     ...trainAuthoringQuery(editor, projectId, stepId, revision, scope),
-    enabled: !props.runPending,
+    enabled: !waits,
     placeholderData: () => newestRead<Awaited<ReturnType<typeof readStudioTrainAuthoring>>>(queries, ['train-authoring', projectId, stepId]),
   });
   const catalog = useAuthoringCatalog();
   const confirmRemoval = useRunRemoval();
   const askStore = useAskStore();
-  const numeric = useTrainFields(editor, stepId, scope, props.runPending);
+  const numeric = useTrainFields(editor, stepId, scope, forScope, waits);
   const active = useRef<AbortController | null>(null);
   const shown = definition.data;
   const refused = [definition.error, numeric.fields.error].find(isRefusal);
@@ -309,8 +333,9 @@ function useTrainForm(props: Props) {
     const lifetime = active.current;
     if (!lifetime) return Promise.resolve(undefined);
     const from = document.activeElement;
-    return editor.command(async (saved) => {
-      if (lifetime.signal.aborted) return undefined;
+    return forScope((scope) => editor.command(async (saved) => {
+      // An edit that waited for the plan is made though its form has closed.
+      if (lifetime.signal.aborted && !unplanned) return undefined;
       const { revision } = saved;
       const recipe = await sendWithStore(askStore, () => editedElement(from, from), () => editor.flush(),
         (store_choice) => readStudioTrainAuthoring(saved.project_id, stepId, { revision, ...scope, ...change, store_choice }, editor.signal),
@@ -329,7 +354,7 @@ function useTrainForm(props: Props) {
       const settled = await stored;
       if (settled.status === 'refused') return shownError(settled.error);
       return undefined;
-    }).catch(shownError);
+    })).catch(shownError);
   }
 
   const projected = numeric.fields.data?.fields ?? [];

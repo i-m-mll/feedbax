@@ -645,14 +645,16 @@ def compile_saved_project(
     training_methods: TrainingMethodRegistry | None = None,
     synthesis_methods: SynthesisMethodRegistry | None = None,
     packages: PackageAvailability | None = None,
+    publish_models: bool = True,
 ) -> SettledProjectPlan:
     """Compile exact authored bytes and reuse them only with matching input authority.
 
-    With ``packages``, each declaration of an unavailable package is reported once for the project.
+    With ``packages``, each declaration of an unavailable package is reported once for the project. Unless
+    ``publish_models``, nothing is written; a later read that reuses the compile publishes its Loaded Models.
     """
     readers = replace(
         readers, terminal_train=terminal_train_reader(store),
-        imported_model=portable_model_reader(text.root, store, components or _builtin_model_registry()),
+        imported_model=portable_model_reader(text.root, store, components or _builtin_model_registry(), publish=publish_models),
     )
     semantic_root = project_semantic_root(text.project)
     source_runs = frozenset(source_runs)
@@ -1189,6 +1191,7 @@ class ProjectFolder:
         self._load_examples = load_examples
         self.plan_memo = lru_cache(maxsize=8)(lambda _project_id: SavedPlanMemo())
         self._texts: OrderedDict[tuple[Path, tuple[TextFileStamp, ...]], TextProject] = OrderedDict()
+        self._names: OrderedDict[str, dict[str, StudioProjectMemberNames]] = OrderedDict()
         self._texts_lock = Lock()
         self._authored_files = _AuthoredFileHistory(_AUTHORED_FILE_CACHE_BYTES)
         self._known_locations: dict[str, ProjectFolderLocation] = {}
@@ -1280,6 +1283,26 @@ class ProjectFolder:
             manifest=text.manifest.model_copy(deep=True),
         )
 
+    def _variant_names(self, text: TextProject) -> dict[str, StudioProjectMemberNames]:
+        """Each variant's member names, which a revision's content decides, so they are kept for recent revisions."""
+        with self._texts_lock:
+            names = self._names.get(text.revision)
+        if names is None:
+            shared = StudioProjectMemberNames.from_project(text.project)
+            names = {
+                key: shared if project is text.project else StudioProjectMemberNames.from_project(project)
+                for key, project in project_variants(
+                    text.project, components=self.components, functions=self.functions,
+                    python_tasks=self.python_tasks, training_methods=self.training_methods,
+                ).items()
+            }
+        with self._texts_lock:
+            self._names[text.revision] = names
+            self._names.move_to_end(text.revision)
+            while len(self._names) > _TEXT_CACHE_SIZE:
+                self._names.popitem(last=False)
+        return dict(names)
+
     def _snapshot(self, location: ProjectFolderLocation, text: TextProject) -> StudioProjectSnapshot:
         data, presentation_revision = _read_presentation(text.root)
         presentation_error = None
@@ -1310,17 +1333,9 @@ class ProjectFolder:
                 except ValidationError:
                     continue  # Plan reports invalid Report content.
                 report_values[name] = StudioReportValues(completeness=report.completeness)
-        names = StudioProjectMemberNames.from_project(text.project)
-        variants = project_variants(
-            text.project, components=self.components, functions=self.functions, python_tasks=self.python_tasks,
-            training_methods=self.training_methods,
-        )
         return StudioProjectSnapshot(
             project_id=location.project_id,
-            variant_names={
-                key: names if project is text.project else StudioProjectMemberNames.from_project(project)
-                for key, project in variants.items()
-            },
+            variant_names=self._variant_names(text),
             composed=composed,
             report_values=report_values,
             problems=problems,
@@ -1447,12 +1462,12 @@ class ProjectFolder:
 
     def read_plan(
         self, project_id: str, *, revision: str | None, source_runs: Iterable[RunKey] = (),
-        declaration: str | None = None,
+        declaration: str | None = None, publish_models: bool = True,
     ) -> SettledProjectPlan:
         """Compile the acknowledged folder snapshot and resolve its Store subjects."""
         location = self._folder(project_id)
         text = self._read_authored_snapshot(location, revision=revision, declaration=declaration)
-        return self._compile(location, text, source_runs)
+        return self._compile(location, text, source_runs, publish_models=publish_models)
 
     def read_authored_snapshot(
         self, project_id: str, *, revision: str | None, declaration: str | None = None,
@@ -1470,7 +1485,8 @@ class ProjectFolder:
         return text
 
     def _compile(
-        self, location: ProjectFolderLocation, text: TextProject, source_runs: Iterable[RunKey] = ()
+        self, location: ProjectFolderLocation, text: TextProject, source_runs: Iterable[RunKey] = (),
+        *, publish_models: bool = True,
     ) -> SettledProjectPlan:
         project_id = location.project_id
         return compile_saved_project(
@@ -1479,6 +1495,7 @@ class ProjectFolder:
             operations=self.operations, components=self.components, functions=self.functions,
             python_tasks=self.python_tasks, figure_templates=self.figure_templates, training_methods=self.training_methods,
             synthesis_methods=self.synthesis_methods, packages=self.packages,
+            publish_models=publish_models,
         )
 
     def _base_readers(self, location: ProjectFolderLocation, text: TextProject) -> BaseReaders:

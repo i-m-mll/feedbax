@@ -1,5 +1,5 @@
 import type { HTMLAttributes } from 'react';
-import { StatusMark } from '@/components/ui/StatusMark';
+import { StatusMark, UnreadStatus } from '@/components/ui/StatusMark';
 import type { StoreTransferProgress, StudioActivityJob } from '@/generated/studioContracts';
 import {
   studioBytes,
@@ -15,11 +15,16 @@ import { StudioName } from '@/help/StudioName';
 
 const integer = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
 
-export function StudioRunStatus({ status, ...props }: { status: StudioResultState } & HTMLAttributes<HTMLSpanElement>) {
+/** The place of a status's word while it is unread; the zero-width space holds its line. */
+export function UnreadStatusWord() {
+  return <span className="inline-flex items-center">{'\u200b'}<UnreadStatus className="h-3 w-14" /></span>;
+}
+
+/** A run's status, or its place while the status is unread. */
+export function StudioRunStatus({ status, ...props }: { status: StudioResultState | undefined } & HTMLAttributes<HTMLSpanElement>) {
   return (
     <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-sm text-shell-muted" {...props}>
-      <StatusMark status={status} />
-      {studioRunStatus(status)}
+      {status ? <><StatusMark status={status} />{studioRunStatus(status)}</> : <><UnreadStatus /><UnreadStatusWord /></>}
     </span>
   );
 }

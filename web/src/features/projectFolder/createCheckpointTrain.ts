@@ -1,8 +1,9 @@
 import type { PipelineMapStepSource } from '@/components/pipeline/StudioPipelineMap';
+import type { ShownPlan } from './shownPlan';
 import { studioName } from '@/components/activity/studioVocabulary';
 import type { PlanView } from '@/features/pipeline/planView';
 import { selectedRuns } from '@/features/pipeline/selection';
-import type { Step, StepReference, StudioSavedTrainRuns, SubsetTerms } from '@/generated/studioContracts';
+import type { Step, StepReference, SubsetTerms } from '@/generated/studioContracts';
 import { ProjectEditConflictError, type ProjectEditController } from './projectEditController';
 import { planVariants, selectedRowTerms, stepSourceRows } from './projectWindowPlan';
 import { authoredSubset } from './selectionEdits';
@@ -28,7 +29,7 @@ function continuation(source: StepReference, inherited: boolean, label: string):
 export function modelSourceSubset(
   source: PipelineMapStepSource,
   view: PlanView,
-  projection: StudioSavedTrainRuns,
+  projection: ShownPlan,
   kinds: readonly ('train' | 'synthesize')[],
 ) {
   const { stepId, selection } = source;
@@ -51,7 +52,7 @@ export async function createCheckpointTrain(
   editor: ProjectEditController,
   source: PipelineMapStepSource,
   view: PlanView,
-  projection: StudioSavedTrainRuns,
+  projection: ShownPlan,
 ) {
   const { step, where } = modelSourceSubset(source, view, projection, ['train']);
   const { id, label } = await editor.nameMember({ kind: 'step', step: 'train' }, projection.revision);

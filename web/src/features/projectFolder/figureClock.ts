@@ -1,8 +1,9 @@
 import { createContext } from 'react';
+import type { ShownPlan } from './shownPlan';
 import { studioUnit } from '@/components/activity/studioVocabulary';
 import type { TimeUnit } from '@/components/timeline/timeText';
 import type {
-  FigureLayoutMeta, FigureProduct, FigureRun, StudioSavedEvaluationRow, StudioSavedTrainRuns,
+  FigureLayoutMeta, FigureProduct, FigureRun, StudioSavedEvaluationRow,
 } from '@/generated/studioContracts';
 
 /** The recorded run whose trials the clock shows: the job of the Evaluate result they were read from. */
@@ -37,7 +38,7 @@ const jobs = (runs: FigureLayoutMeta['runs']) => new Set(Object.values(runs).fla
  * The saved evaluation whose current or previous result a figure's declared runs read, when they read exactly one; aliases
  * that project the same job are one evaluation.
  */
-export function declaredEvaluation(projection: StudioSavedTrainRuns | undefined, runs: FigureLayoutMeta['runs'] | undefined) {
+export function declaredEvaluation(projection: ShownPlan | undefined, runs: FigureLayoutMeta['runs'] | undefined) {
   if (!runs) return undefined;
   const declared = jobs(runs);
   const named = projection?.window_map?.evaluations?.filter(({ result, previous }) =>

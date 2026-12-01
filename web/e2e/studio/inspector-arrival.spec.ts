@@ -1,10 +1,11 @@
 import type { APIRequestContext, Page } from '@playwright/test';
 import { expect, test } from './fixtures/studio';
-import { mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
+import { fixture, mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
+import { isPlan } from './fixtures/heldRequest';
 import { pick, reveal } from './fixtures/controls';
 import { pythonSeeds } from './fixtures/seeds/registry';
 import { testProjectName } from './fixtures/studioKeyboard';
-import type { StudioProjectDocument } from '../../src/generated/studioContracts';
+import type { StudioProjectDocument, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
 
 test.use({ viewport: { width: 1440, height: 1600 } });
 
@@ -116,7 +117,7 @@ for (const { name, steps, make, prepare } of cases) {
 
       // The reloaded page has read nothing: the plan, the catalog and the step's own reads are all still to come.
       const held = await holdReplies(page, (path) => path === '/api/projects/authoring/catalog'
-        || path === `${projectPath}/train-runs` || path === `${projectPath}/step-trials`
+        || isPlan(projectPath)(path) || path === `${projectPath}/step-trials`
         || path.startsWith(`${projectPath}/authoring/`));
       await page.reload();
       await expect(mapStep(page, step)).toHaveAttribute('aria-current', 'step');
@@ -137,3 +138,89 @@ for (const { name, steps, make, prepare } of cases) {
     }
   });
 }
+
+const reason = 'Loss became NaN at update 3.';
+
+/** Answers every full plan reply with the Train's runs failed for `reason`, once `release` is called after `hold`. */
+async function failTrainRuns(page: Page, projectPath: string) {
+  let open = Promise.resolve();
+  let release = () => {};
+  let sent = 0;
+  await page.route((url) => url.pathname === `${projectPath}/train-runs`, async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    const released = open;
+    sent += 1;
+    const plan = await (await route.fetch()).json() as StudioSavedTrainRuns;
+    const failed = { status: 'failed' as const, reason };
+    plan.rows = plan.rows.map((row) => ({ ...row, ...failed }));
+    for (const row of plan.window_map?.rows ?? []) if (row.key.step === 'train') Object.assign(row, failed);
+    await released;
+    await route.fulfill({ json: plan });
+  });
+  return {
+    hold() {
+      sent = 0;
+      open = new Promise<void>((resolve) => { release = resolve; });
+    },
+    release: () => release(),
+    sent: () => sent,
+  };
+}
+
+/** Opens the project with the Train's one run chosen in the Runs table, and its failure read. */
+async function chooseFailedRun(page: Page, request: APIRequestContext) {
+  const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
+  const replies = await failTrainRuns(page, projectPath);
+  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
+  await mapStep(page, 'train').click();
+  await page.getByRole('tab', { name: 'Runs', exact: true }).click();
+  await reveal(page, 'Inspector');
+  await page.getByRole('table', { name: 'Runs', exact: true }).getByRole('row').filter({ hasText: 'Failed' })
+    .getByRole('button').first().click();
+  await expect(inspector.getByText(reason)).toBeVisible();
+  await expect(inspector.locator('[aria-busy="true"]')).toHaveCount(0);
+  return { inspector, replies, batches: inspector.getByRole('textbox', { name: 'Batches', exact: true }) };
+}
+
+// Catches: a chosen run's fields drawn before its reasons, which push them down when they are read.
+test('a chosen run\'s fields wait for its reasons, and nothing drawn moves', async ({ page, request }) => {
+  const { inspector, replies, batches } = await chooseFailedRun(page, request);
+  replies.hold();
+  await page.reload();
+  await expect(inspector.locator('[data-status-unread]').first()).toBeVisible();
+  await expect.poll(replies.sent).toBeGreaterThan(0);
+  const watched = await watchInspector(page);
+  await expect(inspector.locator('h3')).toBeVisible();
+  await expect(inspector.locator('[data-region-loading]:not(:empty)').first()).toBeVisible();
+  await expect(batches).toBeHidden();
+  replies.release();
+  await expect(inspector.getByText(reason)).toBeVisible();
+  await expect(batches).toBeVisible();
+  expect(await watched()).toEqual({ moved: [], blank: false });
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+});
+
+// Catches: an edit of a chosen run that hides, moves or remounts the field being edited while its new status is read,
+// or that leaves the reason of the revision before it on screen.
+test('a field of a chosen run stays in place with its draft while an edit\'s results are read', async ({ page, request }) => {
+  const { inspector, replies, batches } = await chooseFailedRun(page, request);
+  replies.hold();
+  await batches.focus();
+  const watched = await watchInspector(page);
+  await batches.fill('5');
+  await batches.press('Enter');
+  await expect(inspector.locator('[data-status-unread]').first()).toBeVisible();
+  await expect.poll(replies.sent).toBeGreaterThan(0);
+  await batches.fill('7');
+  await expect(inspector.getByText(reason)).toHaveCount(0);
+  await expect(inspector.locator('[aria-busy="true"]').first()).toBeVisible();
+  await expect(batches).toBeFocused();
+  await expect(batches).toHaveValue('7');
+  expect(await watched()).toEqual({ moved: [], blank: false });
+  replies.release();
+  await expect(inspector.getByText(reason)).toBeVisible();
+  await expect(batches).toBeFocused();
+  await expect(batches).toHaveValue('7');
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+});

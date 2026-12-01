@@ -38,6 +38,7 @@ from feedbax.contracts.jobs import (
     StudioSavedEvaluationReplayRequest,
     StudioSavedMachineQuoteRequest,
     StudioSavedTrainRunRequest,
+    StudioPlanStructure,
     StudioSavedTrainRuns,
     StudioStepTrials,
 )
@@ -101,6 +102,15 @@ def saved_train_runs(
         return _project_response(response, read)
     except HostError as exc:
         raise _host_error(exc) from exc
+
+
+@router.get("/projects/{project_id}/plan-structure", response_model_exclude_unset=True)
+def plan_structure(
+    project_id: ProjectName, revision: Sha256, request: Request, response: Response,
+) -> StudioPlanStructure:
+    return _project_response(
+        response, lambda: request.app.state.project_plan.structure(project_id, revision=revision),
+    )
 
 
 @router.get("/projects/{project_id}/step-trials")

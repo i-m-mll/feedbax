@@ -5,6 +5,7 @@ import { isStudioDefect, shownError, shownRenderFailure } from '@/api/shownError
 import { studioName, studioReason, studioRunStatus, type StudioNameId, type StudioRunStatusId } from './studioVocabulary';
 import { Button } from '@/components/ui/Button';
 import { Section } from '@/components/ui/Section';
+import { unreadFill } from '@/components/ui/StatusMark';
 import { StudioName } from '@/help/StudioName';
 
 export interface StudioRegionIssue {
@@ -105,7 +106,7 @@ export function StudioRegion({
 
 /** The loading look of every region: a block of the region's shape, `className` giving its size. */
 export function RegionSkeleton({ className }: { className?: string }) {
-  return <div className={clsx('rounded bg-shell-divider motion-safe:animate-pulse', className)} />;
+  return <div className={clsx('rounded', unreadFill, className)} />;
 }
 
 /** The place of one name while it is read. */

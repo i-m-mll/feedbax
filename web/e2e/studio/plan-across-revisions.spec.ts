@@ -4,7 +4,7 @@ import type { Page } from '@playwright/test';
 import type { StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
 import { reveal } from './fixtures/controls';
-import { hold } from './fixtures/heldRequest';
+import { hold, holdPlan } from './fixtures/heldRequest';
 import { selectModelComponent } from './fixtures/managedLightWalkthrough';
 import { activate, activateMenuItem, number, openView } from './fixtures/studioKeyboard';
 
@@ -73,18 +73,15 @@ test('a new revision\'s plan, while read, changes no control and holds a gesture
   const saved = () => page.waitForResponse((response) =>
     response.request().method() === 'PATCH' && new URL(response.url()).pathname === projectPath);
   /** Holds the plan read of the next revision after `revision`. */
-  const holdPlan = (revision: string) => hold(page, `${projectPath}/train-runs`, (_, sent) => {
-    const url = new URL(sent.url());
-    return sent.method() === 'GET' && !url.searchParams.has('stopped_checkpoint_job') &&
-      url.searchParams.get('revision') !== revision;
-  });
+  const holdNext = (revision: string) => holdPlan(page, projectPath, ({ searchParams }) =>
+    !searchParams.has('stopped_checkpoint_job') && searchParams.get('revision') !== revision);
 
   /**
    * Makes `edit` with the next plan read held, and `gesture` while it is held; releases it and returns the controls
    * added or removed from the edit until the gesture's revision is drawn.
    */
   async function heldEdit(revision: string, edit: () => Promise<void>, gesture: () => Promise<void>, readPath: string) {
-    const held = await holdPlan(revision);
+    const held = await holdNext(revision);
     const projection = projectPath + readPath;
     const heldRead = await hold(page, projection,
       (body) => (body as { revision: string }).revision !== revision);
@@ -198,8 +195,7 @@ test('a run\'s reads wait for their revision\'s plan, and a sweep that replaces 
   await expect(value).toBeEditable();
   const { revision } = await (await page.request.get(projectPath)).json() as StudioProjectSnapshot;
 
-  const heldPlan = await hold(page, `${projectPath}/train-runs`, (_, sent) => sent.method() === 'GET' &&
-    new URL(sent.url()).searchParams.get('revision') !== revision);
+  const heldPlan = await holdPlan(page, projectPath, ({ searchParams }) => searchParams.get('revision') !== revision);
   const saved = page.waitForResponse((response) =>
     response.request().method() === 'PATCH' && new URL(response.url()).pathname === projectPath);
   await number(page, value, '1, 2');

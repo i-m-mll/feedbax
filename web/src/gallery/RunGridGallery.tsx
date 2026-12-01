@@ -23,7 +23,7 @@ function gridStep(id: string, axes: readonly Axis[]): PlanStepView {
     return { id: `${id}-${index}`, label: `run ${index + 1}`, values, status: state === 'stale' ? 'succeeded' : state, state, results: [], onRun: 'submit' };
   });
   const statusCounts: Record<string, number> = {};
-  for (const run of runs) statusCounts[run.state] = (statusCounts[run.state] ?? 0) + 1;
+  for (const { state } of runs) if (state) statusCounts[state] = (statusCounts[state] ?? 0) + 1;
   return { id, label: id, kind: 'train', sweeps, runs, inputs: [], statusCounts };
 }
 

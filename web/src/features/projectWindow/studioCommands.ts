@@ -9,7 +9,7 @@ import { studioAccessibleName, studioFormat, studioName, type StudioNameId } fro
 import type { AppearanceCommandId } from '@/appearance/appearance';
 import { studioLabel } from '@/help/StudioName';
 import { helpAttributes } from '@/help/studioHelp';
-import { bindGesture, invokeGesture } from './heldGestures';
+import { bindGesture, invokeGesture, type HeldTarget } from './heldGestures';
 import { projectWindowViews, type ProjectWindowView } from './projectWindowState';
 
 const primary = (key: string, modifiers: Omit<Shortcut, 'key' | 'primary'> = {}): Shortcut => ({
@@ -141,6 +141,8 @@ interface BindingOptions {
    * than by the subject, which is a shown name and can change before the gesture runs.
    */
   instance?: string;
+  /** How a gesture made on the command is held, when not only until the workspace settles. */
+  hold?: HeldTarget['hold'];
 }
 
 function studioCommand<Id extends StudioCommandId>(
@@ -156,7 +158,7 @@ function studioCommand<Id extends StudioCommandId>(
     run: () => invokeGesture(command),
   } as StudioCommand & { readonly id: Id };
   const key = bound ? JSON.stringify([id, name, instance || label]) : '';
-  bindGesture(command, key, { enabled, perform }, viewCommands.has(id));
+  bindGesture(command, key, { enabled, hold: options.hold, perform }, viewCommands.has(id));
   return command;
 }
 

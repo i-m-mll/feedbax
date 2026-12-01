@@ -322,6 +322,7 @@ class PlanJobReader:
         self._evaluation_components = components
         self._validity_registries = registries
         self._quick_duration = QUICK_RECEIPT_DURATION
+        self._result_locks: dict[Path, Lock] = {}
 
     def _validity_observer(self, root: Path) -> ProjectValidity:
         from feedbax.validity.project_admission import RequestValidity
@@ -362,6 +363,9 @@ class PlanJobReader:
 
         reads = reads or self.open_store(store, project_root)
         view, observer = reads.view, reads.validity
+        # Held for one result at a time, so reads that overlap open each receipt once and a small read does not wait
+        # for a whole plan's. Each still decides which results are current.
+        reading = self._result_locks.setdefault(view.store.root, Lock())
         manifest_root = str(store)
         store_id = view.store.read_store_id()
         key = plan_ref_key(project, manifest_root)
@@ -416,26 +420,27 @@ class PlanJobReader:
             checkpoint_source = None if collected_train else _train_checkpoint_source(job, by_id)
             account = damage = receipt = validity = provenance = None
             metric_names: tuple[str, ...] = ()
-            if succeeded:
-                found = view.job_account(job)
-                if isinstance(found, str):
-                    damage = found
-                elif request_id.startswith("train:") and not collected_train:
-                    verified_train = _verified_training_receipt(job, view)
-                    if verified_train is not None:
-                        account, (receipt, metric_names) = found, verified_train
-                else:
-                    account, receipt = found, found.receipt
-                    checkpoint_source = found.checkpoint_source or checkpoint_source
-            if observer is not None and account is not None:
-                try:
-                    validity = observer.inspect(
-                        view, PublishedSuccess(account.ref, account.success),
-                        checkpoint_differences=_checkpoint_differences(snapshot, job["id"]),
-                    ).decision
-                    provenance = account.provenance
-                except (KeyError, OSError, ValueError) as error:
-                    damage, receipt = f"Cannot assess the committed result: {error}", None
+            with reading:
+                if succeeded:
+                    found = view.job_account(job)
+                    if isinstance(found, str):
+                        damage = found
+                    elif request_id.startswith("train:") and not collected_train:
+                        verified_train = _verified_training_receipt(job, view)
+                        if verified_train is not None:
+                            account, (receipt, metric_names) = found, verified_train
+                    else:
+                        account, receipt = found, found.receipt
+                        checkpoint_source = found.checkpoint_source or checkpoint_source
+                if observer is not None and account is not None:
+                    try:
+                        validity = observer.inspect(
+                            view, PublishedSuccess(account.ref, account.success),
+                            checkpoint_differences=_checkpoint_differences(snapshot, job["id"]),
+                        ).decision
+                        provenance = account.provenance
+                    except (KeyError, OSError, ValueError) as error:
+                        damage, receipt = f"Cannot assess the committed result: {error}", None
             result = account.evaluation if account is not None else None
             completion = (job.get("outcome") or {}).get("completion") or {}
             binding_sha256 = (
@@ -498,7 +503,8 @@ class PlanJobReader:
                 for row in history
             ):
                 continue
-            current = _retained_plan_attempt(view, request, ref, observer)
+            with reading:
+                current = _retained_plan_attempt(view, request, ref, observer)
             if current is None:
                 history[:] = [row for row in history if row.status not in {JobStatus.SUCCEEDED, JobStatus.CORRUPT}]
                 continue
