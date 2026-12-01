@@ -1,8 +1,9 @@
 """What Studio makes its user wait, on the 40-step project with saved results and on a cold open.
 
-A request's time is the best process CPU time of 5, so the load of a round does not move it. A start is spread over
-several processes, so it is wall time. rlrmp3's `tests/test_budgets.py` holds the budgets of a project's first plan
-read and Task view; `tests/test_studio_costs.py` counts the same requests' work in every run.
+A request's time is the best process CPU time of 5, so the load of a round does not move it. The first structure
+reply of a new process is the best of 3 processes. A cold open is spread over several processes, so it is wall time.
+rlrmp3's `tests/test_budgets.py` holds the budgets of a project's first plan read and Task view;
+`tests/test_studio_costs.py` counts the same requests' work in every run.
 """
 
 from contextlib import contextmanager
@@ -33,9 +34,11 @@ from tests.support.populated_project import LARGE, NAME, saved_project
 
 REPEATED_PLAN_SECONDS = 0.3
 REPORT_FILE_SECONDS = 0.3
+FIRST_STRUCTURE_SECONDS = 0.3
 COLD_TICKET_SECONDS = 2.0
 
 REPEATS = 5
+FIRST_READS = 3
 
 
 def _best(read) -> float:
@@ -69,6 +72,42 @@ def test_a_repeated_plan_and_a_report_file_are_read_within_budget(tmp_path, monk
                for file in ("report.html", "plotly.min.js")},
         }
     assert all(time <= budget for time, budget in times.values()), times
+
+
+_FIRST_STRUCTURE = """
+import sys
+from pathlib import Path
+from time import process_time
+from fastapi.testclient import TestClient
+from feedbax.web.app import create_app
+projects, name = Path(sys.argv[1]), sys.argv[2]
+with TestClient(create_app(projects_dir=projects, automatic_run="off")) as client:
+    revision = client.get(f"/api/projects/{name}").json()["revision"]
+    start = process_time()
+    response = client.get(f"/api/projects/{name}/plan-structure", params={"revision": revision})
+    seconds = process_time() - start
+assert response.status_code == 200, response.text
+print(seconds)
+"""
+
+
+@pytest.mark.round("The first structure reply of a new process compiles in real processor time.")
+def test_a_new_backend_gives_the_plan_structure_within_budget(tmp_path):
+    """Caught: a project opened on a new backend waits longer before its map and runs are drawn.
+
+    Floor 0.207 s, measured on ee7d3229c. The budget is below 1.5 times the floor.
+    """
+    projects = tmp_path / "projects"
+    saved_project(LARGE, projects / NAME)
+    env = os.environ | {"FEEDBAX_HOST_ROOT": str(tmp_path / "host"), "FEEDBAX_WEB_DATA": str(tmp_path / "home")}
+    times = [
+        float(subprocess.run(
+            [sys.executable, "-B", "-c", _FIRST_STRUCTURE, str(projects), NAME],
+            env=env, check=True, capture_output=True, text=True, timeout=HANG_SECONDS,
+        ).stdout.splitlines()[-1])
+        for _ in range(FIRST_READS)
+    ]
+    assert min(times) <= FIRST_STRUCTURE_SECONDS, times
 
 
 @contextmanager
