@@ -233,7 +233,7 @@ function StatusCounts({ id, counts, refusal, onProblems }: {
   const statuses = Object.entries(counts ?? {}) as [StudioResultState, number][];
   if ((onProblems || refusal) && counts?.cannot_run === undefined) statuses.push(['cannot_run', 0]);
   return (
-    <span id={id} className="flex flex-wrap gap-x-2 gap-y-1 text-xs text-shell-muted">
+    <span id={id} className="flex min-h-[max(1lh,1rem)] flex-wrap gap-x-2 gap-y-1 text-xs text-shell-muted">
       {!counts && <UnreadStatus className="h-[1lh] min-h-4 w-7" />}
       {statuses.map(([status, count]) => {
         const problem = status === 'cannot_run' && onProblems;

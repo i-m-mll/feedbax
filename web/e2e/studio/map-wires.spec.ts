@@ -117,3 +117,19 @@ test('the map is laid out, and a new wire drawn, before the plan is read', async
   await expect(page.getByRole('region', { name: 'Pipeline Map', exact: true }).last()).not.toHaveAttribute('aria-busy', 'true');
   await expect(wires).toHaveCount(4);
 });
+
+// Catches: a map of compact cards that zooms out, moving every card, as each one's statuses take a new line.
+test('a compact card keeps its size as the plan is read', async ({ page, studio }) => {
+  await page.setViewportSize({ width: 540, height: 850 });
+  const project = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.list_inputs', 'seed', studio.home, 'compact-before-plan'));
+  const opening = await holdPlan(page, '/api/projects/' + project);
+  await page.goto('/?project=' + encodeURIComponent(project));
+  await opening.sent;
+  const cards = page.locator('[data-map-canvas] [data-map-density="compact"]');
+  await expect(cards).toHaveCount(4);
+  const heights = () => cards.evaluateAll((all) => all.map((card) => (card as HTMLElement).offsetHeight));
+  const before = await heights();
+  opening.release();
+  await expect(cards.locator('[data-status-mark]')).toHaveCount(4);
+  expect(await heights()).toEqual(before);
+});
