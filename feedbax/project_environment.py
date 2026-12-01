@@ -11,9 +11,9 @@ import json
 import logging
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import time
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
@@ -212,11 +212,10 @@ def project_environment(
         if bytecode.is_symlink():
             raise OSError(f"Project bytecode path is a symlink: {bytecode}")
         if bytecode.is_dir():
-            for entry in bytecode.iterdir():
-                if entry.is_dir() and not entry.is_symlink():
-                    shutil.rmtree(entry)
-                else:
-                    entry.unlink()
+            # A running backend may be saving bytecode here, which would make removing a folder in place fail.
+            with TemporaryDirectory(prefix=f"{BYTECODE_DIRECTORY}-", dir=venv) as cleared:
+                for entry in bytecode.iterdir():
+                    entry.rename(Path(cleared) / entry.name)
         environment.update(
             PYTHONPYCACHEPREFIX=str(bytecode), PYC_INVALIDATION_MODE="CHECKED_HASH", PYTHONDONTWRITEBYTECODE="1",
         )

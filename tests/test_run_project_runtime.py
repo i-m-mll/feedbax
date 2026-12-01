@@ -75,6 +75,16 @@ def _interpreter(root: Path, *paths: Path) -> Path:
     return root / "bin" / "python"
 
 
+def _install_package(repository: Path) -> None:
+    """Record the environment's editable install of the repository's package, which supplies declarations."""
+    (site,) = (repository / ".venv/lib").glob("python*/site-packages")
+    metadata = site / "environment_fixture-1.dist-info"
+    metadata.mkdir()
+    (metadata / "METADATA").write_text("Metadata-Version: 2.1\nName: environment-fixture\nVersion: 1\n")
+    (metadata / "entry_points.txt").write_text("[feedbax.plugins]\nenvironment_fixture = environment_fixture\n")
+    (metadata / "direct_url.json").write_text(json.dumps({"url": repository.as_uri(), "dir_info": {"editable": True}}))
+
+
 def test_a_submitter_of_another_feedbax_is_refused_before_anything_is_admitted(host, tmp_path, monkeypatch, capsys):
     """Caught: the plan compiled by the submitter's Feedbax and computed by the environment's, which differs."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
@@ -145,12 +155,7 @@ def test_a_project_job_executes_and_records_current_editable_source(host, tmp_pa
     py_compile.compile(str(source), cfile=str(adjacent), invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
 
     interpreter = _interpreter(repository / ".venv", extension.parent)
-    (site,) = (repository / ".venv/lib").glob("python*/site-packages")
-    metadata = site / "environment_fixture-1.dist-info"
-    metadata.mkdir()
-    (metadata / "METADATA").write_text("Metadata-Version: 2.1\nName: environment-fixture\nVersion: 1\n")
-    (metadata / "entry_points.txt").write_text("[feedbax.plugins]\nenvironment_fixture = environment_fixture\n")
-    (metadata / "direct_url.json").write_text(json.dumps({"url": repository.as_uri(), "dir_info": {"editable": True}}))
+    _install_package(repository)
     uv = _fake_uv(tmp_path / "bin", interpreter)
     store = ImmutableArtifactBlobProvider(folder / "results")
     speed_key = plan_run_key("default", "analysis-0", "default") + "/elements/speed"
