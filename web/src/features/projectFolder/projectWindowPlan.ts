@@ -406,7 +406,7 @@ export function projectWindowPlan(
     /** A run's own problems; the run it waits on is its link, `blockedBy`. */
     const problems = rowProblems?.filter(({ code }) => code !== 'blocked_input');
     addRun(row.key.step, {
-      id, values, label: (producer ?? row).name, status: row.status, reason, variant: row.key.variant,
+      id, values, label: (producer ?? row).name, status: row.status, seen: row.seen, reason, variant: row.key.variant,
       onRun: row.on_run, liveTarget: row.live_target ?? undefined,
       problems,
       blockedBy: blocking ? { stepId: blocking.step, label: studioFormat('stepRun', {

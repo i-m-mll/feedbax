@@ -2,18 +2,19 @@ import clsx from 'clsx';
 import { Check } from 'lucide-react';
 import { memo, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
 import { appTip } from '@window-shell/browser/tooltip';
-import { StatusMark, statusCounted, statusTone, UnreadStatus, uncountedRun, unreadFill } from '@/components/ui/StatusMark';
+import { SeenStatusMark, StatusMark, statusCounted, statusTone, UnreadStatus, uncountedRun, unreadFill } from '@/components/ui/StatusMark';
 import {
   studioAccessibleName,
   studioCountOf,
   studioFormat,
   studioFormatParts,
+  studioLastSeen,
   studioName,
   studioRunReason,
   studioRunStatus,
   type StudioResultState,
 } from '@/components/activity/studioVocabulary';
-import type { PlanStepView, PlanSweepView } from '@/features/pipeline/planView';
+import { sharedSeen, type PlanStepView, type PlanSweepView } from '@/features/pipeline/planView';
 import {
   extendsSelection,
   selectionButton,
@@ -238,9 +239,10 @@ function MarkButton({
   const share = selectedCount && mark.kind === 'group'
     ? studioCountOf(selectedCount, runs.length)
     : null;
-  const name = [label, status, share].filter(Boolean).join(' · ');
-  const failure = mark.kind === 'run' && mark.run.state === 'failed' ? studioRunReason(mark.run) : undefined;
   const shaped = size.id === 'full' && statuses.length === 1;
+  const seen = shaped ? sharedSeen(runs) : undefined;
+  const name = [label, status || seen && studioLastSeen(seen), share].filter(Boolean).join(' · ');
+  const failure = mark.kind === 'run' && mark.run.state === 'failed' ? studioRunReason(mark.run) : undefined;
   const chooseFirst = () => {
     if (selectedCount === runs.length) return;
     if (mark.kind === 'run') applySelection((state) => selectRun(state, { stepId, runId: mark.run.id }));
@@ -272,7 +274,8 @@ function MarkButton({
       style={{ width: size.mark, height: size.mark }}
       {...choose}
     >
-      {shaped ? statuses[0][0] ? <StatusMark status={statuses[0][0]} /> : <UnreadStatus /> : (
+      {shaped ? statuses[0][0] ? <StatusMark status={statuses[0][0]} />
+        : seen ? <SeenStatusMark status={seen.status} /> : <UnreadStatus /> : (
         <span aria-hidden="true" className={clsx('flex size-full overflow-hidden', markRadius[size.id])}>
           {statuses.map(([state, count]) => (
             <span key={state ?? ''} data-status-unread={state ? undefined : ''}

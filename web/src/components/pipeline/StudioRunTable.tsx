@@ -246,7 +246,7 @@ export function StudioRunTable({ step, state, onSelectionChange, rows, related, 
                 ))}
                 <TableCell tabIndex={-1} className={cellFocus} aria-description={shownReason}>
                   <span className="flex min-w-0 items-center gap-1.5">
-                    <StudioRunStatus status={run.state} {...appTip(studioRunReason({ ...run, reason }))} />
+                    <StudioRunStatus status={run.state} seen={run.seen} {...appTip(studioRunReason({ ...run, reason }))} />
                     {run.state === "failed" && shownReason && <span data-run-reason className="min-w-0 truncate text-sm"
                       {...appTip(studioRunReason({ ...run, reason }))}>{shownReason.split("\n")[0]}</span>}
                     {run.blockedBy && <Button variant="bare" size="content" className="underline-offset-2 hover:underline"

@@ -44,21 +44,25 @@ export function studioRegionIssue(name: StudioNameId, error: unknown): StudioReg
 /** How long a region's pending read may take before the region's content is dimmed. */
 export const regionPendingMs = 500;
 
+/** A region's pending read: its `first`, or one for the shown revision while its content is of an `earlier` one. */
+export type RegionPending = 'first' | 'earlier';
+
 /**
- * Marks a region whose content is of an earlier revision while its read for the shown revision is pending: it is busy at
- * once and, once the read has taken longer than `regionPendingMs`, its content is dimmed as a whole until the read arrives.
+ * Marks a region whose read is pending as busy at once. Content of an earlier revision is also dimmed as a whole once
+ * the read has taken longer than `regionPendingMs`, until it arrives.
  */
-export function useRegionPending(pending: boolean) {
+export function useRegionPending(pending: RegionPending | undefined) {
   const [late, setLate] = useState(false);
+  const earlier = pending === 'earlier';
   useEffect(() => {
-    if (!pending) return;
+    if (!earlier) return;
     const timer = window.setTimeout(() => setLate(true), regionPendingMs);
     return () => {
       window.clearTimeout(timer);
       setLate(false);
     };
-  }, [pending]);
-  return { 'aria-busy': pending || undefined, 'data-region-pending': pending && late ? '' : undefined };
+  }, [earlier]);
+  return { 'aria-busy': !!pending || undefined, 'data-region-pending': earlier && late ? '' : undefined };
 }
 
 export function StudioRegion({

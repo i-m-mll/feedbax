@@ -1,7 +1,7 @@
 import { appTip } from '@window-shell/browser/tooltip';
 import clsx from 'clsx';
 import type { HTMLAttributes } from 'react';
-import type { ReceiptValidity, StudioActivityJob } from '@/generated/studioContracts';
+import type { ReceiptValidity, StudioActivityJob, StudioSeenRun } from '@/generated/studioContracts';
 
 /** A run's status with its result's validity folded in. */
 export type ResultStatus =
@@ -56,12 +56,41 @@ export function UnreadStatus({ className = 'size-4' }: { className?: string }) {
   return <span aria-busy="true" data-status-unread="" className={clsx('inline-block shrink-0 rounded-sm align-middle', unreadFill, className)} />;
 }
 
+/** The status a run was last seen with and when, which only its mark draws, until its status is read. */
+export interface SeenRun {
+  readonly status: StudioSeenRun['status'];
+  /** In milliseconds since the epoch. */
+  readonly at: number;
+}
+
+/**
+ * The place of one mark while its status is unread, with the glyph of the status it was last seen with; a checked
+ * status's mark has another fill. `label` is its tooltip; omit it where the mark's control has one.
+ */
+export function SeenStatusMark({ status, label }: { status: SeenRun['status']; label?: string }) {
+  return (
+    <span role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : true} {...appTip(label)}
+      data-status-seen={status} className="relative inline-flex size-4 shrink-0 text-shell-muted">
+      <UnreadStatus />
+      <span className="absolute inset-0 flex items-center justify-center"><StatusGlyph path={marks[status][2]} /></span>
+    </span>
+  );
+}
+
 export interface StatusMarkProps extends Omit<HTMLAttributes<HTMLSpanElement>, 'children'> {
   status: StatusMarkStatus;
   /** The status's word, read aloud and shown as the tooltip; omit where the mark sits beside it. */
   label?: string;
   /** The tooltip in place of the label, when it says more than the word, such as the reason. */
   tip?: string;
+}
+
+function StatusGlyph({ path, className }: { path: string; className?: string }) {
+  return (
+    <svg className={clsx('size-3.5 shrink-0', className)} viewBox="0 0 12 12">
+      <path d={path} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
 }
 
 const spinning: ReadonlySet<StatusMarkStatus> = new Set(['checking', 'busy']);
@@ -83,16 +112,10 @@ export function StatusMark({ status, label, tip, className, ...props }: StatusMa
       )}
       {...props}
     >
-      <svg
-        className={clsx(
-          'size-3.5 shrink-0',
-          fill === 'solid' ? 'text-shell-status-ink' : 'text-current',
-          spinning.has(status) && 'motion-safe:animate-spin',
-        )}
-        viewBox="0 0 12 12"
-      >
-        <path d={path} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
+      <StatusGlyph path={path} className={clsx(
+        fill === 'solid' ? 'text-shell-status-ink' : 'text-current',
+        spinning.has(status) && 'motion-safe:animate-spin',
+      )} />
     </span>
   );
 }

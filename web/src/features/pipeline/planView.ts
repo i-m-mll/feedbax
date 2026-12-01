@@ -1,4 +1,5 @@
 import type { StudioNameId, StudioResultState, StudioRunStatusId } from "@/components/activity/studioVocabulary";
+import type { SeenRun } from "@/components/ui/StatusMark";
 import type {
   ReceiptValidity, RunAction, StepKind, StudioActivityJob, StudioDefinitionChange, StudioProjectWindowMapProblem, StudioSavedTrainChange,
 } from "@/generated/studioContracts";
@@ -44,6 +45,8 @@ export interface PlanRunView {
   readonly status?: StudioRunStatusId;
   /** The status with the results' validity folded in; what the run's mark draws. */
   readonly state?: StudioResultState;
+  /** What the run was last seen with, which only its mark draws while `state` is unread. */
+  readonly seen?: SeenRun;
   readonly results: readonly PlanResultView[];
   /** The problems that keep the run from running; each names its place. */
   readonly problems?: readonly StudioProjectWindowMapProblem[];
@@ -127,6 +130,12 @@ export interface PlanView {
 /** An output's name: its card (when another card's), its operation's name, and its product. */
 export function outputName(...parts: readonly string[]) {
   return parts.join(' · ');
+}
+
+/** What every one of `runs` was last seen with, while all are unread; none when they differ. */
+export function sharedSeen(runs: readonly PlanRunView[]): SeenRun | undefined {
+  const seen = runs[0]?.seen;
+  return seen && runs.every((run) => run.seen?.status === seen.status) ? seen : undefined;
 }
 
 const settled = new Set<StudioRunStatusId>(["succeeded", "stale"]);

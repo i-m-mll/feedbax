@@ -16,7 +16,7 @@ import {
   type Ref,
 } from 'react';
 import { appTip } from '@window-shell/browser/tooltip';
-import { useRegionPending } from '@/components/activity/StudioRegion';
+import { useRegionPending, type RegionPending } from '@/components/activity/StudioRegion';
 import { Card, CardHead, cardTint, type CardStatus } from '@/components/ui/Card';
 import { ScrollFade } from '@/components/ui/ScrollFade';
 import { primaryText } from '@/components/ui/styles';
@@ -137,8 +137,8 @@ export interface StudioPipelineMapProps {
   rename?: MapStepRename;
   /** Go into a step: its views, with the keyboard in the slot that shows its Runs. */
   onEnterStep?: (stepId: string) => void;
-  /** The plan shown is of an earlier revision while the shown revision's plan is read. */
-  pending?: boolean;
+  /** The shown revision's plan is being read. */
+  pending?: RegionPending;
 }
 
 export interface MapConnect {
@@ -696,11 +696,11 @@ function stepTrailing(step: PlanStepView, applySelection: ApplyMapSelection) {
 
 const groupId = (group: string) => '\u0000' + group;
 
-function MapDrawer({ steps, newStep, framed = false, pending = false, selection, related, focusedStepId, chooseStep, applySelection, documentScope, rename, enterStep, stepMenu }: DrawerProps & {
+function MapDrawer({ steps, newStep, framed = false, pending, selection, related, focusedStepId, chooseStep, applySelection, documentScope, rename, enterStep, stepMenu }: DrawerProps & {
   steps: readonly PlanStepView[];
   newStep?: StudioCommand;
   framed?: boolean;
-  pending?: boolean;
+  pending?: RegionPending;
 }) {
   const region = useRegionPending(pending);
   const tree = useRef<TreeHandle>(null);
@@ -882,7 +882,7 @@ export function StudioPipelineMap({
   connect,
   wireMenu,
   onEnterStep,
-  pending = false,
+  pending,
 }: StudioPipelineMapProps) {
   const region = useRegionPending(pending);
   const [wiringFrom, setWiringFrom] = useState<string | null>(null);

@@ -20,7 +20,7 @@ import { pointer } from '@/components/values/adapters/jsonSchema';
 import { fromFieldView, type ProjectedEdit } from '@/components/values/adapters/fieldView';
 import { rawField, rawText } from '@/components/values/adapters/raw';
 import type { PlanStepView } from '@/features/pipeline/planView';
-import { selectedRuns, type PipelineSelection } from '@/features/pipeline/selection';
+import { coversStep, selectedRuns, type PipelineSelection } from '@/features/pipeline/selection';
 import type {
   AuthoredFileAddress, FieldResetEdit, JsonValue, StudioAuthoringField, StudioClassField, StudioSavedTrainKey, StudioTrainAuthoringRequest,
   TrainFieldRequest, TrainFieldView,
@@ -43,8 +43,8 @@ interface Props {
   readonly selection?: PipelineSelection;
   readonly run?: StudioSavedTrainKey;
   /**
-   * The plan of the saved revision is still to be read. With a `run` of the plan before it, the fields wait for it;
-   * with none, they are the step's as its author wrote them.
+   * The plan of the saved revision is still to be read. With a `run` of the plan before it, or some of the step's runs
+   * selected, the fields wait for it; otherwise they are the step's as its author wrote them.
    */
   readonly runPending?: boolean;
   /** Gives the run an edit of the whole of a step is made for, once the saved revision's plan is drawn. */
@@ -296,10 +296,11 @@ function useTrainForm(props: Props) {
   const methodChangeId = useId();
   const [methodReason, setMethodReason] = useState<string>();
   const scope = runSelection(props.run, props.fieldRows, props.fieldAxes, props.chosen, props.step);
-  /** A run of an earlier plan says which values to show, and only the next plan says what it has become. */
-  const waits = !!props.runPending && !!props.run;
+  const runsChosen = !!props.step && !coversStep(props.step, selection) && selectedRuns(props.step, selection).length > 0;
+  /** A run of an earlier plan, or one last seen, says which values to show, and only the next plan says what it has become. */
+  const waits = !!props.runPending && (!!props.run || runsChosen);
   /** The fields are drawn before the plan that says which run they are read from. */
-  const unplanned = !!props.runPending && !props.run && !!props.plannedRun;
+  const unplanned = !!props.runPending && !waits && !!props.plannedRun;
   /** Makes an edit now, for the runs shown, or before the plan, for the whole step once the plan is drawn. */
   const forScope: ForScope = (edit) => unplanned ? props.plannedRun!(stepId).then((run) => edit(runSelection(run))) : edit(scope);
   const shows = (id: string) => !props.trainingDocument || inTrainingDocument(id);

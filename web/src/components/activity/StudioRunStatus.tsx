@@ -1,9 +1,10 @@
 import type { HTMLAttributes } from 'react';
-import { StatusMark, UnreadStatus } from '@/components/ui/StatusMark';
+import { SeenStatusMark, StatusMark, UnreadStatus, type SeenRun } from '@/components/ui/StatusMark';
 import type { StoreTransferProgress, StudioActivityJob } from '@/generated/studioContracts';
 import {
   studioBytes,
   studioDuration,
+  studioLastSeen,
   studioName,
   studioFormat,
   studioReason,
@@ -20,11 +21,17 @@ export function UnreadStatusWord() {
   return <span className="inline-flex items-center">{'\u200b'}<UnreadStatus className="h-3 w-14" /></span>;
 }
 
-/** A run's status, or its place while the status is unread. */
-export function StudioRunStatus({ status, ...props }: { status: StudioResultState | undefined } & HTMLAttributes<HTMLSpanElement>) {
+/** A run's status, or its place while the status is unread, whose mark draws what the run was last seen with. */
+export function StudioRunStatus({ status, seen, ...props }: {
+  status: StudioResultState | undefined;
+  seen?: SeenRun;
+} & HTMLAttributes<HTMLSpanElement>) {
   return (
     <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-sm text-shell-muted" {...props}>
-      {status ? <><StatusMark status={status} />{studioRunStatus(status)}</> : <><UnreadStatus /><UnreadStatusWord /></>}
+      {status ? <><StatusMark status={status} />{studioRunStatus(status)}</> : <>
+        {seen ? <SeenStatusMark status={seen.status} label={studioLastSeen(seen)} /> : <UnreadStatus />}
+        <UnreadStatusWord />
+      </>}
     </span>
   );
 }
