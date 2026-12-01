@@ -265,7 +265,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     if (!isUnanswered(error)) setCommandError(error);
   };
   const [machines, setMachines] = useState<Readonly<Record<string, string>>>({});
-  const authoringCatalog = useAuthoringCatalog().data;
+  const { data: authoringCatalog, error: catalogError } = useAuthoringCatalog();
   const stepInputs = authoringCatalog?.step_inputs;
   const [machineQuote, setMachineQuote] = useState<StudioMachineQuote>();
   /** The upstream Trains a Run waits for the user to confirm, by run ID. */
@@ -662,6 +662,9 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     machineLabel,
   }) : undefined;
   const mapInputs = authoredMap?.steps.find(({ step_id, variant: id }) => step_id === step?.id && id === variant)?.inputs;
+  /** Whether the reads that say which fields the step has, its first plan and the catalog, are still to come. */
+  const stepUnread = !!step && (plans.waiting && !plans.error && !authoredMap?.steps.some(({ step_id }) => step_id === step.id)
+    || !stepInputs && !catalogError);
   const subject = mapInputs?.find(({ id }) => id === 'subject');
   const boundByRank = new Map(authoredMap?.evaluations?.flatMap(({ key, bound_subject }) =>
     key.variant === variant && key.step === step?.id && bound_subject ? [[bound_subject.key, bound_subject]] : []));
@@ -2316,9 +2319,10 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                 detail={selectedEvaluation?.checkpoint_series
                   ? <StudioEvaluationAttemptDetails evaluation={selectedEvaluation} stepName={stepLabel}
                     onShowStep={(stepId) => selection.select(selectStep(state, stepId))} /> : undefined}
-                fields={(authoring || inputEditor || trialsEditor || objectiveEditor || authored?.kind === 'synthesize') &&
+                fields={(stepUnread || authoring || inputEditor || trialsEditor || objectiveEditor || authored?.kind === 'synthesize') &&
                   <FocusedFields request={slot === focusSlot && fieldFocus?.step === step.id ? fieldFocus : undefined}
                     onFocused={() => setFieldFocus(undefined)}>
+                    {stepUnread && <StudioRegion state={{ kind: 'loading' }} />}
                     {authored?.kind === 'train' && ownFields}
                     {authored?.kind === 'synthesize' && <SynthesisForm key={step.id} step={authored} refusal={refusedAt('method')}
                       mark={stepFieldProblems(step.id).flatMap(({ target, problem }) =>
@@ -2345,7 +2349,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                     const member = input.id.includes('.');
                     return <li key={input.id}>
                       <InspectorRow onClick={input.sourceStepId ? () => selection.select(selectStep(state, input.sourceStepId!)) : undefined}>
-                        {step.kind === 'analyze' ? (member && source ? source.label : analyze.inputName(input.id)) : <>
+                        {/* A space holds the row's line until the input's name is read. */
+                        step.kind === 'analyze' ? (member && source ? source.label : analyze.inputName(input.id) || '\u00a0') : <>
                           <span className="text-shell-muted">{input.label}</span>
                           {source && <>{' · '}{source.label}</>}
                         </>}

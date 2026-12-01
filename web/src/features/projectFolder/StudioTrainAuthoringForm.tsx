@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { newestRead } from '@/api/queryClient';
 import { isRefusal } from '@/api/request';
 import { shownError } from '@/api/shownErrors';
-import { StudioRegion, studioReadState } from '@/components/activity/StudioRegion';
+import { RegionSkeleton, StudioRegion, studioReadState } from '@/components/activity/StudioRegion';
 import {
   catalogEntries, projectTrainFields, readStudioTrainAuthoring, useAuthoringCatalog,
 } from '@/api/studioAuthoring';
@@ -465,6 +465,10 @@ export function StudioTrainAuthoringForm(props: Props) {
 
 /** One field of the step's form, at `anchor`, drawn inside another editor under its own `label`. */
 export function StudioStepField({ anchor, label, help, ...props }: Props & { anchor: string; label: string; help?: HelpId }) {
-  const model = useTrainForm({ ...props, onRefused: undefined }).fields.find((field) => field.anchor === anchor);
-  return model ? <ValueField model={{ ...model, label, help }} /> : null;
+  const { fields, shown, definition, numeric } = useTrainForm({ ...props, onRefused: undefined });
+  const model = fields.find((field) => field.anchor === anchor);
+  if (model) return <ValueField model={{ ...model, label, help }} />;
+  // The form says why a read failed.
+  return shown && numeric.fields.data || definition.error || numeric.fields.error ? null
+    : <StudioRegion state={{ kind: 'loading' }} skeleton={<RegionSkeleton className="h-control" />} />;
 }

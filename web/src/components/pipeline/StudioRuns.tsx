@@ -206,6 +206,7 @@ export interface RunMention {
 /**
  * The Runs view's inspector: the step or chosen runs on a title line, the runs' reasons, the step's fields resolved for
  * them, then under a hairline the rows of what attaches to the step (exceptions, inputs) and the steps the runs relate to.
+ * It is drawn from the top down: nothing is drawn below a region that is still loading, so nothing drawn moves.
  */
 export function StudioStepInspector({
   plan, step, state, detail, fields, attachments, revealed, upstreamDetail, onReveal, onChooseStep, stepMenu,
@@ -258,7 +259,7 @@ export function StudioStepInspector({
   }
   const title = chosen && single && step.runs.length > 1 ? `${step.label} · ${selected[0].label}` : step.label;
   const related = upstream.size > 0 || downstream.size > 0;
-  return <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-2 text-sm [overflow-wrap:anywhere]">
+  return <div className="studio-step-inspector grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-2 text-sm [overflow-wrap:anywhere]">
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
       <CommandContextMenu commands={stepMenu && (() => stepMenu(step))} trigger={
         <span className={`flex min-w-0 items-center gap-1.5 rounded-sm ${focusRing}`} tabIndex={stepMenu ? 0 : undefined}>
