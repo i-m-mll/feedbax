@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
+import json
+import logging
 import secrets
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -14,18 +17,19 @@ from typing import TYPE_CHECKING
 from fastapi import HTTPException
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import HTTPConnection
-from starlette.responses import HTMLResponse, JSONResponse, Response
+from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.project_inputs import ProjectName
-from feedbax.contracts.project_io import project_declaration_name
-from feedbax.desktop.control import CONTROL_ROUTE, Endpoint
+from feedbax.contracts.project_io import PROJECT_DECLARATION_SUFFIX
+from feedbax.desktop.control import CONTROL_ROUTE, Endpoint, TicketFault, TicketRefused
 from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web.services.project_folder import ProjectFolderNotFound
 
 if TYPE_CHECKING:
     from feedbax.desktop.backends import Backends
 
+_LOG = logging.getLogger("uvicorn.error")
 _CONNECT = CONTROL_ROUTE + "/connect"
 _EXCHANGE = CONTROL_ROUTE + "/exchange"
 _BOOTSTRAP = """<!doctype html>
@@ -107,59 +111,105 @@ class DesktopTransport:
     ) -> None:
         endpoint = {"origin": self.endpoint.origin, "generation": self.endpoint.generation}
 
-        @self.app.post(CONTROL_ROUTE + "/ticket")
-        async def ticket(request: _TicketRequest):
+        def ready(destination: str | _SpecialWindow) -> dict:
+            return {"state": "ready", **endpoint, "ticket": self.issue_ticket(destination)}
+
+        async def open_project(request: _TicketRequest) -> AsyncIterator[dict]:
             if is_stopping():
-                raise HTTPException(503, "Studio service is stopping")
+                raise TicketRefused(TicketFault.STOPPING)
+            if request.activity:
+                yield ready(_SpecialWindow.ACTIVITY)
+                return
+            folders = self.app.state.project_folders
+            declaration = None
+            if request.project_folder is not None:
+                location = await run_in_threadpool(
+                    folders.select_native_folder, request.project_folder, request.folder_identity,
+                )
+            elif request.project_file is not None:
+                location = await run_in_threadpool(
+                    folders.select_native_document, request.project_file, request.folder_identity,
+                )
+                declaration = request.project_file.name
+            elif request.project_id is not None:
+                routed = backends.location(request.project_id) if backends is not None else None
+                if routed is None:
+                    location = await run_in_threadpool(folders.select_native_id, request.project_id)
+                else:
+                    location = await run_in_threadpool(folders.select_native_folder, routed.path, routed.identity)
+            else:
+                yield ready(_SpecialWindow.START)
+                return
+
+            path = await run_in_threadpool(location.verify_declaration, expected=declaration)
+            project_id = location.project_id
+            identified = {
+                "project": {"id": project_id, "title": path.name.removesuffix(PROJECT_DECLARATION_SUFFIX)},
+                "folder": {"path": str(location.path), "identity": location.identity},
+            }
+            yield {"state": "opening", **identified}
+            if backends is not None:
+                loop = asyncio.get_running_loop()
+                states: asyncio.Queue[str | dict | Exception | None] = asyncio.Queue()
+
+                async def open_backend() -> None:
+                    try:
+                        routed = await run_in_threadpool(
+                            backends.ticket, location, path.name,
+                            preparing=lambda: loop.call_soon_threadsafe(states.put_nowait, "preparing"),
+                            starting=lambda: loop.call_soon_threadsafe(states.put_nowait, "starting"),
+                        )
+                    except Exception as error:
+                        states.put_nowait(error)
+                    else:
+                        states.put_nowait(routed)
+
+                async with asyncio.TaskGroup() as group:
+                    group.create_task(open_backend())
+                    while isinstance(routed := await states.get(), str):
+                        yield {"state": routed}
+                if isinstance(routed, Exception):
+                    raise routed
+                if routed is not None:
+                    if is_stopping():
+                        raise TicketRefused(TicketFault.STOPPING)
+                    yield routed
+                    return
+
+            yield {"state": "starting"}
+            await run_in_threadpool(folders.open_native_selection, location, declaration=path.name)
+            if is_stopping():
+                raise TicketRefused(TicketFault.STOPPING)
+            if rebind_arrangement is not None and location.path.parent == folders.root:
+                await run_in_threadpool(rebind_arrangement, project_id, location)
+            yield ready(project_id) | identified | {"declaration": str(path)}
+
+        @self.app.post(CONTROL_ROUTE + "/ticket")
+        async def ticket(request: _TicketRequest) -> StreamingResponse:
             if sum((
                 request.project_folder is not None, request.project_file is not None,
                 request.project_id is not None, request.activity,
-            )) > 1:
+            )) > 1 or (
+                request.folder_identity is not None
+                and request.project_folder is None and request.project_file is None
+            ):
                 raise HTTPException(422, "Select one folder, declaration, project, or Activity.")
-            if request.folder_identity is not None and request.project_folder is None and request.project_file is None:
-                raise HTTPException(422, "Restoring a project requires its folder.")
-            if request.activity:
-                return endpoint | {"ticket": self.issue_ticket(_SpecialWindow.ACTIVITY)}
-            folders = self.app.state.project_folders
-            declaration = None
-            try:
-                if request.project_folder is not None:
-                    location = await run_in_threadpool(
-                        folders.select_native_folder, request.project_folder, request.folder_identity,
-                    )
-                elif request.project_file is not None:
-                    location = await run_in_threadpool(
-                        folders.select_native_document, request.project_file, request.folder_identity,
-                    )
-                    declaration = request.project_file.name
-                elif request.project_id is not None:
-                    routed = backends.location(request.project_id) if backends is not None else None
-                    if routed is None:
-                        location = await run_in_threadpool(folders.select_native_id, request.project_id)
-                    else:
-                        location = await run_in_threadpool(folders.select_native_folder, routed.path, routed.identity)
-                else:
-                    return endpoint | {"ticket": self.issue_ticket(_SpecialWindow.START)}
-                if backends is not None:
-                    routed = await run_in_threadpool(backends.ticket, location, declaration)
-                    if routed is not None:
-                        return routed
-                document = await run_in_threadpool(folders.open_native_selection, location, declaration=declaration)
-                if is_stopping():
-                    raise HTTPException(503, "Studio service is stopping")
-                project_id = document.snapshot.project_id
-                if rebind_arrangement is not None and location.path.parent == folders.root:
-                    await run_in_threadpool(rebind_arrangement, project_id, location)
-            except ProjectFolderNotFound as error:
-                raise HTTPException(404, "The selected Studio project folder is missing.") from error
-            except (OSError, ValueError) as error:
-                raise HTTPException(422, str(error)) from error
-            return endpoint | {
-                "ticket": self.issue_ticket(project_id),
-                "project": {"id": project_id, "title": document.configuration.project},
-                "folder": {"path": str(location.path), "identity": location.identity},
-                "declaration": str(location.path / project_declaration_name(document.configuration.project)),
-            }
+
+            async def lines() -> AsyncIterator[str]:
+                try:
+                    async for state in open_project(request):
+                        yield json.dumps(state, separators=(",", ":")) + "\n"
+                    return
+                except TicketRefused as error:
+                    fault = error.fault
+                except ProjectFolderNotFound:
+                    fault = TicketFault.NOT_FOUND
+                except (OSError, ValueError) as error:
+                    _LOG.info("Could not open Studio project: %s", error)
+                    fault = TicketFault.PROJECT_INVALID
+                yield json.dumps({"state": "refused", "fault": fault}, separators=(",", ":")) + "\n"
+
+            return StreamingResponse(lines(), media_type="application/x-ndjson")
 
         @self.app.post(CONTROL_ROUTE + "/represented-project", include_in_schema=False)
         async def represented_project(request: _RepresentedProject):

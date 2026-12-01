@@ -8,17 +8,8 @@ request, by a process that holds no project, Store or session and keeps nothing 
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
 from importlib.resources import files
 import json
-import os
-import socket
-import subprocess
-import sys
-import time
-from urllib.error import URLError
-from urllib.request import urlopen
 
 from pydantic import ValidationError
 from starlette.applications import Starlette
@@ -87,50 +78,6 @@ def create_rules_app(origins: frozenset[str]) -> ASGIApp:
     ])
     cors = CORSMiddleware(app, allow_origins=sorted(origins), allow_methods=["POST"], allow_headers=["content-type"])
     return StudioOrigin(cors, origins=origins)
-
-
-@contextmanager
-def rules_process(origins: Iterable[str], *, timeout: float = 60) -> Iterator[str]:
-    """Run the rules process for pages of ``origins`` while the context lasts, yielding its origin once it answers.
-
-    It ends with this process however this one ends, and its address is this process's for as long as it lives.
-    """
-    with socket.socket() as listener:
-        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        listener.bind(("127.0.0.1", 0))
-        origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
-        fd = listener.fileno()
-        command = [
-            sys.executable, "-B", "-m", "feedbax.web.rules", "--fd", str(fd), "--owner", str(os.getpid()),
-            *(argument for each in sorted(origins) for argument in ("--origin", each)),
-        ]
-        process = subprocess.Popen(command, pass_fds=(fd,))
-        try:
-            _wait_until_answered(origin, process, timeout)
-            yield origin
-        finally:
-            process.terminate()
-            try:
-                process.wait(5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
-
-
-def _wait_until_answered(origin: str, process: subprocess.Popen, timeout: float) -> None:
-    deadline = time.monotonic() + timeout
-    while True:
-        if (code := process.poll()) is not None:
-            raise RuntimeError(f"The rules process exited with status {code} before it answered.")
-        try:
-            with urlopen(origin + _HEALTH_ROUTE, timeout=1) as response:
-                if response.status == 200:
-                    return
-        except (URLError, ConnectionError, TimeoutError):
-            pass
-        if time.monotonic() >= deadline:
-            raise RuntimeError(f"The rules process did not answer at {origin} within {timeout:.0f} s.")
-        time.sleep(0.05)
 
 
 def main(argv: list[str] | None = None) -> None:

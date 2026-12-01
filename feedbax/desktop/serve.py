@@ -6,12 +6,15 @@ import argparse
 import os
 from pathlib import Path
 import socket
+from typing import TYPE_CHECKING
 
-from starlette.types import ASGIApp
-
+from feedbax.backends import rules_process
 from feedbax.desktop.control import Endpoint
-from feedbax.web.rules import rules_process
 from feedbax.web.serve import OWNER_VARIABLE, RULES_VARIABLE, end_with_owner, serve
+
+if TYPE_CHECKING:
+    from starlette.types import ASGIApp
+
 
 RECORD_VARIABLE = "FEEDBAX_STUDIO_DESKTOP_RECORD"
 
@@ -54,7 +57,7 @@ def main(argv: list[str] | None = None) -> None:
         origin = Endpoint(listener.getsockname()[1], "").origin
         with socket.socket(fileno=args.control_fd) as control, rules_process({origin}) as rules:
             os.environ[RULES_VARIABLE] = rules
-            serve("feedbax.desktop.serve:desktop_app", [listener, control])
+            serve("feedbax.desktop.serve:desktop_app", [listener, control], supervise=True)
 
 
 if __name__ == "__main__":

@@ -924,14 +924,14 @@ class ProjectFolderLocation:
                 opened = Path(os.fsdecode(spelling.split(b"\0", 1)[0]))
             return cls(opened, (info.st_dev, info.st_ino))
 
-    def verify_declaration(self, *, expected: str | None = None) -> None:
+    def verify_declaration(self, *, expected: str | None = None) -> Path:
         """Recognize a Studio project before preparing anything in its environment."""
         with _project_directory_chain(self.path) as chain:
             _, directory, info = chain[-1]
             if self.identity != (info.st_dev, info.st_ino):
                 raise ProjectFolderNotFound("The selected project folder was replaced")
             try:
-                read_text_project_declaration(self.path, directory, expected=expected)
+                return read_text_project_declaration(self.path, directory, expected=expected)
             except (OSError, ProjectReadError) as error:
                 raise ProjectFolderInvalid(str(error)) from error
 

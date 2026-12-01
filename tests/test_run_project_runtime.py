@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import shlex
 import subprocess
 import sys
 import sysconfig
@@ -38,12 +39,18 @@ def _uv_project(root: Path) -> Path:
     return folder
 
 
-def _fake_uv(directory: Path, interpreter: Path) -> Path:
-    """A `uv` on PATH that reports the lock current and the environment synced at ``interpreter``."""
+def _fake_uv(directory: Path, interpreter: Path, *, calls: Path | None = None) -> Path:
+    """A `uv` that reports a successful sync unless the test places a `sync-error` beside it."""
     directory.mkdir()
     uv = directory / "uv"
     report = json.dumps({"sync": {"environment": {"python": {"path": str(interpreter)}}}})
-    uv.write_text(f"#!/bin/sh\ncase \"$1\" in sync) echo '{report}';; esac\n")
+    failure = shlex.quote(str(directory / "sync-error"))
+    log = f'echo "$1" >> {shlex.quote(str(calls))}\n' if calls is not None else ""
+    uv.write_text(
+        f'#!/bin/sh\n{log}case "$1" in sync)\n'
+        f'if [ -f {failure} ]; then cat {failure} >&2; exit 1; fi\n'
+        f'echo {shlex.quote(report)};; esac\n'
+    )
     uv.chmod(0o755)
     return directory
 
