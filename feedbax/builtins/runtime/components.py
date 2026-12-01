@@ -42,6 +42,7 @@ from feedbax.runtime.prototypes import (
     _required_input,
     array_input_configuration,
     array_prototype,
+    zeros_prototype,
     input_passthrough_output_prototype,
     materialize_array_input,
     stateful_passthrough_output_prototype,
@@ -135,7 +136,7 @@ def _array_proto_from_shape(shape: Any) -> Any | None:
     if not isinstance(shape, (list, tuple)):
         return None
     try:
-        return jnp.zeros(tuple(int(dim) for dim in shape))
+        return zeros_prototype(tuple(int(dim) for dim in shape))
     except (TypeError, ValueError):
         return None
 
@@ -171,7 +172,7 @@ def source_value_output_prototype(
 
     value = params.get("value", 0.0)
     if params.get("dtype") is not None:
-        value = jnp.asarray(value, dtype=params["dtype"])
+        return {"output": zeros_prototype(np.shape(value), params["dtype"])}
     return {"output": _proto_from_value(value)}
 
 
@@ -268,7 +269,7 @@ def reshape_output_prototype(
     shape = params.get("shape", params.get("output_shape", [1, 1]))
     if not isinstance(shape, (list, tuple)):
         raise ValueError("Reshape output prototype requires 'shape' as a list")
-    return {"output": jnp.zeros(tuple(int(dim) for dim in shape), dtype=leaves[0].dtype)}
+    return {"output": zeros_prototype(tuple(int(dim) for dim in shape), leaves[0].dtype)}
 
 
 def matmul_output_prototype(
@@ -290,7 +291,7 @@ def ravel_output_prototype(
     """Return a one-dimensional flattened prototype for an arbitrary PyTree input."""
 
     proto = _required_input(inputs, "input", component="Ravel")
-    return {"output": jnp.zeros((_ravel_width(proto, component="Ravel", port="input"),))}
+    return {"output": zeros_prototype((_ravel_width(proto, component="Ravel", port="input"),))}
 
 
 def linear_output_prototype(
@@ -299,7 +300,7 @@ def linear_output_prototype(
 ) -> dict[str, Any]:
     """Return a dense-layer output prototype from ``output_size``."""
 
-    return {"output": jnp.zeros((int(params.get("output_size", 1)),), dtype=params.get("dtype"))}
+    return {"output": zeros_prototype((int(params.get("output_size", 1)),), params.get("dtype"))}
 
 
 def recurrent_output_prototype(
@@ -308,7 +309,7 @@ def recurrent_output_prototype(
 ) -> dict[str, Any]:
     """Return GRU output and hidden prototypes from ``hidden_size``."""
 
-    hidden = jnp.zeros((int(params.get("hidden_size", 1)),), dtype=params.get("dtype"))
+    hidden = zeros_prototype((int(params.get("hidden_size", 1)),), params.get("dtype"))
     return {"output": hidden, "hidden": hidden}
 
 
@@ -318,7 +319,7 @@ def lstm_output_prototype(
 ) -> dict[str, Any]:
     """Return LSTM output, hidden, and cell prototypes from ``hidden_size``."""
 
-    hidden = jnp.zeros((int(params.get("hidden_size", 1)),), dtype=params.get("dtype"))
+    hidden = zeros_prototype((int(params.get("hidden_size", 1)),), params.get("dtype"))
     return {"output": hidden, "hidden": hidden, "cell": hidden}
 
 
@@ -347,7 +348,7 @@ def concatenate_output_prototype(
             + ", ".join(repr(port) for port in missing)
         )
     widths = [_ravel_width(inputs[port], component="Concatenate", port=port) for port in ports]
-    return {"output": jnp.zeros((sum(widths),), dtype=params.get("dtype"))}
+    return {"output": zeros_prototype((sum(widths),), params.get("dtype"))}
 
 
 def split_output_prototype(
@@ -367,7 +368,7 @@ def split_output_prototype(
         raise ValueError(f"Split input final dimension {width} does not match sum(sizes) {total}")
     prefix = shape[:-1]
     (array,) = jt.leaves(proto)
-    return {f"out_{index}": jnp.zeros((*prefix, size), dtype=array.dtype) for index, size in enumerate(sizes)}
+    return {f"out_{index}": zeros_prototype((*prefix, size), array.dtype) for index, size in enumerate(sizes)}
 
 
 def switch_output_prototype(

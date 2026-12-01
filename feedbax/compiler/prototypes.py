@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-import jax
 import jax.numpy as jnp
 import jax.tree as jt
+import numpy as np
 
 from feedbax.contracts.graph import (
     ComponentSpec,
@@ -21,7 +21,7 @@ from feedbax.component_registry import (
 )
 from feedbax.component_registry.declarations import MissingPrototypeInput
 from feedbax.contracts.domain import CAUSAL_DOMAIN_ID
-from feedbax.component_registry.prototypes import array_prototype, prototype_params
+from feedbax.runtime.prototypes import array_prototype, prototype_params, zeros_prototype
 
 
 STATEFUL_PROTOTYPE_TYPES = {
@@ -55,11 +55,11 @@ class DerivedDimensionConflict(DerivedDimensionError):
     """Raised when a declared builder dimension contradicts the derived value."""
 
 
-def array_proto_from_shape(shape: Any, *, dtype: Any = None) -> jax.Array | None:
+def array_proto_from_shape(shape: Any, *, dtype: Any = None) -> np.ndarray | None:
     if not isinstance(shape, (list, tuple)):
         return None
     try:
-        return jnp.zeros(tuple(int(dim) for dim in shape), dtype=dtype)
+        return zeros_prototype(tuple(int(dim) for dim in shape), dtype)
     except (TypeError, ValueError):
         return None
 
@@ -149,7 +149,7 @@ def prototypes_from_task_bindings(task_binding_spec: Any) -> dict[tuple[str, str
         )
         sample_shape = _task_sample_shape(expected_shape)
         if sample_shape is not None:
-            prototypes[(str(target_node), str(target_port))] = jnp.zeros(tuple(sample_shape))
+            prototypes[(str(target_node), str(target_port))] = zeros_prototype(tuple(sample_shape))
     return prototypes
 
 
@@ -296,7 +296,7 @@ def output_prototypes_for_node(
             consumer="output_prototypes_for_node",
         )
         if required_domain is not None and required_domain != CAUSAL_DOMAIN_ID:
-            return {port: jnp.zeros(()) for port in node_spec.output_ports}
+            return {port: zeros_prototype(()) for port in node_spec.output_ports}
         subgraph = require_causal_subgraph(
             subgraph,
             node_name=node_name,

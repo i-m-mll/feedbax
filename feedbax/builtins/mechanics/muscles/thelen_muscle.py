@@ -31,6 +31,7 @@ from feedbax.contracts.component_history import Change, History
 from feedbax.mechanics.hill_muscles import ActivationDynamics
 from feedbax.contracts.component import PortType
 from feedbax.runtime.graph import Component
+from feedbax.runtime.prototypes import zeros_prototype
 from feedbax.contracts.model_values import ModelFacts, ModelValue, StateValue
 from feedbax.contracts.portable import Ports, ComponentOptions
 from typing import Annotated
@@ -69,7 +70,7 @@ def thelen_muscle_output_prototype(
     for port in RigidTendonHillMuscleThelen.input_ports:
         if port in inputs:
             require_thelen_input_shape(inputs[port], shape, port=port)
-    proto = jnp.zeros(shape)
+    proto = zeros_prototype(shape)
     return dict.fromkeys(RigidTendonHillMuscleThelen.output_ports, proto)
 
 
