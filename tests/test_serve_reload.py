@@ -1,12 +1,11 @@
 """Studio's backend restarts after any edit to a project package that its worker may not have loaded."""
 
 import os
+from types import SimpleNamespace
 
 import pytest
-import uvicorn
-from uvicorn.supervisors import basereload
 
-from feedbax.web.serve import _Reload
+from feedbax.web import serve
 
 
 @pytest.fixture
@@ -21,29 +20,58 @@ def package(tmp_path):
 
 
 @pytest.fixture
-def reload(package, monkeypatch):
-    """A reloader whose workers are fakes: starting one makes the next edit in ``during_start``."""
-    during_start = []
+def supervise(package, monkeypatch):
+    """Serve the package with fake workers, and give the events in order.
 
-    class Worker:
-        exitcode = None
+    Each of ``polls`` runs in place of the wait before one look at the package, and the supervisor is told to stop
+    after the last. Starting a worker runs the next of ``during_start``.
+    """
+    def run(events, polls, during_start=()):
+        remaining, starting = iter(polls), iter(during_start)
 
-        def start(self):
-            if during_start:
-                during_start.pop(0)()
+        class Worker:
+            def __init__(self, *_args, **_kwargs):
+                self.code = None
+                events.append("start")
+                next(starting, lambda: None)()
 
-        def terminate(self):
-            pass
+            def poll(self):
+                return self.code
 
-        def join(self):
-            pass
+            def terminate(self):
+                self.code = 0
+                events.append("stop")
 
-    monkeypatch.setattr(basereload, "get_subprocess", lambda **_: Worker())
-    monkeypatch.setattr(basereload, "HANDLED_SIGNALS", ())
-    config = uvicorn.Config("unused:app", reload=True, reload_dirs=[str(package)], reload_delay=0, log_config=None)
-    reloader = _Reload(config, target=lambda sockets: None, sockets=[])
-    reloader.during_start = during_start
-    return reloader
+            def wait(self, timeout=None):
+                return self.code
+
+        class Stopping:
+            stopped = False
+
+            def set(self):
+                self.stopped = True
+
+            def is_set(self):
+                return self.stopped
+
+            def wait(self, _seconds):
+                if (poll := next(remaining, None)) is None:
+                    self.set()
+                else:
+                    poll()
+                return self.stopped
+
+        monkeypatch.setattr(serve, "project_package_sources", lambda: [package])
+        monkeypatch.setattr(serve, "subprocess", SimpleNamespace(Popen=Worker))
+        monkeypatch.setattr(serve, "Event", Stopping)
+        serve.serve("unused:app", [])
+        return events
+
+    return run
+
+
+def _unchanged():
+    pass
 
 
 def _modify(package):
@@ -60,28 +88,30 @@ def _resize(package):
     os.utime(path, ns=(10**18, 10**18))
 
 
-@pytest.mark.parametrize(("edit", "changed"), [
-    (lambda package: (package / "inner" / "again.py").write_text("b = 1\n"), ["inner/again.py"]),
-    (lambda package: (package / "inner" / "nested.py").unlink(), ["inner/nested.py"]),
-    (lambda package: (package / "known.py").rename(package / "renamed.py"), ["known.py", "renamed.py"]),
-    (_modify, ["known.py"]),
-    (_resize, ["known.py"]),
+@pytest.mark.parametrize("edit", [
+    lambda package: (package / "inner" / "again.py").write_text("b = 1\n"),
+    lambda package: (package / "inner" / "nested.py").unlink(),
+    lambda package: (package / "known.py").rename(package / "renamed.py"),
+    _modify,
+    _resize,
 ], ids=["add", "delete", "rename", "modify", "resize"])
-def test_each_edit_restarts_the_backend_once(reload, package, edit, changed):
+def test_each_edit_restarts_the_backend_once(supervise, package, edit):
     """Caught: plans and catalogs that keep the old package after a file is added, removed, renamed or restored."""
-    reload.startup()
-    assert reload.should_restart() is None
-    edit(package)
-    assert [path.relative_to(package.resolve()).as_posix() for path in reload.should_restart()] == changed
-    reload.restart()
-    assert reload.should_restart() is None
+    events = []
+
+    def edited():
+        events.append("edit")
+        edit(package)
+
+    supervise(events, [_unchanged, edited, _unchanged, _unchanged])
+    assert events == ["start", "edit", "stop", "start", "stop"]
 
 
-def test_an_edit_made_while_a_worker_starts_restarts_it(reload, package):
-    """Caught: a baseline taken on the first poll, which hides a file added while the worker was starting."""
-    first, second = package / "first.py", package / "second.py"
-    reload.during_start.extend((lambda: first.write_text("c = 1\n"), lambda: second.write_text("d = 1\n")))
-    reload.startup()
-    assert reload.should_restart() == [first.resolve()]
-    reload.restart()
-    assert reload.should_restart() == [second.resolve()]
+def test_an_edit_made_while_a_worker_starts_restarts_it(supervise, package):
+    """Caught: a baseline taken after a worker starts, which hides a file added while the worker was starting."""
+    during_start = (
+        lambda: (package / "first.py").write_text("c = 1\n"),
+        lambda: (package / "second.py").write_text("d = 1\n"),
+    )
+    events = supervise([], [_unchanged] * 4, during_start)
+    assert events == ["start", "stop"] * 3
