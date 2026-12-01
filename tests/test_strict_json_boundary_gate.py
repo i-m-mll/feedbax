@@ -73,7 +73,7 @@ TRUSTED_INTERNAL_PARSES: dict[tuple[str, str], str] = {
         "validates, in Pydantic's JSON mode, json.dumps of the value this function "
         "just decoded."
     ),
-    ("feedbax/contracts/request_identity.py", "decode_request"): (
+    ("feedbax/contracts/request_identity.py", "_restore_request"): (
         "Stored objects go through the strict reader; the remaining parse validates, "
         "in Pydantic's JSON mode, json.dumps of the spec this function just restored."
     ),

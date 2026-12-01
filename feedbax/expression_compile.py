@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import InitVar, dataclass, field
+from functools import cached_property
 import json
 from math import isfinite
 from typing import Any, NamedTuple
@@ -11,6 +12,7 @@ from typing import Any, NamedTuple
 import jax
 import jax.numpy as jnp
 import jax.random as random
+import numpy as np
 
 from feedbax.contracts.expression_units import UNITS
 from feedbax.contracts.expression_values import (
@@ -54,18 +56,38 @@ class State(NamedTuple):
     slots: dict[str, Any]
 
 
+def _parameters(compiled: Compiled) -> tuple[jax.Array, ...]:
+    # Execution can first read these inside a trace, and they are kept after it ends.
+    with jax.ensure_compile_time_eval():
+        return tuple(jnp.asarray(value) for value in compiled.literals)
+
+
 @dataclass(frozen=True)
 class Compiled:
+    """A compiled expression. A result's recorded computation includes these fields, so none holds a value only Plan needs."""
+
+    literals: InitVar[tuple[Any, ...]]
+    """NumPy arrays of the dtype JAX gives each declared type, or Python values whose type JAX infers."""
     checked: Checked
-    parameters: tuple[jax.Array, ...]
+    parameters: tuple[jax.Array, ...] = field(init=False, default=cached_property(_parameters))
+    """The literals as JAX arrays, made when they are first read."""
     initial_state: State
     evaluate_run: Callable[[Inputs], dict[str, Any]]
     evaluate_trial: Callable[[Inputs, dict[str, Any]], dict[str, Any]]
     evaluate_step: Callable[[Inputs, State], tuple[Evaluation, State]]
     observe_points: Callable[[Inputs, State, tuple[NodePath, ...]], tuple[Evaluation, ...]]
 
+    def __post_init__(self, literals: tuple[Any, ...]) -> None:
+        object.__setattr__(self, "literals", literals)
+
     def with_trial(self, inputs: Inputs, run_values: dict[str, Any]) -> State:
         return State(self.evaluate_trial(inputs, run_values), self.initial_state.slots)
+
+
+def _literal(value, dtype: type) -> np.ndarray:
+    literal = np.array(value, dtype=jax.dtypes.canonicalize_dtype(dtype))
+    literal.flags.writeable = False
+    return literal
 
 
 def _path_key(path: NodePath) -> str:
@@ -118,7 +140,7 @@ def compile_expression(
             Problem(code=ProblemCode.STRUCTURE, reason="A field address is required.", path=path),
         )
 
-    parameters: list[jax.Array] = []
+    literals: list[Any] = []
     slots: dict[str, Any] = {}
     problems: list[Problem] = []
     run_evaluators: list[tuple[str, Callable]] = []
@@ -153,8 +175,8 @@ def compile_expression(
                     path=(*path, *at),
                 ))
                 values = ()
-            index = len(parameters)
-            parameters.append(jnp.asarray(values, dtype=dtype))
+            index = len(literals)
+            literals.append(_literal(values, dtype))
 
             def evaluate(inputs, _values, _slots):
                 return Evaluation(inputs.parameters[index], True)
@@ -195,8 +217,8 @@ def compile_expression(
                     )
                 )
                 value = 0
-            index = len(parameters)
-            parameters.append(jnp.asarray(value, dtype=dtype))
+            index = len(literals)
+            literals.append(_literal(value, dtype))
 
             def evaluate(inputs, _values, _slots):
                 return Evaluation(inputs.parameters[index], True)
@@ -260,9 +282,9 @@ def compile_expression(
                 if name != "T" or "over" not in kwargs
             }
             if isinstance(node, DrawValue) and node.weights is not None:
-                weight_index = len(parameters)
+                weight_index = len(literals)
                 largest = max(node.weights)
-                parameters.append(jnp.asarray([weight / largest for weight in node.weights]))
+                literals.append(tuple(weight / largest for weight in node.weights))
             else:
                 weight_index = None
             stateful = function.initial_state is not None
@@ -365,4 +387,4 @@ def compile_expression(
     def observe(inputs: Inputs, state: State, paths: tuple[NodePath, ...]) -> tuple[Evaluation, ...]:
         return tuple(point_evaluators[path](inputs, state.values, dict(state.slots)) for path in paths)
 
-    return Compiled(checked, tuple(parameters), State({}, slots), run, trial, step, observe)
+    return Compiled(tuple(literals), checked, State({}, slots), run, trial, step, observe)

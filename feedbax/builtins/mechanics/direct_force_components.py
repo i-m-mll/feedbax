@@ -20,8 +20,10 @@ from feedbax.contracts.portable import (
     ComponentOptions, ConfigBinding, Ports, SignalProperties, StateSignal,
 )
 from feedbax.runtime.graph import Component, TrialStateProblem
-from feedbax.mechanics.mechanics import Mechanics
-from feedbax.mechanics.plant import DirectForceInput
+from feedbax.runtime.prototypes import zeros_prototype
+from feedbax.runtime.state import CartesianState
+from feedbax.mechanics.mechanics import Mechanics, MechanicsState
+from feedbax.mechanics.plant import DirectForceInput, PlantState
 from feedbax.mechanics.skeleton.arm import TwoLinkArm as ArmSkeleton
 from feedbax.mechanics.skeleton.pointmass import PointMass as PointMassSkeleton
 
@@ -189,9 +191,22 @@ def mechanics_state_output_prototype(owner_type, params, inputs):
     return owner.initial_outputs(owner.state_index.init)
 
 
-for _owner in (PointMass, TwoLinkArm):
+def point_mass_output_prototype(params, inputs):
+    """Return the port trees of a point mass, whose state starts at zero."""
+    zeros = zeros_prototype(2)
+    effector = CartesianState(pos=zeros, vel=zeros, force=zeros)
+    return {
+        "effector": effector,
+        "state": MechanicsState(plant=PlantState(skeleton=effector, muscles=None), effector=effector, solver=None),
+    }
+
+
+for _owner, _output_prototype in (
+    (PointMass, point_mass_output_prototype),
+    (TwoLinkArm, partial(mechanics_state_output_prototype, TwoLinkArm)),
+):
     _owner.component_options = ComponentOptions(
-        output_prototype_fn=partial(mechanics_state_output_prototype, _owner),
+        output_prototype_fn=_output_prototype,
         state_only_outputs=("effector", "state"),
         reset_outputs=("effector", "state"),
     )

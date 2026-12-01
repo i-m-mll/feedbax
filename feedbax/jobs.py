@@ -79,7 +79,7 @@ from feedbax.contracts.request_refs import (
     BatchMember, BatchSetMember, BestRank, ConditionalProduct, ContentRef, LastMember, ProductRef, RequestId, UpdateSeriesMember,
     is_synthesized_model_product,
 )
-from feedbax.contracts.request_specs import DocumentTrainingRequestSpec, SynthesisRequestSpec
+from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
 from feedbax.contracts.rollout import RolloutParameters
 from feedbax.contracts.validation_placement import ValidationPlacement
 from feedbax.host import Admission, AdmissionItem, Edge, HostClient, HostError, Job, Launch
@@ -339,9 +339,8 @@ class PlanJobReader:
         if run.requires:
             raise CannotRun("/requires", "Evaluate has unresolved capabilities.")
         _, params, checkpoint = decode_rollout_request(run.request_id, plan.requests[run.request_id])
-        if isinstance(checkpoint, ProductRef) and (source := plan.requests.get(checkpoint.request_id)) is not None:
-            spec = decode_request(source, plan.documents.__getitem__).spec
-            if not isinstance(spec, (DocumentTrainingRequestSpec, SynthesisRequestSpec)):
+        if isinstance(checkpoint, ProductRef) and checkpoint.request_id in plan.requests:
+            if checkpoint.request_id.partition(":")[0] not in {"train", "synthesize"}:
                 raise CannotRun("/inputs/subject", "Managed Evaluate needs a model product from resolved trial documents.")
         return params, checkpoint
 

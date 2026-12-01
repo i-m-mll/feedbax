@@ -195,7 +195,7 @@ from feedbax.planner.trial_names import (
 if TYPE_CHECKING:
     from feedbax.compiler.set_fields import TaskFieldLabels
     from feedbax.contracts.dataset_readers import DatasetInputNames
-    from feedbax.execution.trial_resolution import TrialPair
+    from feedbax.execution.trial_resolution import TrialPair, TrialPairs
     from feedbax.compiler.model_attachment import LoweredEvaluateAttachments
     from feedbax.compiler.set_fields import SetFieldProblem
     from feedbax.tasks.document import TrialSource
@@ -2536,6 +2536,13 @@ class _Compiler:
         self.terminal_sources: dict[RequestId, TerminalTrainSource] = {}
         self.element_holders: dict[str, ElementHolders] = {}
 
+    @cached_property
+    def trial_pairs(self) -> TrialPairs:
+        """The Models and Tasks this compile has paired. `work` is kept for later compiles, so this is not part of it."""
+        from feedbax.execution.trial_resolution import TrialPairs
+
+        return TrialPairs()
+
     def expand_variants(self, known_sites: Mapping[str, bool] | None = None) -> None:
         components = self.components or _builtin_model_registry()
 
@@ -3657,7 +3664,7 @@ class _Compiler:
             return resolve_trial_execution(
                 complete_model_fields(trial.model, components), trial.task_source, components, functions,
                 python_tasks=self.python_tasks, objective=objective, input_bindings=trial.input_bindings,
-                keyed_root_ports=True, input_driver=input_driver,
+                keyed_root_ports=True, input_driver=input_driver, pairs=self.trial_pairs,
             )
 
         placed = pair(documents, documents.objective if verify_objective else None)
@@ -3955,7 +3962,7 @@ class _Compiler:
     ) -> tuple[_LoweredRow, dict[str, PlannedInput]]:
         from feedbax.compiler.model_document import ModelCompilationProblem, complete_model_fields
         from feedbax.compiler.set_fields import SetFieldProblem
-        from feedbax.execution.trial_resolution import evaluation_conditions, model_compilation_problems, pair_trial_source
+        from feedbax.execution.trial_resolution import evaluation_conditions, model_compilation_problems
         from feedbax.contracts.rollout import CannotRun
         from feedbax.tasks.registry import resolve_python_task_instance
         from feedbax.tasks.document import DocumentTask
@@ -4070,7 +4077,7 @@ class _Compiler:
             payload = payload | {"params": raw}
             settings = authored_rollout_settings(raw)
             runtime_model = complete_model_fields(model, components).with_keyed_root_ports()
-            paired = pair_trial_source(
+            paired = self.trial_pairs.pair(
                 runtime_model, task, components, functions,
                 python_tasks=tasks, input_bindings=settings.input_bindings, keyed_root_ports=True,
                 task_labels=(task_labels := _task_field_labels(authored_task, row.set_variable_labels)),
@@ -4097,7 +4104,7 @@ class _Compiler:
                 if task_origins:
                     variant = _restore_evaluation_task_origins(variant, task_origins)
                 if variant.task != task or variant.graph != source_graph:
-                    paired = pair_trial_source(
+                    paired = self.trial_pairs.pair(
                         runtime_model, variant.task, components, functions,
                         python_tasks=tasks, input_bindings=settings.input_bindings, graph_override=variant.graph,
                         keyed_root_ports=True, task_labels=task_labels,
@@ -4292,7 +4299,7 @@ class _Compiler:
         authored_task: StoredTaskDocument | None, read: Callable[[str], Document | None],
         objective: _EvaluationObjective | None, task_labels: TaskFieldLabels,
     ) -> Payload | ProjectDiagnostic | _EvaluatePayload:
-        from feedbax.execution.trial_resolution import pair_trial_source, resolve_python_task
+        from feedbax.execution.trial_resolution import resolve_python_task
         from feedbax.tasks.document import DocumentTask
         from feedbax.contracts.rollout import CannotRun
         from feedbax.training.evaluation_variant import resolve_evaluation_task, resolve_evaluation_variant
@@ -4327,7 +4334,7 @@ class _Compiler:
             refusals = ()
             paired_task = None
             functions = self.functions or _builtin_expression_registry()
-            pairing = pair_trial_source(
+            pairing = self.trial_pairs.pair(
                 documents.model, variant.task, self.components or _builtin_model_registry(), functions,
                 python_tasks=self.python_tasks, input_bindings=documents.input_bindings | settings.input_bindings,
                 graph_override=variant.graph, task_labels=task_labels,
@@ -4440,7 +4447,7 @@ class _Compiler:
             return producer
         if (source := self.requests.get(reference.request_id)) is None:
             return None
-        producer = request_identity.decode_request(source, self.documents.__getitem__).spec
+        producer = request_identity.restore_encoded_spec(source, self.documents.__getitem__)
         if not isinstance(producer, (DocumentTrainingRequestSpec, SynthesisRequestSpec)):
             return None
         self.evaluation_producers[reference.request_id] = producer
@@ -5262,7 +5269,6 @@ class _Compiler:
     def analyze_pair(self, source: PlannedInput, model: PlannedInput) -> tuple[TrialPair, ModelDocument]:
         """Resolve an Analyze operation's exact Model and Task before authoring its related fields."""
         from feedbax.compiler.model_document import complete_model_fields
-        from feedbax.execution.trial_resolution import pair_trial_source
 
         reference = source.member.reference
         assert isinstance(reference, ContentRef)
@@ -5275,7 +5281,7 @@ class _Compiler:
             bound = model.member.reference
             if isinstance(bound, ProductRef) and (spec := self.evaluation_source_spec(bound)) is not None:
                 input_bindings = spec.trial_documents.product_documents().bindings_for_same_task(task)
-        paired = pair_trial_source(
+        paired = self.trial_pairs.pair(
             complete_model_fields(document, components), task, components,
             self.functions or _builtin_expression_registry(), python_tasks=self.python_tasks,
             input_bindings=input_bindings, keyed_root_ports=True,
@@ -5424,7 +5430,9 @@ class _Compiler:
                     continue
                 if reference.request_id.partition(":")[0] not in {"evaluate", "synthesize"}:
                     continue
-                spec = request_identity.decode_request(self.requests[reference.request_id], self.documents.__getitem__).spec
+                spec = request_identity.restore_encoded_spec(
+                    self.requests[reference.request_id], self.documents.__getitem__,
+                )
                 row = cast(PlannedRun, self.rows[source.producer])
                 if isinstance(spec, SynthesisRequestSpec):
                     assert self.synthesis_methods is not None

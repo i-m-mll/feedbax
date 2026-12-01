@@ -31,6 +31,7 @@ from feedbax.contracts.domain import CAUSAL_DOMAIN_ID
 from feedbax.contracts.graph import ComponentSpec, GraphSpec
 from feedbax.contracts.model_delay import ModelDelayCarry
 from feedbax.runtime.delay import DelayLayout
+from feedbax.runtime.prototypes import zeros_prototype
 from feedbax.compiler.prototypes import (
     DerivedDimensionConflict,
     DerivedDimensionError,
@@ -469,16 +470,16 @@ class _Completion:
             subgraph = (self.graph.subgraphs or {}).get(name)
             if isinstance(subgraph, AcausalGraphSpec) and subgraph.physical_domain == "planar_multibody":
                 outputs = {
-                    sensor.params.get("port_name", "y"): jnp.zeros((2,))
+                    sensor.params.get("port_name", "y"): zeros_prototype((2,))
                     for sensor in subgraph.nodes.values()
                     if is_acausal_type(sensor.type, "SensorOutput")
                     and sensor.params.get("quantity", "position") in {"position", "velocity"}
                 }
                 outputs.update({
-                    port: jnp.zeros(()) for port in node.output_ports if port not in outputs
+                    port: zeros_prototype(()) for port in node.output_ports if port not in outputs
                 })
             else:
-                outputs = {port: jnp.zeros(()) for port in node.output_ports}
+                outputs = {port: zeros_prototype(()) for port in node.output_ports}
         else:
             fn = _lookup_output_prototype_fn(self.metadata, node.type)
             if fn is None:

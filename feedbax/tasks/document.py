@@ -13,6 +13,7 @@ from feedbax.compiler.model_document import ResolvedModelInterface
 import jax
 import jax.numpy as jnp
 import numpy as np
+from pydantic_core import to_json
 
 from feedbax.contracts.expression_values import (
     RESERVED_NAMES,
@@ -546,6 +547,30 @@ def delay_initial_problems(
     return tuple(failures)
 
 
+def _constant_key(
+    code: Compiled, expected: ValueType, functions: FunctionRegistry, period: float, nominal: bool,
+) -> tuple | None:
+    """Everything a constant's value depends on, or None for one that also depends on its address or keeps state."""
+    tree = code.checked.tree
+    if code.initial_state.slots or any(isinstance(node, DrawValue) for _, node in walk(tree)):
+        return None
+    return (
+        to_json(tree, inf_nan_mode="constants"), expected.model_dump_json(), functions, period, nominal,
+        jax.config.jax_enable_x64,
+    )
+
+
+def _evaluate_constant(code: Compiled) -> np.ndarray | None:
+    inputs = Inputs(code.parameters, {}, None, None)
+    run = code.evaluate_run(inputs)
+    evaluated, _ = code.evaluate_step(inputs, code.with_trial(inputs, run))
+    sample = np.asarray(evaluated.value)
+    if not np.all(evaluated.defined) or not np.all(np.isfinite(sample)):
+        return None
+    sample.flags.writeable = False
+    return sample
+
+
 def compile_task(
     document: TaskDocument,
     functions: FunctionRegistry,
@@ -555,12 +580,15 @@ def compile_task(
     sites: dict[tuple[str | int, ...], Site] | None = None,
     link_problems: list[Problem] | None = None,
     nominal: bool = False,
+    constants: dict[tuple, np.ndarray | None] | None = None,
 ) -> DocumentTask | tuple[Problem, ...]:
     """Compile a bounded ahead-of-rollout task from resolved model field types, or every independent Problem.
 
     A variable with problems keeps its declared type in scope, so each field that reads it is marked where it does, and
-    fields that do not read it report only their own problems.
+    fields that do not read it report only their own problems. ``constants`` keeps each evaluated constant, or None for one
+    that is undefined or not finite, for the next Task compiled with it.
     """
+    constants = {} if constants is None else constants
     problems = []
     period = model.period_seconds
     if not isfinite(period) or period <= 0:
@@ -854,7 +882,7 @@ def compile_task(
             except ValueError as error:
                 problem(ProblemCode.STRUCTURE, str(error), path)
                 steps = 0
-            field = replace(field, code=replace(field.code, parameters=(jnp.asarray(steps),)), length_in_steps=True)
+            field = replace(field, code=replace(field.code, literals=(steps,)), length_in_steps=True)
             if bound is None:
                 bound = steps
             elif steps > bound:
@@ -863,7 +891,7 @@ def compile_task(
         if discrete:
             field = replace(field, length_in_steps=True)
         if discrete and all(isinstance(arg, LiteralValue) for arg in length.args):
-            low, high = map(int, field.code.parameters)
+            low, high = map(int, field.code.literals)
             if not 0 <= low <= high:
                 problem(
                     ProblemCode.STRUCTURE, "Length draw needs ordered nonnegative bounds.", path
@@ -1009,13 +1037,15 @@ def compile_task(
         code = lower(value, expected, Level.RUN, (), path, structural=True)
         if code is None:
             return None
-        inputs = Inputs(code.code.parameters, {}, None, None)
-        run = code.code.evaluate_run(inputs)
-        evaluated, _ = code.code.evaluate_step(inputs, code.code.with_trial(inputs, run))
-        sample = np.asarray(evaluated.value)
-        if not np.all(evaluated.defined) or not np.all(np.isfinite(sample)):
+        key = _constant_key(code.code, expected, functions, period, nominal)
+        if key is None:
+            sample = _evaluate_constant(code.code)
+        elif key in constants:
+            sample = constants[key]
+        else:
+            sample = constants[key] = _evaluate_constant(code.code)
+        if sample is None:
             problem(ProblemCode.STRUCTURE, "A validation trial needs a defined, finite constant.", path)
-            return None
         return sample
 
     def evaluate_steps(value, bound, path):
@@ -1104,7 +1134,10 @@ def compile_task(
         return tuple(problems)
 
     def compile_columns(columns):
-        return {name: arrays[0] if len(arrays) == 1 else np.concatenate(arrays) for name, arrays in columns.items()}
+        compiled = {name: arrays[0] if len(arrays) == 1 else np.concatenate(arrays) for name, arrays in columns.items()}
+        for column in compiled.values():
+            column.flags.writeable = False
+        return compiled
 
     validation_rows = TaskParameters(variables=compile_columns(variable_columns), epoch_steps=compile_columns(epoch_columns))
     groups = []
