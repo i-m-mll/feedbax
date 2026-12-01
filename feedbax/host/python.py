@@ -8,7 +8,7 @@ BYTECODE_DIRECTORY = ".feedbax-bytecode"
 
 def python_argv(interpreter: str, *arguments: str) -> list[str]:
     cache = Path(interpreter).parent.parent / BYTECODE_DIRECTORY
-    prefix = ("-X", f"pycache_prefix={cache}") if cache.is_dir(follow_symlinks=False) else ()
+    prefix = ("-X", f"pycache_prefix={cache}") if cache.is_dir() and not cache.is_symlink() else ()
     return [interpreter, "-B", *prefix, *arguments]
 
 

@@ -185,6 +185,7 @@ path = "hatch_build.py"
 [tool.pyright]
 include = ["feedbax", "tests"]
 exclude = ["**/__pycache__", ".venv", ".claude"]
+pythonVersion = "3.12"
 typeCheckingMode = "standard"
 verboseOutput = true
 reportMissingImports = true
