@@ -26,6 +26,9 @@ function keepOnly(root: string, key: string) {
 
 /** Builds the production frontend once per distinct source tree and shares it with every worker. */
 export default function globalSetup() {
+  const version = spawnSync(join(repo, '.venv', 'bin', 'python'), ['-B', '-m', 'scripts.bundled_python'], { cwd: repo, encoding: 'utf8' });
+  if (version.error) throw version.error;
+  if (version.status !== 0) throw new Error(version.stderr.trim());
   // The frontend also builds the vendored window-shell, a submodule whose files the web tree's listing omits.
   const key = inputHash(web, ['.', ':!e2e']) + inputHash(join(repo, 'vendor', 'window-shell'), ['browser', 'react']);
   const dist = join(cache, key);
@@ -40,7 +43,7 @@ export default function globalSetup() {
   keepOnly(cache, key);
   process.env.FEEDBAX_STUDIO_E2E_DIST = dist;
   // Project-file generators are pure functions of their arguments and the Python they import.
-  const python = inputHash(repo, ['feedbax', 'tests', 'examples', 'uv.lock', 'web/e2e/studio/fixtures']);
+  const python = inputHash(repo, ['feedbax', 'tests', 'examples', 'uv.lock', '.python-version', 'web/e2e/studio/fixtures']);
   mkdirSync(join(fixtureCaches, python), { recursive: true });
   keepOnly(fixtureCaches, python);
   process.env.FEEDBAX_STUDIO_E2E_FIXTURES = join(fixtureCaches, python);

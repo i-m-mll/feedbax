@@ -1,5 +1,10 @@
+# The Python version must be checked before imports that another version may fail.
 # Native pool budgets must be set before importing JAX or NumPy.
 # ruff: noqa: E402
+from scripts.bundled_python import require_bundled_python
+
+require_bundled_python()
+
 from collections.abc import Iterator
 import os
 from pathlib import Path
