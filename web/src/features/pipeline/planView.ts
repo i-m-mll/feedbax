@@ -82,9 +82,8 @@ export interface PlanInputView {
   readonly sourceStepId?: string;
   readonly subset?: {
     readonly terms: readonly string[];
-    /** Absent while the producer's results, which decide it, are unread. */
-    readonly count?: number;
-    readonly total: number;
+    /** How many of the producer's runs it chooses; absent until the plan, or the results that decide it, are read. */
+    readonly count?: { readonly chosen: number; readonly total: number };
     /** Whether the members are a lowest or highest term's ranks. */
     readonly ranked?: boolean;
     readonly memberGroups?: readonly {

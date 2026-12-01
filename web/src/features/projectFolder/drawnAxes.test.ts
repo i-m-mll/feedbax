@@ -3,7 +3,7 @@ import { mapAxes, mapRunCells, orderedMapSweeps } from '@/components/pipeline/pi
 import { runColumns } from '@/components/pipeline/StudioRunTable';
 import type { Project, StudioProjectWindowMapRow, StudioSavedTrainRuns } from '@/generated/studioContracts';
 import type { VariantNames } from './memberLabels';
-import { projectWindowPlan } from './projectWindowPlan';
+import { projectWindowPlan, withAuthoredSteps } from './projectWindowPlan';
 
 /** The labels the base variant gives the steps `ids`. */
 function named(ids: readonly string[]): VariantNames {
@@ -128,8 +128,8 @@ it('lists steps in one order whether or not the plan has been read', () => {
       })),
     },
   };
-  const order = (read?: StudioSavedTrainRuns) =>
-    projectWindowPlan(project, named(['train-10', 'train-2', 'analyze']), read, 'base').steps.map(({ id }) => id);
-  expect(order(saved)).toEqual(['analyze', 'train-2', 'train-10']);
-  expect(order(undefined)).toEqual(order(saved));
+  const planned = projectWindowPlan(project, named(['train-10', 'train-2', 'analyze']), saved, 'base');
+  expect(planned.steps.map(({ id }) => id)).toEqual(['analyze', 'train-2', 'train-10']);
+  expect(withAuthoredSteps({ steps: [], edges: [] }, project, { project }).steps.map(({ id }) => id))
+    .toEqual(planned.steps.map(({ id }) => id));
 });

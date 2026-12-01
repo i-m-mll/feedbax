@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { checkRunRule } from '@/api/studioAuthoring';
 import { studioName } from '@/components/activity/studioVocabulary';
 import { RuleField, type RuleFieldCommand, type RuleFieldProblem } from '@/components/values/RuleField';
-import type { PlanStepView } from '@/features/pipeline/planView';
+import type { PlanInputView, PlanStepView } from '@/features/pipeline/planView';
 import type { ElementSelectionStore } from '@/features/projectWindow/elementSelection';
 import type { StudioRunRuleRequest, SubsetTerms } from '@/generated/studioContracts';
 import { clauseRuns, clauseText, pinnedSelectionLabels, savedRunId, selectedRowTerms, type SourceRows } from './projectWindowPlan';
@@ -38,7 +38,7 @@ export function SelectionRule({ scope, source, terms, planned, ranked = true, la
   /** The saved selection: its rule, and the rows or axis values pinned beside it. */
   terms: SubsetTerms;
   /** The plan's count of the saved rule; an empty rule counts every run of `source`. */
-  planned?: { readonly count?: number; readonly total: number };
+  planned?: Pick<NonNullable<PlanInputView['subset']>, 'count'>;
   ranked?: boolean;
   label?: string;
   picking?: ElementSelectionStore;
@@ -87,11 +87,11 @@ export function SelectionRule({ scope, source, terms, planned, ranked = true, la
   }, [picking, picked, draft, boxed, source.id]);
   useEffect(() => () => picking?.setState({ choosing: null }), [picking]);
   /** An empty rule reads every run, which the plan does not count as a selection. */
-  const shown = planned ?? (!rule.trim() && !pinned?.length ? { count: source.runs.length, total: source.runs.length } : undefined);
+  const shown = planned ?? (!rule.trim() && !pinned?.length ? { count: { chosen: source.runs.length, total: source.runs.length } } : undefined);
   const writing = draft !== null && draft.trim() !== rule.trim();
   const count = picked ? `${picked.size}/${source.runs.length}`
     : writing ? result?.kind === 'chosen' && checked.data ? `${result.count}/${checked.data.total}` : undefined
-      : shown?.count !== undefined ? `${shown.count}/${shown.total}` : undefined;
+      : shown?.count ? `${shown.count.chosen}/${shown.count.total}` : undefined;
   const shownPicks = useMemo(() => picked && {
     text: '', pinned: pickedWrites && pinnedSelectionLabels(pickedWrites),
     representable: picked.size > 0 && pickedWrites !== undefined,
