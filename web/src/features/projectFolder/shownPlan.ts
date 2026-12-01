@@ -1,4 +1,4 @@
-import type { SeenRun } from '@/components/ui/StatusMark';
+import type { ResultStatus, SeenRun } from '@/components/ui/StatusMark';
 import type {
   StudioLastSeen, StudioPlanEdge, StudioPlanElement, StudioPlanElementRequest, StudioPlanEvaluationRow, StudioPlanInput, StudioPlanMap, StudioPlanMapRow,
   StudioPlanStep, StudioPlanStructure, StudioPlanTrainRow, StudioProjectWindowMapElement, StudioProjectWindowMapRequest,
@@ -74,8 +74,8 @@ const seenStatuses = {
   succeeded: true, stale: true, failed: true, stopped: true, interrupted: true, corrupt: true, not_run: true, not_chosen: true,
 } satisfies Record<StudioSeenRun['status'], true>;
 
-/** `status` if it is one of a run at rest, which a reopened window can show as last seen. */
-export function seenStatus(status: StudioProjectWindowMapRow['status']): StudioSeenRun['status'] | undefined {
+/** `status` if it is a checked one of a run at rest, which a reopened window can show as last seen. */
+export function seenStatus(status: ResultStatus): StudioSeenRun['status'] | undefined {
   return status in seenStatuses ? status as StudioSeenRun['status'] : undefined;
 }
 

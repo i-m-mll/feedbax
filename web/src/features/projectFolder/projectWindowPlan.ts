@@ -5,7 +5,8 @@ import {
 } from '@/features/pipeline/planView';
 import type {
   AxisSelectionClause, Project, SelectedAxisValue, StudioProjectWindowMapAxis, StudioProjectWindowMapProblem, StudioSavedLightResult,
-  StudioBestRankGroup, StudioBoundBestSubject, StudioPlanSubset, StudioProjectSnapshot, StudioSavedEvaluationResult, SubsetTerms,
+  StudioBestRankGroup, StudioBoundBestSubject, StudioPlanSubset, StudioProjectSnapshot, StudioSavedEvaluationResult,
+  StudioSavedTrainRuns, SubsetTerms,
 } from '@/generated/studioContracts';
 import { authoredSelections, type AuthoredSelection } from './authoredInputs';
 import { documentPayload } from './documentPayload';
@@ -149,6 +150,37 @@ function evaluationRecord(result: StudioSavedEvaluationResult | null | undefined
 
 const noChecks: ReadonlySet<string> = new Set();
 
+/** The results that decide what each run's status is shown as, by the run's ID. */
+function runResults(plan: ShownPlan | undefined): (id: string) => PlanResultView[] {
+  const map = plan?.window_map;
+  const trains = new Map(plan?.rows.map((row) => [savedRunId(row.key), row]));
+  const rows = new Map(map?.rows.map((row) => [savedRunId(row.key), row]));
+  const evaluations = new Map(map?.evaluations?.map((row) => [savedRunId(row.key), row]));
+  const elements = new Map<string, StudioSavedLightResult[]>();
+  for (const element of map?.analysis_elements ?? []) {
+    const results = element.requests.flatMap(({ result }) => result ? [result] : []);
+    if (!results.length) continue;
+    const id = savedRunId(element.key);
+    elements.set(id, [...elements.get(id) ?? [], ...results]);
+  }
+  return (id) => {
+    const evaluation = evaluations.get(id);
+    return [...new Map([
+      ...savedResult(trains.get(id)?.result),
+      ...savedResult(evaluation?.result && { ...evaluation.result, request_id: evaluation.request_id }),
+      ...savedResult(rows.get(id)?.light?.result),
+      ...(elements.get(id) ?? []).flatMap(savedResult),
+    ].map((result) => [result.requestId, result])).values()];
+  };
+}
+
+/** Each run of every variant with the status the window shows for it, leaving out checks in progress. */
+export function shownStatuses(full: StudioSavedTrainRuns): readonly { key: SavedTrainRow['key']; state: StudioResultState }[] {
+  const resultsOf = runResults(full);
+  return (full.window_map?.rows ?? []).map(({ key, status }) =>
+    ({ key, state: runResultState(status, resultsOf(savedRunId(key)), noChecks) }));
+}
+
 /**
  * The value an optional axis gives the runs it keeps beside their copies: the axis's first mark, which the Service
  * lists and names with the copies. It is no value of the authored axis, so no edit names it.
@@ -265,13 +297,7 @@ export function projectWindowPlan(
   project: Project, names: VariantNames, saved: ShownPlan | undefined, variant: string | null, checking = noChecks,
 ): PlanView {
   const map = saved?.window_map;
-  const elementResults = new Map<string, StudioSavedLightResult[]>();
-  for (const element of map?.analysis_elements ?? []) {
-    const results = element.requests.flatMap(({ result }) => result ? [result] : []);
-    if (!results.length) continue;
-    const id = savedRunId(element.key);
-    elementResults.set(id, [...elementResults.get(id) ?? [], ...results]);
-  }
+  const resultsOf = runResults(saved);
   const scope = variant ?? planVariants(saved)[0] ?? null;
   const evaluations = new Map(map?.evaluations?.map((row) => [savedRunId(row.key), row]));
   const subjectsByStep = new Map<string, Map<string, StudioBoundBestSubject>>();
@@ -394,12 +420,7 @@ export function projectWindowPlan(
       : row.opening_step ? [studioOpeningStep(row.opening_step), row.reason].filter(Boolean).join(' · ')
       : row.reason ?? undefined;
     const evaluation = evaluations.get(id);
-    const results = [...new Map([
-      ...savedResult(training?.result),
-      ...savedResult(evaluation?.result && { ...evaluation.result, request_id: evaluation.request_id }),
-      ...savedResult(row.light?.result),
-      ...(elementResults.get(id) ?? []).flatMap(savedResult),
-    ].map((result) => [result.requestId, result])).values()];
+    const results = resultsOf(id);
     const rowProblems = map?.problems.filter((problem) => problem.step === row.key.step &&
       (problem.variant === null || problem.variant === row.key.variant) && (problem.row == null || problem.row === row.key.row));
     const blocking = rowProblems?.find(({ code, blocked_by }) => code === 'blocked_input' && blocked_by)?.blocked_by;

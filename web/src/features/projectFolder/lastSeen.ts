@@ -5,6 +5,7 @@ import { windowStore } from '@/features/projectWindow/windowStore';
 import {
   StudioLastSeenSchema, type StudioLastSeen, type StudioPlanStructure, type StudioSavedTrainRuns,
 } from '@/generated/studioContracts';
+import { shownStatuses } from './projectWindowPlan';
 import { seenStatus } from './shownPlan';
 
 const lastSeenStore = (projectId: string) => windowStore(shellHost() === 'native', 'lastSeen', projectId);
@@ -25,7 +26,8 @@ export const recordAfterMs = 2_000;
 
 /**
  * The project's record as it was when the window opened. While the window shows a revision's structure and full reply,
- * records them 2 s after what it would record last changed.
+ * records them 2 s after what it would record last changed. Without the Host, a run whose attempts only the Host knows
+ * reads as another status, so no status is recorded.
  */
 export function useLastSeen(
   projectId: string, structure: StudioPlanStructure | undefined, full: StudioSavedTrainRuns | undefined,
@@ -35,8 +37,8 @@ export function useLastSeen(
     if (!structure || !full) return undefined;
     const record: Omit<StudioLastSeen, 'seen_at'> = {
       structure: { ...structure, window_map: { ...structure.window_map, problems: [] } },
-      runs: (full.window_map?.rows ?? []).flatMap(({ key, status }) => {
-        const seen = seenStatus(status);
+      runs: !full.host_answered ? [] : shownStatuses(full).flatMap(({ key, state }) => {
+        const seen = seenStatus(state);
         return seen ? [{ key, status: seen }] : [];
       }),
     };
