@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from functools import cached_property, partial
 import json
 from math import isfinite
+from types import MappingProxyType
 from typing import Any, NamedTuple
 
 import jax
@@ -282,7 +283,7 @@ def compile_expression(
             if isinstance(node, DrawValue) and node.weights is not None:
                 weight_index = len(literals)
                 largest = max(node.weights)
-                literals.append([weight / largest for weight in node.weights])
+                literals.append(tuple(weight / largest for weight in node.weights))
             else:
                 weight_index = None
             stateful = function.initial_state is not None
@@ -385,5 +386,5 @@ def compile_expression(
         return tuple(point_evaluators[path](inputs, state.values, dict(state.slots)) for path in paths)
 
     # Epoch resets read the initial state of this result, so the name is bound for them.
-    compiled = Compiled(checked, tuple(literals), slots, run, trial, step, observe)
+    compiled = Compiled(checked, tuple(literals), MappingProxyType(slots), run, trial, step, observe)
     return compiled
