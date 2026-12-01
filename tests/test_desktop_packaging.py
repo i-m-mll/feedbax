@@ -66,6 +66,32 @@ def test_build_time_socket_limit_measures_the_fixture_control_socket(desktop_pac
     assert AppPaths.resolve(instance_root=root).control / "service.sock" == root / seal.CONTROL_SOCKET
 
 
+def test_compiled_library_is_not_recompiled_after_it_moves_and_its_times_change(desktop_package, tmp_path):
+    built = tmp_path / "built"
+    built.mkdir()
+    (built / "compiled_example.py").write_text("value = 1\n")
+    subprocess.run(
+        [sys.executable, "-I", "-m", "compileall", "-q", built], check=True, timeout=HANG_SECONDS,
+    )
+    desktop_package.compile_library(Path(sys.executable), built)
+    installed = built.rename(tmp_path / "installed")
+    os.utime(installed / "compiled_example.py", (1, 1))
+
+    subprocess.run([sys.executable, "-I", "-B", "-c", """
+import sys
+from importlib.machinery import SourceFileLoader
+
+def refuse(*args, **kwargs):
+    raise AssertionError("compiled from source")
+
+sys.path.insert(0, sys.argv[1])
+SourceFileLoader.source_to_code = refuse
+import compiled_example
+
+assert compiled_example.value == 1
+""", installed], check=True, timeout=HANG_SECONDS)
+
+
 @pytest.mark.parametrize("documentation_directory", ["rust", "rustc"])
 def test_rust_notices_resolve_inside_the_toolchain(desktop_package, tmp_path, documentation_directory):
     docs = tmp_path / "share" / "doc"
