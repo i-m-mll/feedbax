@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { newestRead } from '@/api/queryClient';
 import { isRefusal } from '@/api/request';
 import { shownError } from '@/api/shownErrors';
@@ -30,7 +30,8 @@ import { reasonOf } from '@/components/values/fieldModel';
 import { baseOf } from './documentPayload';
 import type { ClassProjection } from '@/components/values/adapters/jsonSchema';
 import { sameAuthoredFile, type AuthoredProject } from './authoredEdits';
-import { projectRead, ProjectEditConflictError, type ProjectEditController, type ProjectEditValidation } from './projectEditController';
+import { ProjectEditConflictError, type ProjectEditController, type ProjectEditValidation } from './projectEditController';
+import { stepRead } from './stepReads';
 import { filesRemoval, sweepValueRuns, useRunRemoval } from './runRemoval';
 import { sendWithStore, useAskStore } from './storeChoice';
 import { editedElement } from '@/components/ui/ChoiceMenu';
@@ -120,10 +121,10 @@ function runSelection(
 
 /** The read of a step's definition for the runs `scope` names. */
 const trainAuthoringQuery = (
-  editor: ProjectEditController, projectId: string, stepId: string, revision: string, scope: RunSelection,
+  editor: ProjectEditController, projectId: string, stepId: string | undefined, revision: string, scope: RunSelection,
 ) => ({
   queryKey: ['train-authoring', projectId, stepId, revision, scope],
-  ...projectRead(editor, revision, (signal) => readStudioTrainAuthoring(projectId, stepId, { revision, ...scope }, signal)),
+  ...stepRead(editor, revision, (signal) => readStudioTrainAuthoring(projectId, stepId!, { revision, ...scope }, signal)),
 });
 
 /** The read of a step's numeric fields for the runs `body` names. */
@@ -131,18 +132,8 @@ const trainFieldsQuery = (
   editor: ProjectEditController, projectId: string, stepId: string | undefined, body: TrainFieldRequest,
 ) => ({
   queryKey: ['train-fields', projectId, stepId, body],
-  ...projectRead(editor, body.revision, (signal) => projectTrainFields(projectId, stepId!, body, signal)),
+  ...stepRead(editor, body.revision, (signal) => projectTrainFields(projectId, stepId!, body, signal)),
 });
-
-/** Reads the definition and fields the form shows when the whole step is selected, its `run` named. */
-export function prefetchStepForm(
-  queries: QueryClient, editor: ProjectEditController, stepId: string, run: StudioSavedTrainKey,
-) {
-  const { project_id: projectId, revision } = editor.getSnapshot().saved;
-  const scope = runSelection(run);
-  void queries.prefetchQuery(trainAuthoringQuery(editor, projectId, stepId, revision, scope));
-  void queries.prefetchQuery(trainFieldsQuery(editor, projectId, stepId, { revision, ...scope }));
-}
 
 function useTrainFieldsQuery(
   editor: ProjectEditController, stepId: string | undefined, selection: RunSelection = {}, runPending = false,
@@ -167,8 +158,7 @@ export function useTrainFieldLabels(editor: ProjectEditController, stepId: strin
 export function useTrainClassFields(editor: ProjectEditController, stepId: string | undefined): readonly StudioClassField[] {
   const { project_id: projectId, revision } = useSyncExternalStore(editor.subscribe, editor.getSnapshot).saved;
   const { data } = useQuery({
-    queryKey: ['train-authoring', projectId, stepId, revision, {}],
-    queryFn: ({ signal }) => readStudioTrainAuthoring(projectId, stepId!, { revision }, signal),
+    ...trainAuthoringQuery(editor, projectId, stepId, revision, {}),
     enabled: stepId !== undefined,
   });
   return data?.classes ?? [];

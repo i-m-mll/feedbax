@@ -108,16 +108,17 @@ import { saveFile } from '@/components/ui/chooseFile';
 import { filesRemoval, RunRemovalContext, useRunRemovalDialog } from './runRemoval';
 import { AskStoreContext, askStoreWith, sendWithStore } from './storeChoice';
 import {
-  jsonPointerPath, prefetchStepForm, StudioStepField, StudioTrainAuthoringForm, SweepFieldItems, useTrainClassFields, useTrainFieldLabels,
+  jsonPointerPath, StudioStepField, StudioTrainAuthoringForm, SweepFieldItems, useTrainClassFields, useTrainFieldLabels,
 } from './StudioTrainAuthoringForm';
 import {
-  TrialSweepItems, TrialObjectiveInspector, measureAnchor, TrialObjectiveTable, type TrialRuns, TrialTaskForm, TrialTaskOutline, prefetchTrialAuthoring, useTrialAuthoring,
+  TrialSweepItems, TrialObjectiveInspector, measureAnchor, TrialObjectiveTable, type TrialRuns, TrialTaskForm, TrialTaskOutline, useTrialAuthoring,
   type TrialChangeScope,
 } from './StudioTrialAuthoring';
 import { TrialTaskDocument, trialTaskInspector, unfedTasks } from './task/trialTask';
 import { documentFamily, fittedModel, useProjectDocuments, type DocumentRole } from './useProjectDocuments';
 import { LoadedModelFacts } from './LoadedModelFacts';
 import { useManagedAnalyze } from './useManagedAnalyze';
+import { useKeptStepReads } from './stepReads';
 import { useSavedPlan } from './useSavedPlan';
 import { viewName, stepReport, useManagedReport } from './useManagedReport';
 import { ScrollFade } from '@/components/ui/ScrollFade';
@@ -250,6 +251,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const selectedElements = useStore(elements, (current) => current.selection);
   const mapViewport = useRef<CanvasViewport>(null);
   const plans = useSavedPlan(editor);
+  useKeptStepReads(saved.revision, connected);
   const namedDocuments = shownDocuments(snapshot.draft, plans.project.documents);
   const selection = useProjectWindowSelection(Object.keys(saved.project.steps ?? {})[0] ?? null, plans.inTurn);
   /** The failure of the last gesture that has no object of its own to land on. */
@@ -327,25 +329,6 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const primaryVariant = variant !== null && variant === variants[0];
   /** Whether a command of the primary variant applies: until a plan names the variants it may, and a gesture waits. */
   const variantApplies = shown ? primaryVariant : true;
-  const prefetched = useRef<string>(undefined);
-  useEffect(() => {
-    // Each step's inspector reads are made once the variant's first plan is read, so selecting a step draws at once;
-    // after an edit, a step draws its newest read until its own arrives.
-    const rows = plans.current ? shown?.window_map?.rows : undefined;
-    const at = `${saved.project_id}/${variant}`;
-    if (!rows || prefetched.current === at) return;
-    prefetched.current = at;
-    for (const [stepId, authored] of Object.entries(saved.project.steps ?? {})) {
-      const row = rows.find(({ key }) => key.step === stepId && key.variant === variant);
-      if (!row) continue;
-      if (primaryVariant && ownDefinition(saved.project, stepId, true) !== null || authored.kind === 'train') {
-        prefetchStepForm(queries, editor, stepId, row.key);
-      }
-      if (['train', 'synthesize', 'evaluate'].includes(authored.kind) && row.resolved !== false) {
-        prefetchTrialAuthoring(queries, editor, saved.project_id, saved.revision, row.key);
-      }
-    }
-  }, [plans.current, shown, saved, variant, primaryVariant, queries, editor]);
   const plan = useMemo(() => {
     const read = projectWindowPlan(plans.project, plans.names, shown, variant, validity.checking);
     return withMethodLabels(plans.current ? read : withAuthoredSteps(read, saved.project), plans.project, authoringCatalog);
