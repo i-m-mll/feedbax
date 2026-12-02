@@ -41,6 +41,7 @@ Compactness does not move work into a rollout, a training step or a keystroke. A
 - Text from an exception or a validator does not reach the interface unconverted.
 - An item shown only on hover takes no layout space.
 - The Inspector is never blank.
+- A status remembered from an earlier session never looks like one Studio has checked.
 
 ## Words
 
