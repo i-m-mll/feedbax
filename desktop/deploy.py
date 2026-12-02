@@ -386,7 +386,7 @@ def main() -> None:
     except Exception as error:
         if not args.report:
             raise
-        print(f"deploy failed: {error!r}", file=sys.stderr, flush=True)
+        print(f"deploy failed: {error!r}\n{getattr(error, 'stderr', None) or ''}", file=sys.stderr, flush=True)
         _report_failure(error, cache / "deploy.log")
         Effects(root, cache).notify("Installing the develop build failed; see the ledger.")
         sys.exit(1)
