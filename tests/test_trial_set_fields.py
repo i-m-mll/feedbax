@@ -19,7 +19,8 @@ from feedbax.contracts.project_sweep import TrialSetField
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.stored_model import StoredModelDocument, stored_model_attachment
-from feedbax.contracts.task_document import StoredTaskDocument, TaskDocument
+from feedbax.contracts.task_document import SetInterventionKey, StoredTaskDocument, TaskDocument
+from feedbax.execution.trial_record import intervention_windows
 from feedbax.execution.trial_resolution import (
     PreparedTrialExecution, PreviewTrialSource, compile_trial_execution, preview_trial_source,
 )
@@ -120,6 +121,80 @@ def test_timed_intervention_reads_its_operand_on_its_exact_window(operation, slo
         after, _ = graph(inputs, reset.state, key=jr.key(3), n_steps=5, cycle_init=reset.cycle_init)
         nominal = [1.0, 2.0]
         np.testing.assert_array_equal(after["command"], [nominal, nominal, changed, changed, nominal])
+
+
+_PULSE = {
+    "kind": "intervention", "operation": "add", "operands": {"value": {"kind": "value", "value": [0.5, 0.0]}},
+    "window": {"spans": [{
+        "kind": "interval",
+        "start": {"anchor": {"kind": "trial", "edge": "start"}, "offset": {"value": 2, "unit": "st"}},
+        "end": {"offset": {"value": 2, "unit": "st"}},
+    }]},
+}
+
+
+def _fan_out_fixture():
+    """`drive` reaches a gain (into `command`) and `aim`, through an Identity named `target`."""
+    model, task = _intervention_fixture([], [])
+    model = model.model_copy(update={
+        "ports": model.ports.model_validate(model.ports.model_dump() | {"outputs": [
+            {"id": "command", "name": "command", "type": {"shape": [2]}},
+            {"id": "aim", "name": "aim", "type": {"shape": [2]}},
+        ]}),
+        "interior": GraphInterior.model_validate({
+            "components": {
+                "target": {"kind": "leaf", "name": "Target", "type": "feedbax.Identity"},
+                "gain": {"kind": "leaf", "name": "Gain", "type": "feedbax.Scale", "fields": {"scale": 2.0}},
+            },
+            "wires": {
+                "target-in": {"source": {"owner": "inputs", "port": "drive"},
+                              "target": {"owner": "component", "component": "target", "port": "input"}},
+                "a": {"source": {"owner": "component", "component": "target", "port": "output"},
+                      "target": {"owner": "component", "component": "gain", "port": "input"}},
+                "b": {"source": {"owner": "component", "component": "target", "port": "output"},
+                      "target": {"owner": "outputs", "port": "aim"}},
+                "c": {"source": {"owner": "component", "component": "gain", "port": "output"},
+                      "target": {"owner": "outputs", "port": "command"}},
+            },
+        }),
+    })
+    return model, task
+
+
+@pytest.mark.parametrize("path, owner", [
+    ("/interior/wires/target-in/attachments", {"kind": "wire", "id": "target-in"}),
+    ("/interior/attachments/sources/drive", {"kind": "port", "end": {"owner": "inputs", "port": "drive"}}),
+    ("/interior/components/target/attachments/sources/output", {"kind": "port", "end": {
+        "owner": "component", "component": "target", "port": "output", "direction": "output",
+    }}),
+], ids=["wire", "model-input", "component-output"])
+def test_a_set_entry_places_an_intervention_on_any_chain_owner(path, owner):
+    functions, *_ = authored_documents()
+    registry = ComponentRegistry()
+    model, task = _fan_out_fixture()
+    stored = stored_model_attachment(InterventionAttachment.model_validate(_PULSE | {"id": "pulse"}))
+    bank = RootDocument(label="Document", schema=SET_DOCUMENT_SCHEMA_ID, payload={"entries": {"pulse": {
+        "label": "Pulse", "differences": {path: {"value": {"pulse": stored.model_dump(mode="json")}}},
+    }}})
+    field = TrialSetField.model_validate({"axis": {"set": "bank"}, "sampling": {"kind": "weighted", "none": 0}})
+    model, task, _ = lower_trial_sets(model, task, {"bank": field}, {"bank": bank}.get, registry, functions=functions)
+    compiled = compile_trial_execution(model, task, registry, functions, python_tasks=application_python_tasks())
+    assert isinstance(compiled, PreparedTrialExecution), compiled
+    trial = compiled.execution.task.ahead(TaskParameters(), jr.key(0), jr.key(1))
+    graph = compiled.executable.graph
+    inputs = {port: trial.inputs[signal] for port, signal in compiled.execution.input_bindings}
+    reset = compiled.execution.reset.prepare(graph, trial.inits, key=jr.key(2), inputs=inputs)
+    after, _ = graph(inputs, reset.state, key=jr.key(3), n_steps=5, cycle_init=reset.cycle_init)
+    nominal, jumped = [1.0, 2.0], [1.5, 2.0]
+    aim = [nominal, nominal, jumped, jumped, nominal]
+    np.testing.assert_allclose(after["aim"], aim)
+    np.testing.assert_allclose(after["command"], 2 * np.asarray(aim))
+
+    address = ModelAddress.model_validate({"composites": [], "element": {"kind": "attachment", "id": "pulse", "parent": owner}})
+    windows = intervention_windows(trial.inputs, task)
+    key = SetInterventionKey(address=address, axis="bank", entry="pulse").to_text()
+    assert list(windows) == [key]
+    assert np.flatnonzero(windows[key]).tolist() == [2, 3]
 
 
 def _windowed_scale_project(depth: int) -> Project:
