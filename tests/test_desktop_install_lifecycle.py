@@ -24,6 +24,7 @@ def installation(tmp_path, monkeypatch, request):
     unrelated = tmp_path / "Other.app"
     registrations = {unrelated}
     service = {"running": False, "registered": False}
+    crashing = set()
 
     def launch_services(app, *, register):
         assert app.is_dir()
@@ -38,7 +39,7 @@ def installation(tmp_path, monkeypatch, request):
             return {"control": str(control)}
         assert app == destination
         if action == "register":
-            service.update(running=True, registered=True)
+            service.update(running=verify(app)["source_commit"] not in crashing, registered=True)
             return {"status": "enabled"}
         if action == "stop":
             assert lock is not None
@@ -85,6 +86,7 @@ def installation(tmp_path, monkeypatch, request):
     monkeypatch.setattr(installer, "verify", verify)
     monkeypatch.setattr(installer, "_installed_release", verify)
     monkeypatch.setattr(installer, "_forget_preferences", lambda identifier: None)
+    installer.crashing = crashing
     return installer, destination, control, unrelated, registrations, service, process_guard
 
 
@@ -169,6 +171,57 @@ def test_replacement_refused_by_an_open_studio_can_be_retried(installation, tmp_
     assert installer.install(receipt, receipt, "defer")["status"] == "installed"
     assert installer.verify(app)["source_commit"] == "second"
     assert registrations == {app, unrelated}
+    assert not list(app.parent.glob(installer.STAGE_PREFIX + "*"))
+
+
+def _release(installer, receipt, revision):
+    receipt.write_bytes(installer.json_bytes({
+        "bundle_id": PRODUCTION, "signing": {"team": "same"}, "archive": {},
+        "manifest_sha256": revision, "source_commit": revision,
+    }))
+    return receipt
+
+
+@pytest.mark.parametrize("previous", [True, False])
+def test_a_release_that_does_not_start_leaves_the_previous_installation(installation, tmp_path, previous):
+    installer, app, control, unrelated, registrations, service, _ = installation
+    receipt = tmp_path / "receipt.json"
+    if previous:
+        installer.install(_release(installer, receipt, "first"), receipt, "defer")
+    installer.crashing.add("broken")
+    with pytest.raises(installer.InstallationFailed, match="broken"):
+        installer.install(_release(installer, receipt, "broken"), receipt, "defer")
+    if previous:
+        assert installer.verify(app)["source_commit"] == "first"
+        assert service == {"running": True, "registered": True}
+        assert registrations == {app, unrelated}
+    else:
+        assert not app.exists() and service == {"running": False, "registered": False}
+        assert registrations == {unrelated}
+    assert not (control / "installation.json").exists()
+    assert not list(app.parent.glob(installer.STAGE_PREFIX + "*"))
+    assert installer.install(_release(installer, receipt, "fixed"), receipt, "defer")["status"] == "installed"
+    assert installer.verify(app)["source_commit"] == "fixed"
+
+
+def test_an_interrupted_install_does_not_block_the_next(installation, tmp_path, monkeypatch):
+    installer, app, control, unrelated, registrations, service, _ = installation
+    receipt = tmp_path / "receipt.json"
+    installer.install(_release(installer, receipt, "first"), receipt, "defer")
+
+    def interrupted(*_args):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as injected:
+        injected.setattr(installer, "_activate", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            installer.install(_release(installer, receipt, "second"), receipt, "defer")
+    assert (control / "installation.json").exists()
+    assert installer.install(_release(installer, receipt, "third"), receipt, "defer")["status"] == "installed"
+    assert installer.verify(app)["source_commit"] == "third"
+    assert service == {"running": True, "registered": True}
+    assert registrations == {app, unrelated}
+    assert not (control / "installation.json").exists()
     assert not list(app.parent.glob(installer.STAGE_PREFIX + "*"))
 
 

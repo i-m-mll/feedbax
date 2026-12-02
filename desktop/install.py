@@ -240,6 +240,11 @@ def _replace(journal: Path, document: dict, destination: Path, lock: int, *, pre
 
 
 def install(archive: Path, receipt_path: Path, disposition: str) -> dict:
+    """Install a release, or leave the installation as it was and raise.
+
+    A release that does not become ready is rolled back, restoring the previous one. A journal
+    left by an interrupted run is resolved first: an install is rolled back, an uninstall completed.
+    """
     expected = json.loads(receipt_path.read_bytes())
     destination = installation_path(expected["bundle_id"])
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -252,7 +257,9 @@ def install(archive: Path, receipt_path: Path, disposition: str) -> dict:
         journal = control / "installation.json"
         with _installation(control) as lock:
             if journal.exists():
-                raise RuntimeError("an interrupted installation exists; run recover")
+                blocked = _resolve_interrupted(journal, destination, lock)
+                if blocked is not None:
+                    return blocked
             old = verify(destination) if destination.exists() else None
             if old is not None and (
                 not _same_line(old, new) or _service(destination, "paths")["control"] != str(control)
@@ -266,10 +273,13 @@ def install(archive: Path, receipt_path: Path, disposition: str) -> dict:
             recorded = True
             try:
                 outcome = _replace(journal, document, destination, lock, prepared=True)
-            except BaseException:
+            except BaseException as failure:
                 if candidate.exists() and not (stage / "previous.app").exists():
                     _finish(journal, document, destination)
-                raise
+                    raise
+                if not isinstance(failure, Exception):
+                    raise
+                raise _roll_back_failed_install(journal, document, destination, lock, failure) from failure
             if outcome["status"] == "deferred":
                 _finish(journal, document, destination)
             return outcome
@@ -280,11 +290,52 @@ def install(archive: Path, receipt_path: Path, disposition: str) -> dict:
             _discard_stage(stage)
 
 
+class InstallationFailed(RuntimeError):
+    """A release did not install; the message says what is installed now."""
+
+
+def _release_name(release: dict | None) -> str:
+    return "no release" if release is None else f"build {release['source_commit'][:8]}"
+
+
+def _roll_back_failed_install(
+    journal: Path, document: dict, destination: Path, lock: int, failure: Exception,
+) -> InstallationFailed:
+    new, old = _release_name(document["new"]), _release_name(document["old"])
+    try:
+        outcome = _roll_back(journal, document, destination, lock)
+    except Exception as error:
+        return InstallationFailed(
+            f"Studio {new} failed to install ({failure}), and restoring {old} failed ({error}). "
+            f"The next install rolls back first, or run: recover {destination} --control {journal.parent} --rollback",
+        )
+    if outcome["status"] != "rolled_back":
+        return InstallationFailed(
+            f"Studio {new} failed to install ({failure}); restoring {old} waits on {outcome}. "
+            "The next install rolls back first.",
+        )
+    return InstallationFailed(f"Studio {new} failed to install ({failure}); restored {old}.")
+
+
+def _resolve_interrupted(journal: Path, destination: Path, lock: int) -> dict | None:
+    """Return the installation to a settled state; a blocking stop outcome if it cannot yet."""
+    document = json.loads(journal.read_bytes())
+    _transaction_paths(document, destination)
+    if document["phase"] == "complete":
+        _finish(journal, document, destination)
+        return None
+    if document["phase"] == "uninstall":
+        outcome = _remove_installation(journal, document, destination)
+    else:
+        outcome = _roll_back(journal, document, destination, lock)
+    return None if outcome["status"] in ("uninstalled", "rolled_back") else outcome
+
+
 def recover(control: Path, destination: Path, rollback: bool) -> dict:
     journal = control / "installation.json"
     with _installation(control) as lock:
         document = json.loads(journal.read_bytes())
-        stage, candidate, previous = _transaction_paths(document, destination)
+        _transaction_paths(document, destination)
         if document["phase"] == "complete":
             _finish(journal, document, destination)
             return {"status": "cleanup_complete"}
@@ -294,29 +345,34 @@ def recover(control: Path, destination: Path, rollback: bool) -> dict:
             return _remove_installation(journal, document, destination)
         if not rollback:
             return _replace(journal, document, destination, lock)
-        old, new = document["old"], document["new"]
-        installed = verify(destination) if destination.exists() else None
-        if installed not in (old, new, None):
-            raise RuntimeError("cannot roll back an unexpected installed release")
-        if installed == new:
-            _require_closed_gui(destination)
-            blocked = _stop(destination, document["disposition"], lock)
-            if blocked is not None:
-                return blocked
-            _launch_services(destination, register=False)
-            destination.rename(candidate)
-            _sync(destination.parent)
-            _sync(stage)
-        if old is not None and installed != old:
-            if verify(previous) != old:
-                raise RuntimeError("rollback release does not match the journal")
-            _launch_services(previous, register=False)
-            previous.rename(destination)
-            _sync(destination.parent)
-            _sync(stage)
-        health = _activate(destination, old, lock) if old is not None else None
-        _finish(journal, document, destination)
-        return {"status": "rolled_back", "service": health}
+        return _roll_back(journal, document, destination, lock)
+
+
+def _roll_back(journal: Path, document: dict, destination: Path, lock: int) -> dict:
+    stage, candidate, previous = _transaction_paths(document, destination)
+    old, new = document["old"], document["new"]
+    installed = verify(destination) if destination.exists() else None
+    if installed not in (old, new, None):
+        raise RuntimeError("cannot roll back an unexpected installed release")
+    if installed == new:
+        _require_closed_gui(destination)
+        blocked = _stop(destination, document["disposition"], lock)
+        if blocked is not None:
+            return blocked
+        _launch_services(destination, register=False)
+        destination.rename(candidate)
+        _sync(destination.parent)
+        _sync(stage)
+    if old is not None and installed != old:
+        if verify(previous) != old:
+            raise RuntimeError("rollback release does not match the journal")
+        _launch_services(previous, register=False)
+        previous.rename(destination)
+        _sync(destination.parent)
+        _sync(stage)
+    health = _activate(destination, old, lock) if old is not None else None
+    _finish(journal, document, destination)
+    return {"status": "rolled_back", "service": health}
 
 
 def _installed_release(app: Path) -> dict:
