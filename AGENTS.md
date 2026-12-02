@@ -31,6 +31,7 @@ Compactness does not move work into a rollout, a training step or a keystroke. A
 - A request's cost follows what it returns, not the size of the project. It compiles no step and reads no saved result that it does not return, and it does not repeat work whose inputs are unchanged.
 - The page requests nothing for an item until that item is shown. A window shows what is ready; starting an environment or a backend is a state of the window, not a wait before it.
 - A failed count test or a missed speed budget blocks a merge. A budget changes only with the owner's approval, by name. If you are iterating repeatedly trying to reduce towards the budget with only minor progress, stop and ask the planner to reorient, and if its next best idea also only gives minor progress, finish your work and talk to the user about it.
+- The speed targets the owner approved on 1 December 2026 for rlrmp3's 38-step project, recorded on issue 79dd339, are revisited after 8 December 2026.
 
 ## Studio interface
 
@@ -40,3 +41,17 @@ Compactness does not move work into a rollout, a training step or a keystroke. A
 - Text from an exception or a validator does not reach the interface unconverted.
 - An item shown only on hover takes no layout space.
 - The Inspector is never blank.
+
+## Words
+
+Use these words in Studio's text, in documents and plans, and with the owner. Studio's shown names and help are in `web/src/components/activity/vocabulary.json` and follow this section.
+
+- **Run.** What a step makes. A step has one run per combination of its sweeps and the Sets it uses across runs.
+- **Sweep.** One field varied over a list, range or distribution of values, one run per value. Nothing else is a sweep.
+- **Set.** A document: a named list of entries. A step refers to a Set and does not copy it.
+- **Entry.** One named alternative in a Set: changes to a Model, with any Task variables they read. Entries change a Model only, today.
+- **Across runs, in trials.** The two ways a step uses a Set: one run per entry, or its entries given to the trials of each run.
+- **Copy of a run.** What Duplicate Run makes ("Run 2"). Copies made with only some of a step's runs selected exist beside those runs only. Their changes are stored on the step until Save Set makes the copies under one label a Set.
+- **Axis.** The stored word for anything a step's runs vary along: a sweep, a Set used across runs, or copies of a run. Use it in code and stored documents, and rarely in shown text.
+
+Do not write "sweep" for a Set or for copies of a run, "run group", "a step's own Set", "the list", or "field" for a Set used in trials. Stored names and command ids (`sweep.axes`, `set_fields`, `toField`) keep their spelling.
