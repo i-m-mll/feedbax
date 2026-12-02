@@ -26,7 +26,8 @@ from feedbax.contracts.model_address import (
 )
 from feedbax.contracts.model_attachment import SetField
 from feedbax.contracts.model_document import (
-    CompositeComponent, DelayInitialTask, DelayInitialWire, GraphInterior, InterventionAttachment, LeafComponent, ModelDocument, ModelWire,
+    CompositeComponent, DelayInitialTask, DelayInitialWire, GraphInterior, InterventionAttachment, LeafComponent, ModelDocument,
+    ModelPortAttachments, ModelWire,
     SignalInput, SignalType,
 )
 from feedbax.contracts.project_storage import apply_document_differences
@@ -178,6 +179,10 @@ def _attachment_links(
     return resolve_effective_model(model, components, tuple(writes)), tuple(remaining)
 
 
+type _Owner = str | InputBoundaryEnd | ComponentPortEnd
+"""What carries an attachment chain: a wire by its id, or a source port (a Model input or a component output)."""
+
+
 @dataclass(frozen=True)
 class _Alternative:
     axis: str
@@ -185,7 +190,9 @@ class _Alternative:
     entry: str
     predicate: Expression
     cooccurring: bool
-    wire: ModelWire
+    origin: SignalSource
+    """Where the entry's chain reads from: the owner's source, or another one for a rewired wire."""
+    chain: tuple
     source: str = ""
     """The authored entry the alternative's generated entry expands, for a Set entry's."""
     label: str | None = None
@@ -215,7 +222,7 @@ class _Union:
         self.wires = dict(model.interior.wires)
         self.port_attachments = model.interior.attachments
         self.children: dict[str, _Union] = {}
-        self.alternatives: dict[str, list[_Alternative]] = defaultdict(list)
+        self.alternatives: dict[_Owner, list[_Alternative]] = defaultdict(list)
         self.conditions: dict[str, tuple[str, ...]] = {}
         self.condition_origins: dict[str, str] = {}
         self.curl_activation: dict[str, tuple[bool, list[Expression]]] = {}
@@ -347,13 +354,38 @@ class _Union:
         cooccurring: bool, source: str, label: str,
     ) -> None:
         before = self.model.interior
-        changes = {id: wire for id, wire in after.wires.items() if id in before.wires and before.wires[id] != wire}
+
+        def alternative(origin: SignalSource, chain: tuple) -> _Alternative:
+            return _Alternative(axis, set_name, entry, predicate, cooccurring, origin, chain, source, label)
+
+        changes: dict[_Owner, _Alternative] = {}
+        for id, wire in after.wires.items():
+            if id in before.wires and before.wires[id] != wire:
+                changes[id] = alternative(wire.source, wire.attachments)
+                if before.wires[id].target != wire.target:
+                    raise changes[id].problem(f"Wire {id!r} changes its target, which has no qualified trial switch.")
+
+        def port_changes(old: ModelPortAttachments, new: ModelPortAttachments, end: Callable[[str], SignalSource]):
+            for port in old.sources.keys() | new.sources.keys():
+                if (chain := new.sources.get(port, ())) != old.sources.get(port, ()):
+                    changes[end(port)] = alternative(end(port), chain)
+            return new.model_copy(update={"sources": old.sources})
+
         added = after.wires.keys() - before.wires.keys()
-        stable = after.model_copy(update={"wires": before.wires, "components": before.components})
+        stable = after.model_copy(update={
+            "wires": before.wires, "components": before.components,
+            "attachments": port_changes(
+                before.attachments, after.attachments, lambda port: InputBoundaryEnd(owner="inputs", port=port),
+            ),
+        })
         if stable != before or not before.wires.keys() <= after.wires.keys():
             raise SetFieldProblem(axis, set_name, entry, "The entry has no qualified trial switch for its Model changes.")
         for id, node in before.components.items():
             other = after.components.get(id)
+            if other is not None and other.attachments != node.attachments:
+                other = other.model_copy(update={"attachments": port_changes(
+                    node.attachments, other.attachments, lambda port, id=id: _component_port(id, port),
+                )})
             if other == node:
                 continue
             if (
@@ -369,13 +401,9 @@ class _Union:
         if after.components.keys() != before.components.keys() or added:
             if not changes:
                 raise SetFieldProblem(axis, set_name, entry, "The added branch has no existing wire it can switch.")
-            exemplar = _Alternative(axis, set_name, entry, predicate, cooccurring, next(iter(changes.values())), source, label)
-            self.added_components(exemplar, after, added)
-        for id, wire in changes.items():
-            alt = _Alternative(axis, set_name, entry, predicate, cooccurring, wire, source, label)
-            if before.wires[id].target != wire.target:
-                raise alt.problem(f"Wire {id!r} changes its target, which has no qualified trial switch.")
-            self.alternatives[id].append(alt)
+            self.added_components(next(iter(changes.values())), after, added)
+        for owner, alt in changes.items():
+            self.alternatives[owner].append(alt)
 
     def switch_curl(self, id, node, other, predicate: Expression) -> bool:
         if not isinstance(node, LeafComponent) or not isinstance(other, LeafComponent) or node.type != "feedbax.CurlField":
@@ -517,8 +545,7 @@ class _Union:
         return _component_port(switch_id, "output")
 
     def attach(
-        self, id: str, source, chain, attachment: InterventionAttachment, alt: _Alternative,
-        owner: AttachmentOwner | None = None,
+        self, id: str, source, chain, attachment: InterventionAttachment, alt: _Alternative, owner: AttachmentOwner,
     ):
         context = scoped_set_member_id(*self.scope, id, alt.axis, alt.entry, attachment.id)
         if chain:
@@ -528,7 +555,7 @@ class _Union:
             source = _component_port(stem, "output")
         segment = self.operands(attachment, context).model_copy(update={"window": None})
         address = ModelAddress(composites=self.scope, element=AttachmentElement(
-            kind="attachment", parent=owner or WireElement(kind="wire", id=id), id=attachment.id,
+            kind="attachment", parent=owner, id=attachment.id,
         ))
         label = None
         if self.labels is not None:
@@ -539,53 +566,98 @@ class _Union:
             label = " · ".join(members) if members else alt.label or attachment.id
         return self.route(context, source, (), source, (segment,), alt, attachment.window, address, label)
 
-    def source_chain(self, end: SignalSource, attachments):
-        if not _needs_task(attachments):
-            return attachments
-        owner = scoped_set_member_id(end.owner, getattr(end, "component", ""), end.port)
-        end_address = end if isinstance(end, InputBoundaryEnd) else ComponentPortAddress(
-            owner="component", component=end.component, port=end.port, direction="output",
-        )
-        port = PortElement(kind="port", end=end_address)
-        affected = tuple(id for id, wire in self.wires.items() if wire.source == end)
-        source, chain = end, ()
-        for attachment in attachments:
-            if isinstance(attachment, InterventionAttachment) and attachment.window is not None:
-                representative = ModelWire(source=end, target=_component_port(owner, "input"))
-                alt = _Alternative("", "", attachment.id, LiteralValue(value=True), False, representative)
-                source = self.attach(owner, source, chain, attachment, alt, port)
-                chain = ()
-            else:
-                if isinstance(attachment, InterventionAttachment):
-                    attachment = self.operands(attachment, owner)
-                chain = (*chain, attachment)
-        if source == end:
-            return chain
-        if chain:
-            out = scoped_set_member_id(*self.scope, owner, "source")
-            self.components[out] = LeafComponent(kind="leaf", name=out, type="feedbax.Input")
-            self.wires[out] = ModelWire(source=source, target=_component_port(out, "input"), attachments=chain)
-            source = _component_port(out, "output")
-        for key in affected:
-            self.wires[key] = self.wires[key].model_copy(update={"source": source})
-        return ()
+    def owner_chain(self, owner: _Owner) -> tuple[SignalSource, tuple]:
+        if isinstance(owner, str):
+            wire = self.model.interior.wires[owner]
+            return wire.source, wire.attachments
+        if isinstance(owner, InputBoundaryEnd):
+            return owner, self.port_attachments.sources.get(owner.port, ())
+        return owner, self.components[owner.component].attachments.sources.get(owner.port, ())
 
-    def source_ports(self):
-        for name, child in tuple(self.components.items()):
-            if child.attachments.sources:
-                chains = {
-                    port: self.source_chain(_component_port(name, port), chain)
-                    for port, chain in child.attachments.sources.items()
-                }
-                self.components[name] = child.model_copy(update={
-                    "attachments": child.attachments.model_copy(update={"sources": chains}),
-                })
-        if self.port_attachments.sources:
-            chains = {
-                port: self.source_chain(InputBoundaryEnd(owner="inputs", port=port), chain)
-                for port, chain in self.port_attachments.sources.items()
-            }
-            self.port_attachments = self.port_attachments.model_copy(update={"sources": chains})
+    def owners(self) -> list[_Owner]:
+        """Wires before ports, so that a port's chain precedes every chain on the wires leaving it."""
+        wires = sorted(
+            {owner for owner in self.alternatives if isinstance(owner, str)}
+            | {id for id, wire in self.model.interior.wires.items() if _needs_task(wire.attachments)}
+        )
+        ports = {owner for owner in self.alternatives if not isinstance(owner, str)}
+        ports |= {InputBoundaryEnd(owner="inputs", port=port)
+                  for port, chain in self.port_attachments.sources.items() if _needs_task(chain)}
+        ports |= {_component_port(name, port) for name, node in self.components.items()
+                  for port, chain in node.attachments.sources.items() if _needs_task(chain)}
+        return [*wires, *sorted(ports, key=lambda end: (end.owner, getattr(end, "component", ""), end.port))]
+
+    def lower_chain(self, owner: _Owner) -> tuple[SignalSource, tuple]:
+        """Insert each windowed or Set-switched intervention on the owner's chain; return the source and the rest."""
+        alternatives = self.alternatives.get(owner, [])
+        id = _owner_id(owner)
+        if isinstance(owner, str):
+            element = WireElement(kind="wire", id=owner)
+        else:
+            element = PortElement(kind="port", end=owner if isinstance(owner, InputBoundaryEnd) else ComponentPortAddress(
+                owner="component", component=owner.component, port=owner.port, direction="output",
+            ))
+        source, base = self.owner_chain(owner)
+        insertions = [_insertions(source, base, alt) for alt in alternatives]
+        chain = base
+        if all(item is not None for item in insertions):
+            by_position = defaultdict(list)
+            for alt, added in zip(alternatives, insertions, strict=True):
+                for position, attachment in added:
+                    by_position[position].append((alt, attachment))
+            chain = ()
+            for position in range(len(base) + 1):
+                for alt, attachment in by_position[position]:
+                    source = self.attach(id, source, chain, attachment, alt, element)
+                    chain = ()
+                if position < len(base):
+                    attachment = base[position]
+                    if isinstance(attachment, InterventionAttachment) and attachment.window is not None:
+                        alt = _Alternative("", "", attachment.id, LiteralValue(value=True), False, source, ())
+                        source = self.attach(id, source, chain, attachment, alt, element)
+                        chain = ()
+                    else:
+                        if isinstance(attachment, InterventionAttachment):
+                            attachment = self.operands(attachment, id)
+                        chain = (*chain, attachment)
+            return source, chain
+        if len(alternatives) > 1 and (
+            any(alt.cooccurring for alt in alternatives) or len({alt.axis for alt in alternatives}) != 1
+        ):
+            raise alternatives[-1].problem(f"{_owner_text(owner)} can be rewired by two entries in the same trial.")
+        for alt in alternatives:
+            if _has_window(base) or _has_window(alt.chain):
+                raise alt.problem("A windowed attachment must be inserted without rewiring its wire.")
+            context = scoped_set_member_id(*self.scope, id) if self.scope else id
+            source = self.route(context, source, chain, alt.origin, alt.chain, alt)
+            chain = ()
+        return source, chain
+
+    def lower_owner(self, owner: _Owner) -> None:
+        if isinstance(owner, str):
+            source, chain = self.lower_chain(owner)
+            self.wires[owner] = self.model.interior.wires[owner].model_copy(update={"source": source, "attachments": chain})
+            return
+        readers = tuple(id for id, wire in self.wires.items() if wire.source == owner)
+        source, chain = self.lower_chain(owner)
+        if source != owner:
+            if chain:
+                out = scoped_set_member_id(*self.scope, _owner_id(owner), "source")
+                self.components[out] = LeafComponent(kind="leaf", name=out, type="feedbax.Input")
+                self.wires[out] = ModelWire(source=source, target=_component_port(out, "input"), attachments=chain)
+                source = _component_port(out, "output")
+            for key in readers:
+                self.wires[key] = self.wires[key].model_copy(update={"source": source})
+            chain = ()
+        if isinstance(owner, InputBoundaryEnd):
+            self.port_attachments = self.port_attachments.model_copy(update={
+                "sources": self.port_attachments.sources | {owner.port: chain},
+            })
+        else:
+            node = self.components[owner.component]
+            self.components[owner.component] = node.model_copy(update={"attachments": node.attachments.model_copy(
+                update={"sources": node.attachments.sources | {owner.port: chain}},
+            )})
 
     def child_graphs(self):
         for name, child in tuple(self.components.items()):
@@ -602,46 +674,8 @@ class _Union:
                 )
 
     def finish_model(self) -> ModelDocument:
-        for id in sorted(self.alternatives.keys() | {
-            id for id, wire in self.model.interior.wires.items() if _needs_task(wire.attachments)
-        }):
-            alternatives = self.alternatives[id]
-            base = self.model.interior.wires[id]
-            insertions = [_insertions(base, alt.wire) for alt in alternatives]
-            source, chain = base.source, base.attachments
-            if all(item is not None for item in insertions):
-                by_position = defaultdict(list)
-                for alt, added in zip(alternatives, insertions, strict=True):
-                    for position, attachment in added:
-                        by_position[position].append((alt, attachment))
-                chain = ()
-                for position in range(len(base.attachments) + 1):
-                    for alt, attachment in by_position[position]:
-                        source = self.attach(id, source, chain, attachment, alt)
-                        chain = ()
-                    if position < len(base.attachments):
-                        attachment = base.attachments[position]
-                        if isinstance(attachment, InterventionAttachment) and attachment.window is not None:
-                            alt = _Alternative("", "", attachment.id, LiteralValue(value=True), False, base)
-                            source = self.attach(id, source, chain, attachment, alt)
-                            chain = ()
-                        else:
-                            if isinstance(attachment, InterventionAttachment):
-                                attachment = self.operands(attachment, id)
-                            chain = (*chain, attachment)
-            else:
-                if len(alternatives) > 1 and (
-                    any(alt.cooccurring for alt in alternatives) or len({alt.axis for alt in alternatives}) != 1
-                ):
-                    raise alternatives[-1].problem(f"Wire {id!r} can be rewired by two entries in the same trial.")
-                for alt in alternatives:
-                    if _has_window(base) or _has_window(alt.wire):
-                        raise alt.problem("A windowed attachment must be inserted without rewiring its wire.")
-                    context = scoped_set_member_id(*self.scope, id) if self.scope else id
-                    source = self.route(context, source, chain, alt.wire.source, alt.wire.attachments, alt)
-                    chain = ()
-            self.wires[id] = base.model_copy(update={"source": source, "attachments": chain})
-        self.source_ports()
+        for owner in self.owners():
+            self.lower_owner(owner)
         self.child_graphs()
         model = self.model.model_copy(update={
             "ports": self.model.ports.model_copy(update={"inputs": tuple(self.inputs)}),
@@ -683,8 +717,22 @@ def cross_set_validation_trials(task: TaskDocument, conditions: Mapping[str, tup
     return task.model_copy(update={"validation_set_axes": tuple(conditions)})
 
 
-def _has_window(wire: ModelWire) -> bool:
-    return any(isinstance(item, InterventionAttachment) and item.window is not None for item in wire.attachments)
+def _has_window(chain) -> bool:
+    return any(isinstance(item, InterventionAttachment) and item.window is not None for item in chain)
+
+
+def _owner_id(owner: _Owner) -> str:
+    if isinstance(owner, str):
+        return owner
+    return scoped_set_member_id(owner.owner, getattr(owner, "component", ""), owner.port)
+
+
+def _owner_text(owner: _Owner) -> str:
+    if isinstance(owner, str):
+        return f"Wire {owner!r}"
+    if isinstance(owner, InputBoundaryEnd):
+        return f"Input {owner.port!r}"
+    return f"Output {owner.port!r} of component {owner.component!r}"
 
 
 def _needs_task(attachments) -> bool:
@@ -731,19 +779,21 @@ def _has_interventions(model: ModelDocument | CompositeComponent) -> bool:
     return any(_needs_task((item,)) for _, item in model_interventions(model))
 
 
-def _insertions(base: ModelWire, variant: ModelWire) -> list[tuple[int, InterventionAttachment]] | None:
-    if base.source != variant.source:
+def _insertions(
+    source: SignalSource, base: tuple, variant: _Alternative,
+) -> list[tuple[int, InterventionAttachment]] | None:
+    if source != variant.origin:
         return None
     position = 0
     added = []
-    for item in variant.attachments:
-        if position < len(base.attachments) and item == base.attachments[position]:
+    for item in variant.chain:
+        if position < len(base) and item == base[position]:
             position += 1
         elif isinstance(item, InterventionAttachment):
             added.append((position, item))
         else:
             return None
-    return added if position == len(base.attachments) else None
+    return added if position == len(base) else None
 
 
 def lower_trial_sets(
