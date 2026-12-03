@@ -33,9 +33,9 @@
   --card-focus: var(--studio-shell-accent);
   --shell-focus-color: var(--studio-shell-accent);
   --studio-scrim: rgba(15, 23, 42, 0.3);
-  --studio-logo-ink: #000000;
+  --studio-logo-ink: url(#studio-logo-ink-light);
   --studio-logo-paper: #ffffff;
-  --studio-logo-accent: #213082;
+  --studio-logo-accent: url(#studio-logo-accent-light);
   --studio-control-border: color-mix(in srgb, var(--text-muted) 45%, var(--surface-main));
   --studio-status-idle: var(--neutral-8);
   --studio-status-neutral: var(--text-muted);
@@ -67,9 +67,9 @@
 :root[data-theme='dark'] {
   --studio-shell-accent: #c1aedf;
   --studio-scrim: rgba(0, 0, 0, 0.5);
-  --studio-logo-ink: var(--text-primary);
+  --studio-logo-ink: url(#studio-logo-ink-dark);
   --studio-logo-paper: var(--surface-header);
-  --studio-logo-accent: #6d88e2;
+  --studio-logo-accent: url(#studio-logo-accent-dark);
   --studio-status-warning: #af760e;
   --studio-status-running: #457dec;
   --studio-status-success: #478f5b;

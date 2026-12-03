@@ -1,14 +1,52 @@
-<?xml version="1.0" encoding="UTF-8" standalone="no"?>
-<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
 <svg width="100%" height="100%" viewBox="0 0 741 741" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xml:space="preserve" xmlns:serif="http://www.serif.com/" style="fill-rule:evenodd;clip-rule:evenodd;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:1.5;">
+    <title>Feedbax Studio</title>
+    <defs>
+        <linearGradient id="feedbax-ink" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="32" y2="706" color-interpolation="sRGB">
+            <stop offset="0%" stop-color="#494949"/>
+            <stop offset="6.25%" stop-color="#474747"/>
+            <stop offset="12.5%" stop-color="#414141"/>
+            <stop offset="18.75%" stop-color="#383838"/>
+            <stop offset="25%" stop-color="#2E2E2E"/>
+            <stop offset="31.25%" stop-color="#252525"/>
+            <stop offset="37.5%" stop-color="#1C1C1C"/>
+            <stop offset="43.75%" stop-color="#161616"/>
+            <stop offset="50%" stop-color="#141414"/>
+            <stop offset="56.25%" stop-color="#131313"/>
+            <stop offset="62.5%" stop-color="#111111"/>
+            <stop offset="68.75%" stop-color="#0E0E0E"/>
+            <stop offset="75%" stop-color="#0A0A0A"/>
+            <stop offset="81.25%" stop-color="#060606"/>
+            <stop offset="87.5%" stop-color="#030303"/>
+            <stop offset="93.75%" stop-color="#010101"/>
+            <stop offset="100%" stop-color="#000000"/>
+        </linearGradient>
+        <linearGradient id="feedbax-accent" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="251.66" y2="521.66" color-interpolation="sRGB">
+            <stop offset="0%" stop-color="#38569F"/>
+            <stop offset="6.25%" stop-color="#37559E"/>
+            <stop offset="12.5%" stop-color="#36539D"/>
+            <stop offset="18.75%" stop-color="#344F9A"/>
+            <stop offset="25%" stop-color="#314A96"/>
+            <stop offset="31.25%" stop-color="#2D4492"/>
+            <stop offset="37.5%" stop-color="#293E8D"/>
+            <stop offset="43.75%" stop-color="#253787"/>
+            <stop offset="50%" stop-color="#213082"/>
+            <stop offset="56.25%" stop-color="#212C7D"/>
+            <stop offset="62.5%" stop-color="#212778"/>
+            <stop offset="68.75%" stop-color="#202373"/>
+            <stop offset="75%" stop-color="#20206F"/>
+            <stop offset="81.25%" stop-color="#201C6B"/>
+            <stop offset="87.5%" stop-color="#201A68"/>
+            <stop offset="93.75%" stop-color="#201967"/>
+            <stop offset="100%" stop-color="#201866"/>
+        </linearGradient>
+    </defs>
     <rect id="Artboard2" x="0" y="0" width="740.7" height="740.7" style="fill:none;"/>
-    <path d="M193.54,616.352L194.079,184.827L583.536,122.367" style="fill:none;stroke:black;stroke-width:180px;"/>
     <g>
-        <path d="M278.351,386.66L349.902,386.66" style="fill:none;"/>
-        <path d="M458.351,251.66L278.351,386.66L458.351,521.66L458.351,251.66Z" style="fill:rgb(33,48,130);"/>
-        <path d="M349.902,392.66L278.351,392.66C275.04,392.66 272.351,389.971 272.351,386.66C272.351,383.348 275.04,380.66 278.351,380.66L349.831,380.66L349.902,392.66Z" style="fill:rgb(33,48,130);"/>
+        <path d="M458.351,251.66L278.351,386.66L458.351,521.66L458.351,251.66Z" style="fill:url(#feedbax-accent);"/>
+        <path d="M349.902,392.66L278.351,392.66C275.04,392.66 272.351,389.971 272.351,386.66C272.351,383.348 275.04,380.66 278.351,380.66L349.831,380.66L349.902,392.66Z" style="fill:url(#feedbax-accent);"/>
     </g>
-    <path d="M402.188,476.558L402.391,296.559L628.665,296.813L628.463,476.813L402.188,476.558Z" style="fill:rgb(33,48,130);"/>
-    <rect x="111.328" y="498.532" width="172.803" height="172.803" style="fill:white;stroke:black;stroke-width:70px;"/>
-    <circle cx="201.232" cy="192.521" r="93.985" style="fill:white;stroke:black;stroke-width:70px;"/>
+    <path d="M402.188,476.558L402.391,296.559L628.665,296.813L628.463,476.813L402.188,476.558Z" style="fill:url(#feedbax-accent);"/>
+    <path d="M193.54,616.352L194.079,184.827L583.536,122.367" style="fill:none;stroke:url(#feedbax-ink);stroke-width:180px;"/>
+    <rect x="111.328" y="498.532" width="172.803" height="172.803" style="fill:#FFFFFF;stroke:url(#feedbax-ink);stroke-width:70px;"/>
+    <circle cx="201.232" cy="192.521" r="93.985" style="fill:#FFFFFF;stroke:url(#feedbax-ink);stroke-width:70px;"/>
 </svg>
