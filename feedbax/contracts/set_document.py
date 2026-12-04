@@ -256,7 +256,18 @@ def trial_model_path(payload: Payload) -> tuple[str, ...]:
 
 
 def sets_offered(project: Project, step: str) -> tuple[str, ...]:
-    """The existing Sets an addressable Train or Evaluate sweep may reference."""
+    """The Sets that fit a Train, Evaluate or Synthesize step: every change of every entry applies to its Model."""
     if project.steps[step].kind not in ("train", "evaluate", "synthesize"):
         return ()
-    return tuple(sorted(name for name, document in project.documents.items() if document.schema_id == SET_DOCUMENT_SCHEMA_ID))
+    model = step_model(project, step)
+    offered = []
+    for name, document in project.documents.items():
+        if document.schema_id != SET_DOCUMENT_SCHEMA_ID:
+            continue
+        try:
+            if model is not None:
+                check_fit(read_set(project.documents.get, name), model[1])
+        except ValueError:
+            continue
+        offered.append(name)
+    return tuple(sorted(offered))

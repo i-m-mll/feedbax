@@ -9,7 +9,7 @@ from feedbax.contracts.model_address import ModelElementId
 from feedbax.contracts.project_inputs import ProjectName
 
 type ProjectWindowView = Literal[
-    "runs", "model", "task", "objective", "training", "scene", "results", "analysis", "figures", "document",
+    "runs", "model", "task", "objective", "set", "training", "scene", "results", "analysis", "figures", "document",
 ]
 type ProjectWindowSlot = Literal["primary", "secondary"]
 type ProjectWindowSection = Annotated[

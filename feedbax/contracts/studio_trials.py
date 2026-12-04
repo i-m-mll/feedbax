@@ -276,6 +276,10 @@ class StudioSetFieldEntry(StoredFamilyMember):
     label: str | None
     weight: WeightPart | StudioSetEntryParts | None
     member_count: int | None = None
+    chance: float | None = None
+    """The chance a trial gets the entry, or one member of a family, worked out from the parts: a part over the sum of
+    the parts, each member of a family counting its family's part; On over On and Off for a co-occurring entry.
+    None under Listed sampling."""
 
     @model_validator(mode="after")
     def _entry_label(self):

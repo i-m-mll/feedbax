@@ -7,6 +7,7 @@ from pydantic import Field
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.jobs import StudioSavedTrainKey
 from feedbax.contracts.project import Sha256
+from feedbax.contracts.project_inputs import ProjectName
 
 
 type StoreKind = Literal[
@@ -23,3 +24,11 @@ class StudioStoreChoice(StrictModel):
     label: str
     steps: list[str] = Field(min_length=1)
     runs: list[StudioSavedTrainKey] = Field(min_length=1)
+
+
+class StudioSetEntryRef(StrictModel):
+    """An entry of a Set, by keys. As the scope of a Model read or edit on a step, the Model is the step's Model
+    document with the entry applied, and an edit is stored on the entry, whether or not the step uses the Set."""
+
+    set: ProjectName
+    entry: ProjectName

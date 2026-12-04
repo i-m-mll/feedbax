@@ -1,0 +1,306 @@
+"""One Set drawn on one step's Model: its entries, their members and variables, and each change they make."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+
+from feedbax.compiler.model_ports import ModelRegistryPorts
+from feedbax.compiler.model_signals import _display_port_label
+from feedbax.compiler.set_fields import TrialSwitchRefusal, trial_switch_refusals
+from feedbax.component_registry import ComponentRegistry
+from feedbax.contracts.member_family import FamilyProblem, expand_family
+from feedbax.contracts.model_address import (
+    AttachmentElement, ComponentElement, ComponentPortAddress, ComponentPortEnd, FieldElement, GraphElement,
+    InputBoundaryEnd, ModelAddress, PhysicalConnectionElement, PortElement, WireElement,
+)
+from feedbax.contracts.model_document import CompositeComponent, InterventionAttachment, ModelDocument
+from feedbax.contracts.project import (
+    DifferenceNotApplied, OrderDocumentMembers, Payload, RemoveDocumentValue, diff, json_pointer_parts, member_name,
+)
+from feedbax.contracts.project_storage import apply_document_differences
+from feedbax.contracts.set_document import SetEntry, read_set, step_model
+from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument, model_keyed_collection
+from feedbax.contracts.studio_sets import (
+    SetChangeMark, StudioSetChange, StudioSetIndex, StudioSetIndexValue, StudioSetMember, StudioSetMemberValue,
+    StudioSetVariable, StudioSetView, StudioSetViewEntry, StudioSetViewRequest,
+)
+
+from feedbax.web.services.project_folder import ProjectFolderInvalid
+
+IN_TRIALS_PROBLEM = "This step uses the Set in trials, and this change applies only between runs."
+MISSING_PROBLEM = "The Model this step reads does not have this part."
+_CONTAINERS = {"components", "wires", "connections", "attachments", "sources", "sinks", "inputs", "outputs", "physical"}
+
+
+def set_view(folders, project_id: str, body: StudioSetViewRequest, components: ComponentRegistry) -> StudioSetView:
+    """Read the Set ``body.set`` alone, and the step's Model; compile nothing."""
+    from feedbax.web.services.set_authoring import trial_set_fields
+
+    project = folders.read(project_id, revision=body.revision).project
+    if body.step not in project.steps:
+        raise ProjectFolderInvalid("The step no longer exists.")
+    try:
+        document = read_set(project.documents.get, body.set)
+    except ValueError as error:
+        raise ProjectFolderInvalid(f"{member_name(project.documents, body.set)} cannot be read as a Set.") from error
+    model = step_model(project, body.step)
+    in_trials = any(field.axis.set == body.set for field in project.steps[body.step].set_fields.values())
+    base = _Model(model[1], components) if model is not None else None
+    labels: dict[str, None] = {}
+    entries = []
+    for key, entry in document.entries.items():
+        labels.update(dict.fromkeys(variable.label for variable in entry.task_variables.values()))
+        entries.append(_entry(key, entry, base, in_trials))
+    return StudioSetView(
+        set=body.set, label=project.documents[body.set].label, variable_labels=list(labels), entries=entries,
+        placements=trial_set_fields(project, body.step, body.set),
+    )
+
+
+class _Model:
+    def __init__(self, payload: Payload, components: ComponentRegistry):
+        self.payload = payload
+        self.components = components
+        self.lowered = StoredModelDocument.model_validate(payload).lower(components)
+        self.ports = ModelRegistryPorts(components)
+
+
+def _entry(key: str, entry: SetEntry, base: _Model | None, in_trials: bool) -> StudioSetViewEntry:
+    stored = entry.model_dump(mode="json")
+    problems: list[str] = []
+    indices = []
+    for name, rule in (stored.get("over") or {}).items():
+        if isinstance(rule, dict):
+            values = [
+                StudioSetIndexValue(key=value_key, label=value.get("label") or value_key, value=value["value"])
+                if isinstance(value, dict) else StudioSetIndexValue(key=value_key, label=value_key, value=value)
+                for value_key, value in rule.items()
+            ]
+            indices.append(StudioSetIndex(name=name, values=values))
+        else:
+            indices.append(StudioSetIndex(name=name, rule=rule))
+    members = []
+    count = None
+    if entry.over is not None:
+        try:
+            for member in expand_family(key, entry, unique_labels=True):
+                members.append(StudioSetMember(
+                    key=member.key, label=member.value.label, indices=dict(member.coordinate_names),
+                    variables=[
+                        StudioSetMemberValue(label=variable.label, value=variable.model_dump(mode="json")["value"])
+                        for variable in member.value.task_variables.values()
+                    ],
+                ))
+            count = len(members)
+        except FamilyProblem as error:
+            members = []
+            place = next((index for index in indices if error.path[:2] == ("over", index.name)), None)
+            if place is not None:
+                place.problem = str(error)
+            else:
+                problems.append(str(error))
+    seen: set[str] = set()
+    variables = []
+    for variable_key, variable in entry.task_variables.items():
+        twice = variable.label in seen
+        seen.add(variable.label)
+        variables.append(StudioSetVariable(
+            key=variable_key, variable=variable,
+            problem="Another variable of this entry has this name." if twice else None,
+        ))
+    changes = _changes(entry, base, in_trials) if base is not None else []
+    if any(change.problem == MISSING_PROBLEM for change in changes):
+        problems.append("The Model this step reads does not have a part this entry changes.")
+    if any(change.problem == IN_TRIALS_PROBLEM for change in changes):
+        problems.append("This step uses the Set in trials, and this entry changes the Model between runs.")
+    return StudioSetViewEntry(
+        key=key, label=entry.label, over=indices, combination=entry.combination, member_names=entry.member_label,
+        member_count=count, members=members, variables=variables, changes=changes, problems=problems,
+    )
+
+
+def _changes(entry: SetEntry, base: _Model, in_trials: bool) -> list[StudioSetChange]:
+    try:
+        applied = apply_document_differences(STORED_MODEL_DOCUMENT_SCHEMA_ID, base.payload, entry.differences)
+    except DifferenceNotApplied as error:
+        return [
+            _named(base.lowered, base.ports, address, mark, between_runs=False, problem=MISSING_PROBLEM if path == error.path else None)
+            for path, address, mark in _marked(base.payload, {
+                path: record for path, record in entry.differences.items()
+            })
+        ]
+    variant = StoredModelDocument.model_validate(applied).lower(base.components)
+    refusals = trial_switch_refusals(base.lowered, variant, base.components)
+    changes = []
+    for _, address, mark in _marked(base.payload, diff(base.payload, applied, keyed_collection=model_keyed_collection)):
+        between = _between_runs(address, refusals)
+        changes.append(_named(
+            base.lowered if mark == "removed" else variant, base.ports, address, mark, between_runs=between,
+            problem=IN_TRIALS_PROBLEM if between and in_trials else None,
+        ))
+    return changes
+
+
+def _between_runs(address: ModelAddress, refusals: tuple[TrialSwitchRefusal, ...]) -> bool:
+    path = address.stored_path()
+    for refusal in refusals:
+        refused = refusal.address.stored_path()
+        if path[:len(refused)] == refused or refused[:len(path)] == path:
+            return True
+    return False
+
+
+def _marked(base: Payload, differences) -> list[tuple[str, ModelAddress, SetChangeMark]]:
+    """Each changed element of the Model once, with its mark, in the order of the differences."""
+    found: dict[str, tuple[str, ModelAddress, SetChangeMark]] = {}
+    for path, record in differences.items():
+        if isinstance(record, OrderDocumentMembers):
+            continue
+        value = None if isinstance(record, RemoveDocumentValue) else record.value
+        for parts, mark in _elements(base, json_pointer_parts(path), value, isinstance(record, RemoveDocumentValue)):
+            address = _element(ModelAddress.at_stored_path(parts))
+            text = address.to_text()
+            if text not in found or found[text][2] == "changed" and mark != "changed":
+                found[text] = (path, address, mark)
+    return list(found.values())
+
+
+def _elements(base: Payload, parts: tuple[str, ...], value, removed: bool) -> Iterator[tuple[tuple[str, ...], SetChangeMark]]:
+    """The elements a write of ``value`` at ``parts`` adds, changes or removes; a write of a whole collection is a write
+    of each of its members."""
+    if parts and parts[-1] in _CONTAINERS and (isinstance(value, dict) or removed):
+        before = _at(base, parts)
+        after = {} if removed else value
+        for key in (before if isinstance(before, dict) else {}).keys() | after.keys():
+            if key not in after:
+                yield from _elements(base, (*parts, key), None, True)
+            elif not isinstance(before, dict) or key not in before or before[key] != after[key]:
+                yield from _elements(base, (*parts, key), after[key], False)
+        return
+    present = _present(base, parts)
+    yield parts, "removed" if removed else "changed" if present else "added"
+
+
+def _at(payload, parts):
+    value = payload
+    for part in parts:
+        if not isinstance(value, dict) or part not in value:
+            return None
+        value = value[part]
+    return value
+
+
+def _present(payload, parts) -> bool:
+    value = payload
+    for part in parts:
+        if not isinstance(value, dict) or part not in value:
+            return False
+        value = value[part]
+    return True
+
+
+def _element(address: ModelAddress) -> ModelAddress:
+    """The element a changed member belongs to: a component's field stays a field, anything else is its element."""
+    element = address.element
+    if isinstance(element, FieldElement) and not isinstance(element.parent, GraphElement) and not (
+        isinstance(element.parent, ComponentElement) and element.path[:1] == ("fields",) and len(element.path) > 1
+    ):
+        return address.model_copy(update={"element": element.parent})
+    return address
+
+
+def _named(
+    model: ModelDocument, ports: ModelRegistryPorts, address: ModelAddress, mark: SetChangeMark, *,
+    between_runs: bool, problem: str | None,
+) -> StudioSetChange:
+    owner, path = model, []
+    for name in address.composites:
+        component = owner.interior.components.get(name) if owner is not None else None
+        path.append(component.name if component is not None else name)
+        owner = component if isinstance(component, CompositeComponent) else None
+    element = address.element
+    attachment = None
+    field: list[str] = []
+    if isinstance(element, AttachmentElement):
+        attachment = _attachment_kind(owner, element)
+        element = element.parent
+    if isinstance(element, FieldElement) and isinstance(element.parent, ComponentElement):
+        field = list(element.path[1:])
+        element = element.parent
+    text = _element_name(owner, element, ports) if owner is not None else _fallback(element)
+    return StudioSetChange(
+        address=address, mark=mark, name=" › ".join((*path, text)) if text else " › ".join(path),
+        attachment=attachment, field=field, between_runs=between_runs, problem=problem,
+    )
+
+
+def _attachment_kind(owner, element: AttachmentElement) -> str | None:
+    if owner is None:
+        return None
+    parent = element.parent
+    if isinstance(parent, WireElement):
+        wire = owner.interior.wires.get(parent.id)
+        chain = wire.attachments if wire is not None else ()
+    else:
+        end = parent.end
+        if isinstance(end, InputBoundaryEnd):
+            chain = owner.interior.attachments.sources.get(end.port, ())
+        elif isinstance(end, ComponentPortAddress):
+            component = owner.interior.components.get(end.component)
+            sides = component.attachments if component is not None else None
+            chain = (sides.sources if end.direction == "output" else sides.sinks).get(end.port, ()) if sides else ()
+        else:
+            chain = owner.interior.attachments.sinks.get(end.port, ())
+    item = next((item for item in chain if item.id == element.id), None)
+    if isinstance(item, InterventionAttachment):
+        return item.operation
+    return item.kind if item is not None else None
+
+
+def _end_name(owner, end, direction: str, ports: ModelRegistryPorts) -> str:
+    try:
+        label = _display_port_label(owner, end, direction, ports)
+    except (KeyError, ValueError):
+        label = None
+    if isinstance(end, ComponentPortEnd | ComponentPortAddress):
+        component = owner.interior.components.get(end.component)
+        return f"{component.name if component is not None else end.component}.{label or end.port}"
+    return label or end.port
+
+
+def _element_name(owner, element, ports: ModelRegistryPorts) -> str:
+    if isinstance(element, ComponentElement):
+        component = owner.interior.components.get(element.id)
+        return component.name if component is not None else element.id
+    if isinstance(element, WireElement):
+        wire = owner.interior.wires.get(element.id)
+        if wire is None:
+            return element.id
+        return f"{_end_name(owner, wire.source, 'output', ports)} → {_end_name(owner, wire.target, 'input', ports)}"
+    if isinstance(element, PortElement):
+        end = element.end
+        if isinstance(end, ComponentPortAddress):
+            return _end_name(
+                owner, ComponentPortEnd(owner="component", component=end.component, port=end.port), end.direction, ports,
+            )
+        return _end_name(owner, end, "input" if isinstance(end, InputBoundaryEnd) else "output", ports)
+    if isinstance(element, PhysicalConnectionElement):
+        return element.id
+    return ""
+
+
+def _fallback(element) -> str:
+    return getattr(element, "id", "")
+
+
+def entries_between_runs(project, step: str, name: str, components: ComponentRegistry) -> list[str]:
+    """The labels of the Set's entries with a change that applies only between runs on the step's Model."""
+    document = read_set(project.documents.get, name)
+    model = step_model(project, step)
+    if not document.entries or model is None:
+        return []
+    base = _Model(model[1], components)
+    return [
+        entry.label for entry in document.entries.values()
+        if any(change.between_runs for change in _changes(entry, base, False))
+    ]

@@ -1,19 +1,27 @@
-"""Revision-bound edits that make runs from a selection and move a step's axis between inline values and a Set."""
+"""Revision-bound edits of Sets and of how a step uses them, and the projection of one Set on a step's Model."""
 
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from feedbax.contracts.base import StrictModel
-from feedbax.contracts.expression_values import WeightPart
+from feedbax.contracts.expression_storage import AuthoredExpressionText, AuthoredExpressionValue
+from feedbax.contracts.expression_values import ValueType, WeightPart
+from feedbax.contracts.member_family import IndexName
+from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.jobs import StudioProjectWindowMapProblem
 from feedbax.contracts.project_inputs import ProjectName
+from feedbax.contracts.studio_refinements import validate_cross_field_refinements
 from feedbax.contracts.request_refs import Sha256
 from feedbax.contracts.studio_authoring import StudioRunSelection
 from feedbax.contracts.studio_project import CreateNamedDocument, StudioProjectFilePatch
-from feedbax.contracts.studio_scope import StudioStoreChoice
+from feedbax.contracts.studio_scope import StudioSetEntryRef, StudioStoreChoice
 from feedbax.contracts.stored_members import StoredAddressedMembers, StoredMemberKey, StoredMembers
+from feedbax.contracts.studio_trials import StudioSetField
 from feedbax.contracts.task_document import StoredVariable
+
+type SetUse = Literal["across_runs", "in_trials"]
+"""How a step uses a Set: one run per entry, or its entries given to the trials of each run."""
 
 
 class DuplicateRun(StudioRunSelection):
@@ -43,11 +51,20 @@ class InlineSet(StrictModel):
 
 
 class ApplySet(StrictModel):
-    """Add an axis to the step's sweep reading a set offered to it."""
+    """Use a Set on the step: across runs, as an axis of its sweep, or in trials, with Weighted sampling."""
 
     kind: Literal["apply_set"]
     step: ProjectName
     set: ProjectName
+    use: SetUse = "across_runs"
+
+
+class NewSet(StrictModel):
+    """Make an empty Set, and use it on the step when ``use`` is given."""
+
+    kind: Literal["new_set"]
+    step: ProjectName
+    use: SetUse | None = None
 
 
 class SetToField(StrictModel):
@@ -84,11 +101,148 @@ class RemoveAxisValue(StrictModel):
 
 
 class AddSetEntry(StrictModel):
-    """Add an entry with no differences to the Set read by this sweep axis."""
+    """Add an entry with no differences to a Set: the one ``axis`` of the step reads, or ``set``.
+
+    The entry's key is made from ``label``, or from a run's numbered name when there is none, and never changes.
+    """
 
     kind: Literal["add_set_entry"]
     step: ProjectName
-    axis: ProjectName
+    axis: ProjectName | None = None
+    set: ProjectName | None = None
+    label: str | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def _one_set(self) -> "AddSetEntry":
+        validate_cross_field_refinements("AddSetEntry", self)
+        return self
+
+
+class _EntryEdit(StrictModel):
+    step: ProjectName
+    """The step the Set is shown on: the edit is stored for the steps that use the Set, asking first when that
+    reaches past this step."""
+    set: ProjectName
+    entry: ProjectName
+
+
+class RenameSetEntry(_EntryEdit):
+    kind: Literal["rename_set_entry"]
+    label: str = Field(min_length=1)
+
+
+class DuplicateSetEntry(_EntryEdit):
+    """Add a copy of the entry after it, under the next numbered label."""
+
+    kind: Literal["duplicate_set_entry"]
+
+
+class MoveSetEntry(_EntryEdit):
+    kind: Literal["move_set_entry"]
+    index: int = Field(ge=0)
+
+
+class RemoveSetEntry(_EntryEdit):
+    """Remove the entry, and the weights the steps that use the Set give it."""
+
+    kind: Literal["remove_set_entry"]
+
+
+class SetEntryVariable(_EntryEdit):
+    """Give the entry's variable with ``label`` the value ``value``, adding it when the entry has none.
+
+    An added variable takes ``type``, or the type of a constant ``value``, or a real number.
+    """
+
+    kind: Literal["set_entry_variable"]
+    label: str = Field(min_length=1)
+    value: AuthoredExpressionText
+    type: ValueType | None = None
+
+
+class RemoveSetEntryVariable(_EntryEdit):
+    """Remove the entry's variable with ``label``; refused while a change of the entry reads it."""
+
+    kind: Literal["remove_set_entry_variable"]
+    label: str = Field(min_length=1)
+
+
+class RenameSetVariable(StrictModel):
+    """Give every entry's variable labelled ``label`` the label ``name``; keys do not change."""
+
+    kind: Literal["rename_set_variable"]
+    step: ProjectName
+    set: ProjectName
+    label: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+
+
+class SetEntryIndex(_EntryEdit):
+    """Give the entry's family index ``index`` the text rule ``rule`` (``0..3``), adding the index when it has none.
+
+    An entry with an index is a family.
+    """
+
+    kind: Literal["set_entry_index"]
+    index: IndexName
+    rule: AuthoredExpressionText
+
+
+class RenameSetEntryIndex(_EntryEdit):
+    kind: Literal["rename_set_entry_index"]
+    index: IndexName
+    name: IndexName
+
+
+class RemoveSetEntryIndex(_EntryEdit):
+    """Remove the index; an entry left with none is a plain entry."""
+
+    kind: Literal["remove_set_entry_index"]
+    index: IndexName
+
+
+class AddIndexValue(_EntryEdit):
+    """Add a named value to the index, adding the index when the entry has none. The value's key is made from
+    ``label`` and never changes."""
+
+    kind: Literal["add_index_value"]
+    index: IndexName
+    label: str = Field(min_length=1)
+    value: AuthoredExpressionText
+
+
+class _IndexValueEdit(_EntryEdit):
+    index: IndexName
+    value_key: IndexName
+
+
+class RenameIndexValue(_IndexValueEdit):
+    kind: Literal["rename_index_value"]
+    label: str = Field(min_length=1)
+
+
+class SetIndexValue(_IndexValueEdit):
+    kind: Literal["set_index_value"]
+    value: AuthoredExpressionText
+
+
+class RemoveIndexValue(_IndexValueEdit):
+    """Remove the named value; an index left with none is removed."""
+
+    kind: Literal["remove_index_value"]
+
+
+class SetEntryCombination(_EntryEdit):
+    kind: Literal["set_entry_combination"]
+    combination: Literal["cross", "zip"]
+
+
+class SetEntryMemberNames(_EntryEdit):
+    """The template the family's members are named by, ``{index}`` standing for an index's value; none names them
+    by the label and their index values."""
+
+    kind: Literal["set_entry_member_names"]
+    template: str | None = Field(min_length=1)
 
 
 class SetEntryTask(StrictModel):
@@ -107,8 +261,13 @@ class StudioSetEditRequest(StrictModel):
     selection: StudioRunSelection | None = None
     store_choice: Sha256 | None = None
     command: Annotated[
-        DuplicateRun | SaveSet | InlineSet | ApplySet | SetToField | SetToSweep | SetFieldWeight
-        | RemoveAxisValue | AddSetEntry | SetEntryTask,
+        DuplicateRun | SaveSet | InlineSet | ApplySet | NewSet | SetToField | SetToSweep | SetFieldWeight
+        | RemoveAxisValue | AddSetEntry | SetEntryTask
+        | RenameSetEntry | DuplicateSetEntry | MoveSetEntry | RemoveSetEntry
+        | SetEntryVariable | RemoveSetEntryVariable | RenameSetVariable
+        | SetEntryIndex | RenameSetEntryIndex | RemoveSetEntryIndex
+        | AddIndexValue | RenameIndexValue | SetIndexValue | RemoveIndexValue
+        | SetEntryCombination | SetEntryMemberNames,
         Field(discriminator="kind"),
     ]
 
@@ -119,12 +278,14 @@ class StudioAxisValue(StrictModel):
 
 
 class StudioSetEdit(StrictModel):
-    """The files that store the edit, after the documents it creates; ``selected`` is the value Duplicate Run made."""
+    """The files that store the edit, after the documents it creates; ``selected`` is the value Duplicate Run made,
+    ``entry`` the entry an edit added."""
 
     revision: Sha256
     files: list[StudioProjectFilePatch]
     created: list[CreateNamedDocument] = Field(default_factory=list)
     selected: StudioAxisValue | None = None
+    entry: StudioSetEntryRef | None = None
     problems: list[StudioProjectWindowMapProblem] = Field(default_factory=list)
     store_choices: list[StudioStoreChoice] | None = None
 
@@ -136,3 +297,95 @@ class StudioSetsOfferedRequest(StrictModel):
 
 class StudioSetsOffered(StrictModel):
     sets: list[ProjectName]
+
+
+class StudioSetViewRequest(StrictModel):
+    revision: Sha256
+    step: ProjectName
+    set: ProjectName
+
+
+type SetChangeMark = Literal["added", "changed", "removed"]
+
+
+class StudioSetChange(StrictModel):
+    """One change an entry makes to the step's Model.
+
+    ``name`` names the changed element with labels, a composite's path before it (``Sensory noise › Noise.output →
+    Sum.in_1``); an attachment's ``name`` is its owner's, and ``attachment`` the vocabulary id of its operation or kind
+    (``add``, ``delay``); a changed field of a component is ``field``, its path under the component.
+    """
+
+    address: ModelAddress
+    mark: SetChangeMark
+    name: str
+    attachment: str | None = None
+    field: list[str] = Field(default_factory=list)
+    between_runs: bool
+    """The change cannot be switched within one run, so the entry can be used across runs and not in trials."""
+    problem: str | None = None
+
+
+class StudioSetVariable(StrictModel):
+    key: ProjectName
+    variable: StoredVariable
+    problem: str | None = None
+
+
+class StudioSetMemberValue(StrictModel):
+    label: str
+    value: AuthoredExpressionValue
+    """The variable's value with the member's index values bound."""
+
+
+class StudioSetMember(StrictModel):
+    key: ProjectName
+    """The member's run value across runs, and its Set choice in trials."""
+    label: str
+    indices: dict[IndexName, str]
+    """Each index's value, by name, as the member's name shows it."""
+    variables: list[StudioSetMemberValue]
+
+
+class StudioSetIndexValue(StrictModel):
+    key: IndexName
+    label: str
+    value: AuthoredExpressionValue
+
+
+class StudioSetIndex(StrictModel):
+    """A family index: a text ``rule`` (``0..3``), or named ``values``."""
+
+    name: IndexName
+    rule: AuthoredExpressionText | None = None
+    values: list[StudioSetIndexValue] = Field(default_factory=list)
+    problem: str | None = None
+
+
+class StudioSetViewEntry(StrictModel):
+    """An entry as stored, with its family fields, and its changes and Problems on the step's Model.
+
+    A family has ``over``, its indices in order, and ``member_count``; ``member_names`` is its members' name template.
+    """
+
+    key: ProjectName
+    label: str
+    over: list[StudioSetIndex] = Field(default_factory=list)
+    combination: Literal["cross", "zip"] = "cross"
+    member_names: str | None = None
+    member_count: int | None = None
+    members: list[StudioSetMember] = Field(default_factory=list)
+    variables: list[StudioSetVariable] = Field(default_factory=list)
+    changes: list[StudioSetChange] = Field(default_factory=list)
+    problems: list[str] = Field(default_factory=list)
+
+
+class StudioSetView(StrictModel):
+    """One Set drawn on one step's Model. ``variable_labels`` are the entries' variable labels in the order they first
+    occur; ``placements`` are the step's uses of the Set in trials."""
+
+    set: ProjectName
+    label: str
+    variable_labels: list[str]
+    entries: list[StudioSetViewEntry]
+    placements: list[StudioSetField] = Field(default_factory=list)

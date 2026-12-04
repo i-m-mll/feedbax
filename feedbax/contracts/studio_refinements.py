@@ -57,6 +57,12 @@ _COMPOSITE_PHYSICAL_INTERFACE = CrossFieldRefinement(
     lambda value: value.interior.physical_domain is None and bool(value.ports.physical),
     "value.interior.physical_domain == null && Object.keys(value.ports.physical ?? {}).length > 0",
 )
+_ENTRY_PROJECTION = CrossFieldRefinement(
+    "model-projection.entry-scope",
+    "A Set entry is in scope on a run's step, in place of selected runs",
+    lambda value: value.entry is not None and (value.run is None or bool(value.rows) or value.evaluate_scope is not None),
+    "value.entry != null && (value.run == null || (value.rows ?? []).length > 0 || value.evaluate_scope != null)",
+)
 _ROOT_SIGNAL_INTERFACE = CrossFieldRefinement(
     "model-root.signal-interface",
     "the model root has signal ports only",
@@ -162,6 +168,17 @@ CROSS_FIELD_REFINEMENTS: dict[str, tuple[CrossFieldRefinement, ...]] = {
         ),
     ),
     "TaskTrialSampleRequest": (_ONE_TRIAL_SOURCE,),
+    "AddSetEntry": (
+        CrossFieldRefinement(
+            "studio-set.add-entry-target",
+            "An entry is added to the Set of an axis or to a named Set",
+            lambda value: (value.axis is None) == (value.set is None),
+            "(value.axis == null) === (value.set == null)",
+        ),
+    ),
+    "ModelProjectionRequest": (_ENTRY_PROJECTION,),
+    "ModelConnectionReviewRequest": (_ENTRY_PROJECTION,),
+    "ModelAttachmentDefaultsRequest": (_ENTRY_PROJECTION,),
     "TrialDocuments": (_ONE_TRIAL_SOURCE,),
     "PlaceCard": (
         CrossFieldRefinement(
@@ -564,6 +581,12 @@ CROSS_FIELD_REFINEMENTS.update(
                 "A Model edit made in a variant is made for a step",
                 "value.variant != null && value.step == null",
             ),
+            _typescript_refinement(
+                "model-edit.entry-step",
+                "A Model edit under a Set entry is made for a step in the default variant",
+                "value.entry != null && (value.step == null || value.variant != null"
+                " || (value.rows ?? []).length > 0 || (value.files ?? []).length > 0)",
+            ),
         ),
         "Step": (
             _typescript_refinement(
@@ -643,6 +666,10 @@ REGISTERED_CONSTRAINT_VALIDATORS: dict[str, frozenset[str]] = {
     "BatchScheduleOriginSpec": frozenset({"_validate_origin"}),
     "SelectionSpec": frozenset({"_validate_selection_spec"}),
     "ModelEditRequest": frozenset({"_variant_has_step"}),
+    "AddSetEntry": frozenset({"_one_set"}),
+    "ModelProjectionRequest": frozenset({"_entry_scope"}),
+    "ModelConnectionReviewRequest": frozenset({"_entry_scope"}),
+    "ModelAttachmentDefaultsRequest": frozenset({"_entry_scope"}),
     "Step": frozenset({"_no_model_difference"}),
 }
 

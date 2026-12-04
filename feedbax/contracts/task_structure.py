@@ -117,8 +117,27 @@ class SetVariableMarker(StrictModel):
     marker: Marker | None
 
 
+class AddValidationTrial(StrictModel):
+    """A validation trial named ``name`` at ``index`` (the end when None). Its key is made from the name and never
+    changes; it starts with the variables and epoch steps of the trial before it."""
+
+    op: Literal["add_validation_trial"]
+    name: str = Field(min_length=1)
+    index: int | None = Field(default=None, ge=0)
+
+
+class AddValidationColumn(StrictModel):
+    """Every validation trial gives the Task's variable or epoch ``id``: the variable's value, or the epoch's length
+    in steps."""
+
+    op: Literal["add_validation_column"]
+    member: Literal["variable", "epoch"]
+    id: str
+
+
 type TaskStructureChange = Annotated[
     AddMember | RemoveMember | RenameMember | MoveMember | SetType | SetSpan | MakeAbsent | MakePresent | SetLink
-    | RepeatEpochs | SetRepeatCount | RemoveRepeat | SetVariableCount | SetVariableMarker,
+    | RepeatEpochs | SetRepeatCount | RemoveRepeat | SetVariableCount | SetVariableMarker
+    | AddValidationTrial | AddValidationColumn,
     Field(discriminator="op"),
 ]

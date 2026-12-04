@@ -518,7 +518,9 @@ from feedbax.contracts.studio_checkpoint_rule import StudioCheckpointRuleEdit, S
 from feedbax.contracts.studio_subset import (
     StudioRunRuleCheck, StudioRunRuleRequest, StudioSubsetToRowsEdit, StudioSubsetToRowsRequest,
 )
-from feedbax.contracts.studio_sets import StudioSetEdit, StudioSetEditRequest, StudioSetsOffered, StudioSetsOfferedRequest
+from feedbax.contracts.studio_sets import (
+    StudioSetEdit, StudioSetEditRequest, StudioSetsOffered, StudioSetsOfferedRequest, StudioSetView, StudioSetViewRequest,
+)
 from feedbax.contracts.studio_removed_runs import StudioRemovedRuns, StudioRemovedRunsRequest
 from scripts.studio_json_schema import emit_authored_contracts
 
@@ -645,6 +647,8 @@ AUTHORED_CONTRACT_MODELS = (
     StudioSetEdit,
     StudioSetsOfferedRequest,
     StudioSetsOffered,
+    StudioSetViewRequest,
+    StudioSetView,
     StudioRemovedRuns,
     StudioRemovedRunsRequest,
     FieldTextResult,

@@ -55,8 +55,9 @@ from feedbax.web.services.value_sources import PlanSourceNames
 from feedbax.web.services.evaluate_sources import read_evaluate_model
 from feedbax.web.services.model_projection import selected_model
 from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService
+from feedbax.contracts.set_document import read_set
 from feedbax.web.services.trial_scope import (
-    evaluation_document_write, model_content_edits, scoped_file, selected_value, selection_scope, source_value_file, variant_file,
+    SelectedValue, value_model, evaluation_document_write, model_content_edits, scoped_file, selected_value, selection_scope, source_value_file, variant_file,
 )
 
 
@@ -506,6 +507,18 @@ def model_fields(
                     variant = key.variant
     if evaluate is not None and effective_model is None:
         return ModelFieldResponse()
+    entry_names: tuple[ScopedValue, ...] = ()
+    if body.entry is not None and body.run is not None:
+        scoped = SelectedValue("", body.entry.entry, body.entry.set)
+        effective_model = StoredModelDocument.model_validate(
+            value_model(project, body.run.step, scoped, body.document),
+        ).lower(components)
+        step, runs, held, variant = None, None, {}, None
+        entry = read_set(project.documents.get, body.entry.set).entries[body.entry.entry]
+        entry_names = tuple(
+            ScopedValue(id=key, name=variable.label, type=variable.type, level=Level.TRIAL)
+            for key, variable in entry.task_variables.items()
+        )
     names: tuple[ScopedValue, ...] = ()
     if plan is not None and body.run is not None:
         definition = plan.selected_definitions.get(RunKey(body.run.variant, body.run.step, body.run.row))
@@ -517,6 +530,7 @@ def model_fields(
                               for key, variable in task.variables.items())
             except ValueError:
                 pass
+    names = (*entry_names, *(name for name in names if name.id not in {item.id for item in entry_names}))
     effective_fields = {
         field.address.to_text(): field for field in _fields(effective_model, body.owner, components, names)
     } if effective_model is not None else {}
@@ -590,7 +604,8 @@ def model_fields(
     if body.address is None or body.address.to_text() not in targets:
         raise ProjectFolderInvalid("Choose a supported field of the selected Model.")
     if body.run is None and (body.rows or body.axes or body.evaluate_scope is not None) or (
-        body.run is not None and evaluate is None and variant is None and (step is None or plan is None)
+        body.run is not None and evaluate is None and variant is None and body.entry is None
+        and (step is None or plan is None)
     ):
         raise ProjectFolderInvalid("Choose a supported field of the selected Model.")
     field, axis = targets[body.address.to_text()]
@@ -637,6 +652,8 @@ def model_fields(
         if not isinstance(edit, FieldTextEdit):
             raise ProjectFolderInvalid(result[0].reason)
         problems = _address_problems(field, result)
+        if body.entry is not None:
+            return ModelFieldResponse(problems=problems)
         result = UnresolvedValue(text=edit.text).model_dump(mode="json")
         member_id = edit.value_id
         if member_id is None and scope is None and selected is not None and axis is not None and len(axis.covering) == 1:

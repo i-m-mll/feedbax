@@ -665,8 +665,8 @@ export interface TrialClock {
 
 export interface WindowArrangement {
   mode: "map" | "both" | "details";
-  primaryView: "runs" | "model" | "task" | "objective" | "training" | "scene" | "results" | "analysis" | "figures" | "document";
-  secondaryView: "runs" | "model" | "task" | "objective" | "training" | "scene" | "results" | "analysis" | "figures" | "document" | null;
+  primaryView: "runs" | "model" | "task" | "objective" | "set" | "training" | "scene" | "results" | "analysis" | "figures" | "document";
+  secondaryView: "runs" | "model" | "task" | "objective" | "set" | "training" | "scene" | "results" | "analysis" | "figures" | "document" | null;
   mapDrawerOpen: boolean;
   detailsDrawerOpen: boolean;
   inspectorOpen: boolean;
@@ -1186,6 +1186,7 @@ export interface ModelEditRequest {
   axes?: Record<string, string[]>;
   files?: StudioProjectFilePatch[];
   store_choice?: string | null;
+  entry?: StudioSetEntryRef | null;
 }
 
 export interface ModelEditApplied {
@@ -1226,6 +1227,7 @@ export interface ModelConnectionReviewRequest {
   rows?: string[];
   axes?: Record<string, string[]>;
   evaluate_scope?: StepRuns | AxisValueRuns | ListedRuns | VariantRuns | null;
+  entry?: StudioSetEntryRef | null;
   graph: ModelAddress;
   source: ComponentPortEnd | InputBoundaryEnd | TaskSignalSource;
   grow_source?: boolean;
@@ -1325,6 +1327,7 @@ export interface ModelProjectionRequest {
   rows?: string[];
   axes?: Record<string, string[]>;
   evaluate_scope?: StepRuns | AxisValueRuns | ListedRuns | VariantRuns | null;
+  entry?: StudioSetEntryRef | null;
 }
 
 export interface ModelAttachmentDefaults {
@@ -1338,6 +1341,7 @@ export interface ModelAttachmentDefaultsRequest {
   rows?: string[];
   axes?: Record<string, string[]>;
   evaluate_scope?: StepRuns | AxisValueRuns | ListedRuns | VariantRuns | null;
+  entry?: StudioSetEntryRef | null;
   owner: ModelAddress;
   operation: "add" | "scale" | "clamp";
 }
@@ -1364,6 +1368,7 @@ export interface ModelFieldRequest {
   document: string;
   owner: ModelAddress;
   evaluate_scope?: StepRuns | AxisValueRuns | ListedRuns | VariantRuns | null;
+  entry?: StudioSetEntryRef | null;
   address?: ModelAddress | null;
   edit?: FieldTextEdit | FieldKindEdit | FieldNameEdit | FieldResetEdit | null;
 }
@@ -3086,6 +3091,16 @@ export interface InspectionStatusResponse {
   treescope_version?: string | null;
 }
 
+export type AddIndexValue = {
+  "step": string;
+  "set": string;
+  "entry": string;
+  "kind": "add_index_value";
+  "index": IndexName;
+  "label": string;
+  "value": AuthoredExpressionText;
+};
+
 export type AddMember = {
   "op": "add";
   "member": Member;
@@ -3098,7 +3113,21 @@ export type AddMember = {
 export type AddSetEntry = {
   "kind": "add_set_entry";
   "step": string;
-  "axis": string;
+  "axis"?: string | null;
+  "set"?: string | null;
+  "label"?: string | null;
+};
+
+export type AddValidationColumn = {
+  "op": "add_validation_column";
+  "member": "variable" | "epoch";
+  "id": string;
+};
+
+export type AddValidationTrial = {
+  "op": "add_validation_trial";
+  "name": string;
+  "index"?: number | null;
 };
 
 export type AnalysisDocument = {
@@ -3126,6 +3155,7 @@ export type ApplySet = {
   "kind": "apply_set";
   "step": string;
   "set": string;
+  "use"?: SetUse;
 };
 
 export type AttemptProvenance = {
@@ -3477,6 +3507,13 @@ export type DuplicateRun = {
   "axes"?: Record<string, Array<string>>;
   "chosen_steps"?: Array<string>;
   "kind": "duplicate_run";
+};
+
+export type DuplicateSetEntry = {
+  "step": string;
+  "set": string;
+  "entry": string;
+  "kind": "duplicate_set_entry";
 };
 
 export type EditDifferences = Record<string, SetDocumentValue | RemoveDocumentValue>;
@@ -3914,6 +3951,14 @@ export type MoveMember = {
   "index": number;
 };
 
+export type MoveSetEntry = {
+  "step": string;
+  "set": string;
+  "entry": string;
+  "kind": "move_set_entry";
+  "index": number;
+};
+
 export type Name = string;
 
 export type NameValue = {
@@ -3938,6 +3983,12 @@ export type NamedIndexValue = {
 export type NamedSubset = {
   "subset": string;
   "unresolved"?: true | null;
+};
+
+export type NewSet = {
+  "kind": "new_set";
+  "step": string;
+  "use"?: SetUse | null;
 };
 
 export type NodePath = Array<string | number>;
@@ -4187,6 +4238,15 @@ export type RemoveDocumentValue = {
   "op": "remove";
 };
 
+export type RemoveIndexValue = {
+  "step": string;
+  "set": string;
+  "entry": string;
+  "index": IndexName;
+  "value_key": IndexName;
+  "kind": "remove_index_value";
+};
+
 export type RemoveMember = {
   "op": "remove";
   "member": Member;
@@ -4203,8 +4263,66 @@ export type RemoveRepeat = {
   "id": string;
 };
 
+export type RemoveSetEntry = {
+  "step": string;
+  "set": string;
+  "entry": string;
+  "kind": "remove_set_entry";
+};
+
+export type RemoveSetEntryIndex = {
+  "step": string;
+  "set": string;
+  "entry": string;
+  "kind": "remove_set_entry_index";
+  "index": IndexName;
+};
+
+export type RemoveSetEntryVariable = {
+  "step": string;
+  "set": string;
+  "entry": string;
+  "kind": "remove_set_entry_variable";
+  "label": string;
+};
+
 export type RemoveValue = {
   "op": "remove";
+};
+
+export type RenameIndexValue = {
+  "step": string;
+  "set": string;
+  "entry": string;
+  "index": IndexName;
+  "value_key": IndexName;
+  "kind": "rename_index_value";
+  "label": string;
+};
+
+export type RenameSetEntry = {
+  "step": string;
+  "set": string;
+  "entry": string;
+  "kind": "rename_set_entry";
+  "label": string;
+};
+
+export type RenameSetEntryIndex = {
+  "step": string;
+  "set": string;
+  "entry": string;
+  "kind": "rename_set_entry_index";
+  "index": IndexName;
+  "name": IndexName;
+};
+
+export type RenameSetVariable = {
+  "kind": "rename_set_variable";
+  "step": string;
+  "set": string;
+  "label": string;
+  "name": string;
 };
 
 export type Repeat = {
@@ -4369,6 +4487,8 @@ export type SetAxis = {
   "optional"?: boolean;
 };
 
+export type SetChangeMark = "added" | "changed" | "removed";
+
 export type SetDocument = {
   "entries": StoredMembers_SetEntry_;
 };
@@ -4385,6 +4505,31 @@ export type SetEntry = {
   "task_variables"?: StoredMembers_StoredVariable_;
   "task_links"?: StoredAddressedMembers_StoredMemberKey_;
   "differences"?: EditDifferences;
+};
+
+export type SetEntryCombination = {
+  "step": string;
+  "set": string;
+  "entry": string;
+  "kind": "set_entry_combination";
+  "combination": "cross" | "zip";
+};
+
+export type SetEntryIndex = {
+  "step": string;
+  "set": string;
+  "entry": string;
+  "kind": "set_entry_index";
+  "index": IndexName;
+  "rule": AuthoredExpressionText;
+};
+
+export type SetEntryMemberNames = {
+  "step": string;
+  "set": string;
+  "entry": string;
+  "kind": "set_entry_member_names";
+  "template": string | null;
 };
 
 export type SetEntryParts = {
@@ -4406,6 +4551,16 @@ export type SetEntryTask = {
   "task_links"?: StoredAddressedMembers_StoredMemberKey_ | null;
 };
 
+export type SetEntryVariable = {
+  "step": string;
+  "set": string;
+  "entry": string;
+  "kind": "set_entry_variable";
+  "label": string;
+  "value": AuthoredExpressionText;
+  "type"?: ValueType | null;
+};
+
 export type SetFieldWeight = {
   "kind": "set_field_weight";
   "step": string;
@@ -4413,6 +4568,16 @@ export type SetFieldWeight = {
   "entry": string | null;
   "part"?: "on" | "off" | null;
   "weight": WeightPart;
+};
+
+export type SetIndexValue = {
+  "step": string;
+  "set": string;
+  "entry": string;
+  "index": IndexName;
+  "value_key": IndexName;
+  "kind": "set_index_value";
+  "value": AuthoredExpressionText;
 };
 
 export type SetInterventionKey = {
@@ -4472,6 +4637,8 @@ export type SetType = {
   "id": string;
   "type": ValueType;
 };
+
+export type SetUse = "across_runs" | "in_trials";
 
 export type SetValue = {
   "value": JsonValue;
@@ -6136,11 +6303,22 @@ export type StudioSavedLightResult = {
   "provenance"?: AttemptProvenance | null;
 };
 
+export type StudioSetChange = {
+  "address": ModelAddress;
+  "mark": SetChangeMark;
+  "name": string;
+  "attachment"?: string | null;
+  "field"?: Array<string>;
+  "between_runs": boolean;
+  "problem"?: string | null;
+};
+
 export type StudioSetEdit = {
   "revision": string;
   "files": Array<StudioProjectFilePatch>;
   "created"?: Array<CreateNamedDocument>;
   "selected"?: StudioAxisValue | null;
+  "entry"?: StudioSetEntryRef | null;
   "problems"?: Array<StudioProjectWindowMapProblem>;
   "store_choices"?: Array<StudioStoreChoice> | null;
 };
@@ -6149,12 +6327,17 @@ export type StudioSetEditRequest = {
   "revision": string;
   "selection"?: StudioRunSelection | null;
   "store_choice"?: string | null;
-  "command": DuplicateRun | SaveSet | InlineSet | ApplySet | SetToField | SetToSweep | SetFieldWeight | RemoveAxisValue | AddSetEntry | SetEntryTask;
+  "command": DuplicateRun | SaveSet | InlineSet | ApplySet | NewSet | SetToField | SetToSweep | SetFieldWeight | RemoveAxisValue | AddSetEntry | SetEntryTask | RenameSetEntry | DuplicateSetEntry | MoveSetEntry | RemoveSetEntry | SetEntryVariable | RemoveSetEntryVariable | RenameSetVariable | SetEntryIndex | RenameSetEntryIndex | RemoveSetEntryIndex | AddIndexValue | RenameIndexValue | SetIndexValue | RemoveIndexValue | SetEntryCombination | SetEntryMemberNames;
 };
 
 export type StudioSetEntryParts = {
   "on": WeightPart;
   "off": WeightPart;
+};
+
+export type StudioSetEntryRef = {
+  "set": string;
+  "entry": string;
 };
 
 export type StudioSetField = {
@@ -6172,6 +6355,38 @@ export type StudioSetFieldEntry = {
   "label": string | null;
   "weight": WeightPart | StudioSetEntryParts | null;
   "member_count"?: number | null;
+  "chance"?: number | null;
+};
+
+export type StudioSetIndex = {
+  "name": IndexName;
+  "rule"?: AuthoredExpressionText | null;
+  "values"?: Array<StudioSetIndexValue>;
+  "problem"?: string | null;
+};
+
+export type StudioSetIndexValue = {
+  "key": IndexName;
+  "label": string;
+  "value": AuthoredExpressionValue;
+};
+
+export type StudioSetMember = {
+  "key": string;
+  "label": string;
+  "indices": Record<string, string>;
+  "variables": Array<StudioSetMemberValue>;
+};
+
+export type StudioSetMemberValue = {
+  "label": string;
+  "value": AuthoredExpressionValue;
+};
+
+export type StudioSetVariable = {
+  "key": string;
+  "variable": StoredVariable;
+  "problem"?: string | null;
 };
 
 export type StudioSetVariableOrigin = {
@@ -6182,6 +6397,33 @@ export type StudioSetVariableOrigin = {
   "variable": string;
   "label": string;
   "member_count": number | null;
+};
+
+export type StudioSetView = {
+  "set": string;
+  "label": string;
+  "variable_labels": Array<string>;
+  "entries": Array<StudioSetViewEntry>;
+  "placements"?: Array<StudioSetField>;
+};
+
+export type StudioSetViewEntry = {
+  "key": string;
+  "label": string;
+  "over"?: Array<StudioSetIndex>;
+  "combination"?: "cross" | "zip";
+  "member_names"?: string | null;
+  "member_count"?: number | null;
+  "members"?: Array<StudioSetMember>;
+  "variables"?: Array<StudioSetVariable>;
+  "changes"?: Array<StudioSetChange>;
+  "problems"?: Array<string>;
+};
+
+export type StudioSetViewRequest = {
+  "revision": string;
+  "step": string;
+  "set": string;
 };
 
 export type StudioSetsOffered = {
@@ -6680,7 +6922,7 @@ export type TaskPort = {
   "seed_input"?: string | null;
 };
 
-export type TaskStructureChange = AddMember | RemoveMember | feedbax__contracts__task_structure__RenameMember | MoveMember | SetType | SetSpan | MakeAbsent | MakePresent | SetLink | RepeatEpochs | SetRepeatCount | RemoveRepeat | SetVariableCount | SetVariableMarker;
+export type TaskStructureChange = AddMember | RemoveMember | feedbax__contracts__task_structure__RenameMember | MoveMember | SetType | SetSpan | MakeAbsent | MakePresent | SetLink | RepeatEpochs | SetRepeatCount | RemoveRepeat | SetVariableCount | SetVariableMarker | AddValidationTrial | AddValidationColumn;
 
 export type TextSpan = {
   "start": number;
@@ -7022,7 +7264,7 @@ export const analysisDocumentSchemaId = "feedbax.analysis_document.v2";
 export const figureDocumentSchemaId = "feedbax.figure_document.v2";
 export const loadedModelDocumentSchemaId = "feedbax.spec.loaded_model.v2";
 
-export const projectWindowViews = ["runs", "model", "task", "objective", "training", "scene", "results", "analysis", "figures", "document"] as const;
+export const projectWindowViews = ["runs", "model", "task", "objective", "set", "training", "scene", "results", "analysis", "figures", "document"] as const;
 
 export const firstTrainTask: Document = {
   "schema": "feedbax.spec.task_document.v2",
@@ -8408,8 +8650,8 @@ export const WindowArrangementSchema: z.ZodType<WindowArrangement> = z.lazy(() =
   z
     .object({
       "mode": z.union([z.literal("map"), z.literal("both"), z.literal("details")]),
-      "primaryView": z.union([z.literal("runs"), z.literal("model"), z.literal("task"), z.literal("objective"), z.literal("training"), z.literal("scene"), z.literal("results"), z.literal("analysis"), z.literal("figures"), z.literal("document")]),
-      "secondaryView": z.union([z.literal("runs"), z.literal("model"), z.literal("task"), z.literal("objective"), z.literal("training"), z.literal("scene"), z.literal("results"), z.literal("analysis"), z.literal("figures"), z.literal("document")]).nullable(),
+      "primaryView": z.union([z.literal("runs"), z.literal("model"), z.literal("task"), z.literal("objective"), z.literal("set"), z.literal("training"), z.literal("scene"), z.literal("results"), z.literal("analysis"), z.literal("figures"), z.literal("document")]),
+      "secondaryView": z.union([z.literal("runs"), z.literal("model"), z.literal("task"), z.literal("objective"), z.literal("set"), z.literal("training"), z.literal("scene"), z.literal("results"), z.literal("analysis"), z.literal("figures"), z.literal("document")]).nullable(),
       "mapDrawerOpen": z.boolean(),
       "detailsDrawerOpen": z.boolean(),
       "inspectorOpen": z.boolean(),
@@ -8419,8 +8661,8 @@ export const WindowArrangementSchema: z.ZodType<WindowArrangement> = z.lazy(() =
       "inspectorWidth": z.number().finite().gt(0),
       "secondaryWidth": z.number().finite().gt(0),
       "modelPaths": z.record(z.union([z.literal("primary"), z.literal("secondary")]), ProjectWindowModelPathSchema).optional(),
-      "sections": z.record(z.string().regex(new RegExp("^(runs|model|task|objective|training|scene|results|analysis|figures|document)\\..+$")), z.boolean()).optional(),
-      "sectionShares": z.record(z.string().regex(new RegExp("^(runs|model|task|objective|training|scene|results|analysis|figures|document)\\..+$")), z.number().finite().gt(0).lte(1)).optional(),
+      "sections": z.record(z.string().regex(new RegExp("^(runs|model|task|objective|set|training|scene|results|analysis|figures|document)\\..+$")), z.boolean()).optional(),
+      "sectionShares": z.record(z.string().regex(new RegExp("^(runs|model|task|objective|set|training|scene|results|analysis|figures|document)\\..+$")), z.number().finite().gt(0).lte(1)).optional(),
       "pins": z.record(z.union([z.literal("primary"), z.literal("secondary")]), SlotPinSchema).optional(),
       "stepId": z.string().nullable().optional(),
       "focus": ProjectWindowRunSchema.nullable().optional(),
@@ -9350,6 +9592,7 @@ export const ModelEditRequestSchema: z.ZodType<ModelEditRequest> = z.lazy(() =>
       "axes": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(z.string().min(1))).optional(),
       "files": z.array(StudioProjectFilePatchSchema).optional(),
       "store_choice": z.string().regex(new RegExp("^[a-f0-9]{64}$")).nullable().optional(),
+      "entry": StudioSetEntryRefSchema.nullable().optional(),
     })
     .strict()
     .superRefine((input, ctx) => {
@@ -9358,6 +9601,12 @@ export const ModelEditRequestSchema: z.ZodType<ModelEditRequest> = z.lazy(() =>
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           message: "A Model edit made in a variant is made for a step",
+        });
+      }
+      if (value.entry != null && (value.step == null || value.variant != null || (value.rows ?? []).length > 0 || (value.files ?? []).length > 0)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "A Model edit under a Set entry is made for a step in the default variant",
         });
       }
     })
@@ -9423,11 +9672,21 @@ export const ModelConnectionReviewRequestSchema: z.ZodType<ModelConnectionReview
       "rows": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_=-]*$"))).optional(),
       "axes": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(z.string().min(1))).optional(),
       "evaluate_scope": z.union([StepRunsSchema, AxisValueRunsSchema, ListedRunsSchema, VariantRunsSchema]).nullable().optional(),
+      "entry": StudioSetEntryRefSchema.nullable().optional(),
       "graph": ModelAddressSchema,
       "source": z.union([z.union([ComponentPortEndSchema, InputBoundaryEndSchema]), TaskSignalSourceSchema]),
       "grow_source": z.boolean().optional(),
     })
     .strict()
+    .superRefine((input, ctx) => {
+      const value = { ...{"rows": [], "axes": {}, "grow_source": false}, ...input };
+      if (value.entry != null && (value.run == null || (value.rows ?? []).length > 0 || value.evaluate_scope != null)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "A Set entry is in scope on a run's step, in place of selected runs",
+        });
+      }
+    })
 ) as unknown as z.ZodType<ModelConnectionReviewRequest>;
 
 export const TaskSignalSourceSchema: z.ZodType<TaskSignalSource> = z.lazy(() =>
@@ -9578,8 +9837,18 @@ export const ModelProjectionRequestSchema: z.ZodType<ModelProjectionRequest> = z
       "rows": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_=-]*$"))).optional(),
       "axes": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(z.string().min(1))).optional(),
       "evaluate_scope": z.union([StepRunsSchema, AxisValueRunsSchema, ListedRunsSchema, VariantRunsSchema]).nullable().optional(),
+      "entry": StudioSetEntryRefSchema.nullable().optional(),
     })
     .strict()
+    .superRefine((input, ctx) => {
+      const value = { ...{"rows": [], "axes": {}}, ...input };
+      if (value.entry != null && (value.run == null || (value.rows ?? []).length > 0 || value.evaluate_scope != null)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "A Set entry is in scope on a run's step, in place of selected runs",
+        });
+      }
+    })
 ) as unknown as z.ZodType<ModelProjectionRequest>;
 
 export const ModelAttachmentDefaultsSchema: z.ZodType<ModelAttachmentDefaults> = z.lazy(() =>
@@ -9599,10 +9868,20 @@ export const ModelAttachmentDefaultsRequestSchema: z.ZodType<ModelAttachmentDefa
       "rows": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_=-]*$"))).optional(),
       "axes": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(z.string().min(1))).optional(),
       "evaluate_scope": z.union([StepRunsSchema, AxisValueRunsSchema, ListedRunsSchema, VariantRunsSchema]).nullable().optional(),
+      "entry": StudioSetEntryRefSchema.nullable().optional(),
       "owner": ModelAddressSchema,
       "operation": z.union([z.literal("add"), z.literal("scale"), z.literal("clamp")]),
     })
     .strict()
+    .superRefine((input, ctx) => {
+      const value = { ...{"rows": [], "axes": {}}, ...input };
+      if (value.entry != null && (value.run == null || (value.rows ?? []).length > 0 || value.evaluate_scope != null)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "A Set entry is in scope on a run's step, in place of selected runs",
+        });
+      }
+    })
 ) as unknown as z.ZodType<ModelAttachmentDefaultsRequest>;
 
 export const ModelTaskInputSchema: z.ZodType<ModelTaskInput> = z.lazy(() =>
@@ -9637,6 +9916,7 @@ export const ModelFieldRequestSchema: z.ZodType<ModelFieldRequest> = z.lazy(() =
       "document": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
       "owner": ModelAddressSchema,
       "evaluate_scope": z.union([StepRunsSchema, AxisValueRunsSchema, ListedRunsSchema, VariantRunsSchema]).nullable().optional(),
+      "entry": StudioSetEntryRefSchema.nullable().optional(),
       "address": ModelAddressSchema.nullable().optional(),
       "edit": z.union([FieldTextEditSchema, FieldKindEditSchema, FieldNameEditSchema, FieldResetEditSchema]).nullable().optional(),
     })
@@ -12656,6 +12936,18 @@ export const InspectionStatusResponseSchema: z.ZodType<InspectionStatusResponse>
     .strict()
 ) as unknown as z.ZodType<InspectionStatusResponse>;
 
+export const AddIndexValueSchema: z.ZodType<AddIndexValue> = z.lazy(() =>
+  z.object({
+    "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "entry": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "kind": z.literal("add_index_value"),
+    "index": IndexNameSchema,
+    "label": z.string().min(1),
+    "value": AuthoredExpressionTextSchema,
+  }).strict()
+) as unknown as z.ZodType<AddIndexValue>;
+
 export const AddMemberSchema: z.ZodType<AddMember> = z.lazy(() =>
   z.object({
     "op": z.literal("add"),
@@ -12671,9 +12963,27 @@ export const AddSetEntrySchema: z.ZodType<AddSetEntry> = z.lazy(() =>
   z.object({
     "kind": z.literal("add_set_entry"),
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
-    "axis": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
-  }).strict()
+    "axis": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
+    "set": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
+    "label": z.union([z.string().min(1), z.null()]).optional(),
+  }).strict().superRefine((value, ctx) => { if ((value.axis == null) === (value.set == null)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "An entry is added to the Set of an axis or to a named Set" }); })
 ) as unknown as z.ZodType<AddSetEntry>;
+
+export const AddValidationColumnSchema: z.ZodType<AddValidationColumn> = z.lazy(() =>
+  z.object({
+    "op": z.literal("add_validation_column"),
+    "member": z.union([z.literal("variable"), z.literal("epoch")]),
+    "id": z.string(),
+  }).strict()
+) as unknown as z.ZodType<AddValidationColumn>;
+
+export const AddValidationTrialSchema: z.ZodType<AddValidationTrial> = z.lazy(() =>
+  z.object({
+    "op": z.literal("add_validation_trial"),
+    "name": z.string().min(1),
+    "index": z.union([z.number().int().safe().min(0), z.null()]).optional(),
+  }).strict()
+) as unknown as z.ZodType<AddValidationTrial>;
 
 export const AnalysisDocumentSchema: z.ZodType<AnalysisDocument> = z.lazy(() =>
   z.object({
@@ -12711,6 +13021,7 @@ export const ApplySetSchema: z.ZodType<ApplySet> = z.lazy(() =>
     "kind": z.literal("apply_set"),
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "use": SetUseSchema.optional(),
   }).strict()
 ) as unknown as z.ZodType<ApplySet>;
 
@@ -13198,6 +13509,15 @@ export const DuplicateRunSchema: z.ZodType<DuplicateRun> = z.lazy(() =>
     "kind": z.literal("duplicate_run"),
   }).strict()
 ) as unknown as z.ZodType<DuplicateRun>;
+
+export const DuplicateSetEntrySchema: z.ZodType<DuplicateSetEntry> = z.lazy(() =>
+  z.object({
+    "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "entry": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "kind": z.literal("duplicate_set_entry"),
+  }).strict()
+) as unknown as z.ZodType<DuplicateSetEntry>;
 
 export const EditDifferencesSchema: z.ZodType<EditDifferences> = z.lazy(() =>
   z.record(DifferencePointerSchema, z.union([SetDocumentValueSchema, RemoveDocumentValueSchema]))
@@ -13792,6 +14112,16 @@ export const MoveMemberSchema: z.ZodType<MoveMember> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<MoveMember>;
 
+export const MoveSetEntrySchema: z.ZodType<MoveSetEntry> = z.lazy(() =>
+  z.object({
+    "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "entry": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "kind": z.literal("move_set_entry"),
+    "index": z.number().int().safe().min(0),
+  }).strict()
+) as unknown as z.ZodType<MoveSetEntry>;
+
 export const NameSchema: z.ZodType<Name> = z.lazy(() =>
   z.string()
 ) as unknown as z.ZodType<Name>;
@@ -13829,6 +14159,14 @@ export const NamedSubsetSchema: z.ZodType<NamedSubset> = z.lazy(() =>
     "unresolved": z.union([z.literal(true), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<NamedSubset>;
+
+export const NewSetSchema: z.ZodType<NewSet> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("new_set"),
+    "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "use": z.union([SetUseSchema, z.null()]).optional(),
+  }).strict()
+) as unknown as z.ZodType<NewSet>;
 
 export const NodePathSchema: z.ZodType<NodePath> = z.lazy(() =>
   z.array(z.union([z.string(), z.number().int().safe()]))
@@ -14163,6 +14501,17 @@ export const RemoveDocumentValueSchema: z.ZodType<RemoveDocumentValue> = z.lazy(
   }).strict()
 ) as unknown as z.ZodType<RemoveDocumentValue>;
 
+export const RemoveIndexValueSchema: z.ZodType<RemoveIndexValue> = z.lazy(() =>
+  z.object({
+    "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "entry": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "index": IndexNameSchema,
+    "value_key": IndexNameSchema,
+    "kind": z.literal("remove_index_value"),
+  }).strict()
+) as unknown as z.ZodType<RemoveIndexValue>;
+
 export const RemoveMemberSchema: z.ZodType<RemoveMember> = z.lazy(() =>
   z.object({
     "op": z.literal("remove"),
@@ -14185,11 +14534,83 @@ export const RemoveRepeatSchema: z.ZodType<RemoveRepeat> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<RemoveRepeat>;
 
+export const RemoveSetEntrySchema: z.ZodType<RemoveSetEntry> = z.lazy(() =>
+  z.object({
+    "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "entry": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "kind": z.literal("remove_set_entry"),
+  }).strict()
+) as unknown as z.ZodType<RemoveSetEntry>;
+
+export const RemoveSetEntryIndexSchema: z.ZodType<RemoveSetEntryIndex> = z.lazy(() =>
+  z.object({
+    "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "entry": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "kind": z.literal("remove_set_entry_index"),
+    "index": IndexNameSchema,
+  }).strict()
+) as unknown as z.ZodType<RemoveSetEntryIndex>;
+
+export const RemoveSetEntryVariableSchema: z.ZodType<RemoveSetEntryVariable> = z.lazy(() =>
+  z.object({
+    "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "entry": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "kind": z.literal("remove_set_entry_variable"),
+    "label": z.string().min(1),
+  }).strict()
+) as unknown as z.ZodType<RemoveSetEntryVariable>;
+
 export const RemoveValueSchema: z.ZodType<RemoveValue> = z.lazy(() =>
   z.object({
     "op": z.literal("remove"),
   }).strict()
 ) as unknown as z.ZodType<RemoveValue>;
+
+export const RenameIndexValueSchema: z.ZodType<RenameIndexValue> = z.lazy(() =>
+  z.object({
+    "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "entry": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "index": IndexNameSchema,
+    "value_key": IndexNameSchema,
+    "kind": z.literal("rename_index_value"),
+    "label": z.string().min(1),
+  }).strict()
+) as unknown as z.ZodType<RenameIndexValue>;
+
+export const RenameSetEntrySchema: z.ZodType<RenameSetEntry> = z.lazy(() =>
+  z.object({
+    "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "entry": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "kind": z.literal("rename_set_entry"),
+    "label": z.string().min(1),
+  }).strict()
+) as unknown as z.ZodType<RenameSetEntry>;
+
+export const RenameSetEntryIndexSchema: z.ZodType<RenameSetEntryIndex> = z.lazy(() =>
+  z.object({
+    "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "entry": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "kind": z.literal("rename_set_entry_index"),
+    "index": IndexNameSchema,
+    "name": IndexNameSchema,
+  }).strict()
+) as unknown as z.ZodType<RenameSetEntryIndex>;
+
+export const RenameSetVariableSchema: z.ZodType<RenameSetVariable> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("rename_set_variable"),
+    "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "label": z.string().min(1),
+    "name": z.string().min(1),
+  }).strict()
+) as unknown as z.ZodType<RenameSetVariable>;
 
 export const RepeatSchema: z.ZodType<Repeat> = z.lazy(() =>
   z.object({
@@ -14411,6 +14832,10 @@ export const SetAxisSchema: z.ZodType<SetAxis> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<SetAxis>;
 
+export const SetChangeMarkSchema: z.ZodType<SetChangeMark> = z.lazy(() =>
+  z.union([z.literal("added"), z.literal("changed"), z.literal("removed")])
+) as unknown as z.ZodType<SetChangeMark>;
+
 export const SetDocumentSchema: z.ZodType<SetDocument> = z.lazy(() =>
   z.object({
     "entries": StoredMembers_SetEntry_Schema,
@@ -14434,6 +14859,37 @@ export const SetEntrySchema: z.ZodType<SetEntry> = z.lazy(() =>
     "differences": EditDifferencesSchema.optional(),
   }).strict()
 ) as unknown as z.ZodType<SetEntry>;
+
+export const SetEntryCombinationSchema: z.ZodType<SetEntryCombination> = z.lazy(() =>
+  z.object({
+    "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "entry": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "kind": z.literal("set_entry_combination"),
+    "combination": z.union([z.literal("cross"), z.literal("zip")]),
+  }).strict()
+) as unknown as z.ZodType<SetEntryCombination>;
+
+export const SetEntryIndexSchema: z.ZodType<SetEntryIndex> = z.lazy(() =>
+  z.object({
+    "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "entry": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "kind": z.literal("set_entry_index"),
+    "index": IndexNameSchema,
+    "rule": AuthoredExpressionTextSchema,
+  }).strict()
+) as unknown as z.ZodType<SetEntryIndex>;
+
+export const SetEntryMemberNamesSchema: z.ZodType<SetEntryMemberNames> = z.lazy(() =>
+  z.object({
+    "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "entry": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "kind": z.literal("set_entry_member_names"),
+    "template": z.union([z.string().min(1), z.null()]),
+  }).strict()
+) as unknown as z.ZodType<SetEntryMemberNames>;
 
 export const SetEntryPartsSchema: z.ZodType<SetEntryParts> = z.lazy(() =>
   z.object({
@@ -14460,6 +14916,18 @@ export const SetEntryTaskSchema: z.ZodType<SetEntryTask> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<SetEntryTask>;
 
+export const SetEntryVariableSchema: z.ZodType<SetEntryVariable> = z.lazy(() =>
+  z.object({
+    "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "entry": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "kind": z.literal("set_entry_variable"),
+    "label": z.string().min(1),
+    "value": AuthoredExpressionTextSchema,
+    "type": z.union([ValueTypeSchema, z.null()]).optional(),
+  }).strict()
+) as unknown as z.ZodType<SetEntryVariable>;
+
 export const SetFieldWeightSchema: z.ZodType<SetFieldWeight> = z.lazy(() =>
   z.object({
     "kind": z.literal("set_field_weight"),
@@ -14470,6 +14938,18 @@ export const SetFieldWeightSchema: z.ZodType<SetFieldWeight> = z.lazy(() =>
     "weight": WeightPartSchema,
   }).strict()
 ) as unknown as z.ZodType<SetFieldWeight>;
+
+export const SetIndexValueSchema: z.ZodType<SetIndexValue> = z.lazy(() =>
+  z.object({
+    "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "entry": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "index": IndexNameSchema,
+    "value_key": IndexNameSchema,
+    "kind": z.literal("set_index_value"),
+    "value": AuthoredExpressionTextSchema,
+  }).strict()
+) as unknown as z.ZodType<SetIndexValue>;
 
 export const SetInterventionKeySchema: z.ZodType<SetInterventionKey> = z.lazy(() =>
   z.object({
@@ -14548,6 +15028,10 @@ export const SetTypeSchema: z.ZodType<SetType> = z.lazy(() =>
     "type": ValueTypeSchema,
   }).strict()
 ) as unknown as z.ZodType<SetType>;
+
+export const SetUseSchema: z.ZodType<SetUse> = z.lazy(() =>
+  z.union([z.literal("across_runs"), z.literal("in_trials")])
+) as unknown as z.ZodType<SetUse>;
 
 export const SetValueSchema: z.ZodType<SetValue> = z.lazy(() =>
   z.object({
@@ -16362,7 +16846,7 @@ export const StudioProjectPatchBatchSchema: z.ZodType<StudioProjectPatchBatch> =
   z.object({
     "revision": Sha256Schema,
     "presentation_revision": z.union([Sha256Schema, z.null()]).optional(),
-    "files": z.array(StudioProjectFilePatchSchema).min(1),
+    "files": z.array(StudioProjectFilePatchSchema),
     "created": z.array(CreateNamedDocumentSchema).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectPatchBatch>;
@@ -16752,12 +17236,25 @@ export const StudioSavedLightResultSchema: z.ZodType<StudioSavedLightResult> = z
   }).strict()
 ) as unknown as z.ZodType<StudioSavedLightResult>;
 
+export const StudioSetChangeSchema: z.ZodType<StudioSetChange> = z.lazy(() =>
+  z.object({
+    "address": ModelAddressSchema,
+    "mark": SetChangeMarkSchema,
+    "name": z.string(),
+    "attachment": z.union([z.string(), z.null()]).optional(),
+    "field": z.array(z.string()).optional(),
+    "between_runs": z.boolean(),
+    "problem": z.union([z.string(), z.null()]).optional(),
+  }).strict()
+) as unknown as z.ZodType<StudioSetChange>;
+
 export const StudioSetEditSchema: z.ZodType<StudioSetEdit> = z.lazy(() =>
   z.object({
     "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
     "files": z.array(StudioProjectFilePatchSchema),
     "created": z.array(CreateNamedDocumentSchema).optional(),
     "selected": z.union([StudioAxisValueSchema, z.null()]).optional(),
+    "entry": z.union([StudioSetEntryRefSchema, z.null()]).optional(),
     "problems": z.array(StudioProjectWindowMapProblemSchema).optional(),
     "store_choices": z.union([z.array(StudioStoreChoiceSchema), z.null()]).optional(),
   }).strict()
@@ -16768,7 +17265,7 @@ export const StudioSetEditRequestSchema: z.ZodType<StudioSetEditRequest> = z.laz
     "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
     "selection": z.union([StudioRunSelectionSchema, z.null()]).optional(),
     "store_choice": z.union([z.string().regex(new RegExp("^[0-9a-f]{64}$")), z.null()]).optional(),
-    "command": z.union([DuplicateRunSchema, SaveSetSchema, InlineSetSchema, ApplySetSchema, SetToFieldSchema, SetToSweepSchema, SetFieldWeightSchema, RemoveAxisValueSchema, AddSetEntrySchema, SetEntryTaskSchema]),
+    "command": z.union([DuplicateRunSchema, SaveSetSchema, InlineSetSchema, ApplySetSchema, NewSetSchema, SetToFieldSchema, SetToSweepSchema, SetFieldWeightSchema, RemoveAxisValueSchema, AddSetEntrySchema, SetEntryTaskSchema, RenameSetEntrySchema, DuplicateSetEntrySchema, MoveSetEntrySchema, RemoveSetEntrySchema, SetEntryVariableSchema, RemoveSetEntryVariableSchema, RenameSetVariableSchema, SetEntryIndexSchema, RenameSetEntryIndexSchema, RemoveSetEntryIndexSchema, AddIndexValueSchema, RenameIndexValueSchema, SetIndexValueSchema, RemoveIndexValueSchema, SetEntryCombinationSchema, SetEntryMemberNamesSchema]),
   }).strict()
 ) as unknown as z.ZodType<StudioSetEditRequest>;
 
@@ -16778,6 +17275,13 @@ export const StudioSetEntryPartsSchema: z.ZodType<StudioSetEntryParts> = z.lazy(
     "off": WeightPartSchema,
   }).strict()
 ) as unknown as z.ZodType<StudioSetEntryParts>;
+
+export const StudioSetEntryRefSchema: z.ZodType<StudioSetEntryRef> = z.lazy(() =>
+  z.object({
+    "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "entry": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+  }).strict()
+) as unknown as z.ZodType<StudioSetEntryRef>;
 
 export const StudioSetFieldSchema: z.ZodType<StudioSetField> = z.lazy(() =>
   z.object({
@@ -16797,8 +17301,50 @@ export const StudioSetFieldEntrySchema: z.ZodType<StudioSetFieldEntry> = z.lazy(
     "label": z.union([z.string(), z.null()]),
     "weight": z.union([WeightPartSchema, StudioSetEntryPartsSchema, z.null()]),
     "member_count": z.union([z.number().int().safe(), z.null()]).optional(),
+    "chance": z.union([z.number().finite(), z.null()]).optional(),
   }).strict().superRefine((value, ctx) => { if ((value.entry == null) !== (value.label == null)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "A Set entry row must have its label and the none row has no label." }); })
 ) as unknown as z.ZodType<StudioSetFieldEntry>;
+
+export const StudioSetIndexSchema: z.ZodType<StudioSetIndex> = z.lazy(() =>
+  z.object({
+    "name": IndexNameSchema,
+    "rule": z.union([AuthoredExpressionTextSchema, z.null()]).optional(),
+    "values": z.array(StudioSetIndexValueSchema).optional(),
+    "problem": z.union([z.string(), z.null()]).optional(),
+  }).strict()
+) as unknown as z.ZodType<StudioSetIndex>;
+
+export const StudioSetIndexValueSchema: z.ZodType<StudioSetIndexValue> = z.lazy(() =>
+  z.object({
+    "key": IndexNameSchema,
+    "label": z.string(),
+    "value": AuthoredExpressionValueSchema,
+  }).strict()
+) as unknown as z.ZodType<StudioSetIndexValue>;
+
+export const StudioSetMemberSchema: z.ZodType<StudioSetMember> = z.lazy(() =>
+  z.object({
+    "key": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "label": z.string(),
+    "indices": z.record(IndexNameSchema, z.string()),
+    "variables": z.array(StudioSetMemberValueSchema),
+  }).strict()
+) as unknown as z.ZodType<StudioSetMember>;
+
+export const StudioSetMemberValueSchema: z.ZodType<StudioSetMemberValue> = z.lazy(() =>
+  z.object({
+    "label": z.string(),
+    "value": AuthoredExpressionValueSchema,
+  }).strict()
+) as unknown as z.ZodType<StudioSetMemberValue>;
+
+export const StudioSetVariableSchema: z.ZodType<StudioSetVariable> = z.lazy(() =>
+  z.object({
+    "key": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "variable": StoredVariableSchema,
+    "problem": z.union([z.string(), z.null()]).optional(),
+  }).strict()
+) as unknown as z.ZodType<StudioSetVariable>;
 
 export const StudioSetVariableOriginSchema: z.ZodType<StudioSetVariableOrigin> = z.lazy(() =>
   z.object({
@@ -16811,6 +17357,39 @@ export const StudioSetVariableOriginSchema: z.ZodType<StudioSetVariableOrigin> =
     "member_count": z.union([z.number().int().safe(), z.null()]),
   }).strict()
 ) as unknown as z.ZodType<StudioSetVariableOrigin>;
+
+export const StudioSetViewSchema: z.ZodType<StudioSetView> = z.lazy(() =>
+  z.object({
+    "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "label": z.string(),
+    "variable_labels": z.array(z.string()),
+    "entries": z.array(StudioSetViewEntrySchema),
+    "placements": z.array(StudioSetFieldSchema).optional(),
+  }).strict()
+) as unknown as z.ZodType<StudioSetView>;
+
+export const StudioSetViewEntrySchema: z.ZodType<StudioSetViewEntry> = z.lazy(() =>
+  z.object({
+    "key": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "label": z.string(),
+    "over": z.array(StudioSetIndexSchema).optional(),
+    "combination": z.union([z.literal("cross"), z.literal("zip")]).optional(),
+    "member_names": z.union([z.string(), z.null()]).optional(),
+    "member_count": z.union([z.number().int().safe(), z.null()]).optional(),
+    "members": z.array(StudioSetMemberSchema).optional(),
+    "variables": z.array(StudioSetVariableSchema).optional(),
+    "changes": z.array(StudioSetChangeSchema).optional(),
+    "problems": z.array(z.string()).optional(),
+  }).strict()
+) as unknown as z.ZodType<StudioSetViewEntry>;
+
+export const StudioSetViewRequestSchema: z.ZodType<StudioSetViewRequest> = z.lazy(() =>
+  z.object({
+    "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
+    "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+  }).strict()
+) as unknown as z.ZodType<StudioSetViewRequest>;
 
 export const StudioSetsOfferedSchema: z.ZodType<StudioSetsOffered> = z.lazy(() =>
   z.object({
@@ -17449,7 +18028,7 @@ export const TaskPortSchema: z.ZodType<TaskPort> = z.lazy(() =>
 ) as unknown as z.ZodType<TaskPort>;
 
 export const TaskStructureChangeSchema: z.ZodType<TaskStructureChange> = z.lazy(() =>
-  z.union([AddMemberSchema, RemoveMemberSchema, feedbax__contracts__task_structure__RenameMemberSchema, MoveMemberSchema, SetTypeSchema, SetSpanSchema, MakeAbsentSchema, MakePresentSchema, SetLinkSchema, RepeatEpochsSchema, SetRepeatCountSchema, RemoveRepeatSchema, SetVariableCountSchema, SetVariableMarkerSchema])
+  z.union([AddMemberSchema, RemoveMemberSchema, feedbax__contracts__task_structure__RenameMemberSchema, MoveMemberSchema, SetTypeSchema, SetSpanSchema, MakeAbsentSchema, MakePresentSchema, SetLinkSchema, RepeatEpochsSchema, SetRepeatCountSchema, RemoveRepeatSchema, SetVariableCountSchema, SetVariableMarkerSchema, AddValidationTrialSchema, AddValidationColumnSchema])
 ) as unknown as z.ZodType<TaskStructureChange>;
 
 export const TextSpanSchema: z.ZodType<TextSpan> = z.lazy(() =>
@@ -17893,6 +18472,8 @@ export const contractSchemas = {
   StudioSetEdit: StudioSetEditSchema,
   StudioSetsOfferedRequest: StudioSetsOfferedRequestSchema,
   StudioSetsOffered: StudioSetsOfferedSchema,
+  StudioSetViewRequest: StudioSetViewRequestSchema,
+  StudioSetView: StudioSetViewSchema,
   StudioRemovedRuns: StudioRemovedRunsSchema,
   StudioRemovedRunsRequest: StudioRemovedRunsRequestSchema,
   FieldTextResult: FieldTextResultSchema,
@@ -18126,6 +18707,8 @@ export interface ContractTypeMap {
   StudioSetEdit: StudioSetEdit;
   StudioSetsOfferedRequest: StudioSetsOfferedRequest;
   StudioSetsOffered: StudioSetsOffered;
+  StudioSetViewRequest: StudioSetViewRequest;
+  StudioSetView: StudioSetView;
   StudioRemovedRuns: StudioRemovedRuns;
   StudioRemovedRunsRequest: StudioRemovedRunsRequest;
   FieldTextResult: FieldTextResult;

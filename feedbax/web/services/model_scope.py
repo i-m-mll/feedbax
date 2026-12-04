@@ -20,7 +20,7 @@ from feedbax.web.services.authored_scope import choose_authored_store, edited_au
 from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService, ProjectRevisionConflict
 from feedbax.web.services.store_choice import EditStore, all_readers_store
 from feedbax.web.services.trial_scope import (
-    RowModel, model_document_store, preview_stored, scoped_model_store, selected_value, set_entry_write,
+    RowModel, model_document_store, preview_stored, scoped_model_store, set_entry_write,
     set_readers, source_value_file,
 )
 
@@ -178,13 +178,16 @@ def model_edit_store(
         else:
             options = [narrowed] if narrow != broad else []
     else:
-        named = selected_value(project, body.step, row.scope)
+        named = row.named
         if named is not None:
             if named.set is not None:
-                broad = scoped_model_store(project, only_readers(set_readers(project, named.set)), row, after)
-                narrow = scoped_model_store(project, body, row, after)
+                readers = set_readers(project, named.set)
+                broad = scoped_model_store(project, only_readers(readers), row, after)
                 preferred = EditStore("set_entry", "Set Entry", named.set, reach(broad), broad)
+                narrow = scoped_model_store(project, body, row, after) if body.step in readers else broad
                 options = [EditStore("selected_readers", "Selected Readers", named.set, reach(narrow), narrow)] if narrow != broad else []
+                if body.entry is not None and not preferred.runs and body.store_choice is None:
+                    return preferred.value
             else:
                 stored = scoped_model_store(project, body, row, after)
                 preferred = EditStore("sweep_value", "Sweep Value", f"{body.step}:{named.axis}:{named.value}", reach(stored), stored)

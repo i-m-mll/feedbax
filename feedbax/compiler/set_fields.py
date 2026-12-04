@@ -21,7 +21,7 @@ from feedbax.contracts.expression_values import (
 )
 from feedbax.contracts.member_family import FamilyProblem, expand_members
 from feedbax.contracts.model_address import (
-    AttachmentElement, AttachmentOwner, ComponentElement, ComponentPortAddress, ComponentPortEnd, FieldElement,
+    AttachmentElement, AttachmentOwner, ComponentElement, GraphElement, ModelElement, ComponentPortAddress, ComponentPortEnd, FieldElement,
     InputBoundaryEnd, ModelAddress, PortElement, SignalSource, WireElement,
 )
 from feedbax.contracts.model_attachment import SetField
@@ -51,6 +51,14 @@ class TaskFieldLabels:
     variables: dict[str, str] = field(default_factory=dict)
     signals: dict[str, str] = field(default_factory=dict)
     interventions: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class TrialSwitchRefusal:
+    """A part of the Model that an entry changes in a way one compiled run cannot switch per trial."""
+
+    address: ModelAddress
+    reason: str
 
 
 class SetFieldProblem(ValueError):
@@ -205,9 +213,11 @@ class _Union:
     def __init__(
         self, model: ModelDocument, task: TaskDocument, registry: ComponentRegistry, *,
         scope: tuple[str, ...] = (), shared_entry_labels: frozenset[str] = frozenset(),
-        labels: TaskFieldLabels | None = None,
+        labels: TaskFieldLabels | None = None, refusals: list[TrialSwitchRefusal] | None = None,
     ):
         self.model = model
+        self.refusals = refusals
+        """Where refusals of a switch are collected instead of raised, for stating every change's verdict."""
         self.task = task
         self.registry = registry
         self.scope = scope
@@ -226,6 +236,11 @@ class _Union:
         self.conditions: dict[str, tuple[str, ...]] = {}
         self.condition_origins: dict[str, str] = {}
         self.curl_activation: dict[str, tuple[bool, list[Expression]]] = {}
+
+    def refuse(self, at: ModelElement, problem: SetFieldProblem) -> None:
+        if self.refusals is None:
+            raise problem
+        self.refusals.append(TrialSwitchRefusal(ModelAddress(composites=self.scope, element=at), str(problem)))
 
     @cached_property
     def _authored_model(self) -> dict[str, JsonValue]:
@@ -288,18 +303,22 @@ class _Union:
         added_nodes = variant.components.keys() - nominal.components.keys()
         for node in added_nodes:
             component = variant.components[node]
+            at = ComponentElement(kind="component", id=node)
             if not isinstance(component, LeafComponent) or component.type != "feedbax.CurlField":
-                raise alt.problem(f"Added component {node!r} has no qualified trial switch.")
-            if node in self.components and self.components[node] != component:
-                raise alt.problem(f"Added component {node!r} conflicts with another entry.")
-            self.components[node] = component
+                self.refuse(at, alt.problem(f"Added component {node!r} has no qualified trial switch."))
+            elif node in self.components and self.components[node] != component:
+                self.refuse(at, alt.problem(f"Added component {node!r} conflicts with another entry."))
+            else:
+                self.components[node] = component
         for id in added_wires:
             wire = variant.wires[id]
+            at = WireElement(kind="wire", id=id)
             if not isinstance(wire.target, ComponentPortEnd) or wire.target.component not in added_nodes:
-                raise alt.problem(f"Added wire {id!r} does not feed a switchable added component.")
-            if id in self.wires and self.wires[id] != wire:
-                raise alt.problem(f"Added wire {id!r} conflicts with another entry.")
-            self.wires[id] = wire
+                self.refuse(at, alt.problem(f"Added wire {id!r} does not feed a switchable added component."))
+            elif id in self.wires and self.wires[id] != wire:
+                self.refuse(at, alt.problem(f"Added wire {id!r} conflicts with another entry."))
+            else:
+                self.wires[id] = wire
 
     def entry(
         self, axis: str, placement: TrialSetField, entry: str, predicate: Expression, authored: SetEntry, source: str,
@@ -336,15 +355,25 @@ class _Union:
                 self.listed_entry_variables.extend(refs.values())
         except ValueError as error:
             raise SetFieldProblem(axis, set_name, entry, str(error)) from error
-        if variant.model_copy(update={"interior": self.model.interior}) != self.model:
-            raise SetFieldProblem(axis, set_name, entry, "The entry has no qualified trial switch for its Model changes.")
+        self.switch_model(variant, axis, set_name, entry, predicate, cooccurring, source, label)
+
+    def switch_model(
+        self, variant: ModelDocument, axis: str, set_name: str, entry: str, predicate: Expression,
+        cooccurring: bool, source: str, label: str,
+    ) -> None:
+        problem = SetFieldProblem(axis, set_name, entry, "The entry has no qualified trial switch for its Model changes.")
+        for name in sorted(ModelDocument.model_fields.keys() - {"interior"}):
+            if getattr(variant, name) != getattr(self.model, name):
+                self.refuse(FieldElement(kind="field", parent=GraphElement(kind="graph"), path=(name,)), problem)
         self.switch_interior(variant.interior, axis, set_name, entry, predicate, cooccurring, source, label)
 
     def child_union(self, name: str, child: CompositeComponent) -> _Union:
         """Share the Task signals and links each graph contributes with the root."""
         if name not in self.children:
             model = self.model.model_copy(update={"interior": child.interior, "ports": child.ports})
-            union = _Union(model, self.task, self.registry, scope=(*self.scope, name), labels=self.labels)
+            union = _Union(
+                model, self.task, self.registry, scope=(*self.scope, name), labels=self.labels, refusals=self.refusals,
+            )
             union.variables, union.signals, union.links = self.variables, self.signals, self.links
             self.children[name] = union
         return self.children[name]
@@ -361,9 +390,12 @@ class _Union:
         changes: dict[_Owner, _Alternative] = {}
         for id, wire in after.wires.items():
             if id in before.wires and before.wires[id] != wire:
-                changes[id] = alternative(wire.source, wire.attachments)
                 if before.wires[id].target != wire.target:
-                    raise changes[id].problem(f"Wire {id!r} changes its target, which has no qualified trial switch.")
+                    self.refuse(WireElement(kind="wire", id=id), SetFieldProblem(
+                        axis, set_name, entry, f"Wire {id!r} changes its target, which has no qualified trial switch.",
+                    ))
+                    continue
+                changes[id] = alternative(wire.source, wire.attachments)
 
         def port_changes(old: ModelPortAttachments, new: ModelPortAttachments, end: Callable[[str], SignalSource]):
             for port in old.sources.keys() | new.sources.keys():
@@ -378,8 +410,12 @@ class _Union:
                 before.attachments, after.attachments, lambda port: InputBoundaryEnd(owner="inputs", port=port),
             ),
         })
-        if stable != before or not before.wires.keys() <= after.wires.keys():
-            raise SetFieldProblem(axis, set_name, entry, "The entry has no qualified trial switch for its Model changes.")
+        unswitched = SetFieldProblem(axis, set_name, entry, "The entry has no qualified trial switch for its Model changes.")
+        for id in before.wires.keys() - after.wires.keys():
+            self.refuse(WireElement(kind="wire", id=id), unswitched)
+        for name in sorted(type(before).model_fields.keys() - {"wires", "components"}):
+            if getattr(stable, name) != getattr(before, name):
+                self.refuse(FieldElement(kind="field", parent=GraphElement(kind="graph"), path=("interior", name)), unswitched)
         for id, node in before.components.items():
             other = after.components.get(id)
             if other is not None and other.attachments != node.attachments:
@@ -397,11 +433,18 @@ class _Union:
                     other.interior, axis, set_name, entry, predicate, cooccurring, source, label,
                 )
             elif not self.switch_curl(id, node, other, predicate):
-                raise SetFieldProblem(axis, set_name, entry, f"Component {id!r} has no qualified trial switch for the change.")
+                self.refuse(ComponentElement(kind="component", id=id), SetFieldProblem(
+                    axis, set_name, entry, f"Component {id!r} has no qualified trial switch for the change.",
+                ))
         if after.components.keys() != before.components.keys() or added:
             if not changes:
-                raise SetFieldProblem(axis, set_name, entry, "The added branch has no existing wire it can switch.")
-            self.added_components(next(iter(changes.values())), after, added)
+                branch = SetFieldProblem(axis, set_name, entry, "The added branch has no existing wire it can switch.")
+                for node in after.components.keys() - before.components.keys():
+                    self.refuse(ComponentElement(kind="component", id=node), branch)
+                for id in added:
+                    self.refuse(WireElement(kind="wire", id=id), branch)
+            else:
+                self.added_components(next(iter(changes.values())), after, added)
         for owner, alt in changes.items():
             self.alternatives[owner].append(alt)
 
@@ -864,3 +907,18 @@ def lower_trial_interventions(
         return model, task
     paired = task.model_copy(update={"links": links}) if links != task.links else task
     return _Union(base, paired, components, labels=labels).finish()
+
+
+def trial_switch_refusals(
+    model: ModelDocument, variant: ModelDocument, registry: ComponentRegistry,
+) -> tuple[TrialSwitchRefusal, ...]:
+    """Each part of ``variant`` that differs from ``model`` in a way the trial lowering cannot switch per trial.
+
+    The lowering applies the same test and refuses the entry on the first of them.
+    """
+    refusals: list[TrialSwitchRefusal] = []
+    task = TaskDocument.model_construct(id="", variables=(), signals=(), links=(), epochs=())
+    _Union(model, task, registry, refusals=refusals).switch_model(
+        variant, "", "", "", LiteralValue(value=True), False, "", "",
+    )
+    return tuple(refusals)

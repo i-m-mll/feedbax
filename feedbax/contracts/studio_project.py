@@ -134,9 +134,15 @@ class StudioProjectPatch(StudioProjectFilePatch):
 class StudioProjectPatchBatch(StrictModel):
     revision: Sha256
     presentation_revision: Sha256 | None = None
-    files: list[StudioProjectFilePatch] = Field(min_length=1)
+    files: list[StudioProjectFilePatch]
     created: list[CreateNamedDocument] = Field(default_factory=list)
     """Documents created in the same transaction as the file patches."""
+
+    @model_validator(mode="after")
+    def _writes(self) -> "StudioProjectPatchBatch":
+        if not self.files and not self.created:
+            raise ValueError("A batch creates a document or patches a file")
+        return self
 
 
 class ReplayFileAddress(StrictModel):

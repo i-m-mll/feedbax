@@ -20,7 +20,7 @@ from feedbax.contracts.stored_model import (
     StoredModelComponent, StoredModelDocument, StoredModelSignalSource, StoredModelWire, StoredWireAttachment,
 )
 from feedbax.contracts.studio_refinements import validate_cross_field_refinements
-from feedbax.contracts.studio_scope import StudioStoreChoice
+from feedbax.contracts.studio_scope import StudioSetEntryRef, StudioStoreChoice
 from feedbax.contracts.request_refs import Name
 from feedbax.contracts.studio_project import StudioProjectSnapshot
 from feedbax.contracts.studio_project import StudioProjectFilePatch
@@ -298,6 +298,13 @@ class ModelProjectionRequest(StrictModel):
     rows: list[RowKey] = Field(default_factory=list)
     axes: dict[ProjectName, list[Name]] = Field(default_factory=dict)
     evaluate_scope: SelectedRuns | None = None
+    entry: StudioSetEntryRef | None = None
+    """The Set entry in scope on ``run``'s step, in place of ``rows``; ``value_differences`` are then its changes."""
+
+    @model_validator(mode="after")
+    def _entry_scope(self) -> ModelProjectionRequest:
+        validate_cross_field_refinements("ModelProjectionRequest", self)
+        return self
 
 
 class ModelConnectionReviewRequest(ModelProjectionRequest):
@@ -438,9 +445,14 @@ class ModelEditRequest(StrictModel):
     axes: dict[ProjectName, list[Name]] = Field(default_factory=dict)
     files: list[StudioProjectFilePatch] = Field(default_factory=list)
     store_choice: Sha256 | None = None
+    entry: StudioSetEntryRef | None = None
+    """The Set entry in scope on ``step``: the command applies to the step's Model with the entry applied and is stored
+    on the entry, for every step that uses the Set or, by choice, a Set based on it for ``step``."""
 
     @model_validator(mode="after")
     def _variant_has_step(self) -> ModelEditRequest:
+        if self.entry is not None and (self.step is None or self.variant is not None or self.rows or self.files):
+            raise ValueError("A Model edit under a Set entry is made for a step in the default variant")
         if self.variant is not None and self.step is None:
             raise ValueError("A Model edit made in a variant is made for a step")
         if (self.rows or self.axes) and (self.step is None or self.variant is not None):

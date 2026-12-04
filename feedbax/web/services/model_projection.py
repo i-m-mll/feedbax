@@ -33,7 +33,7 @@ from feedbax.project_model_selection import (
     selected_model as selected_model, selected_model_and_task, task_signal,
 )
 from feedbax.compiler.model_differences import structural_differences
-from feedbax.web.services.trial_scope import runs_scope, selected_value, value_model
+from feedbax.web.services.trial_scope import SelectedValue, runs_scope, selected_value, value_model
 
 
 def _port(composites, component, direction, port):
@@ -143,14 +143,17 @@ def model_differences(folders, project_id, body, snapshot, shown, layout):
     if isinstance(entry, BasedDocument):
         base, base_layout = model_edit_source(snapshot, entry.base.document)
         from_base = structural_differences(_dumped(base), shown, base_layout.get("positions", {}))
-    if body.rows and body.run is not None:
+    named = None
+    if body.entry is not None:
+        named = SelectedValue("", body.entry.entry, body.entry.set)
+    elif body.rows and body.run is not None:
         plan = folders.read_plan(project_id, revision=body.revision).plan
         key = RunKey(body.run.variant, body.run.step, body.rows[0])
         named = selected_value(project, key.step, runs_scope(project, plan, key, tuple(body.rows), body.axes or {}))
-        if named is not None:
-            from_value = structural_differences(
-                shown, _dumped(value_model(project, key.step, named, body.document)), layout.get("positions", {}),
-            )
+    if named is not None:
+        from_value = structural_differences(
+            shown, _dumped(value_model(project, body.run.step, named, body.document)), layout.get("positions", {}),
+        )
     return {"base_differences": from_base, "value_differences": from_value}
 
 
@@ -229,6 +232,11 @@ def _model_signal_selection(folders, project_id, body, bundle, snapshot, authore
         selected = selected_model_and_task(folders, project_id, body)
     model, task, objective, overrides, source = selected or (authored, (), None, {}, None)
     model = model or authored
+    if body.entry is not None:
+        named = SelectedValue("", body.entry.entry, body.entry.set)
+        model = StoredModelDocument.model_validate(
+            value_model(snapshot.project, body.run.step, named, body.document),
+        ).lower(bundle.components)
     bound = matched_task_inputs(model, task, overrides)
     supplied = {port.name: signal.type for port, signal in bound}
     table = inspect_model_signals(
