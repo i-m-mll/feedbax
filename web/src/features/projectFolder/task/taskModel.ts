@@ -97,20 +97,28 @@ export type SetEntryWeight = number | Readonly<Record<WeightSide, number>>;
 /** A weight's edit as it ended: stored, not written because Apply To was dismissed, or refused with its reason. */
 export type WeightEdit = { readonly kind: 'stored' } | { readonly kind: 'kept' } | { readonly kind: 'refused'; readonly reason: string };
 
-/** A Set the step's trials apply: a variable whose values are the Set's entries, each with its weight in parts. */
-export interface TaskSetVariable {
-  /** The sweep axis the Set was moved out of, which names the variable. */
+/** How a step's trials get entries of a Set: one each, at most one by weight, or each entry by its own draw. */
+export type SetSampling = 'listed' | 'weighted' | 'cooccurring';
+
+/** A Set the step uses in trials: its Sampling and Condition, and each entry's weight in parts and chance. */
+export interface TaskSet {
+  /** The step's key for this use of the Set. */
   readonly axis: string;
+  /** The Set document. */
+  readonly set: string;
   readonly name: string;
-  /** Each entry, then None where a trial may receive no entry, with its weight in parts when the trials are drawn. */
+  readonly sampling: SetSampling;
+  /** Each entry, then None where a trial may get no entry, with its weight in parts and its chance where it is drawn. */
   readonly entries: readonly {
-    readonly id: string | null; readonly label: string; readonly weight?: SetEntryWeight;
+    readonly id: string | null; readonly label: string; readonly weight?: SetEntryWeight; readonly chance?: number;
     /** How many entries a family entry stands for, as the service counts them; absent for an entry that is not a family. */
     readonly members?: number;
   }[];
   /** Sets one part of an entry's weight (`side` where entries co-occur). */
   readonly weigh?: (entry: string | null, side: WeightSide | undefined, weight: number) => Promise<WeightEdit>;
-  /** The condition on Task variables a trial meets to receive an entry; a trial that fails it receives None. */
+  /** Sets the Sampling; resolves to a refusal's reason. */
+  readonly sample?: (sampling: SetSampling) => Promise<string | undefined>;
+  /** The condition on Task variables a trial meets to get an entry; a trial that fails it gets None. */
   readonly condition?: FieldModel;
 }
 
@@ -192,7 +200,7 @@ export type TaskView = TaskDocumentView | TaskPythonView;
 
 /** What is selected in the Task view, which the Inspector shows. */
 export type TaskSelection =
-  | { readonly kind: 'variable' | 'epoch' | 'end' | 'signal' | 'repeat' | 'entry'; readonly id: string }
+  | { readonly kind: 'variable' | 'epoch' | 'end' | 'signal' | 'repeat' | 'entry' | 'set'; readonly id: string }
   | { readonly kind: 'cell'; readonly signal: string; readonly id: string };
 
 export const sameSelection = (a: TaskSelection | undefined, b: TaskSelection | undefined) =>
@@ -212,6 +220,6 @@ export function selectionOf(key: string | undefined): TaskSelection | undefined 
     const [signal, cell] = JSON.parse(id) as [string, string];
     return { kind, signal, id: cell };
   }
-  return kind === 'variable' || kind === 'epoch' || kind === 'end' || kind === 'signal' || kind === 'repeat' || kind === 'entry'
+  return kind === 'variable' || kind === 'epoch' || kind === 'end' || kind === 'signal' || kind === 'repeat' || kind === 'entry' || kind === 'set'
     ? { kind, id } : undefined;
 }

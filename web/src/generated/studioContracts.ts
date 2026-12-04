@@ -6314,6 +6314,14 @@ export type StudioSetChange = {
   "problem"?: string | null;
 };
 
+export type StudioSetChoice = {
+  "variable": string;
+  "value": number | boolean;
+  "entry": string;
+  "member"?: string | null;
+  "label": string;
+};
+
 export type StudioSetEdit = {
   "revision": string;
   "files": Array<StudioProjectFilePatch>;
@@ -6347,6 +6355,7 @@ export type StudioSetField = {
   "sampling": SetTrialSampling;
   "condition"?: Expression | null;
   "entries": Array<StudioSetFieldEntry>;
+  "choices"?: Array<StudioSetChoice>;
 };
 
 export type StudioSetFieldEntry = {
@@ -17250,6 +17259,16 @@ export const StudioSetChangeSchema: z.ZodType<StudioSetChange> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<StudioSetChange>;
 
+export const StudioSetChoiceSchema: z.ZodType<StudioSetChoice> = z.lazy(() =>
+  z.object({
+    "variable": z.string(),
+    "value": z.union([z.number().int().safe(), z.boolean()]),
+    "entry": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "member": z.union([z.string(), z.null()]).optional(),
+    "label": z.string(),
+  }).strict()
+) as unknown as z.ZodType<StudioSetChoice>;
+
 export const StudioSetEditSchema: z.ZodType<StudioSetEdit> = z.lazy(() =>
   z.object({
     "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
@@ -17292,6 +17311,7 @@ export const StudioSetFieldSchema: z.ZodType<StudioSetField> = z.lazy(() =>
     "sampling": SetTrialSamplingSchema,
     "condition": z.union([ExpressionSchema, z.null()]).optional(),
     "entries": z.array(StudioSetFieldEntrySchema),
+    "choices": z.array(StudioSetChoiceSchema).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioSetField>;
 

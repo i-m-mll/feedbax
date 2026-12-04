@@ -32,8 +32,9 @@ from feedbax.contracts.studio_sets import (
     StudioSetsOffered, StudioSetsOfferedRequest,
 )
 from feedbax.contracts.model_edit import ListedRuns
-from feedbax.contracts.member_family import FamilyProblem, family_member_count
-from feedbax.contracts.studio_trials import StudioSetEntryParts, StudioSetField, StudioSetFieldEntry
+from feedbax.contracts.member_family import FamilyProblem, expand_members, family_member_count
+from feedbax.contracts.stored_members import scoped_set_member_id
+from feedbax.contracts.studio_trials import StudioSetChoice, StudioSetEntryParts, StudioSetField, StudioSetFieldEntry
 from feedbax.project_members import generated_name, new_document_name
 from feedbax.web.services.authored_scope import choose_authored_store, choose_prepared_edit, selected_edit_runs
 from feedbax.web.services.axis_values import axis_values
@@ -93,8 +94,26 @@ def trial_set_fields(project: Project, step: str, set_name: str | None = None) -
         fields.append(StudioSetField(
             axis=axis, set=field.axis.set, sampling=sampling,
             condition=lower_expression(field.condition) if field.condition is not None else None, entries=rows,
+            choices=_set_choices(axis, entries, isinstance(sampling, CooccurringSetTrials)),
         ))
     return fields
+
+
+def _set_choices(axis: str, entries, cooccurring: bool) -> list[StudioSetChoice]:
+    """Each entry and member a trial can get, as the trial lowering draws it: one choice of ``axis`` numbered from 1 in
+    expanded order, or for co-occurring entries one switch each."""
+    try:
+        expanded = list(expand_members(entries, unique_labels=True))
+    except (FamilyProblem, ValueError):
+        return []
+    return [
+        StudioSetChoice(
+            variable=scoped_set_member_id(axis, item.key) if cooccurring else axis,
+            value=True if cooccurring else index,
+            entry=item.source_key, member=item.key if item.coordinates else None, label=item.value.label,
+        )
+        for index, item in enumerate(expanded, 1)
+    ]
 
 
 def sets_offered_to(folders, project_id: str, body: StudioSetsOfferedRequest) -> StudioSetsOffered:

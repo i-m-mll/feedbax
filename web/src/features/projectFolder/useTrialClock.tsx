@@ -18,14 +18,15 @@ import { frameAt } from '@/components/timeline/trialClock';
 import type {
   Problem, StudioSavedEvaluationRow, StudioSavedTrainKey, StoredTaskDocument, TrialMean, TrialRecord,
 } from '@/generated/studioContracts';
-import { selectElement, type ElementSelectionStore } from '@/features/projectWindow/elementSelection';
+import { isModelAddress, selectElement, type ElementAddress, type ElementSelectionStore } from '@/features/projectWindow/elementSelection';
 import { showProjectWindowView, type ProjectWindowState, type ProjectWindowView } from '@/features/projectWindow/projectWindowState';
 import { clockRun, type FigureClock } from './figureClock';
 import type { StepTrials } from './useStepTrials';
 import { drawnEvaluation, recordedTrials, useSavedEvaluationScene, type StoredModel } from './managedProjectDetails';
 import type { TrialView } from './StudioTrialAuthoring';
 import { modelRegistry } from './model/modelGraph';
-import { batchRows, meanRows, nominalRows, trialRows, trialTermRows, type ShelfTask } from './task/shelfRows';
+import { batchRows, meanRows, nominalRows, trialEntries, trialRows, trialTermRows, type ShelfTask, type TrialEntry } from './task/shelfRows';
+import type { SetShown } from './setShown';
 import { shelfTask, taskDocumentOf, useNominalTrial, useTaskBatch, useTaskSamples, type SampledRun } from './task/taskTrials';
 import type { TrialShown, TrialsUnavailable } from './task/trialSample';
 import { hasMember } from './memberKeys';
@@ -56,6 +57,21 @@ interface TrialClockInputs {
   readonly shelfView: ProjectWindowView | undefined;
   readonly elements: ElementSelectionStore;
   readonly playhead: PlayheadStore;
+  /** Shows the Set view on a Set entry, which a shelf row of the entry's intervention leads to. */
+  readonly openEntry?: (shown: SetShown) => void;
+}
+
+/**
+ * The Set entry a shelf row's address names (`entry:<entryKey>` in the task document), with the member of it the shown
+ * trial got.
+ */
+function shelfEntry(task: ShelfTask, address: ElementAddress, record: TrialRecord | undefined): SetShown | undefined {
+  if (isModelAddress(address) || address.document !== task.document || !address.element.id.startsWith('entry:')) return undefined;
+  const [axis, entry] = JSON.parse(address.element.id.slice('entry:'.length)) as [string, string];
+  const set = task.sets?.find((item) => item.axis === axis)?.set;
+  if (!set) return undefined;
+  const got = record && trialEntries(task, record).find((item) => item.axis === axis && item.choice.entry === entry);
+  return { set, entry, ...got?.choice.member && { member: got.choice.member } };
 }
 
 /** The element of the task document a Problem is about, as the Task view names it: `variable:<id>`, `epoch:<id>`, `signal:<id>`. */
@@ -124,6 +140,13 @@ function useShown(pick: TrialPick | undefined, clock: TrialClock, offer: TrialOf
 
 const noRecords: readonly TrialRecord[] = [];
 
+/** The shelf's first line: the entries the shown trial got, or None. */
+function TrialEntries({ entries }: { entries: readonly TrialEntry[] }) {
+  return <span data-trial-entries="" className="truncate">
+    {entries.length ? entries.map(({ choice }) => choice.label).join(', ') : studioName('none')}
+  </span>;
+}
+
 /**
  * The shelf's rows for what is shown: the nominal trial as its definition draws it, with each drawn length's spread, and
  * its terms as its record has them once it is read; one trial as its record has it; the aggregate's shares; under Mean,
@@ -166,7 +189,7 @@ const frames = (steps: number, stepSeconds: number) => Array.from({ length: step
  */
 export function useTrialClock({
   windowState, setWindowState, projectId, revision, planned, view, taskDocument, objectiveDocument, run, stored, evaluation, trials, sceneVisible,
-  shelfView, elements, playhead,
+  shelfView, elements, playhead, openEntry,
 }: TrialClockInputs) {
   const clock = windowState.clock ?? defaultTrialClock;
   const drawnResult = drawnEvaluation(evaluation);
@@ -273,7 +296,12 @@ export function useTrialClock({
       onShelfChange={(next) => shelfView && change({ ...clock, shelf: { ...clock.shelf, [shelfView]: next } })} />,
     shelf: pick && open && timeline.duration > 0 && (rows
       ? <Shelf rows={rows} start={timeline.start} duration={timeline.duration} stepSeconds={timeline.step} time={time}
-        onTimeChange={setTime} axis={axis} selected={selected} onSelect={(address) => selectElement(elements, address)}
+        onTimeChange={setTime} axis={axis} selected={selected} onSelect={(address) => {
+          const entry = drawn && openEntry && shelfEntry(drawn, address, shown?.kind === 'one' ? shown.record : undefined);
+          if (entry) openEntry!(entry);
+          else selectElement(elements, address);
+        }}
+        heading={drawn?.sets?.length && shown?.kind === 'one' ? <TrialEntries entries={trialEntries(drawn, shown.record)} /> : undefined}
         unavailable={unavailable || undefined}
         trailing={trails || undefined} />
       : <StudioRegion state={query?.error

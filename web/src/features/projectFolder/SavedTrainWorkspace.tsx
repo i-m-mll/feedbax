@@ -128,6 +128,8 @@ import { viewName, stepReport, useManagedReport } from './useManagedReport';
 import { ScrollFade } from '@/components/ui/ScrollFade';
 import type { AxisMenu } from '@/components/pipeline/PipelineRunMarks';
 import { UseSetItems, setAuthoring } from './setAuthoring';
+import { useSetShown } from './setShown';
+import { taskSetUses } from './task/taskSetUses';
 import { atRest, useSceneGeometry } from '@/components/scene/useSceneGeometry';
 import type { SceneTrial } from '@/components/scene/trialScene';
 import { StudioName, studioLabel, studioTip } from '@/help/StudioName';
@@ -244,6 +246,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const queries = useQueryClient();
   const actions = useStudioJobActions();
   const [windowState, setWindowState] = useProjectWindowState(saved.project_id);
+  const setShown = useSetShown(windowState, setWindowState);
   const drawerSections = useDrawerSections(windowState, setWindowState);
   const elements = useElementSelectionStore();
   const playhead = usePlayheadStore();
@@ -809,6 +812,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     run: clockSubject ? clockSubject.namedRun : figureRun ?? namedRun,
     stored: clockSubject ? clockSubject.stored : stored, evaluation: clockEvaluation, trials: clockTrials,
     sceneVisible: windowState.mode !== 'map' && [primaryView, secondaryView].includes('scene'), elements, playhead,
+    openEntry: (entry) => setShown.open(entry),
     shelfView: windowState.mode === 'map' ? undefined : primaryView ?? undefined,
   });
   const evaluationReplay = trialClock.replay;
@@ -2079,7 +2083,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
         pins={{ primary: slotPinning('primary'), secondary: slotPinning('secondary') }}
         commands={commands} mapCommands={canvasViewportCommands(() => mapViewport.current, plan.steps.length > 0)}
         focusRequest={focusRequest}
-        onBack={selection.back} onForward={selection.forward}
+        onBack={setShown.back ?? selection.back} onForward={selection.forward}
         map={renderMap(<StudioPipelineMap {...mapProps}
           activeStepId={selection.stepId} viewportRef={mapViewport} cardMenu={cardMenu} pick={mapPick} choosing={choosing}
           presentation={presentation} onPresentationChange={changePresentation} />)}
@@ -2243,6 +2247,10 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
               const picker = pickDocument('task', value.task_document ?? undefined, documentScopes.task);
               const unfed = unfedTasks(value);
               const entries = { of: sets.entryTask, selected: step && sets.selectedEntry(step) };
+              const setUses = taskSetUses({
+                sets, editor, step, someRuns: !wholeTrialStep, open: (set) => setShown.open({ set }, slot),
+                setName: (key) => nameIn(variantNames(plans.names, value.run.variant).documents, key),
+              });
               return {
                 padded: true,
                 picker: picker && { ...picker, documents: picker.documents.map((entry) => ({ ...entry, problem: unfed.get(entry.key) })) },
@@ -2250,15 +2258,15 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                   ? <FocusedFields className="contents" request={fieldFocus?.step === step?.id && fieldFocus?.target?.startsWith('task:') ? fieldFocus : undefined}
                     onFocused={() => setFieldFocus(undefined)}>
                     <TrialTaskDocument view={value} commit={commit} runs={runs} entries={entries} selected={selected} select={choose(document)}
-                      setName={(key) => nameIn(variantNames(plans.names, value.run.variant).documents, key)}
-                      toSweep={step && ((axis) => sets.toSweep(step.id, axis))}
-                      weigh={step && ((axis) => sets.fieldWeight(step.id, axis))}
+                      sets={setUses.edits} uses={setUses.uses}
                       drawn={drawnVariables(trialClock.trial)} />
                   </FocusedFields>
                   : <TrialTaskForm view={value} commit={commit} />),
                 drawer: <TrialTaskOutline sections={drawerSections} view={value} selected={selected} select={choose(document)} />,
                 inspector: termInspector
-                  || trialTaskInspector({ view: value, commit, runs, entries, selected, shown: trialClock.trial }),
+                  || trialTaskInspector({
+                    view: value, commit, runs, entries, sets: setUses.edits, uses: setUses.uses, selected, shown: trialClock.trial,
+                  }),
               };
             }
             const picker = train ? undefined : pickDocument('objective', value.objective_document ?? undefined, documentScopes.objective);
