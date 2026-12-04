@@ -68,6 +68,8 @@ export interface ShelfProps {
   readonly axis?: TimeAxisStore;
   /** Why the shown trial cannot be drawn: the rows are dimmed, with this reason across the axis. */
   readonly unavailable?: ReactNode;
+  /** The shelf's first line, above its rows: what the shown trial got. */
+  readonly heading?: ReactNode;
 }
 
 const percent = (value: number, total: number) => `${(100 * value / total).toFixed(3)}%`;
@@ -147,7 +149,7 @@ function tipWhenCut({ currentTarget: name }: PointerEvent<HTMLElement>) {
   else delete name.dataset.appTip;
 }
 
-export function Shelf({ rows, start = 0, duration, stepSeconds, time, onTimeChange, selected, onSelect, trailing, axis, unavailable }: ShelfProps) {
+export function Shelf({ rows, start = 0, duration, stepSeconds, time, onTimeChange, selected, onSelect, trailing, axis, unavailable, heading }: ShelfProps) {
   const section = useRef<HTMLElement>(null);
   const span = useAxisWithin(axis, section);
   const names = useRef<HTMLDivElement>(null);
@@ -188,6 +190,7 @@ export function Shelf({ rows, start = 0, duration, stepSeconds, time, onTimeChan
     onPointerCancel: () => { drag.current = undefined; },
   });
   const head = Math.min(duration, Math.max(0, time - start));
+  const first = heading ? 2 : 1;
   const columns: CSSProperties = span
     ? { gridTemplateColumns: `${Math.max(0, span.left)}px ${span.width}px minmax(0,1fr)` }
     : { gridTemplateColumns: '7rem minmax(0,1fr) auto' };
@@ -196,9 +199,11 @@ export function Shelf({ rows, start = 0, duration, stepSeconds, time, onTimeChan
     onPointerOverCapture={tipWhenCut}><Shown text={row.name} /></span>
     {row.problem && <StatusMark status="cannot_run" label={row.problem} className="ml-auto" />}</>;
   return <section ref={section} aria-label={studioName('shelf')} aria-disabled={unavailable ? true : undefined}
-    className={clsx('relative grid max-h-[40vh] min-w-0 grid-rows-[minmax(0,1fr)_auto] items-start gap-y-1 py-2', !span && 'gap-x-2')}
+    className={clsx('relative grid max-h-[40vh] min-w-0 items-start gap-y-1 py-2', heading ? 'grid-rows-[auto_minmax(0,1fr)_auto]' : 'grid-rows-[minmax(0,1fr)_auto]',
+      !span && 'gap-x-2')}
     style={columns}>
-    <div data-shelf-rows="" className={clsx('col-span-2 col-start-1 row-start-1 grid max-h-full min-h-0 grid-cols-subgrid content-start gap-y-1 overflow-y-auto',
+    {heading && <div className="col-start-2 row-start-1 flex h-5 min-w-0 items-center text-xs">{heading}</div>}
+    <div data-shelf-rows="" style={{ gridRow: first }} className={clsx('col-span-2 col-start-1 grid max-h-full min-h-0 grid-cols-subgrid content-start gap-y-1 overflow-y-auto',
       !span && 'gap-x-2')}>
     {rows.map((row, index) => {
       const rowChosen = row.kind === 'bars' && isChosen(row.selects);
@@ -230,9 +235,9 @@ export function Shelf({ rows, start = 0, duration, stepSeconds, time, onTimeChan
     {span && <div ref={names} aria-hidden="true" className="invisible absolute left-0 top-0 grid h-0 w-max overflow-hidden">
       {rows.map((row) => <span key={row.key} className={clsx(nameCell, 'flex max-w-80 items-center gap-1 text-xs')}>{nameOf(row)}</span>)}
     </div>}
-    <div className="col-start-2 row-start-2">
+    <div className="col-start-2" style={{ gridRow: first + 1 }}>
       <Ticks start={start} duration={duration} stepSeconds={stepSeconds} />
     </div>
-    {trailing && <div className="col-start-3 row-start-1 flex justify-end pr-3">{trailing}</div>}
+    {trailing && <div className="col-start-3 flex justify-end pr-3" style={{ gridRow: first }}>{trailing}</div>}
   </section>;
 }

@@ -791,6 +791,56 @@ def test_set_field_weight_changes_only_the_named_part_of_the_selected_train(tmp_
     assert _runs(folders, "other") == other
 
 
+def test_a_sampling_change_keeps_each_entrys_chance_and_remove_leaves_a_plain_step(tmp_path):
+    """Catches a sampling change that discards the chances it could carry, leaves weights of the old kind behind or
+    makes the step unplannable, and a Remove that leaves the Set's weights or condition on the step."""
+    raw = document_project(authored_documents())
+    raw["documents"]["loads"] = {
+        "label": "Loads",
+        "schema": "feedbax.set_document.v2", "payload": {"entries": {"heavy": {"label": "Heavy"}, "nominal": {"label": "Nominal"}}},
+    }
+    raw["steps"]["train"]["set_fields"] = {"load": {
+        "axis": {"set": "loads"}, "sampling": {"kind": "weighted", "weights": {"heavy": 3}}, "condition": "1 > 0",
+    }}
+    folders = ProjectFolderService(tmp_path)
+    _save_project(folders, PROJECT, Project.model_validate(raw))
+    run = {"variant": "default", "step": "train", "row": "default"}
+
+    with TestClient(create_app(projects_dir=tmp_path)) as client:
+        def chances():
+            reply = client.post(f"{BASE}/authoring/trials", json={"revision": folders.read(PROJECT).revision, "run": run})
+            assert reply.status_code == 200, reply.text
+            assert not reply.json()["problems"], reply.json()["problems"]
+            fields = reply.json().get("set_fields", [])
+            return {item["entry"]: item.get("chance") for field in fields for item in field["entries"]} if fields else None
+
+        def sample(kind):
+            _set_edit(folders, client, {"kind": "set_field_sampling", "step": "train", "axis": "load", "sampling": kind})
+            assert not _rows(folders, "train")["default"].problems
+
+        assert chances() == pytest.approx({None: 0.2, "heavy": 0.6, "nominal": 0.2})
+        sample("cooccurring")
+        assert chances() == pytest.approx({"heavy": 0.6, "nominal": 0.2})
+        sample("weighted")
+        assert chances() == pytest.approx({None: 0.2, "heavy": 0.6, "nominal": 0.2})
+        refused = client.post(f"{BASE}/authoring/sets", json={"revision": folders.read(PROJECT).revision, "command": {
+            "kind": "set_field_sampling", "step": "train", "axis": "load", "sampling": "listed"}})
+        assert refused.status_code != 200
+        cleared = client.patch(BASE, json={"revision": folders.read(PROJECT).revision, "files": [{
+            "address": {"kind": "step", "id": "train"}, "patches": [{"op": "remove", "path": "/set_fields/load/condition"}],
+        }]})
+        assert cleared.status_code == 200, cleared.text
+        sample("listed")
+        assert chances() == {"heavy": None, "nominal": None}
+        assert folders.read(PROJECT).project.steps["train"].set_fields["load"].sampling.model_dump() == {"kind": "listed"}
+
+        _set_edit(folders, client, {"kind": "remove_set_field", "step": "train", "axis": "load"})
+        assert chances() is None
+    stored = json.loads((tmp_path / PROJECT / "steps" / "train.json").read_bytes())
+    assert "load" not in stored.get("set_fields", {})
+    assert not _rows(folders, "train")["default"].problems
+
+
 def test_required_set_can_be_emptied_and_repaired(tmp_path):
     raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     raw["documents"]["draft"] = {

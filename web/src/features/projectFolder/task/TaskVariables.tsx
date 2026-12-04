@@ -1,8 +1,8 @@
 import { appTip } from '@window-shell/browser/tooltip';
 import { Activity } from 'lucide-react';
 import clsx from 'clsx';
-import { Fragment, useEffect, useState } from 'react';
-import { studioAccessibleName, studioName, studioReason, studioValueType } from '@/components/activity/studioVocabulary';
+import { Fragment, useState } from 'react';
+import { studioAccessibleName, studioName, studioValueType } from '@/components/activity/studioVocabulary';
 import { FamilyCount } from '../FamilyOver';
 import { ChangeMark } from '@/components/ui/ChangeMark';
 import { FieldProblem } from '@/components/ui/FieldProblem';
@@ -15,11 +15,7 @@ import {
 import { TreeChoice } from '@/components/ui/TreeChoice';
 import { primaryText } from '@/components/ui/styles';
 import { changeTip, ValueField } from '@/components/values/ValueField';
-import type { StudioCommand } from '@/features/projectWindow/studioCommands';
-import { entryKey } from './taskModel';
-import type {
-  EntryName, TaskSelection, TaskSetVariable, TaskVariable, UnstartedValue, VariableInitializes, WeightEdit, WeightSide,
-} from './taskModel';
+import type { EntryName, TaskSelection, TaskVariable, UnstartedValue, VariableInitializes } from './taskModel';
 import { StudioName, studioLabel, studioTip } from '@/help/StudioName';
 
 /** A refusal of a variable's edit, or nothing once it is made. */
@@ -76,11 +72,9 @@ function Initializes({ variable, initializes }: { variable: string; initializes?
  * Variables as a table of Name, Type and Value. A name is edited by clicking into it; a variable is added at the foot
  * of the Name column once it has a name, removed by its row's menu, and moved by dragging its handle.
  */
-export function TaskVariables({ variables, sets = [], unstarted = [], selected, select, edits, drawn }: {
+export function TaskVariables({ variables, unstarted = [], selected, select, edits, drawn }: {
   variables: readonly TaskVariable[];
-  /** The Sets the step's trials apply, each a row after the variables with Use Across Runs in its menu. */
-  sets?: readonly (TaskSetVariable & { readonly toSweep?: StudioCommand })[];
-  /** The paired Model's values no variable initializes that the Task has a problem with, each a row after the Sets. */
+  /** The paired Model's values no variable initializes that the Task has a problem with, each a row after the variables. */
   unstarted?: readonly UnstartedValue[];
   selected?: TaskSelection;
   select(selection: TaskSelection): void;
@@ -135,8 +129,6 @@ export function TaskVariables({ variables, sets = [], unstarted = [], selected, 
         {added.map((variable) => <VariableRow key={variable.id} {...row(variable)} grouped />)}
       </Fragment>;
     })}
-    {sets.map((set) => <SetRow key={set.axis} set={set} drawn={!!drawn}
-      selected={selected?.kind === 'entry' ? selected.id : undefined} />)}
     {unstarted.map((value) => <UnstartedRow key={value.id} value={value} drawn={!!drawn} />)}
     {adding && edits.add && <NewVariable add={edits.add} done={() => setAdding(false)} drawn={!!drawn} />}
     </tbody>
@@ -187,85 +179,6 @@ function VariableRow({ variable, chosen, choose, renaming, setRenaming, refusal,
     {drawn && <TableCell className="font-mono tabular-nums text-shell-muted">{drawn[variable.id]}</TableCell>}
     <TableFieldCell><Initializes variable={variable.name} initializes={variable.initializes} /></TableFieldCell>
   </TableRow>;
-}
-
-/**
- * A Set the trials apply, named as its sweep's label names it, with its entries and their weights in parts on the row's
- * one line, scrolling within their cell where they are wider than it, and on the row beneath it the condition a trial
- * meets to receive one.
- */
-function SetRow({ set, drawn, selected }: {
-  set: TaskSetVariable & { readonly toSweep?: StudioCommand }; drawn: boolean;
-  /** The selected entry, as `entryKey` writes it. */
-  selected?: string;
-}) {
-  const { toSweep, weigh } = set;
-  return <>
-  <TableRow menu={toSweep && { label: studioAccessibleName('variable', set.name), items:
-    <MenuItem disabled={!toSweep.enabled} onClick={() => toSweep.run()}>{toSweep.title}</MenuItem> }}>
-    <TableRowHeader className="font-mono">{set.name}</TableRowHeader>
-    <TableCell className="text-shell-muted"><StudioName id="set" /></TableCell>
-    <TableCell>
-      <ul aria-label={studioAccessibleName('values', set.name)} className="flex h-full min-w-0 items-center gap-x-3 overflow-x-auto">
-        {set.entries.map(({ id, label, weight, members }) => {
-          const part = (side?: WeightSide) => weigh && ((value: number) => weigh(id, side, value));
-          return <li key={id ?? ''} aria-current={id !== null && selected === entryKey(set.axis, id) || undefined}
-            className="flex h-full shrink-0 items-center gap-1 rounded-sm px-1 aria-[current]:bg-shell-row-selected">
-            <span>{label}</span>
-            <FamilyCount count={members} />
-            {typeof weight === 'number' && <WeightField weight={weight} entry={label} weigh={part()} />}
-            {typeof weight === 'object' && <>
-              <WeightField weight={weight.on} entry={label} side="on" weigh={part('on')} />
-              <span aria-hidden="true" className="text-shell-muted">:</span>
-              <WeightField weight={weight.off} entry={label} side="off" weigh={part('off')} />
-            </>}
-          </li>;
-        })}
-      </ul>
-    </TableCell>
-    {drawn && <TableCell />}
-    <TableCell />
-  </TableRow>
-  {set.condition && <TableRow>
-    <TableRowHeader><span className="sr-only">{set.name}</span></TableRowHeader>
-    <TableCell className="text-shell-muted"><StudioName id="setCondition" /></TableCell>
-    <TableFieldCell><ValueField form="cell" model={set.condition} /></TableFieldCell>
-    {drawn && <TableCell />}
-    <TableCell />
-  </TableRow>}
-  </>;
-}
-
-/** An entry's weight in parts, or its `side` where entries co-occur, edited where it is drawn; its refusal is marked beside it. */
-function WeightField({ weight, entry, side, weigh }: {
-  weight: number; entry: string; side?: WeightSide; weigh?: (weight: number) => Promise<WeightEdit>;
-}) {
-  const [editing, setEditing] = useState(false);
-  const [pending, setPending] = useState<{ readonly from: number; readonly to: number }>();
-  const [refusal, setRefusal] = useState<string>();
-  useEffect(() => setPending(undefined), [weight]);
-  const shown = pending?.from === weight ? pending.to : weight;
-  const label = side ? `${entry} ${studioName(side)}` : entry;
-  if (!weigh) return <span className="font-mono tabular-nums text-shell-muted">{weight}</span>;
-  return <span className="flex h-full items-center">
-    <span className="w-12 shrink-0">
-    <InlineEdit form="cell" value={String(shown)} editing={editing} onEditingChange={setEditing} aria-label={studioAccessibleName('weight', label)}
-      className="px-1 font-mono tabular-nums"
-      unavailable={(text) => Number(text) >= 0 && Number.isFinite(Number(text)) ? undefined : studioReason('takesWeight', studioAccessibleName('weight', label))}
-      onCommit={(text) => {
-        const to = Number(text);
-        if (to === shown) return;
-        setPending({ from: weight, to });
-        setRefusal(undefined);
-        void weigh(to).then((edit) => {
-          if (edit.kind === 'stored') return;
-          setPending(undefined);
-          if (edit.kind === 'refused') setRefusal(edit.reason);
-        });
-      }} />
-    </span>
-    {refusal && <FieldProblem reason={refusal} />}
-  </span>;
 }
 
 /** A variable being added: its name, which writes the variable when it is given. */

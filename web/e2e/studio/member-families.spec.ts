@@ -75,28 +75,31 @@ test('an Objective term family and a validation trial family each read as one me
 test('a Set entry family is one entry with its count, weighed as one', { tag: '@slow' }, async ({ page, request }) => {
   const { snapshot } = await seedManagedProject(request, await memberFamiliesLoads());
   const card = page.locator('[data-map-step="train"]');
-  const row = page.locator('[data-slot="primary"]').getByRole('table', { name: 'Variables', exact: true }).getByRole('row')
-    .filter({ has: page.getByRole('list', { name: 'Values Loads', exact: true }) });
+  const row = page.locator('[data-slot="primary"] [data-set-use="load"]');
+  const entries = page.getByRole('complementary', { name: 'Inspector', exact: true }).locator('tr[data-entry]:not([data-entry=""])');
+  const choose = async () => {
+    await page.getByRole('tab', { name: 'Task', exact: true }).click();
+    await row.getByRole('cell').last().click();
+  };
 
   await page.goto(`/?project=${snapshot.project_id}`);
   await sweepLabel(card, 'Loads').click();
   await page.getByRole('menuitem', { name: 'Use in Trials', exact: true }).click();
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Task', exact: true }).click();
-  const entries = row.getByRole('listitem');
-  await expect(entries).toHaveCount(3);
+  await choose();
+  await expect(entries).toHaveCount(2);
   await expect(entries.nth(0)).not.toContainText('×');
-  await expect(entries.nth(1)).toHaveText(/^Load\s*× 3/);
+  await expect(entries.nth(1).getByRole('rowheader')).toHaveText(/^Load\s*× 3/);
 
-  const weight = entries.nth(1).getByRole('textbox', { name: /^Weight / });
+  const weight = entries.nth(1).getByRole('textbox');
   await enter(weight, '3');
   await expect(weight).toHaveValue('3');
   await expect.poll(async () => (await trialView(request, snapshot.project_id)).set_fields
     ?.find(({ axis }) => axis === 'load')?.entries.find(({ entry }) => entry === 'loaded')?.weight).toBe(3);
   await page.reload();
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Task', exact: true }).click();
-  await expect(entries).toHaveCount(3);
-  await expect(entries.nth(0).getByRole('textbox', { name: /^Weight / })).toHaveValue('1');
+  await choose();
+  await expect(entries).toHaveCount(2);
+  await expect(entries.nth(0).getByRole('textbox')).toHaveValue('1');
   await expect(weight).toHaveValue('3');
 });

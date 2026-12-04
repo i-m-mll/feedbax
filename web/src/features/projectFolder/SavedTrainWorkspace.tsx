@@ -131,6 +131,7 @@ import { UseSetItems, setAuthoring } from './setAuthoring';
 import { setEntries, setSelection, shownSet, useSetShown } from './set/setShown';
 import { setViewRegion } from './set/SetView';
 import { entryValues, stepSetUses } from './set/setUses';
+import { taskSetUses } from './task/taskSetUses';
 import { atRest, useSceneGeometry } from '@/components/scene/useSceneGeometry';
 import type { SceneTrial } from '@/components/scene/trialScene';
 import { StudioName, studioLabel, studioTip } from '@/help/StudioName';
@@ -834,6 +835,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     run: clockSubject ? clockSubject.namedRun : figureRun ?? namedRun,
     stored: clockSubject ? clockSubject.stored : stored, evaluation: clockEvaluation, trials: clockTrials,
     sceneVisible: windowState.mode !== 'map' && [primaryView, secondaryView].includes('scene'), elements, playhead,
+    openEntry: (entry) => setShown.open(entry, focusSlot),
     shelfView: windowState.mode === 'map' ? undefined : primaryView ?? undefined,
   });
   const evaluationReplay = trialClock.replay;
@@ -2281,6 +2283,10 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
               const picker = pickDocument('task', value.task_document ?? undefined, documentScopes.task);
               const unfed = unfedTasks(value);
               const entries = { of: sets.entryTask, selected: step && sets.selectedEntry(step) };
+              const setUses = taskSetUses({
+                sets, editor, step, someRuns: !wholeTrialStep, open: (set) => setShown.open({ set }, slot),
+                setName: (key) => nameIn(variantNames(plans.names, value.run.variant).documents, key),
+              });
               return {
                 padded: true,
                 picker: picker && { ...picker, documents: picker.documents.map((entry) => ({ ...entry, problem: unfed.get(entry.key) })) },
@@ -2288,15 +2294,15 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                   ? <FocusedFields className="contents" request={fieldFocus?.step === step?.id && fieldFocus?.target?.startsWith('task:') ? fieldFocus : undefined}
                     onFocused={() => setFieldFocus(undefined)}>
                     <TrialTaskDocument view={value} commit={commit} runs={runs} entries={entries} selected={selected} select={choose(document)}
-                      setName={(key) => nameIn(variantNames(plans.names, value.run.variant).documents, key)}
-                      toSweep={step && ((axis) => sets.toSweep(step.id, axis))}
-                      weigh={step && ((axis) => sets.fieldWeight(step.id, axis))}
+                      sets={setUses.edits} uses={setUses.uses}
                       drawn={drawnVariables(trialClock.trial)} />
                   </FocusedFields>
                   : <TrialTaskForm view={value} commit={commit} />),
                 drawer: <TrialTaskOutline sections={drawerSections} view={value} selected={selected} select={choose(document)} />,
                 inspector: termInspector
-                  || trialTaskInspector({ view: value, commit, runs, entries, selected, shown: trialClock.trial }),
+                  || trialTaskInspector({
+                    view: value, commit, runs, entries, sets: setUses.edits, uses: setUses.uses, selected, shown: trialClock.trial,
+                  }),
               };
             }
             const picker = train ? undefined : pickDocument('objective', value.objective_document ?? undefined, documentScopes.objective);
