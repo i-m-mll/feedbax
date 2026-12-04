@@ -283,6 +283,29 @@ def test_a_model_edit_under_an_entry_is_stored_on_the_entry_for_a_step_that_does
     assert "gain" in projection.json()["resolved_model"]["interior"]["components"]
 
 
+def test_an_entry_edit_counts_the_steps_that_use_the_set_in_trials_and_can_be_kept_to_one(studio):
+    folders, client = studio
+    before = folders.read(PROJECT).project
+    operation = {"op": "set_attachment", "difference": {"op": "add", "after": None, "attachment": _push("kick"), "address": {
+        "composites": [], "element": {"kind": "attachment", "parent": {"kind": "wire", "id": "decode"}, "id": "nudge"},
+    }}}
+    snapshot = folders.read(PROJECT)
+    body = {"revision": snapshot.revision, "presentation_revision": snapshot.presentation_revision,
+            "document": "heavy-point-mass", "command": {"operation": operation}, "step": "train",
+            "entry": {"set": "bank", "entry": "pulse"}}
+    reply = client.post(f"{BASE}/model/edit", json=body)
+    assert reply.status_code == 200, reply.text
+    choices = {choice["kind"]: choice for choice in reply.json()["result"]["store_choices"]}
+    assert set(choices["set_entry"]["steps"]) == {"train", "train-2", "kick-check", "check-2"}
+    assert set(choices["selected_readers"]["steps"]) == {"train"}
+    reply = client.post(f"{BASE}/model/edit", json=body | {"store_choice": choices["selected_readers"]["id"]})
+    assert reply.json()["result"]["status"] == "applied", reply.text
+    after = folders.read(PROJECT).project
+    assert _entries(folders, "bank") == before.documents["bank"].payload["entries"]
+    assert after.steps["train"].set_fields["kicks"].axis.set != "bank"
+    assert all(after.steps[step] == before.steps[step] for step in ("train-2", "kick-check", "check-2"))
+
+
 def test_removing_an_entry_removes_the_weights_steps_give_it(studio):
     folders, client = studio
     for step in ("train", "train-2"):

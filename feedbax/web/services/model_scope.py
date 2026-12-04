@@ -20,7 +20,7 @@ from feedbax.web.services.authored_scope import choose_authored_store, edited_au
 from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService, ProjectRevisionConflict
 from feedbax.web.services.store_choice import EditStore, all_readers_store
 from feedbax.web.services.trial_scope import (
-    RowModel, model_document_store, preview_stored, scoped_model_store, set_entry_write,
+    RowModel, base_descendants, model_document_store, preview_stored, scoped_model_store, set_entry_write,
     set_readers, source_value_file,
 )
 
@@ -182,10 +182,16 @@ def model_edit_store(
         if named is not None:
             if named.set is not None:
                 readers = set_readers(project, named.set)
+
+                def set_reach(stored: StoredEdit) -> frozenset[RunKey]:
+                    return reach(stored) | _trial_reach(project, plan, stored)
+
                 broad = scoped_model_store(project, only_readers(readers), row, after)
-                preferred = EditStore("set_entry", "Set Entry", named.set, reach(broad), broad)
+                preferred = EditStore("set_entry", "Set Entry", named.set, set_reach(broad), broad)
                 narrow = scoped_model_store(project, body, row, after) if body.step in readers else broad
-                options = [EditStore("selected_readers", "Selected Readers", named.set, reach(narrow), narrow)] if narrow != broad else []
+                options = [
+                    EditStore("selected_readers", "Selected Readers", named.set, set_reach(narrow), narrow),
+                ] if narrow != broad else []
                 if body.entry is not None and not preferred.runs and body.store_choice is None:
                     return preferred.value
             else:
@@ -212,3 +218,24 @@ def model_edit_store(
         body.revision, body.model_dump(mode="json", exclude={"store_choice"}), selected, preferred, options, body.store_choice,
     )
     return ModelEditAsked(status="asked", store_choices=chosen) if isinstance(chosen, list) else chosen.value
+
+
+def _trial_reach(project: Project, plan: ProjectPlan, stored: StoredEdit) -> frozenset[RunKey]:
+    """The runs of the steps whose Sets in trials read other entries once ``stored`` is made: their Model is the same
+    document, so the observed Model does not show them."""
+    if not (stored.files or stored.created):
+        return frozenset()
+    candidate = preview_stored(project, stored)
+
+    def content(of: Project, name: str) -> object:
+        composed = compose_document(of.documents.get, name)
+        return composed if isinstance(composed, ProjectDiagnostic) else composed.payload
+
+    changed = {
+        step for step, authored in project.steps.items() if step in candidate.steps
+        for key, field in authored.set_fields.items()
+        if (after := candidate.steps[step].set_fields.get(key)) is None
+        or content(project, field.axis.set) != content(candidate, after.axis.set)
+    }
+    steps = frozenset(changed) | base_descendants(project, changed)
+    return frozenset(row.key for row in plan.rows if row.key.step in steps)
