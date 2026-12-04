@@ -49,7 +49,7 @@ import { ProjectSettingRows } from '@/features/projectWindow/StudioSettings';
 import { useHeldGestures } from '@/features/projectWindow/heldGestures';
 import { StatusMark, UnreadStatus } from '@/components/ui/StatusMark';
 import { ProblemRow, StudioProblems, problemEntries, scopedProblems, type ProblemEntry } from '@/features/projectWindow/StudioProblems';
-import { holds } from './model/modelGraph';
+import { at, holds } from './model/modelGraph';
 import { bindStudioCommand, commandAttributes, jobAllowsCommand, type StudioCommand } from '@/features/projectWindow/studioCommands';
 import {
   noViews, pinProjectWindowSlot, projectWindowSlotView, showProjectWindowView, useProjectWindowState, type ProjectWindowSlot,
@@ -514,6 +514,14 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   /** The Set the Set view shows on the step, and the rows and entry in scope the selection gives it. */
   const setOnStep = step && shownSet(saved.project, step.id, setShown.shown);
   const setMarks = setSelection({ project: saved.project, composed: saved.composed, step, selection: state.selection, shown: setOnStep });
+  /** The entry in scope as every Model view of the step reads it; `[×]` in their headers leaves it. */
+  const entryInScope = setMarks.scope && {
+    ref: { set: setMarks.scope.set, entry: setMarks.scope.entry },
+    runs: setMarks.axis !== undefined,
+    set: labelOf(saved.project.documents, setMarks.scope.set),
+    label: labelOf(setEntries(saved.project, saved.composed, setMarks.scope.set), setMarks.scope.entry),
+    leave: () => chooseSetEntry(setMarks.scope!.set, null),
+  };
   /** Selects `entry` of the shown Set: its runs, where the step uses the Set across runs, else the entry itself. */
   function chooseSetEntry(set: string, entry: string | null, member?: string) {
     if (!step) return;
@@ -917,6 +925,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     fieldRows: state.selection && !singleStep && state.selection.kind !== 'steps' ? selectedDefinitionRows.map(({ key }) => key.row) : undefined,
     fieldAxes: valueTerms && Object.fromEntries(valueTerms.map(({ sweepId, valueIds }) => [sweepId, [...valueIds]])),
     sourceNaming: { exceptions: exceptionMention },
+    entry: entryInScope,
   };
   function setModelPath(slot: ProjectWindowSlot, document: string, path: string[]) {
     setWindowState((current) => ({
@@ -930,7 +939,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       return {
         ...detailInputs, focus: null, selection: null, wholeStep: false, namedRun: undefined, documentScopes: { graph: undefined, task: undefined },
         valueEditing: false, evaluateScope: undefined, stored: loaded.model, modelProblems: [],
-        selectedSweepValues: new Map<string, Set<string>>(), fieldRows: undefined, fieldAxes: undefined,
+        selectedSweepValues: new Map<string, Set<string>>(), fieldRows: undefined, fieldAxes: undefined, entry: undefined,
       };
     }
     if (!subject.step) {
@@ -942,7 +951,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       sceneTrial: clocked ? trialClock.scene : restTrial, checkpoints: clocked ? evaluationReplay.checkpoints : undefined,
       namedRun: undefined, documentScopes: { graph: undefined, task: undefined }, valueEditing: false, evaluateScope: undefined,
       stored: subject.stored, modelProblems: [], selectedSweepValues: new Map<string, Set<string>>(), fieldRows: undefined,
-      fieldAxes: undefined, trial: subject.trial,
+      fieldAxes: undefined, trial: subject.trial, entry: undefined,
     };
   }
   const primary = useManagedProjectDetails({ ...slotDetailInputs('primary'), activeView: windowState.mode === 'map' ? 'hidden' : primaryView ?? 'hidden',
@@ -2241,6 +2250,18 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
               show: setShown.choose,
               goToUse: (use) => setWindowState((current) => showProjectWindowView(current, use.use === 'across_runs' ? 'runs' : 'task', slot)),
               goToStep: (id) => selection.select(selectStep(latestState.current, id)),
+              openChange: stored && ((entry, change) => {
+                chooseSetEntry(setOnStep.set, entry);
+                const beside = slot === 'primary' ? 'secondary' : 'primary';
+                const { element } = change.address;
+                setWindowState((current) => ({
+                  ...showProjectWindowView(current, 'model', beside),
+                  modelPaths: { ...current.modelPaths, [beside]: { document: stored.id, path: [...change.address.composites] } },
+                }));
+                selectElement(elements, {
+                  document: stored.id, address: element.kind === 'field' ? at(change.address, element.parent) : change.address,
+                });
+              }),
             }, drawerSections);
           }
           if ((view === 'task' || view === 'objective') && trialStep) {

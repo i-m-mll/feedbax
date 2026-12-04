@@ -9,8 +9,15 @@ import {
   type Attachment, type AttachmentChain, type Component, type GraphOwner, type ModelWire, type Port, type Registry,
 } from './modelGraph';
 
-/** The Outline's groups of the root graph's elements, in its order. */
-export type OutlineGroup = 'ports' | 'components' | 'wires';
+/** The Outline's groups, in its order: the changes of the Set entry in scope, then the root graph's elements. */
+export type OutlineGroup = 'changes' | 'ports' | 'components' | 'wires';
+
+/** A change the Set entry in scope makes, as its row in Changes names it. */
+export interface OutlineChange {
+  address: ModelAddress;
+  name: ShownText;
+  trailing: ReactNode;
+}
 
 export interface ModelOutline {
   /** The root graph's elements by group, each group with elements; a composite's row holds its interior. */
@@ -32,7 +39,12 @@ export interface OutlineInput {
   trailing: (address: ModelAddress) => ReactNode;
   /** Whether the element is drawn only because it was removed: its row is struck through. */
   removed: (address: ModelAddress) => boolean;
+  /** The changes of the Set entry in scope; a change's row selects the element it changes. */
+  changes?: readonly OutlineChange[];
 }
+
+/** The id of a change's row in Changes, apart from the row of the element it changes. */
+export const changeRow = (address: ModelAddress) => `change:${addressKey(address)}`;
 
 /** The Model's elements as a tree: a composite holds its interior, a wire or port holds its attachments. */
 function endName(owner: GraphOwner, end: ModelWire['source'] | ModelWire['target'], registry: Registry): ShownText {
@@ -45,7 +57,7 @@ function endName(owner: GraphOwner, end: ModelWire['source'] | ModelWire['target
   return joinText([[component ? component.label : { missing: end.component }], [referentName(port, end.port)]], '.');
 }
 
-export function modelOutline({ model, effective, registry, attachmentName, trailing, removed }: OutlineInput): ModelOutline {
+export function modelOutline({ model, effective, registry, attachmentName, trailing, removed, changes }: OutlineInput): ModelOutline {
   const addresses = new Map<string, ModelAddress>();
   const parents = new Set<string>();
   const row = (address: ModelAddress, name: ShownText, glyph: ReactNode, children: TreeNode[] = [], renamable = false): TreeNode => {
@@ -68,7 +80,7 @@ export function modelOutline({ model, effective, registry, attachmentName, trail
       return [row(address, port.name, <CircleDot />, attached(address, list))];
     });
 
-  const graphRows = (path: readonly string[]): Record<OutlineGroup, TreeNode[]> => {
+  const graphRows = (path: readonly string[]): Record<Exclude<OutlineGroup, 'changes'>, TreeNode[]> => {
     const owner = modelPath(model, path).owner;
     const applied = effective ? modelPath(effective, path).owner.interior : owner.interior;
     const graph: ModelAddress = { composites: [...path], element: { kind: 'graph' } };
@@ -85,9 +97,16 @@ export function modelOutline({ model, effective, registry, attachmentName, trail
     return { ports: portRows(graph, boundaryPorts(owner.ports), applied.attachments), components, wires };
   };
 
-  const root = graphRows([]);
+  const root = {
+    changes: (changes ?? []).map(({ address, name, trailing: shown }): TreeNode => {
+      const id = changeRow(address);
+      addresses.set(id, address);
+      return { id, name, trailing: shown };
+    }),
+    ...graphRows([]),
+  };
   const groupOf = new Map<string, OutlineGroup>();
-  const groups = (['ports', 'components', 'wires'] as const).flatMap((group) => {
+  const groups = (['changes', 'ports', 'components', 'wires'] as const).flatMap((group) => {
     const walk = (nodes: readonly TreeNode[]) => nodes.forEach((node) => { groupOf.set(node.id, group); walk(node.children ?? []); });
     walk(root[group]);
     return root[group].length ? [{ group, nodes: root[group] }] : [];

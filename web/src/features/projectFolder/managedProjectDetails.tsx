@@ -26,7 +26,8 @@ import { placeMember, type Reveal } from './projectWindowProblems';
 import { addressKey } from './model/modelGraph';
 import type { ProjectEditController } from './projectEditController';
 import type { StepTrials } from './useStepTrials';
-import { useStoredModelView, type ModelReadOnly } from './model/ModelView';
+import { useStoredModelView, type ModelEntryScope, type ModelReadOnly } from './model/ModelView';
+import { useSetProjectionOn } from './set/SetView';
 import type { DrawerSections } from '@/features/projectWindow/DrawerForms';
 import type { ConfirmRunRemoval } from './runRemoval';
 import type { AskStore } from './storeChoice';
@@ -110,6 +111,8 @@ interface DetailInputs {
   readonly sourceNaming: SourceNaming;
   /** The step's trial, whose epochs and Task variables the Model's attachments read. */
   readonly trial?: StudioTrialAuthoring;
+  /** The Set entry in scope on the step, which the Model view shows applied. */
+  readonly entry?: Omit<ModelEntryScope, 'projected'>;
 }
 
 const rootModelPath: string[] = [];
@@ -394,7 +397,12 @@ export function useManagedProjectDetails(input: DetailInputs): Record<DetailName
   const canEdit = input.wholeStep && !outside;
   const graphScope = input.documentScopes.graph;
   /** Whether the Model's topology commands apply; a gesture made while the workspace is unsettled waits for it. */
-  const topologyApplies = !!saved.presentation && !outside && (input.valueEditing ||
+  const named = input.entry && !input.entry.runs;
+  const entryRead = useSetProjectionOn(editor, stepId ?? '', activeView === 'model' ? input.entry?.ref.set : undefined);
+  const entry = input.entry && {
+    ...input.entry, projected: entryRead.data?.entries.find(({ key }) => key === input.entry!.ref.entry),
+  };
+  const topologyApplies = !!saved.presentation && !outside && (input.valueEditing || named ||
     canEdit && producesModel(input.step?.kind) &&
     !!graphScope && !graphScope.localVariant && graphScope.lit.size === graphScope.users.size);
   const editors = stored ? input.planSteps.filter((item) => producesModel(item.kind) && modelDocumentId(item.documentIds) === stored.id) : [];
@@ -402,7 +410,7 @@ export function useManagedProjectDetails(input: DetailInputs): Record<DetailName
   const settled = !!saved.presentation && !outside;
   const left = canEdit && graphScope && !graphScope.localVariant
     ? input.planSteps.filter(({ id }) => graphScope.users.has(id) && !graphScope.lit.has(id)) : [];
-  const readOnly: ModelReadOnly | undefined = editedIn?.id !== stepId
+  const readOnly: ModelReadOnly | undefined = named ? undefined : editedIn?.id !== stepId
     ? { kind: 'editedIn', step: editedIn && { label: editedIn.label, select: () => input.selectStep(editedIn.id) } }
     : topologyApplies || !settled ? undefined
       : left.length && graphScope ? { kind: 'leavesOut', left: left.map(({ label }) => label), restore: () => input.restoreScope(graphScope.key) }
@@ -418,12 +426,12 @@ export function useManagedProjectDetails(input: DetailInputs): Record<DetailName
     planCurrent: input.planCurrent,
     fieldRows: input.fieldRows,
     fieldAxes: input.fieldAxes,
-    fieldEditable: !outside && Boolean(input.namedRun && (
+    fieldEditable: !outside && Boolean(input.namedRun && (named || (
       input.step?.kind === 'evaluate' ? input.evaluateScope
         : producesModel(input.step?.kind) && (saved.project.sweep ? canEdit && graphScope?.localVariant
           : canEdit || selection?.kind === 'values' || selection?.kind === 'rows')
-    )),
-    projectionRun: producesModel(input.step?.kind) ? input.namedRun : undefined,
+    ))),
+    projectionRun: named || producesModel(input.step?.kind) ? input.namedRun : undefined,
     relate: input.relate && ((address) => input.relate!({ kind: 'port', address })),
     topologyApplies,
     evaluate: input.step?.kind === 'evaluate' && input.namedRun && input.evaluateScope
@@ -441,6 +449,7 @@ export function useManagedProjectDetails(input: DetailInputs): Record<DetailName
     openProblems: input.openModelProblems,
     sourceNaming: input.sourceNaming,
     trial: input.trial,
+    entry,
   });
   return {
     model: stored ? storedView : { body: null },
