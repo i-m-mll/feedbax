@@ -252,6 +252,46 @@ async function paceInputs(count: number, send: (index: number) => Promise<void>)
   return roundTrip;
 }
 
+/**
+ * Pans the canvas from an empty point so `header` sits at its centre, then zooms in about it until the header is wide
+ * enough that its centre is the header's own: at the least zoom the hundred-card chain is wider than the canvas, and a
+ * card at its end lies outside it.
+ */
+async function bringIntoReach(page: Page, model: Locator, header: Locator) {
+  const pane = model.locator('.react-flow__pane');
+  const area = (await pane.boundingBox())!;
+  const centre = { x: area.x + area.width / 2, y: area.y + area.height / 2 };
+  const middle = (box: { x: number; y: number; width: number; height: number }) => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+  const empty = await pane.evaluate((element) => {
+    const { left, top, right, bottom } = element.getBoundingClientRect();
+    for (let y = top + 12; y < bottom; y += 16) for (let x = left + 12; x < right; x += 16) {
+      if (document.elementFromPoint(x, y) === element) return { x, y };
+    }
+    return null;
+  });
+  if (!empty) throw new Error('The Model canvas has no empty point to pan from');
+  const card = middle((await header.boundingBox())!);
+  await page.mouse.move(empty.x, empty.y);
+  await page.mouse.down();
+  await page.mouse.move(empty.x + (centre.x - card.x), empty.y + (centre.y - card.y), { steps: 10 });
+  await page.mouse.up();
+  await expect.poll(async () => {
+    const box = (await header.boundingBox())!;
+    if (box.width >= 160) return true;
+    const { x, y } = middle(box);
+    await page.mouse.move(x, y);
+    await page.mouse.wheel(0, -400);
+    return false;
+  }, { intervals: [100] }).toBe(true);
+  let last = '';
+  await expect.poll(async () => {
+    const now = JSON.stringify(await header.boundingBox());
+    const still = now === last;
+    last = now;
+    return still;
+  }, { intervals: [100] }).toBe(true);
+}
+
 async function measureDrag(page: Page, model: Locator, context: CDPSession, projectPath: string) {
   const lock = model.getByRole('button', { name: 'Lock', exact: true });
   const card = model.locator('.react-flow__node[data-id="sum-5"]');
@@ -259,6 +299,7 @@ async function measureDrag(page: Page, model: Locator, context: CDPSession, proj
   const edge = model.locator('.react-flow__edge[data-id="wire-5-in_0"] .react-flow__edge-path');
   await expect(lock).toBeEnabled();
   await model.getByRole('button', { name: 'Fit View', exact: true }).click();
+  await bringIntoReach(page, model, header);
   const observations = [];
   for (let repetition = 0; repetition < 4; repetition++) {
     await expect(lock).toBeEnabled();
@@ -318,7 +359,8 @@ async function measureReplay(page: Page, request: APIRequestContext, context: CD
     const response = await accepted;
     expect(response.status(), await response.text()).toBe(202);
     const [item] = (await response.json() as StudioJobSubmission).items;
-    expect(item.disposition).toBe('admitted');
+    // A run of the seeded project may already hold its result, which the replay reads all the same.
+    expect(['admitted', 'reused']).toContain(item.disposition);
     await expect(table.getByText('Done', { exact: true })).toBeVisible({ timeout: 24_000 });
     return item;
   }
@@ -328,8 +370,8 @@ async function measureReplay(page: Page, request: APIRequestContext, context: CD
   expect(projected.ok()).toBe(true);
   const plan = await projected.json() as StudioSavedTrainRuns;
   const result = plan.window_map?.evaluations?.find(({ key }) => key.step === 'baseline');
-  expect(result?.result?.job_id).toBe(evaluation.job_id);
-  expect(result?.result?.checkpoint_source?.job_id).toBe(train.job_id);
+  if (evaluation.disposition === 'admitted') expect(result?.result?.job_id).toBe(evaluation.job_id);
+  if (train.disposition === 'admitted') expect(result?.result?.checkpoint_source?.job_id).toBe(train.job_id);
   const { recorded, results } = await stepTrials(request, path, saved.revision, result!.key);
   const trial = recorded[results[result!.result!.job_id]][1].id;
   const row = plan.window_map!.rows.find(({ key }) => key.step === 'baseline')!;
@@ -343,7 +385,7 @@ async function measureReplay(page: Page, request: APIRequestContext, context: CD
   await pickRecordedTrial(page, 1);
   const loaded = await responded;
   expect(loaded.ok(), await loaded.text()).toBe(true);
-  expect(loaded.request().postDataJSON()).toMatchObject({ key: row.key, job_id: evaluation.job_id, show: { kind: 'trial', id: trial } });
+  expect(loaded.request().postDataJSON()).toMatchObject({ key: row.key, job_id: result!.result!.job_id, show: { kind: 'trial', id: trial } });
   const replay = await replayOf(loaded);
   expect(replay.drawn).toMatchObject({ kind: 'trials', trials: [{ id: trial }] });
   expect(replay.receipt).toEqual(result?.result?.receipt);
