@@ -6,8 +6,13 @@ test.use({ viewport: { width: 1440, height: 900 } });
 
 test('renaming a term two Trains read asks at its cell where the name applies, and Escape leaves the cell as it was', async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('history-files'));
-  /** The first term's name in the Objective each Train reads. */
+  /** The first term's name in the Objective each Train reads, read again when the project changes during the read. */
   const names = async () => {
+    let read: (string | null)[] = [];
+    await expect(async () => { read = await namesAt(); }).toPass();
+    return read;
+  };
+  const namesAt = async () => {
     const { revision } = await (await request.get(projectPath)).json() as StudioProjectSnapshot;
     return Promise.all(['train', 'sibling'].map(async (step) => {
       const response = await request.post(projectPath + '/authoring/trials', {
