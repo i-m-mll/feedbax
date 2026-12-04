@@ -76,7 +76,7 @@ test('authors a set across runs: Duplicate Run, Save Set, a set as a sweep, Inli
   /** The runs an optional axis keeps beside their copies: its first mark, named by no value. */
   async function chooseOriginals(step: string, axis: string) {
     await sweepLabel(card(step), axis).click();
-    await page.getByRole('menu', { name: `Sweep ${axis}` }).getByRole('menuitem').first().click();
+    await page.getByRole('menu', { name: `Copies ${axis}` }).getByRole('menuitem').first().click();
   }
 
   await page.goto('/?project=' + encodeURIComponent(project), { waitUntil: 'domcontentloaded' });
@@ -159,9 +159,9 @@ test('authors a set across runs: Duplicate Run, Save Set, a set as a sweep, Inli
   expect(entryKeys(stored, 'set')).toEqual(['run-2', 'run-3', 'run-4']);
   expect(await evaluations('pair')).toEqual(edited);
 
-  // A Train card's Add Sweep offers the set, and has one run per entry.
+  // A Train card's Use Set offers the set, and has one run per entry.
   await mapStep(page, 'other').click();
-  await card('other').getByRole('button', { name: 'Add Sweep Other', exact: true }).click();
+  await card('other').getByRole('button', { name: 'Use Set Other', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Set', exact: true }).click();
   await expect(marks('other')).toHaveCount(3);
   await saved();

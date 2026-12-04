@@ -127,7 +127,7 @@ export function CheckpointEditor({ initial, step, kinds = checkpointKinds, range
         {number('through', draft.through, (through) => ({ ...draft, through }))}
       </div>}
       {onToSweep && <Button className="justify-self-start" disabled={disabled || !same(draft, saved)} onClick={onToSweep}>
-        <StudioName id="toSweep" />
+        <StudioName id="sweepCheckpoints" />
       </Button>}
   </Section></div>;
 }

@@ -80,7 +80,7 @@ test('a Set entry family is one entry with its count, weighed as one', { tag: '@
 
   await page.goto(`/?project=${snapshot.project_id}`);
   await sweepLabel(card, 'Loads').click();
-  await page.getByRole('menuitem', { name: 'To Field', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Use in Trials', exact: true }).click();
   await mapStep(page, 'train').click();
   await page.getByRole('tab', { name: 'Task', exact: true }).click();
   const entries = row.getByRole('listitem');

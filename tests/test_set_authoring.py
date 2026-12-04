@@ -282,7 +282,7 @@ def test_window_map_serves_axis_and_value_names(private_host, tmp_path, monkeypa
     assert row["label"] == "Learning Rate 0.001"
     assert step["axes"] == [{
         "id": "learning-rate", "name": "Learning Rate",
-        "values": [{"id": "slow", "name": "Learning Rate 0.001", "value_label": "0.001", "rule": "0.001"}],
+        "values": [{"id": "slow", "name": "Learning Rate 0.001", "value_label": "0.001", "rule": "0.001"}], "kind": "sweep",
     }]
 
 

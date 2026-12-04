@@ -19,7 +19,7 @@ const groups = {
     'themeSystem', 'themeLight', 'themeDark',
   ],
   Run: ['run', 'stop', 'resume', 'forceStop', 'openRun', 'check', 'accept'],
-  Plan: ['newStep', 'newSweep', 'pivot'],
+  Plan: ['newStep', 'newSweep', 'useSet', 'pivot'],
 } as const satisfies Record<string, readonly StudioCommandId[]>;
 const sections = Object.entries(groups) as [keyof typeof groups, readonly StudioCommandId[]][];
 const menuIds = new Set<StudioCommandId>(sections.flatMap(([, ids]) => ids));

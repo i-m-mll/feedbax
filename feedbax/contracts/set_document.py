@@ -1,4 +1,4 @@
-"""Set documents: named, shared sweep axes whose entries are differences of the Model a row reads."""
+"""Set documents: named lists of entries, each a difference of the Model a step reads, used across runs or in trials."""
 
 from __future__ import annotations
 

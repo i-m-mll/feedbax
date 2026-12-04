@@ -124,7 +124,7 @@ from feedbax.contracts.project_resolution import ProjectDiagnostic
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.result_address import parse_labels
 from feedbax.contracts.project_sweep import (
-    Axis, CheckpointRuleAxis, GeneratedAxis, InputAxis, NamedAxis, SetAxis, authored_sweep_axis_name, axis_coordinates, model_field_target, sweep_value_name,
+    Axis, CheckpointRuleAxis, GeneratedAxis, InputAxis, NamedAxis, SetAxis, authored_sweep_axis_name, axis_kind, axis_coordinates, model_field_target, sweep_value_name,
 )
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.run_rule import (
@@ -658,6 +658,7 @@ def plan_map(
                     )
                 elif axis.label is not None:
                     projected[key] = projected[key].model_copy(update={"name": axis.label})
+                projected[key] = projected[key].model_copy(update={"kind": axis_kind(axis)})
         return list(projected.values())
 
     def view_reference(

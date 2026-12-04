@@ -14,7 +14,7 @@ function observed(queries: QueryClient, revision: string, enabled: boolean) {
 
 describe('projectionPending', () => {
   it('counts a read held for its revision\'s plan as pending, with or without an earlier read shown', async () => {
-    const queries = new QueryClient();
+    const queries = new QueryClient({ defaultOptions: { queries: { networkMode: 'always' } } });
     const first = observed(queries, 'r1', false);
     expect(projectionPending(first.getCurrentResult())).toBe(true);
 
