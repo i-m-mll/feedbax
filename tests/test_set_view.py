@@ -390,4 +390,6 @@ def test_a_new_validation_trial_takes_its_key_from_its_name_and_the_cells_of_the
     reach, slow = after.validation_trials[first], after.validation_trials[added]
     assert slow.label == "Slow reach"
     assert "cue" in reach.epoch_steps
-    assert (slow.variables, slow.epoch_steps) == (reach.variables, reach.epoch_steps)
+    from feedbax.contracts.member_family import expand_family
+    first = next(expand_family(first, reach, first=True)).value if reach.over else reach
+    assert (slow.variables, slow.epoch_steps) == (first.variables, first.epoch_steps)

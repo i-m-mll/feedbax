@@ -121,7 +121,8 @@ class SetVariableMarker(StrictModel):
 
 class AddValidationTrial(StrictModel):
     """A validation trial named ``name`` at ``index`` (the end when None). Its key is made from the name and never
-    changes; it starts with the variables and epoch steps of the trial before it."""
+    changes; it starts with the variables and epoch steps of the trial before it, or, when that trial is a family, of
+    its first member, whose index values are bound. A family whose members cannot be listed gives its cells as written."""
 
     op: Literal["add_validation_trial"]
     name: str = Field(min_length=1)
