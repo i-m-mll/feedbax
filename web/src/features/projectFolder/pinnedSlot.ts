@@ -55,7 +55,7 @@ export function usePinnedSubject({ editor, plan, shown, variant, pin, selectedSt
     objective: authored?.kind !== 'evaluate' || scoredBy?.kind === 'steps' || scoredBy?.kind === 'document' && !!scoredBy.objective,
     model: stored?.value,
     scenePlaces: rest?.kind === 'ready' ? rest.geometry.elements.length > 0 : undefined,
-    runProblems: [], results: false, report: false,
+    runProblems: [], results: false, report: false, sets: false,
   }) : noViews;
   const views: ViewOffer = {
     available: offered.available.filter((view) => pinnableViews.has(view)),

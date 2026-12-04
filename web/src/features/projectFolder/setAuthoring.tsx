@@ -3,7 +3,7 @@ import { shownError } from '@/api/shownErrors';
 import { prepareSetEdit, readSetsOffered } from '@/api/studioAuthoring';
 import { studioAccessibleName, studioName } from '@/components/activity/studioVocabulary';
 import type { BarControl } from '@/components/ui/CommandBar';
-import { MenuGroup, MenuGroupLabel, MenuItem, MenuRadioGroup, MenuRadioItem } from '@/components/ui/Menu';
+import { MenuGroup, MenuGroupLabel, MenuItem, MenuRadioGroup, MenuRadioItem, MenuSeparator } from '@/components/ui/Menu';
 import { Select } from '@/components/ui/Select';
 import type { PlanRunView, PlanStepView } from '@/features/pipeline/planView';
 import { selectSweepValue, selectedRuns, type PipelineSelectionState } from '@/features/pipeline/selection';
@@ -26,7 +26,13 @@ import { documentTreeOf } from './useProjectDocuments';
 import { StudioName, studioLabel } from '@/help/StudioName';
 
 
-type SetCommand = StudioSetEditRequest['command'];
+export type SetCommand = StudioSetEditRequest['command'];
+
+/** What became of a Set edit: stored, kept unstored when its storage question was dismissed, or refused. */
+export type SetEdited =
+  | { readonly kind: 'stored'; readonly edit: StudioSetEdit }
+  | { readonly kind: 'kept' }
+  | { readonly kind: 'refused'; readonly reason: string };
 type Perform = (work: () => Promise<void>, refuse?: (reason: string) => Refusal | undefined) => Promise<void> | void;
 
 export interface SetAuthoringInputs {
@@ -256,6 +262,27 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
     }, refuseStep(step));
   }
 
+  /**
+   * Stores an edit of a Set or of its use: the edit, none when the storage question was dismissed, or the reason it
+   * was refused, for the field or row it came from to show.
+   */
+  function editSet(name: string, command: SetCommand): Promise<SetEdited> {
+    if (!applies) return Promise.resolve({ kind: 'kept' });
+    return editor.command(async (): Promise<SetEdited> => {
+      const edit = await store(name, command);
+      return edit ? { kind: 'stored', edit } : { kind: 'kept' };
+    }).catch((error: unknown): SetEdited => ({ kind: 'refused', reason: shownError(error) }));
+  }
+
+  /** New Set: an empty Set, used by the step in `use` when given; `done` receives it. */
+  function newSet(step: string, use: 'across_runs' | 'in_trials' | undefined, done: (set: string) => void) {
+    void perform(async () => {
+      const edit = await store(studioName('newSet'), { kind: 'new_set', step, ...use && { use } });
+      const created = edit?.created?.[0];
+      if (created) done(created.id);
+    }, refuseStep(step));
+  }
+
   /** The Cross or Zip of a step's axes, in its Runs header; absent while the step has fewer than two axes. */
   function combination(step: string): BarControl | undefined {
     const sweep = project.steps?.[step]?.sweep;
@@ -285,21 +312,26 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
     };
   }
 
-  return { duplicateRun, axisCommands, toSweep, fieldWeight, entryTask, selectedEntry, removeValue, axisPicker, useSet, applySet, combination };
+  return {
+    duplicateRun, axisCommands, toSweep, fieldWeight, entryTask, selectedEntry, removeValue, axisPicker, useSet, applySet, combination,
+    editSet, newSet, applies,
+  };
 }
 
 export type SetAuthoring = ReturnType<typeof setAuthoring>;
 
-/** The items of a step's Use Set menu: the Sets the step can use. */
-export function UseSetItems({ editor, step, choose }: {
-  editor: ProjectEditController; step: string; choose: (set: string) => void;
+/** The items of a step's Use Set menu: the Sets the step can use, then New Set. */
+export function UseSetItems({ editor, step, choose, create }: {
+  editor: ProjectEditController; step: string; choose: (set: string) => void; create: () => void;
 }) {
   const { saved } = editor.getSnapshot();
   const offered = useQuery({
     queryKey: ['sets-offered', saved.project_id, saved.revision, step],
     queryFn: ({ signal }) => readSetsOffered(saved.project_id, { revision: saved.revision, step }, signal),
   });
-  if (!offered.data) return null;
-  if (!offered.data.length) return <MenuItem disabled><StudioName id="none" /></MenuItem>;
-  return offered.data.map((set) => <MenuItem key={set} onClick={() => choose(set)}>{labelOf(saved.project.documents, set)}</MenuItem>);
+  return <>
+    {offered.data?.map((set) => <MenuItem key={set} onClick={() => choose(set)}>{labelOf(saved.project.documents, set)}</MenuItem>)}
+    {!!offered.data?.length && <MenuSeparator />}
+    <MenuItem onClick={create}><StudioName id="newSet" /></MenuItem>
+  </>;
 }

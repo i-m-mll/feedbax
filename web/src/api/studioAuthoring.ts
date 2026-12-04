@@ -13,6 +13,7 @@ import {
   type StudioRunRuleRequest,
   type StudioSetEditRequest,
   type StudioSetsOfferedRequest,
+  type StudioSetViewRequest,
   type StudioSubsetToRowsRequest,
   type StudioTrialAuthoring,
   type StudioTrialAuthoringRequest,
@@ -82,6 +83,19 @@ export async function prepareSetEdit(projectId: string, body: StudioSetEditReque
     const edit = parseContract('StudioSetEdit', response);
     if (edit.revision !== body.revision) throw new Error('The set edit revision changed');
     return edit;
+  } catch (error) {
+    throw asApiRequestError(error, path);
+  }
+}
+
+/** One Set drawn on a step's Model: its entries, their members, variables and changes. */
+export async function readSetView(projectId: string, body: StudioSetViewRequest, signal: AbortSignal) {
+  const path = `/api/projects/${encodeURIComponent(projectId)}/authoring/set-view`;
+  try {
+    const response = await requestJson(path, {
+      method: 'POST', body: sentBody('StudioSetViewRequest', body, path), cache: 'no-store', signal,
+    });
+    return parseContract('StudioSetView', response);
   } catch (error) {
     throw asApiRequestError(error, path);
   }
