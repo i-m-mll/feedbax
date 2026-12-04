@@ -176,6 +176,7 @@ from feedbax.contracts.rollout import CannotRun
 from feedbax.project_model_selection import trial_document_slots
 from feedbax.tasks.registry import PythonTaskRegistry
 from feedbax.web.services.axis_values import gather_axes
+from feedbax.web.services.set_authoring import trial_set_choices
 from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService, SettledProjectPlan
 from feedbax.project_members import figure_role_names
 
@@ -1568,11 +1569,13 @@ class ProjectPlanService:
     def evaluation_replay(
         self, project_id: str, body: StudioSavedEvaluationReplayRequest,
     ) -> StudioTrialReplayResponse:
-        _, result = self._evaluation_result(project_id, body)
+        settled, result = self._evaluation_result(project_id, body)
+        key = RunKey(body.key.variant, body.key.step, body.key.row)
+        choices = trial_set_choices(settled.plan.variant_projects[key.variant], key.step)
         try:
             return result.replay(
                 body.show, checkpoint=body.checkpoint, replicate=body.replicate,
-                components=self.folders.components,
+                components=self.folders.components, set_choices=choices or None,
             )
         except CannotRun as error:
             raise ProjectFolderInvalid(str(error)) from error

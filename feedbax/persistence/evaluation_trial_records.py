@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from pydantic import Field, ValidationError
@@ -19,7 +20,7 @@ from feedbax.contracts.trial_clock import TrialClockChoice, TrialMeanOptions
 from feedbax.contracts.trial_record import TaskTimelineCue, TrialRecord, TrialStateTrack, TrialTerm
 from feedbax.execution.trial_clock import TrialClockRecord
 from feedbax.execution.trial_places import BoundTermPlaces, TrialPlacePlan, finite_points, project_term_places
-from feedbax.execution.trial_record import intervention_windows, trial_weight_values
+from feedbax.execution.trial_record import SetChoice, intervention_windows, trial_set_entries, trial_weight_values
 
 if TYPE_CHECKING:
     from feedbax.contracts.dataset import DatasetDescriptor
@@ -192,8 +193,10 @@ def read_trial_clock(
 
 def read_trial_record(
     dataset: Dataset, trial_id: str, selection: tuple[int, ...], layout: RecordedTrialLayout,
+    set_choices: Sequence[SetChoice] | None = None,
 ) -> TrialRecord:
-    """Read exactly the selected member, without touching unrelated retained states."""
+    """Read exactly the selected member, without touching unrelated retained states, and name the Set entries it got
+    from ``set_choices``."""
     groups: dict[str, dict] = {}
     descriptor = dataset.descriptor
     for path in (*descriptor.variables, *descriptor.coords):
@@ -236,6 +239,7 @@ def read_trial_record(
     return TrialRecord(
         id=trial_id, inits=groups.get("initial", {}), inputs=groups.get("output", {}),
         present=groups.get("presence", {}), variables=groups.get("variable", {}),
+        set_entries=trial_set_entries(groups.get("variable", {}), set_choices),
         variable_defined=groups.get("variable_defined", {}), timeline=read_trial_timeline(dataset, selection, layout),
         terms=terms,
         intervention_windows=groups.get("intervention_window", {}),
