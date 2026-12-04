@@ -1122,6 +1122,23 @@ def authored_sweep_axis_name(axis: Axis, number: int) -> str:
             return f"Sweep {number}"
 
 
+type AxisKind = Literal["sweep", "set", "copies"]
+
+
+def axis_kind(axis: Axis) -> AxisKind | None:
+    """What a step's runs vary along on ``axis``: a Set used across runs; copies of a run, whose values carry changes
+    and no coordinate value, as Duplicate Run makes them; or a sweep. None for an input's members."""
+    match axis:
+        case InputAxis():
+            return None
+        case SetAxis():
+            return "set"
+        case NamedAxis() if all("value" not in value.model_fields_set for value in axis.values.values() if value is not None):
+            return "copies"
+        case _:
+            return "sweep"
+
+
 def sweep_axis_name(coordinates: Iterable[SweepCoordinate]) -> str:
     """Use the axis's declared or addressed field name where the coordinates agree."""
     names = {coordinate.axis_label for coordinate in coordinates if coordinate.axis_label is not None}

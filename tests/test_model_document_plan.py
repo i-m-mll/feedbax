@@ -2608,3 +2608,24 @@ def test_shipped_effector_delay_keeps_the_full_recorded_value(tmp_path):
         np.testing.assert_array_equal(actual[2:], prior[:-2])
     for field in ("pos", "vel", "force"):
         assert history[f"/v1/model/carry/effector/observe-lag/{field}"].shape == (9, 2, 2)
+
+
+def test_a_listed_field_sweep_is_a_sweep_and_a_duplicate_run_axis_is_copies(tmp_path):
+    """Catches a field sweep whose values are listed shown as copies of a run, or Duplicate Run's axis shown as a sweep."""
+    url = _seed_swept_project(tmp_path, "kinds")
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        train = _TrainClient(client, url)
+        train.number("/settings/optimizer/learning_rate/value", {"kind": "to_sweep"})
+        train.number("/settings/optimizer/learning_rate/value", {"kind": "text", "text": "0.001, 0.003"})
+        axes = client.get(url + "/open").json()["snapshot"]["project"]["steps"]["train"]["sweep"]["axes"]
+        assert "values" in axes["learning-rate"]
+        run = train.runs(tmp_path, "kinds")[0]
+        command = {"kind": "duplicate_run", "run": {"variant": run.variant, "step": run.step, "row": run.row}, "rows": []}
+        edit = client.post(url + "/authoring/sets", json={"revision": train.revision, "command": command})
+        assert edit.status_code == 200, edit.text
+        saved = client.patch(url, json={"revision": train.revision, "files": edit.json()["files"]})
+        assert saved.status_code == 200, saved.text
+        response = client.get(url + "/train-runs", params={"revision": train.revision, "window_map": True})
+        assert response.status_code == 200, response.text
+    (step,) = response.json()["window_map"]["steps"]
+    assert {axis["id"]: axis["kind"] for axis in step["axes"]} == {"seed": "sweep", "learning-rate": "sweep", "run": "copies"}

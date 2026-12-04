@@ -5883,6 +5883,7 @@ export type StudioProjectWindowMapAxis = {
   "id": string;
   "name": string;
   "values": Array<StudioProjectWindowMapAxisValue>;
+  "kind"?: "sweep" | "set" | "copies" | null;
 };
 
 export type StudioProjectWindowMapAxisValue = {
@@ -16436,6 +16437,7 @@ export const StudioProjectWindowMapAxisSchema: z.ZodType<StudioProjectWindowMapA
     "id": z.string(),
     "name": z.string(),
     "values": z.array(StudioProjectWindowMapAxisValueSchema),
+    "kind": z.union([z.union([z.literal("sweep"), z.literal("set"), z.literal("copies")]), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectWindowMapAxis>;
 

@@ -443,6 +443,9 @@ class StudioProjectWindowMapAxis(StrictModel):
     id: str
     name: str
     values: list[StudioProjectWindowMapAxisValue]
+    kind: Literal["sweep", "set", "copies"] | None = None
+    """What the step's runs vary along on an axis the step authors: a sweep, a Set used across runs, or copies of a
+    run. None for an axis it does not author, such as an input's members."""
 
 
 StudioStepEditor = Literal["trials", "subject_runs", "objective"]

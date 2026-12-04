@@ -11,7 +11,6 @@ import type {
 import { authoredSelections, type AuthoredSelection } from './authoredInputs';
 import { documentPayload } from './documentPayload';
 import { labelOf, nameIn, variantNames, type VariantNames } from './memberLabels';
-import { studioLabel } from '@/help/StudioName';
 import type { ShownMapRow, ShownPlan } from './shownPlan';
 
 export type SavedTrainRow = ShownPlan['rows'][number];
@@ -214,8 +213,11 @@ function determined(axis: string, known: readonly string[], runs: readonly PlanR
   return true;
 }
 
-/** An axis's name and its values by ID. */
-type NamedAxis = { readonly label: string; readonly values: ReadonlyMap<string, PlanSweepValueView> };
+/** An axis's name, its values by ID, and what it varies when the step authors it. */
+type NamedAxis = {
+  readonly label: string; readonly values: ReadonlyMap<string, PlanSweepValueView>;
+  readonly kind?: StudioProjectWindowMapAxis['kind'];
+};
 
 /** An axis of a step's runs: one of their coordinates, the step that made each run's input, or an input's members. */
 export type StepAxis = PlanSweepView & (
@@ -331,7 +333,7 @@ export function projectWindowPlan(
       ? [[savedRunId(to_key), from_key.step] as const] : []));
   /** Each step's axes as the window map gathers them: each axis's name, and its values' names by ID. */
   const sweepsByStep = new Map(map?.steps.filter(({ variant }) => variant === scope).map(({ step_id, axes }) =>
-    [step_id, new Map(axes?.map(({ id, name, values }): [string, NamedAxis] => [id, { label: name, values: new Map(values.map((value) =>
+    [step_id, new Map(axes?.map(({ id, name, values, kind }): [string, NamedAxis] => [id, { label: name, kind, values: new Map(values.map((value) =>
       [value.id, { id: value.id, label: value.name, valueLabel: value.value_label }])) }]))]));
   /** Each gathered Evaluate step's model axis, its Train steps' names by ID. */
   const modelsByStep = new Map<string, Map<string, string>>();
@@ -477,14 +479,14 @@ export function projectWindowPlan(
       documentUses: projected.document_uses,
       inputs,
       sweeps: drawnAxes([
-        ...modelAxis ? [[gatheredModelAxis, { ...studioLabel('model'), values: new Map([...modelAxis].map(([model, name]) =>
+        ...modelAxis ? [[gatheredModelAxis, { label: studioName('model'), values: new Map([...modelAxis].map(([model, name]) =>
           [model, { id: model, label: name, valueLabel: name }])) }] as const] : [],
         ...sweepsByStep.get(id) ?? [],
-      ].map(([axis, { label, values }]): StepAxis => {
+      ].map(([axis, { label, values, kind }]: readonly [string, NamedAxis]): StepAxis => {
         const read = project.steps?.[id]?.sweep?.axes?.[axis];
         const view = read && 'set' in read
           ? { id: axis, label: documentName(read.set), values: [...values.values()], reads: { kind: 'set', set: read.set } as const }
-          : { id: axis, label, values: [...values.values()], ...read && 'values' in read && { reads: { kind: 'copies' } as const } };
+          : { id: axis, label, values: [...values.values()], ...kind === 'copies' && { reads: { kind } } };
         const carried = carries?.get(axis);
         return carried ? { ...view, kind: 'input', carries: carried }
           : axis === gatheredModelAxis && modelAxis ? { ...view, kind: 'step' } : { ...view, kind: 'coordinate' };
