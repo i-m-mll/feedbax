@@ -65,12 +65,12 @@ export function removeGraphVariation(
   return patch && { address, patches: [patch] };
 }
 
-export type RevealView = 'model' | 'task' | 'objective' | 'analysis' | 'document' | 'runs';
+export type RevealView = 'model' | 'task' | 'objective' | 'set' | 'analysis' | 'document' | 'runs';
 
 /** The view of a step that draws a place. A step's own fields are drawn in the Runs view's inspector. */
 export function placeView(place: StudioPlace | null): RevealView {
   switch (place?.part) {
-    case 'model': case 'task': case 'objective': case 'analysis': return place.part;
+    case 'model': case 'task': case 'objective': case 'set': case 'analysis': return place.part;
     default: return 'runs';
   }
 }
@@ -86,6 +86,7 @@ export function placeField(place: StudioPlace | null): { target?: string } | nul
     case 'training': return place.setting ? { target: authoredPointer(['training_config', ...place.setting.split('.')]) } : {};
     case 'method': return { target: place.setting ? authoredPointer(['settings', ...place.setting.split('.')]) : '/method' };
     case 'step': return place.field ? { target: `/${place.field}` } : null;
+    case 'set': return {};
     default: return null;
   }
 }

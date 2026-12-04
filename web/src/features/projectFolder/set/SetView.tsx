@@ -1,12 +1,13 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { appTip } from '@window-shell/browser/tooltip';
 import { ChevronDown, ChevronRight, MoreHorizontal, Plus } from 'lucide-react';
-import { Fragment, useState, type ReactNode } from 'react';
+import { Fragment, useRef, useState, type ReactNode } from 'react';
+import clsx from 'clsx';
 import { newestRead } from '@/api/queryClient';
-import { readSetView } from '@/api/studioAuthoring';
+import { readSetView, useAuthoringCatalog } from '@/api/studioAuthoring';
 import { StudioRegion, studioReadState } from '@/components/activity/StudioRegion';
 import {
-  studioAccessibleName, studioFormat, studioName, studioReason, studioValueType, type StudioNameId,
+  studioAccessibleName, studioFormat, studioName, studioReason, type StudioNameId,
 } from '@/components/activity/studioVocabulary';
 import { Button, IconButton } from '@/components/ui/Button';
 import { ChangeMark, type ChangeLetter } from '@/components/ui/ChangeMark';
@@ -29,7 +30,8 @@ import type { PlanStepView } from '@/features/pipeline/planView';
 import { Drawer, DrawerSection, type DrawerSections } from '@/features/projectWindow/DrawerForms';
 import type { ProjectWindowViewRegion } from '@/features/projectWindow/ProjectWindow';
 import type {
-  AuthoredExpressionValue, Project, StudioSetChange, StudioSetView, StudioSetViewEntry,
+  AuthoredExpressionValue, Project, StoredVariable, StudioSetChange, StudioSetMember, StudioSetVariable, StudioSetView,
+  StudioSetViewEntry, StudioTrialReset,
 } from '@/generated/studioContracts';
 import { StudioName, studioLabel } from '@/help/StudioName';
 import { FamilyCount } from '../FamilyOver';
@@ -37,6 +39,8 @@ import { labelOf } from '../memberLabels';
 import type { ProjectEditController } from '../projectEditController';
 import type { SetAuthoring, SetCommand, SetEdited } from '../setAuthoring';
 import { stepRead } from '../stepReads';
+import { Initializes } from '../task/TaskVariables';
+import { fits, sameType, startOf, typeName } from '../task/trialTask';
 import type { EntryScope, SetShown } from './setShown';
 import { projectSets, setSteps, stepSetUses, type SetUse } from './setUses';
 
@@ -63,6 +67,8 @@ export interface SetViewModel {
   readonly goToStep: (step: string) => void;
   /** Opens the Model view on a part an entry changes, scoped to that entry. */
   readonly openChange?: (entry: string, change: StudioSetChange) => void;
+  /** The Model values a trial of the step starts from, which an entry's variables can initialize; none off a trial step. */
+  readonly resets?: readonly StudioTrialReset[];
 }
 
 const setViewKey = (project: string, revision: string, step: string, set: string) => ['set-view', project, revision, step, set] as const;
@@ -244,22 +250,52 @@ function SetTable({ model, view }: { model: SetViewModel; view: StudioSetView })
             related={!chosen && marks.entries.has(entry.key)} model={model} edits={edits}
             renaming={renaming === entry.key} setRenaming={(editing) => setRenaming(editing ? entry.key : undefined)}
             refusal={refusals[entry.key]} refuse={refuse(entry.key)} />
-          {open && entry.members?.map((member) => <TableRow key={member.key} className="text-shell-muted"
-            related={chosen && marks.scope?.member === member.key}
-            onPointerDown={() => model.choose(entry.key, member.key)}>
-            <TableRowHeader><span className="block truncate pl-5">{member.label}</span></TableRowHeader>
-            <TableCell>{Object.values(member.indices).join(', ')}</TableCell>
-            {labels.map((label) => <TableCell key={label} className="font-mono">
-              {valueText(member.variables.find((variable) => variable.label === label)?.value)}
-            </TableCell>)}
-            {addingColumn && <TableCell />}
-            <TableCell />
-          </TableRow>)}
+          {open && !!entry.members?.length && <MemberRows entry={entry} labels={labels} adding={addingColumn}
+            marked={chosen ? marks.scope?.member : undefined} choose={(member) => model.choose(entry.key, member)} />}
         </Fragment>;
       })}
       {adding && <NewEntry add={edits.addEntry} done={() => setAdding(false)} cells={labels.length + (addingColumn ? 1 : 0) + 2} />}
     </tbody>
   </Table>;
+}
+
+/** How many of a family's members show before the rest scroll. */
+const shownMembers = 8;
+const memberCell = '!h-auto !py-0 align-top';
+
+/**
+ * A family's members, beneath it, muted and read only: each column's lines scroll together inside a fixed height, so a
+ * family of hundreds takes the room of a few. Choosing a member selects the family, with the member marked.
+ */
+function MemberRows({ entry, labels, adding, marked, choose }: {
+  entry: StudioSetViewEntry; labels: readonly string[]; adding: boolean; marked?: string; choose(member: string): void;
+}) {
+  const row = useRef<HTMLTableRowElement>(null);
+  const members = entry.members ?? [];
+  const follow = (from: HTMLElement) => {
+    for (const box of row.current?.querySelectorAll<HTMLElement>('[data-member-scroll]') ?? []) {
+      if (box !== from && box.scrollTop !== from.scrollTop) box.scrollTop = from.scrollTop;
+    }
+  };
+  const lines = (line: (member: StudioSetMember) => ReactNode, { bar = false, className }: { bar?: boolean; className?: string } = {}) =>
+    <div data-member-scroll="" onScroll={(event) => follow(event.currentTarget)}
+      style={{ maxHeight: `calc(var(--row-height) * ${shownMembers})` }}
+      className={clsx('overflow-y-auto', !bar && '[scrollbar-width:none]')}>
+      {members.map((member) => <div key={member.key} aria-current={member.key === marked || undefined}
+        className={clsx('flex h-row min-w-0 items-center truncate aria-[current]:bg-shell-row-selected', className)}
+        onPointerDown={() => choose(member.key)}>{line(member)}</div>)}
+    </div>;
+  return <TableRow ref={row} className="text-shell-muted">
+    <TableRowHeader className={memberCell} aria-label={studioAccessibleName('members', entry.label)}>
+      {lines((member) => <span className="truncate">{member.label}</span>, { className: 'pl-5' })}
+    </TableRowHeader>
+    <TableCell className={memberCell}>{lines((member) => Object.values(member.indices).join(', '))}</TableCell>
+    {labels.map((label) => <TableCell key={label} className={clsx(memberCell, 'font-mono')}>
+      {lines((member) => valueText(member.variables.find((variable) => variable.label === label)?.value))}
+    </TableCell>)}
+    {adding && <TableCell className={memberCell} />}
+    <TableCell className={memberCell}>{lines(() => null, { bar: true })}</TableCell>
+  </TableRow>;
 }
 
 /** An entry's row: its name with a family's count and disclosure, its indices, its variables' cells and its changes. */
@@ -552,14 +588,55 @@ function EntryInspector({ model, entry }: { model: SetViewModel; entry: StudioSe
         <IndexName name={variable.label}
           items={applies && <MenuItem onClick={() => settle(write(studioAccessibleName('remove', variable.label), 'remove_set_entry_variable',
             { label: variable.label }))}><StudioName id="remove" /></MenuItem>} />
-        <FieldRow {...studioLabel('type')}><span className="flex h-control items-center text-shell-muted">{studioValueType(variable.type)}</span></FieldRow>
         <ValueField model={expressionField(`${entry.key}:variable:${key}`, studioName('value'), variable.value,
           applies ? (value) => edits.variable(entry.key, variable.label, value) : undefined, problem)} />
+        <VariableTask model={model} entry={entry} variable={key} />
       </div>)}
       <AddName name="addVariable"
         add={applies ? (label) => edits.variable(entry.key, label, placeholder) : undefined} />
     </Section>
   </Inspector>;
+}
+
+/** A variable's Type, a choice of the catalogue's types, and on a trial step the Model values it initializes. */
+function VariableTask({ model, entry, variable: key }: { model: SetViewModel; entry: StudioSetViewEntry; variable: string }) {
+  const types = useAuthoringCatalog().data?.tasks.value_types ?? [];
+  const variables: readonly StudioSetVariable[] = entry.variables ?? [];
+  const { variable, initializes = [] } = variables.find((item) => item.key === key)!;
+  const applies = model.sets.applies;
+  /** Stores the entry's variables or links through the step, as the Task view does for an entry's variable. */
+  const write = (name: string, change: { task_variables?: Record<string, StoredVariable>; task_links?: Record<string, string> }) =>
+    model.sets.editSet(name, { kind: 'set_entry_task', step: model.step.id, set: model.shown.set, entry: entry.key, ...change })
+      .then((result) => result.kind === 'refused' ? result.reason : undefined);
+  const name = typeName(variable.type, types);
+  const named = types.some(({ type }) => sameType(type, variable.type));
+  const options = [...named ? [] : [{ value: name, label: name }], ...types.map(({ name }) => ({ value: name, label: name }))];
+  const type = rawField({
+    id: `${entry.key}:type:${key}`, ...studioLabel('type'), value: name, type: { kind: 'choice', options },
+    change: applies ? (chosen) => {
+      const next = types.find((item) => item.name === chosen)?.type;
+      return next && write(studioAccessibleName('set', studioName('type')), {
+        task_variables: Object.fromEntries(variables.map((item) => [item.key, item.key === key ? { ...item.variable, type: next } : item.variable])),
+      });
+    } : undefined,
+  });
+  const resets = model.resets;
+  const starts = new Map(resets?.map((reset) => [reset.address_text, startOf(reset)]));
+  const links = variables.flatMap((item) => (item.initializes ?? []).map((field) => [field, item.key] as const));
+  return <>
+    <ValueField model={type} />
+    {resets && <FieldRow {...studioLabel('initializes')}><Initializes variable={variable.label} initializes={{
+      anchor: `${entry.key}:initializes:${key}`,
+      chosen: initializes.map((field) => starts.get(field) ?? { id: field, name: field, path: [field] }),
+      options: resets.filter((reset) => fits(reset.type, variable.type)).map(startOf),
+      toggle: applies ? (field) => write(studioAccessibleName('set', studioName('initializes')), {
+        task_links: Object.fromEntries([
+          ...links.filter(([linked]) => linked !== field),
+          ...initializes.includes(field) ? [] : [[field, key] as const],
+        ]),
+      }) : undefined,
+    }} /></FieldRow>}
+  </>;
 }
 
 /** The Inspector: the selected entry's, or, with none selected, the Set's. */

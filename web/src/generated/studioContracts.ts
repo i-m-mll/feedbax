@@ -424,7 +424,7 @@ export interface StudioSavedTrainAttempt {
 
 export interface StudioSavedTrainChange {
   path: string;
-  place: StudioModelPlace | StudioTaskPlace | StudioObjectivePlace | StudioTrainingPlace | StudioMethodPlace | StudioAnalysisPlace | StudioInputPlace | StudioStepPlace;
+  place: StudioModelPlace | StudioTaskPlace | StudioObjectivePlace | StudioTrainingPlace | StudioMethodPlace | StudioAnalysisPlace | StudioInputPlace | StudioSetPlace | StudioStepPlace;
   before: JsonValue;
   after: JsonValue;
 }
@@ -4551,7 +4551,8 @@ export type SetEntryRef = {
 export type SetEntryTask = {
   "kind": "set_entry_task";
   "step": string;
-  "axis": string;
+  "axis"?: string | null;
+  "set"?: string | null;
   "entry": string;
   "task_variables"?: StoredMembers_StoredVariable_ | null;
   "task_links"?: StoredAddressedMembers_StoredMemberKey_ | null;
@@ -5503,7 +5504,7 @@ export type StudioCoordinateChoice = {
 
 export type StudioDefinitionChange = {
   "path": string;
-  "place": StudioModelPlace | StudioTaskPlace | StudioObjectivePlace | StudioTrainingPlace | StudioMethodPlace | StudioAnalysisPlace | StudioInputPlace | StudioStepPlace;
+  "place": StudioModelPlace | StudioTaskPlace | StudioObjectivePlace | StudioTrainingPlace | StudioMethodPlace | StudioAnalysisPlace | StudioInputPlace | StudioSetPlace | StudioStepPlace;
 };
 
 export type StudioDensity = {
@@ -6134,7 +6135,7 @@ export type StudioProjectWindowMapProblem = {
   "variant": string | null;
   "step": string | null;
   "row": string | null;
-  "place": StudioModelPlace | StudioTaskPlace | StudioObjectivePlace | StudioTrainingPlace | StudioMethodPlace | StudioAnalysisPlace | StudioInputPlace | StudioStepPlace | null;
+  "place": StudioModelPlace | StudioTaskPlace | StudioObjectivePlace | StudioTrainingPlace | StudioMethodPlace | StudioAnalysisPlace | StudioInputPlace | StudioSetPlace | StudioStepPlace | null;
   "missing_subject"?: string | null;
   "document_path"?: string | null;
   "address"?: string | null;
@@ -6406,9 +6407,16 @@ export type StudioSetMemberValue = {
   "value": AuthoredExpressionValue;
 };
 
+export type StudioSetPlace = {
+  "part": "set";
+  "set": string;
+  "entry"?: string | null;
+};
+
 export type StudioSetVariable = {
   "key": string;
   "variable": StoredVariable;
+  "initializes"?: Array<string>;
   "problem"?: string | null;
 };
 
@@ -8300,7 +8308,7 @@ export const StudioSavedTrainChangeSchema: z.ZodType<StudioSavedTrainChange> = z
   z
     .object({
       "path": z.string(),
-      "place": z.union([StudioModelPlaceSchema, StudioTaskPlaceSchema, StudioObjectivePlaceSchema, StudioTrainingPlaceSchema, StudioMethodPlaceSchema, StudioAnalysisPlaceSchema, StudioInputPlaceSchema, StudioStepPlaceSchema]),
+      "place": z.union([StudioModelPlaceSchema, StudioTaskPlaceSchema, StudioObjectivePlaceSchema, StudioTrainingPlaceSchema, StudioMethodPlaceSchema, StudioAnalysisPlaceSchema, StudioInputPlaceSchema, StudioSetPlaceSchema, StudioStepPlaceSchema]),
       "before": jsonValueSchema,
       "after": jsonValueSchema,
     })
@@ -14940,11 +14948,12 @@ export const SetEntryTaskSchema: z.ZodType<SetEntryTask> = z.lazy(() =>
   z.object({
     "kind": z.literal("set_entry_task"),
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
-    "axis": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "axis": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
+    "set": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
     "entry": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "task_variables": z.union([StoredMembers_StoredVariable_Schema, z.null()]).optional(),
     "task_links": z.union([StoredAddressedMembers_StoredMemberKey_Schema, z.null()]).optional(),
-  }).strict()
+  }).strict().superRefine((value, ctx) => { if ((value.axis == null) === (value.set == null)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "An entry's Task variables are written to the Set of an axis or to a named Set" }); })
 ) as unknown as z.ZodType<SetEntryTask>;
 
 export const SetEntryVariableSchema: z.ZodType<SetEntryVariable> = z.lazy(() =>
@@ -16232,7 +16241,7 @@ export const StudioCoordinateChoiceSchema: z.ZodType<StudioCoordinateChoice> = z
 export const StudioDefinitionChangeSchema: z.ZodType<StudioDefinitionChange> = z.lazy(() =>
   z.object({
     "path": z.string(),
-    "place": z.union([StudioModelPlaceSchema, StudioTaskPlaceSchema, StudioObjectivePlaceSchema, StudioTrainingPlaceSchema, StudioMethodPlaceSchema, StudioAnalysisPlaceSchema, StudioInputPlaceSchema, StudioStepPlaceSchema]),
+    "place": z.union([StudioModelPlaceSchema, StudioTaskPlaceSchema, StudioObjectivePlaceSchema, StudioTrainingPlaceSchema, StudioMethodPlaceSchema, StudioAnalysisPlaceSchema, StudioInputPlaceSchema, StudioSetPlaceSchema, StudioStepPlaceSchema]),
   }).strict()
 ) as unknown as z.ZodType<StudioDefinitionChange>;
 
@@ -17049,7 +17058,7 @@ export const StudioProjectWindowMapProblemSchema: z.ZodType<StudioProjectWindowM
     "variant": z.union([z.string(), z.null()]),
     "step": z.union([z.string(), z.null()]),
     "row": z.union([z.string(), z.null()]),
-    "place": z.union([z.union([StudioModelPlaceSchema, StudioTaskPlaceSchema, StudioObjectivePlaceSchema, StudioTrainingPlaceSchema, StudioMethodPlaceSchema, StudioAnalysisPlaceSchema, StudioInputPlaceSchema, StudioStepPlaceSchema]), z.null()]),
+    "place": z.union([z.union([StudioModelPlaceSchema, StudioTaskPlaceSchema, StudioObjectivePlaceSchema, StudioTrainingPlaceSchema, StudioMethodPlaceSchema, StudioAnalysisPlaceSchema, StudioInputPlaceSchema, StudioSetPlaceSchema, StudioStepPlaceSchema]), z.null()]),
     "missing_subject": z.union([z.string(), z.null()]).optional(),
     "document_path": z.union([z.string(), z.null()]).optional(),
     "address": z.union([z.string(), z.null()]).optional(),
@@ -17390,10 +17399,19 @@ export const StudioSetMemberValueSchema: z.ZodType<StudioSetMemberValue> = z.laz
   }).strict()
 ) as unknown as z.ZodType<StudioSetMemberValue>;
 
+export const StudioSetPlaceSchema: z.ZodType<StudioSetPlace> = z.lazy(() =>
+  z.object({
+    "part": z.literal("set"),
+    "set": z.string(),
+    "entry": z.union([z.string(), z.null()]).optional(),
+  }).strict()
+) as unknown as z.ZodType<StudioSetPlace>;
+
 export const StudioSetVariableSchema: z.ZodType<StudioSetVariable> = z.lazy(() =>
   z.object({
     "key": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "variable": StoredVariableSchema,
+    "initializes": z.array(z.string()).optional(),
     "problem": z.union([z.string(), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioSetVariable>;

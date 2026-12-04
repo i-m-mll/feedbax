@@ -1153,6 +1153,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       ? selectRun(state, { stepId, runId })
       : selectStep(state, stepId), scope);
     setExcludedUsers({});
+    if (place?.part === 'set') setShown.choose({ set: place.set, ...place.entry && { entry: place.entry } });
     setProblemReveal({ revision: saved.revision, variant: scope, runId, reveal: { step: stepId, name, place, view, reason, problem } });
     setWindowState((current) => showProjectWindowView(field && view === 'runs' ? { ...current, inspectorOpen: true } : current, view, focusSlot));
     if (field) setFieldFocus({ key: crypto.randomUUID(), step: stepId, target: field.target });
@@ -2262,6 +2263,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                   document: stored.id, address: element.kind === 'field' ? at(change.address, element.parent) : change.address,
                 });
               }),
+              resets: trialStep ? trial.view?.resets : undefined,
             }, drawerSections);
           }
           if ((view === 'task' || view === 'objective') && trialStep) {

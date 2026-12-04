@@ -176,6 +176,14 @@ CROSS_FIELD_REFINEMENTS: dict[str, tuple[CrossFieldRefinement, ...]] = {
             "(value.axis == null) === (value.set == null)",
         ),
     ),
+    "SetEntryTask": (
+        CrossFieldRefinement(
+            "studio-set.entry-task-target",
+            "An entry's Task variables are written to the Set of an axis or to a named Set",
+            lambda value: (value.axis is None) == (value.set is None),
+            "(value.axis == null) === (value.set == null)",
+        ),
+    ),
     "ModelProjectionRequest": (_ENTRY_PROJECTION,),
     "ModelConnectionReviewRequest": (_ENTRY_PROJECTION,),
     "ModelAttachmentDefaultsRequest": (_ENTRY_PROJECTION,),
@@ -667,6 +675,7 @@ REGISTERED_CONSTRAINT_VALIDATORS: dict[str, frozenset[str]] = {
     "SelectionSpec": frozenset({"_validate_selection_spec"}),
     "ModelEditRequest": frozenset({"_variant_has_step"}),
     "AddSetEntry": frozenset({"_one_set"}),
+    "SetEntryTask": frozenset({"_one_set"}),
     "ModelProjectionRequest": frozenset({"_entry_scope"}),
     "ModelConnectionReviewRequest": frozenset({"_entry_scope"}),
     "ModelAttachmentDefaultsRequest": frozenset({"_entry_scope"}),

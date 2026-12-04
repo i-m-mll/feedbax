@@ -106,6 +106,7 @@ def _entry(key: str, entry: SetEntry, base: _Model | None, in_trials: bool) -> S
         seen.add(variable.label)
         variables.append(StudioSetVariable(
             key=variable_key, variable=variable,
+            initializes=[field for field, linked in entry.task_links.items() if linked == variable_key],
             problem="Another variable of this entry has this name." if twice else None,
         ))
     changes = _changes(entry, base, in_trials) if base is not None else []

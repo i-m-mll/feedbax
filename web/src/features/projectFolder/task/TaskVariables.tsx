@@ -49,7 +49,7 @@ const drawnColumn: TableColumn = { least: '5rem' };
 const initializesColumn: TableColumn = { least: '8rem' };
 
 /** The Model values a variable initializes, as a choice over the Model's tree of those its type fits. */
-function Initializes({ variable, initializes }: { variable: string; initializes?: VariableInitializes }) {
+export function Initializes({ variable, initializes }: { variable: string; initializes?: VariableInitializes }) {
   const [refusal, setRefusal] = useState<string>();
   if (!initializes) return null;
   const { anchor, chosen, options, reason, changed, toggle } = initializes;
