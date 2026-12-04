@@ -48,6 +48,8 @@ export type ApplyMapSelection = (change: (state: PipelineSelectionState) => Pipe
 /** What a step's authored axis offers: the set it reads, as a document picker, and the commands that take the axis. */
 export type AxisMenu = (stepId: string, axis: string) => {
   readonly picker?: DocumentPickerModel;
+  /** Shows the Set the axis reads in the Set view, for an axis that reads one. */
+  readonly open?: () => void;
   readonly commands: readonly StudioCommand[];
   /** The command that removes one of the axis's values, for an axis whose values are authored. */
   readonly removeValue?: (value: string, label: string) => StudioCommand | undefined;

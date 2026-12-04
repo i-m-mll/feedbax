@@ -84,7 +84,8 @@ function AxisHead({ step, sweep, axisMenu }: { step: string; sweep: PlanSweepVie
   const [editing, setEditing] = useState<string>();
   const authored = axisMenu?.(step, sweep.id);
   const head = <TableHeaderCell scope="col">
-    {authored?.picker ? <DocumentPicker model={authored.picker} editing={editing} setEditing={setEditing} /> : sweep.label}
+    {authored?.open ? <Button variant="bare" size="content" className="underline-offset-2 hover:underline" onClick={authored.open}>{sweep.label}</Button>
+      : authored?.picker ? <DocumentPicker model={authored.picker} editing={editing} setEditing={setEditing} /> : sweep.label}
     {authored?.refusal && <span className="inline-flex" aria-description={authored.refusal}
       {...appTip(studioRunReason({ reason: authored.refusal }))}>
       <StatusMark status="cannot_run" label={studioRunStatus('cannot_run')} />
